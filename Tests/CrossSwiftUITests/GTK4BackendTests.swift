@@ -1,4 +1,5 @@
 #if os(Linux)
+import CrossAppKit
 import CrossSwiftUI
 import Foundation
 import NativeAPI
@@ -215,6 +216,41 @@ final class GTK4BackendTests: XCTestCase {
         renderer.firstNodeID(of: .virtualList).map { renderer.activeSlotCount(for: $0) } ?? 0
       ))
       XCTAssertLessThan(renderer.liveNodeCount, 900, "Recycled GTK 4 GtkListView row pool must keep live node count O(viewport) vs 10,000 rows")
+    }
+  }
+
+  func testGTK4NSHostingViewOrderFrontAndOrderOutLifecycle() throws {
+    try MainActor.assumeIsolated {
+      guard GTK4Backend.isAvailable else {
+        throw XCTSkip("GTK 4 host not built: \(GTK4Backend.lastError)")
+      }
+      // Verify standard AppKit order: attach NSHostingView BEFORE makeKeyAndOrderFront,
+      // then toggle orderOut / close cleanly without leaking a visible GTK 3 window.
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 420, height: 300),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+      )
+      window.title = "Deferred OrderFront GTK4"
+      let hosting = NSHostingView(
+        rootView: VStack(spacing: 8) {
+          Text("Deferred AppKit Window")
+          Button("OK") {}
+        }.padding(12)
+      )
+      window.contentView = hosting
+      XCTAssertFalse(window.isVisible)
+      XCTAssertNotNil(window.onDidOrderFront, "GTK 4 NSHostingView must hook NSWindow.onDidOrderFront")
+      XCTAssertNotNil(window.onDidOrderOut, "GTK 4 NSHostingView must hook NSWindow.onDidOrderOut")
+
+      window.makeKeyAndOrderFront(nil)
+      XCTAssertTrue(window.isVisible)
+
+      window.orderOut(nil)
+      XCTAssertFalse(window.isVisible)
+
+      window.close()
     }
   }
 }

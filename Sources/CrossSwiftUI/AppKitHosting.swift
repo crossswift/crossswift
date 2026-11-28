@@ -1380,7 +1380,22 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         }
         createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
         createdNative.mount()
+        let prevOrderFront = win.onDidOrderFront
+        win.onDidOrderFront = { [weak self, weak win, weak createdGTK4] in
+          prevOrderFront?()
+          guard let self, let win, let createdGTK4 else { return }
+          win.nativeWindow?.hide()
+          createdGTK4.setTitle(win.title)
+          self.syncAppearanceAndBackground()
+          createdGTK4.show()
+        }
+        let prevOrderOut = win.onDidOrderOut
+        win.onDidOrderOut = { [weak createdGTK4] in
+          prevOrderOut?()
+          createdGTK4?.hide()
+        }
         if win.isVisible {
+          nativeWin.hide()
           createdGTK4.show()
         }
         win.toolbar?.onSelectionChanged = { [weak createdNative] in

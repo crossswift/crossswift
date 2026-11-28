@@ -379,8 +379,8 @@ static int ipc_process_one(SuiGTK4Host *host, int timeout_ms, uint32_t wait_sync
 
   uint8_t stack_buf[512];
   uint8_t *payload = stack_buf;
-  if (hdr.payload_len > sizeof(stack_buf)) {
-    payload = (uint8_t *)malloc(hdr.payload_len + 1);
+  if (hdr.payload_len >= sizeof(stack_buf)) {
+    payload = (uint8_t *)malloc((size_t)hdr.payload_len + 1);
     if (!payload) {
       host->closed = 1;
       return -1;

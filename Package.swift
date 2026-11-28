@@ -189,6 +189,7 @@ if buildDesktopNative {
     .testTarget(
       name: "CrossSwiftUITests",
       dependencies: [
+        "CrossAppKit",
         "CrossSwiftUI",
         "SwiftUIRuntime",
         .product(name: "NativeAPI", package: "NativeAPI"),
