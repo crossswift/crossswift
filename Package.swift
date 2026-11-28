@@ -166,9 +166,16 @@ if buildDesktopNative {
 }
 let drawingDependencies: [Target.Dependency] = ["CSwiftUIWindows", "CSwiftUIWinUI"]
 #elseif !os(macOS)
-let drawingDependencies: [Target.Dependency] = []
 #if os(Linux)
+let drawingDependencies: [Target.Dependency] = ["CSwiftUIGTK4"]
 if buildDesktopNative {
+  targets.append(
+    .target(
+      name: "CSwiftUIGTK4",
+      publicHeadersPath: "include",
+      linkerSettings: [.linkedLibrary("dl")]
+    )
+  )
   targets.append(
     .target(
       name: "SQLite3",
@@ -178,7 +185,20 @@ if buildDesktopNative {
   )
   products.append(.library(name: "SQLite3", targets: ["SQLite3"]))
   targets.append(.testTarget(name: "LinuxDrawingTests", dependencies: ["CrossSwiftUI"]))
+  targets.append(
+    .testTarget(
+      name: "CrossSwiftUITests",
+      dependencies: [
+        "CrossAppKit",
+        "CrossSwiftUI",
+        "SwiftUIRuntime",
+        .product(name: "NativeAPI", package: "NativeAPI"),
+      ]
+    )
+  )
 }
+#else
+let drawingDependencies: [Target.Dependency] = []
 #endif
 #endif
 

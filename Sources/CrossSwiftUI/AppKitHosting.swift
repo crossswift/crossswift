@@ -669,6 +669,13 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     }
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
     private var backend: LinuxDrawingBackend?
+    internal private(set) var gtk4Backend: GTK4Backend?
+    public private(set) var nativeRenderer: NativeRenderer?
+
+    private static var prefersGTK4Backend: Bool {
+      let req = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
+      return req == "gtk4" || (req == nil && GTK4Backend.isAvailable)
+    }
   #else
     private var backend: NativeViewBackend?
   #endif
@@ -837,7 +844,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     super.layout()
     guard !isFlushingLayout else { return }
     if renderer?.isRendering == true { return }
-    #if os(Windows)
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       if nativeRenderer?.isRenderingNow == true { return }
     #endif
     isFlushingLayout = true
@@ -853,6 +860,11 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       }
       if !isApplyingWindowResize && pendingWindowBoundsCommit == nil {
         backend?.flushSyncPaint()
+      }
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      if let nativeRenderer {
+        nativeRenderer.renderIfNeeded()
+        return
       }
     #endif
   }
@@ -893,6 +905,12 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         defer { ActiveHostingContext.currentHostingView = nil }
         renderer?.renderIfNeeded()
         backend?.flushSyncPaint()
+      }
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      if let nativeRenderer {
+        ActiveHostingContext.currentHostingView = self
+        defer { ActiveHostingContext.currentHostingView = nil }
+        nativeRenderer.renderIfNeeded()
       }
     #endif
   }
@@ -1009,6 +1027,25 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       isCommittingPendingWindowBounds = false
       backend.commitPendingResize()
       return true
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      if let gtk4Backend {
+        if superview === window?.contentView, superview !== self {
+          superview?.frame = NSRect(origin: .zero, size: contentSize)
+        }
+        self.frame = NSRect(origin: .zero, size: contentSize)
+        commitNativeBounds()
+        let w = Double(max(1, contentSize.width))
+        let h = Double(max(1, contentSize.height))
+        gtk4Backend.resize(width: w, height: h)
+        nativeRenderer?.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+        if display {
+          ActiveHostingContext.currentHostingView = self
+          nativeRenderer?.renderIfNeeded()
+          ActiveHostingContext.currentHostingView = nil
+        }
+        return true
+      }
+      return false
     #else
       return false
     #endif
@@ -1037,6 +1074,14 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         )
         return
       }
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      if let gtk4Backend {
+        gtk4Backend.resize(width: Double(frame.width), height: Double(frame.height))
+        nativeRenderer?.resize(
+          to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
+        )
+        return
+      }
     #endif
     renderer?.resize(to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height)))
   }
@@ -1045,7 +1090,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     super.viewDidChangeEffectiveAppearance()
     syncAppearanceAndBackground()
     renderer?.setNeedsRender()
-    #if os(Windows)
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       nativeRenderer?.setNeedsRender()
     #endif
   }
@@ -1086,6 +1131,21 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         ))
       }
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
+      if let gtk4Backend {
+        gtk4Backend.environmentTransform = { env in
+          env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
+        }
+        gtk4Backend.setColorScheme(isDark ? .dark : .light)
+        if !win.isOpaque || bg.a < 0.05 {
+          gtk4Backend.setBackgroundColor(nil)
+        } else {
+          gtk4Backend.setBackgroundColor(SwiftUIRuntime.Color(
+            red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
+          ))
+        }
+        return
+      }
       backend?.environmentTransform = { env in
         env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
       }
@@ -1108,7 +1168,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       }
       return
     #else
-    #if os(Windows)
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       guard renderer == nil && nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
     #else
       guard renderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
@@ -1374,6 +1434,78 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       }
       ActiveHostingContext.currentHostingView = nil
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      if Self.prefersGTK4Backend,
+        let createdGTK4 = GTK4Backend(
+          window: nativeWin,
+          title: win.title,
+          size: SwiftUIRuntime.Size(width: w, height: h),
+          frameless: !win.styleMask.contains(.titled)
+        )
+      {
+        self.gtk4Backend = createdGTK4
+        syncAppearanceAndBackground()
+        createdGTK4.onPreKeyDown = { [weak self] keyval, modifiers in
+          guard let self, let nsWin = self.window else { return false }
+          ActiveHostingContext.currentHostingView = self
+          defer { ActiveHostingContext.currentHostingView = nil }
+          let vk = gtk4KeyvalToWin32VK(keyval)
+          if vk != 0,
+            self.forwardToNSWindowIfIntercepted(
+              nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
+            )
+          {
+            return true
+          }
+          if let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) {
+            if modifiers.contains(.control) && !modifiers.contains(.command) {
+              var cmdMods = modifiers
+              cmdMods.remove(.control)
+              cmdMods.insert(.command)
+              let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
+              if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
+            }
+            if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
+          }
+          return false
+        }
+        ActiveHostingContext.currentHostingView = self
+        let createdNative = NativeRenderer(
+          backend: createdGTK4,
+          root: AnyView(HostingScopeView(host: self, content: rootView))
+        )
+        self.nativeRenderer = createdNative
+        createdGTK4.onResize = { [weak createdNative] newSize in
+          createdNative?.resize(to: newSize)
+        }
+        createdGTK4.onClose = { [weak win] in
+          win?.close()
+        }
+        createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+        createdNative.mount()
+        let prevOrderFront = win.onDidOrderFront
+        win.onDidOrderFront = { [weak self, weak win, weak createdGTK4] in
+          prevOrderFront?()
+          guard let self, let win, let createdGTK4 else { return }
+          win.nativeWindow?.hide()
+          createdGTK4.setTitle(win.title)
+          self.syncAppearanceAndBackground()
+          createdGTK4.show()
+        }
+        let prevOrderOut = win.onDidOrderOut
+        win.onDidOrderOut = { [weak createdGTK4] in
+          prevOrderOut?()
+          createdGTK4?.hide()
+        }
+        if win.isVisible {
+          nativeWin.hide()
+          createdGTK4.show()
+        }
+        win.toolbar?.onSelectionChanged = { [weak createdNative] in
+          createdNative?.setNeedsRender()
+        }
+        ActiveHostingContext.currentHostingView = nil
+        return
+      }
       guard let createdBackend = LinuxDrawingBackend(window: nativeWin) else { return }
       self.backend = createdBackend
       let layout = LayoutEngine(textMeasurer: createdBackend.measureText)
@@ -1415,7 +1547,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       }
       return
     #endif
-    #if os(Windows)
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       if let nativeRenderer {
         if forceRemount {
           ActiveHostingContext.currentHostingView = self
@@ -1456,6 +1588,10 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       retainedWindow = nil
       lastRenderedToolbarSelection = nil
       lastSyncedDarkMode = nil
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      nativeRenderer?.unmount()
+      nativeRenderer = nil
+      gtk4Backend = nil
     #endif
     ActiveHostingContext.mountsByHost.removeValue(forKey: ObjectIdentifier(self))
     renderer = nil
