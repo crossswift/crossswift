@@ -13,17 +13,19 @@ import Foundation
 @MainActor @preconcurrency
 public final class NativeRenderer {
   public let backend: any NativeNodeBackend
-  private let root: AnyView
+  private var root: AnyView
   private let rootPath = ViewPath()
   private let session = NativeTreeSession()
   private let evaluations = EvaluationGraph()
 
   private var isAttached = false
   private var isRendering = false
+  public var isRenderingNow: Bool { isRendering }
   private var needsRender = false
   private var observableWakeupScheduled = false
   private var dirtySlots: [(listID: NativeNodeID, slotID: UInt64)] = []
   private var appliedColorScheme: ColorScheme?
+  private var viewportSize: Size?
 
   public private(set) var lastStats = NativeRenderStats()
   public var onDidFinishRenderPasses: (() -> Void)?
@@ -127,6 +129,21 @@ public final class NativeRenderer {
     renderNow()
   }
 
+  public func setRoot(_ newRoot: AnyView) {
+    root = newRoot
+    setNeedsRender()
+  }
+
+  public func resize(to size: Size) {
+    if let prev = viewportSize,
+      abs(prev.width - size.width) < 0.5 && abs(prev.height - size.height) < 0.5
+    {
+      return
+    }
+    viewportSize = size
+    setNeedsRender()
+  }
+
   public func setNeedsRender() {
     guard isAttached else { return }
     evaluations.invalidateAll()
@@ -172,6 +189,10 @@ public final class NativeRenderer {
   public func dispatchIntChanged(_ id: NativeNodeID, value: Int) {
     guard let node = session.node(for: id), node.props.enabled else { return }
     node.handlers.intAction?(value)
+  }
+
+  public func dispatchKeyPress(_ press: KeyPress) -> Bool {
+    session.dispatchKeyPress(press)
   }
 
   // MARK: - Pull-based virtual list lifecycle
@@ -312,7 +333,10 @@ public final class NativeRenderer {
       let coalesceStart = Date.timeIntervalSinceReferenceDate
       raw = normalize(raw)
       resolveEnvironment(&raw)
-      let coalesced = NativeNodeCoalescer.coalesce(raw, siblingIndex: 0)
+      let proposed = viewportSize.map {
+        NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
+      }
+      let coalesced = NativeNodeCoalescer.coalesce(raw, siblingIndex: 0, proposedSize: proposed)
       stats.coalesceMs = (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
       EnvironmentValues.current = savedEnv
@@ -332,6 +356,9 @@ public final class NativeRenderer {
         backend.apply(mutations)
         stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
         stats.mutationsCount = mutations.count
+      }
+      for (hostedID, adapter) in session.drainHostedSyncs() {
+        backend.syncHostedView(id: hostedID, adapter: adapter)
       }
 
       lastStats = stats

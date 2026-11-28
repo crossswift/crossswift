@@ -2203,7 +2203,17 @@ extension View {
 }
 
 #if !(os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
-  open class NSItemProvider: NSObject, @unchecked Sendable {}
+  open class NSItemProvider: NSObject, @unchecked Sendable {
+    public var fileURL: URL?
+    public override init() {
+      super.init()
+    }
+    public convenience init?(contentsOf fileURL: URL?) {
+      guard let fileURL else { return nil }
+      self.init()
+      self.fileURL = fileURL
+    }
+  }
 #endif
 
 // MARK: - Additional Environment Values (DismissAction, ControlActiveState, DisplayScale, etc.)

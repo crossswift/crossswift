@@ -13,6 +13,7 @@ typedef void (*fn_host_destroy)(SuiWinUIHost *);
 typedef void (*fn_host_resize)(SuiWinUIHost *, int32_t, int32_t);
 typedef void (*fn_host_set_root)(SuiWinUIHost *, uint32_t);
 typedef void (*fn_host_set_theme)(SuiWinUIHost *, int32_t);
+typedef void (*fn_host_set_background)(SuiWinUIHost *, int32_t, uint32_t);
 typedef void (*fn_node_create)(SuiWinUIHost *, uint32_t, uint8_t);
 typedef void (*fn_node_remove)(SuiWinUIHost *, uint32_t);
 typedef void (*fn_node_insert)(SuiWinUIHost *, uint32_t, uint32_t, int32_t);
@@ -34,6 +35,7 @@ static fn_host_destroy p_host_destroy = NULL;
 static fn_host_resize p_host_resize = NULL;
 static fn_host_set_root p_host_set_root = NULL;
 static fn_host_set_theme p_host_set_theme = NULL;
+static fn_host_set_background p_host_set_background = NULL;
 static fn_node_create p_node_create = NULL;
 static fn_node_remove p_node_remove = NULL;
 static fn_node_insert p_node_insert = NULL;
@@ -101,6 +103,7 @@ static int ensure_loaded(void) {
   LOAD_SYM(p_host_resize, "winui_impl_host_resize", fn_host_resize);
   LOAD_SYM(p_host_set_root, "winui_impl_host_set_root", fn_host_set_root);
   LOAD_SYM(p_host_set_theme, "winui_impl_host_set_theme", fn_host_set_theme);
+  LOAD_SYM(p_host_set_background, "winui_impl_host_set_background", fn_host_set_background);
   LOAD_SYM(p_node_create, "winui_impl_node_create", fn_node_create);
   LOAD_SYM(p_node_remove, "winui_impl_node_remove", fn_node_remove);
   LOAD_SYM(p_node_insert, "winui_impl_node_insert", fn_node_insert);
@@ -160,6 +163,10 @@ void sui_winui_host_set_theme(SuiWinUIHost *host, int32_t is_dark) {
   if (p_host_set_theme && host) p_host_set_theme(host, is_dark);
 }
 
+void sui_winui_host_set_background(SuiWinUIHost *host, int32_t has_bg, uint32_t argb) {
+  if (p_host_set_background && host) p_host_set_background(host, has_bg, argb);
+}
+
 void sui_winui_node_create(SuiWinUIHost *host, uint32_t id, uint8_t kind) {
   if (p_node_create && host) p_node_create(host, id, kind);
 }
@@ -216,6 +223,9 @@ void sui_winui_host_resize(SuiWinUIHost *host, int32_t width_px, int32_t height_
 }
 void sui_winui_host_set_root(SuiWinUIHost *host, uint32_t root_node_id) { (void)host; (void)root_node_id; }
 void sui_winui_host_set_theme(SuiWinUIHost *host, int32_t is_dark) { (void)host; (void)is_dark; }
+void sui_winui_host_set_background(SuiWinUIHost *host, int32_t has_bg, uint32_t argb) {
+  (void)host; (void)has_bg; (void)argb;
+}
 void sui_winui_node_create(SuiWinUIHost *host, uint32_t id, uint8_t kind) { (void)host; (void)id; (void)kind; }
 void sui_winui_node_remove(SuiWinUIHost *host, uint32_t id) { (void)host; (void)id; }
 void sui_winui_node_insert(SuiWinUIHost *host, uint32_t parent_id, uint32_t child_id, int32_t index) {

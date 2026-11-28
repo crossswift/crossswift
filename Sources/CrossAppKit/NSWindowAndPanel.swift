@@ -2201,6 +2201,7 @@ open class NSSplitViewController: NSViewController {
   }
 }
 
+@MainActor
 public protocol NSToolbarDelegate: NSObjectProtocol {
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier]
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier]
@@ -2327,6 +2328,7 @@ open class NSToolbar: NSObject, @unchecked Sendable {
     super.init()
   }
 
+  @MainActor
   public func populateFromDelegateIfNeeded() {
     guard items.isEmpty, let delegate else { return }
     let ids = delegate.toolbarDefaultItemIdentifiers(self)
@@ -2339,6 +2341,7 @@ open class NSToolbar: NSObject, @unchecked Sendable {
     items = built
   }
 
+  @MainActor
   public func insertItem(withItemIdentifier itemIdentifier: NSToolbarItem.Identifier, at index: Int) {
     let item = delegate?.toolbar(self, itemForItemIdentifier: itemIdentifier, willBeInsertedIntoToolbar: true)
       ?? NSToolbarItem(itemIdentifier: itemIdentifier)

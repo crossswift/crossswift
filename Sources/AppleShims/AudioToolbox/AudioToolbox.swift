@@ -1,7 +1,7 @@
 import Foundation
 
 #if !os(macOS)
-  public let noErr: Int32 = 0
+  @_exported import Carbon
   public typealias SystemSoundID = UInt32
   public let kAudioFormatLinearPCM: UInt32 = 0x6C70636D
   public let kAudioDeviceTransportTypeBluetooth: UInt32 = 0x626C7565

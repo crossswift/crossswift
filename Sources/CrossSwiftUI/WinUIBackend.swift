@@ -36,6 +36,7 @@
     public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
     public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
+    public var onPreKeyDown: ((Int, EventModifiers) -> Bool)?
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     public var environment: EnvironmentValues {
@@ -51,17 +52,24 @@
     private var host: OpaquePointer?
     private var contentListener: ListenerId?
     private var pendingRender: (() -> Void)?
+    private var hostedMounts: [NativeNodeID: any _HostedViewMount] = [:]
 
-    public init?(window: NativeAPI.Window) {
+    public convenience init?(window: NativeAPI.Window) {
+      guard let content = window.contentView else { return nil }
+      self.init(view: content, window: window, isWindowContent: true)
+    }
+
+    public init?(view: NativeAPI.View, window: NativeAPI.Window, isWindowContent: Bool = true) {
       guard Self.bootstrap() else { return nil }
-      guard let content = window.contentView,
-        let hwnd = window.nativeObject ?? content.nativeObject
-      else {
+      let hwnd = isWindowContent
+        ? (window.nativeObject ?? view.nativeObject)
+        : view.nativeObject
+      guard let hwnd else {
         return nil
       }
 
       self.window = window
-      self.contentView = content
+      self.contentView = view
 
       let context = Unmanaged.passUnretained(self).toOpaque()
       var callbacks = SuiWinUICallbacks(
@@ -132,6 +140,18 @@
           MainActor.assumeIsolated {
             backend.onTeardownVirtualRow?(NativeNodeID(rawValue: listID), slotID)
           }
+        },
+        on_key_down: { ctx, vk, modBits in
+          guard let ctx else { return 0 }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          var mods: EventModifiers = []
+          if (modBits & 1) != 0 { mods.insert(.shift) }
+          if (modBits & 2) != 0 { mods.insert(.control) }
+          if (modBits & 4) != 0 { mods.insert(.option) }
+          if (modBits & 8) != 0 { mods.insert(.command) }
+          return MainActor.assumeIsolated {
+            (backend.onPreKeyDown?(Int(vk), mods) ?? false) ? 1 : 0
+          }
         }
       )
 
@@ -140,7 +160,7 @@
       }
       self.host = created
 
-      self.contentListener = content.addListener { [weak self] event in
+      self.contentListener = view.addListener { [weak self] event in
         guard let self else { return }
         switch event {
         case .resized(_, let size):
@@ -156,6 +176,10 @@
     }
 
     deinit {
+      for mount in hostedMounts.values {
+        mount.dismantle()
+      }
+      hostedMounts.removeAll()
       if let contentListener {
         _ = contentView.removeListener(contentListener)
       }
@@ -194,6 +218,47 @@
       case .dark: mode = 1
       }
       sui_winui_host_set_theme(host, mode)
+    }
+
+    public func setBackgroundColor(_ color: SwiftUIRuntime.Color?) {
+      guard let host else { return }
+      if let color {
+        sui_winui_host_set_background(host, 1, packARGB(color))
+      } else {
+        sui_winui_host_set_background(host, 0, 0)
+      }
+    }
+
+    public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {
+      guard let adapter else {
+        if let existing = hostedMounts.removeValue(forKey: id) {
+          existing.dismantle()
+        }
+        return
+      }
+      guard let bridge = adapter as? _HostedViewBackendBridge else { return }
+      if let existing = hostedMounts[id] {
+        bridge.updateMount(existing, frame: .zero)
+      } else {
+        let (mount, _) = bridge.createMount(frame: .zero)
+        hostedMounts[id] = mount
+      }
+      if let host, let mat = bridge.materialSurface() {
+        var props = NativeNodeProps()
+        props.background = mat.fillColor
+        props.borderColor = mat.borderColor
+        props.borderWidth = 1
+        props.cornerRadius = mat.cornerRadius
+        props.fillWidth = true
+        props.fillHeight = true
+        applyProps(
+          host: host,
+          id: id.rawValue,
+          changed: [.background, .border, .cornerRadius, .size],
+          props: props
+        )
+        sui_winui_host_commit(host)
+      }
     }
 
     public func apply(_ mutations: [NativeMutation]) {
@@ -261,6 +326,8 @@
                           raw.line_limit = Int32(props.lineLimit ?? 0)
                           raw.multiline = props.multiline ? 1 : 0
                           raw.secure = props.secure ? 1 : 0
+                          raw.plain_text_field = props.plainTextField ? 1 : 0
+                          raw.focus_requested = props.focusRequested ? 1 : 0
                           raw.is_styled_button = props.isStyledButton ? 1 : 0
 
                           if let fg = props.foreground {
@@ -304,6 +371,8 @@
                           raw.spacing = props.spacing
                           raw.horizontal_alignment = mapHAlign(props.horizontalAlignment)
                           raw.vertical_alignment = mapVAlign(props.verticalAlignment)
+                          raw.offset_x = props.offsetX
+                          raw.offset_y = props.offsetY
                           raw.flex = props.flex
                           raw.spacer_min_length = props.spacerMinLength
 

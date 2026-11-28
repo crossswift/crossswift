@@ -15,6 +15,7 @@ struct CoalescedNativeNode {
   var children: [CoalescedNativeNode]
   var handlers: NativeNodeHandlers
   var virtualListSource: NativeVirtualListSource?
+  var hostedAdapter: AnyObject? = nil
 }
 
 /// Latest live Swift closures bound to a retained native node.
@@ -25,6 +26,8 @@ struct NativeNodeHandlers {
   var boolAction: ((Bool) -> Void)?
   var doubleAction: ((Double, Bool) -> Void)?
   var intAction: ((Int) -> Void)?
+  var keyAction: ((KeyPress) -> KeyPress.Result)?
+  var submitAction: (() -> Void)?
 
   mutating func mergeOuter(_ outer: NativeNodeHandlers) {
     if action == nil { action = outer.action }
@@ -33,6 +36,17 @@ struct NativeNodeHandlers {
     if boolAction == nil { boolAction = outer.boolAction }
     if doubleAction == nil { doubleAction = outer.doubleAction }
     if intAction == nil { intAction = outer.intAction }
+    if submitAction == nil { submitAction = outer.submitAction }
+    if let outerKey = outer.keyAction {
+      if let innerKey = keyAction {
+        keyAction = { press in
+          if innerKey(press) == .handled { return .handled }
+          return outerKey(press)
+        }
+      } else {
+        keyAction = outerKey
+      }
+    }
   }
 }
 
@@ -40,10 +54,15 @@ struct NativeNodeHandlers {
 /// `.layer` background shapes, `.opacity`, `.cornerRadius`, `.border`,
 /// `.onTapGesture`, `.onHover`) into a shallow pure-native control tree.
 enum NativeNodeCoalescer {
+  struct OptionalSize {
+    var width: Double?
+    var height: Double?
+  }
+
   static func coalesce(
     _ element: Element,
     siblingIndex: Int = 0,
-    proposedSize: Size? = nil
+    proposedSize: OptionalSize? = nil
   ) -> CoalescedNativeNode {
     // 0. Expand `.geometry` (used by `GeometryReader` and `Canvas`) using the
     // best available frame size so Canvas paths and geometry-driven views materialize.
@@ -53,7 +72,8 @@ enum NativeNodeCoalescer {
       var built = builder(CGRect(x: 0, y: 0, width: w, height: h))
       built = normalize(built)
       resolveEnvironment(&built)
-      return coalesce(built, siblingIndex: siblingIndex, proposedSize: Size(width: w, height: h))
+      return coalesce(
+        built, siblingIndex: siblingIndex, proposedSize: OptionalSize(width: w, height: h))
     }
 
     // 1. Semantic controls (Switch/Toggle, CheckBox, Slider, Progress, Menu/Picker)
@@ -133,17 +153,20 @@ enum NativeNodeCoalescer {
     if element.children.count == 1,
       element.kind == .padding || element.kind == .frame || element.kind == .layer
     {
-      let childProposed: Size?
-      if element.kind == .frame,
-        (element.props.frameWidth != nil || element.props.frameHeight != nil)
-      {
-        childProposed = Size(
-          width: element.props.frameWidth ?? proposedSize?.width ?? 300,
-          height: element.props.frameHeight ?? proposedSize?.height ?? 200
-        )
-      } else {
-        childProposed = proposedSize
+      var nextW = proposedSize?.width
+      var nextH = proposedSize?.height
+      if let fw = element.props.frameWidth { nextW = fw }
+      if let fh = element.props.frameHeight { nextH = fh }
+      if element.props.padding != .zero {
+        if let w = nextW {
+          nextW = max(0, w - element.props.padding.leading - element.props.padding.trailing)
+        }
+        if let h = nextH {
+          nextH = max(0, h - element.props.padding.top - element.props.padding.bottom)
+        }
       }
+      let childProposed: OptionalSize? =
+        (nextW != nil || nextH != nil) ? OptionalSize(width: nextW, height: nextH) : nil
       var child = coalesce(element.children[0], siblingIndex: siblingIndex, proposedSize: childProposed)
       if canFoldOuter(element, onto: child) {
         foldOuter(element, onto: &child)
@@ -158,8 +181,24 @@ enum NativeNodeCoalescer {
       let vec = VectorImage.load(element.props.imagePath), !vec.layers.isEmpty
     {
       var props = extractProps(from: element, kind: .path)
-      let targetW = props.width ?? proposedSize?.width ?? element.props.font.map { Double($0.size) } ?? 16
-      let targetH = props.height ?? proposedSize?.height ?? targetW
+      let fontSz = element.props.font.map { Double($0.size) }
+      // Non-resizable SF Symbols size from their explicit `.frame` or `.font`, never
+      // stretching to an enclosing GeometryReader / ZStack `proposedSize`.
+      let explicitW = props.width
+      let explicitH = props.height
+      let targetW: Double
+      let targetH: Double
+      if let w = explicitW, let h = explicitH {
+        targetW = w
+        targetH = h
+      } else if let f = fontSz {
+        targetW = explicitW ?? f
+        targetH = explicitH ?? f
+      } else {
+        let fallback = explicitW ?? explicitH ?? 16
+        targetW = explicitW ?? fallback
+        targetH = explicitH ?? fallback
+      }
       let bw = max(1.0, Double(vec.bounds.width))
       let bh = max(1.0, Double(vec.bounds.height))
       let scale = min(targetW / bw, targetH / bh)
@@ -210,11 +249,35 @@ enum NativeNodeCoalescer {
     if kind != .virtualList && kind != .text && kind != .textField && kind != .image
       && kind != .spacer && kind != .path && kind != .gradient
     {
+      var innerW = props.width ?? proposedSize?.width
+      var innerH = props.height ?? proposedSize?.height
+      if props.padding != .zero {
+        if let w = innerW { innerW = max(0, w - props.padding.leading - props.padding.trailing) }
+        if let h = innerH { innerH = max(0, h - props.padding.top - props.padding.bottom) }
+      }
+      let childProposed: OptionalSize?
+      switch kind {
+      case .zStack, .container:
+        childProposed = (innerW != nil || innerH != nil) ? OptionalSize(width: innerW, height: innerH) : nil
+      case .vStack:
+        childProposed = innerW.map { OptionalSize(width: $0, height: nil) }
+      case .hStack:
+        childProposed = innerH.map { OptionalSize(width: nil, height: $0) }
+      default:
+        childProposed = nil
+      }
       children.reserveCapacity(element.children.count)
       for (i, child) in element.children.enumerated() {
         if child.kind == .empty { continue }
-        children.append(coalesce(child, siblingIndex: i))
+        children.append(coalesce(child, siblingIndex: i, proposedSize: childProposed))
       }
+    }
+
+    // Apply `safeAreaInset` scroll content insets as inner margins on the scroll child so
+    // native ScrollViewer content starts below floating headers and clears floating footers.
+    if kind == .scrollView, element.props.scrollContentInsets != .zero, !children.isEmpty {
+      children[0].props.margin = addInsets(
+        children[0].props.margin, element.props.scrollContentInsets)
     }
 
     // Unwrap a single `.virtualList` directly inside a stack container whose only purpose
@@ -242,7 +305,8 @@ enum NativeNodeCoalescer {
       props: props,
       children: children,
       handlers: handlers,
-      virtualListSource: element.virtualListSource
+      virtualListSource: element.virtualListSource,
+      hostedAdapter: kind == .hostedView ? element.hostedViewAdapter : nil
     )
   }
 
@@ -299,14 +363,30 @@ enum NativeNodeCoalescer {
       && (op.background != nil || op.borderWidth > 0 || op.cornerRadius > 0 || !op.shadows.isEmpty)
     if outerDrawsChrome && hasVisualChrome(cp) { return false }
 
-    // Frame width/height conflict: if both specify different explicit widths or heights, keep separate.
+    // Frame width/height conflict: if both specify different explicit widths or heights,
+    // or outer expands (`fillWidth`/`fillHeight`) around a fixed-size, chrome-painted, or
+    // button child (which positions the child within the larger frame via alignment),
+    // or outer fixes a stack's primary axis size so the stack must be aligned inside it.
     if let ow = op.frameWidth, let cw = cp.width, ow != cw { return false }
     if let oh = op.frameHeight, let ch = cp.height, oh != ch { return false }
+    if op.fillWidth && (cp.width != nil || hasVisualChrome(cp) || child.kind == .button) {
+      return false
+    }
+    if op.fillHeight && (cp.height != nil || hasVisualChrome(cp) || child.kind == .button) {
+      return false
+    }
+    if outer.kind == .frame {
+      if child.kind == .vStack && op.frameHeight != nil && !cp.fillHeight { return false }
+      if child.kind == .hStack && op.frameWidth != nil && !cp.fillWidth { return false }
+    }
 
     // Padding conflict:
+    // - If outer has padding and child already has explicit width/height, keep separate so
+    //   padding expands outside the child's fixed frame (SwiftUI content-box, not WinUI border-box).
     // - If outer has padding and child already has margin, keep separate to preserve box spacing.
     // - If outer has padding AND outer draws chrome AND child already has padding, keep separate.
     let outerHasPadding = op.padding != .zero
+    if outerHasPadding && (cp.width != nil || cp.height != nil) { return false }
     if outerHasPadding && cp.margin != .zero && hasVisualChrome(cp) { return false }
     if outerHasPadding && outerDrawsChrome && cp.padding != .zero { return false }
 
@@ -367,6 +447,8 @@ enum NativeNodeCoalescer {
       }
     }
     if op.layoutPriority != 0 { child.props.layoutPriority = op.layoutPriority }
+    if op.offsetX != 0 { child.props.offsetX += op.offsetX }
+    if op.offsetY != 0 { child.props.offsetY += op.offsetY }
 
     // Accessibility & tooltip
     if !op.accessibilityLabel.isEmpty && child.props.accessibilityLabel.isEmpty {
@@ -464,7 +546,7 @@ enum NativeNodeCoalescer {
   private static func extractProps(
     from element: Element,
     kind: NativeNodeKind,
-    proposedSize: Size? = nil
+    proposedSize: OptionalSize? = nil
   ) -> NativeNodeProps {
     let ep = element.props
     var p = NativeNodeProps()
@@ -475,10 +557,15 @@ enum NativeNodeCoalescer {
     p.lineLimit = ep.lineLimit
     p.multiline = ep.multiline
     p.secure = ep.secure
+    p.plainTextField = ep.plainTextField
+    p.focusRequested = ep.focusRequested
     p.isStyledButton = (element.kind == .styledButton)
 
     p.foreground = ep.foreground
     p.background = ep.background
+    if kind == .shape && p.background == nil && ep.gradient == nil && ep.borderWidth == 0 {
+      p.background = ep.foreground ?? .primary
+    }
     if ep.borderWidth > 0 {
       p.borderColor = ep.borderColor
       p.borderWidth = ep.borderWidth
@@ -504,7 +591,7 @@ enum NativeNodeCoalescer {
     p.minHeight = ep.minHeight
     p.maxWidth = ep.maxWidth
     p.maxHeight = ep.maxHeight
-    p.fillWidth = ep.fillWidth
+    p.fillWidth = ep.fillWidth || (kind == .textField && ep.frameWidth == nil)
     p.fillHeight = ep.fillHeight
     p.spacing = ep.spacing
     if kind == .zStack || kind == .container {
@@ -515,6 +602,8 @@ enum NativeNodeCoalescer {
       p.verticalAlignment = ep.verticalAlignment
     }
     p.alignment = ep.alignment
+    p.offsetX = ep.offsetX
+    p.offsetY = ep.offsetY
     p.layoutPriority = ep.layoutPriority
     p.flex = ep.flex
     p.spacerMinLength = ep.spacerMinLength
@@ -555,7 +644,9 @@ enum NativeNodeCoalescer {
       textAction: element.textAction,
       boolAction: element.semanticBoolAction,
       doubleAction: element.semanticDoubleAction,
-      intAction: element.semanticIntAction
+      intAction: element.semanticIntAction,
+      keyAction: element.keyAction,
+      submitAction: element.submitAction
     )
   }
 

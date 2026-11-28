@@ -15,6 +15,7 @@ final class NativeTreeSession {
     var children: [NativeNodeID] = []
     var handlers: NativeNodeHandlers
     var virtualListSource: NativeVirtualListSource?
+    var hostedAdapter: AnyObject?
 
     init(
       id: NativeNodeID,
@@ -22,7 +23,8 @@ final class NativeTreeSession {
       key: NativeNodeKey,
       props: NativeNodeProps,
       handlers: NativeNodeHandlers,
-      virtualListSource: NativeVirtualListSource?
+      virtualListSource: NativeVirtualListSource?,
+      hostedAdapter: AnyObject? = nil
     ) {
       self.id = id
       self.kind = kind
@@ -30,12 +32,14 @@ final class NativeTreeSession {
       self.props = props
       self.handlers = handlers
       self.virtualListSource = virtualListSource
+      self.hostedAdapter = hostedAdapter
     }
   }
 
   final class VirtualRowSlot {
     let listID: NativeNodeID
     let slotID: UInt64
+    let slotRootPath = ViewPath()
     var rootNodeID: NativeNodeID?
     var boundRowIndex: Int?
     var boundItemID: AnyHashable?
@@ -54,6 +58,46 @@ final class NativeTreeSession {
 
   /// Called when an `@Observable` read inside an active virtual row slot mutates.
   var onSlotInvalidated: ((NativeNodeID, UInt64) -> Void)?
+  /// Called when a `.hostedView` (`NSViewRepresentable`) mounts, updates, or unmounts (`nil`).
+  var onHostedViewSync: ((NativeNodeID, AnyObject?) -> Void)?
+  /// Pending hosted-view updates flushed right after backend mutations commit.
+  private var pendingHostedSyncs: [(NativeNodeID, AnyObject?)] = []
+
+  func drainHostedSyncs() -> [(NativeNodeID, AnyObject?)] {
+    let items = pendingHostedSyncs
+    pendingHostedSyncs.removeAll(keepingCapacity: true)
+    return items
+  }
+
+  /// Dispatches a key press through mounted `.onKeyPress` / `.onSubmit` handlers (innermost first).
+  func dispatchKeyPress(_ press: KeyPress) -> Bool {
+    guard let rootID else { return false }
+    return dispatchKeyPressRecursive(nodeID: rootID, press: press)
+  }
+
+  private func dispatchKeyPressRecursive(nodeID: NativeNodeID, press: KeyPress) -> Bool {
+    guard let node = nodes[nodeID], node.props.visible, node.props.enabled else { return false }
+    for childID in node.children.reversed() {
+      if dispatchKeyPressRecursive(nodeID: childID, press: press) { return true }
+    }
+    if let slots = virtualSlots[nodeID] {
+      for slot in slots.values {
+        if let slotRoot = slot.rootNodeID,
+          dispatchKeyPressRecursive(nodeID: slotRoot, press: press)
+        {
+          return true
+        }
+      }
+    }
+    if let keyAction = node.handlers.keyAction, keyAction(press) == .handled {
+      return true
+    }
+    if press.key == .return, let submit = node.handlers.submitAction {
+      submit()
+      return true
+    }
+    return false
+  }
 
   private func allocateID() -> NativeNodeID {
     defer { nextID &+= 1 }
@@ -74,6 +118,7 @@ final class NativeTreeSession {
     for slots in virtualSlots.values {
       for slot in slots.values {
         slot.evaluationGraph.reset()
+        StateRegistry.shared.removeObserver(slot.slotRootPath)
       }
     }
     virtualSlots.removeAll()
@@ -136,13 +181,22 @@ final class NativeTreeSession {
       slot.evaluationGraph.onObservableChange = { [weak self, listID, slotID] in
         self?.onSlotInvalidated?(listID, slotID)
       }
+      StateRegistry.shared.observe(
+        slot.slotRootPath,
+        change: { [weak self, listID, slotID] in
+          self?.onSlotInvalidated?(listID, slotID)
+        },
+        stateChange: { [weak self, listID, slotID] _ in
+          self?.onSlotInvalidated?(listID, slotID)
+        }
+      )
       listSlots[slotID] = slot
       virtualSlots[listID] = listSlots
     }
 
     let itemID = source.itemID(at: rowIndex)
     let isReuse = slot.rootNodeID != nil
-    let rowPath = ViewPath().appending(id: source.key).appending(id: itemID)
+    let rowPath = slot.slotRootPath.appending(id: source.key).appending(id: itemID)
 
     let evalStart = Date.timeIntervalSinceReferenceDate
     let savedEnv = EnvironmentValues.current
@@ -150,9 +204,16 @@ final class NativeTreeSession {
     defer { EnvironmentValues.current = savedEnv }
 
     slot.evaluationGraph.invalidateAll()
+    StateRegistry.shared.begin(root: slot.slotRootPath)
+    LifecycleRegistry.shared.begin(root: slot.slotRootPath)
+    let savedActiveRoot = LifecycleRegistry.shared.activeRoot
+    LifecycleRegistry.shared.activeRoot = ObjectIdentifier(slot.slotRootPath)
     var raw = slot.evaluationGraph.evaluateRoot {
       source.makeRowElement(at: rowIndex, path: rowPath)
     }
+    LifecycleRegistry.shared.activeRoot = savedActiveRoot
+    StateRegistry.shared.end(root: slot.slotRootPath)
+    LifecycleRegistry.shared.commit(root: slot.slotRootPath)
     stats.evaluateMs += (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
     let coalesceStart = Date.timeIntervalSinceReferenceDate
@@ -217,6 +278,7 @@ final class NativeTreeSession {
     slot.boundRowIndex = nil
     slot.boundItemID = nil
     slot.evaluationGraph.reset()
+    LifecycleRegistry.shared.remove(slot.slotRootPath)
   }
 
   /// Destroys a recycled row slot when the native pool discards it.
@@ -233,6 +295,7 @@ final class NativeTreeSession {
     }
     virtualSlots[listID] = listSlots.isEmpty ? nil : listSlots
     slot.evaluationGraph.reset()
+    StateRegistry.shared.removeObserver(slot.slotRootPath)
     if let root = slot.rootNodeID {
       removeSubtree(root, emitRemove: true, into: &mutations, stats: &stats)
     }
@@ -285,10 +348,14 @@ final class NativeTreeSession {
       key: node.key,
       props: node.props,
       handlers: node.handlers,
-      virtualListSource: node.virtualListSource
+      virtualListSource: node.virtualListSource,
+      hostedAdapter: node.hostedAdapter
     )
     nodes[id] = mounted
     mutations.append(.create(id: id, kind: node.kind, props: node.props))
+    if node.kind == .hostedView, let adapter = node.hostedAdapter {
+      pendingHostedSyncs.append((id, adapter))
+    }
     if let parent {
       mutations.append(.insert(id: id, parent: parent, index: index))
     }
@@ -325,6 +392,9 @@ final class NativeTreeSession {
       }
     }
     guard let mounted = nodes.removeValue(forKey: id) else { return }
+    if mounted.kind == .hostedView {
+      pendingHostedSyncs.append((id, nil))
+    }
     for childID in mounted.children {
       removeSubtree(childID, emitRemove: false, into: &mutations, stats: &stats)
     }
@@ -358,6 +428,10 @@ final class NativeTreeSession {
     old.key = new.key
     old.handlers = new.handlers
     old.virtualListSource = new.virtualListSource
+    if new.kind == .hostedView {
+      old.hostedAdapter = new.hostedAdapter
+      pendingHostedSyncs.append((oldID, new.hostedAdapter))
+    }
 
     let changed = new.props.changedFields(from: old.props)
     if !changed.isEmpty {

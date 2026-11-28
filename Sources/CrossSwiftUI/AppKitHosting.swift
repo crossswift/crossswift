@@ -189,7 +189,9 @@ extension SwiftUIRuntime.Image {
         return
       }
       #if os(Windows)
-        if let mem = nsImage._ensureMemoryImageKey() {
+        let reqBackend = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
+        let usingWinUI3 = reqBackend == "winui3" || (reqBackend == nil && WinUIBackend.isAvailable)
+        if !usingWinUI3, let mem = nsImage._ensureMemoryImageKey() {
           if mem.isNew, let data = nsImage.imageData {
             data.withUnsafeBytes { raw in
               if let ptr = raw.bindMemory(to: UInt8.self).baseAddress {
@@ -648,6 +650,8 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
 
   #if os(Windows)
     internal private(set) var backend: WindowsDrawingBackend?
+    internal private(set) var winuiBackend: WinUIBackend?
+    public private(set) var nativeRenderer: NativeRenderer?
     private var keyWindowObserver: NSObjectProtocol?
     private var isApplyingWindowResize = false
     private var isCommittingPendingWindowBounds = false
@@ -658,6 +662,11 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     private weak var retainedWindow: NSWindow?
     private var lastRenderedToolbarSelection: NSToolbarItem.Identifier?
     private var lastSyncedDarkMode: Bool?
+
+    private static var prefersWinUI3Backend: Bool {
+      let req = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
+      return req == "winui3" || (req == nil && WinUIBackend.isAvailable)
+    }
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
     private var backend: LinuxDrawingBackend?
   #else
@@ -790,12 +799,20 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     super.layout()
     guard !isFlushingLayout else { return }
     if renderer?.isRendering == true { return }
+    #if os(Windows)
+      if nativeRenderer?.isRenderingNow == true { return }
+    #endif
     isFlushingLayout = true
     defer { isFlushingLayout = false }
     ActiveHostingContext.currentHostingView = self
     defer { ActiveHostingContext.currentHostingView = nil }
     renderer?.renderIfNeeded()
     #if os(Windows)
+      if let nativeRenderer {
+        nativeRenderer.renderIfNeeded()
+        winuiBackend?.syncSize()
+        return
+      }
       if !isApplyingWindowResize && pendingWindowBoundsCommit == nil {
         backend?.flushSyncPaint()
       }
@@ -820,6 +837,13 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
 
   open override func flushNativeWindowPaint() {
     #if os(Windows)
+      if let nativeRenderer {
+        ActiveHostingContext.currentHostingView = self
+        defer { ActiveHostingContext.currentHostingView = nil }
+        nativeRenderer.renderIfNeeded()
+        winuiBackend?.syncSize()
+        return
+      }
       if !isApplyingWindowResize && pendingWindowBoundsCommit == nil {
         ActiveHostingContext.currentHostingView = self
         defer { ActiveHostingContext.currentHostingView = nil }
@@ -847,6 +871,26 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     commitNativeBounds: @escaping () -> Void
   ) -> Bool {
     #if os(Windows)
+      if let winuiBackend {
+        if superview === window?.contentView, superview !== self {
+          superview?.frame = NSRect(origin: .zero, size: contentSize)
+        }
+        self.frame = NSRect(origin: .zero, size: contentSize)
+        commitNativeBounds()
+        winuiBackend.syncSize()
+        nativeRenderer?.resize(
+          to: SwiftUIRuntime.Size(
+            width: Double(max(1, contentSize.width)),
+            height: Double(max(1, contentSize.height))
+          )
+        )
+        if display {
+          ActiveHostingContext.currentHostingView = self
+          nativeRenderer?.renderIfNeeded()
+          ActiveHostingContext.currentHostingView = nil
+        }
+        return true
+      }
       guard let renderer, let backend, ownedNativeView != nil else { return false }
       let w = Double(max(1, contentSize.width))
       let h = Double(max(1, contentSize.height))
@@ -920,6 +964,15 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   open override func viewDidChangeFrameSize(from oldSize: NSSize) {
     super.viewDidChangeFrameSize(from: oldSize)
     guard frame.width > 0 && frame.height > 0 else { return }
+    #if os(Windows)
+      if let winuiBackend {
+        winuiBackend.syncSize()
+        nativeRenderer?.resize(
+          to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
+        )
+        return
+      }
+    #endif
     renderer?.resize(to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height)))
   }
 
@@ -927,6 +980,9 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     super.viewDidChangeEffectiveAppearance()
     syncAppearanceAndBackground()
     renderer?.setNeedsRender()
+    #if os(Windows)
+      nativeRenderer?.setNeedsRender()
+    #endif
   }
 
   private func syncAppearanceAndBackground() {
@@ -934,10 +990,24 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     let isDark = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     #if os(Windows)
       lastSyncedDarkMode = isDark
+      let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
+      if let winuiBackend {
+        winuiBackend.environmentTransform = { env in
+          env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
+        }
+        winuiBackend.setColorScheme(isDark ? .dark : .light)
+        if !win.isOpaque || bg.a < 0.05 {
+          winuiBackend.setBackgroundColor(nil)
+        } else {
+          winuiBackend.setBackgroundColor(SwiftUIRuntime.Color(
+            red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
+          ))
+        }
+        return
+      }
       backend?.environmentTransform = { env in
         env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
       }
-      let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
       let isFrameless = !win.styleMask.contains(.titled)
       if !win.isOpaque || bg.a < 0.05 {
         // Transparent borderless panels clear to per-pixel alpha=0 so outer margins stay hollow
@@ -973,7 +1043,11 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       }
       return
     #else
-    guard renderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+    #if os(Windows)
+      guard renderer == nil && nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+    #else
+      guard renderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+    #endif
     let initialSize = frame.width > 0 && frame.height > 0 ? frame.size : win.contentLayoutRect.size
     let w = Double(max(1, initialSize.width))
     let h = Double(max(1, initialSize.height))
@@ -1027,6 +1101,50 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
 
     #if os(Windows)
       WindowsDrawingBackend.prepareApplication()
+      if Self.prefersWinUI3Backend,
+        let createdWinUI = WinUIBackend(view: targetView, window: nativeWin, isWindowContent: isDirectWindowContent)
+      {
+        self.winuiBackend = createdWinUI
+        syncAppearanceAndBackground()
+        createdWinUI.onPreKeyDown = { [weak self] vk, modifiers in
+          guard let self, let nsWin = self.window else { return false }
+          ActiveHostingContext.currentHostingView = self
+          defer { ActiveHostingContext.currentHostingView = nil }
+          if self.forwardToNSWindowIfIntercepted(
+            nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
+          ) {
+            return true
+          }
+          if let press = Self.keyPress(forWin32VK: vk, modifiers: modifiers) {
+            if modifiers.contains(.control) && !modifiers.contains(.command) {
+              var cmdMods = modifiers
+              cmdMods.remove(.control)
+              cmdMods.insert(.command)
+              let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
+              if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
+            }
+            if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
+          }
+          return false
+        }
+        ActiveHostingContext.currentHostingView = self
+        let createdNative = NativeRenderer(
+          backend: createdWinUI,
+          root: AnyView(HostingScopeView(host: self, content: rootView))
+        )
+        self.nativeRenderer = createdNative
+        createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+        createdNative.mount()
+        createdWinUI.syncSize()
+        lastRenderedToolbarSelection = win.toolbar?._effectiveSelectedItemIdentifier
+        lastSyncedDarkMode = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        win.toolbar?.onSelectionChanged = { [weak self, weak createdNative, weak win] in
+          self?.lastRenderedToolbarSelection = win?.toolbar?._effectiveSelectedItemIdentifier
+          createdNative?.setNeedsRender()
+        }
+        ActiveHostingContext.currentHostingView = nil
+        return
+      }
       guard let createdBackend = WindowsDrawingBackend(view: targetView, window: nativeWin, schedulesUpdates: true) else {
         return
       }
@@ -1195,6 +1313,18 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       }
       return
     #endif
+    #if os(Windows)
+      if let nativeRenderer {
+        if forceRemount {
+          ActiveHostingContext.currentHostingView = self
+          nativeRenderer.setRoot(AnyView(HostingScopeView(host: self, content: rootView)))
+          ActiveHostingContext.currentHostingView = nil
+        } else {
+          nativeRenderer.setNeedsRender()
+        }
+        return
+      }
+    #endif
     guard renderer != nil else {
       attachIfPossible()
       return
@@ -1213,6 +1343,9 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         NotificationCenter.default.removeObserver(obs)
         keyWindowObserver = nil
       }
+      nativeRenderer?.unmount()
+      nativeRenderer = nil
+      winuiBackend = nil
       if usesRetainedChildSurface, let nv = ownedNativeView {
         _ = retainedWindow?.nativeWindow?.contentView?.removeSubview(nv)
         ownedNativeView = nil
@@ -1225,6 +1358,33 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     ActiveHostingContext.mountsByHost.removeValue(forKey: ObjectIdentifier(self))
     renderer = nil
     backend = nil
+  }
+
+  private static func keyPress(forWin32VK value: Int, modifiers: EventModifiers) -> KeyPress? {
+    let key: KeyEquivalent
+    let chars: String
+    switch value {
+    case 0x0D: key = .return; chars = "\r"
+    case 0x1B: key = .escape; chars = "\u{1B}"
+    case 0x09: key = .tab; chars = "\t"
+    case 0x20: key = .space; chars = " "
+    case 0x08: key = .delete; chars = "\u{7F}"
+    case 0x2E: key = .deleteForward; chars = "\u{F728}"
+    case 0x26: key = .upArrow; chars = "\u{F700}"
+    case 0x28: key = .downArrow; chars = "\u{F701}"
+    case 0x25: key = .leftArrow; chars = "\u{F702}"
+    case 0x27: key = .rightArrow; chars = "\u{F703}"
+    case 0x24: key = .home; chars = "\u{F729}"
+    case 0x23: key = .end; chars = "\u{F72B}"
+    case 0x21: key = .pageUp; chars = "\u{F72C}"
+    case 0x22: key = .pageDown; chars = "\u{F72D}"
+    default:
+      let s = keyCharacter(forWin32VK: value)
+      guard let ch = s.first else { return nil }
+      key = KeyEquivalent(ch)
+      chars = s
+    }
+    return KeyPress(key: key, characters: chars, modifiers: modifiers)
   }
 
   internal static func keyCharacter(forWin32VK value: Int) -> String {

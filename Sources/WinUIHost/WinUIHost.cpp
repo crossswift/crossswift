@@ -1,5 +1,7 @@
 #include "pch.h"
 #include "SwiftUIWinUI.h"
+#include <dwmapi.h>
+#pragma comment(lib, "dwmapi.lib")
 
 namespace wf = winrt::Windows::Foundation;
 namespace wfc = winrt::Windows::Foundation::Collections;
@@ -20,11 +22,29 @@ namespace muxti = winrt::Microsoft::UI::Xaml::XamlTypeInfo;
 
 namespace {
 
+struct HostXamlApplication
+    : mux::ApplicationT<HostXamlApplication, muxmk::IXamlMetadataProvider> {
+  muxti::XamlControlsXamlMetaDataProvider provider;
+
+  HostXamlApplication() = default;
+
+  muxmk::IXamlType GetXamlType(winrt::Windows::UI::Xaml::Interop::TypeName const &type) {
+    return provider.GetXamlType(type);
+  }
+  muxmk::IXamlType GetXamlType(winrt::hstring const &fullName) {
+    return provider.GetXamlType(fullName);
+  }
+  winrt::com_array<muxmk::XmlnsDefinition> GetXmlnsDefinitions() {
+    return provider.GetXmlnsDefinitions();
+  }
+};
+
 std::string g_last_error;
 bool g_bootstrapped = false;
 bool g_mdd_initialized = false;
 bool g_debug = false;
 muid::DispatcherQueueController g_dispatcher_controller{nullptr};
+winrt::com_ptr<HostXamlApplication> g_xaml_app;
 muxh::WindowsXamlManager g_xaml_manager{nullptr};
 
 void DebugLog(const char *step) {
@@ -179,6 +199,7 @@ struct SuiWinUIHost {
   std::unordered_map<uint32_t, std::unique_ptr<NodeRecord>> nodes;
   std::unordered_map<uint32_t, std::unique_ptr<VirtualListState>> virtual_lists;
   uint32_t root_node_id = 0;
+  bool is_dark = false;
 
   NodeRecord *FindNode(uint32_t id);
   mux::UIElement OuterElement(uint32_t id);
@@ -252,6 +273,9 @@ struct NodeRecord {
   int32_t scroll_axes = 2; // 1=horizontal, 2=vertical
   bool updating_from_swift = false;
   bool is_styled_button = false;
+  bool is_plain_text_field = false;
+  bool is_capsule_radius = false;
+  bool has_capsule_size_wired = false;
   bool has_tap_wired = false;
   bool has_hover_wired = false;
   bool has_chrome = false;
@@ -272,10 +296,12 @@ bool NodeWantsFillWidth(SuiWinUIHost *host, const NodeRecord *n, int depth = 0) 
     auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
     return !p || p->kind == SUI_WINUI_NODE_HSTACK;
   }
-  if (depth < 4 && (n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_CONTAINER)) {
+  if (depth < 16 && (n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_VSTACK ||
+                     n->kind == SUI_WINUI_NODE_ZSTACK || n->kind == SUI_WINUI_NODE_CONTAINER)) {
     for (uint32_t cid : n->children) {
       auto *c = host->FindNode(cid);
-      if (c && c->kind == SUI_WINUI_NODE_SPACER && n->kind == SUI_WINUI_NODE_VSTACK) continue;
+      if (c && c->kind == SUI_WINUI_NODE_SPACER &&
+          (n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_ZSTACK)) continue;
       if (NodeWantsFillWidth(host, c, depth + 1)) return true;
     }
   }
@@ -293,10 +319,12 @@ bool NodeWantsFillHeight(SuiWinUIHost *host, const NodeRecord *n, int depth = 0)
     auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
     return !p || p->kind == SUI_WINUI_NODE_VSTACK;
   }
-  if (depth < 4 && (n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_CONTAINER)) {
+  if (depth < 16 && (n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_HSTACK ||
+                     n->kind == SUI_WINUI_NODE_ZSTACK || n->kind == SUI_WINUI_NODE_CONTAINER)) {
     for (uint32_t cid : n->children) {
       auto *c = host->FindNode(cid);
-      if (c && c->kind == SUI_WINUI_NODE_SPACER && n->kind == SUI_WINUI_NODE_HSTACK) continue;
+      if (c && c->kind == SUI_WINUI_NODE_SPACER &&
+          (n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_ZSTACK)) continue;
       if (NodeWantsFillHeight(host, c, depth + 1)) return true;
     }
   }
@@ -360,8 +388,8 @@ void SyncParentLayout(SuiWinUIHost *host, NodeRecord *parent) {
     for (uint32_t cid : parent->children) {
       if (auto *child = host->FindNode(cid)) {
         if (auto fe = child->Outer().try_as<mux::FrameworkElement>()) {
-          const bool sh = !child->has_explicit_width && child->fill_width;
-          const bool sv = !child->has_explicit_height && child->fill_height;
+          const bool sh = NodeWantsFillWidth(host, child);
+          const bool sv = NodeWantsFillHeight(host, child);
           fe.HorizontalAlignment(MapHAlign(parent->h_align, sh));
           fe.VerticalAlignment(MapVAlign(parent->v_align, sv));
         }
@@ -471,6 +499,42 @@ void EnsureChromeBorder(SuiWinUIHost *host, NodeRecord *node) {
   if (host->root_node_id == node->id && host->root_container) {
     host->root_container.Children().Clear();
     host->root_container.Children().Append(wrapper);
+  }
+}
+
+void ApplyPlainTextFieldStyle(muxc::Control const &ctrl) {
+  auto transparent = muxm::SolidColorBrush(wui::Colors::Transparent());
+  auto zero_thick = mux::ThicknessHelper::FromUniformLength(0);
+  ctrl.Background(transparent);
+  ctrl.BorderBrush(transparent);
+  ctrl.BorderThickness(zero_thick);
+  ctrl.Padding(zero_thick);
+  ctrl.MinWidth(0);
+  ctrl.MinHeight(0);
+  ctrl.VerticalContentAlignment(mux::VerticalAlignment::Center);
+  ctrl.UseSystemFocusVisuals(false);
+  ctrl.FocusVisualPrimaryThickness(zero_thick);
+  ctrl.FocusVisualSecondaryThickness(zero_thick);
+  try {
+    auto res = ctrl.Resources();
+    const wchar_t *brush_keys[] = {
+        L"TextControlBackground",
+        L"TextControlBackgroundPointerOver",
+        L"TextControlBackgroundFocused",
+        L"TextControlBackgroundDisabled",
+        L"TextControlBorderBrush",
+        L"TextControlBorderBrushPointerOver",
+        L"TextControlBorderBrushFocused",
+        L"TextControlBorderBrushDisabled",
+        L"TextControlElevationBorderBrush",
+        L"TextControlElevationBorderBrushFocused",
+    };
+    for (const wchar_t *key : brush_keys) {
+      res.Insert(winrt::box_value(key), transparent);
+    }
+    res.Insert(winrt::box_value(L"TextControlBorderThemeThickness"), winrt::box_value(zero_thick));
+    res.Insert(winrt::box_value(L"TextControlBorderThemeThicknessFocused"), winrt::box_value(zero_thick));
+  } catch (...) {
   }
 }
 
@@ -691,8 +755,22 @@ WINUI_EXPORT int32_t winui_impl_bootstrap(void) {
       g_dispatcher_controller = muid::DispatcherQueueController::CreateOnCurrentThread();
       DebugLog("bootstrap: DispatcherQueueController created");
     }
+    try {
+      g_xaml_app = winrt::make_self<HostXamlApplication>();
+      DebugLog("bootstrap: HostXamlApplication created");
+    } catch (winrt::hresult_error const &e) {
+      DebugLog(("bootstrap: HostXamlApplication skipped: " + HStringToUtf8(e.message())).c_str());
+    }
     g_xaml_manager = muxh::WindowsXamlManager::InitializeForCurrentThread();
     DebugLog("bootstrap: WindowsXamlManager ok");
+    if (g_xaml_app) {
+      try {
+        g_xaml_app->Resources().MergedDictionaries().Append(muxc::XamlControlsResources());
+        DebugLog("bootstrap: XamlControlsResources merged into Application ok");
+      } catch (winrt::hresult_error const &e) {
+        DebugLog(("bootstrap: XamlControlsResources merge skipped: " + HStringToUtf8(e.message())).c_str());
+      }
+    }
     g_bootstrapped = true;
     g_last_error.clear();
     return 1;
@@ -722,6 +800,63 @@ WINUI_EXPORT void winui_impl_shutdown(void) {
   g_bootstrapped = false;
 }
 
+void EnsureDirectCompositionHwnd(HWND hwnd, bool frameless_rounded, bool is_dark) {
+  if (!hwnd || !IsWindow(hwnd)) return;
+  bool style_changed = false;
+  LONG_PTR st = GetWindowLongPtrW(hwnd, GWL_STYLE);
+  if (!(st & WS_CLIPCHILDREN)) {
+    SetWindowLongPtrW(hwnd, GWL_STYLE, st | WS_CLIPCHILDREN);
+    style_changed = true;
+  }
+  LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  if (ex & WS_EX_LAYERED) {
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
+    style_changed = true;
+    DebugLog("hwnd: stripped WS_EX_LAYERED for DirectComposition");
+  }
+  if (style_changed) {
+    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+  }
+  // Disable any ACCENT_ENABLE_TRANSPARENTGRADIENT (alpha=0) previously set by nativeapi
+  // for legacy GDI+ layered rendering, which would otherwise make DirectComposition invisible.
+  struct AccentPolicy { int AccentState; int AccentFlags; uint32_t GradientColor; int AnimationId; };
+  struct WindowCompAttrData { int Attribute; void *Data; size_t SizeOfData; };
+  using FnSetWCA = BOOL(WINAPI *)(HWND, WindowCompAttrData *);
+  if (auto hUser = GetModuleHandleW(L"user32.dll")) {
+    if (auto fn = reinterpret_cast<FnSetWCA>(GetProcAddress(hUser, "SetWindowCompositionAttribute"))) {
+      AccentPolicy ap{0 /* ACCENT_DISABLED */, 0, 0, 0};
+      WindowCompAttrData data{19 /* WCA_ACCENT_POLICY */, &ap, sizeof(ap)};
+      fn(hwnd, &data);
+    }
+  }
+  BOOL dark_val = is_dark ? TRUE : FALSE;
+  DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark_val, sizeof(dark_val));
+  if (frameless_rounded) {
+    MARGINS m{0, 0, 0, 0};
+    DwmExtendFrameIntoClientArea(hwnd, &m);
+    DWORD corner = 2; /* DWMWCP_ROUND */
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &corner, sizeof(corner));
+    COLORREF border_col = is_dark ? RGB(58, 58, 64) : RGB(212, 212, 218);
+    DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &border_col, sizeof(border_col));
+  }
+}
+
+void RaiseSiteBridgeToTop(SuiWinUIHost *host) {
+  if (!host || !host->xaml_source) return;
+  try {
+    auto bridge = host->xaml_source.SiteBridge();
+    if (!bridge) return;
+    bridge.Show();
+    HWND bridge_hwnd = mui::GetWindowFromWindowId(bridge.WindowId());
+    if (bridge_hwnd && IsWindow(bridge_hwnd)) {
+      SetWindowPos(bridge_hwnd, HWND_TOP, 0, 0, 0, 0,
+                   SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    }
+  } catch (...) {
+  }
+}
+
 WINUI_EXPORT SuiWinUIHost *winui_impl_host_create(
     void *hwnd_ptr,
     const SuiWinUICallbacks *callbacks,
@@ -736,6 +871,7 @@ WINUI_EXPORT SuiWinUIHost *winui_impl_host_create(
     if (callbacks) host->callbacks = *callbacks;
     host->context = context;
 
+    EnsureDirectCompositionHwnd(host->hwnd, false, false);
     auto window_id = mui::GetWindowIdFromWindow(host->hwnd);
     DebugLog("host_create: creating DesktopWindowXamlSource");
     host->xaml_source = muxh::DesktopWindowXamlSource();
@@ -746,18 +882,29 @@ WINUI_EXPORT SuiWinUIHost *winui_impl_host_create(
     muxc::Grid root_grid;
     root_grid.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
     root_grid.VerticalAlignment(mux::VerticalAlignment::Stretch);
-    DebugLog("host_create: attaching XamlControlsResources");
-    try {
-      muxc::XamlControlsResources controls_res;
-      root_grid.Resources().MergedDictionaries().Append(controls_res);
-      DebugLog("host_create: XamlControlsResources ok");
-    } catch (...) {
-      DebugLog("host_create: XamlControlsResources skipped");
-    }
     host->root_container = root_grid;
+    SuiWinUIHost *host_raw = host.get();
+    root_grid.PreviewKeyDown([host_raw](wf::IInspectable const &, muxi::KeyRoutedEventArgs const &args) {
+      if (!host_raw || !host_raw->callbacks.on_key_down) return;
+      int32_t vk = static_cast<int32_t>(args.Key());
+      int32_t mods = 0;
+      if (GetKeyState(VK_SHIFT) & 0x8000) mods |= 1;
+      if (GetKeyState(VK_CONTROL) & 0x8000) mods |= 2;
+      if (GetKeyState(VK_MENU) & 0x8000) mods |= 4;
+      if ((GetKeyState(VK_LWIN) & 0x8000) || (GetKeyState(VK_RWIN) & 0x8000)) mods |= 8;
+      if (host_raw->callbacks.on_key_down(host_raw->context, vk, mods) != 0) {
+        args.Handled(true);
+      }
+    });
     DebugLog("host_create: setting xaml_source.Content");
     host->xaml_source.Content(root_grid);
-    DebugLog("host_create: Content ok");
+    if (g_debug) {
+      char buf[128];
+      snprintf(buf, sizeof(buf), "host_create: Content ok xr=%d loaded=%d",
+               root_grid.XamlRoot() != nullptr ? 1 : 0,
+               root_grid.IsLoaded() ? 1 : 0);
+      DebugLog(buf);
+    }
 
     RECT rc{};
     if (GetClientRect(host->hwnd, &rc)) {
@@ -779,6 +926,7 @@ WINUI_EXPORT SuiWinUIHost *winui_impl_host_create(
 
 WINUI_EXPORT void winui_impl_host_destroy(SuiWinUIHost *host) {
   if (!host) return;
+  DebugLog("host_destroy: enter");
   try {
     for (auto &kv : host->virtual_lists) {
       if (kv.second->repeater) {
@@ -813,6 +961,42 @@ WINUI_EXPORT void winui_impl_host_resize(SuiWinUIHost *host, int32_t width_px, i
     winrt::Windows::Graphics::RectInt32 rect{
         0, 0, std::max<int32_t>(1, w), std::max<int32_t>(1, h)};
     host->xaml_source.SiteBridge().MoveAndResize(rect);
+    EnsureDirectCompositionHwnd(host->hwnd, true, host->is_dark);
+    RaiseSiteBridgeToTop(host);
+    if (host->root_container) host->root_container.UpdateLayout();
+    if (g_debug) {
+      LONG_PTR st = host->hwnd ? GetWindowLongPtrW(host->hwnd, GWL_STYLE) : 0;
+      LONG_PTR ex = host->hwnd ? GetWindowLongPtrW(host->hwnd, GWL_EXSTYLE) : 0;
+      HWND bh = nullptr;
+      RECT brc{};
+      BOOL bvis = FALSE;
+      if (auto br = host->xaml_source.SiteBridge()) {
+        bh = mui::GetWindowFromWindowId(br.WindowId());
+        if (bh) {
+          bvis = IsWindowVisible(bh);
+          GetWindowRect(bh, &brc);
+        }
+      }
+      char buf[320];
+      float site_w = -1, site_h = -1;
+      bool site_vis = false;
+      if (auto br = host->xaml_source.SiteBridge()) {
+        auto sz = br.SiteView().ActualSize();
+        site_w = sz.x;
+        site_h = sz.y;
+        site_vis = br.IsVisible();
+      }
+      snprintf(buf, sizeof(buf),
+               "host_resize: %dx%d nodes=%zu root=%u xr=%d loaded=%d vis=%d siteVis=%d site=%.0fx%.0f actual=%.0fx%.0f",
+               rect.Width, rect.Height, host->nodes.size(), host->root_node_id,
+               (host->root_container && host->root_container.XamlRoot() != nullptr) ? 1 : 0,
+               (host->root_container && host->root_container.IsLoaded()) ? 1 : 0,
+               static_cast<int>(bvis),
+               site_vis ? 1 : 0, site_w, site_h,
+               host->root_container ? host->root_container.ActualWidth() : -1.0,
+               host->root_container ? host->root_container.ActualHeight() : -1.0);
+      DebugLog(buf);
+    }
   } catch (...) {
   }
 }
@@ -829,6 +1013,12 @@ WINUI_EXPORT void winui_impl_host_set_root(SuiWinUIHost *host, uint32_t root_nod
         fe.VerticalAlignment(mux::VerticalAlignment::Stretch);
       }
       host->root_container.Children().Append(el);
+      if (g_debug) {
+        char buf[96];
+        snprintf(buf, sizeof(buf), "host_set_root(%u): xr=%d",
+                 root_node_id, host->root_container.XamlRoot() != nullptr ? 1 : 0);
+        DebugLog(buf);
+      }
     }
   } catch (...) {
   }
@@ -837,12 +1027,34 @@ WINUI_EXPORT void winui_impl_host_set_root(SuiWinUIHost *host, uint32_t root_nod
 WINUI_EXPORT void winui_impl_host_set_theme(SuiWinUIHost *host, int32_t is_dark) {
   if (!host || !host->root_container) return;
   try {
+    host->is_dark = (is_dark > 0);
     if (is_dark < 0) {
       host->root_container.RequestedTheme(mux::ElementTheme::Default);
     } else if (is_dark > 0) {
       host->root_container.RequestedTheme(mux::ElementTheme::Dark);
     } else {
       host->root_container.RequestedTheme(mux::ElementTheme::Light);
+    }
+  } catch (...) {
+  }
+}
+
+WINUI_EXPORT void winui_impl_host_set_background(SuiWinUIHost *host, int32_t has_bg, uint32_t argb) {
+  if (!host || !host->root_container) return;
+  try {
+    if (g_debug) {
+      char buf[96];
+      snprintf(buf, sizeof(buf), "host_set_bg(%d): before xr=%d",
+               has_bg, host->root_container.XamlRoot() != nullptr ? 1 : 0);
+      DebugLog(buf);
+    }
+    if (has_bg) {
+      EnsureDirectCompositionHwnd(host->hwnd, false, host->is_dark);
+      host->root_container.Background(ArgbToBrush(argb));
+    } else {
+      EnsureDirectCompositionHwnd(host->hwnd, true, host->is_dark);
+      host->root_container.Background(
+          ArgbToBrush(host->is_dark ? 0xFF1C1C1Eu : 0xFFF5F5F7u));
     }
   } catch (...) {
   }
@@ -1101,8 +1313,10 @@ WINUI_EXPORT void winui_impl_node_insert(
       cc.Content(child_el);
     }
     SyncParentLayout(host, parent);
-    if (parent->parent_id != 0) {
-      SyncParentLayout(host, host->FindNode(parent->parent_id));
+    NodeRecord *anc = parent->parent_id ? host->FindNode(parent->parent_id) : nullptr;
+    for (int up = 0; up < 16 && anc; ++up) {
+      SyncParentLayout(host, anc);
+      anc = anc->parent_id ? host->FindNode(anc->parent_id) : nullptr;
     }
   } catch (winrt::hresult_error const &e) {
     SetLastErrorMessage("node_insert failed: " + HStringToUtf8(e.message()));
@@ -1233,10 +1447,38 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       }
       if (auto pb = node->control.try_as<muxc::PasswordBox>()) {
         pb.PlaceholderText(Utf8ToHString(props->placeholder));
+        pb.VerticalContentAlignment(mux::VerticalAlignment::Center);
+        if (props->plain_text_field && !node->is_plain_text_field) {
+          node->is_plain_text_field = true;
+          ApplyPlainTextFieldStyle(pb);
+        }
+        if (props->focus_requested) {
+          if (pb.IsLoaded()) {
+            pb.Focus(mux::FocusState::Programmatic);
+          } else {
+            pb.Loaded([pb](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+              pb.Focus(mux::FocusState::Programmatic);
+            });
+          }
+        }
       } else if (auto box = node->control.try_as<muxc::TextBox>()) {
         box.PlaceholderText(Utf8ToHString(props->placeholder));
         box.AcceptsReturn(props->multiline != 0);
         box.TextWrapping(props->multiline ? mux::TextWrapping::Wrap : mux::TextWrapping::NoWrap);
+        box.VerticalContentAlignment(mux::VerticalAlignment::Center);
+        if (props->plain_text_field && !node->is_plain_text_field) {
+          node->is_plain_text_field = true;
+          ApplyPlainTextFieldStyle(box);
+        }
+        if (props->focus_requested) {
+          if (box.IsLoaded()) {
+            box.Focus(mux::FocusState::Programmatic);
+          } else {
+            box.Loaded([box](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+              box.Focus(mux::FocusState::Programmatic);
+            });
+          }
+        }
       }
     }
 
@@ -1296,10 +1538,25 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     // Border & CornerRadius
     if (mask & (SUI_WINUI_PROP_BORDER | SUI_WINUI_PROP_CORNER_RADIUS)) {
       stage = "border";
-      const double safe_radius =
-          (std::isfinite(props->corner_radius) && props->corner_radius > 0)
-              ? std::min(props->corner_radius, 9999.0)
-              : 0.0;
+      const bool is_capsule =
+          (std::isinf(props->corner_radius) && props->corner_radius > 0) ||
+          (std::isfinite(props->corner_radius) && props->corner_radius >= 9000.0);
+      node->is_capsule_radius = is_capsule;
+      double safe_radius = 0.0;
+      if (is_capsule) {
+        if (props->width > 0 && std::isfinite(props->width) &&
+            props->height > 0 && std::isfinite(props->height)) {
+          safe_radius = std::min(props->width, props->height) * 0.5;
+        } else if (props->height > 0 && std::isfinite(props->height)) {
+          safe_radius = props->height * 0.5;
+        } else if (props->width > 0 && std::isfinite(props->width)) {
+          safe_radius = props->width * 0.5;
+        } else {
+          safe_radius = 24.0;
+        }
+      } else if (std::isfinite(props->corner_radius) && props->corner_radius > 0) {
+        safe_radius = props->corner_radius;
+      }
       const double safe_border_w =
           (std::isfinite(props->border_width) && props->border_width > 0)
               ? props->border_width
@@ -1313,6 +1570,16 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           chrome.BorderThickness(mux::ThicknessHelper::FromUniformLength(0));
         }
         chrome.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(safe_radius));
+        if (is_capsule && !node->has_capsule_size_wired) {
+          node->has_capsule_size_wired = true;
+          chrome.SizeChanged([chrome, node](wf::IInspectable const &, mux::SizeChangedEventArgs const &e) {
+            if (!node->is_capsule_radius) return;
+            double r = std::min(e.NewSize().Width, e.NewSize().Height) * 0.5;
+            if (std::isfinite(r) && r >= 0.0) {
+              chrome.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(r));
+            }
+          });
+        }
       } else if (auto ctrl = node->control.try_as<muxc::Control>()) {
         if (safe_radius > 0) {
           ctrl.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(safe_radius));
@@ -1339,10 +1606,14 @@ WINUI_EXPORT void winui_impl_node_apply_props(
 
     // Padding & Margin
     if (mask & SUI_WINUI_PROP_PADDING) {
+      auto safe_pad = [](double v) { return (std::isfinite(v) && v > 0.0) ? v : 0.0; };
+      auto safe_mar = [](double v) { return std::isfinite(v) ? v : 0.0; };
       auto pad = mux::ThicknessHelper::FromLengths(
-          props->pad_leading, props->pad_top, props->pad_trailing, props->pad_bottom);
+          safe_pad(props->pad_leading), safe_pad(props->pad_top),
+          safe_pad(props->pad_trailing), safe_pad(props->pad_bottom));
       auto margin = mux::ThicknessHelper::FromLengths(
-          props->margin_leading, props->margin_top, props->margin_trailing, props->margin_bottom);
+          safe_mar(props->margin_leading), safe_mar(props->margin_top),
+          safe_mar(props->margin_trailing), safe_mar(props->margin_bottom));
       if (chrome) {
         chrome.Padding(pad);
       } else if (auto grid = node->control.try_as<muxc::Grid>()) {
@@ -1401,6 +1672,17 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           ApplyFlatButtonStyle(btn);
         }
       }
+      if (outer_fe) {
+        if ((std::isfinite(props->offset_x) && props->offset_x != 0.0) ||
+            (std::isfinite(props->offset_y) && props->offset_y != 0.0)) {
+          muxm::TranslateTransform tt;
+          tt.X(std::isfinite(props->offset_x) ? props->offset_x : 0.0);
+          tt.Y(std::isfinite(props->offset_y) ? props->offset_y : 0.0);
+          outer_fe.RenderTransform(tt);
+        } else if (outer_fe.RenderTransform()) {
+          outer_fe.RenderTransform(nullptr);
+        }
+      }
       layout_dirty = true;
     }
 
@@ -1427,13 +1709,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         outer_fe.VerticalAlignment(mux::VerticalAlignment::Stretch);
       }
       SyncParentLayout(host, node);
-      if (node->parent_id != 0) {
-        if (auto *parent = host->FindNode(node->parent_id)) {
-          SyncParentLayout(host, parent);
-          if (parent->parent_id != 0) {
-            SyncParentLayout(host, host->FindNode(parent->parent_id));
-          }
-        }
+      NodeRecord *anc = node->parent_id ? host->FindNode(node->parent_id) : nullptr;
+      for (int up = 0; up < 16 && anc; ++up) {
+        SyncParentLayout(host, anc);
+        anc = anc->parent_id ? host->FindNode(anc->parent_id) : nullptr;
       }
     }
 
@@ -1543,7 +1822,18 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         img.Stretch(props->aspect_fit ? muxm::Stretch::Uniform : muxm::Stretch::UniformToFill);
         if (props->image_path && *props->image_path) {
           try {
-            wf::Uri uri(Utf8ToHString(props->image_path));
+            std::string raw_path(props->image_path);
+            if (raw_path.find("://") == std::string::npos) {
+              for (char &ch : raw_path) {
+                if (ch == '\\') ch = '/';
+              }
+              if (!raw_path.empty() && raw_path[0] != '/') {
+                raw_path = "file:///" + raw_path;
+              } else {
+                raw_path = "file://" + raw_path;
+              }
+            }
+            wf::Uri uri(Utf8ToHString(raw_path.c_str()));
             img.Source(muxmi::BitmapImage(uri));
           } catch (...) {
           }
@@ -1624,6 +1914,10 @@ WINUI_EXPORT void winui_impl_scroll_to_offset(
 WINUI_EXPORT void winui_impl_host_commit(SuiWinUIHost *host) {
   if (!host || !host->root_container) return;
   try {
+    if (host->hwnd && (GetWindowLongPtrW(host->hwnd, GWL_EXSTYLE) & WS_EX_LAYERED)) {
+      EnsureDirectCompositionHwnd(host->hwnd, true, host->is_dark);
+    }
+    RaiseSiteBridgeToTop(host);
     host->root_container.UpdateLayout();
   } catch (...) {
   }

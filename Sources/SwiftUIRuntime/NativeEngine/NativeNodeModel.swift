@@ -120,6 +120,8 @@ public struct NativeNodeProps: Equatable {
   public var lineLimit: Int? = nil
   public var multiline: Bool = false
   public var secure: Bool = false
+  public var plainTextField: Bool = false
+  public var focusRequested: Bool = false
   public var isStyledButton: Bool = false
 
   // Colors & visual chrome
@@ -154,6 +156,8 @@ public struct NativeNodeProps: Equatable {
   public var horizontalAlignment: HorizontalAlignment = .center
   public var verticalAlignment: VerticalAlignment = .center
   public var alignment: Alignment = .center
+  public var offsetX: Double = 0
+  public var offsetY: Double = 0
   public var layoutPriority: Double = 0
   public var flex: Double = 0
   public var spacerMinLength: Double = 0
@@ -245,6 +249,8 @@ public struct NativeNodeProps: Equatable {
       || horizontalAlignment != other.horizontalAlignment
       || verticalAlignment != other.verticalAlignment
       || alignment != other.alignment
+      || offsetX != other.offsetX
+      || offsetY != other.offsetY
       || layoutPriority != other.layoutPriority
       || flex != other.flex
       || spacerMinLength != other.spacerMinLength
@@ -292,7 +298,9 @@ public struct NativeNodeProps: Equatable {
     if colorSchemeOverride != other.colorSchemeOverride {
       mask.insert(.colorScheme)
     }
-    if multiline != other.multiline || secure != other.secure {
+    if multiline != other.multiline || secure != other.secure
+      || plainTextField != other.plainTextField || focusRequested != other.focusRequested
+    {
       mask.insert(.textFieldFlags)
     }
     if pickerItems != other.pickerItems || selectedIndex != other.selectedIndex {
@@ -341,6 +349,7 @@ public protocol NativeNodeBackend: AnyObject {
   func requestRender(_ render: @escaping () -> Void) -> Bool
   func apply(_ mutations: [NativeMutation])
   func setColorScheme(_ scheme: ColorScheme?)
+  func syncHostedView(id: NativeNodeID, adapter: AnyObject?)
 
   var onTap: ((NativeNodeID) -> Void)? { get set }
   var onHover: ((NativeNodeID, Bool) -> Void)? { get set }
@@ -364,6 +373,7 @@ extension NativeNodeBackend {
   }
   public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
   public func setColorScheme(_ scheme: ColorScheme?) {}
+  public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {}
 }
 
 /// Headless retained-native backend for deterministic tests on all platforms.

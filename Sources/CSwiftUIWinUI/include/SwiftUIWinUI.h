@@ -72,6 +72,8 @@ typedef struct SuiWinUINodeProps {
   int32_t line_limit;       /* <=0 means unlimited */
   int32_t multiline;
   int32_t secure;
+  int32_t plain_text_field;
+  int32_t focus_requested;
   int32_t is_styled_button;
 
   int32_t has_foreground;
@@ -109,6 +111,8 @@ typedef struct SuiWinUINodeProps {
   double spacing;
   int32_t horizontal_alignment; /* 0=leading, 1=center, 2=trailing */
   int32_t vertical_alignment;   /* 0=top, 1=center, 2=bottom */
+  double offset_x;
+  double offset_y;
   double flex;
   double spacer_min_length;
 
@@ -170,6 +174,7 @@ typedef struct SuiWinUICallbacks {
   uint32_t (*on_bind_row)(void *ctx, uint32_t list_id, uint64_t slot_id, int32_t row_index);
   void (*on_recycle_row)(void *ctx, uint32_t list_id, uint64_t slot_id);
   void (*on_teardown_row)(void *ctx, uint32_t list_id, uint64_t slot_id);
+  int32_t (*on_key_down)(void *ctx, int32_t vk, int32_t modifiers);
 } SuiWinUICallbacks;
 
 /* Dynamic loader & lifecycle */
@@ -187,6 +192,7 @@ void sui_winui_host_destroy(SuiWinUIHost *host);
 void sui_winui_host_resize(SuiWinUIHost *host, int32_t width_px, int32_t height_px);
 void sui_winui_host_set_root(SuiWinUIHost *host, uint32_t root_node_id);
 void sui_winui_host_set_theme(SuiWinUIHost *host, int32_t is_dark);
+void sui_winui_host_set_background(SuiWinUIHost *host, int32_t has_bg, uint32_t argb);
 
 /* Retained WinUI 3 node operations */
 void sui_winui_node_create(SuiWinUIHost *host, uint32_t id, uint8_t kind);

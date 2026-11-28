@@ -1033,7 +1033,25 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
   var counterparts = PreviousChildren(previous)
   if element.kind == .layer {
     result.children = element.children.enumerated().map { index, child in
-      normalize(child, previous: counterparts.match(child, at: index))
+      if index == 1, child.kind == .fragment {
+        // An `.overlay` / `.background` ViewBuilder with multiple siblings (e.g. `ForEach`)
+        // stacks them on the Z axis, not vertically like a top-level fragment.
+        var flat: [Element] = []
+        for (ci, sub) in child.children.enumerated() {
+          let norm = normalize(sub, previous: counterparts.match(sub, at: ci))
+          switch norm.kind {
+          case .fragment: flat.append(contentsOf: norm.children)
+          case .empty: break
+          default: flat.append(norm)
+          }
+        }
+        if flat.isEmpty { return Element(kind: .empty) }
+        if flat.count == 1 { return flat[0] }
+        var zp = child.props
+        zp.alignment = element.props.alignment
+        return Element(kind: .zStack, props: zp, children: flat)
+      }
+      return normalize(child, previous: counterparts.match(child, at: index))
     }
     return result
   }
