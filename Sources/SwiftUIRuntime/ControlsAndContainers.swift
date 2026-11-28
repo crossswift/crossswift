@@ -1829,6 +1829,30 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
   var body: Never { fatalError() }
 
   func _makeElement(path: ViewPath) -> Element {
+    let spacing: Double
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    spacing = 20
+    #else
+    spacing = 2
+    #endif
+    if EnvironmentValues.current.usesNativeVirtualization, selection == nil {
+      let stackKey = AnyHashable(path)
+      let savedKey = EnvironmentValues.current.lazyStackKey
+      let savedCtx = EnvironmentValues.current.lazyContainerContext
+      EnvironmentValues.current.lazyStackKey = stackKey
+      EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
+        key: stackKey, axis: .verticalStack, spacing: spacing)
+      defer {
+        EnvironmentValues.current.lazyStackKey = savedKey
+        EnvironmentValues.current.lazyContainerContext = savedCtx
+      }
+      let root = _render(content, path: path)
+      var vp = NodeProps()
+      vp.spacing = spacing
+      vp.horizontalAlignment = .leading
+      vp.fillWidth = true
+      return Element(kind: .container(.vertical), props: vp, children: flattenChildren(root))
+    }
     var root = _render(content, path: path)
     let selectedTag = selection?.wrappedValue.map { AnyHashable($0) }
     func decorate(_ el: inout Element) {

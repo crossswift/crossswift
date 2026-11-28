@@ -1,0 +1,86 @@
+import Foundation
+
+private enum UsesNativeVirtualizationKey: EnvironmentKey {
+  static let defaultValue: Bool = false
+}
+
+private enum UsesNativeScrollKey: EnvironmentKey {
+  static let defaultValue: Bool = false
+}
+
+extension EnvironmentValues {
+  /// When true, `ForEach` inside `LazyVStack`/`LazyHStack`/`LazyVGrid`/`LazyHGrid`
+  /// emits a pull-based `.virtualList` data source instead of slicing rows in Swift.
+  public var usesNativeVirtualization: Bool {
+    get { self[UsesNativeVirtualizationKey.self] }
+    set { self[UsesNativeVirtualizationKey.self] = newValue }
+  }
+
+  /// When true, `ScrollView` delegates scrolling and wheel input directly to the
+  /// platform's native scroll container (`ScrollViewer` / `GtkScrolledWindow`).
+  public var usesNativeScroll: Bool {
+    get { self[UsesNativeScrollKey.self] }
+    set { self[UsesNativeScrollKey.self] = newValue }
+  }
+}
+
+/// Pull-based data source attached to `.virtualList` elements when native
+/// virtualization is enabled.
+///
+/// The native recycling container (`ItemsRepeater` on WinUI 3, `GtkListView` on
+/// GTK 4) owns the scroll viewport and recycles a small pool of row slots. Swift
+/// evaluates only the single row requested by `makeRowElement(at:path:)`.
+public final class NativeVirtualListSource {
+  public let key: AnyHashable
+  public let axis: Axis
+  public let spacing: Double
+  public let horizontalAlignment: HorizontalAlignment
+  public let verticalAlignment: VerticalAlignment
+  public let gridLanes: Int
+  public let count: Int
+  public let revision: UInt64
+
+  private let itemIDProvider: (Int) -> AnyHashable
+  private let rowBuilder: (Int, ViewPath) -> Element
+  let capturedEnvironment: EnvironmentValues
+
+  private static var nextRevision: UInt64 = 1
+
+  static func allocateRevision() -> UInt64 {
+    defer { nextRevision &+= 1 }
+    return nextRevision
+  }
+
+  init(
+    key: AnyHashable,
+    axis: Axis,
+    spacing: Double,
+    horizontalAlignment: HorizontalAlignment = .center,
+    verticalAlignment: VerticalAlignment = .center,
+    gridLanes: Int = 0,
+    count: Int,
+    capturedEnvironment: EnvironmentValues,
+    itemID: @escaping (Int) -> AnyHashable,
+    makeRowElement: @escaping (Int, ViewPath) -> Element
+  ) {
+    self.key = key
+    self.axis = axis
+    self.spacing = spacing
+    self.horizontalAlignment = horizontalAlignment
+    self.verticalAlignment = verticalAlignment
+    self.gridLanes = gridLanes
+    self.count = count
+    self.revision = Self.allocateRevision()
+    self.capturedEnvironment = capturedEnvironment
+    self.itemIDProvider = itemID
+    self.rowBuilder = makeRowElement
+  }
+
+  public func itemID(at index: Int) -> AnyHashable {
+    itemIDProvider(index)
+  }
+
+  func makeRowElement(at index: Int, path: ViewPath) -> Element {
+    rowBuilder(index, path)
+  }
+}

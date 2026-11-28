@@ -122,14 +122,22 @@ private final class DesktopSceneCoordinator {
   final class ManagedWindow {
     let id: String
     let window: NativeAPI.Window
-    let renderer: Renderer
+    let renderer: Renderer?
+    let nativeRenderer: NativeRenderer?
     let retainBackend: AnyObject
     var closeListener: ListenerId?
 
-    init(id: String, window: NativeAPI.Window, renderer: Renderer, backend: AnyObject) {
+    init(
+      id: String,
+      window: NativeAPI.Window,
+      renderer: Renderer? = nil,
+      nativeRenderer: NativeRenderer? = nil,
+      backend: AnyObject
+    ) {
       self.id = id
       self.window = window
       self.renderer = renderer
+      self.nativeRenderer = nativeRenderer
       self.retainBackend = backend
     }
   }
@@ -244,6 +252,38 @@ private final class DesktopSceneCoordinator {
     }
 
     #if os(Windows)
+      let requestedBackend = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
+      let preferWinUI3 = requestedBackend == "winui3"
+        || (requestedBackend == nil && WinUIBackend.isAvailable)
+      if preferWinUI3 {
+        if let winuiBackend = WinUIBackend(window: window) {
+          winuiBackend.environmentTransform = { env in
+            env.openWindow = openAction
+            env.dismissWindow = dismissAction
+          }
+          let nativeRenderer = NativeRenderer(backend: winuiBackend, root: rootView)
+          nativeRenderer.mount()
+          window.show()
+          winuiBackend.syncSize()
+          let managed = ManagedWindow(
+            id: key,
+            window: window,
+            nativeRenderer: nativeRenderer,
+            backend: winuiBackend
+          )
+          managed.closeListener = window.addListener { [weak self] event in
+            if case .closed = event {
+              Task { @MainActor in
+                self?.openWindows.removeValue(forKey: key)
+              }
+            }
+          }
+          openWindows[key] = managed
+          return managed
+        } else if requestedBackend == "winui3" {
+          fatalError("CROSS_SWIFTUI_BACKEND=winui3 failed to initialize: \(WinUIBackend.lastError)")
+        }
+      }
       guard let backend = WindowsDrawingBackend(window: window, schedulesUpdates: true) else {
         fatalError("Could not attach the Windows drawing backend")
       }

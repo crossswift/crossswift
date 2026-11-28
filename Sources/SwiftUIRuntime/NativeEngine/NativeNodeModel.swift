@@ -1,0 +1,434 @@
+import Foundation
+
+/// Compact 32-bit handle for a retained native control node.
+///
+/// IDs are stable across updates and reused across recycled virtual-list rows
+/// when the row view structure matches.
+public struct NativeNodeID: Hashable, Comparable, Sendable, CustomStringConvertible {
+  public let rawValue: UInt32
+
+  public init(rawValue: UInt32) {
+    self.rawValue = rawValue
+  }
+
+  public static func < (lhs: NativeNodeID, rhs: NativeNodeID) -> Bool {
+    lhs.rawValue < rhs.rawValue
+  }
+
+  public var description: String { "N#\(rawValue)" }
+}
+
+/// Platform-neutral native control archetype mapped 1:1 to WinUI 3 / GTK 4 widgets.
+public enum NativeNodeKind: UInt8, Hashable, Sendable, CustomStringConvertible {
+  case container = 0
+  case vStack = 1
+  case hStack = 2
+  case zStack = 3
+  case spacer = 4
+  case scrollView = 5
+  case virtualList = 6
+  case text = 7
+  case button = 8
+  case textField = 9
+  case toggle = 10
+  case slider = 11
+  case progress = 12
+  case image = 13
+  case shape = 14
+  case hostedView = 15
+
+  public var description: String {
+    switch self {
+    case .container: return "Container"
+    case .vStack: return "VStack"
+    case .hStack: return "HStack"
+    case .zStack: return "ZStack"
+    case .spacer: return "Spacer"
+    case .scrollView: return "ScrollView"
+    case .virtualList: return "VirtualList"
+    case .text: return "Text"
+    case .button: return "Button"
+    case .textField: return "TextField"
+    case .toggle: return "Toggle"
+    case .slider: return "Slider"
+    case .progress: return "Progress"
+    case .image: return "Image"
+    case .shape: return "Shape"
+    case .hostedView: return "HostedView"
+    }
+  }
+}
+
+/// Bitmask of mutated fields on `NativeNodeProps`, so native hosts touch only
+/// the XAML / GTK properties that actually changed.
+public struct NativePropFields: OptionSet, Hashable, Sendable {
+  public let rawValue: UInt64
+
+  public init(rawValue: UInt64) {
+    self.rawValue = rawValue
+  }
+
+  public static let text = NativePropFields(rawValue: 1 << 0)
+  public static let placeholder = NativePropFields(rawValue: 1 << 1)
+  public static let font = NativePropFields(rawValue: 1 << 2)
+  public static let foreground = NativePropFields(rawValue: 1 << 3)
+  public static let background = NativePropFields(rawValue: 1 << 4)
+  public static let border = NativePropFields(rawValue: 1 << 5)
+  public static let cornerRadius = NativePropFields(rawValue: 1 << 6)
+  public static let opacity = NativePropFields(rawValue: 1 << 7)
+  public static let visibility = NativePropFields(rawValue: 1 << 8)
+  public static let enabled = NativePropFields(rawValue: 1 << 9)
+  public static let padding = NativePropFields(rawValue: 1 << 10)
+  public static let size = NativePropFields(rawValue: 1 << 11)
+  public static let layout = NativePropFields(rawValue: 1 << 12)
+  public static let scroll = NativePropFields(rawValue: 1 << 13)
+  public static let controlValue = NativePropFields(rawValue: 1 << 14)
+  public static let image = NativePropFields(rawValue: 1 << 15)
+  public static let shadow = NativePropFields(rawValue: 1 << 16)
+  public static let clip = NativePropFields(rawValue: 1 << 17)
+  public static let accessibility = NativePropFields(rawValue: 1 << 18)
+  public static let interaction = NativePropFields(rawValue: 1 << 19)
+  public static let virtualList = NativePropFields(rawValue: 1 << 20)
+  public static let colorScheme = NativePropFields(rawValue: 1 << 21)
+  public static let textFieldFlags = NativePropFields(rawValue: 1 << 22)
+
+  public static let all = NativePropFields(rawValue: (1 << 23) - 1)
+}
+
+/// Folded property bag for a single retained native control.
+///
+/// Coalesces wrapper modifiers (`.padding`, `.frame`, `.background`, `.border`,
+/// `.cornerRadius`, `.opacity`, `.shadow`, `.onTapGesture`, `.onHover`) onto the
+/// underlying control so native widget trees stay shallow and fast.
+public struct NativeNodeProps: Equatable {
+  // Text & input
+  public var text: String = ""
+  public var placeholder: String = ""
+  public var font: Font? = nil
+  public var textAlignment: TextAlignment = .leading
+  public var lineLimit: Int? = nil
+  public var multiline: Bool = false
+  public var secure: Bool = false
+  public var isStyledButton: Bool = false
+
+  // Colors & visual chrome
+  public var foreground: Color? = nil
+  public var background: Color? = nil
+  public var borderColor: Color? = nil
+  public var borderWidth: Double = 0
+  public var cornerRadius: Double = 0
+  public var opacity: Double = 1
+  public var visible: Bool = true
+  public var enabled: Bool = true
+  public var hitTesting: Bool = true
+  public var clipped: Bool = false
+  public var shadowColor: Color? = nil
+  public var shadowRadius: Double = 0
+  public var shadowOffsetX: Double = 0
+  public var shadowOffsetY: Double = 0
+  public var colorSchemeOverride: ColorScheme? = nil
+
+  // Layout
+  public var padding: EdgeInsets = .zero
+  public var margin: EdgeInsets = .zero
+  public var width: Double? = nil
+  public var height: Double? = nil
+  public var minWidth: Double? = nil
+  public var minHeight: Double? = nil
+  public var maxWidth: Double? = nil
+  public var maxHeight: Double? = nil
+  public var fillWidth: Bool = false
+  public var fillHeight: Bool = false
+  public var spacing: Double = 0
+  public var horizontalAlignment: HorizontalAlignment = .center
+  public var verticalAlignment: VerticalAlignment = .center
+  public var alignment: Alignment = .center
+  public var layoutPriority: Double = 0
+  public var flex: Double = 0
+  public var spacerMinLength: Double = 0
+
+  // Scroll
+  public var scrollAxes: Axis.Set = .vertical
+  public var showsScrollIndicators: Bool = true
+
+  // Semantic controls
+  public var boolValue: Bool = false
+  public var doubleValue: Double = 0
+  public var minValue: Double = 0
+  public var maxValue: Double = 1
+  public var stepValue: Double = 0
+  public var isIndeterminate: Bool = false
+
+  // Image
+  public var imagePath: String = ""
+  public var aspectFit: Bool = false
+
+  // Virtual list
+  public var virtualListCount: Int = 0
+  public var virtualListAxis: Axis = .vertical
+  public var virtualListSpacing: Double = 0
+  public var virtualListGridLanes: Int = 0
+  public var virtualListRevision: UInt64 = 0
+
+  // Accessibility & interaction flags
+  public var accessibilityLabel: String = ""
+  public var tooltip: String = ""
+  public var hasTapAction: Bool = false
+  public var hasHoverAction: Bool = false
+  public var hasTextAction: Bool = false
+  public var hasBoolAction: Bool = false
+  public var hasDoubleAction: Bool = false
+
+  public init() {}
+
+  /// Computes the exact set of property groups that differ from `other`.
+  public func changedFields(from other: NativeNodeProps) -> NativePropFields {
+    if self == other { return [] }
+    var mask: NativePropFields = []
+    if text != other.text || lineLimit != other.lineLimit || textAlignment != other.textAlignment {
+      mask.insert(.text)
+    }
+    if placeholder != other.placeholder {
+      mask.insert(.placeholder)
+    }
+    if font != other.font {
+      mask.insert(.font)
+    }
+    if foreground != other.foreground {
+      mask.insert(.foreground)
+    }
+    if background != other.background {
+      mask.insert(.background)
+    }
+    if borderColor != other.borderColor || borderWidth != other.borderWidth {
+      mask.insert(.border)
+    }
+    if cornerRadius != other.cornerRadius {
+      mask.insert(.cornerRadius)
+    }
+    if opacity != other.opacity {
+      mask.insert(.opacity)
+    }
+    if visible != other.visible {
+      mask.insert(.visibility)
+    }
+    if enabled != other.enabled || hitTesting != other.hitTesting {
+      mask.insert(.enabled)
+    }
+    if padding != other.padding || margin != other.margin {
+      mask.insert(.padding)
+    }
+    if width != other.width || height != other.height
+      || minWidth != other.minWidth || minHeight != other.minHeight
+      || maxWidth != other.maxWidth || maxHeight != other.maxHeight
+      || fillWidth != other.fillWidth || fillHeight != other.fillHeight
+    {
+      mask.insert(.size)
+    }
+    if spacing != other.spacing
+      || horizontalAlignment != other.horizontalAlignment
+      || verticalAlignment != other.verticalAlignment
+      || alignment != other.alignment
+      || layoutPriority != other.layoutPriority
+      || flex != other.flex
+      || spacerMinLength != other.spacerMinLength
+      || isStyledButton != other.isStyledButton
+    {
+      mask.insert(.layout)
+    }
+    if scrollAxes != other.scrollAxes || showsScrollIndicators != other.showsScrollIndicators {
+      mask.insert(.scroll)
+    }
+    if boolValue != other.boolValue || doubleValue != other.doubleValue
+      || minValue != other.minValue || maxValue != other.maxValue
+      || stepValue != other.stepValue || isIndeterminate != other.isIndeterminate
+    {
+      mask.insert(.controlValue)
+    }
+    if imagePath != other.imagePath || aspectFit != other.aspectFit {
+      mask.insert(.image)
+    }
+    if shadowColor != other.shadowColor || shadowRadius != other.shadowRadius
+      || shadowOffsetX != other.shadowOffsetX || shadowOffsetY != other.shadowOffsetY
+    {
+      mask.insert(.shadow)
+    }
+    if clipped != other.clipped {
+      mask.insert(.clip)
+    }
+    if accessibilityLabel != other.accessibilityLabel || tooltip != other.tooltip {
+      mask.insert(.accessibility)
+    }
+    if hasTapAction != other.hasTapAction || hasHoverAction != other.hasHoverAction
+      || hasTextAction != other.hasTextAction || hasBoolAction != other.hasBoolAction
+      || hasDoubleAction != other.hasDoubleAction
+    {
+      mask.insert(.interaction)
+    }
+    if virtualListCount != other.virtualListCount
+      || virtualListAxis != other.virtualListAxis
+      || virtualListSpacing != other.virtualListSpacing
+      || virtualListGridLanes != other.virtualListGridLanes
+      || virtualListRevision != other.virtualListRevision
+    {
+      mask.insert(.virtualList)
+    }
+    if colorSchemeOverride != other.colorSchemeOverride {
+      mask.insert(.colorScheme)
+    }
+    if multiline != other.multiline || secure != other.secure {
+      mask.insert(.textFieldFlags)
+    }
+    return mask
+  }
+}
+
+/// Incremental mutation sent to a retained pure-native backend (WinUI 3 / GTK 4).
+public enum NativeMutation: Equatable {
+  case create(id: NativeNodeID, kind: NativeNodeKind, props: NativeNodeProps)
+  case insert(id: NativeNodeID, parent: NativeNodeID?, index: Int)
+  case move(id: NativeNodeID, parent: NativeNodeID?, index: Int)
+  case remove(id: NativeNodeID)
+  case updateProps(id: NativeNodeID, changed: NativePropFields, props: NativeNodeProps)
+  case setRoot(id: NativeNodeID)
+  case scrollToItem(listID: NativeNodeID, index: Int)
+}
+
+/// Performance diagnostics for the most recent retained render or slot bind.
+public struct NativeRenderStats: Equatable, Sendable {
+  public var evaluateMs: Double = 0
+  public var coalesceMs: Double = 0
+  public var reconcileMs: Double = 0
+  public var commitMs: Double = 0
+  public var mutationsCount: Int = 0
+  public var createdCount: Int = 0
+  public var updatedCount: Int = 0
+  public var removedCount: Int = 0
+  public var reusedSlotBinds: Int = 0
+
+  public init() {}
+}
+
+/// Callbacks wired from a native control host back into `NativeRenderer`.
+@MainActor
+public protocol NativeNodeBackend: AnyObject {
+  var environment: EnvironmentValues { get }
+  func requestRender(_ render: @escaping () -> Void) -> Bool
+  func apply(_ mutations: [NativeMutation])
+  func setColorScheme(_ scheme: ColorScheme?)
+
+  var onTap: ((NativeNodeID) -> Void)? { get set }
+  var onHover: ((NativeNodeID, Bool) -> Void)? { get set }
+  var onTextChanged: ((NativeNodeID, String) -> Void)? { get set }
+  var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get set }
+  var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get set }
+
+  /// Pull-based virtual list lifecycle callbacks invoked by `ItemsRepeater` / `GtkListView`.
+  var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get set }
+  var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get set }
+  var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get set }
+}
+
+extension NativeNodeBackend {
+  public var environment: EnvironmentValues {
+    var env = EnvironmentValues()
+    env.usesNativeVirtualization = true
+    env.usesNativeScroll = true
+    return env
+  }
+  public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
+  public func setColorScheme(_ scheme: ColorScheme?) {}
+}
+
+/// Headless retained-native backend for deterministic tests on all platforms.
+@MainActor
+public final class FakeNativeBackend: NativeNodeBackend {
+  public private(set) var batches: [[NativeMutation]] = []
+  public private(set) var allMutations: [NativeMutation] = []
+  public private(set) var liveNodes: [NativeNodeID: (kind: NativeNodeKind, props: NativeNodeProps)] = [:]
+  public private(set) var childrenByParent: [NativeNodeID: [NativeNodeID]] = [:]
+  public private(set) var rootID: NativeNodeID?
+  public private(set) var colorScheme: ColorScheme?
+
+  public var onTap: ((NativeNodeID) -> Void)?
+  public var onHover: ((NativeNodeID, Bool) -> Void)?
+  public var onTextChanged: ((NativeNodeID, String) -> Void)?
+  public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
+  public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
+  public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
+  public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
+  public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
+
+  public init() {}
+
+  public func resetHistory() {
+    batches.removeAll()
+    allMutations.removeAll()
+  }
+
+  public func setColorScheme(_ scheme: ColorScheme?) {
+    colorScheme = scheme
+  }
+
+  public func apply(_ mutations: [NativeMutation]) {
+    guard !mutations.isEmpty else { return }
+    batches.append(mutations)
+    allMutations.append(contentsOf: mutations)
+    for m in mutations {
+      switch m {
+      case .create(let id, let kind, let props):
+        liveNodes[id] = (kind, props)
+      case .insert(let id, let parent, let index):
+        if let parent {
+          var list = childrenByParent[parent, default: []]
+          let clamped = max(0, min(index, list.count))
+          list.insert(id, at: clamped)
+          childrenByParent[parent] = list
+        }
+      case .move(let id, let parent, let index):
+        if let parent {
+          var list = childrenByParent[parent, default: []]
+          if let oldIdx = list.firstIndex(of: id) {
+            list.remove(at: oldIdx)
+          }
+          let clamped = max(0, min(index, list.count))
+          list.insert(id, at: clamped)
+          childrenByParent[parent] = list
+        }
+      case .remove(let id):
+        liveNodes.removeValue(forKey: id)
+        childrenByParent.removeValue(forKey: id)
+        for key in Array(childrenByParent.keys) {
+          childrenByParent[key]?.removeAll { $0 == id }
+        }
+      case .updateProps(let id, _, let props):
+        if let existing = liveNodes[id] {
+          liveNodes[id] = (existing.kind, props)
+        }
+      case .setRoot(let id):
+        rootID = id
+      case .scrollToItem:
+        break
+      }
+    }
+  }
+
+  public func simulateTap(_ id: NativeNodeID) { onTap?(id) }
+  public func simulateHover(_ id: NativeNodeID, _ hovered: Bool) { onHover?(id, hovered) }
+  public func simulateText(_ id: NativeNodeID, _ text: String) { onTextChanged?(id, text) }
+  public func simulateBool(_ id: NativeNodeID, _ value: Bool) { onBoolChanged?(id, value) }
+  public func simulateDouble(_ id: NativeNodeID, _ value: Double) { onDoubleChanged?(id, value) }
+
+  @discardableResult
+  public func simulateBindRow(listID: NativeNodeID, slotID: UInt64, rowIndex: Int) -> NativeNodeID? {
+    onBindVirtualRow?(listID, slotID, rowIndex)
+  }
+
+  public func simulateRecycleRow(listID: NativeNodeID, slotID: UInt64) {
+    onRecycleVirtualRow?(listID, slotID)
+  }
+
+  public func simulateTeardownRow(listID: NativeNodeID, slotID: UInt64) {
+    onTeardownVirtualRow?(listID, slotID)
+  }
+}

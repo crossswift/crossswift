@@ -268,6 +268,61 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
     let lazyCtx: LazyContainerContext? =
       env.lazyContainerContext
       ?? env.lazyStackKey.map { LazyContainerContext(key: $0, axis: .verticalStack, spacing: 8) }
+    if env.usesNativeVirtualization, let lazyCtx {
+      let axis: Axis
+      let gridLanes: Int
+      switch lazyCtx.axis {
+      case .verticalStack:
+        axis = .vertical
+        gridLanes = 0
+      case .horizontalStack:
+        axis = .horizontal
+        gridLanes = 0
+      case .verticalGrid(let columns):
+        axis = .vertical
+        gridLanes = max(1, columns)
+      case .horizontalGrid(let rows):
+        axis = .horizontal
+        gridLanes = max(1, rows)
+      }
+      var capturedEnv = env
+      capturedEnv.lazyContainerContext = nil
+      capturedEnv.lazyStackKey = nil
+      let source = NativeVirtualListSource(
+        key: lazyCtx.key,
+        axis: axis,
+        spacing: lazyCtx.spacing,
+        gridLanes: gridLanes,
+        count: data.count,
+        capturedEnvironment: capturedEnv,
+        itemID: { [data, id] index in
+          let idx = data.index(data.startIndex, offsetBy: index)
+          return AnyHashable(data[idx][keyPath: id])
+        },
+        makeRowElement: { [data, id, content] index, rowPath in
+          let idx = data.index(data.startIndex, offsetBy: index)
+          let item = data[idx]
+          let itemID = AnyHashable(item[keyPath: id])
+          let itemView: Content
+          if let graph = EvaluationGraph.active {
+            itemView = graph.trackObservation { content(item) }
+          } else {
+            itemView = content(item)
+          }
+          var child = _render(itemView, path: rowPath)
+          child.explicitID = itemID
+          return child
+        }
+      )
+      var props = NodeProps()
+      props.isLazyContainer = true
+      props.spacing = lazyCtx.spacing
+      props.fillWidth = axis == .vertical
+      props.fillHeight = axis == .horizontal
+      var el = Element(kind: .virtualList, props: props, explicitID: lazyCtx.key)
+      el.virtualListSource = source
+      return el
+    }
     if let lazyCtx, let viewport = env.scrollViewportContext,
       data.count > ScrollViewportContext.virtualizationThreshold
     {
@@ -545,6 +600,23 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
   }
   public var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
+    if EnvironmentValues.current.usesNativeScroll {
+      var p = NodeProps()
+      p.scrollAxes = axes
+      p.clipped = true
+      p.showsScrollIndicators = showsIndicators
+      p.fillWidth = true
+      p.fillHeight = axes.contains(.vertical)
+      let child =
+        EvaluationGraph.active?.withStoredContent { _render(content, path: path.appending(index: 0)) }
+        ?? _render(content, path: path.appending(index: 0))
+      var result = Element(kind: .scroll, props: p, children: [child])
+      if let scrollTarget, scrollTarget != completedTarget {
+        result.scrollTarget = scrollTarget
+        result.completeScrollTarget = { completedTarget = scrollTarget }
+      }
+      return result
+    }
     var p = NodeProps()
     p.scrollAxes = axes
     p.scrollOffset = offset

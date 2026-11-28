@@ -63,6 +63,7 @@ public enum ElementKind: Hashable, CustomStringConvertible {
   case frame, layer, shape, styledButton
   case presentation, grid, zStack, scroll, geometry, customLayout, textField, image, path, gradient
   case hostedView
+  case virtualList
   case text
   case button
   case spacer
@@ -85,6 +86,7 @@ public enum ElementKind: Hashable, CustomStringConvertible {
     case .path: return "Path"
     case .gradient: return "Gradient"
     case .hostedView: return "HostedView"
+    case .virtualList: return "VirtualList"
     case .frame: return "Frame"
     case .layer: return "Layer"
     case .shape: return "Shape"
@@ -434,6 +436,7 @@ public struct Element {
     var tabItemTitle: String? = nil
     var tabItemIcon: String? = nil
     var tabItemContent: AnyView? = nil
+    var virtualListSource: NativeVirtualListSource? = nil
     init() {}
     init(copying other: Extras) {
       horizontalGuides = other.horizontalGuides
@@ -490,6 +493,7 @@ public struct Element {
       tabItemTitle = other.tabItemTitle
       tabItemIcon = other.tabItemIcon
       tabItemContent = other.tabItemContent
+      virtualListSource = other.virtualListSource
     }
   }
   private var extras = Extras.empty
@@ -502,6 +506,13 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.horizontalGuides
+    }
+  }
+  package var virtualListSource: NativeVirtualListSource? {
+    get { extras.virtualListSource }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.virtualListSource
     }
   }
   var verticalGuides: [VerticalAlignment: (ViewDimensions) -> CGFloat] {

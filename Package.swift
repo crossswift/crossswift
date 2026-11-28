@@ -136,6 +136,10 @@ if buildDesktopNative {
 
   targets.append(
     .target(
+      name: "CSwiftUIWinUI",
+      publicHeadersPath: "include"))
+  targets.append(
+    .target(
       name: "CSwiftUIWindows", dependencies: [.product(name: "CNativeAPI", package: "NativeAPI")],
       publicHeadersPath: "include",
       linkerSettings: [
@@ -160,7 +164,7 @@ if buildDesktopNative {
         "CrossUIKit",
       ]))
 }
-let drawingDependencies: [Target.Dependency] = ["CSwiftUIWindows"]
+let drawingDependencies: [Target.Dependency] = ["CSwiftUIWindows", "CSwiftUIWinUI"]
 #elseif !os(macOS)
 let drawingDependencies: [Target.Dependency] = []
 #if os(Linux)
