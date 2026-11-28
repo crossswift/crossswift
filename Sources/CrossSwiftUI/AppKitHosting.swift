@@ -740,6 +740,44 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     super.viewDidMoveToWindow()
     #if os(Windows)
       if let win = window {
+        if usesRetainedChildSurface, let nativeRenderer, let winuiBackend {
+          if retainedWindow === win {
+            let targetSize = frame.width > 0 && frame.height > 0 ? frame.size : win.contentLayoutRect.size
+            if targetSize.width > 0 && targetSize.height > 0 {
+              if frame.size != targetSize || frame.origin != .zero {
+                frame = NSRect(origin: .zero, size: targetSize)
+              }
+              ownedNativeView?.setFrame(NativeAPI.Rectangle(
+                x: 0, y: 0, width: Double(targetSize.width), height: Double(targetSize.height)
+              ))
+              nativeRenderer.resize(to: SwiftUIRuntime.Size(
+                width: Double(targetSize.width), height: Double(targetSize.height)
+              ))
+            }
+            let isDark = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            if lastSyncedDarkMode != isDark {
+              syncAppearanceAndBackground()
+              nativeRenderer.setNeedsRender()
+            }
+            let desiredSelection = win.toolbar?._effectiveSelectedItemIdentifier
+            if lastRenderedToolbarSelection != desiredSelection {
+              lastRenderedToolbarSelection = desiredSelection
+              nativeRenderer.setNeedsRender()
+            }
+            win.toolbar?.onSelectionChanged = { [weak self, weak nativeRenderer, weak win] in
+              self?.lastRenderedToolbarSelection = win?.toolbar?._effectiveSelectedItemIdentifier
+              nativeRenderer?.setNeedsRender()
+            }
+            ownedNativeView?.setVisible(true)
+            ActiveHostingContext.currentHostingView = self
+            nativeRenderer.renderIfNeeded()
+            ActiveHostingContext.currentHostingView = nil
+            winuiBackend.syncSize()
+            return
+          } else {
+            teardownRenderer()
+          }
+        }
         if usesRetainedChildSurface, let renderer {
           if retainedWindow === win {
             let targetSize = frame.width > 0 && frame.height > 0 ? frame.size : win.contentLayoutRect.size
@@ -828,6 +866,12 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       if x != 0 || y != 0 {
         usesEnvelopeSizing = true
       }
+      if let winuiBackend {
+        let w = Double(max(1, frame.width > 0 ? frame.width : (window?.contentLayoutRect.width ?? 1)))
+        let h = Double(max(1, frame.height > 0 ? frame.height : (window?.contentLayoutRect.height ?? 1)))
+        winuiBackend.setContentLayout(offsetX: x, offsetY: y, width: w, height: h)
+        return
+      }
       backend?.setContentOffset(x: x, y: y)
       if changed {
         renderer?.setNeedsRender()
@@ -872,17 +916,26 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   ) -> Bool {
     #if os(Windows)
       if let winuiBackend {
+        if envelopeSize != nil || contentOffset.x != 0 || contentOffset.y != 0 {
+          usesEnvelopeSizing = true
+        }
+        surfaceContentOffset = contentOffset
         if superview === window?.contentView, superview !== self {
           superview?.frame = NSRect(origin: .zero, size: contentSize)
         }
         self.frame = NSRect(origin: .zero, size: contentSize)
+        let cw = Double(max(1, contentSize.width))
+        let ch = Double(max(1, contentSize.height))
         commitNativeBounds()
+        winuiBackend.setContentLayout(
+          offsetX: Double(contentOffset.x),
+          offsetY: Double(contentOffset.y),
+          width: cw,
+          height: ch
+        )
         winuiBackend.syncSize()
         nativeRenderer?.resize(
-          to: SwiftUIRuntime.Size(
-            width: Double(max(1, contentSize.width)),
-            height: Double(max(1, contentSize.height))
-          )
+          to: SwiftUIRuntime.Size(width: cw, height: ch)
         )
         if display {
           ActiveHostingContext.currentHostingView = self
@@ -966,6 +1019,18 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     guard frame.width > 0 && frame.height > 0 else { return }
     #if os(Windows)
       if let winuiBackend {
+        if usesRetainedChildSurface {
+          ownedNativeView?.setFrame(NativeAPI.Rectangle(
+            x: Double(frame.origin.x), y: Double(frame.origin.y),
+            width: Double(frame.width), height: Double(frame.height)
+          ))
+        }
+        winuiBackend.setContentLayout(
+          offsetX: Double(surfaceContentOffset.x),
+          offsetY: Double(surfaceContentOffset.y),
+          width: Double(frame.width),
+          height: Double(frame.height)
+        )
         winuiBackend.syncSize()
         nativeRenderer?.resize(
           to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
@@ -1057,15 +1122,20 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     let isContainerTabChild = !isDirectWindowContent
       && (superview === win.contentView && superview?.ownedNativeView == nil)
     #if os(Windows)
-      if isDirectWindowContent, let cv = nativeWin.contentView {
+      let useTopLevelWinUIHost = Self.prefersWinUI3Backend
+        && (isDirectWindowContent
+          || (isContainerTabChild
+            && (!win.isOpaque || !win.styleMask.contains(.titled))
+            && (superview?.subviews.count ?? 0) <= 1))
+      if (isDirectWindowContent || useTopLevelWinUIHost), let cv = nativeWin.contentView {
         self.ownedNativeView = cv
         self.usesRetainedChildSurface = false
         self.retainedWindow = nil
         targetView = cv
       } else if let subNV = ensureNativeView() {
-        // Hide container tab surfaces BEFORE reparenting/sizing so the newly created
-        // WS_VISIBLE HWND never flashes unpainted over the active tab on first visit.
-        if isContainerTabChild {
+        // Hide container tab surfaces BEFORE reparenting/sizing only for legacy software drawing
+        // (WinUI 3 surfaces show immediately once DesktopWindowXamlSource mounts).
+        if isContainerTabChild && !Self.prefersWinUI3Backend {
           subNV.setVisible(false)
         }
         if let parentNV = superview?.ownedNativeView ?? nativeWin.contentView {
@@ -1074,7 +1144,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         subNV.setFrame(NativeAPI.Rectangle(
           x: Double(frame.origin.x), y: Double(frame.origin.y), width: w, height: h
         ))
-        if !isContainerTabChild {
+        if !isContainerTabChild || Self.prefersWinUI3Backend {
           subNV.setVisible(true)
         }
         self.usesRetainedChildSurface = isContainerTabChild
@@ -1102,10 +1172,42 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #if os(Windows)
       WindowsDrawingBackend.prepareApplication()
       if Self.prefersWinUI3Backend,
-        let createdWinUI = WinUIBackend(view: targetView, window: nativeWin, isWindowContent: isDirectWindowContent)
+        let createdWinUI = WinUIBackend(
+          view: targetView,
+          window: nativeWin,
+          isWindowContent: isDirectWindowContent || useTopLevelWinUIHost
+        )
       {
         self.winuiBackend = createdWinUI
+        let initOffset = win.nativeContentOffset
+        if initOffset.x != 0 || initOffset.y != 0 {
+          surfaceContentOffset = initOffset
+          usesEnvelopeSizing = true
+          createdWinUI.setContentLayout(
+            offsetX: Double(initOffset.x),
+            offsetY: Double(initOffset.y),
+            width: w,
+            height: h
+          )
+        }
         syncAppearanceAndBackground()
+        if let obs = keyWindowObserver {
+          NotificationCenter.default.removeObserver(obs)
+        }
+        keyWindowObserver = NotificationCenter.default.addObserver(
+          forName: NSWindow.didBecomeKeyNotification, object: win, queue: nil
+        ) { [weak self] _ in
+          MainActor.assumeIsolated {
+            self?.winuiBackend?.syncSize()
+            self?.winuiBackend?.focusPrimaryInput()
+          }
+        }
+        win.onDidOrderFront = { [weak self] in
+          MainActor.assumeIsolated {
+            self?.winuiBackend?.syncSize()
+            self?.winuiBackend?.focusPrimaryInput()
+          }
+        }
         createdWinUI.onPreKeyDown = { [weak self] vk, modifiers in
           guard let self, let nsWin = self.window else { return false }
           ActiveHostingContext.currentHostingView = self
@@ -1611,6 +1713,9 @@ private struct HostingScopeView<Content: SwiftUIRuntime.View>: SwiftUIRuntime.Vi
       tb.populateFromDelegateIfNeeded()
       return tb.items.isEmpty ? nil : tb
     }
+    let scale: CGFloat = MainActor.assumeIsolated {
+      max(1.0, host?.window?.screen?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1.0)
+    }
     Group {
       if let toolbar = activeToolbar {
         VStack(spacing: 0) {
@@ -1625,6 +1730,8 @@ private struct HostingScopeView<Content: SwiftUIRuntime.View>: SwiftUIRuntime.Vi
       }
     }
     .environment(\._currentHostingView, WeakHostingView(view: host))
+    .environment(\.displayScale, scale)
+    .environment(\.pixelLength, 1.0 / scale)
   }
 }
 

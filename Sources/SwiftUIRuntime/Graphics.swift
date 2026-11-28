@@ -517,15 +517,28 @@ public struct TrimmedShape<S: Shape>: Shape {
 extension Shape {
   nonisolated public var cornerRadius: CGFloat { 0 }
   nonisolated public func path(in rect: CGRect) -> Path { Path(roundedRect: rect, cornerRadius: cornerRadius) }
-  public var body: some View { fill(.black) }
+  public var body: some View { fill(ForegroundStyle()) }
   nonisolated public func trim(from: CGFloat = 0, to: CGFloat = 1) -> some Shape {
     TrimmedShape(shape: self, from: from, to: to, inset: 0)
   }
   nonisolated public func inset(by amount: CGFloat) -> some Shape { InsetShape(shape: self, amount: amount) }
 }
-public struct InsetShape<S: Shape>: Shape {
+internal protocol _InsetShapeInfo {
+  var _shapeInsetAmount: CGFloat { get }
+}
+
+public struct InsetShape<S: Shape>: Shape, _InsetShapeInfo {
   let shape: S
   let amount: CGFloat
+  var _shapeInsetAmount: CGFloat {
+    amount + ((shape as? _InsetShapeInfo)?._shapeInsetAmount ?? 0)
+  }
+  nonisolated public var cornerRadius: CGFloat {
+    let base = shape.cornerRadius
+    if base.isInfinite { return .infinity }
+    if base <= 0 { return 0 }
+    return max(0, base - amount)
+  }
   nonisolated public func path(in rect: CGRect) -> Path { shape.path(in: rect.insetBy(dx: amount, dy: amount)) }
   nonisolated public func trim(from: CGFloat = 0, to: CGFloat = 1) -> some Shape {
     TrimmedShape(shape: shape, from: from, to: to, inset: amount)
@@ -653,8 +666,21 @@ public struct Image: View, _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
     var p = NodeProps()
     if isSystemSymbol {
-      p.imagePath = "sf://" + name
+      let resolvedName: String
+      if EnvironmentValues.current.colorScheme == .dark {
+        switch name {
+        case "face.smiling": resolvedName = "face.smiling.inverse"
+        case "face.smiling.inverse": resolvedName = "face.smiling"
+        default: resolvedName = name
+        }
+      } else {
+        resolvedName = name
+      }
+      p.imagePath = "sf://" + resolvedName
       p.font = EnvironmentValues.current.font
+      if EnvironmentValues.current.symbolRenderingMode == .hierarchical {
+        p.opacity = 0.72
+      }
     } else {
       p.imagePath = EvaluationGraph.active?.imagePath(named: name, in: bundle, resolve: resolvedPath)
         ?? resolvedPath()
@@ -674,6 +700,7 @@ public struct Image: View, _PrimitiveView {
   }
 
   private func resolvedPath() -> String {
+    if name.isEmpty { return "" }
     #if os(WASI) || CROSS_SWIFTUI_HARMONY
       return Self.assetPathResolver?(name, bundle) ?? name
     #else

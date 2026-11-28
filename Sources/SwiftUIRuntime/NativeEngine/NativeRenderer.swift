@@ -88,6 +88,10 @@ public final class NativeRenderer {
     backend.onIntChanged = { [weak self] id, value in
       self?.dispatchIntChanged(id, value: value)
     }
+    backend.onScrollGeometryChanged = { [weak self] id, offset, contentSize, containerSize in
+      self?.dispatchScrollGeometry(
+        id, offset: offset, contentSize: contentSize, containerSize: containerSize)
+    }
     backend.onBindVirtualRow = { [weak self] listID, slotID, rowIndex in
       self?.bindVirtualRow(listID: listID, slotID: slotID, rowIndex: rowIndex)
     }
@@ -114,6 +118,7 @@ public final class NativeRenderer {
     backend.onBoolChanged = nil
     backend.onDoubleChanged = nil
     backend.onIntChanged = nil
+    backend.onScrollGeometryChanged = nil
     backend.onBindVirtualRow = nil
     backend.onRecycleVirtualRow = nil
     backend.onTeardownVirtualRow = nil
@@ -189,6 +194,32 @@ public final class NativeRenderer {
   public func dispatchIntChanged(_ id: NativeNodeID, value: Int) {
     guard let node = session.node(for: id), node.props.enabled else { return }
     node.handlers.intAction?(value)
+  }
+
+  public func dispatchScrollGeometry(
+    _ id: NativeNodeID,
+    offset: Point,
+    contentSize: Size,
+    containerSize: Size
+  ) {
+    guard let node = session.node(for: id), !node.handlers.scrollGeometryHandlers.isEmpty else {
+      return
+    }
+    let insets = node.props.scrollContentInsets
+    let adjOffset = CGPoint(x: offset.x - insets.leading, y: offset.y - insets.top)
+    let adjContent = CGSize(
+      width: max(0, contentSize.width - insets.leading - insets.trailing),
+      height: max(0, contentSize.height - insets.top - insets.bottom)
+    )
+    let geo = ScrollGeometry(
+      contentOffset: adjOffset,
+      contentSize: adjContent,
+      contentInsets: insets,
+      containerSize: CGSize(width: containerSize.width, height: containerSize.height)
+    )
+    for handler in node.handlers.scrollGeometryHandlers {
+      handler(geo)
+    }
   }
 
   public func dispatchKeyPress(_ press: KeyPress) -> Bool {
@@ -276,30 +307,37 @@ public final class NativeRenderer {
   }
 
   private func flushDirtySlots() {
-    guard !dirtySlots.isEmpty else { return }
-    let pending = dirtySlots
-    dirtySlots.removeAll(keepingCapacity: true)
-    isRendering = true
-    var mutations: [NativeMutation] = []
-    var stats = NativeRenderStats()
-    for item in pending {
-      _ = session.rebindVirtualSlot(
-        listID: item.listID,
-        slotID: item.slotID,
-        rootPath: rootPath,
-        into: &mutations,
-        stats: &stats
-      )
+    guard isAttached, !isRendering, !dirtySlots.isEmpty else { return }
+    var passes = 0
+    while !dirtySlots.isEmpty && passes < 16 {
+      let pending = dirtySlots
+      dirtySlots.removeAll(keepingCapacity: true)
+      isRendering = true
+      var mutations: [NativeMutation] = []
+      var stats = NativeRenderStats()
+      for item in pending {
+        _ = session.rebindVirtualSlot(
+          listID: item.listID,
+          slotID: item.slotID,
+          rootPath: rootPath,
+          into: &mutations,
+          stats: &stats
+        )
+      }
+      if !mutations.isEmpty {
+        let commitStart = Date.timeIntervalSinceReferenceDate
+        backend.apply(mutations)
+        stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
+        stats.mutationsCount = mutations.count
+      }
+      lastStats = stats
+      isRendering = false
+      passes += 1
+      if needsRender {
+        renderNow()
+        return
+      }
     }
-    if !mutations.isEmpty {
-      let commitStart = Date.timeIntervalSinceReferenceDate
-      backend.apply(mutations)
-      stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
-      stats.mutationsCount = mutations.count
-    }
-    lastStats = stats
-    isRendering = false
-    if needsRender { renderNow() }
   }
 
   private func renderNow() {
@@ -365,6 +403,10 @@ public final class NativeRenderer {
       isRendering = false
       passes += 1
     } while needsRender && passes < 8
+
+    if !dirtySlots.isEmpty {
+      flushDirtySlots()
+    }
 
     onDidFinishRenderPasses?()
   }

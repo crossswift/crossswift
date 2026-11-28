@@ -189,17 +189,26 @@ Gdiplus::Bitmap *BitmapFromHIconWithAlpha(HICON hicon) {
     std::vector<uint8_t> pixels((size_t)bm.bmWidth * (size_t)bm.bmHeight * 4);
     HDC hdc = GetDC(nullptr);
     if (GetDIBits(hdc, ii.hbmColor, 0, bm.bmHeight, pixels.data(), &bmi, DIB_RGB_COLORS)) {
-      result = new Gdiplus::Bitmap(bm.bmWidth, bm.bmHeight, PixelFormat32bppARGB);
-      Gdiplus::BitmapData bd{};
-      Gdiplus::Rect rect(0, 0, bm.bmWidth, bm.bmHeight);
-      if (result->LockBits(&rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &bd) == Gdiplus::Ok) {
-        for (int y = 0; y < bm.bmHeight; ++y) {
-          std::memcpy(
-              static_cast<uint8_t *>(bd.Scan0) + y * bd.Stride,
-              pixels.data() + (size_t)y * bm.bmWidth * 4,
-              (size_t)bm.bmWidth * 4);
+      bool any_alpha = false;
+      for (size_t i = 3; i < pixels.size(); i += 4) {
+        if (pixels[i] != 0) {
+          any_alpha = true;
+          break;
         }
-        result->UnlockBits(&bd);
+      }
+      if (any_alpha) {
+        result = new Gdiplus::Bitmap(bm.bmWidth, bm.bmHeight, PixelFormat32bppARGB);
+        Gdiplus::BitmapData bd{};
+        Gdiplus::Rect rect(0, 0, bm.bmWidth, bm.bmHeight);
+        if (result->LockBits(&rect, Gdiplus::ImageLockModeWrite, PixelFormat32bppARGB, &bd) == Gdiplus::Ok) {
+          for (int y = 0; y < bm.bmHeight; ++y) {
+            std::memcpy(
+                static_cast<uint8_t *>(bd.Scan0) + y * bd.Stride,
+                pixels.data() + (size_t)y * bm.bmWidth * 4,
+                (size_t)bm.bmWidth * 4);
+          }
+          result->UnlockBits(&bd);
+        }
       }
     }
     ReleaseDC(nullptr, hdc);
@@ -921,6 +930,55 @@ uint32_t *cak_enum_gui_pids(int *out_count) {
   return arr;
 }
 
+static uint8_t *ExtractIconViaPrivateExtract(
+    const std::wstring &file, int icon_idx, int req_px, size_t *out_len) {
+  if (file.empty() || GetFileAttributesW(file.c_str()) == INVALID_FILE_ATTRIBUTES) {
+    return nullptr;
+  }
+  HICON hIcon = nullptr;
+  UINT extracted = PrivateExtractIconsW(
+      file.c_str(), icon_idx, req_px, req_px, &hIcon, nullptr, 1, 0);
+  if (extracted == 0 || !hIcon) return nullptr;
+  Gdiplus::Bitmap *bmp = BitmapFromHIconWithAlpha(hIcon);
+  DestroyIcon(hIcon);
+  if (!bmp) return nullptr;
+  uint8_t *png = EncodeBitmapToPng(bmp, out_len);
+  delete bmp;
+  return png;
+}
+
+static uint8_t *ExtractIconViaShellFactory(const std::wstring &path, int req_px, size_t *out_len) {
+  IShellItemImageFactory *factory = nullptr;
+  if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(&factory))) || !factory) {
+    return nullptr;
+  }
+  uint8_t *png = nullptr;
+  SIZE req{req_px, req_px};
+  HBITMAP hbmp = nullptr;
+  if (SUCCEEDED(factory->GetImage(req, SIIGBF_ICONONLY | SIIGBF_BIGGERSIZEOK, &hbmp)) && hbmp) {
+    Gdiplus::Bitmap *bmp = BitmapFromHBitmapPreservingAlpha(hbmp);
+    DeleteObject(hbmp);
+    if (bmp) {
+      png = EncodeBitmapToPng(bmp, out_len);
+      delete bmp;
+    }
+  }
+  factory->Release();
+  return png;
+}
+
+static bool HasExtensionCaseInsensitive(const std::wstring &path, const wchar_t *ext) {
+  size_t elen = std::wcslen(ext);
+  if (path.size() < elen) return false;
+  return _wcsicmp(path.c_str() + (path.size() - elen), ext) == 0;
+}
+
+static bool IsDirectIconContainer(const std::wstring &path) {
+  return HasExtensionCaseInsensitive(path, L".exe") ||
+         HasExtensionCaseInsensitive(path, L".dll") ||
+         HasExtensionCaseInsensitive(path, L".ico");
+}
+
 uint8_t *cak_file_icon_png(const char *utf8_path, int size_px, size_t *out_len) {
   if (out_len) *out_len = 0;
   std::wstring w = ToWide(utf8_path);
@@ -931,24 +989,94 @@ uint8_t *cak_file_icon_png(const char *utf8_path, int size_px, size_t *out_len) 
   if (w.size() >= 3 && w[0] == L'\\' && iswalpha(w[1]) && w[2] == L':') {
     w.erase(0, 1);
   }
-  HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  SHFILEINFOW sfi{};
-  DWORD attrs = FILE_ATTRIBUTE_NORMAL;
-  UINT flags = SHGFI_ICON | (size_px > 20 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
-  if (GetFileAttributesW(w.c_str()) == INVALID_FILE_ATTRIBUTES) {
-    flags |= SHGFI_USEFILEATTRIBUTES;
+  const int req_px = std::max(16, std::min(256, size_px > 0 ? size_px : 64));
+  DWORD attrs = GetFileAttributesW(w.c_str());
+  const bool exists = (attrs != INVALID_FILE_ATTRIBUTES);
+  std::wstring full_path = w;
+  if (exists) {
+    wchar_t full_buf[MAX_PATH * 4] = {};
+    if (_wfullpath(full_buf, w.c_str(), MAX_PATH * 4)) {
+      full_path = full_buf;
+    }
   }
-  DWORD_PTR ok = SHGetFileInfoW(w.c_str(), attrs, &sfi, sizeof(sfi), flags);
-  if (!ok || !sfi.hIcon) {
-    if (SUCCEEDED(hrInit)) CoUninitialize();
-    return nullptr;
-  }
+
   EnsureGdiPlus();
-  Gdiplus::Bitmap *bmp = BitmapFromHIconWithAlpha(sfi.hIcon);
-  DestroyIcon(sfi.hIcon);
-  uint8_t *png = EncodeBitmapToPng(bmp, out_len);
-  delete bmp;
-  if (SUCCEEDED(hrInit)) CoUninitialize();
+  uint8_t *png = nullptr;
+
+  // Fast direct PE/.ico icon extraction without touching Shell COM.
+  if (exists && IsDirectIconContainer(full_path)) {
+    png = ExtractIconViaPrivateExtract(full_path, 0, req_px, out_len);
+    if (png) return png;
+  }
+
+  // Serialize Shell COM icon extraction so concurrent Task.detached icon loads never
+  // contend inside shell32's image-list cache across freshly spun STA threads.
+  static std::mutex g_shell_icon_mutex;
+  std::lock_guard<std::mutex> shell_lock(g_shell_icon_mutex);
+
+  RunInSTA([&]() {
+    // 1. For .lnk shortcuts, resolve custom IconLocation or TargetPath so we get
+    //    crisp, high-DPI native app icons WITHOUT the Windows shortcut arrow overlay.
+    if (exists && HasExtensionCaseInsensitive(full_path, L".lnk")) {
+      IShellLinkW *psl = nullptr;
+      if (SUCCEEDED(CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                     IID_IShellLinkW, reinterpret_cast<void **>(&psl))) && psl) {
+        IPersistFile *ppf = nullptr;
+        if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&ppf))) && ppf) {
+          if (SUCCEEDED(ppf->Load(full_path.c_str(), STGM_READ))) {
+            wchar_t icon_loc[MAX_PATH * 2] = {};
+            int icon_idx = 0;
+            if (SUCCEEDED(psl->GetIconLocation(icon_loc, MAX_PATH * 2, &icon_idx)) && icon_loc[0] != L'\0') {
+              wchar_t expanded[MAX_PATH * 2] = {};
+              DWORD n = ExpandEnvironmentStringsW(icon_loc, expanded, MAX_PATH * 2);
+              std::wstring icon_file = (n > 0 && n < MAX_PATH * 2) ? std::wstring(expanded) : std::wstring(icon_loc);
+              png = ExtractIconViaPrivateExtract(icon_file, icon_idx, req_px, out_len);
+            }
+            if (!png) {
+              wchar_t target[MAX_PATH * 2] = {};
+              if (SUCCEEDED(psl->GetPath(target, MAX_PATH * 2, nullptr, SLGP_RAWPATH)) && target[0] != L'\0') {
+                wchar_t expanded[MAX_PATH * 2] = {};
+                DWORD n = ExpandEnvironmentStringsW(target, expanded, MAX_PATH * 2);
+                std::wstring target_file = (n > 0 && n < MAX_PATH * 2) ? std::wstring(expanded) : std::wstring(target);
+                if (GetFileAttributesW(target_file.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                  if (IsDirectIconContainer(target_file)) {
+                    png = ExtractIconViaPrivateExtract(target_file, 0, req_px, out_len);
+                  }
+                  if (!png) {
+                    png = ExtractIconViaShellFactory(target_file, req_px, out_len);
+                  }
+                }
+              }
+            }
+          }
+          ppf->Release();
+        }
+        psl->Release();
+      }
+    }
+
+    // 2. Direct high-DPI icon via IShellItemImageFactory for real files/folders.
+    if (!png && exists) {
+      png = ExtractIconViaShellFactory(full_path, req_px, out_len);
+    }
+
+    // 3. Fallback to SHGetFileInfoW (also handles virtual extension probes like "dummy.pdf").
+    if (!png) {
+      SHFILEINFOW sfi{};
+      UINT flags = SHGFI_ICON | (req_px > 20 ? SHGFI_LARGEICON : SHGFI_SMALLICON);
+      DWORD sfi_attrs = exists ? attrs : FILE_ATTRIBUTE_NORMAL;
+      if (!exists) flags |= SHGFI_USEFILEATTRIBUTES;
+      if (SHGetFileInfoW(full_path.c_str(), sfi_attrs, &sfi, sizeof(sfi), flags) && sfi.hIcon) {
+        Gdiplus::Bitmap *bmp = BitmapFromHIconWithAlpha(sfi.hIcon);
+        DestroyIcon(sfi.hIcon);
+        if (bmp) {
+          png = EncodeBitmapToPng(bmp, out_len);
+          delete bmp;
+        }
+      }
+    }
+  });
+
   return png;
 }
 
@@ -1123,47 +1251,44 @@ int cak_resolve_lnk(
   std::wstring wpath = ToWide(utf8_lnk_path);
   if (wpath.empty()) return 0;
 
-  HRESULT hrInit = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-  IShellLinkW *psl = nullptr;
-  HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void **>(&psl));
-  if (FAILED(hr) || !psl) {
-    if (SUCCEEDED(hrInit)) CoUninitialize();
-    return 0;
-  }
-  IPersistFile *ppf = nullptr;
   int ok = 0;
-  if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&ppf))) && ppf) {
-    if (SUCCEEDED(ppf->Load(wpath.c_str(), STGM_READ))) {
-      wchar_t target[MAX_PATH * 2] = {};
-      if (SUCCEEDED(psl->GetPath(target, MAX_PATH * 2, nullptr, SLGP_RAWPATH))) {
-        wchar_t expanded[MAX_PATH * 2] = {};
-        if (ExpandEnvironmentStringsW(target, expanded, MAX_PATH * 2) > 0) {
-          CopyToBuf(ToUtf8(expanded), target_buf, target_cap);
-        } else {
-          CopyToBuf(ToUtf8(target), target_buf, target_cap);
+  RunInSTA([&]() {
+    IShellLinkW *psl = nullptr;
+    HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void **>(&psl));
+    if (FAILED(hr) || !psl) return;
+    IPersistFile *ppf = nullptr;
+    if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&ppf))) && ppf) {
+      if (SUCCEEDED(ppf->Load(wpath.c_str(), STGM_READ))) {
+        wchar_t target[MAX_PATH * 2] = {};
+        if (SUCCEEDED(psl->GetPath(target, MAX_PATH * 2, nullptr, SLGP_RAWPATH))) {
+          wchar_t expanded[MAX_PATH * 2] = {};
+          if (ExpandEnvironmentStringsW(target, expanded, MAX_PATH * 2) > 0) {
+            CopyToBuf(ToUtf8(expanded), target_buf, target_cap);
+          } else {
+            CopyToBuf(ToUtf8(target), target_buf, target_cap);
+          }
         }
-      }
-      wchar_t args[1024] = {};
-      if (SUCCEEDED(psl->GetArguments(args, 1024))) CopyToBuf(ToUtf8(args), args_buf, args_cap);
-      wchar_t icon[MAX_PATH * 2] = {};
-      int icon_idx = 0;
-      if (SUCCEEDED(psl->GetIconLocation(icon, MAX_PATH * 2, &icon_idx))) {
-        wchar_t expanded[MAX_PATH * 2] = {};
-        if (icon[0] && ExpandEnvironmentStringsW(icon, expanded, MAX_PATH * 2) > 0) {
-          CopyToBuf(ToUtf8(expanded), icon_buf, icon_cap);
-        } else {
-          CopyToBuf(ToUtf8(icon), icon_buf, icon_cap);
+        wchar_t args[1024] = {};
+        if (SUCCEEDED(psl->GetArguments(args, 1024))) CopyToBuf(ToUtf8(args), args_buf, args_cap);
+        wchar_t icon[MAX_PATH * 2] = {};
+        int icon_idx = 0;
+        if (SUCCEEDED(psl->GetIconLocation(icon, MAX_PATH * 2, &icon_idx))) {
+          wchar_t expanded[MAX_PATH * 2] = {};
+          if (icon[0] && ExpandEnvironmentStringsW(icon, expanded, MAX_PATH * 2) > 0) {
+            CopyToBuf(ToUtf8(expanded), icon_buf, icon_cap);
+          } else {
+            CopyToBuf(ToUtf8(icon), icon_buf, icon_cap);
+          }
+          if (out_icon_index) *out_icon_index = icon_idx;
         }
-        if (out_icon_index) *out_icon_index = icon_idx;
+        wchar_t desc[1024] = {};
+        if (SUCCEEDED(psl->GetDescription(desc, 1024))) CopyToBuf(ToUtf8(desc), desc_buf, desc_cap);
+        ok = 1;
       }
-      wchar_t desc[1024] = {};
-      if (SUCCEEDED(psl->GetDescription(desc, 1024))) CopyToBuf(ToUtf8(desc), desc_buf, desc_cap);
-      ok = 1;
+      ppf->Release();
     }
-    ppf->Release();
-  }
-  psl->Release();
-  if (SUCCEEDED(hrInit)) CoUninitialize();
+    psl->Release();
+  });
   return ok;
 }
 

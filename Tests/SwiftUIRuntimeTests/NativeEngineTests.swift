@@ -443,4 +443,487 @@ final class NativeEngineTests: XCTestCase {
     XCTAssertTrue(hasUpdatedDetail, "Tapping static sidebar row must update detail view")
     }
   }
+
+  func testVisualParityCoalescingSFSymbolsMasksGlassAndScrollDissolve() {
+    MainActor.assumeIsolated {
+      struct ParityView: View {
+        @State private var canScroll = false
+        var body: some View {
+          VStack(spacing: 8) {
+            // 1. Stroked SF Symbol must not fill interior; filled `.inverse` must fill with EvenOdd.
+            HStack(spacing: 4) {
+              Image(systemName: "magnifyingglass")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.red)
+              Image(systemName: "face.smiling.inverse")
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(Color.white)
+            }
+
+            // 2. Bare Shape (`Capsule()`) must inherit `.foregroundStyle`, never hard-coded `.black`.
+            Capsule()
+              .frame(width: 14, height: 2)
+              .foregroundStyle(Color.red.opacity(0.6))
+
+            // 3. Masked scrim (`CompactBar.scrim`) turns into a filled `.path` with NonZero rule.
+            Color.white.opacity(0.55)
+              .mask {
+                ZStack(alignment: .topLeading) {
+                  Capsule().fill(.white).frame(width: 100, height: 40)
+                  Circle().fill(.white).frame(width: 40, height: 40).offset(x: 110)
+                }
+              }
+              .frame(width: 200, height: 40)
+
+            // 4. ScrollView with `onScrollGeometryChange` + `GeometryReader` LinearGradient alpha mask
+            // (matching Tinycast's `ScrollView { ... }.edgeDissolve()` nested inside `.safeAreaInset`).
+            ScrollView {
+              Text("Row")
+            }
+            .onScrollGeometryChange(for: Bool.self) { geo in
+              geo.contentSize.height > (geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom)
+            } action: { _, new in
+              canScroll = new
+            }
+            .mask(
+              GeometryReader { _ in
+                LinearGradient(
+                  stops: canScroll
+                    ? [
+                      .init(color: .black.opacity(0), location: 0),
+                      .init(color: .black, location: 0.2),
+                      .init(color: .black, location: 0.8),
+                      .init(color: .black.opacity(0), location: 1),
+                    ]
+                    : [.init(color: .black, location: 0)],
+                  startPoint: .top,
+                  endPoint: .bottom
+                )
+              }
+            )
+            .safeAreaInset(edge: .top, spacing: 0) { Color.clear.frame(height: 56) }
+            .safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 52) }
+            .frame(width: 300, height: 200)
+          }
+          .clipShape(RoundedRectangle(cornerRadius: 26).inset(by: 0))
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(ParityView()))
+      renderer.resize(to: Size(width: 750, height: 475))
+      renderer.mount()
+
+      // Root InsetShape<RoundedRectangle(26)> retains cornerRadius=26 and clipped=true
+      let root = backend.liveNodes[backend.rootID!]
+      XCTAssertEqual(root?.props.cornerRadius, 26)
+      XCTAssertEqual(root?.props.clipped, true)
+
+      let pathNodes = backend.liveNodes.values.filter { $0.kind == .path }
+      // Stroked magnifyingglass has borderWidth > 0, borderColor = red, background = nil
+      let strokedSym = pathNodes.first {
+        $0.props.borderWidth > 0 && ($0.props.borderColor?.red ?? 0) > 0.8
+      }
+      XCTAssertNotNil(strokedSym, "Stroked SF Symbol must set borderWidth/borderColor")
+      XCTAssertNil(strokedSym?.props.background, "Stroked SF Symbol must never set fill background")
+      XCTAssertNil(strokedSym?.props.foreground, "Stroked SF Symbol must clear foreground fill fallback")
+
+      // Filled face.smiling.inverse has borderWidth == 0, background = white, pathFillRule == 0 (EvenOdd)
+      let filledSym = pathNodes.first {
+        $0.props.borderWidth == 0 && ($0.props.background?.red ?? 0) > 0.9 && $0.props.pathFillRule == 0
+      }
+      XCTAssertNotNil(filledSym, "Filled .inverse SF Symbol must fill with EvenOdd fill rule")
+
+      // Masked scrim has pathFillRule == 1 (NonZero) and non-empty silhouette path
+      let scrimPath = pathNodes.first {
+        $0.props.borderWidth == 0 && $0.props.pathFillRule == 1 && !$0.props.pathCommands.isEmpty
+      }
+      XCTAssertNotNil(scrimPath, "Masked Color scrim must coalesce into a NonZero filled .path")
+
+      // Bare Capsule() inherited red@0.6 instead of black
+      let capsuleNode = backend.liveNodes.values.first {
+        $0.kind == .shape && $0.props.width == 14 && $0.props.height == 2
+      }
+      XCTAssertNotNil(capsuleNode)
+      XCTAssertGreaterThan(capsuleNode?.props.background?.red ?? 0, 0.8)
+      XCTAssertEqual(capsuleNode?.props.background?.opacity ?? 0, 0.6, accuracy: 0.02)
+
+      // ScrollView starts with nil alphaMaskGradient (canScroll == false), then updates on geometry change
+      guard let scrollID = backend.liveNodes.first(where: { $0.value.kind == .scrollView })?.key else {
+        return XCTFail("Expected ScrollView node")
+      }
+      XCTAssertTrue(backend.liveNodes[scrollID]?.props.hasScrollGeometryHandler ?? false)
+      XCTAssertNil(backend.liveNodes[scrollID]?.props.alphaMaskGradient)
+
+      // Simulate native ScrollViewer reporting ExtentHeight=600, ViewportHeight=200
+      renderer.dispatchScrollGeometry(
+        scrollID,
+        offset: Point(x: 0, y: 0),
+        contentSize: Size(width: 300, height: 600),
+        containerSize: Size(width: 300, height: 200)
+      )
+      renderer.renderIfNeeded()
+      XCTAssertEqual(backend.liveNodes[scrollID]?.props.alphaMaskGradient?.colors.count, 4)
+    }
+  }
+
+  func testPopoverMenuRowNestedForEachKeyCapsAndSearchAlignment() {
+    MainActor.assumeIsolated {
+      struct TestChip: View {
+        let text: String
+        let outline: Bool
+        var body: some View {
+          let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+          Text(text)
+            .font(.system(size: 10, weight: .medium))
+            .padding(.horizontal, 4)
+            .frame(minWidth: 18, minHeight: 18)
+            .background {
+              if outline {
+                shape.strokeBorder(Color.gray, lineWidth: 1)
+              } else {
+                shape.fill(Color.gray)
+              }
+            }
+        }
+      }
+
+      struct TestPopover: View {
+        @State var query = ""
+        let shortcuts = ["↵", "⇧⌘F"]
+        var body: some View {
+          VStack(spacing: 0) {
+            ScrollView {
+              LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(shortcuts.indices, id: \.self) { idx in
+                  Button(action: {}) {
+                    HStack(spacing: 8) {
+                      Text("Row \(idx)")
+                      Spacer(minLength: 6)
+                      HStack(spacing: 4) {
+                        ForEach(Array(shortcuts[idx].enumerated()), id: \.offset) { _, ch in
+                          TestChip(text: String(ch), outline: true)
+                        }
+                      }
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 32, maxHeight: 32, alignment: .leading)
+                  }
+                  .buttonStyle(.plain)
+                  .id(idx)
+                }
+              }
+            }
+            TextField("", text: $query)
+              .textFieldStyle(.plain)
+              .background(alignment: .leading) {
+                if query.isEmpty {
+                  Text("Search for actions…")
+                }
+              }
+              .padding(.horizontal, 22)
+              .frame(height: 32)
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(TestPopover()))
+      renderer.mount()
+
+      // Search placeholder ZStack must preserve `.leading` alignment even after `.frame(height: 32)` folds.
+      let placeholderTextID = backend.liveNodes.first { $0.value.props.text == "Search for actions…" }?.key
+      XCTAssertNotNil(placeholderTextID)
+      let searchZStackEntry = backend.liveNodes.first { id, node in
+        node.kind == .zStack && (backend.childrenByParent[id]?.contains(placeholderTextID!) ?? false)
+      }
+      XCTAssertNotNil(searchZStackEntry)
+      XCTAssertEqual(searchZStackEntry?.value.props.horizontalAlignment, .leading)
+
+      // Bind virtual row 1 ("⇧⌘F"): nested ForEach inside HStack must NEVER become a nested VirtualList.
+      guard let listID = backend.liveNodes.first(where: { $0.value.kind == .virtualList })?.key else {
+        return XCTFail("Expected outer VirtualList")
+      }
+      guard let rowRoot = renderer.bindVirtualRow(listID: listID, slotID: 10, rowIndex: 1) else {
+        return XCTFail("Expected bound row root")
+      }
+      var stack: [NativeNodeID] = [rowRoot]
+      var nestedVirtualLists = 0
+      var chipTexts: [NativeNodeProps] = []
+      while let nid = stack.popLast() {
+        guard let node = backend.liveNodes[nid] else { continue }
+        if node.kind == .virtualList { nestedVirtualLists += 1 }
+        if node.kind == .text && ["⇧", "⌘", "F"].contains(node.props.text) {
+          chipTexts.append(node.props)
+        }
+        stack.append(contentsOf: backend.childrenByParent[nid] ?? [])
+      }
+      XCTAssertEqual(nestedVirtualLists, 0, "Inner HStack ForEach must not inherit outer LazyVStack virtualization")
+      XCTAssertEqual(chipTexts.count, 3, "All three shortcut KeyCapChips must materialize directly inside HStack")
+      for props in chipTexts {
+        XCTAssertEqual(props.borderWidth, 1.0)
+        XCTAssertEqual(props.cornerRadius, 5.0)
+        XCTAssertFalse(props.fillWidth, "Outline KeyCapChip must not stretch horizontally")
+      }
+    }
+  }
+
+  func testConcurrentSlotInvalidationDuringFlushIsNotDropped() {
+    MainActor.assumeIsolated {
+      struct RowView: View {
+        let model: NativeEngineTestItemModel
+        var body: some View { Text(model.title) }
+      }
+      struct ListView: View {
+        let models: [NativeEngineTestItemModel]
+        var body: some View {
+          ScrollView {
+            LazyVStack(spacing: 0) {
+              ForEach(models.indices, id: \.self) { i in
+                RowView(model: models[i])
+              }
+            }
+          }
+        }
+      }
+
+      final class ReentrantBackend: NativeNodeBackend {
+        let inner = FakeNativeBackend()
+        var onApply: (([NativeMutation]) -> Void)?
+        var onTap: ((NativeNodeID) -> Void)? {
+          get { inner.onTap }
+          set { inner.onTap = newValue }
+        }
+        var onHover: ((NativeNodeID, Bool) -> Void)? {
+          get { inner.onHover }
+          set { inner.onHover = newValue }
+        }
+        var onTextChanged: ((NativeNodeID, String) -> Void)? {
+          get { inner.onTextChanged }
+          set { inner.onTextChanged = newValue }
+        }
+        var onBoolChanged: ((NativeNodeID, Bool) -> Void)? {
+          get { inner.onBoolChanged }
+          set { inner.onBoolChanged = newValue }
+        }
+        var onDoubleChanged: ((NativeNodeID, Double) -> Void)? {
+          get { inner.onDoubleChanged }
+          set { inner.onDoubleChanged = newValue }
+        }
+        var onIntChanged: ((NativeNodeID, Int) -> Void)? {
+          get { inner.onIntChanged }
+          set { inner.onIntChanged = newValue }
+        }
+        var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? {
+          get { inner.onScrollGeometryChanged }
+          set { inner.onScrollGeometryChanged = newValue }
+        }
+        var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? {
+          get { inner.onBindVirtualRow }
+          set { inner.onBindVirtualRow = newValue }
+        }
+        var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? {
+          get { inner.onRecycleVirtualRow }
+          set { inner.onRecycleVirtualRow = newValue }
+        }
+        var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? {
+          get { inner.onTeardownVirtualRow }
+          set { inner.onTeardownVirtualRow = newValue }
+        }
+        var environment: EnvironmentValues { inner.environment }
+        func requestRender(_ render: @escaping () -> Void) -> Bool { inner.requestRender(render) }
+        func apply(_ mutations: [NativeMutation]) {
+          inner.apply(mutations)
+          onApply?(mutations)
+        }
+      }
+
+      let m0 = NativeEngineTestItemModel(id: 0, title: "initial-0")
+      let m1 = NativeEngineTestItemModel(id: 1, title: "initial-1")
+      let backend = ReentrantBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(ListView(models: [m0, m1])))
+      renderer.mount()
+
+      guard let listID = backend.inner.liveNodes.first(where: { $0.value.kind == .virtualList })?.key else {
+        return XCTFail("Expected virtualList")
+      }
+      let r0 = renderer.bindVirtualRow(listID: listID, slotID: 1, rowIndex: 0)
+      let r1 = renderer.bindVirtualRow(listID: listID, slotID: 2, rowIndex: 1)
+      XCTAssertNotNil(r0)
+      XCTAssertNotNil(r1)
+
+      // Mutate m0, and while flushDirtySlots() is actively applying m0's mutation (isRendering == true),
+      // mutate m1 synchronously to verify the second slot invalidation is drained instead of stranded.
+      var didMutateReentrantly = false
+      backend.onApply = { _ in
+        if !didMutateReentrantly {
+          didMutateReentrantly = true
+          XCTAssertTrue(renderer.isRenderingNow)
+          m1.title = "loaded-1"
+        }
+      }
+      m0.title = "loaded-0"
+      renderer.renderIfNeeded()
+      XCTAssertTrue(didMutateReentrantly)
+      XCTAssertEqual(backend.inner.liveNodes[r0!]?.props.text, "loaded-0")
+      XCTAssertEqual(backend.inner.liveNodes[r1!]?.props.text, "loaded-1")
+    }
+  }
+
+  func testSettingsSidebarSectionSelectionAndGlassOverlayHitTesting() {
+    MainActor.assumeIsolated {
+      enum Tab: String, Hashable, Identifiable {
+        case general, sync, apps
+        var id: String { rawValue }
+      }
+      struct Sec: Identifiable {
+        let id: String
+        let tabs: [Tab]
+      }
+      struct SidebarAndButton: View {
+        @State var selected: Tab? = .general
+        let sections = [Sec(id: "sec-general", tabs: [.general, .sync]), Sec(id: "sec-launcher", tabs: [.apps])]
+        var body: some View {
+          VStack(spacing: 8) {
+            List(selection: $selected) {
+              ForEach(sections) { sec in
+                Section(sec.id) {
+                  ForEach(sec.tabs) { tab in
+                    Label {
+                      Text(tab.rawValue)
+                    } icon: {
+                      Image(systemName: "gear")
+                    }
+                    .tag(tab)
+                  }
+                }
+              }
+            }
+            .listStyle(.sidebar)
+            .labelStyle(.titleAndIcon)
+            Button(action: {}) {
+              Text("Menu").frame(width: 36, height: 36)
+            }
+            .buttonStyle(.plain)
+            .glassEffect(.regular.interactive(), in: Circle())
+            Image(systemName: "face.smiling")
+              .environment(\.colorScheme, .dark)
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(SidebarAndButton()))
+      renderer.resize(to: Size(width: 240, height: 480))
+      renderer.mount()
+
+      // Bind the first section virtual row and verify `.tag(Tab.general)` gets selected
+      // (accent background) rather than wrapping the whole Section on `sec.id`.
+      guard let listID = backend.liveNodes.first(where: { $0.value.kind == .virtualList })?.key else {
+        return XCTFail("Expected virtualList for Sidebar List")
+      }
+      let secRoot = renderer.bindVirtualRow(listID: listID, slotID: 1, rowIndex: 0)
+      XCTAssertNotNil(secRoot)
+      XCTAssertNotEqual(
+        backend.liveNodes[secRoot!]?.kind, .button,
+        "Section container must not be wrapped in a Button by explicitID fallback"
+      )
+      @MainActor
+      func subtreeIDs(from root: NativeNodeID) -> [NativeNodeID] {
+        var out: [NativeNodeID] = [root]
+        var idx = 0
+        while idx < out.count {
+          let cur = out[idx]
+          idx += 1
+          if let kids = backend.childrenByParent[cur] {
+            out.append(contentsOf: kids)
+          }
+        }
+        return out
+      }
+      let secNodes = subtreeIDs(from: secRoot!).compactMap { backend.liveNodes[$0] }
+      let selectedSidebarButtons = secNodes.filter {
+        $0.kind == .button && $0.props.background == Color.accentColor
+      }
+      XCTAssertEqual(selectedSidebarButtons.count, 1, "Selected sidebar tab must render an accent highlight button")
+      let unselectedSidebarButtons = secNodes.filter {
+        $0.kind == .button && $0.props.background != Color.accentColor
+      }
+      XCTAssertEqual(unselectedSidebarButtons.count, 1, "Unselected sidebar tab must remain clear")
+
+      // Glass effect stroke overlays must never intercept pointer clicks over buttons.
+      let blockingOverlays = backend.liveNodes.values.filter {
+        $0.kind == .shape && $0.props.borderWidth > 0 && $0.props.hitTesting
+      }
+      XCTAssertTrue(blockingOverlays.isEmpty, "Glass rim stroke overlays must disable hit testing")
+
+      // Dark-mode `face.smiling` must resolve to the filled `.inverse` path (matching Apple SF Symbols).
+      let darkSmiley = backend.liveNodes.values.first {
+        $0.kind == .path && $0.props.borderWidth == 0 && $0.props.pathFillRule == 0
+      }
+      XCTAssertNotNil(darkSmiley, "Dark-mode face.smiling must resolve to a filled EvenOdd path")
+    }
+  }
+
+  func testEmptyResultsCenteringInsetShapeBorderHierarchicalSymbolAndNavControlGroup() {
+    MainActor.assumeIsolated {
+      struct ParityFixture: View {
+        var body: some View {
+          VStack(spacing: 0) {
+            ControlGroup {
+              Button("Back", systemImage: "chevron.backward") {}
+              Button("Forward", systemImage: "chevron.forward") {}
+            }
+            .controlGroupStyle(.navigation)
+
+            ZStack {
+              RoundedRectangle(cornerRadius: 12).strokeBorder(Color.black, lineWidth: 2)
+              RoundedRectangle(cornerRadius: 12).inset(by: 2).strokeBorder(Color.white, lineWidth: 1)
+            }
+            .frame(width: 72, height: 72)
+
+            VStack(spacing: 8) {
+              Image(systemName: "magnifyingglass")
+                .symbolRenderingMode(.hierarchical)
+              Text("Clipboard History is Empty")
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(ParityFixture()))
+      renderer.resize(to: Size(width: 750, height: 475))
+      renderer.mount()
+
+      // EmptyResults `VStack.frame(maxWidth: .infinity, maxHeight: .infinity)` must stay wrapped
+      // inside a centered `.container` so WinUI centers it vertically instead of pinning to top.
+      let centeredEmptyContainer = backend.liveNodes.values.first {
+        $0.kind == .container && $0.props.fillWidth && $0.props.fillHeight
+          && $0.props.verticalAlignment == .center
+      }
+      XCTAssertNotNil(
+        centeredEmptyContainer,
+        "Intrinsic VStack inside .frame(maxHeight: .infinity) must stay wrapped in a centered container"
+      )
+
+      // `shape.inset(by: 2).strokeBorder(...)` must carry a 2pt margin so it renders inside the outer 2pt ring.
+      let insetBorderNode = backend.liveNodes.values.first {
+        $0.kind == .shape && $0.props.borderWidth == 1 && $0.props.margin == EdgeInsets.all(2)
+      }
+      XCTAssertNotNil(insetBorderNode, "InsetShape.strokeBorder must inset by 2pt margin")
+
+      // `.symbolRenderingMode(.hierarchical)` must soften symbol opacity below monochrome 1.0.
+      let hierarchicalIcon = backend.liveNodes.values.first {
+        $0.kind == .path && $0.props.opacity < 0.9
+      }
+      XCTAssertNotNil(hierarchicalIcon, "Hierarchical SF Symbol should apply softened opacity")
+
+      // Navigation ControlGroup must draw a capsule pill with a center vertical hairline.
+      let navHairline = backend.liveNodes.values.first {
+        $0.kind == .shape && $0.props.width == 1 && $0.props.height == 14
+      }
+      XCTAssertNotNil(navHairline, "Navigation ControlGroup should render center divider hairline")
+    }
+  }
 }

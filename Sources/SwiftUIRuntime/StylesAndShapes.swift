@@ -229,10 +229,17 @@ public struct FillStyle: Equatable, Sendable {
 public struct AnyShape: Shape {
   private let _cornerRadius: CGFloat
   private let _path: @Sendable (CGRect) -> Path
+  internal let isBoxShape: Bool
 
   nonisolated public init<S: Shape>(_ shape: S) {
     self._cornerRadius = shape.cornerRadius
     self._path = { shape.path(in: $0) }
+    if let any = shape as? AnyShape {
+      self.isBoxShape = any.isBoxShape
+    } else {
+      self.isBoxShape =
+        (shape is Rectangle || shape is RoundedRectangle || shape is Capsule || shape is Circle)
+    }
   }
 
   nonisolated public var cornerRadius: CGFloat { _cornerRadius }
@@ -523,17 +530,29 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
       return el
     }
     let resolved = style._resolvePrimaryColor(in: env)
+    let inferredRadius = _inferShapeCornerRadius(shape)
     var p = NodeProps()
     p.fillWidth = true
     p.fillHeight = true
     p.background = isStroke ? .clear : resolved
-    p.cornerRadius = Double(shape.cornerRadius)
+    p.cornerRadius = inferredRadius
     p.borderColor = isStroke ? resolved : .clear
     p.borderWidth = isStroke ? Double(lineWidth) : 0
+    if isStroke, let grad = style._resolveGradientData() {
+      p.gradient = grad
+    }
     p.dash = dash
-    p.isBoxShape = (shape is Rectangle || shape is RoundedRectangle || shape is Capsule || shape is Circle)
+    p.isBoxShape =
+      (shape is Rectangle || shape is RoundedRectangle || shape is Capsule || shape is Circle
+        || shape is UnevenRoundedRectangle || (shape as? AnyShape)?.isBoxShape == true
+        || inferredRadius > 0)
     var e = Element(kind: .shape, props: p)
     e.pathBuilder = { r in shape.path(in: inset ? r.insetBy(dx: lineWidth / 2, dy: lineWidth / 2) : r) }
+    if let insetInfo = shape as? _InsetShapeInfo, insetInfo._shapeInsetAmount > 0 {
+      var wrapProps = NodeProps()
+      wrapProps.padding = EdgeInsets.all(Double(insetInfo._shapeInsetAmount))
+      return Element(kind: .padding, props: wrapProps, children: [e])
+    }
     return e
   }
 }

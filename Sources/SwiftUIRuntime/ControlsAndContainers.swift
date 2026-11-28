@@ -1520,9 +1520,9 @@ private struct _NavigationToolbarButtonStyle: ButtonStyle {
       let pressed = configuration.isPressed
       let isHovered = hovered
       return configuration.label
-        .font(.system(size: 12, weight: .semibold))
+        .font(.system(size: 12, weight: .medium))
         .foregroundStyle(enabled ? Color.primary : Color.secondary)
-        .frame(width: 26, height: 26)
+        .frame(width: 28, height: 26)
         .background(
           Color { scheme in
             if !enabled { return (0, 0, 0, 0) }
@@ -1534,9 +1534,9 @@ private struct _NavigationToolbarButtonStyle: ButtonStyle {
             }
             return (0, 0, 0, 0)
           },
-          in: RoundedRectangle(cornerRadius: 6)
+          in: Capsule(style: .continuous)
         )
-        .opacity(enabled ? 1.0 : 0.35)
+        .opacity(enabled ? 1.0 : 0.45)
         .onHover { hovered = $0 }
     }
   }
@@ -1552,11 +1552,31 @@ public struct ControlGroup<Content: View>: View {
 
   public var body: some View {
     if style.kind == .navigation {
-      HStack(spacing: 2) {
+      HStack(spacing: 1) {
         content
       }
       .labelStyle(.iconOnly)
       .buttonStyle(_NavigationToolbarButtonStyle())
+      .padding(.horizontal, 2)
+      .frame(height: 28)
+      .background(
+        Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.05) },
+        in: Capsule(style: .continuous)
+      )
+      .overlay {
+        Capsule(style: .continuous)
+          .strokeBorder(
+            Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
+            lineWidth: 1
+          )
+          .allowsHitTesting(false)
+      }
+      .overlay {
+        Rectangle()
+          .fill(Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.11) })
+          .frame(width: 1, height: 14)
+          .allowsHitTesting(false)
+      }
     } else {
       HStack(spacing: 4) {
         content
@@ -1607,11 +1627,11 @@ public struct Form<Content: View>: View {
 
   public var body: some View {
     ScrollView(.vertical) {
-      VStack(alignment: .leading, spacing: 18) {
+      VStack(alignment: .leading, spacing: 14) {
         content
       }
       .padding(.horizontal, 20)
-      .padding(.vertical, 16)
+      .padding(.vertical, 12)
       .frame(maxWidth: .infinity, alignment: .leading)
       .environment(\.inGroupedForm, true)
     }
@@ -1633,7 +1653,7 @@ private struct GroupedSectionRows<Content: View>: View, _PrimitiveView {
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     let rowInsets = EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
     #else
-    let rowInsets = EdgeInsets(top: 10, leading: 14, bottom: 10, trailing: 14)
+    let rowInsets = EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14)
     #endif
     for (idx, item) in raw.enumerated() {
       if idx > 0 {
@@ -1728,6 +1748,7 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
                 Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.07) },
                 lineWidth: 1
               )
+              .allowsHitTesting(false)
           }
         if Footer.self != EmptyView.self {
           footer
@@ -1756,6 +1777,7 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
             .padding(.horizontal, 8)
         }
       }
+      .frame(maxWidth: .infinity, alignment: .leading)
     }
   }
 }
@@ -1845,22 +1867,38 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         key: stackKey, axis: .verticalStack, spacing: spacing)
       if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
+        func tintSelectedTexts(_ el: inout Element) {
+          if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
+            el.props.foreground = .white
+          }
+          for i in el.children.indices {
+            tintSelectedTexts(&el.children[i])
+          }
+        }
         EnvironmentValues.current.nativeVirtualRowDecorator = NativeVirtualRowDecoratorBox { el in
           func applySelection(_ node: inout Element) {
-            if let tag = node.tagValue ?? node.explicitID {
+            let matchedTag: AnyHashable? =
+              node.tagValue
+              ?? (node.explicitID.flatMap { $0.base is SelectionValue ? $0 : nil })
+            if let tag = matchedTag {
               let isSel = (tag == selectedTag)
-              var rowProps = NodeProps()
-              rowProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
-              rowProps.cornerRadius = 7
-              rowProps.fillWidth = true
-              rowProps.alignment = .leading
-              rowProps.background = isSel
-                ? Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
-                : .clear
+              var btnProps = NodeProps()
+              btnProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+              btnProps.cornerRadius = 7
+              btnProps.fillWidth = true
+              btnProps.alignment = .leading
+              btnProps.background = isSel ? Color.accentColor : .clear
+              if isSel {
+                btnProps.foreground = .white
+                tintSelectedTexts(&node)
+              }
+              var innerProps = NodeProps()
+              innerProps.fillWidth = true
+              innerProps.alignment = .leading
               node = Element(
                 kind: .styledButton,
-                props: rowProps,
-                children: [Element(kind: .padding, props: rowProps, children: [node])],
+                props: btnProps,
+                children: [Element(kind: .frame, props: innerProps, children: [node])],
                 explicitID: node.explicitID ?? tag,
                 action: {
                   if let typed = tag.base as? SelectionValue {
@@ -1885,22 +1923,35 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       var root = _render(content, path: path)
       if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
+        func tintSelectedStaticTexts(_ el: inout Element) {
+          if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
+            el.props.foreground = .white
+          }
+          for i in el.children.indices {
+            tintSelectedStaticTexts(&el.children[i])
+          }
+        }
         func decorateStatic(_ el: inout Element) {
           if el.kind == .virtualList { return }
           if let tag = el.tagValue {
             let isSel = (tag == selectedTag)
-            var rowProps = NodeProps()
-            rowProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
-            rowProps.cornerRadius = 7
-            rowProps.fillWidth = true
-            rowProps.alignment = .leading
-            rowProps.background = isSel
-              ? Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
-              : .clear
+            var btnProps = NodeProps()
+            btnProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+            btnProps.cornerRadius = 7
+            btnProps.fillWidth = true
+            btnProps.alignment = .leading
+            btnProps.background = isSel ? Color.accentColor : .clear
+            if isSel {
+              btnProps.foreground = .white
+              tintSelectedStaticTexts(&el)
+            }
+            var innerProps = NodeProps()
+            innerProps.fillWidth = true
+            innerProps.alignment = .leading
             el = Element(
               kind: .styledButton,
-              props: rowProps,
-              children: [Element(kind: .padding, props: rowProps, children: [el])],
+              props: btnProps,
+              children: [Element(kind: .frame, props: innerProps, children: [el])],
               explicitID: el.explicitID ?? tag,
               action: {
                 if let typed = tag.base as? SelectionValue {
@@ -1975,11 +2026,17 @@ public struct List<SelectionValue: Hashable, Content: View>: View {
   let selection: Binding<SelectionValue?>?
   let content: Content
 
+  public init(selection: Binding<SelectionValue?>, @ViewBuilder content: () -> Content) {
+    self.selection = selection
+    self.content = content()
+  }
+
   public init(selection: Binding<SelectionValue?>?, @ViewBuilder content: () -> Content) {
     self.selection = selection
     self.content = content()
   }
 
+  @_disfavoredOverload
   public init(selection: Binding<SelectionValue>, @ViewBuilder content: () -> Content) {
     self.selection = Binding<SelectionValue?>(
       get: { selection.wrappedValue },
@@ -2784,6 +2841,7 @@ extension View {
             Color { s in s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.08) },
             lineWidth: 1
           )
+          .allowsHitTesting(false)
       }
       .padding(.horizontal, 10)
       .padding(.top, 10)

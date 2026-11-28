@@ -29,7 +29,7 @@ public struct Font: Hashable, Sendable {
   public static func custom(_ name: String, size: CGFloat) -> Font {
     Font(size: size, weight: .regular, family: name)
   }
-  public static let body = Font.system(size: 14)
+  public static let body = Font.system(size: 13)
 
   public struct Context: Hashable, Sendable {
     public init() {}
@@ -280,9 +280,16 @@ struct LayerView<Content: View, Layer: View>: View, _PrimitiveView {
     let baseElement = _render(content, path: path.appending(index: 0))
     var layerElement = _render(layer, path: path.appending(index: 1))
     if layerElement.kind == .fragment {
-      layerElement.kind = .zStack
-      layerElement.props.alignment = alignment
-      layerElement.children = flattenChildren(layerElement)
+      let flat = flattenChildren(layerElement)
+      if flat.isEmpty {
+        layerElement = Element(kind: .empty)
+      } else if flat.count == 1 {
+        layerElement = flat[0]
+      } else {
+        layerElement.kind = .zStack
+        layerElement.props.alignment = alignment
+        layerElement.children = flat
+      }
     }
     return Element(
       kind: .layer, props: props,
@@ -353,10 +360,11 @@ extension View {
   }
   public func clipShape<S: Shape>(_ shape: S) -> some View {
     TransformView(content: self) {
-      $0.props.cornerRadius = Double(shape.cornerRadius)
+      let r = _inferShapeCornerRadius(shape)
+      $0.props.cornerRadius = r
       $0.props.clipped = true
       $0.clipPathBuilder = { shape.path(in: $0) }
-      $0.roundedClipRadius = (shape as? RoundedRectangle)?.cornerRadius
+      $0.roundedClipRadius = (r > 0 && r.isFinite) ? CGFloat(r) : nil
     }
   }
   public func contentShape<S: Shape>(_ shape: S) -> some View {

@@ -102,8 +102,10 @@ public struct NativePropFields: OptionSet, Hashable, Sendable {
   public static let pickerItems = NativePropFields(rawValue: 1 << 23)
   public static let gradient = NativePropFields(rawValue: 1 << 24)
   public static let path = NativePropFields(rawValue: 1 << 25)
+  public static let alphaMask = NativePropFields(rawValue: 1 << 26)
+  public static let glass = NativePropFields(rawValue: 1 << 27)
 
-  public static let all = NativePropFields(rawValue: (1 << 26) - 1)
+  public static let all = NativePropFields(rawValue: (1 << 28) - 1)
 }
 
 /// Folded property bag for a single retained native control.
@@ -140,6 +142,11 @@ public struct NativeNodeProps: Equatable {
   public var shadowOffsetX: Double = 0
   public var shadowOffsetY: Double = 0
   public var colorSchemeOverride: ColorScheme? = nil
+  public var isGlassSurface: Bool = false
+  public var alphaMaskGradient: LinearGradient.Data? = nil
+  /// When true, this child is a `.background` / `.overlay` auxiliary layer in a `.zStack`
+  /// and should never force the parent stack to expand (`fillWidth` / `fillHeight`).
+  public var nonSizingLayer: Bool = false
 
   // Layout
   public var padding: EdgeInsets = .zero
@@ -165,6 +172,8 @@ public struct NativeNodeProps: Equatable {
   // Scroll
   public var scrollAxes: Axis.Set = .vertical
   public var showsScrollIndicators: Bool = true
+  public var scrollContentInsets: EdgeInsets = .zero
+  public var hasScrollGeometryHandler: Bool = false
 
   // Semantic controls
   public var boolValue: Bool = false
@@ -181,6 +190,8 @@ public struct NativeNodeProps: Equatable {
   public var aspectFit: Bool = false
   public var gradient: LinearGradient.Data? = nil
   public var pathCommands: [Double] = []
+  /// 0 = EvenOdd (default for compound SF symbols), 1 = NonZero (unions/silhouettes).
+  public var pathFillRule: Int = 0
 
   // Virtual list
   public var virtualListCount: Int = 0
@@ -255,10 +266,15 @@ public struct NativeNodeProps: Equatable {
       || flex != other.flex
       || spacerMinLength != other.spacerMinLength
       || isStyledButton != other.isStyledButton
+      || nonSizingLayer != other.nonSizingLayer
     {
       mask.insert(.layout)
     }
-    if scrollAxes != other.scrollAxes || showsScrollIndicators != other.showsScrollIndicators {
+    if scrollAxes != other.scrollAxes
+      || showsScrollIndicators != other.showsScrollIndicators
+      || scrollContentInsets != other.scrollContentInsets
+      || hasScrollGeometryHandler != other.hasScrollGeometryHandler
+    {
       mask.insert(.scroll)
     }
     if boolValue != other.boolValue || doubleValue != other.doubleValue
@@ -309,8 +325,14 @@ public struct NativeNodeProps: Equatable {
     if gradient != other.gradient {
       mask.insert(.gradient)
     }
-    if pathCommands != other.pathCommands {
+    if pathCommands != other.pathCommands || pathFillRule != other.pathFillRule {
       mask.insert(.path)
+    }
+    if alphaMaskGradient != other.alphaMaskGradient {
+      mask.insert(.alphaMask)
+    }
+    if isGlassSurface != other.isGlassSurface {
+      mask.insert(.glass)
     }
     return mask
   }
@@ -357,6 +379,7 @@ public protocol NativeNodeBackend: AnyObject {
   var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get set }
   var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get set }
   var onIntChanged: ((NativeNodeID, Int) -> Void)? { get set }
+  var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get set }
 
   /// Pull-based virtual list lifecycle callbacks invoked by `ItemsRepeater` / `GtkListView`.
   var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get set }
@@ -392,6 +415,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
   public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
   public var onIntChanged: ((NativeNodeID, Int) -> Void)?
+  public var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)?
   public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
   public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
   public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?

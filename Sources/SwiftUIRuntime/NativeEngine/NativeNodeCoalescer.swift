@@ -28,6 +28,7 @@ struct NativeNodeHandlers {
   var intAction: ((Int) -> Void)?
   var keyAction: ((KeyPress) -> KeyPress.Result)?
   var submitAction: (() -> Void)?
+  var scrollGeometryHandlers: [(ScrollGeometry) -> Void] = []
 
   mutating func mergeOuter(_ outer: NativeNodeHandlers) {
     if action == nil { action = outer.action }
@@ -37,6 +38,9 @@ struct NativeNodeHandlers {
     if doubleAction == nil { doubleAction = outer.doubleAction }
     if intAction == nil { intAction = outer.intAction }
     if submitAction == nil { submitAction = outer.submitAction }
+    if !outer.scrollGeometryHandlers.isEmpty {
+      scrollGeometryHandlers.append(contentsOf: outer.scrollGeometryHandlers)
+    }
     if let outerKey = outer.keyAction {
       if let innerKey = keyAction {
         keyAction = { press in
@@ -111,10 +115,10 @@ enum NativeNodeCoalescer {
         if !hasVisualChrome(child.props) {
           applyBackgroundShape(auxEl.props, onto: &child.props)
           if canFoldOuter(element, onto: child) {
-            foldOuter(element, onto: &child)
+            foldOuter(element, onto: &child, proposedSize: proposedSize)
             return child
           }
-          return wrapAsContainer(element, children: [child], siblingIndex: siblingIndex)
+          return wrapAsContainer(element, children: [child], siblingIndex: siblingIndex, proposedSize: proposedSize)
         }
       } else if !element.props.layerBehind, isPureBorderOverlayShape(auxEl) {
         var child = coalesce(contentEl, siblingIndex: siblingIndex, proposedSize: proposedSize)
@@ -125,19 +129,22 @@ enum NativeNodeCoalescer {
             child.props.cornerRadius = auxEl.props.cornerRadius
           }
           if canFoldOuter(element, onto: child) {
-            foldOuter(element, onto: &child)
+            foldOuter(element, onto: &child, proposedSize: proposedSize)
             return child
           }
         }
       }
       // General multi-child `.layer` becomes a `.zStack` with proper back-to-front order.
+      // The auxiliary `.background` / `.overlay` layer never expands its parent's intrinsic size.
       let c0 = coalesce(contentEl, siblingIndex: 0, proposedSize: proposedSize)
-      let c1 = coalesce(auxEl, siblingIndex: 1, proposedSize: proposedSize)
+      var c1 = coalesce(auxEl, siblingIndex: 1, proposedSize: proposedSize)
+      c1.props.nonSizingLayer = true
       let ordered = element.props.layerBehind ? [c1, c0] : [c0, c1]
-      var props = extractProps(from: element, kind: .zStack)
+      var props = extractProps(from: element, kind: .zStack, proposedSize: proposedSize)
       let handlers = extractHandlers(from: element)
       props.hasTapAction = handlers.action != nil
       props.hasHoverAction = handlers.hoverAction != nil
+      props.hasScrollGeometryHandler = !handlers.scrollGeometryHandlers.isEmpty
       return CoalescedNativeNode(
         kind: .zStack,
         key: makeKey(kind: .zStack, explicitID: element.explicitID, index: siblingIndex),
@@ -169,10 +176,10 @@ enum NativeNodeCoalescer {
         (nextW != nil || nextH != nil) ? OptionalSize(width: nextW, height: nextH) : nil
       var child = coalesce(element.children[0], siblingIndex: siblingIndex, proposedSize: childProposed)
       if canFoldOuter(element, onto: child) {
-        foldOuter(element, onto: &child)
+        foldOuter(element, onto: &child, proposedSize: proposedSize)
         return child
       }
-      return wrapAsContainer(element, children: [child], siblingIndex: siblingIndex)
+      return wrapAsContainer(element, children: [child], siblingIndex: siblingIndex, proposedSize: proposedSize)
     }
 
     // 4. Direct mapping for concrete native controls and containers.
@@ -180,7 +187,7 @@ enum NativeNodeCoalescer {
     if element.kind == .image, !element.props.imagePath.isEmpty,
       let vec = VectorImage.load(element.props.imagePath), !vec.layers.isEmpty
     {
-      var props = extractProps(from: element, kind: .path)
+      var props = extractProps(from: element, kind: .path, proposedSize: proposedSize)
       let fontSz = element.props.font.map { Double($0.size) }
       // Non-resizable SF Symbols size from their explicit `.frame` or `.font`, never
       // stretching to an enclosing GeometryReader / ZStack `proposedSize`.
@@ -201,7 +208,26 @@ enum NativeNodeCoalescer {
       }
       let bw = max(1.0, Double(vec.bounds.width))
       let bh = max(1.0, Double(vec.bounds.height))
-      let scale = min(targetW / bw, targetH / bh)
+      let rawStrokeBase = vec.layers.reduce(0.0) { max($0, $1.strokeWidth) }
+      let weightScale: Double = {
+        guard let w = element.props.font?.weight.value else { return 1.0 }
+        switch w {
+        case ..<150: return 0.55
+        case ..<250: return 0.65
+        case ..<350: return 0.80
+        case ..<450: return 1.00
+        case ..<550: return 1.12
+        case ..<650: return 1.28
+        case ..<750: return 1.45
+        case ..<850: return 1.60
+        default: return 1.75
+        }
+      }()
+      let approxScale = min(targetW / bw, targetH / bh)
+      let estStrokeW = rawStrokeBase > 0 ? max(1.0, rawStrokeBase * approxScale * weightScale) : 0.0
+      let insetW = max(1.0, targetW - estStrokeW)
+      let insetH = max(1.0, targetH - estStrokeW)
+      let scale = min(insetW / bw, insetH / bh)
       let tx = (targetW - bw * scale) * 0.5 - Double(vec.bounds.minX) * scale
       let ty = (targetH - bh * scale) * 0.5 - Double(vec.bounds.minY) * scale
       var combined: [Double] = []
@@ -209,18 +235,74 @@ enum NativeNodeCoalescer {
       for layer in vec.layers {
         let scaled = layer.path.transformed(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty)
         combined.append(contentsOf: scaled.commands)
-        if layer.strokeWidth > 0 { strokeW = max(strokeW, layer.strokeWidth * scale) }
+        if layer.strokeWidth > 0 {
+          strokeW = max(strokeW, max(1.0, layer.strokeWidth * scale * weightScale))
+        }
       }
+      let tint = props.foreground ?? .primary
       props.pathCommands = combined
       props.width = targetW
       props.height = targetH
       if strokeW > 0 {
         props.borderWidth = strokeW
-        props.borderColor = props.foreground ?? .primary
+        props.borderColor = tint
         props.background = nil
+        props.foreground = nil
+        props.pathFillRule = 1
       } else {
-        props.background = props.foreground ?? .primary
+        props.background = tint
+        props.foreground = nil
+        props.borderWidth = 0
+        props.borderColor = nil
+        props.pathFillRule = 0
       }
+      let handlers = extractHandlers(from: element)
+      props.hasTapAction = handlers.action != nil
+      props.hasHoverAction = handlers.hoverAction != nil
+      return CoalescedNativeNode(
+        kind: .path,
+        key: makeKey(kind: .path, explicitID: element.explicitID, index: siblingIndex),
+        explicitID: element.explicitID,
+        props: props,
+        children: [],
+        handlers: handlers,
+        virtualListSource: nil
+      )
+    }
+
+    // 4a. Heavily blurred text halos (e.g. Emoji selection ambient glow `.blur(radius: 16)`)
+    // have no readable glyph form; omit the unblurred glyph so crisp selection chrome stands clean.
+    if element.kind == .text, element.props.blurRadius >= 8 {
+      var props = extractProps(from: element, kind: .container, proposedSize: proposedSize)
+      props.opacity = 0
+      props.hitTesting = false
+      return CoalescedNativeNode(
+        kind: .container,
+        key: makeKey(kind: .container, explicitID: element.explicitID, index: siblingIndex),
+        explicitID: element.explicitID,
+        props: props,
+        children: [],
+        handlers: NativeNodeHandlers(),
+        virtualListSource: nil
+      )
+    }
+
+    // 4b. Solid shape masked by a compound geometric path (e.g. `CompactBar.scrim`:
+    // `Theme.Colors.panelScrim.mask { silhouette(...) }`) renders directly as a filled
+    // vector path so transparent gaps around floating glass pieces stay completely hollow.
+    if element.kind == .shape,
+      let clipBuilder = element.clipPathBuilder,
+      element.props.cornerRadius == 0,
+      element.props.gradient == nil
+    {
+      var props = extractProps(from: element, kind: .path, proposedSize: proposedSize)
+      let w = props.width ?? proposedSize?.width ?? element.props.idealWidth ?? 100
+      let h = props.height ?? proposedSize?.height ?? element.props.idealHeight ?? 56
+      props.pathCommands = clipBuilder(CGRect(x: 0, y: 0, width: w, height: h)).commands
+      props.pathFillRule = 1
+      props.borderWidth = 0
+      props.borderColor = nil
+      props.foreground = nil
       let handlers = extractHandlers(from: element)
       props.hasTapAction = handlers.action != nil
       props.hasHoverAction = handlers.hoverAction != nil
@@ -244,6 +326,7 @@ enum NativeNodeCoalescer {
     props.hasBoolAction = handlers.boolAction != nil
     props.hasDoubleAction = handlers.doubleAction != nil
     props.hasIntAction = handlers.intAction != nil
+    props.hasScrollGeometryHandler = !handlers.scrollGeometryHandlers.isEmpty
 
     var children: [CoalescedNativeNode] = []
     if kind != .virtualList && kind != .text && kind != .textField && kind != .image
@@ -313,6 +396,7 @@ enum NativeNodeCoalescer {
   private static func isPureBackgroundShape(_ el: Element) -> Bool {
     guard (el.kind == .shape || el.kind == .gradient), el.children.isEmpty else { return false }
     guard el.action == nil, el.hoverAction == nil else { return false }
+    guard el.clipPathBuilder == nil || el.props.cornerRadius > 0 else { return false }
     guard el.pathBuilder == nil || el.props.isBoxShape else { return false }
     return true
   }
@@ -326,12 +410,14 @@ enum NativeNodeCoalescer {
   }
 
   private static func hasVisualChrome(_ p: NativeNodeProps) -> Bool {
-    p.background != nil || p.gradient != nil || p.borderWidth > 0 || p.cornerRadius > 0 || p.shadowRadius > 0
+    p.background != nil || p.gradient != nil || p.borderWidth > 0 || p.cornerRadius > 0
+      || p.shadowRadius > 0 || p.isGlassSurface
   }
 
   private static func applyBackgroundShape(_ shape: NodeProps, onto target: inout NativeNodeProps) {
     if let bg = shape.background, bg.opacity > 0 { target.background = bg }
     if let grad = shape.gradient { target.gradient = grad }
+    if shape.isGlassSurface { target.isGlassSurface = true }
     if shape.borderWidth > 0 {
       target.borderColor = shape.borderColor
       target.borderWidth = shape.borderWidth
@@ -354,14 +440,15 @@ enum NativeNodeCoalescer {
 
     // Pure clipShape matching the child's corner radius can fold without creating a wrapper.
     let outerOnlyClipsSameRadius =
-      op.background == nil && op.borderWidth == 0 && op.shadows.isEmpty && op.clipped
+      op.background == nil && op.borderWidth == 0 && op.shadows.isEmpty && !op.isGlassSurface && op.clipped
       && (op.cornerRadius == 0 || op.cornerRadius == cp.cornerRadius)
 
     // Background / border / cornerRadius conflict: if both outer and child draw chrome, keep separate.
     let outerDrawsChrome =
       !outerOnlyClipsSameRadius
-      && (op.background != nil || op.borderWidth > 0 || op.cornerRadius > 0 || !op.shadows.isEmpty)
+      && (op.background != nil || op.borderWidth > 0 || op.cornerRadius > 0 || !op.shadows.isEmpty || op.isGlassSurface)
     if outerDrawsChrome && hasVisualChrome(cp) { return false }
+    if outer.alphaMaskBuilder != nil && cp.alphaMaskGradient != nil { return false }
 
     // Frame width/height conflict: if both specify different explicit widths or heights,
     // or outer expands (`fillWidth`/`fillHeight`) around a fixed-size, chrome-painted, or
@@ -376,8 +463,16 @@ enum NativeNodeCoalescer {
       return false
     }
     if outer.kind == .frame {
-      if child.kind == .vStack && op.frameHeight != nil && !cp.fillHeight { return false }
-      if child.kind == .hStack && op.frameWidth != nil && !cp.fillWidth { return false }
+      if child.kind == .vStack && !cp.fillHeight {
+        if op.frameHeight != nil || (op.fillHeight && !subtreeWantsFillHeight(child)) {
+          return false
+        }
+      }
+      if child.kind == .hStack && !cp.fillWidth {
+        if op.frameWidth != nil || (op.fillWidth && !subtreeWantsFillWidth(child)) {
+          return false
+        }
+      }
     }
 
     // Padding conflict:
@@ -397,7 +492,11 @@ enum NativeNodeCoalescer {
     return true
   }
 
-  private static func foldOuter(_ outer: Element, onto child: inout CoalescedNativeNode) {
+  private static func foldOuter(
+    _ outer: Element,
+    onto child: inout CoalescedNativeNode,
+    proposedSize: OptionalSize? = nil
+  ) {
     let op = outer.props
 
     // Padding outside an already-painted box becomes outer margin; otherwise inner padding.
@@ -411,12 +510,22 @@ enum NativeNodeCoalescer {
 
     // Visual chrome
     if let bg = op.background { child.props.background = bg }
+    if op.isGlassSurface { child.props.isGlassSurface = true }
     if op.borderWidth > 0 {
       child.props.borderColor = op.borderColor
       child.props.borderWidth = op.borderWidth
     }
     if op.cornerRadius > 0 { child.props.cornerRadius = op.cornerRadius }
     if op.clipped { child.props.clipped = true }
+    if let maskGrad = op.alphaMaskGradient {
+      child.props.alphaMaskGradient = maskGrad
+    } else if let builder = outer.alphaMaskBuilder {
+      let w = op.frameWidth ?? child.props.width ?? proposedSize?.width ?? 750
+      let h = op.frameHeight ?? child.props.height ?? proposedSize?.height ?? 475
+      if let built = builder(CGRect(x: 0, y: 0, width: w, height: h)) {
+        child.props.alphaMaskGradient = built
+      }
+    }
     if let shadow = op.shadows.first {
       child.props.shadowColor = shadow.color
       child.props.shadowRadius = shadow.radius
@@ -441,7 +550,7 @@ enum NativeNodeCoalescer {
     if op.fillHeight { child.props.fillHeight = true }
     if outer.kind == .frame {
       child.props.alignment = op.alignment
-      if child.kind == .container || child.kind == .zStack {
+      if child.kind == .container {
         child.props.horizontalAlignment = op.alignment.horizontal
         child.props.verticalAlignment = op.alignment.vertical
       }
@@ -469,17 +578,20 @@ enum NativeNodeCoalescer {
     child.handlers.mergeOuter(outerHandlers)
     child.props.hasTapAction = child.handlers.action != nil
     child.props.hasHoverAction = child.handlers.hoverAction != nil
+    child.props.hasScrollGeometryHandler = !child.handlers.scrollGeometryHandlers.isEmpty
   }
 
   private static func wrapAsContainer(
     _ element: Element,
     children: [CoalescedNativeNode],
-    siblingIndex: Int
+    siblingIndex: Int,
+    proposedSize: OptionalSize? = nil
   ) -> CoalescedNativeNode {
-    var props = extractProps(from: element, kind: .container)
+    var props = extractProps(from: element, kind: .container, proposedSize: proposedSize)
     let handlers = extractHandlers(from: element)
     props.hasTapAction = handlers.action != nil
     props.hasHoverAction = handlers.hoverAction != nil
+    props.hasScrollGeometryHandler = !handlers.scrollGeometryHandlers.isEmpty
     return CoalescedNativeNode(
       kind: .container,
       key: makeKey(kind: .container, explicitID: element.explicitID, index: siblingIndex),
@@ -507,11 +619,12 @@ enum NativeNodeCoalescer {
     props.isIndeterminate = semantic.isIndeterminate
     props.pickerItems = semantic.items
     props.selectedIndex = semantic.intValue
-    if let tint = semantic.tint { props.foreground = tint }
+    if let tint = semantic.tint, kind != .picker { props.foreground = tint }
     let handlers = extractHandlers(from: element)
     props.hasBoolAction = handlers.boolAction != nil
     props.hasDoubleAction = handlers.doubleAction != nil
     props.hasIntAction = handlers.intAction != nil
+    props.hasScrollGeometryHandler = !handlers.scrollGeometryHandlers.isEmpty
     return CoalescedNativeNode(
       kind: kind,
       key: makeKey(kind: kind, explicitID: element.explicitID, index: siblingIndex),
@@ -583,6 +696,14 @@ enum NativeNodeCoalescer {
       p.shadowOffsetY = shadow.y
     }
     p.colorSchemeOverride = ep.colorSchemeOverride
+    p.isGlassSurface = ep.isGlassSurface
+    if let maskGrad = ep.alphaMaskGradient {
+      p.alphaMaskGradient = maskGrad
+    } else if let builder = element.alphaMaskBuilder {
+      let w = ep.frameWidth ?? proposedSize?.width ?? ep.idealWidth ?? 750
+      let h = ep.frameHeight ?? proposedSize?.height ?? ep.idealHeight ?? 475
+      p.alphaMaskGradient = builder(CGRect(x: 0, y: 0, width: w, height: h))
+    }
 
     p.padding = ep.padding
     p.width = ep.frameWidth
@@ -610,6 +731,7 @@ enum NativeNodeCoalescer {
 
     p.scrollAxes = ep.scrollAxes
     p.showsScrollIndicators = ep.showsScrollIndicators
+    p.scrollContentInsets = ep.scrollContentInsets
 
     p.imagePath = ep.imagePath
     p.aspectFit = ep.aspectFit
@@ -646,7 +768,8 @@ enum NativeNodeCoalescer {
       doubleAction: element.semanticDoubleAction,
       intAction: element.semanticIntAction,
       keyAction: element.keyAction,
-      submitAction: element.submitAction
+      submitAction: element.submitAction,
+      scrollGeometryHandlers: element.scrollGeometryHandlers
     )
   }
 
@@ -657,6 +780,36 @@ enum NativeNodeCoalescer {
       bottom: a.bottom + b.bottom,
       trailing: a.trailing + b.trailing
     )
+  }
+
+  private static func subtreeWantsFillHeight(_ node: CoalescedNativeNode, depth: Int = 0) -> Bool {
+    if node.props.height != nil { return false }
+    if node.props.fillHeight || node.kind == .scrollView || node.kind == .virtualList {
+      return true
+    }
+    guard depth < 12 else { return false }
+    for child in node.children {
+      if child.props.nonSizingLayer { continue }
+      if child.kind == .spacer && node.kind == .vStack { return true }
+      if child.kind == .spacer { continue }
+      if subtreeWantsFillHeight(child, depth: depth + 1) { return true }
+    }
+    return false
+  }
+
+  private static func subtreeWantsFillWidth(_ node: CoalescedNativeNode, depth: Int = 0) -> Bool {
+    if node.props.width != nil { return false }
+    if node.props.fillWidth || node.kind == .scrollView || node.kind == .virtualList {
+      return true
+    }
+    guard depth < 12 else { return false }
+    for child in node.children {
+      if child.props.nonSizingLayer { continue }
+      if child.kind == .spacer && node.kind == .hStack { return true }
+      if child.kind == .spacer { continue }
+      if subtreeWantsFillWidth(child, depth: depth + 1) { return true }
+    }
+    return false
   }
 
   private static func makeKey(

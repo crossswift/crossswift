@@ -16,10 +16,19 @@ private struct _ScenePhaseKey: EnvironmentKey {
   static let defaultValue: ScenePhase = .active
 }
 
+private struct _SymbolRenderingModeKey: EnvironmentKey {
+  static let defaultValue: SymbolRenderingMode? = nil
+}
+
 extension EnvironmentValues {
   public var scenePhase: ScenePhase {
     get { self[_ScenePhaseKey.self] }
     set { self[_ScenePhaseKey.self] = newValue }
+  }
+
+  public var symbolRenderingMode: SymbolRenderingMode? {
+    get { self[_SymbolRenderingModeKey.self] }
+    set { self[_SymbolRenderingModeKey.self] = newValue }
   }
 }
 
@@ -73,7 +82,15 @@ public struct EnvironmentValues {
   }
   public subscript<K: EnvironmentKey>(_ key: K.Type) -> K.Value {
     get { values[ObjectIdentifier(key)] as? K.Value ?? K.defaultValue }
-    set { values[ObjectIdentifier(key)] = newValue }
+    set {
+      if let opt = newValue as? any _OptionalEnvironmentValue, opt._isNilValue,
+        let defOpt = K.defaultValue as? any _OptionalEnvironmentValue, defOpt._isNilValue
+      {
+        values.removeValue(forKey: ObjectIdentifier(key))
+      } else {
+        values[ObjectIdentifier(key)] = newValue
+      }
+    }
   }
   public static let `default` = EnvironmentValues()
   package static var current = EnvironmentValues()

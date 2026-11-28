@@ -419,7 +419,7 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
   public func icon(forFile fullPath: String) -> NSImage {
     #if os(Windows)
       var len: Int = 0
-      if let ptr = cak_file_icon_png(fullPath, 32, &len), len > 0 {
+      if let ptr = cak_file_icon_png(fullPath, 64, &len), len > 0 {
         let data = Data(bytes: ptr, count: len)
         cak_free(ptr)
         if let img = NSImage(data: data) {

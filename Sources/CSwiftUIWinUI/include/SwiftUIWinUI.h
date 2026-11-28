@@ -60,6 +60,8 @@ enum SuiWinUINodeKind {
 #define SUI_WINUI_PROP_PICKER_ITEMS     (1ULL << 23)
 #define SUI_WINUI_PROP_GRADIENT         (1ULL << 24)
 #define SUI_WINUI_PROP_PATH             (1ULL << 25)
+#define SUI_WINUI_PROP_ALPHA_MASK       (1ULL << 26)
+#define SUI_WINUI_PROP_GLASS            (1ULL << 27)
 
 /* Flat POD property transfer struct (valid for the duration of the call). */
 typedef struct SuiWinUINodeProps {
@@ -162,6 +164,29 @@ typedef struct SuiWinUINodeProps {
   /* Vector Path commands: [0,x,y]=Move, [1,x,y]=Line, [2,c1x,c1y,c2x,c2y,x,y]=Cubic, [3]=Close */
   const double *path_commands;
   int32_t path_command_count;
+  int32_t path_fill_rule;          /* 0=EvenOdd, 1=NonZero */
+
+  /* Drop shadow */
+  int32_t has_shadow;
+  uint32_t shadow_argb;
+  double shadow_radius;
+  double shadow_offset_x;
+  double shadow_offset_y;
+
+  /* Auxiliary layer / glass / scroll geometry */
+  int32_t non_sizing_layer;
+  int32_t is_glass_surface;
+  int32_t has_scroll_geometry_handler;
+
+  /* Alpha mask linear gradient (EdgeDissolve) */
+  int32_t has_alpha_mask;
+  double alpha_mask_start_x;
+  double alpha_mask_start_y;
+  double alpha_mask_end_x;
+  double alpha_mask_end_y;
+  const uint32_t *alpha_mask_colors_argb;
+  const double *alpha_mask_locations;
+  int32_t alpha_mask_stop_count;
 } SuiWinUINodeProps;
 
 typedef struct SuiWinUICallbacks {
@@ -175,6 +200,15 @@ typedef struct SuiWinUICallbacks {
   void (*on_recycle_row)(void *ctx, uint32_t list_id, uint64_t slot_id);
   void (*on_teardown_row)(void *ctx, uint32_t list_id, uint64_t slot_id);
   int32_t (*on_key_down)(void *ctx, int32_t vk, int32_t modifiers);
+  void (*on_scroll_geometry_changed)(
+      void *ctx,
+      uint32_t scroll_id,
+      double offset_x,
+      double offset_y,
+      double content_w,
+      double content_h,
+      double container_w,
+      double container_h);
 } SuiWinUICallbacks;
 
 /* Dynamic loader & lifecycle */
@@ -193,6 +227,13 @@ void sui_winui_host_resize(SuiWinUIHost *host, int32_t width_px, int32_t height_
 void sui_winui_host_set_root(SuiWinUIHost *host, uint32_t root_node_id);
 void sui_winui_host_set_theme(SuiWinUIHost *host, int32_t is_dark);
 void sui_winui_host_set_background(SuiWinUIHost *host, int32_t has_bg, uint32_t argb);
+void sui_winui_host_set_content_layout(
+    SuiWinUIHost *host,
+    double offset_x,
+    double offset_y,
+    double width,
+    double height);
+void sui_winui_host_focus_primary_input(SuiWinUIHost *host);
 
 /* Retained WinUI 3 node operations */
 void sui_winui_node_create(SuiWinUIHost *host, uint32_t id, uint8_t kind);

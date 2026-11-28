@@ -14,6 +14,14 @@ public struct ZStack<Content: View>: View, _PrimitiveView {
   }
   public var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
+    let savedLazyCtx = EnvironmentValues.current.lazyContainerContext
+    let savedLazyKey = EnvironmentValues.current.lazyStackKey
+    EnvironmentValues.current.lazyContainerContext = nil
+    EnvironmentValues.current.lazyStackKey = nil
+    defer {
+      EnvironmentValues.current.lazyContainerContext = savedLazyCtx
+      EnvironmentValues.current.lazyStackKey = savedLazyKey
+    }
     var props = NodeProps()
     props.alignment = alignment
     return Element(

@@ -201,6 +201,8 @@ public struct NodeProps: Equatable {
   public var imageTemplate = false
   public var path = Path()
   public var gradient: LinearGradient.Data? = nil
+  public var alphaMaskGradient: LinearGradient.Data? = nil
+  public var isGlassSurface = false
   public var accessibilityLabel = "", accessibilityValue = "", accessibilityHidden = false
   public var keyboardShortcut: KeyboardShortcut? = nil
   public var coordinateSpace: AnyHashable? = nil
@@ -441,6 +443,7 @@ public struct Element {
     var tabItemIcon: String? = nil
     var tabItemContent: AnyView? = nil
     var virtualListSource: NativeVirtualListSource? = nil
+    var alphaMaskBuilder: ((CGRect) -> LinearGradient.Data?)? = nil
     init() {}
     init(copying other: Extras) {
       horizontalGuides = other.horizontalGuides
@@ -498,6 +501,7 @@ public struct Element {
       tabItemIcon = other.tabItemIcon
       tabItemContent = other.tabItemContent
       virtualListSource = other.virtualListSource
+      alphaMaskBuilder = other.alphaMaskBuilder
     }
   }
   private var extras = Extras.empty
@@ -517,6 +521,13 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.virtualListSource
+    }
+  }
+  package var alphaMaskBuilder: ((CGRect) -> LinearGradient.Data?)? {
+    get { extras.alphaMaskBuilder }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.alphaMaskBuilder
     }
   }
   var verticalGuides: [VerticalAlignment: (ViewDimensions) -> CGFloat] {
@@ -1193,6 +1204,29 @@ func resolveEnvironment(
       startAngle: grad.startAngle,
       endAngle: grad.endAngle
     )
+  }
+  if let maskGrad = element.props.alphaMaskGradient {
+    element.props.alphaMaskGradient = LinearGradient.Data(
+      kind: maskGrad.kind,
+      colors: maskGrad.colors.map { $0.resolved(in: effectiveScheme) },
+      locations: maskGrad.locations,
+      start: maskGrad.start,
+      end: maskGrad.end,
+      startRadius: maskGrad.startRadius,
+      endRadius: maskGrad.endRadius,
+      startAngle: maskGrad.startAngle,
+      endAngle: maskGrad.endAngle
+    )
+  }
+  if !element.props.shadows.isEmpty {
+    element.props.shadows = element.props.shadows.map {
+      Shadow(
+        color: $0.color.resolved(in: effectiveScheme),
+        radius: $0.radius,
+        x: $0.x,
+        y: $0.y
+      )
+    }
   }
   element.props.enabled = !disabled
   element.props.visible = element.props.visible && inheritedVisible

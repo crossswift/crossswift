@@ -731,7 +731,7 @@ open class NSWindow: NSResponder {
   private weak var previousKeyWindow: NSWindow?
   private var didNotifyWillClose = false
   #if os(Windows)
-    private static let transparentEnvelopeBleed: Double = 6.0
+    private static let transparentEnvelopeBleed: Double = 24.0
     private var nativeEnvelopeTopLeft: (x: Double, y: Double, width: Double, height: Double)?
     public private(set) var nativeContentOffset: NSPoint = .zero
   #endif
