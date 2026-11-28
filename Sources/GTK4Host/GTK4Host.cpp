@@ -1,0 +1,2376 @@
+#include "SwiftUIGTK4.h"
+
+#include <gtk/gtk.h>
+#include <cairo.h>
+#include <pango/pango.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <sstream>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+namespace {
+
+/* ---------------- O(1)-memory GListModel for [0, count) ---------------- */
+
+struct _SuiRangeItem {
+  GObject parent_instance;
+  guint index;
+};
+
+struct _SuiRangeItemClass {
+  GObjectClass parent_class;
+};
+
+G_DECLARE_FINAL_TYPE(SuiRangeItem, sui_range_item, SUI, RANGE_ITEM, GObject)
+G_DEFINE_TYPE(SuiRangeItem, sui_range_item, G_TYPE_OBJECT)
+
+static void sui_range_item_class_init(SuiRangeItemClass *) {}
+static void sui_range_item_init(SuiRangeItem *self) { self->index = 0; }
+
+static SuiRangeItem *sui_range_item_new(guint index) {
+  auto *item = static_cast<SuiRangeItem *>(g_object_new(sui_range_item_get_type(), nullptr));
+  item->index = index;
+  return item;
+}
+
+struct _SuiRangeListModel {
+  GObject parent_instance;
+  guint count;
+};
+
+struct _SuiRangeListModelClass {
+  GObjectClass parent_class;
+};
+
+G_DECLARE_FINAL_TYPE(SuiRangeListModel, sui_range_list_model, SUI, RANGE_LIST_MODEL, GObject)
+
+static GType sui_range_list_model_get_item_type(GListModel *) {
+  return sui_range_item_get_type();
+}
+
+static guint sui_range_list_model_get_n_items(GListModel *list) {
+  auto *self = SUI_RANGE_LIST_MODEL(list);
+  return self->count;
+}
+
+static gpointer sui_range_list_model_get_item(GListModel *list, guint position) {
+  auto *self = SUI_RANGE_LIST_MODEL(list);
+  if (position >= self->count) return nullptr;
+  return sui_range_item_new(position);
+}
+
+static void sui_range_list_model_iface_init(GListModelInterface *iface) {
+  iface->get_item_type = sui_range_list_model_get_item_type;
+  iface->get_n_items = sui_range_list_model_get_n_items;
+  iface->get_item = sui_range_list_model_get_item;
+}
+
+G_DEFINE_TYPE_WITH_CODE(
+    SuiRangeListModel,
+    sui_range_list_model,
+    G_TYPE_OBJECT,
+    G_IMPLEMENT_INTERFACE(G_TYPE_LIST_MODEL, sui_range_list_model_iface_init))
+
+static void sui_range_list_model_class_init(SuiRangeListModelClass *) {}
+static void sui_range_list_model_init(SuiRangeListModel *self) { self->count = 0; }
+
+static SuiRangeListModel *sui_range_list_model_new(guint count) {
+  auto *m = static_cast<SuiRangeListModel *>(g_object_new(sui_range_list_model_get_type(), nullptr));
+  m->count = count;
+  return m;
+}
+
+static void sui_range_list_model_set_count(SuiRangeListModel *self, guint new_count) {
+  guint old_count = self->count;
+  if (new_count == old_count) return;
+  self->count = new_count;
+  if (new_count > old_count) {
+    g_list_model_items_changed(G_LIST_MODEL(self), old_count, 0, new_count - old_count);
+  } else {
+    g_list_model_items_changed(G_LIST_MODEL(self), new_count, old_count - new_count, 0);
+  }
+}
+
+/* ---------------- Globals & helpers ---------------- */
+
+std::string g_last_error;
+bool g_bootstrapped = false;
+bool g_debug = false;
+
+void DebugLog(const char *msg) {
+  if (!g_debug) return;
+  std::fprintf(stderr, "[GTK4Host] %s\n", msg);
+  std::fflush(stderr);
+}
+
+void SetLastError(const std::string &msg) {
+  g_last_error = msg;
+  if (g_debug) {
+    std::fprintf(stderr, "[GTK4Host ERROR] %s\n", msg.c_str());
+    std::fflush(stderr);
+  }
+}
+
+std::string FormatRgba(uint32_t argb) {
+  unsigned a = (argb >> 24) & 0xFF;
+  unsigned r = (argb >> 16) & 0xFF;
+  unsigned g = (argb >> 8) & 0xFF;
+  unsigned b = argb & 0xFF;
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "rgba(%u, %u, %u, %.4f)", r, g, b, static_cast<double>(a) / 255.0);
+  return std::string(buf);
+}
+
+std::string MapFontFamily(const char *raw) {
+  if (!raw || !*raw) return "";
+  std::string f(raw);
+  if (f == "-apple-system" || f == "system-ui" || f == "Segoe UI" || f == ".AppleSystemUIFont") {
+    return "sans-serif";
+  }
+  if (f == "Consolas" || f == "Menlo" || f == "SF Mono" || f.find("Mono") != std::string::npos ||
+      f.find("mono") != std::string::npos) {
+    return "monospace";
+  }
+  if (f == "Georgia" || f.find("Serif") != std::string::npos || f.find("serif") != std::string::npos) {
+    return "serif";
+  }
+  return f;
+}
+
+GtkAlign MapHAlign(int32_t align, bool stretch) {
+  if (stretch) return GTK_ALIGN_FILL;
+  switch (align) {
+    case 0: return GTK_ALIGN_START;
+    case 2: return GTK_ALIGN_END;
+    default: return GTK_ALIGN_CENTER;
+  }
+}
+
+GtkAlign MapVAlign(int32_t align, bool stretch) {
+  if (stretch) return GTK_ALIGN_FILL;
+  switch (align) {
+    case 0: return GTK_ALIGN_START;
+    case 2: return GTK_ALIGN_END;
+    default: return GTK_ALIGN_CENTER;
+  }
+}
+
+/* Base CSS installed once per host to ensure SwiftUI chrome composes cleanly on GTK 4. */
+const char *kBaseCss = R"CSS(
+window.sui-window.sui-light {
+  background-color: #f5f5f7;
+  color: #1d1d1f;
+}
+window.sui-window.sui-dark {
+  background-color: #1c1c1e;
+  color: #f5f5f7;
+}
+window.sui-window.sui-transparent {
+  background-color: transparent;
+}
+button.sui-flat-button {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  padding: 0;
+  min-width: 0;
+  min-height: 0;
+  border-radius: 0;
+}
+button.sui-flat-button:hover {
+  background-color: transparent;
+  background-image: none;
+}
+button.sui-flat-button:active {
+  background-color: transparent;
+  background-image: none;
+}
+entry.sui-plain-entry,
+passwordentry.sui-plain-entry,
+textview.sui-plain-entry,
+textview.sui-plain-entry text {
+  background-color: transparent;
+  background-image: none;
+  border: none;
+  box-shadow: none;
+  outline: none;
+  min-height: 0;
+  padding: 0;
+}
+listview.sui-virtual-list,
+gridview.sui-virtual-list {
+  background-color: transparent;
+  background-image: none;
+}
+listview.sui-virtual-list > row,
+gridview.sui-virtual-list > child {
+  padding: 0;
+  margin: 0;
+  background-color: transparent;
+  background-image: none;
+}
+listview.sui-virtual-list > row:hover,
+listview.sui-virtual-list > row:selected,
+gridview.sui-virtual-list > child:hover,
+gridview.sui-virtual-list > child:selected {
+  background-color: transparent;
+  background-image: none;
+}
+)CSS";
+
+struct NodeRecord;
+struct VirtualListState;
+
+struct Gtk4HostImpl {
+  GtkWidget *window = nullptr;
+  GtkWidget *root_box = nullptr;
+  GtkEventController *key_ctrl = nullptr;
+  GtkCssProvider *css_provider = nullptr;
+  bool css_dirty = true;
+  bool is_dark = false;
+  bool has_custom_bg = false;
+  uint32_t custom_bg_argb = 0;
+  bool frameless = false;
+  int32_t last_width = 0;
+  int32_t last_height = 0;
+
+  SuiGTK4Callbacks callbacks{};
+  void *context = nullptr;
+
+  std::unordered_map<uint32_t, std::unique_ptr<NodeRecord>> nodes;
+  std::unordered_map<uint32_t, std::unique_ptr<VirtualListState>> virtual_lists;
+  uint32_t root_node_id = 0;
+
+  NodeRecord *FindNode(uint32_t id);
+  void FlushCss();
+};
+
+struct PathState {
+  std::vector<double> commands;
+  bool has_fill = false;
+  uint32_t fill_argb = 0;
+  bool has_stroke = false;
+  uint32_t stroke_argb = 0;
+  double stroke_width = 0.0;
+};
+
+struct VirtualListState {
+  Gtk4HostImpl *host = nullptr;
+  uint32_t list_id = 0;
+  SuiRangeListModel *model = nullptr;
+  GtkNoSelection *selection = nullptr;
+  GtkListItemFactory *factory = nullptr;
+  GtkWidget *list_widget = nullptr;    /* GtkListView or GtkGridView (owned ref) */
+  GtkWidget *own_scrolled = nullptr;   /* GtkScrolledWindow used only when NOT inside a ScrollView */
+  int32_t count = 0;
+  int32_t axis = 1;                    /* 0=horizontal, 1=vertical */
+  double spacing = 0.0;
+  int32_t grid_lanes = 0;
+  uint64_t revision = 0;
+  uint64_t next_slot_id = 1;
+  std::unordered_map<uint64_t, uint32_t> slot_root_nodes;
+};
+
+struct NodeCssState {
+  bool has_foreground = false;
+  uint32_t foreground_argb = 0;
+  bool has_background = false;
+  uint32_t background_argb = 0;
+  bool has_gradient = false;
+  std::string gradient_css;
+  bool has_border = false;
+  uint32_t border_argb = 0;
+  double border_width = 0.0;
+  double corner_radius = 0.0;
+  bool is_capsule = false;
+  bool has_shadow = false;
+  uint32_t shadow_argb = 0;
+  double shadow_radius = 0.0;
+  double shadow_offset_x = 0.0;
+  double shadow_offset_y = 0.0;
+  double pad_top = 0.0;
+  double pad_leading = 0.0;
+  double pad_bottom = 0.0;
+  double pad_trailing = 0.0;
+  std::string font_family;
+  double font_size = 0.0;
+  int32_t font_weight = 400;
+  double offset_x = 0.0;
+  double offset_y = 0.0;
+  double min_width = -1.0;
+  double min_height = -1.0;
+};
+
+struct NodeRecord {
+  uint32_t id = 0;
+  uint8_t kind = 0;
+  GtkWidget *widget = nullptr;        /* Outer widget placed in parent (owned ref via ref_sink) */
+  GtkWidget *inner_control = nullptr; /* Inner control when wrapped (e.g. Toggle row or TextView scroller) */
+  GtkWidget *toggle_label = nullptr;  /* Optional GtkLabel for Toggle("title", isOn:) */
+
+  std::vector<uint32_t> children;
+  uint32_t parent_id = 0;
+
+  bool fill_width = false;
+  bool fill_height = false;
+  bool has_explicit_width = false;
+  bool has_explicit_height = false;
+  double explicit_width = -1.0;
+  double explicit_height = -1.0;
+  double min_width = -1.0;
+  double min_height = -1.0;
+  double spacer_min_length = 0.0;
+  int32_t h_align = 1;
+  int32_t v_align = 1;
+  int32_t scroll_axes = 2;
+  bool updating_from_swift = false;
+  bool is_styled_button = false;
+  bool is_plain_text_field = false;
+  bool is_secure = false;
+  bool is_multiline = false;
+  bool is_indeterminate = false;
+  bool has_tap_wired = false;
+  bool has_hover_wired = false;
+  bool focus_pending = false;
+  bool explicit_line_limit = false;
+
+  NodeCssState css;
+  std::string css_rule;
+  std::unique_ptr<PathState> path_state;
+};
+
+NodeRecord *Gtk4HostImpl::FindNode(uint32_t id) {
+  auto it = nodes.find(id);
+  return it != nodes.end() ? it->second.get() : nullptr;
+}
+
+void DetachWidgetFromParent(GtkWidget *child) {
+  if (!child) return;
+  GtkWidget *parent = gtk_widget_get_parent(child);
+  if (!parent) return;
+
+  /* Hold a temporary reference while unparenting so the widget isn't finalized mid-move. */
+  g_object_ref(child);
+  if (GTK_IS_BOX(parent)) {
+    gtk_box_remove(GTK_BOX(parent), child);
+  } else if (GTK_IS_OVERLAY(parent)) {
+    if (gtk_overlay_get_child(GTK_OVERLAY(parent)) == child) {
+      gtk_overlay_set_child(GTK_OVERLAY(parent), nullptr);
+    } else {
+      gtk_overlay_remove_overlay(GTK_OVERLAY(parent), child);
+    }
+  } else if (GTK_IS_SCROLLED_WINDOW(parent)) {
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent), nullptr);
+  } else if (GTK_IS_VIEWPORT(parent)) {
+    gtk_viewport_set_child(GTK_VIEWPORT(parent), nullptr);
+  } else if (GTK_IS_BUTTON(parent)) {
+    gtk_button_set_child(GTK_BUTTON(parent), nullptr);
+  } else if (GTK_IS_WINDOW(parent)) {
+    gtk_window_set_child(GTK_WINDOW(parent), nullptr);
+  } else if (GTK_IS_FRAME(parent)) {
+    gtk_frame_set_child(GTK_FRAME(parent), nullptr);
+  } else {
+    gtk_widget_unparent(child);
+  }
+  g_object_unref(child);
+}
+
+void TagNodeWidget(GtkWidget *w, uint32_t id) {
+  if (!w) return;
+  gtk_widget_add_css_class(w, "sui-node");
+  char cls[32];
+  std::snprintf(cls, sizeof(cls), "sui-n-%u", id);
+  gtk_widget_add_css_class(w, cls);
+}
+
+/* Rebuild the single CSS rule for one node from its cached NodeCssState. */
+void RebuildNodeCss(Gtk4HostImpl *host, NodeRecord *node) {
+  if (!host || !node) return;
+  const auto &c = node->css;
+  const bool is_path = (node->kind == SUI_GTK4_NODE_PATH);
+  const bool is_textview = (node->kind == SUI_GTK4_NODE_TEXT_FIELD && node->is_multiline);
+
+  std::ostringstream decls;
+  if (!is_path && c.has_gradient && !c.gradient_css.empty()) {
+    decls << "background-image: " << c.gradient_css << "; background-color: transparent; ";
+  } else if (!is_path && c.has_background) {
+    decls << "background-color: " << FormatRgba(c.background_argb) << "; background-image: none; ";
+  }
+  if (!is_path && c.has_border && c.border_width > 0.0) {
+    decls << "border: " << c.border_width << "px solid " << FormatRgba(c.border_argb) << "; ";
+  }
+  if (!is_path && c.is_capsule) {
+    decls << "border-radius: 9999px; ";
+  } else if (!is_path && c.corner_radius > 0.0) {
+    decls << "border-radius: " << c.corner_radius << "px; ";
+  }
+  if (!is_path && c.has_shadow && c.shadow_radius >= 0.0) {
+    decls << "box-shadow: " << c.shadow_offset_x << "px " << c.shadow_offset_y << "px "
+          << c.shadow_radius << "px " << FormatRgba(c.shadow_argb) << "; ";
+  }
+  if (c.pad_top != 0.0 || c.pad_trailing != 0.0 || c.pad_bottom != 0.0 || c.pad_leading != 0.0) {
+    decls << "padding: " << std::max(0.0, c.pad_top) << "px "
+          << std::max(0.0, c.pad_trailing) << "px "
+          << std::max(0.0, c.pad_bottom) << "px "
+          << std::max(0.0, c.pad_leading) << "px; ";
+  }
+  if (!is_path && c.has_foreground) {
+    decls << "color: " << FormatRgba(c.foreground_argb) << "; ";
+  }
+  if (c.font_size > 0.0) {
+    decls << "font-size: " << c.font_size << "px; ";
+    int w = std::max(100, std::min(900, c.font_weight));
+    decls << "font-weight: " << w << "; ";
+    if (!c.font_family.empty()) {
+      decls << "font-family: \"" << c.font_family << "\", sans-serif; ";
+    }
+  }
+  if (c.min_width > 0.0) {
+    decls << "min-width: " << c.min_width << "px; ";
+  }
+  if (c.min_height > 0.0) {
+    decls << "min-height: " << c.min_height << "px; ";
+  }
+  if ((std::isfinite(c.offset_x) && c.offset_x != 0.0) ||
+      (std::isfinite(c.offset_y) && c.offset_y != 0.0)) {
+    decls << "transform: translate(" << c.offset_x << "px, " << c.offset_y << "px); ";
+  }
+
+  std::string body = decls.str();
+  std::string rule;
+  if (!body.empty()) {
+    char sel[160];
+    if (is_textview) {
+      std::snprintf(sel, sizeof(sel), ".sui-node.sui-n-%u, .sui-node.sui-n-%u text { ", node->id, node->id);
+    } else if (node->kind == SUI_GTK4_NODE_BUTTON) {
+      std::snprintf(
+          sel, sizeof(sel),
+          ".sui-node.sui-n-%u, .sui-node.sui-n-%u:hover, .sui-node.sui-n-%u:active { ",
+          node->id, node->id, node->id);
+    } else {
+      std::snprintf(sel, sizeof(sel), ".sui-node.sui-n-%u { ", node->id);
+    }
+    rule = std::string(sel) + body + "}\n";
+  }
+
+  if (rule != node->css_rule) {
+    node->css_rule = std::move(rule);
+    host->css_dirty = true;
+  }
+}
+
+void Gtk4HostImpl::FlushCss() {
+  if (!css_dirty || !css_provider) return;
+  css_dirty = false;
+
+  std::string full;
+  full.reserve(4096 + nodes.size() * 64);
+  full.append(kBaseCss);
+  if (has_custom_bg) {
+    full.append("window.sui-window { background-color: ");
+    full.append(FormatRgba(custom_bg_argb));
+    full.append("; }\n");
+  }
+  for (const auto &kv : virtual_lists) {
+    if (kv.second->spacing > 0.0) {
+      char buf[160];
+      if (kv.second->axis == 0) {
+        std::snprintf(buf, sizeof(buf),
+                      ".sui-vl-%u > row, .sui-vl-%u > child { margin-end: %.1fpx; }\n",
+                      kv.first, kv.first, kv.second->spacing);
+      } else {
+        std::snprintf(buf, sizeof(buf),
+                      ".sui-vl-%u > row, .sui-vl-%u > child { margin-bottom: %.1fpx; }\n",
+                      kv.first, kv.first, kv.second->spacing);
+      }
+      full.append(buf);
+    }
+  }
+  for (const auto &kv : nodes) {
+    if (!kv.second->css_rule.empty()) {
+      full.append(kv.second->css_rule);
+    }
+  }
+#if GTK_CHECK_VERSION(4, 12, 0)
+  gtk_css_provider_load_from_string(css_provider, full.c_str());
+#else
+  gtk_css_provider_load_from_data(css_provider, full.c_str(), static_cast<gssize>(full.size()));
+#endif
+}
+
+/* ---------------- Layout propagation (mirrors WinUIHost semantics) ---------------- */
+
+bool NodeWantsFillWidth(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
+  if (!n || n->has_explicit_width) return false;
+  if (n->fill_width ||
+      n->kind == SUI_GTK4_NODE_SCROLL_VIEW ||
+      n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+    return true;
+  }
+  if (n->kind == SUI_GTK4_NODE_SPACER) {
+    auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
+    return !p || p->kind == SUI_GTK4_NODE_HSTACK;
+  }
+  if (depth < 16 && (n->kind == SUI_GTK4_NODE_HSTACK || n->kind == SUI_GTK4_NODE_VSTACK ||
+                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER)) {
+    for (uint32_t cid : n->children) {
+      auto *c = host->FindNode(cid);
+      if (c && c->kind == SUI_GTK4_NODE_SPACER &&
+          (n->kind == SUI_GTK4_NODE_VSTACK || n->kind == SUI_GTK4_NODE_ZSTACK)) {
+        continue;
+      }
+      if (NodeWantsFillWidth(host, c, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+bool NodeWantsFillHeight(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
+  if (!n || n->has_explicit_height) return false;
+  if (n->fill_height ||
+      n->kind == SUI_GTK4_NODE_SCROLL_VIEW ||
+      n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+    return true;
+  }
+  if (n->kind == SUI_GTK4_NODE_SPACER) {
+    auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
+    return !p || p->kind == SUI_GTK4_NODE_VSTACK;
+  }
+  if (depth < 16 && (n->kind == SUI_GTK4_NODE_VSTACK || n->kind == SUI_GTK4_NODE_HSTACK ||
+                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER)) {
+    for (uint32_t cid : n->children) {
+      auto *c = host->FindNode(cid);
+      if (c && c->kind == SUI_GTK4_NODE_SPACER &&
+          (n->kind == SUI_GTK4_NODE_HSTACK || n->kind == SUI_GTK4_NODE_ZSTACK)) {
+        continue;
+      }
+      if (NodeWantsFillHeight(host, c, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+void ApplySizeRequest(Gtk4HostImpl *host, NodeRecord *node) {
+  if (!node || !node->widget) return;
+  int req_w = -1;
+  int req_h = -1;
+  if (node->has_explicit_width && node->explicit_width >= 0.0) {
+    req_w = std::max(0, static_cast<int>(std::lround(node->explicit_width)));
+  } else if (node->min_width > 0.0) {
+    req_w = static_cast<int>(std::lround(node->min_width));
+  }
+  if (node->has_explicit_height && node->explicit_height >= 0.0) {
+    req_h = std::max(0, static_cast<int>(std::lround(node->explicit_height)));
+  } else if (node->min_height > 0.0) {
+    req_h = static_cast<int>(std::lround(node->min_height));
+  }
+  if (node->kind == SUI_GTK4_NODE_SPACER && node->spacer_min_length > 0.0) {
+    auto *p = node->parent_id ? host->FindNode(node->parent_id) : nullptr;
+    int ml = static_cast<int>(std::lround(node->spacer_min_length));
+    if (p && p->kind == SUI_GTK4_NODE_VSTACK) {
+      req_h = std::max(req_h, ml);
+    } else {
+      req_w = std::max(req_w, ml);
+    }
+  }
+  if (node->kind == SUI_GTK4_NODE_PATH && GTK_IS_DRAWING_AREA(node->widget)) {
+    gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(node->widget), req_w > 0 ? req_w : 16);
+    gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(node->widget), req_h > 0 ? req_h : 16);
+  } else {
+    gtk_widget_set_size_request(node->widget, req_w, req_h);
+  }
+}
+
+void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
+  if (!host || !parent) return;
+
+  if (parent->kind == SUI_GTK4_NODE_VSTACK) {
+    for (uint32_t cid : parent->children) {
+      auto *child = host->FindNode(cid);
+      if (!child || !child->widget) continue;
+      bool want_w = NodeWantsFillWidth(host, child);
+      bool want_h = NodeWantsFillHeight(host, child);
+      gtk_widget_set_hexpand(child->widget, want_w ? TRUE : FALSE);
+      gtk_widget_set_vexpand(child->widget, want_h ? TRUE : FALSE);
+      gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
+      gtk_widget_set_valign(child->widget, want_h ? GTK_ALIGN_FILL : GTK_ALIGN_START);
+      if (child->kind == SUI_GTK4_NODE_SPACER) ApplySizeRequest(host, child);
+    }
+    return;
+  }
+
+  if (parent->kind == SUI_GTK4_NODE_HSTACK) {
+    for (uint32_t cid : parent->children) {
+      auto *child = host->FindNode(cid);
+      if (!child || !child->widget) continue;
+      bool want_w = NodeWantsFillWidth(host, child);
+      bool want_h = NodeWantsFillHeight(host, child);
+      gtk_widget_set_hexpand(child->widget, want_w ? TRUE : FALSE);
+      gtk_widget_set_vexpand(child->widget, want_h ? TRUE : FALSE);
+      gtk_widget_set_halign(child->widget, want_w ? GTK_ALIGN_FILL : GTK_ALIGN_START);
+      gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
+      if (child->kind == SUI_GTK4_NODE_SPACER) ApplySizeRequest(host, child);
+    }
+    return;
+  }
+
+  if (parent->kind == SUI_GTK4_NODE_ZSTACK || parent->kind == SUI_GTK4_NODE_CONTAINER) {
+    for (uint32_t cid : parent->children) {
+      auto *child = host->FindNode(cid);
+      if (!child || !child->widget) continue;
+      bool want_w = NodeWantsFillWidth(host, child);
+      bool want_h = NodeWantsFillHeight(host, child);
+      gtk_widget_set_hexpand(child->widget, want_w ? TRUE : FALSE);
+      gtk_widget_set_vexpand(child->widget, want_h ? TRUE : FALSE);
+      gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
+      gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
+    }
+    return;
+  }
+
+  if (parent->kind == SUI_GTK4_NODE_SCROLL_VIEW) {
+    for (uint32_t cid : parent->children) {
+      auto *child = host->FindNode(cid);
+      if (!child || !child->widget) continue;
+      bool horiz = (parent->scroll_axes & 1) != 0;
+      bool vert = (parent->scroll_axes & 2) != 0;
+      gtk_widget_set_hexpand(child->widget, !horiz ? TRUE : FALSE);
+      gtk_widget_set_vexpand(child->widget, !vert ? TRUE : FALSE);
+      gtk_widget_set_halign(child->widget, horiz ? GTK_ALIGN_START : GTK_ALIGN_FILL);
+      gtk_widget_set_valign(child->widget, vert ? GTK_ALIGN_START : GTK_ALIGN_FILL);
+    }
+    return;
+  }
+
+  if (parent->kind == SUI_GTK4_NODE_BUTTON) {
+    for (uint32_t cid : parent->children) {
+      auto *child = host->FindNode(cid);
+      if (!child || !child->widget) continue;
+      gtk_widget_set_hexpand(child->widget, TRUE);
+      gtk_widget_set_vexpand(child->widget, TRUE);
+      gtk_widget_set_halign(child->widget, GTK_ALIGN_FILL);
+      gtk_widget_set_valign(child->widget, GTK_ALIGN_FILL);
+    }
+  }
+}
+
+void RebuildOverlayChildren(Gtk4HostImpl *host, NodeRecord *parent) {
+  if (!parent || !GTK_IS_OVERLAY(parent->widget)) return;
+  GtkOverlay *overlay = GTK_OVERLAY(parent->widget);
+
+  /* Detach all existing children safely before re-adding in exact z-order. */
+  std::vector<GtkWidget *> widgets;
+  widgets.reserve(parent->children.size());
+  for (uint32_t cid : parent->children) {
+    if (auto *c = host->FindNode(cid)) {
+      if (c->widget) {
+        g_object_ref(c->widget);
+        DetachWidgetFromParent(c->widget);
+        widgets.push_back(c->widget);
+      }
+    }
+  }
+  for (size_t i = 0; i < widgets.size(); ++i) {
+    if (i == 0) {
+      gtk_overlay_set_child(overlay, widgets[i]);
+    } else {
+      gtk_overlay_add_overlay(overlay, widgets[i]);
+    }
+    g_object_unref(widgets[i]);
+  }
+}
+
+/* ---------------- Cairo Vector Path drawing (SF Symbols & Shapes) ---------------- */
+
+static void DrawPathCallback(GtkDrawingArea *, cairo_t *cr, int width, int height, gpointer user_data) {
+  auto *ps = static_cast<PathState *>(user_data);
+  if (!ps || ps->commands.empty() || width <= 0 || height <= 0) return;
+
+  cairo_save(cr);
+  cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+  cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+  cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+  cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+
+  const auto &cmds = ps->commands;
+  const size_t n = cmds.size();
+  size_t i = 0;
+  while (i < n) {
+    int op = static_cast<int>(cmds[i]);
+    if (op == 0 && i + 2 < n) {
+      cairo_move_to(cr, cmds[i + 1], cmds[i + 2]);
+      i += 3;
+    } else if (op == 1 && i + 2 < n) {
+      cairo_line_to(cr, cmds[i + 1], cmds[i + 2]);
+      i += 3;
+    } else if (op == 2 && i + 6 < n) {
+      cairo_curve_to(cr, cmds[i + 1], cmds[i + 2], cmds[i + 3], cmds[i + 4], cmds[i + 5], cmds[i + 6]);
+      i += 7;
+    } else if (op == 3) {
+      cairo_close_path(cr);
+      i += 1;
+    } else {
+      break;
+    }
+  }
+
+  auto set_argb = [cr](uint32_t argb) {
+    double a = static_cast<double>((argb >> 24) & 0xFF) / 255.0;
+    double r = static_cast<double>((argb >> 16) & 0xFF) / 255.0;
+    double g = static_cast<double>((argb >> 8) & 0xFF) / 255.0;
+    double b = static_cast<double>(argb & 0xFF) / 255.0;
+    cairo_set_source_rgba(cr, r, g, b, a);
+  };
+
+  if (ps->has_fill && ps->has_stroke && ps->stroke_width > 0.0) {
+    set_argb(ps->fill_argb);
+    cairo_fill_preserve(cr);
+    set_argb(ps->stroke_argb);
+    cairo_set_line_width(cr, ps->stroke_width);
+    cairo_stroke(cr);
+  } else if (ps->has_fill) {
+    set_argb(ps->fill_argb);
+    cairo_fill(cr);
+  } else if (ps->has_stroke && ps->stroke_width > 0.0) {
+    set_argb(ps->stroke_argb);
+    cairo_set_line_width(cr, ps->stroke_width);
+    cairo_stroke(cr);
+  }
+  cairo_restore(cr);
+}
+
+/* ---------------- VirtualList GtkSignalListItemFactory callbacks ---------------- */
+
+static void OnListItemSetup(GtkSignalListItemFactory *, GtkListItem *item, gpointer user_data) {
+  auto *vstate = static_cast<VirtualListState *>(user_data);
+  if (!vstate) return;
+
+  auto *slot_id_ptr = static_cast<uint64_t *>(g_malloc(sizeof(uint64_t)));
+  *slot_id_ptr = vstate->next_slot_id++;
+  g_object_set_data_full(G_OBJECT(item), "sui-slot-id", slot_id_ptr, g_free);
+
+  GtkWidget *slot_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_hexpand(slot_box, TRUE);
+  gtk_widget_set_halign(slot_box, GTK_ALIGN_FILL);
+  gtk_list_item_set_child(item, slot_box);
+}
+
+static void OnListItemBind(GtkSignalListItemFactory *, GtkListItem *item, gpointer user_data) {
+  auto *vstate = static_cast<VirtualListState *>(user_data);
+  if (!vstate || !vstate->host || !vstate->host->callbacks.on_bind_row) return;
+
+  auto *slot_id_ptr = static_cast<uint64_t *>(g_object_get_data(G_OBJECT(item), "sui-slot-id"));
+  if (!slot_id_ptr) return;
+  uint64_t slot_id = *slot_id_ptr;
+  guint pos = gtk_list_item_get_position(item);
+  if (pos == GTK_INVALID_LIST_POSITION) return;
+
+  uint32_t bound_root = vstate->host->callbacks.on_bind_row(
+      vstate->host->context, vstate->list_id, slot_id, static_cast<int32_t>(pos));
+  if (bound_root == 0) return;
+
+  vstate->host->FlushCss();
+
+  GtkWidget *slot_box = gtk_list_item_get_child(item);
+  if (!slot_box || !GTK_IS_BOX(slot_box)) return;
+
+  auto prev_it = vstate->slot_root_nodes.find(slot_id);
+  if (prev_it == vstate->slot_root_nodes.end() || prev_it->second != bound_root) {
+    /* Clear previous child if the slot's root node ID changed. */
+    GtkWidget *existing = gtk_widget_get_first_child(slot_box);
+    while (existing) {
+      GtkWidget *next = gtk_widget_get_next_sibling(existing);
+      gtk_box_remove(GTK_BOX(slot_box), existing);
+      existing = next;
+    }
+    if (auto *row_node = vstate->host->FindNode(bound_root)) {
+      if (row_node->widget) {
+        DetachWidgetFromParent(row_node->widget);
+        gtk_widget_set_hexpand(row_node->widget, TRUE);
+        gtk_widget_set_halign(row_node->widget, GTK_ALIGN_FILL);
+        gtk_box_append(GTK_BOX(slot_box), row_node->widget);
+      }
+    }
+    vstate->slot_root_nodes[slot_id] = bound_root;
+  }
+}
+
+static void OnListItemUnbind(GtkSignalListItemFactory *, GtkListItem *item, gpointer user_data) {
+  auto *vstate = static_cast<VirtualListState *>(user_data);
+  if (!vstate || !vstate->host) return;
+
+  auto *slot_id_ptr = static_cast<uint64_t *>(g_object_get_data(G_OBJECT(item), "sui-slot-id"));
+  if (!slot_id_ptr) return;
+  uint64_t slot_id = *slot_id_ptr;
+
+  /* Detach the recycled row subtree from slot_box while slot_box is still cleanly
+   * owned by the active tile, so GTK 4's recycle pool never holds a widget that
+   * NativeRenderer reuses for another slot or removes. */
+  GtkWidget *slot_box = gtk_list_item_get_child(item);
+  if (slot_box && GTK_IS_BOX(slot_box)) {
+    GtkWidget *existing = gtk_widget_get_first_child(slot_box);
+    while (existing) {
+      GtkWidget *next = gtk_widget_get_next_sibling(existing);
+      gtk_box_remove(GTK_BOX(slot_box), existing);
+      existing = next;
+    }
+  }
+  vstate->slot_root_nodes.erase(slot_id);
+
+  if (vstate->host->callbacks.on_recycle_row) {
+    vstate->host->callbacks.on_recycle_row(vstate->host->context, vstate->list_id, slot_id);
+  }
+}
+
+static void ClearVirtualListModelAndFactory(VirtualListState *v) {
+  if (!v) return;
+  if (v->factory) {
+    g_signal_handlers_disconnect_by_data(v->factory, v);
+  }
+  if (!v->list_widget) return;
+  if (GTK_IS_LIST_VIEW(v->list_widget)) {
+    gtk_list_view_set_model(GTK_LIST_VIEW(v->list_widget), nullptr);
+    gtk_list_view_set_factory(GTK_LIST_VIEW(v->list_widget), nullptr);
+  } else if (GTK_IS_GRID_VIEW(v->list_widget)) {
+    gtk_grid_view_set_model(GTK_GRID_VIEW(v->list_widget), nullptr);
+    gtk_grid_view_set_factory(GTK_GRID_VIEW(v->list_widget), nullptr);
+  }
+}
+
+static void OnListItemTeardown(GtkSignalListItemFactory *, GtkListItem *item, gpointer user_data) {
+  auto *vstate = static_cast<VirtualListState *>(user_data);
+  if (!vstate || !vstate->host) return;
+
+  auto *slot_id_ptr = static_cast<uint64_t *>(g_object_get_data(G_OBJECT(item), "sui-slot-id"));
+  if (!slot_id_ptr) return;
+  uint64_t slot_id = *slot_id_ptr;
+
+  vstate->slot_root_nodes.erase(slot_id);
+  if (vstate->host->callbacks.on_teardown_row) {
+    vstate->host->callbacks.on_teardown_row(vstate->host->context, vstate->list_id, slot_id);
+  }
+}
+
+void EnsureVirtualListWidget(Gtk4HostImpl *host, NodeRecord *node, VirtualListState *vstate) {
+  const bool want_grid = (vstate->grid_lanes > 0);
+  const bool is_grid = vstate->list_widget && GTK_IS_GRID_VIEW(vstate->list_widget);
+
+  if (!vstate->list_widget || want_grid != is_grid) {
+    GtkWidget *old_widget = vstate->list_widget;
+    GtkWidget *new_widget = nullptr;
+    if (want_grid) {
+      new_widget = gtk_grid_view_new(
+          GTK_SELECTION_MODEL(g_object_ref(vstate->selection)),
+          GTK_LIST_ITEM_FACTORY(g_object_ref(vstate->factory)));
+      gtk_grid_view_set_min_columns(GTK_GRID_VIEW(new_widget), static_cast<guint>(vstate->grid_lanes));
+      gtk_grid_view_set_max_columns(GTK_GRID_VIEW(new_widget), static_cast<guint>(vstate->grid_lanes));
+    } else {
+      new_widget = gtk_list_view_new(
+          GTK_SELECTION_MODEL(g_object_ref(vstate->selection)),
+          GTK_LIST_ITEM_FACTORY(g_object_ref(vstate->factory)));
+    }
+    g_object_ref_sink(new_widget);
+    gtk_widget_add_css_class(new_widget, "sui-virtual-list");
+    char vl_cls[32];
+    std::snprintf(vl_cls, sizeof(vl_cls), "sui-vl-%u", vstate->list_id);
+    gtk_widget_add_css_class(new_widget, vl_cls);
+    TagNodeWidget(new_widget, node->id);
+    gtk_widget_set_hexpand(new_widget, TRUE);
+    gtk_widget_set_vexpand(new_widget, TRUE);
+    gtk_widget_set_halign(new_widget, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(new_widget, GTK_ALIGN_FILL);
+
+    if (old_widget) {
+      GtkWidget *parent = gtk_widget_get_parent(old_widget);
+      DetachWidgetFromParent(old_widget);
+      if (parent && GTK_IS_SCROLLED_WINDOW(parent)) {
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent), new_widget);
+      }
+      g_object_unref(old_widget);
+    }
+
+    vstate->list_widget = new_widget;
+    if (vstate->own_scrolled) {
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(vstate->own_scrolled), new_widget);
+    } else {
+      if (node->widget) g_object_unref(node->widget);
+      node->widget = static_cast<GtkWidget *>(g_object_ref(new_widget));
+    }
+  }
+
+  gtk_orientable_set_orientation(
+      GTK_ORIENTABLE(vstate->list_widget),
+      vstate->axis == 0 ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL);
+  if (GTK_IS_GRID_VIEW(vstate->list_widget) && vstate->grid_lanes > 0) {
+    gtk_grid_view_set_min_columns(GTK_GRID_VIEW(vstate->list_widget), static_cast<guint>(vstate->grid_lanes));
+    gtk_grid_view_set_max_columns(GTK_GRID_VIEW(vstate->list_widget), static_cast<guint>(vstate->grid_lanes));
+  }
+}
+
+void AttachVirtualListToParent(Gtk4HostImpl *host, NodeRecord *parent, NodeRecord *vl_node) {
+  auto it = host->virtual_lists.find(vl_node->id);
+  if (it == host->virtual_lists.end()) return;
+  auto *vstate = it->second.get();
+  EnsureVirtualListWidget(host, vl_node, vstate);
+
+  if (parent && parent->kind == SUI_GTK4_NODE_SCROLL_VIEW && GTK_IS_SCROLLED_WINDOW(parent->widget)) {
+    /* Mount GtkListView / GtkGridView DIRECTLY inside the parent GtkScrolledWindow so GTK 4
+     * binds its GtkAdjustment straight to GtkScrollable with true O(viewport) virtualization! */
+    if (vstate->own_scrolled) {
+      DetachWidgetFromParent(vstate->list_widget);
+      DetachWidgetFromParent(vstate->own_scrolled);
+      g_object_unref(vstate->own_scrolled);
+      vstate->own_scrolled = nullptr;
+    }
+    if (vl_node->widget != vstate->list_widget) {
+      if (vl_node->widget) g_object_unref(vl_node->widget);
+      vl_node->widget = static_cast<GtkWidget *>(g_object_ref(vstate->list_widget));
+    }
+    DetachWidgetFromParent(vstate->list_widget);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent->widget), vstate->list_widget);
+  } else {
+    /* Standalone virtualList (e.g., SwiftUI List not wrapped in ScrollView): provide our own
+     * GtkScrolledWindow so GtkListView still virtualizes over the visible viewport. */
+    if (!vstate->own_scrolled) {
+      vstate->own_scrolled = gtk_scrolled_window_new();
+      g_object_ref_sink(vstate->own_scrolled);
+      gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(vstate->own_scrolled), FALSE);
+      gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(vstate->own_scrolled), FALSE);
+      gtk_scrolled_window_set_policy(
+          GTK_SCROLLED_WINDOW(vstate->own_scrolled),
+          vstate->axis == 0 ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
+          vstate->axis == 0 ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
+      gtk_widget_set_hexpand(vstate->own_scrolled, TRUE);
+      gtk_widget_set_vexpand(vstate->own_scrolled, TRUE);
+      gtk_widget_set_halign(vstate->own_scrolled, GTK_ALIGN_FILL);
+      gtk_widget_set_valign(vstate->own_scrolled, GTK_ALIGN_FILL);
+      TagNodeWidget(vstate->own_scrolled, vl_node->id);
+      DetachWidgetFromParent(vstate->list_widget);
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(vstate->own_scrolled), vstate->list_widget);
+    }
+    if (vl_node->widget != vstate->own_scrolled) {
+      if (vl_node->widget) g_object_unref(vl_node->widget);
+      vl_node->widget = static_cast<GtkWidget *>(g_object_ref(vstate->own_scrolled));
+    }
+  }
+}
+
+/* ---------------- Signal callbacks for controls & interactions ---------------- */
+
+struct CallbackTarget {
+  Gtk4HostImpl *host;
+  uint32_t node_id;
+};
+
+static void FreeCallbackTarget(gpointer data, GClosure *) {
+  delete static_cast<CallbackTarget *>(data);
+}
+
+static void OnButtonClicked(GtkButton *, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (t && t->host && t->host->callbacks.on_tap) {
+    t->host->callbacks.on_tap(t->host->context, t->node_id);
+  }
+}
+
+static void OnEditableChanged(GtkEditable *editable, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_text_changed) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node || node->updating_from_swift) return;
+  const char *txt = gtk_editable_get_text(editable);
+  t->host->callbacks.on_text_changed(t->host->context, t->node_id, txt ? txt : "");
+}
+
+static void OnEntryActivate(GtkEntry *, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_key_down) return;
+  t->host->callbacks.on_key_down(t->host->context, GDK_KEY_Return, 0);
+}
+
+static void OnTextBufferChanged(GtkTextBuffer *buf, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_text_changed) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node || node->updating_from_swift) return;
+  GtkTextIter start, end;
+  gtk_text_buffer_get_bounds(buf, &start, &end);
+  char *txt = gtk_text_buffer_get_text(buf, &start, &end, FALSE);
+  t->host->callbacks.on_text_changed(t->host->context, t->node_id, txt ? txt : "");
+  g_free(txt);
+}
+
+static void OnSwitchNotifyActive(GObject *obj, GParamSpec *, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_bool_changed) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node || node->updating_from_swift) return;
+  gboolean active = gtk_switch_get_active(GTK_SWITCH(obj));
+  t->host->callbacks.on_bool_changed(t->host->context, t->node_id, active ? 1 : 0);
+}
+
+static void OnCheckToggled(GtkCheckButton *cb, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_bool_changed) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node || node->updating_from_swift) return;
+  gboolean active = gtk_check_button_get_active(cb);
+  t->host->callbacks.on_bool_changed(t->host->context, t->node_id, active ? 1 : 0);
+}
+
+static void OnScaleValueChanged(GtkRange *range, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_double_changed) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node || node->updating_from_swift) return;
+  t->host->callbacks.on_double_changed(t->host->context, t->node_id, gtk_range_get_value(range));
+}
+
+static void OnDropDownNotifySelected(GObject *obj, GParamSpec *, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_int_changed) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node || node->updating_from_swift) return;
+  guint sel = gtk_drop_down_get_selected(GTK_DROP_DOWN(obj));
+  if (sel != GTK_INVALID_LIST_POSITION) {
+    t->host->callbacks.on_int_changed(t->host->context, t->node_id, static_cast<int32_t>(sel));
+  }
+}
+
+static void OnGestureTapReleased(GtkGestureClick *, int, double, double, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (t && t->host && t->host->callbacks.on_tap) {
+    t->host->callbacks.on_tap(t->host->context, t->node_id);
+  }
+}
+
+static void OnMotionEnter(GtkEventControllerMotion *, double, double, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (t && t->host && t->host->callbacks.on_hover) {
+    t->host->callbacks.on_hover(t->host->context, t->node_id, 1);
+  }
+}
+
+static void OnMotionLeave(GtkEventControllerMotion *, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (t && t->host && t->host->callbacks.on_hover) {
+    t->host->callbacks.on_hover(t->host->context, t->node_id, 0);
+  }
+}
+
+static gboolean OnWindowKeyPressed(
+    GtkEventControllerKey *,
+    guint keyval,
+    guint,
+    GdkModifierType state,
+    gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (!host || !host->callbacks.on_key_down) return FALSE;
+  int32_t mods = 0;
+  if (state & GDK_SHIFT_MASK) mods |= 1;
+  if (state & GDK_CONTROL_MASK) mods |= 2;
+  if (state & GDK_ALT_MASK) mods |= 4;
+  if (state & (GDK_SUPER_MASK | GDK_META_MASK)) mods |= 8;
+  return host->callbacks.on_key_down(host->context, static_cast<uint32_t>(keyval), mods) ? TRUE : FALSE;
+}
+
+static gboolean OnWindowCloseRequest(GtkWindow *, gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (host && host->callbacks.on_window_closed) {
+    host->callbacks.on_window_closed(host->context);
+  }
+  return TRUE; /* Let Swift decide destroy/quit cleanly */
+}
+
+static void OnWindowSizeChanged(GObject *obj, GParamSpec *, gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (!host || !host->callbacks.on_window_resized) return;
+  int w = gtk_widget_get_width(GTK_WIDGET(obj));
+  int h = gtk_widget_get_height(GTK_WIDGET(obj));
+  if (w > 0 && h > 0 && (w != host->last_width || h != host->last_height)) {
+    host->last_width = w;
+    host->last_height = h;
+    host->callbacks.on_window_resized(host->context, w, h);
+  }
+}
+
+static void OnWidgetMapGrabFocus(GtkWidget *w, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (node && node->focus_pending) {
+    node->focus_pending = false;
+    gtk_widget_grab_focus(w);
+  }
+}
+
+void WirePointerInteractions(Gtk4HostImpl *host, NodeRecord *node, const SuiGTK4NodeProps *props) {
+  if (!host || !node || !node->widget) return;
+
+  if (props->has_tap_action && !node->has_tap_wired && node->kind != SUI_GTK4_NODE_BUTTON) {
+    node->has_tap_wired = true;
+    GtkGesture *click = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), 1);
+    g_signal_connect_data(
+        click, "released", G_CALLBACK(OnGestureTapReleased),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    gtk_widget_add_controller(node->widget, GTK_EVENT_CONTROLLER(click));
+  }
+
+  if (props->has_hover_action && !node->has_hover_wired) {
+    node->has_hover_wired = true;
+    GtkEventController *motion = gtk_event_controller_motion_new();
+    g_signal_connect_data(
+        motion, "enter", G_CALLBACK(OnMotionEnter),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    g_signal_connect_data(
+        motion, "leave", G_CALLBACK(OnMotionLeave),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    gtk_widget_add_controller(node->widget, motion);
+  }
+}
+
+void ReplaceNodeWidgetInParent(Gtk4HostImpl *host, NodeRecord *node, GtkWidget *new_widget) {
+  GtkWidget *old_widget = node->widget;
+  g_object_ref_sink(new_widget);
+  TagNodeWidget(new_widget, node->id);
+
+  if (old_widget) {
+    GtkWidget *parent = gtk_widget_get_parent(old_widget);
+    if (parent && GTK_IS_BOX(parent)) {
+      GtkWidget *prev = gtk_widget_get_prev_sibling(old_widget);
+      gtk_box_remove(GTK_BOX(parent), old_widget);
+      gtk_box_insert_child_after(GTK_BOX(parent), new_widget, prev);
+    } else if (parent && GTK_IS_SCROLLED_WINDOW(parent)) {
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent), new_widget);
+    } else if (parent && GTK_IS_VIEWPORT(parent)) {
+      gtk_viewport_set_child(GTK_VIEWPORT(parent), new_widget);
+    } else if (parent && GTK_IS_BUTTON(parent)) {
+      gtk_button_set_child(GTK_BUTTON(parent), new_widget);
+    } else if (parent && GTK_IS_OVERLAY(parent)) {
+      bool was_base = (gtk_overlay_get_child(GTK_OVERLAY(parent)) == old_widget);
+      DetachWidgetFromParent(old_widget);
+      if (was_base) {
+        gtk_overlay_set_child(GTK_OVERLAY(parent), new_widget);
+      } else {
+        gtk_overlay_add_overlay(GTK_OVERLAY(parent), new_widget);
+      }
+    } else if (host->root_node_id == node->id && host->root_box) {
+      DetachWidgetFromParent(old_widget);
+      gtk_box_append(GTK_BOX(host->root_box), new_widget);
+    } else {
+      DetachWidgetFromParent(old_widget);
+    }
+    g_object_unref(old_widget);
+  }
+
+  node->widget = new_widget;
+  node->has_tap_wired = false;
+  node->has_hover_wired = false;
+}
+
+std::string BuildLinearGradientCss(const SuiGTK4NodeProps *props) {
+  if (!props->has_gradient || props->grad_stop_count <= 0 || !props->grad_colors_argb) return "";
+  double dx = props->grad_end_x - props->grad_start_x;
+  double dy = props->grad_end_y - props->grad_start_y;
+  double deg = std::atan2(dx, -dy) * 180.0 / M_PI;
+  if (deg < 0.0) deg += 360.0;
+
+  std::ostringstream ss;
+  ss << "linear-gradient(" << deg << "deg";
+  int32_t n = props->grad_stop_count;
+  for (int32_t i = 0; i < n; ++i) {
+    double loc = (props->grad_locations && i < n)
+        ? props->grad_locations[i]
+        : (n > 1 ? static_cast<double>(i) / static_cast<double>(n - 1) : 0.0);
+    ss << ", " << FormatRgba(props->grad_colors_argb[i]) << " " << (loc * 100.0) << "%";
+  }
+  ss << ")";
+  return ss.str();
+}
+
+} // namespace
+
+/* ---------------- Exported C ABI implementation ---------------- */
+
+#define GTK4_EXPORT extern "C" __attribute__((visibility("default")))
+
+GTK4_EXPORT const char *gtk4_impl_last_error(void) {
+  return g_last_error.c_str();
+}
+
+GTK4_EXPORT int32_t gtk4_impl_bootstrap(void) {
+  if (g_bootstrapped) return 1;
+  const char *dbg = std::getenv("CROSS_SWIFTUI_GTK4_DEBUG");
+  g_debug = (dbg && dbg[0] == '1');
+  if (!gtk_init_check()) {
+    SetLastError("gtk_init_check() failed (no Wayland/X11 display available)");
+    return 0;
+  }
+  g_bootstrapped = true;
+  g_last_error.clear();
+  DebugLog("bootstrap ok");
+  return 1;
+}
+
+GTK4_EXPORT void gtk4_impl_shutdown(void) {
+  g_bootstrapped = false;
+}
+
+GTK4_EXPORT void *gtk4_impl_host_create(
+    void * /*native_window_hint*/,
+    const char *title,
+    int32_t width,
+    int32_t height,
+    int32_t frameless,
+    const SuiGTK4Callbacks *callbacks,
+    void *context) {
+  if (!g_bootstrapped && !gtk4_impl_bootstrap()) {
+    return nullptr;
+  }
+
+  auto host = std::make_unique<Gtk4HostImpl>();
+  if (callbacks) host->callbacks = *callbacks;
+  host->context = context;
+  host->frameless = (frameless != 0);
+
+  host->window = gtk_window_new();
+  gtk_window_set_title(GTK_WINDOW(host->window), (title && *title) ? title : "CrossSwiftUI");
+  int32_t w = width > 0 ? width : 800;
+  int32_t h = height > 0 ? height : 600;
+  gtk_window_set_default_size(GTK_WINDOW(host->window), w, h);
+  host->last_width = w;
+  host->last_height = h;
+  if (host->frameless) {
+    gtk_window_set_decorated(GTK_WINDOW(host->window), FALSE);
+  }
+  gtk_widget_add_css_class(host->window, "sui-window");
+  gtk_widget_add_css_class(host->window, "sui-light");
+
+  host->root_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+  gtk_widget_set_hexpand(host->root_box, TRUE);
+  gtk_widget_set_vexpand(host->root_box, TRUE);
+  gtk_widget_set_halign(host->root_box, GTK_ALIGN_FILL);
+  gtk_widget_set_valign(host->root_box, GTK_ALIGN_FILL);
+  gtk_window_set_child(GTK_WINDOW(host->window), host->root_box);
+
+  host->css_provider = gtk_css_provider_new();
+  GdkDisplay *display = gtk_widget_get_display(host->window);
+  if (display) {
+    gtk_style_context_add_provider_for_display(
+        display,
+        GTK_STYLE_PROVIDER(host->css_provider),
+        GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+  }
+  host->css_dirty = true;
+  host->FlushCss();
+
+  GtkEventController *key_ctrl = gtk_event_controller_key_new();
+  gtk_event_controller_set_propagation_phase(key_ctrl, GTK_PHASE_CAPTURE);
+  g_signal_connect(key_ctrl, "key-pressed", G_CALLBACK(OnWindowKeyPressed), host.get());
+  gtk_widget_add_controller(host->window, key_ctrl);
+  host->key_ctrl = key_ctrl;
+
+  g_signal_connect(host->window, "close-request", G_CALLBACK(OnWindowCloseRequest), host.get());
+  g_signal_connect(host->window, "notify::default-width", G_CALLBACK(OnWindowSizeChanged), host.get());
+  g_signal_connect(host->window, "notify::default-height", G_CALLBACK(OnWindowSizeChanged), host.get());
+
+  DebugLog("host_create ok");
+  return host.release();
+}
+
+GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return;
+  DebugLog("host_destroy");
+
+  host->callbacks = SuiGTK4Callbacks{};
+  if (host->key_ctrl) {
+    g_signal_handlers_disconnect_by_data(host->key_ctrl, host);
+    host->key_ctrl = nullptr;
+  }
+  if (host->window) {
+    g_signal_handlers_disconnect_by_data(host->window, host);
+  }
+
+  /* Disconnect factory signals and clear models before tearing down the window
+   * so GTK 4 unroots the entire hierarchy cleanly with no callbacks into freed state. */
+  for (auto &kv : host->virtual_lists) {
+    ClearVirtualListModelAndFactory(kv.second.get());
+  }
+
+  if (host->css_provider && host->window) {
+    GdkDisplay *display = gtk_widget_get_display(host->window);
+    if (display) {
+      gtk_style_context_remove_provider_for_display(display, GTK_STYLE_PROVIDER(host->css_provider));
+    }
+    g_object_unref(host->css_provider);
+    host->css_provider = nullptr;
+  }
+
+  if (host->window) {
+    gtk_window_destroy(GTK_WINDOW(host->window));
+    host->window = nullptr;
+    host->root_box = nullptr;
+  }
+
+  for (auto &kv : host->virtual_lists) {
+    auto &v = kv.second;
+    if (v->own_scrolled) {
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->own_scrolled), nullptr);
+      g_object_unref(v->own_scrolled);
+    }
+    if (v->list_widget) g_object_unref(v->list_widget);
+    if (v->factory) g_object_unref(v->factory);
+    if (v->selection) g_object_unref(v->selection);
+    if (v->model) g_object_unref(v->model);
+  }
+  host->virtual_lists.clear();
+
+  for (auto &kv : host->nodes) {
+    if (kv.second->widget) {
+      g_object_unref(kv.second->widget);
+      kv.second->widget = nullptr;
+    }
+  }
+  host->nodes.clear();
+
+  delete host;
+}
+
+GTK4_EXPORT void gtk4_impl_host_set_title(void *host_ptr, const char *title) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  gtk_window_set_title(GTK_WINDOW(host->window), (title && *title) ? title : "CrossSwiftUI");
+}
+
+GTK4_EXPORT void gtk4_impl_host_resize(void *host_ptr, int32_t width_px, int32_t height_px) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  if (width_px > 0 && height_px > 0) {
+    gtk_window_set_default_size(GTK_WINDOW(host->window), width_px, height_px);
+    host->last_width = width_px;
+    host->last_height = height_px;
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_host_show(void *host_ptr) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  host->FlushCss();
+  gtk_window_present(GTK_WINDOW(host->window));
+}
+
+GTK4_EXPORT void gtk4_impl_host_hide(void *host_ptr) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  gtk_widget_set_visible(host->window, FALSE);
+}
+
+GTK4_EXPORT void gtk4_impl_host_set_root(void *host_ptr, uint32_t root_node_id) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->root_box) return;
+  host->root_node_id = root_node_id;
+
+  GtkWidget *existing = gtk_widget_get_first_child(host->root_box);
+  while (existing) {
+    GtkWidget *next = gtk_widget_get_next_sibling(existing);
+    gtk_box_remove(GTK_BOX(host->root_box), existing);
+    existing = next;
+  }
+
+  if (auto *node = host->FindNode(root_node_id)) {
+    if (node->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+      AttachVirtualListToParent(host, nullptr, node);
+    }
+    if (node->widget) {
+      DetachWidgetFromParent(node->widget);
+      gtk_widget_set_hexpand(node->widget, TRUE);
+      gtk_widget_set_vexpand(node->widget, TRUE);
+      gtk_widget_set_halign(node->widget, GTK_ALIGN_FILL);
+      gtk_widget_set_valign(node->widget, GTK_ALIGN_FILL);
+      gtk_box_append(GTK_BOX(host->root_box), node->widget);
+    }
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_host_set_theme(void *host_ptr, int32_t is_dark) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  host->is_dark = (is_dark > 0);
+  if (GtkSettings *settings = gtk_settings_get_default()) {
+#if GTK_CHECK_VERSION(4, 20, 0)
+    GtkInterfaceColorScheme scheme = is_dark < 0
+        ? GTK_INTERFACE_COLOR_SCHEME_DEFAULT
+        : (host->is_dark ? GTK_INTERFACE_COLOR_SCHEME_DARK : GTK_INTERFACE_COLOR_SCHEME_LIGHT);
+    g_object_set(settings, "gtk-interface-color-scheme", scheme, nullptr);
+#else
+    g_object_set(settings, "gtk-application-prefer-dark-theme", host->is_dark ? TRUE : FALSE, nullptr);
+#endif
+  }
+  if (host->is_dark) {
+    gtk_widget_remove_css_class(host->window, "sui-light");
+    gtk_widget_add_css_class(host->window, "sui-dark");
+  } else {
+    gtk_widget_remove_css_class(host->window, "sui-dark");
+    gtk_widget_add_css_class(host->window, "sui-light");
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_host_set_background(void *host_ptr, int32_t has_bg, uint32_t argb) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  host->has_custom_bg = (has_bg != 0);
+  host->custom_bg_argb = argb;
+  if (!has_bg && host->frameless) {
+    gtk_widget_add_css_class(host->window, "sui-transparent");
+  } else {
+    gtk_widget_remove_css_class(host->window, "sui-transparent");
+  }
+  host->css_dirty = true;
+}
+
+GTK4_EXPORT void gtk4_impl_node_create(void *host_ptr, uint32_t id, uint8_t kind) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return;
+
+  auto rec = std::make_unique<NodeRecord>();
+  rec->id = id;
+  rec->kind = kind;
+
+  switch (kind) {
+    case SUI_GTK4_NODE_CONTAINER:
+    case SUI_GTK4_NODE_SHAPE:
+    case SUI_GTK4_NODE_GRADIENT:
+    case SUI_GTK4_NODE_HOSTED_VIEW: {
+      rec->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+      break;
+    }
+    case SUI_GTK4_NODE_VSTACK: {
+      rec->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+      break;
+    }
+    case SUI_GTK4_NODE_HSTACK: {
+      rec->widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+      break;
+    }
+    case SUI_GTK4_NODE_ZSTACK: {
+      rec->widget = gtk_overlay_new();
+      break;
+    }
+    case SUI_GTK4_NODE_SPACER: {
+      rec->widget = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+      gtk_widget_set_can_target(rec->widget, FALSE);
+      break;
+    }
+    case SUI_GTK4_NODE_SCROLL_VIEW: {
+      rec->widget = gtk_scrolled_window_new();
+      gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(rec->widget), FALSE);
+      gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(rec->widget), FALSE);
+      gtk_scrolled_window_set_policy(
+          GTK_SCROLLED_WINDOW(rec->widget), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+      gtk_widget_set_hexpand(rec->widget, TRUE);
+      gtk_widget_set_vexpand(rec->widget, TRUE);
+      break;
+    }
+    case SUI_GTK4_NODE_VIRTUAL_LIST: {
+      auto vstate = std::make_unique<VirtualListState>();
+      vstate->host = host;
+      vstate->list_id = id;
+      vstate->model = sui_range_list_model_new(0);
+      vstate->selection = gtk_no_selection_new(G_LIST_MODEL(g_object_ref(vstate->model)));
+      vstate->factory = gtk_signal_list_item_factory_new();
+      g_signal_connect(vstate->factory, "setup", G_CALLBACK(OnListItemSetup), vstate.get());
+      g_signal_connect(vstate->factory, "bind", G_CALLBACK(OnListItemBind), vstate.get());
+      g_signal_connect(vstate->factory, "unbind", G_CALLBACK(OnListItemUnbind), vstate.get());
+      g_signal_connect(vstate->factory, "teardown", G_CALLBACK(OnListItemTeardown), vstate.get());
+
+      VirtualListState *vraw = vstate.get();
+      host->virtual_lists[id] = std::move(vstate);
+      EnsureVirtualListWidget(host, rec.get(), vraw);
+      /* EnsureVirtualListWidget already ref-sunk rec->widget; store & return early. */
+      host->nodes[id] = std::move(rec);
+      return;
+    }
+    case SUI_GTK4_NODE_TEXT: {
+      rec->widget = gtk_label_new("");
+      gtk_label_set_wrap(GTK_LABEL(rec->widget), TRUE);
+      gtk_label_set_wrap_mode(GTK_LABEL(rec->widget), PANGO_WRAP_WORD);
+#if GTK_CHECK_VERSION(4, 6, 0)
+      gtk_label_set_natural_wrap_mode(GTK_LABEL(rec->widget), GTK_NATURAL_WRAP_NONE);
+#endif
+      gtk_label_set_xalign(GTK_LABEL(rec->widget), 0.0f);
+      break;
+    }
+    case SUI_GTK4_NODE_BUTTON: {
+      rec->widget = gtk_button_new();
+      g_signal_connect_data(
+          rec->widget, "clicked", G_CALLBACK(OnButtonClicked),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      break;
+    }
+    case SUI_GTK4_NODE_TEXT_FIELD: {
+      rec->widget = gtk_entry_new();
+      rec->inner_control = rec->widget;
+      g_signal_connect_data(
+          rec->widget, "changed", G_CALLBACK(OnEditableChanged),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      g_signal_connect_data(
+          rec->widget, "activate", G_CALLBACK(OnEntryActivate),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      g_signal_connect_data(
+          rec->widget, "map", G_CALLBACK(OnWidgetMapGrabFocus),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      break;
+    }
+    case SUI_GTK4_NODE_TOGGLE: {
+      GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+      GtkWidget *lbl = gtk_label_new("");
+      gtk_widget_set_visible(lbl, FALSE);
+      gtk_widget_set_valign(lbl, GTK_ALIGN_CENTER);
+      GtkWidget *sw = gtk_switch_new();
+      gtk_widget_set_valign(sw, GTK_ALIGN_CENTER);
+      gtk_box_append(GTK_BOX(row), lbl);
+      gtk_box_append(GTK_BOX(row), sw);
+      g_signal_connect_data(
+          sw, "notify::active", G_CALLBACK(OnSwitchNotifyActive),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      rec->widget = row;
+      rec->inner_control = sw;
+      rec->toggle_label = lbl;
+      break;
+    }
+    case SUI_GTK4_NODE_CHECKBOX: {
+      rec->widget = gtk_check_button_new();
+      g_signal_connect_data(
+          rec->widget, "toggled", G_CALLBACK(OnCheckToggled),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      break;
+    }
+    case SUI_GTK4_NODE_SLIDER: {
+      rec->widget = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0.0, 1.0, 0.01);
+      gtk_scale_set_draw_value(GTK_SCALE(rec->widget), FALSE);
+      gtk_widget_set_hexpand(rec->widget, TRUE);
+      g_signal_connect_data(
+          rec->widget, "value-changed", G_CALLBACK(OnScaleValueChanged),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      break;
+    }
+    case SUI_GTK4_NODE_PROGRESS: {
+      rec->widget = gtk_progress_bar_new();
+      gtk_widget_set_hexpand(rec->widget, TRUE);
+      break;
+    }
+    case SUI_GTK4_NODE_IMAGE: {
+      rec->widget = gtk_picture_new();
+      gtk_picture_set_can_shrink(GTK_PICTURE(rec->widget), TRUE);
+      break;
+    }
+    case SUI_GTK4_NODE_PICKER: {
+      GtkStringList *sl = gtk_string_list_new(nullptr);
+      rec->widget = gtk_drop_down_new(G_LIST_MODEL(sl), nullptr);
+      g_signal_connect_data(
+          rec->widget, "notify::selected", G_CALLBACK(OnDropDownNotifySelected),
+          new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+      break;
+    }
+    case SUI_GTK4_NODE_PATH: {
+      rec->widget = gtk_drawing_area_new();
+      rec->path_state = std::make_unique<PathState>();
+      gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(rec->widget), 16);
+      gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(rec->widget), 16);
+      gtk_drawing_area_set_draw_func(
+          GTK_DRAWING_AREA(rec->widget), DrawPathCallback, rec->path_state.get(), nullptr);
+      break;
+    }
+    default: {
+      rec->widget = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+      break;
+    }
+  }
+
+  if (rec->widget) {
+    g_object_ref_sink(rec->widget);
+    TagNodeWidget(rec->widget, id);
+  }
+  host->nodes[id] = std::move(rec);
+}
+
+static void ClearDescendantVirtualLists(Gtk4HostImpl *host, uint32_t id) {
+  auto *node = host->FindNode(id);
+  if (!node) return;
+  auto v_it = host->virtual_lists.find(id);
+  if (v_it != host->virtual_lists.end()) {
+    ClearVirtualListModelAndFactory(v_it->second.get());
+  }
+  for (uint32_t cid : node->children) {
+    ClearDescendantVirtualLists(host, cid);
+  }
+}
+
+static void RemoveNodeRecursive(Gtk4HostImpl *host, uint32_t id, bool detach_from_parent) {
+  auto it = host->nodes.find(id);
+  if (it == host->nodes.end()) return;
+
+  if (detach_from_parent) {
+    ClearDescendantVirtualLists(host, id);
+    if (it->second->parent_id) {
+      if (auto *parent = host->FindNode(it->second->parent_id)) {
+        auto &pvec = parent->children;
+        pvec.erase(std::remove(pvec.begin(), pvec.end(), id), pvec.end());
+      }
+    }
+    if (it->second->widget) {
+      DetachWidgetFromParent(it->second->widget);
+    }
+  }
+
+  auto v_it = host->virtual_lists.find(id);
+  if (v_it != host->virtual_lists.end()) {
+    auto &v = v_it->second;
+    ClearVirtualListModelAndFactory(v.get());
+    if (v->own_scrolled) {
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->own_scrolled), nullptr);
+      g_object_unref(v->own_scrolled);
+    }
+    if (v->list_widget) {
+      g_object_unref(v->list_widget);
+    }
+    if (v->factory) g_object_unref(v->factory);
+    if (v->selection) g_object_unref(v->selection);
+    if (v->model) g_object_unref(v->model);
+    host->virtual_lists.erase(v_it);
+    host->css_dirty = true;
+  }
+
+  if (it->second->widget) {
+    g_object_unref(it->second->widget);
+    it->second->widget = nullptr;
+  }
+
+  if (!it->second->css_rule.empty()) {
+    host->css_dirty = true;
+  }
+
+  auto children = std::move(it->second->children);
+  host->nodes.erase(it);
+  for (uint32_t child_id : children) {
+    RemoveNodeRecursive(host, child_id, false);
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_node_remove(void *host_ptr, uint32_t id) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return;
+  RemoveNodeRecursive(host, id, true);
+}
+
+GTK4_EXPORT int32_t gtk4_impl_node_is_ancestor_or_self(
+    void *host_ptr,
+    uint32_t maybe_ancestor,
+    uint32_t target) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || maybe_ancestor == 0 || target == 0) return 0;
+  uint32_t cur_id = target;
+  for (int depth = 0; depth < 64 && cur_id != 0; ++depth) {
+    if (cur_id == maybe_ancestor) return 1;
+    auto *node = host->FindNode(cur_id);
+    if (!node) break;
+    cur_id = node->parent_id;
+  }
+  return 0;
+}
+
+static bool HasButtonAncestor(Gtk4HostImpl *host, const NodeRecord *node) {
+  const NodeRecord *cur = node;
+  for (int up = 0; up < 8 && cur; ++up) {
+    if (cur->kind == SUI_GTK4_NODE_BUTTON) return true;
+    cur = cur->parent_id ? host->FindNode(cur->parent_id) : nullptr;
+  }
+  return false;
+}
+
+static void DisableWrapInButtonSubtree(Gtk4HostImpl *host, NodeRecord *node, int depth = 0) {
+  if (!host || !node || depth > 8) return;
+  if (node->kind == SUI_GTK4_NODE_TEXT && !node->explicit_line_limit &&
+      node->widget && GTK_IS_LABEL(node->widget)) {
+    gtk_label_set_wrap(GTK_LABEL(node->widget), FALSE);
+  }
+  for (uint32_t cid : node->children) {
+    if (auto *c = host->FindNode(cid)) {
+      DisableWrapInButtonSubtree(host, c, depth + 1);
+    }
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_node_insert(void *host_ptr, uint32_t parent_id, uint32_t child_id, int32_t index) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return;
+  auto *parent = host->FindNode(parent_id);
+  auto *child = host->FindNode(child_id);
+  if (!parent || !child) return;
+
+  if (child->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+    AttachVirtualListToParent(host, parent, child);
+  }
+  if (!child->widget || !parent->widget) return;
+
+  int32_t clamped = std::max<int32_t>(0, std::min<int32_t>(index, static_cast<int32_t>(parent->children.size())));
+  parent->children.insert(parent->children.begin() + clamped, child_id);
+  child->parent_id = parent_id;
+
+  if (child->kind == SUI_GTK4_NODE_VIRTUAL_LIST && parent->kind == SUI_GTK4_NODE_SCROLL_VIEW) {
+    /* Already attached directly to GtkScrolledWindow by AttachVirtualListToParent. */
+  } else {
+    DetachWidgetFromParent(child->widget);
+    if (GTK_IS_BOX(parent->widget)) {
+      GtkWidget *prev = nullptr;
+      if (clamped > 0) {
+        if (auto *prev_node = host->FindNode(parent->children[clamped - 1])) {
+          prev = prev_node->widget;
+        }
+      }
+      gtk_box_insert_child_after(GTK_BOX(parent->widget), child->widget, prev);
+    } else if (GTK_IS_OVERLAY(parent->widget)) {
+      RebuildOverlayChildren(host, parent);
+    } else if (GTK_IS_SCROLLED_WINDOW(parent->widget)) {
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent->widget), child->widget);
+    } else if (GTK_IS_BUTTON(parent->widget)) {
+      gtk_button_set_child(GTK_BUTTON(parent->widget), child->widget);
+    }
+  }
+
+  if (HasButtonAncestor(host, parent)) {
+    DisableWrapInButtonSubtree(host, child);
+  }
+
+  SyncParentLayout(host, parent);
+  NodeRecord *anc = parent->parent_id ? host->FindNode(parent->parent_id) : nullptr;
+  for (int up = 0; up < 16 && anc; ++up) {
+    SyncParentLayout(host, anc);
+    anc = anc->parent_id ? host->FindNode(anc->parent_id) : nullptr;
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_node_move(void *host_ptr, uint32_t parent_id, uint32_t child_id, int32_t index) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return;
+  auto *parent = host->FindNode(parent_id);
+  auto *child = host->FindNode(child_id);
+  if (!parent || !child || !parent->widget || !child->widget) return;
+
+  auto &vec = parent->children;
+  auto old_it = std::find(vec.begin(), vec.end(), child_id);
+  if (old_it != vec.end()) vec.erase(old_it);
+  int32_t clamped = std::max<int32_t>(0, std::min<int32_t>(index, static_cast<int32_t>(vec.size())));
+  vec.insert(vec.begin() + clamped, child_id);
+
+  if (GTK_IS_BOX(parent->widget)) {
+    GtkWidget *prev = nullptr;
+    if (clamped > 0) {
+      if (auto *prev_node = host->FindNode(vec[clamped - 1])) {
+        prev = prev_node->widget;
+      }
+    }
+    gtk_box_reorder_child_after(GTK_BOX(parent->widget), child->widget, prev);
+  } else if (GTK_IS_OVERLAY(parent->widget)) {
+    RebuildOverlayChildren(host, parent);
+  }
+  if (HasButtonAncestor(host, parent)) {
+    DisableWrapInButtonSubtree(host, child);
+  }
+
+  SyncParentLayout(host, parent);
+}
+
+GTK4_EXPORT void gtk4_impl_node_apply_props(
+    void *host_ptr,
+    uint32_t id,
+    uint64_t mask,
+    const SuiGTK4NodeProps *props) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !props) return;
+  auto *node = host->FindNode(id);
+  if (!node || !node->widget) return;
+
+  bool css_touched = false;
+  bool layout_dirty = false;
+
+  /* TextField widget variant switching (Entry vs PasswordEntry vs multiline TextView) */
+  if ((mask & (SUI_GTK4_PROP_PLACEHOLDER | SUI_GTK4_PROP_TEXT_FIELD_FLAGS)) &&
+      node->kind == SUI_GTK4_NODE_TEXT_FIELD) {
+    bool want_secure = (props->secure != 0);
+    bool want_multiline = (!want_secure && props->multiline != 0);
+    if (want_secure != node->is_secure || want_multiline != node->is_multiline) {
+      node->is_secure = want_secure;
+      node->is_multiline = want_multiline;
+      if (want_secure) {
+        GtkWidget *pe = gtk_password_entry_new();
+        gtk_password_entry_set_show_peek_icon(GTK_PASSWORD_ENTRY(pe), TRUE);
+        g_signal_connect_data(
+            pe, "changed", G_CALLBACK(OnEditableChanged),
+            new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+        g_signal_connect_data(
+            pe, "map", G_CALLBACK(OnWidgetMapGrabFocus),
+            new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+        ReplaceNodeWidgetInParent(host, node, pe);
+        node->inner_control = pe;
+      } else if (want_multiline) {
+        GtkWidget *sw = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        GtkWidget *tv = gtk_text_view_new();
+        gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
+        TagNodeWidget(tv, id);
+        GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(tv));
+        g_signal_connect_data(
+            buf, "changed", G_CALLBACK(OnTextBufferChanged),
+            new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+        g_signal_connect_data(
+            tv, "map", G_CALLBACK(OnWidgetMapGrabFocus),
+            new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(sw), tv);
+        ReplaceNodeWidgetInParent(host, node, sw);
+        node->inner_control = tv;
+      } else {
+        GtkWidget *e = gtk_entry_new();
+        g_signal_connect_data(
+            e, "changed", G_CALLBACK(OnEditableChanged),
+            new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+        g_signal_connect_data(
+            e, "activate", G_CALLBACK(OnEntryActivate),
+            new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+        g_signal_connect_data(
+            e, "map", G_CALLBACK(OnWidgetMapGrabFocus),
+            new CallbackTarget{host, id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+        ReplaceNodeWidgetInParent(host, node, e);
+        node->inner_control = e;
+      }
+      mask |= SUI_GTK4_PROP_TEXT;
+      css_touched = true;
+      layout_dirty = true;
+    }
+
+    if (node->inner_control) {
+      if (GTK_IS_ENTRY(node->inner_control)) {
+        gtk_entry_set_placeholder_text(GTK_ENTRY(node->inner_control), props->placeholder ? props->placeholder : "");
+      } else if (GTK_IS_PASSWORD_ENTRY(node->inner_control)) {
+        g_object_set(
+            node->inner_control, "placeholder-text", props->placeholder ? props->placeholder : "", nullptr);
+      }
+      if (props->plain_text_field && !node->is_plain_text_field) {
+        node->is_plain_text_field = true;
+        gtk_widget_add_css_class(node->inner_control, "sui-plain-entry");
+      } else if (!props->plain_text_field && node->is_plain_text_field) {
+        node->is_plain_text_field = false;
+        gtk_widget_remove_css_class(node->inner_control, "sui-plain-entry");
+      }
+      if (props->focus_requested) {
+        if (gtk_widget_get_mapped(node->inner_control)) {
+          gtk_widget_grab_focus(node->inner_control);
+        } else {
+          node->focus_pending = true;
+        }
+      }
+    }
+  }
+
+  /* Text */
+  if (mask & SUI_GTK4_PROP_TEXT) {
+    const char *txt = props->text ? props->text : "";
+    if (node->kind == SUI_GTK4_NODE_TEXT && GTK_IS_LABEL(node->widget)) {
+      GtkLabel *lbl = GTK_LABEL(node->widget);
+      gtk_label_set_text(lbl, txt);
+      if (props->line_limit > 0) {
+        node->explicit_line_limit = true;
+        gtk_label_set_lines(lbl, props->line_limit);
+        gtk_label_set_ellipsize(lbl, PANGO_ELLIPSIZE_END);
+        gtk_label_set_wrap(lbl, props->line_limit > 1 ? TRUE : FALSE);
+      } else {
+        node->explicit_line_limit = false;
+        gtk_label_set_lines(lbl, -1);
+        gtk_label_set_ellipsize(lbl, PANGO_ELLIPSIZE_NONE);
+        bool in_button = HasButtonAncestor(host, node);
+        gtk_label_set_wrap(lbl, in_button ? FALSE : TRUE);
+      }
+      float xalign = props->text_alignment == 1 ? 0.5f : (props->text_alignment == 2 ? 1.0f : 0.0f);
+      GtkJustification just = props->text_alignment == 1
+          ? GTK_JUSTIFY_CENTER
+          : (props->text_alignment == 2 ? GTK_JUSTIFY_RIGHT : GTK_JUSTIFY_LEFT);
+      gtk_label_set_xalign(lbl, xalign);
+      gtk_label_set_justify(lbl, just);
+    } else if (node->kind == SUI_GTK4_NODE_BUTTON && GTK_IS_BUTTON(node->widget)) {
+      if (node->children.empty() && !props->is_styled_button) {
+        gtk_button_set_label(GTK_BUTTON(node->widget), txt);
+      }
+    } else if (node->kind == SUI_GTK4_NODE_TEXT_FIELD && node->inner_control) {
+      if (GTK_IS_EDITABLE(node->inner_control)) {
+        const char *cur = gtk_editable_get_text(GTK_EDITABLE(node->inner_control));
+        if (!cur || std::strcmp(cur, txt) != 0) {
+          node->updating_from_swift = true;
+          gtk_editable_set_text(GTK_EDITABLE(node->inner_control), txt);
+          node->updating_from_swift = false;
+        }
+      } else if (GTK_IS_TEXT_VIEW(node->inner_control)) {
+        GtkTextBuffer *buf = gtk_text_view_get_buffer(GTK_TEXT_VIEW(node->inner_control));
+        GtkTextIter s, e;
+        gtk_text_buffer_get_bounds(buf, &s, &e);
+        char *cur = gtk_text_buffer_get_text(buf, &s, &e, FALSE);
+        if (!cur || std::strcmp(cur, txt) != 0) {
+          node->updating_from_swift = true;
+          gtk_text_buffer_set_text(buf, txt, -1);
+          node->updating_from_swift = false;
+        }
+        g_free(cur);
+      }
+    } else if (node->kind == SUI_GTK4_NODE_TOGGLE && node->toggle_label) {
+      gtk_label_set_text(GTK_LABEL(node->toggle_label), txt);
+      gtk_widget_set_visible(node->toggle_label, txt[0] != '\0' ? TRUE : FALSE);
+    } else if (node->kind == SUI_GTK4_NODE_CHECKBOX && GTK_IS_CHECK_BUTTON(node->widget)) {
+      gtk_check_button_set_label(GTK_CHECK_BUTTON(node->widget), txt);
+    }
+  }
+
+  /* Font */
+  if (mask & SUI_GTK4_PROP_FONT) {
+    node->css.font_size = props->font_size;
+    node->css.font_weight = props->font_weight;
+    node->css.font_family = MapFontFamily(props->font_family);
+    css_touched = true;
+  }
+
+  /* Foreground */
+  if (mask & SUI_GTK4_PROP_FOREGROUND) {
+    node->css.has_foreground = (props->has_foreground != 0);
+    node->css.foreground_argb = props->foreground_argb;
+    css_touched = true;
+  }
+
+  /* Background & Gradient */
+  if (mask & (SUI_GTK4_PROP_BACKGROUND | SUI_GTK4_PROP_GRADIENT)) {
+    node->css.has_background = (props->has_background != 0);
+    node->css.background_argb = props->background_argb;
+    node->css.has_gradient = (props->has_gradient != 0 && props->grad_stop_count > 0);
+    node->css.gradient_css = node->css.has_gradient ? BuildLinearGradientCss(props) : "";
+    css_touched = true;
+  }
+
+  /* Border & CornerRadius */
+  if (mask & (SUI_GTK4_PROP_BORDER | SUI_GTK4_PROP_CORNER_RADIUS)) {
+    node->css.has_border = (props->has_border != 0 && props->border_width > 0.0);
+    node->css.border_argb = props->border_argb;
+    node->css.border_width = std::isfinite(props->border_width) ? std::max(0.0, props->border_width) : 0.0;
+    const bool is_capsule =
+        (std::isinf(props->corner_radius) && props->corner_radius > 0) ||
+        (std::isfinite(props->corner_radius) && props->corner_radius >= 9000.0);
+    node->css.is_capsule = is_capsule;
+    node->css.corner_radius =
+        (!is_capsule && std::isfinite(props->corner_radius) && props->corner_radius > 0.0)
+            ? props->corner_radius
+            : 0.0;
+    if ((is_capsule || node->css.corner_radius > 0.0) && node->kind != SUI_GTK4_NODE_PATH) {
+      gtk_widget_set_overflow(node->widget, GTK_OVERFLOW_HIDDEN);
+    }
+    css_touched = true;
+  }
+
+  /* Shadow */
+  if (mask & SUI_GTK4_PROP_SHADOW) {
+    node->css.has_shadow = (props->has_shadow != 0 && props->shadow_radius > 0.0);
+    node->css.shadow_argb = props->shadow_argb;
+    node->css.shadow_radius = std::isfinite(props->shadow_radius) ? std::max(0.0, props->shadow_radius) : 0.0;
+    node->css.shadow_offset_x = std::isfinite(props->shadow_offset_x) ? props->shadow_offset_x : 0.0;
+    node->css.shadow_offset_y = std::isfinite(props->shadow_offset_y) ? props->shadow_offset_y : 0.0;
+    css_touched = true;
+  }
+
+  /* Clip */
+  if (mask & SUI_GTK4_PROP_CLIP) {
+    if (props->clipped || node->css.is_capsule || node->css.corner_radius > 0.0) {
+      gtk_widget_set_overflow(node->widget, GTK_OVERFLOW_HIDDEN);
+    } else {
+      gtk_widget_set_overflow(node->widget, GTK_OVERFLOW_VISIBLE);
+    }
+  }
+
+  /* Opacity, Visibility, Enabled, HitTesting */
+  if (mask & SUI_GTK4_PROP_OPACITY) {
+    double op = std::isfinite(props->opacity) ? std::max(0.0, std::min(1.0, props->opacity)) : 1.0;
+    gtk_widget_set_opacity(node->widget, op);
+  }
+  if (mask & SUI_GTK4_PROP_VISIBILITY) {
+    gtk_widget_set_visible(node->widget, props->visible ? TRUE : FALSE);
+  }
+  if (mask & SUI_GTK4_PROP_ENABLED) {
+    gtk_widget_set_sensitive(node->widget, props->enabled ? TRUE : FALSE);
+    gtk_widget_set_can_target(node->widget, props->hit_testing ? TRUE : FALSE);
+  }
+
+  /* Padding & Margin */
+  if (mask & SUI_GTK4_PROP_PADDING) {
+    node->css.pad_top = std::isfinite(props->pad_top) ? std::max(0.0, props->pad_top) : 0.0;
+    node->css.pad_leading = std::isfinite(props->pad_leading) ? std::max(0.0, props->pad_leading) : 0.0;
+    node->css.pad_bottom = std::isfinite(props->pad_bottom) ? std::max(0.0, props->pad_bottom) : 0.0;
+    node->css.pad_trailing = std::isfinite(props->pad_trailing) ? std::max(0.0, props->pad_trailing) : 0.0;
+    css_touched = true;
+
+    gtk_widget_set_margin_top(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_top) ? props->margin_top : 0.0)));
+    gtk_widget_set_margin_start(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_leading) ? props->margin_leading : 0.0)));
+    gtk_widget_set_margin_bottom(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_bottom) ? props->margin_bottom : 0.0)));
+    gtk_widget_set_margin_end(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_trailing) ? props->margin_trailing : 0.0)));
+  }
+
+  /* Size */
+  if (mask & SUI_GTK4_PROP_SIZE) {
+    node->has_explicit_width = (props->width >= 0.0 && std::isfinite(props->width));
+    node->has_explicit_height = (props->height >= 0.0 && std::isfinite(props->height));
+    node->explicit_width = node->has_explicit_width ? props->width : -1.0;
+    node->explicit_height = node->has_explicit_height ? props->height : -1.0;
+    node->min_width = (props->min_width >= 0.0 && std::isfinite(props->min_width)) ? props->min_width : -1.0;
+    node->min_height = (props->min_height >= 0.0 && std::isfinite(props->min_height)) ? props->min_height : -1.0;
+    node->fill_width = (props->fill_width != 0);
+    node->fill_height = (props->fill_height != 0);
+    ApplySizeRequest(host, node);
+    layout_dirty = true;
+  }
+
+  /* Layout */
+  if (mask & SUI_GTK4_PROP_LAYOUT) {
+    node->h_align = props->horizontal_alignment;
+    node->v_align = props->vertical_alignment;
+    node->spacer_min_length = std::isfinite(props->spacer_min_length) ? std::max(0.0, props->spacer_min_length) : 0.0;
+    if ((node->kind == SUI_GTK4_NODE_VSTACK || node->kind == SUI_GTK4_NODE_HSTACK) &&
+        GTK_IS_BOX(node->widget)) {
+      int sp = std::isfinite(props->spacing) ? std::max(0, static_cast<int>(std::lround(props->spacing))) : 0;
+      gtk_box_set_spacing(GTK_BOX(node->widget), sp);
+    } else if (node->kind == SUI_GTK4_NODE_SPACER) {
+      ApplySizeRequest(host, node);
+    } else if (node->kind == SUI_GTK4_NODE_BUTTON) {
+      if (props->is_styled_button && !node->is_styled_button) {
+        node->is_styled_button = true;
+        gtk_widget_add_css_class(node->widget, "sui-flat-button");
+      } else if (!props->is_styled_button && node->is_styled_button) {
+        node->is_styled_button = false;
+        gtk_widget_remove_css_class(node->widget, "sui-flat-button");
+      }
+    }
+    node->css.offset_x = std::isfinite(props->offset_x) ? props->offset_x : 0.0;
+    node->css.offset_y = std::isfinite(props->offset_y) ? props->offset_y : 0.0;
+    css_touched = true;
+    layout_dirty = true;
+  }
+
+  /* ScrollView */
+  if ((mask & SUI_GTK4_PROP_SCROLL) && node->kind == SUI_GTK4_NODE_SCROLL_VIEW &&
+      GTK_IS_SCROLLED_WINDOW(node->widget)) {
+    node->scroll_axes = props->scroll_axes;
+    bool horiz = (props->scroll_axes & 1) != 0;
+    bool vert = (props->scroll_axes & 2) != 0;
+    GtkPolicyType active_policy = props->shows_scroll_indicators ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL;
+    gtk_scrolled_window_set_policy(
+        GTK_SCROLLED_WINDOW(node->widget),
+        horiz ? active_policy : GTK_POLICY_NEVER,
+        vert ? active_policy : GTK_POLICY_NEVER);
+    layout_dirty = true;
+  }
+
+  /* Control values */
+  if (mask & SUI_GTK4_PROP_CONTROL_VALUE) {
+    if (node->kind == SUI_GTK4_NODE_TOGGLE && node->inner_control && GTK_IS_SWITCH(node->inner_control)) {
+      gboolean want = props->bool_value != 0 ? TRUE : FALSE;
+      if (gtk_switch_get_active(GTK_SWITCH(node->inner_control)) != want) {
+        node->updating_from_swift = true;
+        gtk_switch_set_active(GTK_SWITCH(node->inner_control), want);
+        node->updating_from_swift = false;
+      }
+    } else if (node->kind == SUI_GTK4_NODE_CHECKBOX && GTK_IS_CHECK_BUTTON(node->widget)) {
+      gboolean want = props->bool_value != 0 ? TRUE : FALSE;
+      if (gtk_check_button_get_active(GTK_CHECK_BUTTON(node->widget)) != want) {
+        node->updating_from_swift = true;
+        gtk_check_button_set_active(GTK_CHECK_BUTTON(node->widget), want);
+        node->updating_from_swift = false;
+      }
+    } else if (node->kind == SUI_GTK4_NODE_SLIDER && GTK_IS_RANGE(node->widget)) {
+      double lo = std::isfinite(props->min_value) ? props->min_value : 0.0;
+      double hi = std::isfinite(props->max_value) && props->max_value > lo ? props->max_value : lo + 1.0;
+      double step = (props->step_value > 0.0 && std::isfinite(props->step_value))
+          ? props->step_value
+          : (hi - lo) / 100.0;
+      node->updating_from_swift = true;
+      gtk_range_set_range(GTK_RANGE(node->widget), lo, hi);
+      gtk_range_set_increments(GTK_RANGE(node->widget), step, step * 5.0);
+      gtk_range_set_value(GTK_RANGE(node->widget), std::max(lo, std::min(hi, props->double_value)));
+      node->updating_from_swift = false;
+    } else if (node->kind == SUI_GTK4_NODE_PROGRESS) {
+      bool want_indet = (props->is_indeterminate != 0);
+      if (want_indet != node->is_indeterminate) {
+        node->is_indeterminate = want_indet;
+        if (want_indet) {
+          GtkWidget *sp = gtk_spinner_new();
+          gtk_spinner_start(GTK_SPINNER(sp));
+          ReplaceNodeWidgetInParent(host, node, sp);
+        } else {
+          GtkWidget *pb = gtk_progress_bar_new();
+          gtk_widget_set_hexpand(pb, TRUE);
+          ReplaceNodeWidgetInParent(host, node, pb);
+        }
+        layout_dirty = true;
+      }
+      if (!want_indet && GTK_IS_PROGRESS_BAR(node->widget)) {
+        double span = std::max(1e-9, props->max_value - props->min_value);
+        double frac = std::max(0.0, std::min(1.0, (props->double_value - props->min_value) / span));
+        gtk_progress_bar_set_fraction(GTK_PROGRESS_BAR(node->widget), frac);
+      } else if (want_indet && GTK_IS_SPINNER(node->widget)) {
+        gtk_spinner_set_spinning(GTK_SPINNER(node->widget), TRUE);
+      }
+    }
+  }
+
+  /* Picker items (GtkDropDown) */
+  if ((mask & SUI_GTK4_PROP_PICKER_ITEMS) && node->kind == SUI_GTK4_NODE_PICKER &&
+      GTK_IS_DROP_DOWN(node->widget)) {
+    node->updating_from_swift = true;
+    GtkStringList *sl = gtk_string_list_new(nullptr);
+    guint item_count = 0;
+    if (props->picker_items_utf8 && *props->picker_items_utf8) {
+      std::string all(props->picker_items_utf8);
+      size_t start = 0;
+      while (start <= all.size()) {
+        size_t nl = all.find('\n', start);
+        std::string item = (nl == std::string::npos) ? all.substr(start) : all.substr(start, nl - start);
+        gtk_string_list_append(sl, item.c_str());
+        item_count++;
+        if (nl == std::string::npos) break;
+        start = nl + 1;
+      }
+    }
+    gtk_drop_down_set_model(GTK_DROP_DOWN(node->widget), G_LIST_MODEL(sl));
+    g_object_unref(sl);
+    if (props->picker_selected_index >= 0 &&
+        static_cast<guint>(props->picker_selected_index) < item_count) {
+      gtk_drop_down_set_selected(GTK_DROP_DOWN(node->widget), static_cast<guint>(props->picker_selected_index));
+    }
+    node->updating_from_swift = false;
+  }
+
+  /* Vector Path (SF Symbols & Shapes) */
+  if (node->kind == SUI_GTK4_NODE_PATH && node->path_state &&
+      (mask & (SUI_GTK4_PROP_PATH | SUI_GTK4_PROP_FOREGROUND | SUI_GTK4_PROP_BACKGROUND | SUI_GTK4_PROP_BORDER))) {
+    auto &ps = *node->path_state;
+    if (mask & SUI_GTK4_PROP_PATH) {
+      ps.commands.clear();
+      if (props->path_commands && props->path_command_count > 0) {
+        ps.commands.assign(props->path_commands, props->path_commands + props->path_command_count);
+      }
+    }
+    ps.has_stroke = (props->has_border != 0 && props->border_width > 0.0);
+    ps.stroke_argb = props->border_argb;
+    ps.stroke_width = props->border_width;
+    if (props->has_background) {
+      ps.has_fill = true;
+      ps.fill_argb = props->background_argb;
+    } else if (!ps.has_stroke && props->has_foreground) {
+      ps.has_fill = true;
+      ps.fill_argb = props->foreground_argb;
+    } else {
+      ps.has_fill = false;
+    }
+    gtk_widget_queue_draw(node->widget);
+  }
+
+  /* Image (GtkPicture) */
+  if ((mask & SUI_GTK4_PROP_IMAGE) && node->kind == SUI_GTK4_NODE_IMAGE && GTK_IS_PICTURE(node->widget)) {
+#if GTK_CHECK_VERSION(4, 8, 0)
+    gtk_picture_set_content_fit(
+        GTK_PICTURE(node->widget),
+        props->aspect_fit ? GTK_CONTENT_FIT_CONTAIN : GTK_CONTENT_FIT_COVER);
+#endif
+    if (props->image_path && *props->image_path) {
+      std::string path(props->image_path);
+      if (path.rfind("file://", 0) == 0) {
+        path = path.substr(7);
+      }
+      gtk_picture_set_filename(GTK_PICTURE(node->widget), path.c_str());
+    }
+  }
+
+  /* Accessibility & Tooltip */
+  if (mask & SUI_GTK4_PROP_ACCESSIBILITY) {
+    if (props->tooltip && *props->tooltip) {
+      gtk_widget_set_tooltip_text(node->widget, props->tooltip);
+    } else {
+      gtk_widget_set_tooltip_text(node->widget, nullptr);
+    }
+    if (props->accessibility_label && *props->accessibility_label) {
+      gtk_accessible_update_property(
+          GTK_ACCESSIBLE(node->widget),
+          GTK_ACCESSIBLE_PROPERTY_LABEL, props->accessibility_label,
+          -1);
+    }
+  }
+
+  /* VirtualList */
+  if ((mask & SUI_GTK4_PROP_VIRTUAL_LIST) && node->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+    auto it = host->virtual_lists.find(id);
+    if (it != host->virtual_lists.end()) {
+      auto *vstate = it->second.get();
+      bool spacing_changed = (vstate->spacing != props->virtual_list_spacing);
+      vstate->axis = props->virtual_list_axis;
+      vstate->spacing = props->virtual_list_spacing;
+      vstate->grid_lanes = props->virtual_list_grid_lanes;
+      vstate->revision = props->virtual_list_revision;
+      EnsureVirtualListWidget(host, node, vstate);
+      if (spacing_changed) host->css_dirty = true;
+      int32_t clamped_count = std::max<int32_t>(0, props->virtual_list_count);
+      if (vstate->count != clamped_count) {
+        vstate->count = clamped_count;
+        sui_range_list_model_set_count(vstate->model, static_cast<guint>(clamped_count));
+      }
+    }
+  }
+
+  /* Pointer Interactions */
+  if (mask & SUI_GTK4_PROP_INTERACTION) {
+    WirePointerInteractions(host, node, props);
+  }
+
+  if (css_touched) {
+    RebuildNodeCss(host, node);
+  }
+
+  if (layout_dirty) {
+    if (host->root_node_id == id) {
+      gtk_widget_set_hexpand(node->widget, TRUE);
+      gtk_widget_set_vexpand(node->widget, TRUE);
+      gtk_widget_set_halign(node->widget, GTK_ALIGN_FILL);
+      gtk_widget_set_valign(node->widget, GTK_ALIGN_FILL);
+    }
+    SyncParentLayout(host, node);
+    NodeRecord *anc = node->parent_id ? host->FindNode(node->parent_id) : nullptr;
+    for (int up = 0; up < 16 && anc; ++up) {
+      SyncParentLayout(host, anc);
+      anc = anc->parent_id ? host->FindNode(anc->parent_id) : nullptr;
+    }
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_virtual_list_scroll_to(void *host_ptr, uint32_t list_id, int32_t index) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || index < 0) return;
+  auto it = host->virtual_lists.find(list_id);
+  if (it == host->virtual_lists.end()) return;
+  auto *vstate = it->second.get();
+  if (!vstate->list_widget) return;
+#if GTK_CHECK_VERSION(4, 12, 0)
+  if (GTK_IS_LIST_VIEW(vstate->list_widget)) {
+    gtk_list_view_scroll_to(
+        GTK_LIST_VIEW(vstate->list_widget), static_cast<guint>(index), GTK_LIST_SCROLL_NONE, nullptr);
+  } else if (GTK_IS_GRID_VIEW(vstate->list_widget)) {
+    gtk_grid_view_scroll_to(
+        GTK_GRID_VIEW(vstate->list_widget), static_cast<guint>(index), GTK_LIST_SCROLL_NONE, nullptr);
+  }
+#endif
+}
+
+GTK4_EXPORT void gtk4_impl_scroll_to_offset(
+    void *host_ptr,
+    uint32_t scroll_id,
+    double offset_x,
+    double offset_y,
+    int32_t /*animated*/) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return;
+  auto *node = host->FindNode(scroll_id);
+  if (!node || !node->widget) return;
+  GtkScrolledWindow *sw = nullptr;
+  if (GTK_IS_SCROLLED_WINDOW(node->widget)) {
+    sw = GTK_SCROLLED_WINDOW(node->widget);
+  } else if (node->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+    auto it = host->virtual_lists.find(scroll_id);
+    if (it != host->virtual_lists.end() && it->second->own_scrolled) {
+      sw = GTK_SCROLLED_WINDOW(it->second->own_scrolled);
+    }
+  }
+  if (!sw) return;
+
+  if (GtkAdjustment *hadj = gtk_scrolled_window_get_hadjustment(sw)) {
+    double upper = std::max(0.0, gtk_adjustment_get_upper(hadj) - gtk_adjustment_get_page_size(hadj));
+    gtk_adjustment_set_value(hadj, std::max(0.0, std::min(upper, offset_x)));
+  }
+  if (GtkAdjustment *vadj = gtk_scrolled_window_get_vadjustment(sw)) {
+    double upper = std::max(0.0, gtk_adjustment_get_upper(vadj) - gtk_adjustment_get_page_size(vadj));
+    gtk_adjustment_set_value(vadj, std::max(0.0, std::min(upper, offset_y)));
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_host_commit(void *host_ptr) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return;
+  host->FlushCss();
+}
+
+GTK4_EXPORT int32_t gtk4_impl_host_poll(void *host_ptr, int32_t timeout_ms) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (host) host->FlushCss();
+  GMainContext *ctx = g_main_context_default();
+  int32_t count = 0;
+  while (g_main_context_iteration(ctx, FALSE)) {
+    count++;
+  }
+  if (count == 0 && timeout_ms > 0) {
+    g_usleep(static_cast<gulong>(std::min(timeout_ms, 50)) * 1000UL);
+    while (g_main_context_iteration(ctx, FALSE)) {
+      count++;
+    }
+  }
+  return count;
+}
+
+GTK4_EXPORT int32_t gtk4_impl_host_sync(void *host_ptr, int32_t settle_frames, int32_t timeout_ms) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host) return 0;
+  host->FlushCss();
+
+  GMainContext *ctx = g_main_context_default();
+  int64_t deadline = g_get_monotonic_time() + static_cast<int64_t>(timeout_ms > 0 ? timeout_ms : 2000) * 1000;
+
+  /* First drain all immediately pending GTK layout / bind / resize events. */
+  while (g_main_context_iteration(ctx, FALSE)) {}
+
+  if (settle_frames > 0 && host->window && gtk_widget_get_visible(host->window)) {
+    GdkFrameClock *clock = gtk_widget_get_frame_clock(host->window);
+    if (clock) {
+      int64_t start_frame = gdk_frame_clock_get_frame_counter(clock);
+      int64_t target_frame = start_frame + settle_frames;
+      gtk_widget_queue_allocate(host->window);
+      gtk_widget_queue_draw(host->window);
+      while (gdk_frame_clock_get_frame_counter(clock) < target_frame &&
+             g_get_monotonic_time() < deadline) {
+        if (!g_main_context_iteration(ctx, FALSE)) {
+          g_usleep(1000);
+        }
+      }
+    } else {
+      /* Window not yet mapped to compositor; pump briefly until mapped or timeout. */
+      int64_t map_limit = std::min(deadline, g_get_monotonic_time() + 150000);
+      while (!gtk_widget_get_mapped(host->window) && g_get_monotonic_time() < map_limit) {
+        if (!g_main_context_iteration(ctx, FALSE)) {
+          g_usleep(2000);
+        }
+      }
+      while (g_main_context_iteration(ctx, FALSE)) {}
+    }
+  }
+  return 1;
+}
