@@ -197,7 +197,7 @@ enum NativeNodeCoalescer {
     }
 
     let kind = mapKind(element)
-    var props = extractProps(from: element, kind: kind)
+    var props = extractProps(from: element, kind: kind, proposedSize: proposedSize)
     let handlers = extractHandlers(from: element)
     props.hasTapAction = handlers.action != nil
     props.hasHoverAction = handlers.hoverAction != nil
@@ -248,14 +248,17 @@ enum NativeNodeCoalescer {
 
   private static func isPureBackgroundShape(_ el: Element) -> Bool {
     guard (el.kind == .shape || el.kind == .gradient), el.children.isEmpty else { return false }
-    guard el.action == nil, el.hoverAction == nil, el.pathBuilder == nil else { return false }
+    guard el.action == nil, el.hoverAction == nil else { return false }
+    guard el.pathBuilder == nil || el.props.isBoxShape else { return false }
     return true
   }
 
   private static func isPureBorderOverlayShape(_ el: Element) -> Bool {
     guard el.kind == .shape, el.children.isEmpty else { return false }
-    guard el.action == nil, el.hoverAction == nil, el.pathBuilder == nil else { return false }
-    return el.props.borderWidth > 0 && el.props.background == nil && el.props.gradient == nil
+    guard el.action == nil, el.hoverAction == nil else { return false }
+    guard el.pathBuilder == nil || el.props.isBoxShape else { return false }
+    let noFill = (el.props.background == nil || el.props.background!.opacity == 0)
+    return el.props.borderWidth > 0 && noFill && el.props.gradient == nil
   }
 
   private static func hasVisualChrome(_ p: NativeNodeProps) -> Bool {
@@ -263,7 +266,7 @@ enum NativeNodeCoalescer {
   }
 
   private static func applyBackgroundShape(_ shape: NodeProps, onto target: inout NativeNodeProps) {
-    if let bg = shape.background { target.background = bg }
+    if let bg = shape.background, bg.opacity > 0 { target.background = bg }
     if let grad = shape.gradient { target.gradient = grad }
     if shape.borderWidth > 0 {
       target.borderColor = shape.borderColor
@@ -285,14 +288,20 @@ enum NativeNodeCoalescer {
     let op = outer.props
     let cp = child.props
 
+    // Pure clipShape matching the child's corner radius can fold without creating a wrapper.
+    let outerOnlyClipsSameRadius =
+      op.background == nil && op.borderWidth == 0 && op.shadows.isEmpty && op.clipped
+      && (op.cornerRadius == 0 || op.cornerRadius == cp.cornerRadius)
+
     // Background / border / cornerRadius conflict: if both outer and child draw chrome, keep separate.
     let outerDrawsChrome =
-      op.background != nil || op.borderWidth > 0 || op.cornerRadius > 0 || !op.shadows.isEmpty
+      !outerOnlyClipsSameRadius
+      && (op.background != nil || op.borderWidth > 0 || op.cornerRadius > 0 || !op.shadows.isEmpty)
     if outerDrawsChrome && hasVisualChrome(cp) { return false }
 
-    // Frame width/height conflict: if both specify an explicit width or height, keep separate.
-    if op.frameWidth != nil && cp.width != nil { return false }
-    if op.frameHeight != nil && cp.height != nil { return false }
+    // Frame width/height conflict: if both specify different explicit widths or heights, keep separate.
+    if let ow = op.frameWidth, let cw = cp.width, ow != cw { return false }
+    if let oh = op.frameHeight, let ch = cp.height, oh != ch { return false }
 
     // Padding conflict:
     // - If outer has padding and child already has margin, keep separate to preserve box spacing.
@@ -350,7 +359,13 @@ enum NativeNodeCoalescer {
     if let mh = op.maxHeight { child.props.maxHeight = mh }
     if op.fillWidth { child.props.fillWidth = true }
     if op.fillHeight { child.props.fillHeight = true }
-    if outer.kind == .frame { child.props.alignment = op.alignment }
+    if outer.kind == .frame {
+      child.props.alignment = op.alignment
+      if child.kind == .container || child.kind == .zStack {
+        child.props.horizontalAlignment = op.alignment.horizontal
+        child.props.verticalAlignment = op.alignment.vertical
+      }
+    }
     if op.layoutPriority != 0 { child.props.layoutPriority = op.layoutPriority }
 
     // Accessibility & tooltip
@@ -440,13 +455,17 @@ enum NativeNodeCoalescer {
     case .image: return .image
     case .path: return .path
     case .gradient: return .gradient
-    case .shape: return element.pathBuilder != nil ? .path : .shape
+    case .shape: return (element.pathBuilder != nil && !element.props.isBoxShape) ? .path : .shape
     case .hostedView: return .hostedView
     case .padding, .frame, .layer, .fragment, .empty: return .container
     }
   }
 
-  private static func extractProps(from element: Element, kind: NativeNodeKind) -> NativeNodeProps {
+  private static func extractProps(
+    from element: Element,
+    kind: NativeNodeKind,
+    proposedSize: Size? = nil
+  ) -> NativeNodeProps {
     let ep = element.props
     var p = NativeNodeProps()
     p.text = ep.renderedText ?? ep.text
@@ -488,8 +507,13 @@ enum NativeNodeCoalescer {
     p.fillWidth = ep.fillWidth
     p.fillHeight = ep.fillHeight
     p.spacing = ep.spacing
-    p.horizontalAlignment = ep.horizontalAlignment
-    p.verticalAlignment = ep.verticalAlignment
+    if kind == .zStack || kind == .container {
+      p.horizontalAlignment = ep.alignment.horizontal
+      p.verticalAlignment = ep.alignment.vertical
+    } else {
+      p.horizontalAlignment = ep.horizontalAlignment
+      p.verticalAlignment = ep.verticalAlignment
+    }
     p.alignment = ep.alignment
     p.layoutPriority = ep.layoutPriority
     p.flex = ep.flex
@@ -505,8 +529,8 @@ enum NativeNodeCoalescer {
       if !ep.path.commands.isEmpty {
         p.pathCommands = ep.path.commands
       } else if let builder = element.pathBuilder {
-        let w = ep.frameWidth ?? ep.idealWidth ?? 24
-        let h = ep.frameHeight ?? ep.idealHeight ?? 24
+        let w = ep.frameWidth ?? proposedSize?.width ?? ep.idealWidth ?? 24
+        let h = ep.frameHeight ?? proposedSize?.height ?? ep.idealHeight ?? 24
         p.pathCommands = builder(CGRect(x: 0, y: 0, width: w, height: h)).commands
       }
     }

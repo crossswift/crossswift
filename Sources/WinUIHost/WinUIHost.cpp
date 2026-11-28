@@ -20,31 +20,11 @@ namespace muxti = winrt::Microsoft::UI::Xaml::XamlTypeInfo;
 
 namespace {
 
-struct HostXamlApplication
-    : mux::ApplicationT<HostXamlApplication, muxmk::IXamlMetadataProvider> {
-  muxti::XamlControlsXamlMetaDataProvider provider;
-
-  HostXamlApplication() {
-    Resources().MergedDictionaries().Append(muxc::XamlControlsResources());
-  }
-
-  muxmk::IXamlType GetXamlType(winrt::Windows::UI::Xaml::Interop::TypeName const &type) {
-    return provider.GetXamlType(type);
-  }
-  muxmk::IXamlType GetXamlType(winrt::hstring const &fullName) {
-    return provider.GetXamlType(fullName);
-  }
-  winrt::com_array<muxmk::XmlnsDefinition> GetXmlnsDefinitions() {
-    return provider.GetXmlnsDefinitions();
-  }
-};
-
 std::string g_last_error;
 bool g_bootstrapped = false;
 bool g_mdd_initialized = false;
 bool g_debug = false;
 muid::DispatcherQueueController g_dispatcher_controller{nullptr};
-winrt::com_ptr<HostXamlApplication> g_xaml_app;
 muxh::WindowsXamlManager g_xaml_manager{nullptr};
 
 void DebugLog(const char *step) {
@@ -262,7 +242,14 @@ struct NodeRecord {
   mux::UIElement control{nullptr};
 
   std::vector<uint32_t> children;
-  bool is_flex_child = false;
+  uint32_t parent_id = 0;
+  bool fill_width = false;
+  bool fill_height = false;
+  bool has_explicit_width = false;
+  bool has_explicit_height = false;
+  int32_t h_align = 1; // 0=left, 1=center, 2=right
+  int32_t v_align = 1; // 0=top, 1=center, 2=bottom
+  int32_t scroll_axes = 2; // 1=horizontal, 2=vertical
   bool updating_from_swift = false;
   bool is_styled_button = false;
   bool has_tap_wired = false;
@@ -274,46 +261,137 @@ struct NodeRecord {
   }
 };
 
-/// Rebuilds a VStack / HStack `Grid`'s RowDefinitions or ColumnDefinitions so
-/// normal children auto-size while `.spacer` and `fillWidth`/`fillHeight`
-/// children claim Star (`*`) space — matching SwiftUI stack semantics natively.
-void RebuildFlexGridTracks(SuiWinUIHost *host, NodeRecord *parent) {
-  auto grid = parent->control.try_as<muxc::Grid>();
-  if (!grid) return;
-  const bool vertical = (parent->kind == SUI_WINUI_NODE_VSTACK);
-  if (vertical) {
-    grid.RowDefinitions().Clear();
-    for (uint32_t i = 0; i < parent->children.size(); ++i) {
-      auto *child = host->FindNode(parent->children[i]);
-      muxc::RowDefinition rd;
-      if (child && (child->kind == SUI_WINUI_NODE_SPACER || child->is_flex_child)) {
-        rd.Height(mux::GridLengthHelper::FromValueAndType(1.0, mux::GridUnitType::Star));
-      } else {
-        rd.Height(mux::GridLengthHelper::Auto());
+bool NodeWantsFillWidth(SuiWinUIHost *host, const NodeRecord *n, int depth = 0) {
+  if (!n || n->has_explicit_width) return false;
+  if (n->fill_width ||
+      n->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
+      n->kind == SUI_WINUI_NODE_VIRTUAL_LIST) {
+    return true;
+  }
+  if (n->kind == SUI_WINUI_NODE_SPACER) {
+    auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
+    return !p || p->kind == SUI_WINUI_NODE_HSTACK;
+  }
+  if (depth < 4 && (n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_CONTAINER)) {
+    for (uint32_t cid : n->children) {
+      auto *c = host->FindNode(cid);
+      if (c && c->kind == SUI_WINUI_NODE_SPACER && n->kind == SUI_WINUI_NODE_VSTACK) continue;
+      if (NodeWantsFillWidth(host, c, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+bool NodeWantsFillHeight(SuiWinUIHost *host, const NodeRecord *n, int depth = 0) {
+  if (!n || n->has_explicit_height) return false;
+  if (n->fill_height ||
+      n->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
+      n->kind == SUI_WINUI_NODE_VIRTUAL_LIST) {
+    return true;
+  }
+  if (n->kind == SUI_WINUI_NODE_SPACER) {
+    auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
+    return !p || p->kind == SUI_WINUI_NODE_VSTACK;
+  }
+  if (depth < 4 && (n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_CONTAINER)) {
+    for (uint32_t cid : n->children) {
+      auto *c = host->FindNode(cid);
+      if (c && c->kind == SUI_WINUI_NODE_SPACER && n->kind == SUI_WINUI_NODE_HSTACK) continue;
+      if (NodeWantsFillHeight(host, c, depth + 1)) return true;
+    }
+  }
+  return false;
+}
+
+/// Synchronizes a parent container's Grid tracks and children's alignment to match
+/// SwiftUI VStack / HStack / ZStack / ScrollView / Container layout semantics.
+void SyncParentLayout(SuiWinUIHost *host, NodeRecord *parent) {
+  if (!host || !parent) return;
+
+  if (parent->kind == SUI_WINUI_NODE_VSTACK || parent->kind == SUI_WINUI_NODE_HSTACK) {
+    auto grid = parent->control.try_as<muxc::Grid>();
+    if (!grid) return;
+    const bool vertical = (parent->kind == SUI_WINUI_NODE_VSTACK);
+    if (vertical) {
+      grid.RowDefinitions().Clear();
+      for (uint32_t i = 0; i < parent->children.size(); ++i) {
+        auto *child = host->FindNode(parent->children[i]);
+        const bool star = child && NodeWantsFillHeight(host, child);
+        muxc::RowDefinition rd;
+        rd.Height(star
+            ? mux::GridLengthHelper::FromValueAndType(1.0, mux::GridUnitType::Star)
+            : mux::GridLengthHelper::Auto());
+        grid.RowDefinitions().Append(rd);
+        if (child) {
+          if (auto fe = child->Outer().try_as<mux::FrameworkElement>()) {
+            muxc::Grid::SetRow(fe, static_cast<int32_t>(i));
+            muxc::Grid::SetColumn(fe, 0);
+            const bool stretch_h = NodeWantsFillWidth(host, child);
+            fe.HorizontalAlignment(MapHAlign(parent->h_align, stretch_h));
+            fe.VerticalAlignment(star ? mux::VerticalAlignment::Stretch : mux::VerticalAlignment::Top);
+          }
+        }
       }
-      grid.RowDefinitions().Append(rd);
-      if (child) {
-        if (auto fe = child->Outer().try_as<mux::FrameworkElement>()) {
-          muxc::Grid::SetRow(fe, static_cast<int32_t>(i));
-          muxc::Grid::SetColumn(fe, 0);
+    } else {
+      grid.ColumnDefinitions().Clear();
+      for (uint32_t i = 0; i < parent->children.size(); ++i) {
+        auto *child = host->FindNode(parent->children[i]);
+        const bool star = child && NodeWantsFillWidth(host, child);
+        muxc::ColumnDefinition cd;
+        cd.Width(star
+            ? mux::GridLengthHelper::FromValueAndType(1.0, mux::GridUnitType::Star)
+            : mux::GridLengthHelper::Auto());
+        grid.ColumnDefinitions().Append(cd);
+        if (child) {
+          if (auto fe = child->Outer().try_as<mux::FrameworkElement>()) {
+            muxc::Grid::SetColumn(fe, static_cast<int32_t>(i));
+            muxc::Grid::SetRow(fe, 0);
+            const bool stretch_v = NodeWantsFillHeight(host, child);
+            fe.VerticalAlignment(MapVAlign(parent->v_align, stretch_v));
+            fe.HorizontalAlignment(star ? mux::HorizontalAlignment::Stretch : mux::HorizontalAlignment::Left);
+          }
         }
       }
     }
-  } else {
-    grid.ColumnDefinitions().Clear();
-    for (uint32_t i = 0; i < parent->children.size(); ++i) {
-      auto *child = host->FindNode(parent->children[i]);
-      muxc::ColumnDefinition cd;
-      if (child && (child->kind == SUI_WINUI_NODE_SPACER || child->is_flex_child)) {
-        cd.Width(mux::GridLengthHelper::FromValueAndType(1.0, mux::GridUnitType::Star));
-      } else {
-        cd.Width(mux::GridLengthHelper::Auto());
-      }
-      grid.ColumnDefinitions().Append(cd);
-      if (child) {
+    return;
+  }
+
+  if (parent->kind == SUI_WINUI_NODE_ZSTACK) {
+    for (uint32_t cid : parent->children) {
+      if (auto *child = host->FindNode(cid)) {
         if (auto fe = child->Outer().try_as<mux::FrameworkElement>()) {
-          muxc::Grid::SetColumn(fe, static_cast<int32_t>(i));
-          muxc::Grid::SetRow(fe, 0);
+          const bool sh = !child->has_explicit_width && child->fill_width;
+          const bool sv = !child->has_explicit_height && child->fill_height;
+          fe.HorizontalAlignment(MapHAlign(parent->h_align, sh));
+          fe.VerticalAlignment(MapVAlign(parent->v_align, sv));
+        }
+      }
+    }
+    return;
+  }
+
+  if (parent->kind == SUI_WINUI_NODE_SCROLL_VIEW) {
+    for (uint32_t cid : parent->children) {
+      if (auto *child = host->FindNode(cid)) {
+        if (auto fe = child->Outer().try_as<mux::FrameworkElement>()) {
+          const bool horiz = (parent->scroll_axes & 1) != 0;
+          const bool vert = (parent->scroll_axes & 2) != 0;
+          fe.HorizontalAlignment(horiz ? mux::HorizontalAlignment::Left : mux::HorizontalAlignment::Stretch);
+          fe.VerticalAlignment(vert ? mux::VerticalAlignment::Top : mux::VerticalAlignment::Stretch);
+        }
+      }
+    }
+    return;
+  }
+
+  if (parent->kind == SUI_WINUI_NODE_CONTAINER) {
+    for (uint32_t cid : parent->children) {
+      if (auto *child = host->FindNode(cid)) {
+        if (auto fe = child->Outer().try_as<mux::FrameworkElement>()) {
+          const bool sh = NodeWantsFillWidth(host, child);
+          const bool sv = NodeWantsFillHeight(host, child);
+          fe.HorizontalAlignment(MapHAlign(parent->h_align, sh));
+          fe.VerticalAlignment(MapVAlign(parent->v_align, sv));
         }
       }
     }
@@ -349,6 +427,14 @@ void EnsureChromeBorder(SuiWinUIHost *host, NodeRecord *node) {
   // Swap `wrapper` into whatever parent currently holds `inner`.
   if (auto fe = inner.try_as<mux::FrameworkElement>()) {
     auto parent = fe.Parent();
+    wrapper.HorizontalAlignment(fe.HorizontalAlignment());
+    wrapper.VerticalAlignment(fe.VerticalAlignment());
+    if (node->kind == SUI_WINUI_NODE_VSTACK || node->kind == SUI_WINUI_NODE_HSTACK ||
+        node->kind == SUI_WINUI_NODE_ZSTACK || node->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
+        node->kind == SUI_WINUI_NODE_VIRTUAL_LIST) {
+      fe.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+      fe.VerticalAlignment(mux::VerticalAlignment::Stretch);
+    }
     if (auto panel = parent.try_as<muxc::Panel>()) {
       uint32_t idx = 0;
       if (panel.Children().IndexOf(inner, idx)) {
@@ -392,6 +478,8 @@ void ApplyFlatButtonStyle(muxc::Button const &btn) {
   btn.Background(muxm::SolidColorBrush(wui::Colors::Transparent()));
   btn.BorderThickness(mux::ThicknessHelper::FromUniformLength(0));
   btn.Padding(mux::ThicknessHelper::FromUniformLength(0));
+  btn.MinWidth(0);
+  btn.MinHeight(0);
   btn.HorizontalContentAlignment(mux::HorizontalAlignment::Stretch);
   btn.VerticalContentAlignment(mux::VerticalAlignment::Stretch);
   try {
@@ -605,12 +693,6 @@ WINUI_EXPORT int32_t winui_impl_bootstrap(void) {
     }
     g_xaml_manager = muxh::WindowsXamlManager::InitializeForCurrentThread();
     DebugLog("bootstrap: WindowsXamlManager ok");
-    try {
-      g_xaml_app = winrt::make_self<HostXamlApplication>();
-      DebugLog("bootstrap: HostXamlApplication + XamlControlsResources ok");
-    } catch (winrt::hresult_error const &e) {
-      DebugLog(("bootstrap: HostXamlApplication skipped: " + HStringToUtf8(e.message())).c_str());
-    }
     g_bootstrapped = true;
     g_last_error.clear();
     return 1;
@@ -626,9 +708,6 @@ WINUI_EXPORT int32_t winui_impl_bootstrap(void) {
 WINUI_EXPORT void winui_impl_shutdown(void) {
   if (!g_bootstrapped) return;
   try {
-    if (g_xaml_app) {
-      g_xaml_app = nullptr;
-    }
     if (g_xaml_manager) {
       g_xaml_manager.Close();
       g_xaml_manager = nullptr;
@@ -745,6 +824,10 @@ WINUI_EXPORT void winui_impl_host_set_root(SuiWinUIHost *host, uint32_t root_nod
     host->root_container.Children().Clear();
     if (auto el = host->OuterElement(root_node_id)) {
       DetachFromParentVisual(el);
+      if (auto fe = el.try_as<mux::FrameworkElement>()) {
+        fe.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+        fe.VerticalAlignment(mux::VerticalAlignment::Stretch);
+      }
       host->root_container.Children().Append(el);
     }
   } catch (...) {
@@ -880,6 +963,9 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
       }
       case SUI_WINUI_NODE_TOGGLE: {
         muxc::ToggleSwitch ts;
+        ts.OnContent(winrt::box_value(L""));
+        ts.OffContent(winrt::box_value(L""));
+        ts.MinWidth(0);
         NodeRecord *rec_raw = rec.get();
         ts.Toggled([host, id, rec_raw](wf::IInspectable const &sender, mux::RoutedEventArgs const &) {
           if (!host || !host->callbacks.on_bool_changed || rec_raw->updating_from_swift) return;
@@ -1005,16 +1091,18 @@ WINUI_EXPORT void winui_impl_node_insert(
     int32_t clamped = std::max<int32_t>(
         0, std::min<int32_t>(index, static_cast<int32_t>(parent->children.size())));
     parent->children.insert(parent->children.begin() + clamped, child_id);
+    child->parent_id = parent_id;
 
     if (auto panel = parent->control.try_as<muxc::Panel>()) {
       panel.Children().InsertAt(static_cast<uint32_t>(clamped), child_el);
-      if (parent->kind == SUI_WINUI_NODE_VSTACK || parent->kind == SUI_WINUI_NODE_HSTACK) {
-        RebuildFlexGridTracks(host, parent);
-      }
     } else if (auto border = parent->control.try_as<muxc::Border>()) {
       border.Child(child_el);
     } else if (auto cc = parent->control.try_as<muxc::ContentControl>()) {
       cc.Content(child_el);
+    }
+    SyncParentLayout(host, parent);
+    if (parent->parent_id != 0) {
+      SyncParentLayout(host, host->FindNode(parent->parent_id));
     }
   } catch (winrt::hresult_error const &e) {
     SetLastErrorMessage("node_insert failed: " + HStringToUtf8(e.message()));
@@ -1045,10 +1133,8 @@ WINUI_EXPORT void winui_impl_node_move(
         panel.Children().RemoveAt(old_idx);
       }
       panel.Children().InsertAt(static_cast<uint32_t>(clamped), child_el);
-      if (parent->kind == SUI_WINUI_NODE_VSTACK || parent->kind == SUI_WINUI_NODE_HSTACK) {
-        RebuildFlexGridTracks(host, parent);
-      }
     }
+    SyncParentLayout(host, parent);
   } catch (...) {
   }
 }
@@ -1065,13 +1151,16 @@ WINUI_EXPORT void winui_impl_node_apply_props(
   const char *stage = "start";
   try {
     // Wrap non-Border controls in a chrome Border only when background/border/cornerRadius/padding is used.
+    // Path nodes render their own Fill/Stroke directly on muxs::Path without a chrome Border.
+    const bool is_path_node = (node->kind == SUI_WINUI_NODE_PATH);
+    const bool has_pad =
+        props->pad_top != 0 || props->pad_leading != 0 ||
+        props->pad_bottom != 0 || props->pad_trailing != 0;
     const bool needs_chrome =
-        (props->has_background != 0) ||
-        (props->has_border != 0 && props->border_width > 0) ||
-        (props->corner_radius > 0) ||
-        ((node->kind == SUI_WINUI_NODE_TEXT || node->kind == SUI_WINUI_NODE_IMAGE) &&
-         (props->pad_top != 0 || props->pad_leading != 0 ||
-          props->pad_bottom != 0 || props->pad_trailing != 0));
+        (!is_path_node && ((props->has_background != 0) ||
+                           (props->has_border != 0 && props->border_width > 0) ||
+                           (props->corner_radius > 0))) ||
+        ((node->kind == SUI_WINUI_NODE_TEXT || node->kind == SUI_WINUI_NODE_IMAGE || is_path_node) && has_pad);
     if (needs_chrome && !node->control.try_as<muxc::Border>()) {
       EnsureChromeBorder(host, node);
     }
@@ -1268,15 +1357,14 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     }
 
     // Size & Flex
+    bool layout_dirty = false;
     if (mask & SUI_WINUI_PROP_SIZE) {
       stage = "size";
+      const bool has_w = (props->width >= 0 && std::isfinite(props->width));
+      const bool has_h = (props->height >= 0 && std::isfinite(props->height));
       if (outer_fe) {
-        const double w = (props->width >= 0 && std::isfinite(props->width))
-            ? props->width
-            : std::numeric_limits<double>::quiet_NaN();
-        const double h = (props->height >= 0 && std::isfinite(props->height))
-            ? props->height
-            : std::numeric_limits<double>::quiet_NaN();
+        const double w = has_w ? props->width : std::numeric_limits<double>::quiet_NaN();
+        const double h = has_h ? props->height : std::numeric_limits<double>::quiet_NaN();
         outer_fe.Width(w);
         outer_fe.Height(h);
         if (props->min_width >= 0 && std::isfinite(props->min_width)) outer_fe.MinWidth(props->min_width);
@@ -1284,12 +1372,18 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         if (props->max_width >= 0 && std::isfinite(props->max_width)) outer_fe.MaxWidth(props->max_width);
         if (props->max_height >= 0 && std::isfinite(props->max_height)) outer_fe.MaxHeight(props->max_height);
       }
-      node->is_flex_child = (props->fill_width != 0 || props->fill_height != 0);
+      node->has_explicit_width = has_w;
+      node->has_explicit_height = has_h;
+      node->fill_width = (props->fill_width != 0);
+      node->fill_height = (props->fill_height != 0);
+      layout_dirty = true;
     }
 
     // Layout (spacing, alignment, styled button)
     if (mask & SUI_WINUI_PROP_LAYOUT) {
       stage = "layout";
+      node->h_align = props->horizontal_alignment;
+      node->v_align = props->vertical_alignment;
       if (node->kind == SUI_WINUI_NODE_VSTACK) {
         if (auto grid = node->control.try_as<muxc::Grid>()) {
           grid.RowSpacing(props->spacing);
@@ -1307,23 +1401,12 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           ApplyFlatButtonStyle(btn);
         }
       }
-      if (outer_fe) {
-        bool stretch_h = props->fill_width != 0 ||
-            node->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
-            node->kind == SUI_WINUI_NODE_VIRTUAL_LIST ||
-            node->kind == SUI_WINUI_NODE_VSTACK ||
-            node->kind == SUI_WINUI_NODE_HSTACK ||
-            node->kind == SUI_WINUI_NODE_ZSTACK;
-        bool stretch_v = props->fill_height != 0 ||
-            node->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
-            node->kind == SUI_WINUI_NODE_VSTACK;
-        outer_fe.HorizontalAlignment(MapHAlign(props->horizontal_alignment, stretch_h));
-        outer_fe.VerticalAlignment(MapVAlign(props->vertical_alignment, stretch_v));
-      }
+      layout_dirty = true;
     }
 
     // ScrollView
     if (mask & SUI_WINUI_PROP_SCROLL) {
+      node->scroll_axes = props->scroll_axes;
       if (auto sv = node->control.try_as<muxc::ScrollViewer>()) {
         const bool horiz = (props->scroll_axes & 1) != 0;
         const bool vert = (props->scroll_axes & 2) != 0;
@@ -1334,6 +1417,23 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         sv.HorizontalScrollBarVisibility(horiz ? vis : muxc::ScrollBarVisibility::Disabled);
         sv.VerticalScrollMode(vert ? muxc::ScrollMode::Auto : muxc::ScrollMode::Disabled);
         sv.VerticalScrollBarVisibility(vert ? vis : muxc::ScrollBarVisibility::Disabled);
+      }
+      layout_dirty = true;
+    }
+
+    if (layout_dirty) {
+      if (host->root_node_id == id && outer_fe) {
+        outer_fe.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+        outer_fe.VerticalAlignment(mux::VerticalAlignment::Stretch);
+      }
+      SyncParentLayout(host, node);
+      if (node->parent_id != 0) {
+        if (auto *parent = host->FindNode(node->parent_id)) {
+          SyncParentLayout(host, parent);
+          if (parent->parent_id != 0) {
+            SyncParentLayout(host, host->FindNode(parent->parent_id));
+          }
+        }
       }
     }
 
@@ -1513,6 +1613,9 @@ WINUI_EXPORT void winui_impl_scroll_to_offset(
           winrt::box_value(offset_y).as<wf::IReference<double>>(),
           nullptr,
           animated == 0);
+      if (animated == 0) {
+        sv.UpdateLayout();
+      }
     }
   } catch (...) {
   }

@@ -264,6 +264,10 @@ public struct NodeProps: Equatable {
   /// Optional semantic control metadata used by native platform hosts (e.g. Android Compose).
   public var semanticControl: SemanticControl? = nil
   public var isLazyPlaceholder: Bool = false
+  /// True when a `.shape` element is a standard box primitive (`Rectangle`, `RoundedRectangle`,
+  /// `Capsule`, `Circle`) that native engines can draw directly as a styled box/border without
+  /// rasterizing or freezing a fixed-size `pathBuilder` geometry.
+  public var isBoxShape: Bool = false
 
   /// Compares only properties that affect visual rendering, ignoring metadata
   /// such as `animationPass`, accessibility labels, tooltips, and focus flags

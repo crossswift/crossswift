@@ -531,6 +531,7 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
     p.borderColor = isStroke ? resolved : .clear
     p.borderWidth = isStroke ? Double(lineWidth) : 0
     p.dash = dash
+    p.isBoxShape = (shape is Rectangle || shape is RoundedRectangle || shape is Capsule || shape is Circle)
     var e = Element(kind: .shape, props: p)
     e.pathBuilder = { r in shape.path(in: inset ? r.insetBy(dx: lineWidth / 2, dy: lineWidth / 2) : r) }
     return e
