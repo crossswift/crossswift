@@ -439,6 +439,26 @@ public final class ApplicationStager {
         queue.append(sourceURL)
       }
     }
+
+    // Stage optional dynamically-loaded WinUI 3 host DLLs when built alongside CrossSwift.
+    var winuiDirs = searchDirs
+    if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WINUI_DLL"], !explicit.isEmpty {
+      winuiDirs.insert(URL(fileURLWithPath: explicit).deletingLastPathComponent(), at: 0)
+    }
+    let repoWinUIRelease = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("build/winui3-host/Release")
+    winuiDirs.append(repoWinUIRelease)
+    for optionalDLL in ["CrossSwiftUIWinUI.dll", "Microsoft.WindowsAppRuntime.Bootstrap.dll"] {
+      if let src = findDLL(named: optionalDLL, in: winuiDirs) {
+        let dst = destinationDir.appendingPathComponent(optionalDLL)
+        if !fm.fileExists(atPath: dst.path) {
+          try? fm.copyItem(at: src, to: dst)
+        }
+      }
+    }
   }
 
   private func querySwiftRuntimeLibraryPaths(swiftExecutableURL: URL) -> [URL] {

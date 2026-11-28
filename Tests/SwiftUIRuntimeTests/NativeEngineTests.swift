@@ -380,4 +380,67 @@ final class NativeEngineTests: XCTestCase {
     XCTAssertEqual(backend.liveNodes[row2!]?.props.background?.opacity ?? 0, 0, accuracy: 0.001)
     }
   }
+
+  func testGalleryPatternsStaticSidebarSFSymbolAndStrokeOverlay() {
+    MainActor.assumeIsolated {
+    struct MiniGalleryView: View {
+      @State private var selection: String? = "buttons"
+      var body: some View {
+        NavigationSplitView {
+          List(selection: $selection) {
+            Section("Controls") {
+              HStack(spacing: 8) {
+                Image(systemName: "capsule")
+                  .foregroundStyle(Color.blue)
+                  .frame(width: 16, height: 16)
+                Text("Buttons")
+              }
+              .tag("buttons")
+              Text("Toggles").tag("toggles")
+            }
+          }
+        } detail: {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("Selected: \(selection ?? "none")")
+          }
+          .padding(16)
+          .background(Color.gray.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
+          .overlay {
+            RoundedRectangle(cornerRadius: 12)
+              .strokeBorder(Color.gray.opacity(0.25), lineWidth: 1)
+          }
+        }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(MiniGalleryView()))
+    renderer.mount()
+
+    // SF Symbol resolves directly to a vector `.path` node with non-empty geometry
+    let symbolNode = backend.liveNodes.values.first { $0.kind == .path }
+    XCTAssertNotNil(symbolNode, "Image(systemName:) should resolve to native vector .path")
+    XCTAssertFalse(symbolNode?.props.pathCommands.isEmpty ?? true)
+
+    // Static Section rows inside List(selection:) become clickable styled buttons
+    let rowButtons = backend.liveNodes.filter { $0.value.kind == .button }
+    XCTAssertEqual(rowButtons.count, 2, "Static List(selection:) rows should be selectable buttons")
+
+    // Clicking the second sidebar row ("toggles") updates detail view text
+    let liveNodesSnapshot = backend.liveNodes
+    let childrenSnapshot = backend.childrenByParent
+    let togglesButton = rowButtons.first { id, _ in
+      func containsText(_ nid: NativeNodeID, _ target: String) -> Bool {
+        if liveNodesSnapshot[nid]?.props.text == target { return true }
+        return (childrenSnapshot[nid] ?? []).contains { containsText($0, target) }
+      }
+      return containsText(id, "Toggles")
+    }?.key
+    XCTAssertNotNil(togglesButton)
+    backend.simulateTap(togglesButton!)
+
+    let hasUpdatedDetail = backend.liveNodes.values.contains { $0.props.text == "Selected: toggles" }
+    XCTAssertTrue(hasUpdatedDetail, "Tapping static sidebar row must update detail view")
+    }
+  }
 }

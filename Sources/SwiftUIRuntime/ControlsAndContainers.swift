@@ -1882,7 +1882,40 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         EnvironmentValues.current.lazyContainerContext = savedCtx
         EnvironmentValues.current.nativeVirtualRowDecorator = savedDecorator
       }
-      let root = _render(content, path: path)
+      var root = _render(content, path: path)
+      if let selBind = selection {
+        let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
+        func decorateStatic(_ el: inout Element) {
+          if el.kind == .virtualList { return }
+          if let tag = el.tagValue {
+            let isSel = (tag == selectedTag)
+            var rowProps = NodeProps()
+            rowProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+            rowProps.cornerRadius = 7
+            rowProps.fillWidth = true
+            rowProps.alignment = .leading
+            rowProps.background = isSel
+              ? Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
+              : .clear
+            el = Element(
+              kind: .styledButton,
+              props: rowProps,
+              children: [Element(kind: .padding, props: rowProps, children: [el])],
+              explicitID: el.explicitID ?? tag,
+              action: {
+                if let typed = tag.base as? SelectionValue {
+                  selBind.wrappedValue = typed
+                }
+              }
+            )
+            return
+          }
+          for i in el.children.indices {
+            decorateStatic(&el.children[i])
+          }
+        }
+        decorateStatic(&root)
+      }
       var vp = NodeProps()
       vp.spacing = spacing
       vp.horizontalAlignment = .leading

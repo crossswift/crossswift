@@ -80,23 +80,53 @@ enum NativeNodeCoalescer {
       }
     }
 
-    // 2. Fold pure background `.layer` (`layerBehind == true`, 2 children: [content, bgShape])
-    // directly onto `content` when the background is a pure solid/bordered/rounded/gradient shape.
-    if element.kind == .layer, element.props.layerBehind, element.children.count == 2 {
+    // 2. Fold pure background or stroked-border overlay `.layer` (`children.count == 2`)
+    // directly onto `content` when possible; otherwise map multi-child `.layer` to `.zStack`
+    // (never single-child `.container`) so overlays and backgrounds never clobber each other.
+    if element.kind == .layer, element.children.count == 2 {
       let contentEl = element.children[0]
-      let bgEl = element.children[1]
-      if isPureBackgroundShape(bgEl) {
-        var child = coalesce(contentEl, siblingIndex: siblingIndex)
+      let auxEl = element.children[1]
+      if element.props.layerBehind, isPureBackgroundShape(auxEl) {
+        var child = coalesce(contentEl, siblingIndex: siblingIndex, proposedSize: proposedSize)
         if !hasVisualChrome(child.props) {
-          applyBackgroundShape(bgEl.props, onto: &child.props)
+          applyBackgroundShape(auxEl.props, onto: &child.props)
           if canFoldOuter(element, onto: child) {
             foldOuter(element, onto: &child)
             return child
           }
-          // Keep outer wrapper if outer itself adds conflicting frame/padding.
           return wrapAsContainer(element, children: [child], siblingIndex: siblingIndex)
         }
+      } else if !element.props.layerBehind, isPureBorderOverlayShape(auxEl) {
+        var child = coalesce(contentEl, siblingIndex: siblingIndex, proposedSize: proposedSize)
+        if child.props.borderWidth == 0 {
+          child.props.borderColor = auxEl.props.borderColor
+          child.props.borderWidth = auxEl.props.borderWidth
+          if auxEl.props.cornerRadius > 0 && child.props.cornerRadius == 0 {
+            child.props.cornerRadius = auxEl.props.cornerRadius
+          }
+          if canFoldOuter(element, onto: child) {
+            foldOuter(element, onto: &child)
+            return child
+          }
+        }
       }
+      // General multi-child `.layer` becomes a `.zStack` with proper back-to-front order.
+      let c0 = coalesce(contentEl, siblingIndex: 0, proposedSize: proposedSize)
+      let c1 = coalesce(auxEl, siblingIndex: 1, proposedSize: proposedSize)
+      let ordered = element.props.layerBehind ? [c1, c0] : [c0, c1]
+      var props = extractProps(from: element, kind: .zStack)
+      let handlers = extractHandlers(from: element)
+      props.hasTapAction = handlers.action != nil
+      props.hasHoverAction = handlers.hoverAction != nil
+      return CoalescedNativeNode(
+        kind: .zStack,
+        key: makeKey(kind: .zStack, explicitID: element.explicitID, index: siblingIndex),
+        explicitID: element.explicitID,
+        props: props,
+        children: ordered,
+        handlers: handlers,
+        virtualListSource: nil
+      )
     }
 
     // 3. Single-child transparent wrappers (`.padding`, `.frame`, `.layer` with 1 child).
@@ -123,6 +153,49 @@ enum NativeNodeCoalescer {
     }
 
     // 4. Direct mapping for concrete native controls and containers.
+    // Convert SF Symbols (`sf://...`) and vector SVG images directly into GPU `.path` nodes.
+    if element.kind == .image, !element.props.imagePath.isEmpty,
+      let vec = VectorImage.load(element.props.imagePath), !vec.layers.isEmpty
+    {
+      var props = extractProps(from: element, kind: .path)
+      let targetW = props.width ?? proposedSize?.width ?? element.props.font.map { Double($0.size) } ?? 16
+      let targetH = props.height ?? proposedSize?.height ?? targetW
+      let bw = max(1.0, Double(vec.bounds.width))
+      let bh = max(1.0, Double(vec.bounds.height))
+      let scale = min(targetW / bw, targetH / bh)
+      let tx = (targetW - bw * scale) * 0.5 - Double(vec.bounds.minX) * scale
+      let ty = (targetH - bh * scale) * 0.5 - Double(vec.bounds.minY) * scale
+      var combined: [Double] = []
+      var strokeW = 0.0
+      for layer in vec.layers {
+        let scaled = layer.path.transformed(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty)
+        combined.append(contentsOf: scaled.commands)
+        if layer.strokeWidth > 0 { strokeW = max(strokeW, layer.strokeWidth * scale) }
+      }
+      props.pathCommands = combined
+      props.width = targetW
+      props.height = targetH
+      if strokeW > 0 {
+        props.borderWidth = strokeW
+        props.borderColor = props.foreground ?? .primary
+        props.background = nil
+      } else {
+        props.background = props.foreground ?? .primary
+      }
+      let handlers = extractHandlers(from: element)
+      props.hasTapAction = handlers.action != nil
+      props.hasHoverAction = handlers.hoverAction != nil
+      return CoalescedNativeNode(
+        kind: .path,
+        key: makeKey(kind: .path, explicitID: element.explicitID, index: siblingIndex),
+        explicitID: element.explicitID,
+        props: props,
+        children: [],
+        handlers: handlers,
+        virtualListSource: nil
+      )
+    }
+
     let kind = mapKind(element)
     var props = extractProps(from: element, kind: kind)
     let handlers = extractHandlers(from: element)
@@ -177,6 +250,12 @@ enum NativeNodeCoalescer {
     guard (el.kind == .shape || el.kind == .gradient), el.children.isEmpty else { return false }
     guard el.action == nil, el.hoverAction == nil, el.pathBuilder == nil else { return false }
     return true
+  }
+
+  private static func isPureBorderOverlayShape(_ el: Element) -> Bool {
+    guard el.kind == .shape, el.children.isEmpty else { return false }
+    guard el.action == nil, el.hoverAction == nil, el.pathBuilder == nil else { return false }
+    return el.props.borderWidth > 0 && el.props.background == nil && el.props.gradient == nil
   }
 
   private static func hasVisualChrome(_ p: NativeNodeProps) -> Bool {
