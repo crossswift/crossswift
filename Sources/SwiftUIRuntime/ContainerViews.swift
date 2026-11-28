@@ -285,9 +285,11 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
         axis = .horizontal
         gridLanes = max(1, rows)
       }
+      let rowDecorator = env.nativeVirtualRowDecorator
       var capturedEnv = env
       capturedEnv.lazyContainerContext = nil
       capturedEnv.lazyStackKey = nil
+      capturedEnv.nativeVirtualRowDecorator = nil
       let source = NativeVirtualListSource(
         key: lazyCtx.key,
         axis: axis,
@@ -299,7 +301,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
           let idx = data.index(data.startIndex, offsetBy: index)
           return AnyHashable(data[idx][keyPath: id])
         },
-        makeRowElement: { [data, id, content] index, rowPath in
+        makeRowElement: { [data, id, content, rowDecorator] index, rowPath in
           let idx = data.index(data.startIndex, offsetBy: index)
           let item = data[idx]
           let itemID = AnyHashable(item[keyPath: id])
@@ -311,6 +313,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
           }
           var child = _render(itemView, path: rowPath)
           child.explicitID = itemID
+          rowDecorator?.decorate(&child)
           return child
         }
       )

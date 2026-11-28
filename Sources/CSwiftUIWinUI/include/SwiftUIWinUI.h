@@ -27,6 +27,10 @@ enum SuiWinUINodeKind {
   SUI_WINUI_NODE_IMAGE = 13,
   SUI_WINUI_NODE_SHAPE = 14,
   SUI_WINUI_NODE_HOSTED_VIEW = 15,
+  SUI_WINUI_NODE_CHECKBOX = 16,
+  SUI_WINUI_NODE_PICKER = 17,
+  SUI_WINUI_NODE_PATH = 18,
+  SUI_WINUI_NODE_GRADIENT = 19,
 };
 
 /* Mirrors SwiftUIRuntime.NativePropFields */
@@ -53,6 +57,9 @@ enum SuiWinUINodeKind {
 #define SUI_WINUI_PROP_VIRTUAL_LIST     (1ULL << 20)
 #define SUI_WINUI_PROP_COLOR_SCHEME     (1ULL << 21)
 #define SUI_WINUI_PROP_TEXT_FIELD_FLAGS (1ULL << 22)
+#define SUI_WINUI_PROP_PICKER_ITEMS     (1ULL << 23)
+#define SUI_WINUI_PROP_GRADIENT         (1ULL << 24)
+#define SUI_WINUI_PROP_PATH             (1ULL << 25)
 
 /* Flat POD property transfer struct (valid for the duration of the call). */
 typedef struct SuiWinUINodeProps {
@@ -131,7 +138,26 @@ typedef struct SuiWinUINodeProps {
   int32_t has_text_action;
   int32_t has_bool_action;
   int32_t has_double_action;
+  int32_t has_int_action;
   int32_t color_scheme;            /* -1=inherit, 0=light, 1=dark */
+
+  /* Picker items (newline-separated UTF-8 titles) */
+  const char *picker_items_utf8;
+  int32_t picker_selected_index;
+
+  /* LinearGradient */
+  int32_t has_gradient;
+  double grad_start_x;
+  double grad_start_y;
+  double grad_end_x;
+  double grad_end_y;
+  const uint32_t *grad_colors_argb;
+  const double *grad_locations;
+  int32_t grad_stop_count;
+
+  /* Vector Path commands: [0,x,y]=Move, [1,x,y]=Line, [2,c1x,c1y,c2x,c2y,x,y]=Cubic, [3]=Close */
+  const double *path_commands;
+  int32_t path_command_count;
 } SuiWinUINodeProps;
 
 typedef struct SuiWinUICallbacks {
@@ -140,6 +166,7 @@ typedef struct SuiWinUICallbacks {
   void (*on_text_changed)(void *ctx, uint32_t node_id, const char *utf8_text);
   void (*on_bool_changed)(void *ctx, uint32_t node_id, int32_t value);
   void (*on_double_changed)(void *ctx, uint32_t node_id, double value);
+  void (*on_int_changed)(void *ctx, uint32_t node_id, int32_t value);
   uint32_t (*on_bind_row)(void *ctx, uint32_t list_id, uint64_t slot_id, int32_t row_index);
   void (*on_recycle_row)(void *ctx, uint32_t list_id, uint64_t slot_id);
   void (*on_teardown_row)(void *ctx, uint32_t list_id, uint64_t slot_id);
@@ -172,6 +199,12 @@ void sui_winui_node_apply_props(
     uint64_t changed_mask,
     const SuiWinUINodeProps *props);
 void sui_winui_virtual_list_scroll_to(SuiWinUIHost *host, uint32_t list_id, int32_t index);
+void sui_winui_scroll_to_offset(
+    SuiWinUIHost *host,
+    uint32_t scroll_id,
+    double offset_x,
+    double offset_y,
+    int32_t animated);
 void sui_winui_host_commit(SuiWinUIHost *host);
 
 #ifdef __cplusplus

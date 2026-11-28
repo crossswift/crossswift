@@ -1835,16 +1835,52 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
     #else
     spacing = 2
     #endif
-    if EnvironmentValues.current.usesNativeVirtualization, selection == nil {
+    if EnvironmentValues.current.usesNativeVirtualization {
       let stackKey = AnyHashable(path)
       let savedKey = EnvironmentValues.current.lazyStackKey
       let savedCtx = EnvironmentValues.current.lazyContainerContext
+      let savedDecorator = EnvironmentValues.current.nativeVirtualRowDecorator
       EnvironmentValues.current.lazyStackKey = stackKey
       EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
         key: stackKey, axis: .verticalStack, spacing: spacing)
+      if let selBind = selection {
+        let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
+        EnvironmentValues.current.nativeVirtualRowDecorator = NativeVirtualRowDecoratorBox { el in
+          func applySelection(_ node: inout Element) {
+            if let tag = node.tagValue ?? node.explicitID {
+              let isSel = (tag == selectedTag)
+              var rowProps = NodeProps()
+              rowProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+              rowProps.cornerRadius = 7
+              rowProps.fillWidth = true
+              rowProps.alignment = .leading
+              rowProps.background = isSel
+                ? Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
+                : .clear
+              node = Element(
+                kind: .styledButton,
+                props: rowProps,
+                children: [Element(kind: .padding, props: rowProps, children: [node])],
+                explicitID: node.explicitID ?? tag,
+                action: {
+                  if let typed = tag.base as? SelectionValue {
+                    selBind.wrappedValue = typed
+                  }
+                }
+              )
+              return
+            }
+            for i in node.children.indices {
+              applySelection(&node.children[i])
+            }
+          }
+          applySelection(&el)
+        }
+      }
       defer {
         EnvironmentValues.current.lazyStackKey = savedKey
         EnvironmentValues.current.lazyContainerContext = savedCtx
+        EnvironmentValues.current.nativeVirtualRowDecorator = savedDecorator
       }
       let root = _render(content, path: path)
       var vp = NodeProps()

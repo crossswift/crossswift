@@ -36,6 +36,10 @@ public enum NativeNodeKind: UInt8, Hashable, Sendable, CustomStringConvertible {
   case image = 13
   case shape = 14
   case hostedView = 15
+  case checkbox = 16
+  case picker = 17
+  case path = 18
+  case gradient = 19
 
   public var description: String {
     switch self {
@@ -55,6 +59,10 @@ public enum NativeNodeKind: UInt8, Hashable, Sendable, CustomStringConvertible {
     case .image: return "Image"
     case .shape: return "Shape"
     case .hostedView: return "HostedView"
+    case .checkbox: return "Checkbox"
+    case .picker: return "Picker"
+    case .path: return "Path"
+    case .gradient: return "Gradient"
     }
   }
 }
@@ -91,8 +99,11 @@ public struct NativePropFields: OptionSet, Hashable, Sendable {
   public static let virtualList = NativePropFields(rawValue: 1 << 20)
   public static let colorScheme = NativePropFields(rawValue: 1 << 21)
   public static let textFieldFlags = NativePropFields(rawValue: 1 << 22)
+  public static let pickerItems = NativePropFields(rawValue: 1 << 23)
+  public static let gradient = NativePropFields(rawValue: 1 << 24)
+  public static let path = NativePropFields(rawValue: 1 << 25)
 
-  public static let all = NativePropFields(rawValue: (1 << 23) - 1)
+  public static let all = NativePropFields(rawValue: (1 << 26) - 1)
 }
 
 /// Folded property bag for a single retained native control.
@@ -158,10 +169,14 @@ public struct NativeNodeProps: Equatable {
   public var maxValue: Double = 1
   public var stepValue: Double = 0
   public var isIndeterminate: Bool = false
+  public var pickerItems: [String] = []
+  public var selectedIndex: Int = -1
 
-  // Image
+  // Image, Gradient & Vector Path
   public var imagePath: String = ""
   public var aspectFit: Bool = false
+  public var gradient: LinearGradient.Data? = nil
+  public var pathCommands: [Double] = []
 
   // Virtual list
   public var virtualListCount: Int = 0
@@ -178,6 +193,7 @@ public struct NativeNodeProps: Equatable {
   public var hasTextAction: Bool = false
   public var hasBoolAction: Bool = false
   public var hasDoubleAction: Bool = false
+  public var hasIntAction: Bool = false
 
   public init() {}
 
@@ -261,7 +277,7 @@ public struct NativeNodeProps: Equatable {
     }
     if hasTapAction != other.hasTapAction || hasHoverAction != other.hasHoverAction
       || hasTextAction != other.hasTextAction || hasBoolAction != other.hasBoolAction
-      || hasDoubleAction != other.hasDoubleAction
+      || hasDoubleAction != other.hasDoubleAction || hasIntAction != other.hasIntAction
     {
       mask.insert(.interaction)
     }
@@ -278,6 +294,15 @@ public struct NativeNodeProps: Equatable {
     }
     if multiline != other.multiline || secure != other.secure {
       mask.insert(.textFieldFlags)
+    }
+    if pickerItems != other.pickerItems || selectedIndex != other.selectedIndex {
+      mask.insert(.pickerItems)
+    }
+    if gradient != other.gradient {
+      mask.insert(.gradient)
+    }
+    if pathCommands != other.pathCommands {
+      mask.insert(.path)
     }
     return mask
   }
@@ -322,6 +347,7 @@ public protocol NativeNodeBackend: AnyObject {
   var onTextChanged: ((NativeNodeID, String) -> Void)? { get set }
   var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get set }
   var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get set }
+  var onIntChanged: ((NativeNodeID, Int) -> Void)? { get set }
 
   /// Pull-based virtual list lifecycle callbacks invoked by `ItemsRepeater` / `GtkListView`.
   var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get set }
@@ -355,6 +381,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public var onTextChanged: ((NativeNodeID, String) -> Void)?
   public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
   public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
+  public var onIntChanged: ((NativeNodeID, Int) -> Void)?
   public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
   public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
   public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
@@ -418,6 +445,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public func simulateText(_ id: NativeNodeID, _ text: String) { onTextChanged?(id, text) }
   public func simulateBool(_ id: NativeNodeID, _ value: Bool) { onBoolChanged?(id, value) }
   public func simulateDouble(_ id: NativeNodeID, _ value: Double) { onDoubleChanged?(id, value) }
+  public func simulateInt(_ id: NativeNodeID, _ value: Int) { onIntChanged?(id, value) }
 
   @discardableResult
   public func simulateBindRow(listID: NativeNodeID, slotID: UInt64, rowIndex: Int) -> NativeNodeID? {

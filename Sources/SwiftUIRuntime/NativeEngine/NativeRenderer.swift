@@ -30,6 +30,9 @@ public final class NativeRenderer {
 
   public var rootNodeID: NativeNodeID? { session.rootID }
   public var liveNodeCount: Int { session.liveNodeCount }
+  public func firstNodeID(of kind: NativeNodeKind) -> NativeNodeID? {
+    session.firstNodeID(of: kind)
+  }
 
   public init(backend: any NativeNodeBackend, root: AnyView) {
     self.backend = backend
@@ -80,6 +83,9 @@ public final class NativeRenderer {
     backend.onDoubleChanged = { [weak self] id, value in
       self?.dispatchDoubleChanged(id, value: value)
     }
+    backend.onIntChanged = { [weak self] id, value in
+      self?.dispatchIntChanged(id, value: value)
+    }
     backend.onBindVirtualRow = { [weak self] listID, slotID, rowIndex in
       self?.bindVirtualRow(listID: listID, slotID: slotID, rowIndex: rowIndex)
     }
@@ -105,6 +111,7 @@ public final class NativeRenderer {
     backend.onTextChanged = nil
     backend.onBoolChanged = nil
     backend.onDoubleChanged = nil
+    backend.onIntChanged = nil
     backend.onBindVirtualRow = nil
     backend.onRecycleVirtualRow = nil
     backend.onTeardownVirtualRow = nil
@@ -160,6 +167,11 @@ public final class NativeRenderer {
   public func dispatchDoubleChanged(_ id: NativeNodeID, value: Double, ended: Bool = true) {
     guard let node = session.node(for: id), node.props.enabled else { return }
     node.handlers.doubleAction?(value, ended)
+  }
+
+  public func dispatchIntChanged(_ id: NativeNodeID, value: Int) {
+    guard let node = session.node(for: id), node.props.enabled else { return }
+    node.handlers.intAction?(value)
   }
 
   // MARK: - Pull-based virtual list lifecycle

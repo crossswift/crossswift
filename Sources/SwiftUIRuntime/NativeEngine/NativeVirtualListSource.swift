@@ -8,6 +8,17 @@ private enum UsesNativeScrollKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
 
+final class NativeVirtualRowDecoratorBox {
+  let decorate: (inout Element) -> Void
+  init(_ decorate: @escaping (inout Element) -> Void) {
+    self.decorate = decorate
+  }
+}
+
+private enum NativeVirtualRowDecoratorKey: EnvironmentKey {
+  static let defaultValue: NativeVirtualRowDecoratorBox? = nil
+}
+
 extension EnvironmentValues {
   /// When true, `ForEach` inside `LazyVStack`/`LazyHStack`/`LazyVGrid`/`LazyHGrid`
   /// emits a pull-based `.virtualList` data source instead of slicing rows in Swift.
@@ -21,6 +32,11 @@ extension EnvironmentValues {
   public var usesNativeScroll: Bool {
     get { self[UsesNativeScrollKey.self] }
     set { self[UsesNativeScrollKey.self] = newValue }
+  }
+
+  var nativeVirtualRowDecorator: NativeVirtualRowDecoratorBox? {
+    get { self[NativeVirtualRowDecoratorKey.self] }
+    set { self[NativeVirtualRowDecoratorKey.self] = newValue }
   }
 }
 

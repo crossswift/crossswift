@@ -295,4 +295,89 @@ final class NativeEngineTests: XCTestCase {
     XCTAssertEqual(backend.liveNodes[bound!]?.props.text, "List item 9999")
     }
   }
+
+  func testSemanticControlsGradientPathAndSelectableVirtualList() {
+    MainActor.assumeIsolated {
+    struct ControlsAndGraphicsView: View {
+      @State private var isOn = false
+      @State private var level = 0.5
+      @State private var choice = 0
+      @State private var selectedRow: Int? = 2
+
+      var body: some View {
+        VStack(spacing: 8) {
+          Toggle("Dark Mode", isOn: $isOn)
+          Slider(value: $level, in: 0...1)
+          ProgressView()
+          Picker("Theme", selection: $choice) {
+            Text("Light").tag(0)
+            Text("Dark").tag(1)
+          }
+          LinearGradient(colors: [.red, .blue], startPoint: .leading, endPoint: .trailing)
+            .frame(width: 120, height: 24)
+          Canvas { ctx, _ in
+            var p = Path()
+            p.move(to: CGPoint(x: 0, y: 0))
+            p.addLine(to: CGPoint(x: 20, y: 20))
+            p.addLine(to: CGPoint(x: 0, y: 20))
+            p.closeSubpath()
+            ctx.fill(p, with: .color(.green))
+          }
+          .frame(width: 24, height: 24)
+          List(selection: $selectedRow) {
+            ForEach(0..<10_000, id: \.self) { i in
+              Text("Selectable \(i)").tag(i)
+            }
+          }
+        }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(ControlsAndGraphicsView()))
+    renderer.mount()
+
+    let toggleID = backend.liveNodes.first(where: { $0.value.kind == .toggle })?.key
+    let sliderID = backend.liveNodes.first(where: { $0.value.kind == .slider })?.key
+    let progressID = backend.liveNodes.first(where: { $0.value.kind == .progress })?.key
+    let pickerID = backend.liveNodes.first(where: { $0.value.kind == .picker })?.key
+    let gradientID = backend.liveNodes.first(where: { $0.value.kind == .gradient })?.key
+    let pathID = backend.liveNodes.first(where: { $0.value.kind == .path })?.key
+    let listID = backend.liveNodes.first(where: { $0.value.kind == .virtualList })?.key
+
+    XCTAssertNotNil(toggleID, "Toggle should map to native .toggle")
+    XCTAssertNotNil(sliderID, "Slider should map to native .slider")
+    XCTAssertNotNil(progressID, "ProgressView should map to native .progress")
+    XCTAssertNotNil(pickerID, "Picker should map to native .picker")
+    XCTAssertNotNil(gradientID, "LinearGradient should map to native .gradient")
+    XCTAssertNotNil(pathID, "Path should map to native .path")
+    XCTAssertNotNil(listID, "Selectable List(selection:) should map to .virtualList")
+
+    XCTAssertEqual(backend.liveNodes[pickerID!]?.props.pickerItems, ["Light", "Dark"])
+    XCTAssertEqual(backend.liveNodes[pickerID!]?.props.selectedIndex, 0)
+    XCTAssertEqual(backend.liveNodes[progressID!]?.props.isIndeterminate, true)
+    XCTAssertEqual(backend.liveNodes[gradientID!]?.props.gradient?.colors.count, 2)
+    XCTAssertFalse(backend.liveNodes[pathID!]?.props.pathCommands.isEmpty ?? true)
+    XCTAssertEqual(backend.liveNodes[listID!]?.props.virtualListCount, 10_000)
+
+    // Interactive Picker selection update emits minimal delta
+    backend.resetHistory()
+    backend.simulateInt(pickerID!, 1)
+    XCTAssertEqual(backend.liveNodes[pickerID!]?.props.selectedIndex, 1)
+
+    // Bind row 2 (selected) and row 3 (unselected) in selectable virtual list
+    let row2 = backend.simulateBindRow(listID: listID!, slotID: 1, rowIndex: 2)
+    let row3 = backend.simulateBindRow(listID: listID!, slotID: 2, rowIndex: 3)
+    XCTAssertNotNil(row2)
+    XCTAssertNotNil(row3)
+    XCTAssertEqual(backend.liveNodes[row2!]?.kind, .button)
+    XCTAssertGreaterThan(backend.liveNodes[row2!]?.props.background?.opacity ?? 0, 0.01)
+    XCTAssertEqual(backend.liveNodes[row3!]?.props.background?.opacity ?? 0, 0, accuracy: 0.001)
+
+    // Tapping row 3 selects row 3 and rebinds visible slots in place
+    backend.simulateTap(row3!)
+    XCTAssertGreaterThan(backend.liveNodes[row3!]?.props.background?.opacity ?? 0, 0.01)
+    XCTAssertEqual(backend.liveNodes[row2!]?.props.background?.opacity ?? 0, 0, accuracy: 0.001)
+    }
+  }
 }

@@ -40,9 +40,48 @@ struct NativeNodeHandlers {
 /// `.layer` background shapes, `.opacity`, `.cornerRadius`, `.border`,
 /// `.onTapGesture`, `.onHover`) into a shallow pure-native control tree.
 enum NativeNodeCoalescer {
-  static func coalesce(_ element: Element, siblingIndex: Int = 0) -> CoalescedNativeNode {
-    // 1. Fold pure background `.layer` (`layerBehind == true`, 2 children: [content, bgShape])
-    // directly onto `content` when the background is a pure solid/bordered/rounded shape.
+  static func coalesce(
+    _ element: Element,
+    siblingIndex: Int = 0,
+    proposedSize: Size? = nil
+  ) -> CoalescedNativeNode {
+    // 0. Expand `.geometry` (used by `GeometryReader` and `Canvas`) using the
+    // best available frame size so Canvas paths and geometry-driven views materialize.
+    if element.kind == .geometry, let builder = element.geometryBuilder {
+      let w = element.props.frameWidth ?? proposedSize?.width ?? element.props.idealWidth ?? 300
+      let h = element.props.frameHeight ?? proposedSize?.height ?? element.props.idealHeight ?? 200
+      var built = builder(CGRect(x: 0, y: 0, width: w, height: h))
+      built = normalize(built)
+      resolveEnvironment(&built)
+      return coalesce(built, siblingIndex: siblingIndex, proposedSize: Size(width: w, height: h))
+    }
+
+    // 1. Semantic controls (Switch/Toggle, CheckBox, Slider, Progress, Menu/Picker)
+    // take priority BEFORE single-child frame/padding folding, because controls like
+    // Slider and ProgressView attach `semanticControl` onto a `.frame` wrapper.
+    if let semantic = element.props.semanticControl {
+      switch semantic.kind {
+      case "switch", "toggle":
+        return makeSemanticNode(.toggle, from: element, semantic: semantic, siblingIndex: siblingIndex)
+      case "checkbox":
+        return makeSemanticNode(.checkbox, from: element, semantic: semantic, siblingIndex: siblingIndex)
+      case "slider":
+        return makeSemanticNode(.slider, from: element, semantic: semantic, siblingIndex: siblingIndex)
+      case "progressLinear", "progress":
+        return makeSemanticNode(.progress, from: element, semantic: semantic, siblingIndex: siblingIndex)
+      case "progressCircular":
+        var node = makeSemanticNode(.progress, from: element, semantic: semantic, siblingIndex: siblingIndex)
+        node.props.isIndeterminate = true
+        return node
+      case "menu":
+        return makeSemanticNode(.picker, from: element, semantic: semantic, siblingIndex: siblingIndex)
+      default:
+        break
+      }
+    }
+
+    // 2. Fold pure background `.layer` (`layerBehind == true`, 2 children: [content, bgShape])
+    // directly onto `content` when the background is a pure solid/bordered/rounded/gradient shape.
     if element.kind == .layer, element.props.layerBehind, element.children.count == 2 {
       let contentEl = element.children[0]
       let bgEl = element.children[1]
@@ -60,30 +99,27 @@ enum NativeNodeCoalescer {
       }
     }
 
-    // 2. Single-child transparent wrappers (`.padding`, `.frame`, `.layer` with 1 child).
+    // 3. Single-child transparent wrappers (`.padding`, `.frame`, `.layer` with 1 child).
     if element.children.count == 1,
       element.kind == .padding || element.kind == .frame || element.kind == .layer
     {
-      var child = coalesce(element.children[0], siblingIndex: siblingIndex)
+      let childProposed: Size?
+      if element.kind == .frame,
+        (element.props.frameWidth != nil || element.props.frameHeight != nil)
+      {
+        childProposed = Size(
+          width: element.props.frameWidth ?? proposedSize?.width ?? 300,
+          height: element.props.frameHeight ?? proposedSize?.height ?? 200
+        )
+      } else {
+        childProposed = proposedSize
+      }
+      var child = coalesce(element.children[0], siblingIndex: siblingIndex, proposedSize: childProposed)
       if canFoldOuter(element, onto: child) {
         foldOuter(element, onto: &child)
         return child
       }
       return wrapAsContainer(element, children: [child], siblingIndex: siblingIndex)
-    }
-
-    // 3. Semantic controls (Toggle, Slider, ProgressView) take priority over their fallback subtree.
-    if let semantic = element.props.semanticControl {
-      switch semantic.kind {
-      case "toggle":
-        return makeSemanticNode(.toggle, from: element, semantic: semantic, siblingIndex: siblingIndex)
-      case "slider":
-        return makeSemanticNode(.slider, from: element, semantic: semantic, siblingIndex: siblingIndex)
-      case "progress":
-        return makeSemanticNode(.progress, from: element, semantic: semantic, siblingIndex: siblingIndex)
-      default:
-        break
-      }
     }
 
     // 4. Direct mapping for concrete native controls and containers.
@@ -95,9 +131,12 @@ enum NativeNodeCoalescer {
     props.hasTextAction = handlers.textAction != nil
     props.hasBoolAction = handlers.boolAction != nil
     props.hasDoubleAction = handlers.doubleAction != nil
+    props.hasIntAction = handlers.intAction != nil
 
     var children: [CoalescedNativeNode] = []
-    if kind != .virtualList && kind != .text && kind != .textField && kind != .image && kind != .spacer {
+    if kind != .virtualList && kind != .text && kind != .textField && kind != .image
+      && kind != .spacer && kind != .path && kind != .gradient
+    {
       children.reserveCapacity(element.children.count)
       for (i, child) in element.children.enumerated() {
         if child.kind == .empty { continue }
@@ -135,17 +174,18 @@ enum NativeNodeCoalescer {
   }
 
   private static func isPureBackgroundShape(_ el: Element) -> Bool {
-    guard el.kind == .shape, el.children.isEmpty else { return false }
+    guard (el.kind == .shape || el.kind == .gradient), el.children.isEmpty else { return false }
     guard el.action == nil, el.hoverAction == nil, el.pathBuilder == nil else { return false }
-    return el.props.gradient == nil
+    return true
   }
 
   private static func hasVisualChrome(_ p: NativeNodeProps) -> Bool {
-    p.background != nil || p.borderWidth > 0 || p.cornerRadius > 0 || p.shadowRadius > 0
+    p.background != nil || p.gradient != nil || p.borderWidth > 0 || p.cornerRadius > 0 || p.shadowRadius > 0
   }
 
   private static func applyBackgroundShape(_ shape: NodeProps, onto target: inout NativeNodeProps) {
     if let bg = shape.background { target.background = bg }
+    if let grad = shape.gradient { target.gradient = grad }
     if shape.borderWidth > 0 {
       target.borderColor = shape.borderColor
       target.borderWidth = shape.borderWidth
@@ -289,10 +329,13 @@ enum NativeNodeCoalescer {
     props.maxValue = semantic.maxValue
     props.stepValue = semantic.stepValue
     props.isIndeterminate = semantic.isIndeterminate
+    props.pickerItems = semantic.items
+    props.selectedIndex = semantic.intValue
     if let tint = semantic.tint { props.foreground = tint }
     let handlers = extractHandlers(from: element)
     props.hasBoolAction = handlers.boolAction != nil
     props.hasDoubleAction = handlers.doubleAction != nil
+    props.hasIntAction = handlers.intAction != nil
     return CoalescedNativeNode(
       kind: kind,
       key: makeKey(kind: kind, explicitID: element.explicitID, index: siblingIndex),
@@ -316,7 +359,9 @@ enum NativeNodeCoalescer {
     case .button, .styledButton: return .button
     case .textField: return .textField
     case .image: return .image
-    case .shape, .path, .gradient: return .shape
+    case .path: return .path
+    case .gradient: return .gradient
+    case .shape: return element.pathBuilder != nil ? .path : .shape
     case .hostedView: return .hostedView
     case .padding, .frame, .layer, .fragment, .empty: return .container
     }
@@ -376,6 +421,16 @@ enum NativeNodeCoalescer {
 
     p.imagePath = ep.imagePath
     p.aspectFit = ep.aspectFit
+    p.gradient = ep.gradient
+    if kind == .path {
+      if !ep.path.commands.isEmpty {
+        p.pathCommands = ep.path.commands
+      } else if let builder = element.pathBuilder {
+        let w = ep.frameWidth ?? ep.idealWidth ?? 24
+        let h = ep.frameHeight ?? ep.idealHeight ?? 24
+        p.pathCommands = builder(CGRect(x: 0, y: 0, width: w, height: h)).commands
+      }
+    }
 
     p.accessibilityLabel = ep.accessibilityLabel
     p.tooltip = ep.help

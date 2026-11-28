@@ -19,6 +19,7 @@ typedef void (*fn_node_insert)(SuiWinUIHost *, uint32_t, uint32_t, int32_t);
 typedef void (*fn_node_move)(SuiWinUIHost *, uint32_t, uint32_t, int32_t);
 typedef void (*fn_node_apply_props)(SuiWinUIHost *, uint32_t, uint64_t, const SuiWinUINodeProps *);
 typedef void (*fn_virtual_list_scroll_to)(SuiWinUIHost *, uint32_t, int32_t);
+typedef void (*fn_scroll_to_offset)(SuiWinUIHost *, uint32_t, double, double, int32_t);
 typedef void (*fn_host_commit)(SuiWinUIHost *);
 
 static HMODULE g_module = NULL;
@@ -39,6 +40,7 @@ static fn_node_insert p_node_insert = NULL;
 static fn_node_move p_node_move = NULL;
 static fn_node_apply_props p_node_apply_props = NULL;
 static fn_virtual_list_scroll_to p_virtual_list_scroll_to = NULL;
+static fn_scroll_to_offset p_scroll_to_offset = NULL;
 static fn_host_commit p_host_commit = NULL;
 
 static HMODULE try_load_dll_path(const wchar_t *path) {
@@ -105,6 +107,7 @@ static int ensure_loaded(void) {
   LOAD_SYM(p_node_move, "winui_impl_node_move", fn_node_move);
   LOAD_SYM(p_node_apply_props, "winui_impl_node_apply_props", fn_node_apply_props);
   LOAD_SYM(p_virtual_list_scroll_to, "winui_impl_virtual_list_scroll_to", fn_virtual_list_scroll_to);
+  LOAD_SYM(p_scroll_to_offset, "winui_impl_scroll_to_offset", fn_scroll_to_offset);
   LOAD_SYM(p_host_commit, "winui_impl_host_commit", fn_host_commit);
 
   #undef LOAD_SYM
@@ -185,6 +188,15 @@ void sui_winui_virtual_list_scroll_to(SuiWinUIHost *host, uint32_t list_id, int3
   if (p_virtual_list_scroll_to && host) p_virtual_list_scroll_to(host, list_id, index);
 }
 
+void sui_winui_scroll_to_offset(
+    SuiWinUIHost *host,
+    uint32_t scroll_id,
+    double offset_x,
+    double offset_y,
+    int32_t animated) {
+  if (p_scroll_to_offset && host) p_scroll_to_offset(host, scroll_id, offset_x, offset_y, animated);
+}
+
 void sui_winui_host_commit(SuiWinUIHost *host) {
   if (p_host_commit && host) p_host_commit(host);
 }
@@ -217,6 +229,14 @@ void sui_winui_node_apply_props(SuiWinUIHost *host, uint32_t id, uint64_t change
 }
 void sui_winui_virtual_list_scroll_to(SuiWinUIHost *host, uint32_t list_id, int32_t index) {
   (void)host; (void)list_id; (void)index;
+}
+void sui_winui_scroll_to_offset(
+    SuiWinUIHost *host,
+    uint32_t scroll_id,
+    double offset_x,
+    double offset_y,
+    int32_t animated) {
+  (void)host; (void)scroll_id; (void)offset_x; (void)offset_y; (void)animated;
 }
 void sui_winui_host_commit(SuiWinUIHost *host) { (void)host; }
 

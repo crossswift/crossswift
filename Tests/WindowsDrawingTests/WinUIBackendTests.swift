@@ -87,10 +87,35 @@ final class WinUIBackendTests: XCTestCase {
     }
 
     // ItemsRepeater must actually bind visible rows AND never materialize all 10,000.
-    print("[WinUIBackendTests] 10,000-row virtual list evaluatedRows=\(evaluatedRows)")
+    print("[WinUIBackendTests] 10,000-row virtual list initial evaluatedRows=\(evaluatedRows)")
     XCTAssertGreaterThan(evaluatedRows, 0, "WinUI 3 ItemsRepeater should bind visible viewport rows")
     XCTAssertLessThan(evaluatedRows, 200, "WinUI 3 ItemsRepeater must virtualize 10,000 rows")
     XCTAssertNotNil(renderer.rootNodeID)
+
+    // Scroll 100 steps through the 10,000-row list on real WinUI 3 ScrollViewer + ItemsRepeater
+    // and measure per-step frame times (median / P95) plus recycled slot stability.
+    let scrollID = try XCTUnwrap(renderer.firstNodeID(of: .scrollView))
+    var stepTimesMs: [Double] = []
+    let beforeScrollEvals = evaluatedRows
+    for step in 1...100 {
+      let t0 = Date.timeIntervalSinceReferenceDate
+      backend.scrollToOffset(scrollNodeID: scrollID, x: 0, y: Double(step * 48), animated: false)
+      while PeekMessageW(&msg, nil, 0, 0, UINT(PM_REMOVE)) {
+        TranslateMessage(&msg)
+        DispatchMessageW(&msg)
+      }
+      let dt = (Date.timeIntervalSinceReferenceDate - t0) * 1000.0
+      stepTimesMs.append(dt)
+    }
+    stepTimesMs.sort()
+    let p50 = stepTimesMs[stepTimesMs.count / 2]
+    let p95 = stepTimesMs[Int(Double(stepTimesMs.count) * 0.95)]
+    let maxMs = stepTimesMs.last ?? 0
+    print(String(
+      format: "[WinUIBackendTests] 100-step 10k-row scroll: p50=%.2fms p95=%.2fms max=%.2fms evalDelta=%d liveNodes=%d",
+      p50, p95, maxMs, evaluatedRows - beforeScrollEvals, renderer.liveNodeCount
+    ))
+    XCTAssertLessThan(renderer.liveNodeCount, 400, "Recycled WinUI 3 row pool must keep live node count bounded")
     }
   }
 }

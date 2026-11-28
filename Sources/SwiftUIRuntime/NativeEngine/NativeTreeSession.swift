@@ -64,6 +64,10 @@ final class NativeTreeSession {
     nodes[id]
   }
 
+  func firstNodeID(of kind: NativeNodeKind) -> NativeNodeID? {
+    nodes.values.first(where: { $0.kind == kind })?.id
+  }
+
   var liveNodeCount: Int { nodes.count }
 
   func reset() {

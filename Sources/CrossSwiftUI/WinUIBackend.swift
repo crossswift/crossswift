@@ -32,6 +32,7 @@
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
     public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
+    public var onIntChanged: ((NativeNodeID, Int) -> Void)?
     public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
     public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
@@ -100,6 +101,13 @@
             backend.onDoubleChanged?(NativeNodeID(rawValue: nodeID), value)
           }
         },
+        on_int_changed: { ctx, nodeID, value in
+          guard let ctx else { return }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onIntChanged?(NativeNodeID(rawValue: nodeID), Int(value))
+          }
+        },
         on_bind_row: { ctx, listID, slotID, rowIndex in
           guard let ctx else { return 0 }
           let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
@@ -159,6 +167,11 @@
     public func syncSize() {
       guard let host else { return }
       sui_winui_host_resize(host, 0, 0)
+    }
+
+    public func scrollToOffset(scrollNodeID: NativeNodeID, x: Double, y: Double, animated: Bool = false) {
+      guard let host else { return }
+      sui_winui_scroll_to_offset(host, scrollNodeID.rawValue, x, y, animated ? 1 : 0)
     }
 
     private func resizeToCurrentContent(fallbackLogical _: NativeAPI.Size) {
@@ -223,6 +236,10 @@
       let imagePath = props.imagePath
       let a11yLabel = props.accessibilityLabel
       let tooltip = props.tooltip
+      let pickerJoined = props.pickerItems.joined(separator: "\n")
+      let gradColors: [UInt32] = props.gradient?.colors.map(packARGB) ?? []
+      let gradLocations: [Double] = props.gradient?.locations ?? []
+      let pathCmds = props.pathCommands
 
       text.withCString { cText in
         placeholder.withCString { cPlaceholder in
@@ -230,98 +247,124 @@
             imagePath.withCString { cImagePath in
               a11yLabel.withCString { cA11y in
                 tooltip.withCString { cTooltip in
-                  var raw = SuiWinUINodeProps()
-                  raw.text = cText
-                  raw.placeholder = cPlaceholder
-                  raw.font_family = cFontFamily
-                  raw.font_size = Double(props.font?.size ?? 0)
-                  raw.font_weight = Int32((props.font?.weight.value ?? 400).rounded())
-                  raw.text_alignment = mapTextAlignment(props.textAlignment)
-                  raw.line_limit = Int32(props.lineLimit ?? 0)
-                  raw.multiline = props.multiline ? 1 : 0
-                  raw.secure = props.secure ? 1 : 0
-                  raw.is_styled_button = props.isStyledButton ? 1 : 0
+                  pickerJoined.withCString { cPickerItems in
+                    gradColors.withUnsafeBufferPointer { cGradColors in
+                      gradLocations.withUnsafeBufferPointer { cGradLocs in
+                        pathCmds.withUnsafeBufferPointer { cPathCmds in
+                          var raw = SuiWinUINodeProps()
+                          raw.text = cText
+                          raw.placeholder = cPlaceholder
+                          raw.font_family = cFontFamily
+                          raw.font_size = Double(props.font?.size ?? 0)
+                          raw.font_weight = Int32((props.font?.weight.value ?? 400).rounded())
+                          raw.text_alignment = mapTextAlignment(props.textAlignment)
+                          raw.line_limit = Int32(props.lineLimit ?? 0)
+                          raw.multiline = props.multiline ? 1 : 0
+                          raw.secure = props.secure ? 1 : 0
+                          raw.is_styled_button = props.isStyledButton ? 1 : 0
 
-                  if let fg = props.foreground {
-                    raw.has_foreground = 1
-                    raw.foreground_argb = packARGB(fg)
+                          if let fg = props.foreground {
+                            raw.has_foreground = 1
+                            raw.foreground_argb = packARGB(fg)
+                          }
+                          if let bg = props.background {
+                            raw.has_background = 1
+                            raw.background_argb = packARGB(bg)
+                          }
+                          if let bc = props.borderColor, props.borderWidth > 0 {
+                            raw.has_border = 1
+                            raw.border_argb = packARGB(bc)
+                            raw.border_width = props.borderWidth
+                          }
+                          raw.corner_radius = props.cornerRadius
+                          raw.opacity = props.opacity
+                          raw.visible = props.visible ? 1 : 0
+                          raw.enabled = props.enabled ? 1 : 0
+                          raw.hit_testing = props.hitTesting ? 1 : 0
+                          raw.clipped = props.clipped ? 1 : 0
+
+                          raw.pad_top = props.padding.top
+                          raw.pad_leading = props.padding.leading
+                          raw.pad_bottom = props.padding.bottom
+                          raw.pad_trailing = props.padding.trailing
+                          raw.margin_top = props.margin.top
+                          raw.margin_leading = props.margin.leading
+                          raw.margin_bottom = props.margin.bottom
+                          raw.margin_trailing = props.margin.trailing
+
+                          raw.width = props.width ?? -1
+                          raw.height = props.height ?? -1
+                          raw.min_width = props.minWidth ?? -1
+                          raw.min_height = props.minHeight ?? -1
+                          raw.max_width = props.maxWidth ?? -1
+                          raw.max_height = props.maxHeight ?? -1
+                          raw.fill_width = props.fillWidth ? 1 : 0
+                          raw.fill_height = props.fillHeight ? 1 : 0
+
+                          raw.spacing = props.spacing
+                          raw.horizontal_alignment = mapHAlign(props.horizontalAlignment)
+                          raw.vertical_alignment = mapVAlign(props.verticalAlignment)
+                          raw.flex = props.flex
+                          raw.spacer_min_length = props.spacerMinLength
+
+                          var axes: Int32 = 0
+                          if props.scrollAxes.contains(.horizontal) { axes |= 1 }
+                          if props.scrollAxes.contains(.vertical) { axes |= 2 }
+                          raw.scroll_axes = axes
+                          raw.shows_scroll_indicators = props.showsScrollIndicators ? 1 : 0
+
+                          raw.bool_value = props.boolValue ? 1 : 0
+                          raw.double_value = props.doubleValue
+                          raw.min_value = props.minValue
+                          raw.max_value = props.maxValue
+                          raw.step_value = props.stepValue
+                          raw.is_indeterminate = props.isIndeterminate ? 1 : 0
+
+                          raw.image_path = cImagePath
+                          raw.aspect_fit = props.aspectFit ? 1 : 0
+
+                          raw.virtual_list_count = Int32(props.virtualListCount)
+                          raw.virtual_list_axis = props.virtualListAxis == .horizontal ? 0 : 1
+                          raw.virtual_list_spacing = props.virtualListSpacing
+                          raw.virtual_list_grid_lanes = Int32(props.virtualListGridLanes)
+                          raw.virtual_list_revision = props.virtualListRevision
+
+                          raw.accessibility_label = cA11y
+                          raw.tooltip = cTooltip
+                          raw.has_tap_action = props.hasTapAction ? 1 : 0
+                          raw.has_hover_action = props.hasHoverAction ? 1 : 0
+                          raw.has_text_action = props.hasTextAction ? 1 : 0
+                          raw.has_bool_action = props.hasBoolAction ? 1 : 0
+                          raw.has_double_action = props.hasDoubleAction ? 1 : 0
+                          raw.has_int_action = props.hasIntAction ? 1 : 0
+                          switch props.colorSchemeOverride {
+                          case .none: raw.color_scheme = -1
+                          case .light: raw.color_scheme = 0
+                          case .dark: raw.color_scheme = 1
+                          }
+
+                          raw.picker_items_utf8 = cPickerItems
+                          raw.picker_selected_index = Int32(props.selectedIndex)
+
+                          if let grad = props.gradient, !gradColors.isEmpty {
+                            raw.has_gradient = 1
+                            raw.grad_start_x = grad.start.x
+                            raw.grad_start_y = grad.start.y
+                            raw.grad_end_x = grad.end.x
+                            raw.grad_end_y = grad.end.y
+                            raw.grad_colors_argb = cGradColors.baseAddress
+                            raw.grad_locations = gradLocations.count == gradColors.count ? cGradLocs.baseAddress : nil
+                            raw.grad_stop_count = Int32(gradColors.count)
+                          }
+
+                          raw.path_commands = cPathCmds.baseAddress
+                          raw.path_command_count = Int32(pathCmds.count)
+
+                          sui_winui_node_apply_props(host, id, changed.rawValue, &raw)
+                        }
+                      }
+                    }
                   }
-                  if let bg = props.background {
-                    raw.has_background = 1
-                    raw.background_argb = packARGB(bg)
-                  }
-                  if let bc = props.borderColor, props.borderWidth > 0 {
-                    raw.has_border = 1
-                    raw.border_argb = packARGB(bc)
-                    raw.border_width = props.borderWidth
-                  }
-                  raw.corner_radius = props.cornerRadius
-                  raw.opacity = props.opacity
-                  raw.visible = props.visible ? 1 : 0
-                  raw.enabled = props.enabled ? 1 : 0
-                  raw.hit_testing = props.hitTesting ? 1 : 0
-                  raw.clipped = props.clipped ? 1 : 0
-
-                  raw.pad_top = props.padding.top
-                  raw.pad_leading = props.padding.leading
-                  raw.pad_bottom = props.padding.bottom
-                  raw.pad_trailing = props.padding.trailing
-                  raw.margin_top = props.margin.top
-                  raw.margin_leading = props.margin.leading
-                  raw.margin_bottom = props.margin.bottom
-                  raw.margin_trailing = props.margin.trailing
-
-                  raw.width = props.width ?? -1
-                  raw.height = props.height ?? -1
-                  raw.min_width = props.minWidth ?? -1
-                  raw.min_height = props.minHeight ?? -1
-                  raw.max_width = props.maxWidth ?? -1
-                  raw.max_height = props.maxHeight ?? -1
-                  raw.fill_width = props.fillWidth ? 1 : 0
-                  raw.fill_height = props.fillHeight ? 1 : 0
-
-                  raw.spacing = props.spacing
-                  raw.horizontal_alignment = mapHAlign(props.horizontalAlignment)
-                  raw.vertical_alignment = mapVAlign(props.verticalAlignment)
-                  raw.flex = props.flex
-                  raw.spacer_min_length = props.spacerMinLength
-
-                  var axes: Int32 = 0
-                  if props.scrollAxes.contains(.horizontal) { axes |= 1 }
-                  if props.scrollAxes.contains(.vertical) { axes |= 2 }
-                  raw.scroll_axes = axes
-                  raw.shows_scroll_indicators = props.showsScrollIndicators ? 1 : 0
-
-                  raw.bool_value = props.boolValue ? 1 : 0
-                  raw.double_value = props.doubleValue
-                  raw.min_value = props.minValue
-                  raw.max_value = props.maxValue
-                  raw.step_value = props.stepValue
-                  raw.is_indeterminate = props.isIndeterminate ? 1 : 0
-
-                  raw.image_path = cImagePath
-                  raw.aspect_fit = props.aspectFit ? 1 : 0
-
-                  raw.virtual_list_count = Int32(props.virtualListCount)
-                  raw.virtual_list_axis = props.virtualListAxis == .horizontal ? 0 : 1
-                  raw.virtual_list_spacing = props.virtualListSpacing
-                  raw.virtual_list_grid_lanes = Int32(props.virtualListGridLanes)
-                  raw.virtual_list_revision = props.virtualListRevision
-
-                  raw.accessibility_label = cA11y
-                  raw.tooltip = cTooltip
-                  raw.has_tap_action = props.hasTapAction ? 1 : 0
-                  raw.has_hover_action = props.hasHoverAction ? 1 : 0
-                  raw.has_text_action = props.hasTextAction ? 1 : 0
-                  raw.has_bool_action = props.hasBoolAction ? 1 : 0
-                  raw.has_double_action = props.hasDoubleAction ? 1 : 0
-                  switch props.colorSchemeOverride {
-                  case .none: raw.color_scheme = -1
-                  case .light: raw.color_scheme = 0
-                  case .dark: raw.color_scheme = 1
-                  }
-
-                  sui_winui_node_apply_props(host, id, changed.rawValue, &raw)
                 }
               }
             }
