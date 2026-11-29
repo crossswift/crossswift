@@ -115,7 +115,11 @@ enum NativeNodeCoalescer {
     let isMono = font.family.lowercased().contains("mono") || font.family == "Consolas"
     let weightBoost: Double = font.weight.value >= 600 ? 1.05 : 1.0
     var width = 0.0
+    var hasWideScript = false
     for scalar in text.unicodeScalars {
+      if scalar.value > 0x2E80 {
+        hasWideScript = true
+      }
       if isMono {
         width += fontSize * 0.62
       } else if scalar.value > 0x2E80 {
@@ -135,10 +139,21 @@ enum NativeNodeCoalescer {
         }
       }
     }
+    let lineHeightFactor = hasWideScript ? 1.52 : 1.38
     return Size(
       width: (width * weightBoost).rounded(.up) + 2.0,
-      height: (fontSize * 1.38).rounded(.up)
+      height: (fontSize * lineHeightFactor).rounded(.up)
     )
+  }
+
+  /// Minimum unclipped single-line height for native text controls (e.g. WinUI `TextBlock`),
+  /// where setting an explicit `Height` smaller than the font's ascent+descent clips glyphs
+  /// vertically (unlike Apple SwiftUI, where `.frame(height:)` leaves text unclipped).
+  private static func minimumUnclippedTextLineHeight(text: String, font: Font?) -> Double {
+    let fontSize = max(8.0, Double(font?.size ?? 14.0))
+    let hasWideScript = text.unicodeScalars.contains { $0.value > 0x2E80 }
+    let factor = hasWideScript ? 1.52 : 1.36
+    return (fontSize * factor).rounded(.up)
   }
 
   static func coalesceRoot(
@@ -486,7 +501,8 @@ enum NativeNodeCoalescer {
           proposedSize: proposedSize, colorScheme: effectiveScheme)
       }
 
-      // General multi-child `Layout` (e.g. `FlowLayout`): position each child inside a `.topLeading` ZStack.
+      // General multi-child `Layout` (e.g. `FlowLayout`, non-virtualized `LazyVGrid`):
+      // position each child inside a `.topLeading` ZStack.
       var placedChildren: [CoalescedNativeNode] = []
       placedChildren.reserveCapacity(visibleIndices.count)
       for idx in visibleIndices {
@@ -499,6 +515,13 @@ enum NativeNodeCoalescer {
           pathKey: pathKey + [idx],
           context: context
         )
+        // A child that wants to fill its offered slot (e.g. a card button inside a
+        // flexible `LazyVGrid` column) must take its exact computed slot width inside
+        // the positioning ZStack rather than shrinking to intrinsic width or stretching
+        // past its column boundary.
+        if child.props.width == nil && f.width > 0.5 && subtreeWantsFillWidth(child) {
+          child.props.width = Double(f.width)
+        }
         child.props.margin = child.props.margin + EdgeInsets(
           top: Double(f.minY),
           leading: Double(f.minX),
@@ -512,11 +535,13 @@ enum NativeNodeCoalescer {
       props.alignment = .topLeading
       props.horizontalAlignment = .leading
       props.verticalAlignment = .top
-      if props.width == nil && fitted.width > 0 {
-        props.width = Double(fitted.width)
-      }
-      if props.height == nil && fitted.height > 0 {
-        props.height = Double(fitted.height)
+      if !visibleIndices.isEmpty || hasVisualChrome(props) {
+        if props.width == nil && fitted.width > 0 {
+          props.width = Double(fitted.width)
+        }
+        if props.height == nil && fitted.height > 0 {
+          props.height = Double(fitted.height)
+        }
       }
       let handlers = extractHandlers(from: element)
       props.hasTapAction = handlers.action != nil
@@ -618,12 +643,19 @@ enum NativeNodeCoalescer {
         }
       }
       // General multi-child `.layer` becomes a `.zStack` with proper back-to-front order.
-      // The auxiliary `.background` / `.overlay` layer never expands its parent's intrinsic size.
+      // The auxiliary `.background` / `.overlay` layer never expands its parent's intrinsic size
+      // and must receive only the primary content's resolved size (never an outer HStack flexible share).
       let c0 = coalesce(
         contentEl, siblingIndex: 0, proposedSize: proposedSize,
         colorScheme: effectiveScheme, pathKey: pathKey + [0], context: context)
+      let auxW: Double? =
+        resolvedFixedWidth(c0) ?? (subtreeWantsFillWidth(c0) ? proposedSize?.width : nil)
+      let auxH: Double? =
+        resolvedFixedHeight(c0) ?? (subtreeWantsFillHeight(c0) ? proposedSize?.height : nil)
+      let auxProposed: OptionalSize? =
+        (auxW != nil || auxH != nil) ? OptionalSize(width: auxW, height: auxH) : nil
       var c1 = coalesce(
-        auxEl, siblingIndex: 1, proposedSize: proposedSize,
+        auxEl, siblingIndex: 1, proposedSize: auxProposed,
         colorScheme: effectiveScheme, pathKey: pathKey + [1], context: context)
       c1.props.nonSizingLayer = true
       let ordered = element.props.layerBehind ? [c1, c0] : [c0, c1]
@@ -992,13 +1024,68 @@ enum NativeNodeCoalescer {
     }
   }
 
-  /// Extracts an element's known fixed width by peeking through single-child wrappers.
+  /// Extracts an element's known fixed width by peeking through transparent wrappers
+  /// and primary-content `.layer` / `.presentation` / `.styledButton` containers.
   private static func knownFixedWidth(_ el: Element, depth: Int = 0) -> Double? {
     if let w = el.props.frameWidth { return w }
     if el.props.accessibilityIdentifier == "SwiftUI.Divider" { return 1 }
-    if depth < 4 && el.children.count == 1 && (el.kind == .frame || el.kind == .layer || el.kind == .padding) {
-      if let inner = knownFixedWidth(el.children[0], depth: depth + 1) {
-        return inner + el.props.padding.leading + el.props.padding.trailing
+    guard depth < 16, !el.children.isEmpty else { return nil }
+    let canPeekPrimary: Bool =
+      (el.children.count == 1
+        && (el.kind == .frame || el.kind == .layer || el.kind == .padding
+          || el.kind == .styledButton || el.kind == .presentation || el.kind == .fragment))
+      || (el.children.count == 2 && (el.kind == .layer || el.kind == .presentation))
+    if canPeekPrimary, let inner = knownFixedWidth(el.children[0], depth: depth + 1) {
+      return inner + el.props.padding.leading + el.props.padding.trailing
+    }
+    return nil
+  }
+
+  /// Extracts a coalesced node's known fixed width, peeking through single-child wrappers
+  /// and ignoring `nonSizingLayer` overlays/backgrounds.
+  private static func resolvedFixedWidth(_ node: CoalescedNativeNode, depth: Int = 0) -> Double? {
+    if let w = node.props.width {
+      return w + node.props.margin.leading + node.props.margin.trailing
+    }
+    guard depth < 16 else { return nil }
+    let padMargin =
+      node.props.padding.leading + node.props.padding.trailing
+      + node.props.margin.leading + node.props.margin.trailing
+    if node.children.count == 1,
+      (node.kind == .container || node.kind == .button)
+    {
+      if let inner = resolvedFixedWidth(node.children[0], depth: depth + 1) {
+        return inner + padMargin
+      }
+    } else if node.kind == .zStack {
+      let sizing = node.children.filter { !$0.props.nonSizingLayer }
+      if sizing.count == 1, let inner = resolvedFixedWidth(sizing[0], depth: depth + 1) {
+        return inner + padMargin
+      }
+    }
+    return nil
+  }
+
+  /// Extracts a coalesced node's known fixed height, peeking through single-child wrappers
+  /// and ignoring `nonSizingLayer` overlays/backgrounds.
+  private static func resolvedFixedHeight(_ node: CoalescedNativeNode, depth: Int = 0) -> Double? {
+    if let h = node.props.height {
+      return h + node.props.margin.top + node.props.margin.bottom
+    }
+    guard depth < 16 else { return nil }
+    let padMargin =
+      node.props.padding.top + node.props.padding.bottom
+      + node.props.margin.top + node.props.margin.bottom
+    if node.children.count == 1,
+      (node.kind == .container || node.kind == .button)
+    {
+      if let inner = resolvedFixedHeight(node.children[0], depth: depth + 1) {
+        return inner + padMargin
+      }
+    } else if node.kind == .zStack {
+      let sizing = node.children.filter { !$0.props.nonSizingLayer }
+      if sizing.count == 1, let inner = resolvedFixedHeight(sizing[0], depth: depth + 1) {
+        return inner + padMargin
       }
     }
     return nil
@@ -1214,7 +1301,19 @@ enum NativeNodeCoalescer {
 
     // Frame, transforms & alignment
     if let w = op.frameWidth { child.props.width = w }
-    if let h = op.frameHeight { child.props.height = h }
+    if let h = op.frameHeight {
+      if child.kind == .text && !op.clipped && !child.props.clipped {
+        let minLineH = minimumUnclippedTextLineHeight(text: child.props.text, font: child.props.font)
+        if h < minLineH {
+          child.props.minHeight = max(child.props.minHeight ?? 0, h)
+          child.props.height = nil
+        } else {
+          child.props.height = h
+        }
+      } else {
+        child.props.height = h
+      }
+    }
     if let mw = op.minWidth { child.props.minWidth = mw }
     if let mh = op.minHeight { child.props.minHeight = mh }
     if let mw = op.maxWidth { child.props.maxWidth = mw }
@@ -1411,9 +1510,20 @@ enum NativeNodeCoalescer {
 
     p.padding = ep.padding
     p.width = ep.frameWidth
-    p.height = ep.frameHeight
+    if kind == .text, let h = ep.frameHeight, !ep.clipped {
+      let minLineH = minimumUnclippedTextLineHeight(text: p.text, font: p.font)
+      if h < minLineH {
+        p.height = nil
+        p.minHeight = max(ep.minHeight ?? 0, h)
+      } else {
+        p.height = h
+        p.minHeight = ep.minHeight
+      }
+    } else {
+      p.height = ep.frameHeight
+      p.minHeight = ep.minHeight
+    }
     p.minWidth = ep.minWidth
-    p.minHeight = ep.minHeight
     p.maxWidth = ep.maxWidth
     p.maxHeight = ep.maxHeight
     p.fillWidth = ep.fillWidth || (kind == .textField && ep.frameWidth == nil)

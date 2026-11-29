@@ -311,6 +311,7 @@ struct NodeRecord {
 
   std::vector<uint32_t> children;
   uint32_t parent_id = 0;
+  uint32_t virtual_list_id = 0;
   bool layout_dirty = false;
   uint64_t layout_prop_gen = 0;
   uint64_t fill_w_gen = 0;
@@ -322,6 +323,10 @@ struct NodeRecord {
   bool fill_height = false;
   bool has_explicit_width = false;
   bool has_explicit_height = false;
+  double requested_height = -1.0;
+  double requested_min_height = 0.0;
+  double pad_v = 0.0;
+  bool text_has_wide_script = false;
   double max_width = std::numeric_limits<double>::infinity();
   bool has_finite_max_width = false;
   bool has_vstack_clamp_wired = false;
@@ -545,6 +550,72 @@ void UpdateVStackMaxWidthClamps(SuiWinUIHost *host, NodeRecord *parent, double g
   }
 }
 
+bool HasWideScript(const char *utf8) {
+  if (!utf8) return false;
+  const unsigned char *p = reinterpret_cast<const unsigned char *>(utf8);
+  while (*p) {
+    unsigned char c = *p;
+    uint32_t cp = 0;
+    if (c < 0x80) {
+      cp = c;
+      p += 1;
+    } else if ((c & 0xE0) == 0xC0 && p[1]) {
+      cp = ((c & 0x1Fu) << 6) | (p[1] & 0x3Fu);
+      p += 2;
+    } else if ((c & 0xF0) == 0xE0 && p[1] && p[2]) {
+      cp = ((c & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+      p += 3;
+    } else if ((c & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) {
+      cp = ((c & 0x07u) << 18) | ((p[1] & 0x3Fu) << 12) | ((p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
+      p += 4;
+    } else {
+      p += 1;
+      continue;
+    }
+    if (cp > 0x2E80) return true;
+  }
+  return false;
+}
+
+void SyncTextBlockHeight(NodeRecord *node) {
+  if (!node || node->kind != SUI_WINUI_NODE_TEXT) return;
+  auto outer_fe = node->Outer().try_as<mux::FrameworkElement>();
+  if (!outer_fe) return;
+  if (node->requested_height >= 0.0 && !node->is_clipped) {
+    const double fs = (node->font_size > 0.5) ? node->font_size : 14.0;
+    const double min_line_h = std::ceil(fs * (node->text_has_wide_script ? 1.52 : 1.36));
+    if (node->requested_height - node->pad_v < min_line_h) {
+      outer_fe.Height(std::numeric_limits<double>::quiet_NaN());
+      outer_fe.MinHeight(std::max(node->requested_min_height, node->requested_height));
+      node->has_explicit_height = false;
+      return;
+    }
+  }
+  const bool has_h = (node->requested_height >= 0.0);
+  outer_fe.Height(has_h ? node->requested_height : std::numeric_limits<double>::quiet_NaN());
+  outer_fe.MinHeight(node->requested_min_height);
+  node->has_explicit_height = has_h;
+}
+
+void SyncVirtualSlotChildLayout(SuiWinUIHost *host, NodeRecord *row_node) {
+  if (!host || !row_node || row_node->virtual_list_id == 0) return;
+  auto fe = row_node->Outer().try_as<mux::FrameworkElement>();
+  if (!fe) return;
+  int32_t list_axis = 1;
+  auto vit = host->virtual_lists.find(row_node->virtual_list_id);
+  if (vit != host->virtual_lists.end()) {
+    list_axis = vit->second->axis;
+  }
+  if (!row_node->has_explicit_width && NodeWantsFillWidth(host, row_node)) {
+    fe.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+  } else if (row_node->kind == SUI_WINUI_NODE_BUTTON) {
+    fe.HorizontalAlignment(mux::HorizontalAlignment::Left);
+  }
+  if (list_axis == 0 && !row_node->has_explicit_height && NodeWantsFillHeight(host, row_node)) {
+    fe.VerticalAlignment(mux::VerticalAlignment::Stretch);
+  }
+}
+
 /// Synchronizes a parent container's Grid tracks and children's alignment to match
 /// SwiftUI VStack / HStack / ZStack / Grid / ScrollView / Container layout semantics.
 void SyncParentLayout(SuiWinUIHost *host, NodeRecord *parent) {
@@ -764,7 +835,7 @@ void MarkLayoutDirty(SuiWinUIHost *host, NodeRecord *start, bool include_ancesto
   const int max_steps = include_ancestors ? 17 : 1;
   const uint64_t gen = host->layout_batch_gen;
   for (int step = 0; step < max_steps && cur; ++step) {
-    if (IsLayoutContainerKind(cur->kind) && !cur->layout_dirty) {
+    if ((IsLayoutContainerKind(cur->kind) || cur->virtual_list_id != 0) && !cur->layout_dirty) {
       cur->layout_dirty = true;
       host->dirty_layout_nodes.push_back(cur->id);
     }
@@ -787,6 +858,9 @@ void FlushDirtyLayouts(SuiWinUIHost *host) {
     if (auto *node = host->FindNode(id)) {
       node->layout_dirty = false;
       SyncParentLayout(host, node);
+      if (node->virtual_list_id != 0) {
+        SyncVirtualSlotChildLayout(host, node);
+      }
     }
   }
 }
@@ -2706,6 +2780,10 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
                   host->callbacks.on_bind_row(host->context, id, slot_id, row_index);
               if (bound_root == 0) return;
               FlushDirtyLayouts(host);
+              slot_border.VerticalAlignment(
+                  vstate_raw->axis == 0
+                      ? mux::VerticalAlignment::Stretch
+                      : mux::VerticalAlignment::Top);
               auto prev_it = vstate_raw->slot_root_nodes.find(slot_id);
               if (prev_it == vstate_raw->slot_root_nodes.end() || prev_it->second != bound_root) {
                 if (auto row_el = host->OuterElement(bound_root)) {
@@ -2713,6 +2791,10 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
                   slot_border.Child(row_el);
                 }
                 vstate_raw->slot_root_nodes[slot_id] = bound_root;
+              }
+              if (auto *bound_node = host->FindNode(bound_root)) {
+                bound_node->virtual_list_id = id;
+                SyncVirtualSlotChildLayout(host, bound_node);
               }
             });
 
@@ -3287,10 +3369,14 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     }
 
     // Font (applied before Text so tracking/lineSpacing use the current font size)
+    bool text_height_dirty = false;
     if (mask & SUI_WINUI_PROP_FONT) {
       stage = "font";
       if (props->font_size > 0) {
         node->font_size = props->font_size;
+      }
+      if (node->kind == SUI_WINUI_NODE_TEXT && node->requested_height >= 0.0) {
+        text_height_dirty = true;
       }
       const auto weight = wui::Text::FontWeight{
           static_cast<uint16_t>(std::max<int32_t>(100, std::min<int32_t>(900, props->font_weight)))};
@@ -3407,10 +3493,26 @@ WINUI_EXPORT void winui_impl_node_apply_props(
             ? static_cast<int32_t>(std::lround((props->text_tracking / fs) * 1000.0))
             : 0;
         tb.CharacterSpacing(char_spacing);
+        bool has_wide = HasWideScript(props->text);
+        if (!has_wide && props->text_run_count > 0 && props->text_runs) {
+          for (int32_t ri = 0; ri < props->text_run_count; ++ri) {
+            if (HasWideScript(props->text_runs[ri].text)) {
+              has_wide = true;
+              break;
+            }
+          }
+        }
+        node->text_has_wide_script = has_wide;
         if (std::isfinite(props->line_spacing) && props->line_spacing > 0.0) {
-          tb.LineHeight(fs * 1.28 + props->line_spacing);
+          const double line_mult = node->text_has_wide_script ? 1.52 : 1.35;
+          tb.LineHeight(fs * line_mult + props->line_spacing);
+          tb.LineStackingStrategy(mux::LineStackingStrategy::MaxHeight);
         } else {
           tb.ClearValue(muxc::TextBlock::LineHeightProperty());
+          tb.ClearValue(muxc::TextBlock::LineStackingStrategyProperty());
+        }
+        if (node->requested_height >= 0.0) {
+          text_height_dirty = true;
         }
         node->text_line_limit = props->line_limit;
         node->text_fixed_width = (props->fixed_width != 0);
@@ -3742,6 +3844,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     if (mask & (SUI_WINUI_PROP_CLIP | SUI_WINUI_PROP_CORNER_RADIUS)) {
       stage = "clip";
       node->is_clipped = (props->clipped != 0);
+      if (node->kind == SUI_WINUI_NODE_TEXT && node->requested_height >= 0.0) {
+        text_height_dirty = true;
+      }
       auto clip_target = node->ClipTarget();
       if (auto clip_fe = clip_target.try_as<mux::FrameworkElement>()) {
         if (node->is_clipped && (node->is_capsule_radius || node->clip_radius > 0.0) && !node->has_clip_size_wired) {
@@ -3784,6 +3889,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     if (mask & SUI_WINUI_PROP_PADDING) {
       auto safe_pad = [](double v) { return (std::isfinite(v) && v > 0.0) ? v : 0.0; };
       auto safe_mar = [](double v) { return std::isfinite(v) ? v : 0.0; };
+      node->pad_v = safe_pad(props->pad_top) + safe_pad(props->pad_bottom);
+      if (node->kind == SUI_WINUI_NODE_TEXT && node->requested_height >= 0.0) {
+        text_height_dirty = true;
+      }
       auto pad = mux::ThicknessHelper::FromLengths(
           safe_pad(props->pad_leading), safe_pad(props->pad_top),
           safe_pad(props->pad_trailing), safe_pad(props->pad_bottom));
@@ -3823,6 +3932,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       const bool has_max_h = (props->max_height >= 0 && std::isfinite(props->max_height));
       node->has_finite_max_width = has_max_w;
       node->max_width = has_max_w ? props->max_width : std::numeric_limits<double>::infinity();
+      node->requested_height = has_h ? props->height : -1.0;
+      node->requested_min_height =
+          (props->min_height >= 0 && std::isfinite(props->min_height)) ? props->min_height : 0.0;
       if (outer_fe) {
         const double w = has_w ? props->width : std::numeric_limits<double>::quiet_NaN();
         double h = has_h ? props->height : std::numeric_limits<double>::quiet_NaN();
@@ -3835,7 +3947,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         outer_fe.Width(w);
         outer_fe.Height(h);
         outer_fe.MinWidth((props->min_width >= 0 && std::isfinite(props->min_width)) ? props->min_width : 0.0);
-        outer_fe.MinHeight((props->min_height >= 0 && std::isfinite(props->min_height)) ? props->min_height : 0.0);
+        outer_fe.MinHeight(node->requested_min_height);
         outer_fe.MaxWidth(node->max_width);
         outer_fe.MaxHeight(max_h);
       }
@@ -3843,6 +3955,14 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       node->has_explicit_height = has_h;
       node->fill_width = (props->fill_width != 0);
       node->fill_height = (props->fill_height != 0);
+      if (node->kind == SUI_WINUI_NODE_TEXT) {
+        SyncTextBlockHeight(node);
+        text_height_dirty = false;
+      }
+      layout_dirty = true;
+    }
+    if (text_height_dirty) {
+      SyncTextBlockHeight(node);
       layout_dirty = true;
     }
 

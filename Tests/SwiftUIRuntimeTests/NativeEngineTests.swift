@@ -1155,4 +1155,269 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertEqual(afterOrder, ["OrangeLayer", "BlueLayer"])
     }
   }
+
+  func testOverlayLayerOnFixedWidthButtonDoesNotBecomeFlexibleInHStack() {
+    MainActor.assumeIsolated {
+      struct AnchorTooltipLayout: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          proposal.replacingUnspecifiedDimensions(by: .zero)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            s.place(
+              at: CGPoint(x: bounds.midX - sz.width * 0.5, y: bounds.maxY + 6),
+              proposal: ProposedViewSize(sz)
+            )
+          }
+        }
+      }
+
+      struct Fixture: View {
+        @State var tooltipOpen = false
+        var body: some View {
+          HStack(spacing: 8) {
+            Text("Toolbar Title")
+            Spacer()
+            Button(action: { tooltipOpen.toggle() }) {
+              Text("X")
+                .frame(width: 26, height: 26)
+            }
+            .buttonStyle(.plain)
+            .overlay {
+              AnchorTooltipLayout {
+                if tooltipOpen {
+                  Text("Close settings panel")
+                }
+              }
+            }
+            .zIndex(tooltipOpen ? 1 : 0)
+          }
+          .frame(height: 40)
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 1000, height: 40))
+      renderer.mount()
+
+      // When tooltip is closed, the overlay nonSizingLayer must NOT receive the HStack's ~330pt flexible width.
+      let overlayLayersClosed = backend.liveNodes.values.filter { $0.props.nonSizingLayer }
+      XCTAssertEqual(overlayLayersClosed.count, 1, "Expected 1 nonSizingLayer overlay for TooltipLayout")
+      if let layer = overlayLayersClosed.first {
+        XCTAssertNil(
+          layer.props.width,
+          "Empty closed TooltipLayout overlay must not stamp a large proposed width (got \(String(describing: layer.props.width)))"
+        )
+        XCTAssertNil(layer.props.height)
+      }
+
+      // When tooltip opens, the overlay TooltipLayout must size to the button's 26x26 bounds, not ~330x40.
+      guard let btnID = backend.liveNodes.first(where: { $0.value.kind == .button })?.key else {
+        return XCTFail("Expected plain button node")
+      }
+      renderer.dispatchTap(btnID)
+      renderer.renderIfNeeded()
+
+      XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Close settings panel" })
+      let overlayLayersOpen = backend.liveNodes.values.filter { $0.props.nonSizingLayer }
+      XCTAssertEqual(overlayLayersOpen.count, 1)
+      if let layer = overlayLayersOpen.first {
+        XCTAssertEqual(layer.props.width, 26, "Open TooltipLayout overlay must adopt button's 26pt width")
+        XCTAssertEqual(layer.props.height, 26, "Open TooltipLayout overlay must adopt button's 26pt height")
+      }
+    }
+  }
+
+  func testLazyVGridFillingButtonCardStretchesWhileCompactButtonStaysCompact() {
+    MainActor.assumeIsolated {
+      let columns = [
+        GridItem(.flexible(minimum: 110), spacing: 10),
+        GridItem(.flexible(minimum: 110), spacing: 10),
+        GridItem(.flexible(minimum: 110), spacing: 10),
+      ]
+
+      // 1. Non-virtualized LazyVGrid: filling card Button receives full column width (~233pt),
+      // while a compact Button stays unsized (width == nil).
+      struct StaticGridFixture: View {
+        let columns: [GridItem]
+        var body: some View {
+          LazyVGrid(columns: columns, spacing: 10) {
+            Button(action: {}) {
+              VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 0) {
+                  Rectangle().fill(Color.gray).frame(width: 38)
+                  VStack { Text("Preview") }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(height: 54)
+                HStack {
+                  Text("Bright")
+                  Spacer(minLength: 0)
+                }
+              }
+            }
+            .buttonStyle(.plain)
+
+            Button("Compact") {}
+              .buttonStyle(.plain)
+          }
+          .frame(width: 720)
+        }
+      }
+
+      let staticBackend = FakeNativeBackend()
+      let staticRenderer = NativeRenderer(
+        backend: staticBackend,
+        root: AnyView(StaticGridFixture(columns: columns))
+      )
+      staticRenderer.resize(to: Size(width: 720, height: 300))
+      staticRenderer.mount()
+
+      let buttons = staticBackend.liveNodes.values.filter { $0.kind == .button }
+      XCTAssertEqual(buttons.count, 2)
+      let fillingCardBtn = buttons.first { btn in
+        btn.props.width != nil
+      }
+      let compactBtn = buttons.first { btn in
+        btn.props.width == nil
+      }
+      XCTAssertNotNil(fillingCardBtn, "Filling card Button inside flexible LazyVGrid must get column slot width")
+      XCTAssertEqual(fillingCardBtn?.props.width ?? 0, (720.0 - 20.0) / 3.0, accuracy: 1.0)
+      XCTAssertNotNil(compactBtn, "Compact Button inside LazyVGrid must keep intrinsic width (width == nil)")
+
+      // 2. Virtualized LazyVGrid (`ForEach`): preserves 3 grid lanes and binds filling card button cleanly.
+      struct VirtualGridFixture: View {
+        let columns: [GridItem]
+        let names = ["Bright", "Studio", "Frost", "Graphite", "Ember", "Nocturne"]
+        var body: some View {
+          LazyVGrid(columns: columns, spacing: 10) {
+            ForEach(names, id: \.self) { name in
+              Button(action: {}) {
+                VStack(alignment: .leading, spacing: 6) {
+                  HStack {
+                    Text(name)
+                    Spacer(minLength: 0)
+                  }
+                }
+              }
+              .buttonStyle(.plain)
+            }
+          }
+          .frame(width: 720)
+        }
+      }
+
+      let vBackend = FakeNativeBackend()
+      let vRenderer = NativeRenderer(
+        backend: vBackend,
+        root: AnyView(VirtualGridFixture(columns: columns))
+      )
+      vRenderer.resize(to: Size(width: 720, height: 300))
+      vRenderer.mount()
+
+      guard let listID = vBackend.liveNodes.first(where: { $0.value.kind == .virtualList })?.key,
+        let listNode = vBackend.liveNodes[listID]
+      else {
+        return XCTFail("Expected virtualList for LazyVGrid + ForEach")
+      }
+      XCTAssertEqual(listNode.props.virtualListGridLanes, 3)
+      XCTAssertEqual(listNode.props.virtualListCount, 6)
+      guard let rowRoot = vBackend.simulateBindRow(listID: listID, slotID: 1, rowIndex: 0) else {
+        return XCTFail("Expected bound virtual grid row")
+      }
+      XCTAssertEqual(vBackend.liveNodes[rowRoot]?.kind, .button)
+      XCTAssertNil(vBackend.liveNodes[rowRoot]?.props.width)
+    }
+  }
+
+  func testSmallCJKSectionHeaderDoesNotClampTextBlockHeight() {
+    MainActor.assumeIsolated {
+      struct Fixture: View {
+        var body: some View {
+          VStack(alignment: .leading, spacing: 8) {
+            Text("颜色与密度")
+              .font(.system(size: 11, weight: .semibold))
+              .frame(height: 11)
+            Text("Theme")
+              .font(.system(size: 11, weight: .semibold))
+              .frame(height: 11)
+            Text("Tall Header")
+              .font(.system(size: 11, weight: .semibold))
+              .frame(height: 32)
+            Text("Clipped Header")
+              .font(.system(size: 11, weight: .semibold))
+              .frame(height: 11)
+              .clipped()
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 400, height: 200))
+      renderer.mount()
+
+      let cjkNode = backend.liveNodes.values.first { $0.props.text == "颜色与密度" }
+      XCTAssertNotNil(cjkNode)
+      XCTAssertNil(cjkNode?.props.height, "11pt CJK header must not clamp native TextBlock height to 11pt")
+      XCTAssertEqual(cjkNode?.props.minHeight, 11)
+
+      let asciiNode = backend.liveNodes.values.first { $0.props.text == "Theme" }
+      XCTAssertNotNil(asciiNode)
+      XCTAssertNil(asciiNode?.props.height, "11pt Latin header must not clamp native TextBlock height below line height")
+      XCTAssertEqual(asciiNode?.props.minHeight, 11)
+
+      let tallNode = backend.liveNodes.values.first { $0.props.text == "Tall Header" }
+      XCTAssertEqual(tallNode?.props.height, 32, "Heights larger than natural line height must remain explicit")
+
+      // Verify CJK text measurement in custom Layout has extra vertical headroom over Latin text.
+      struct RowMeasureLayout: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+          return CGSize(
+            width: sizes.reduce(0) { $0 + $1.width },
+            height: sizes.map(\.height).max() ?? 0
+          )
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          var y = bounds.minY
+          for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            s.place(at: CGPoint(x: bounds.minX, y: y), proposal: ProposedViewSize(sz))
+            y += sz.height
+          }
+        }
+      }
+
+      struct MeasureFixture: View {
+        var body: some View {
+          VStack {
+            RowMeasureLayout {
+              Text("颜色与密度").font(.system(size: 11))
+              Text("AfterCJK").font(.system(size: 11))
+            }
+            RowMeasureLayout {
+              Text("Color").font(.system(size: 11))
+              Text("AfterASCII").font(.system(size: 11))
+            }
+          }
+        }
+      }
+
+      let mBackend = FakeNativeBackend()
+      let mRenderer = NativeRenderer(backend: mBackend, root: AnyView(MeasureFixture()))
+      mRenderer.resize(to: Size(width: 300, height: 100))
+      mRenderer.mount()
+
+      let afterCJK = mBackend.liveNodes.values.first { $0.props.text == "AfterCJK" }
+      let afterASCII = mBackend.liveNodes.values.first { $0.props.text == "AfterASCII" }
+      XCTAssertGreaterThan(
+        afterCJK?.props.margin.top ?? 0,
+        afterASCII?.props.margin.top ?? 0,
+        "CJK text measurement must allocate taller line height than ASCII at the same font size"
+      )
+    }
+  }
 }
