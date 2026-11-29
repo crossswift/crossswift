@@ -252,6 +252,35 @@ public final class ApplicationStager {
         swiftExecutableURL: built.swiftExecutableURL,
         libDir: libDir
       )
+      // Stage optional pure-native GTK 4 host binaries when built alongside CrossSwift.
+      var gtk4SearchDirs: [URL] = []
+      if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_GTK4_HOST"], !explicit.isEmpty {
+        gtk4SearchDirs.append(URL(fileURLWithPath: explicit).deletingLastPathComponent())
+      }
+      let repoGTK4Build = URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("build/gtk4-host")
+      gtk4SearchDirs.append(repoGTK4Build)
+      gtk4SearchDirs.append(built.crossSwiftRoot.appendingPathComponent("build/gtk4-host"))
+      for artifact in ["CrossSwiftUIGTK4Host", "libCrossSwiftUIGTK4.so"] {
+        for dir in gtk4SearchDirs {
+          let src = dir.appendingPathComponent(artifact)
+          if fm.fileExists(atPath: src.path) {
+            let dst = appDir.appendingPathComponent(artifact)
+            if !fm.fileExists(atPath: dst.path) {
+              try? fm.copyItem(at: src, to: dst)
+              #if !os(Windows)
+                if artifact == "CrossSwiftUIGTK4Host" {
+                  try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
+                }
+              #endif
+            }
+            break
+          }
+        }
+      }
       desktopURL = try writeLinuxDesktopEntry(
         target: target,
         appDir: appDir
@@ -437,6 +466,26 @@ public final class ApplicationStager {
         }
         copiedDLLs.insert(lower)
         queue.append(sourceURL)
+      }
+    }
+
+    // Stage optional dynamically-loaded WinUI 3 host DLLs when built alongside CrossSwift.
+    var winuiDirs = searchDirs
+    if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WINUI_DLL"], !explicit.isEmpty {
+      winuiDirs.insert(URL(fileURLWithPath: explicit).deletingLastPathComponent(), at: 0)
+    }
+    let repoWinUIRelease = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .appendingPathComponent("build/winui3-host/Release")
+    winuiDirs.append(repoWinUIRelease)
+    for optionalDLL in ["CrossSwiftUIWinUI.dll", "Microsoft.WindowsAppRuntime.Bootstrap.dll"] {
+      if let src = findDLL(named: optionalDLL, in: winuiDirs) {
+        let dst = destinationDir.appendingPathComponent(optionalDLL)
+        if !fm.fileExists(atPath: dst.path) {
+          try? fm.copyItem(at: src, to: dst)
+        }
       }
     }
   }

@@ -1,0 +1,421 @@
+import Foundation
+
+/// High-performance pure-native SwiftUI driver backed by `NativeTreeSession`.
+///
+/// Designed for GPU-composited native widget toolkits (WinUI 3 on Windows,
+/// GTK 4 on Linux):
+/// - Native containers own layout and compositor-thread scrolling.
+/// - `LazyVStack` / `LazyHStack` / `LazyVGrid` / `LazyHGrid` / `List` use
+///   pull-based native recycling (`ItemsRepeater` / `GtkListView`), evaluating
+///   only single visible rows on demand.
+/// - Modifier chains are folded into shallow retained nodes and patched via
+///   field-level `NativePropFields` deltas.
+@MainActor @preconcurrency
+public final class NativeRenderer {
+  public let backend: any NativeNodeBackend
+  private var root: AnyView
+  private let rootPath = ViewPath()
+  private let session = NativeTreeSession()
+  private let evaluations = EvaluationGraph()
+
+  private var isAttached = false
+  private var isRendering = false
+  public var isRenderingNow: Bool { isRendering }
+  private var needsRender = false
+  private var observableWakeupScheduled = false
+  private var dirtySlots: [(listID: NativeNodeID, slotID: UInt64)] = []
+  private var appliedColorScheme: ColorScheme?
+  private var viewportSize: Size?
+
+  public private(set) var lastStats = NativeRenderStats()
+  public var onDidFinishRenderPasses: (() -> Void)?
+
+  public var rootNodeID: NativeNodeID? { session.rootID }
+  public var liveNodeCount: Int { session.liveNodeCount }
+  public func firstNodeID(of kind: NativeNodeKind) -> NativeNodeID? {
+    session.firstNodeID(of: kind)
+  }
+
+  public init(backend: any NativeNodeBackend, root: AnyView) {
+    self.backend = backend
+    self.root = root
+    attach()
+  }
+
+  deinit {
+    StateRegistry.shared.removeObserver(rootPath)
+  }
+
+  private func attach() {
+    guard !isAttached else { return }
+    isAttached = true
+
+    StateRegistry.shared.observe(
+      rootPath,
+      change: { [weak self] in
+        self?.evaluations.invalidateAll()
+        self?.scheduleRender()
+      },
+      stateChange: { [weak self] key in
+        self?.evaluations.invalidate(key)
+        self?.scheduleRender()
+      }
+    )
+
+    evaluations.onObservableChange = { [weak self] in
+      self?.scheduleObservableRender()
+    }
+
+    session.onSlotInvalidated = { [weak self] listID, slotID in
+      self?.scheduleSlotRebind(listID: listID, slotID: slotID)
+    }
+
+    backend.onTap = { [weak self] id in
+      self?.dispatchTap(id)
+    }
+    backend.onHover = { [weak self] id, hovered in
+      self?.dispatchHover(id, hovered: hovered)
+    }
+    backend.onTextChanged = { [weak self] id, text in
+      self?.dispatchTextChanged(id, text: text)
+    }
+    backend.onBoolChanged = { [weak self] id, value in
+      self?.dispatchBoolChanged(id, value: value)
+    }
+    backend.onDoubleChanged = { [weak self] id, value in
+      self?.dispatchDoubleChanged(id, value: value)
+    }
+    backend.onIntChanged = { [weak self] id, value in
+      self?.dispatchIntChanged(id, value: value)
+    }
+    backend.onScrollGeometryChanged = { [weak self] id, offset, contentSize, containerSize in
+      self?.dispatchScrollGeometry(
+        id, offset: offset, contentSize: contentSize, containerSize: containerSize)
+    }
+    backend.onBindVirtualRow = { [weak self] listID, slotID, rowIndex in
+      self?.bindVirtualRow(listID: listID, slotID: slotID, rowIndex: rowIndex)
+    }
+    backend.onRecycleVirtualRow = { [weak self] listID, slotID in
+      self?.recycleVirtualRow(listID: listID, slotID: slotID)
+    }
+    backend.onTeardownVirtualRow = { [weak self] listID, slotID in
+      self?.teardownVirtualRow(listID: listID, slotID: slotID)
+    }
+  }
+
+  public func unmount() {
+    guard isAttached else { return }
+    isAttached = false
+    needsRender = false
+    observableWakeupScheduled = false
+    dirtySlots.removeAll()
+    evaluations.reset()
+    evaluations.onObservableChange = nil
+    session.onSlotInvalidated = nil
+    backend.onTap = nil
+    backend.onHover = nil
+    backend.onTextChanged = nil
+    backend.onBoolChanged = nil
+    backend.onDoubleChanged = nil
+    backend.onIntChanged = nil
+    backend.onScrollGeometryChanged = nil
+    backend.onBindVirtualRow = nil
+    backend.onRecycleVirtualRow = nil
+    backend.onTeardownVirtualRow = nil
+    if let rootID = session.rootID {
+      backend.apply([.remove(id: rootID)])
+    }
+    session.reset()
+    StateRegistry.shared.removeObserver(rootPath)
+  }
+
+  public func mount() {
+    if !isAttached { attach() }
+    renderNow()
+  }
+
+  public func setRoot(_ newRoot: AnyView) {
+    root = newRoot
+    setNeedsRender()
+  }
+
+  public func resize(to size: Size) {
+    if let prev = viewportSize,
+      abs(prev.width - size.width) < 0.5 && abs(prev.height - size.height) < 0.5
+    {
+      return
+    }
+    viewportSize = size
+    setNeedsRender()
+  }
+
+  public func setNeedsRender() {
+    guard isAttached else { return }
+    evaluations.invalidateAll()
+    scheduleRender()
+  }
+
+  public func renderIfNeeded() {
+    guard isAttached, !isRendering else { return }
+    if needsRender {
+      renderNow()
+    } else if !dirtySlots.isEmpty {
+      flushDirtySlots()
+    }
+  }
+
+  // MARK: - Event dispatch
+
+  public func dispatchTap(_ id: NativeNodeID) {
+    guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
+    node.handlers.action?()
+  }
+
+  public func dispatchHover(_ id: NativeNodeID, hovered: Bool) {
+    guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
+    node.handlers.hoverAction?(hovered)
+  }
+
+  public func dispatchTextChanged(_ id: NativeNodeID, text: String) {
+    guard let node = session.node(for: id), node.props.enabled else { return }
+    node.handlers.textAction?(text)
+  }
+
+  public func dispatchBoolChanged(_ id: NativeNodeID, value: Bool) {
+    guard let node = session.node(for: id), node.props.enabled else { return }
+    node.handlers.boolAction?(value)
+  }
+
+  public func dispatchDoubleChanged(_ id: NativeNodeID, value: Double, ended: Bool = true) {
+    guard let node = session.node(for: id), node.props.enabled else { return }
+    node.handlers.doubleAction?(value, ended)
+  }
+
+  public func dispatchIntChanged(_ id: NativeNodeID, value: Int) {
+    guard let node = session.node(for: id), node.props.enabled else { return }
+    node.handlers.intAction?(value)
+  }
+
+  public func dispatchScrollGeometry(
+    _ id: NativeNodeID,
+    offset: Point,
+    contentSize: Size,
+    containerSize: Size
+  ) {
+    guard let node = session.node(for: id), !node.handlers.scrollGeometryHandlers.isEmpty else {
+      return
+    }
+    let insets = node.props.scrollContentInsets
+    let adjOffset = CGPoint(x: offset.x - insets.leading, y: offset.y - insets.top)
+    let adjContent = CGSize(
+      width: max(0, contentSize.width - insets.leading - insets.trailing),
+      height: max(0, contentSize.height - insets.top - insets.bottom)
+    )
+    let geo = ScrollGeometry(
+      contentOffset: adjOffset,
+      contentSize: adjContent,
+      contentInsets: insets,
+      containerSize: CGSize(width: containerSize.width, height: containerSize.height)
+    )
+    for handler in node.handlers.scrollGeometryHandlers {
+      handler(geo)
+    }
+  }
+
+  public func dispatchKeyPress(_ press: KeyPress) -> Bool {
+    session.dispatchKeyPress(press)
+  }
+
+  // MARK: - Pull-based virtual list lifecycle
+
+  @discardableResult
+  public func bindVirtualRow(listID: NativeNodeID, slotID: UInt64, rowIndex: Int) -> NativeNodeID? {
+    var mutations: [NativeMutation] = []
+    var stats = NativeRenderStats()
+    let boundID = session.bindVirtualRow(
+      listID: listID,
+      slotID: slotID,
+      rowIndex: rowIndex,
+      rootPath: rootPath,
+      into: &mutations,
+      stats: &stats
+    )
+    if !mutations.isEmpty {
+      let commitStart = Date.timeIntervalSinceReferenceDate
+      backend.apply(mutations)
+      stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
+      stats.mutationsCount = mutations.count
+    }
+    lastStats = stats
+    return boundID
+  }
+
+  public func recycleVirtualRow(listID: NativeNodeID, slotID: UInt64) {
+    session.recycleVirtualRow(listID: listID, slotID: slotID)
+  }
+
+  public func teardownVirtualRow(listID: NativeNodeID, slotID: UInt64) {
+    var mutations: [NativeMutation] = []
+    var stats = NativeRenderStats()
+    session.teardownVirtualRow(listID: listID, slotID: slotID, into: &mutations, stats: &stats)
+    if !mutations.isEmpty {
+      backend.apply(mutations)
+    }
+  }
+
+  public func activeSlotCount(for listID: NativeNodeID) -> Int {
+    session.activeSlotCount(for: listID)
+  }
+
+  // MARK: - Scheduling & Render pass
+
+  private func scheduleRender() {
+    guard isAttached else { return }
+    needsRender = true
+    if isRendering { return }
+    if !backend.requestRender({ [weak self] in
+      self?.renderIfNeeded()
+    }) {
+      renderIfNeeded()
+    }
+  }
+
+  private func scheduleObservableRender() {
+    guard isAttached else { return }
+    needsRender = true
+    if isRendering || observableWakeupScheduled { return }
+    observableWakeupScheduled = true
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      self.observableWakeupScheduled = false
+      self.renderIfNeeded()
+    }
+  }
+
+  private func scheduleSlotRebind(listID: NativeNodeID, slotID: UInt64) {
+    guard isAttached else { return }
+    if !dirtySlots.contains(where: { $0.listID == listID && $0.slotID == slotID }) {
+      dirtySlots.append((listID, slotID))
+    }
+    if isRendering || observableWakeupScheduled { return }
+    observableWakeupScheduled = true
+    Task { @MainActor [weak self] in
+      guard let self else { return }
+      self.observableWakeupScheduled = false
+      self.renderIfNeeded()
+    }
+  }
+
+  private func flushDirtySlots() {
+    guard isAttached, !isRendering, !dirtySlots.isEmpty else { return }
+    var passes = 0
+    while !dirtySlots.isEmpty && passes < 16 {
+      let pending = dirtySlots
+      dirtySlots.removeAll(keepingCapacity: true)
+      isRendering = true
+      var mutations: [NativeMutation] = []
+      var stats = NativeRenderStats()
+      for item in pending {
+        _ = session.rebindVirtualSlot(
+          listID: item.listID,
+          slotID: item.slotID,
+          rootPath: rootPath,
+          into: &mutations,
+          stats: &stats
+        )
+      }
+      if !mutations.isEmpty {
+        let commitStart = Date.timeIntervalSinceReferenceDate
+        backend.apply(mutations)
+        stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
+        stats.mutationsCount = mutations.count
+      }
+      lastStats = stats
+      isRendering = false
+      passes += 1
+      if needsRender {
+        renderNow()
+        return
+      }
+    }
+  }
+
+  private func renderNow() {
+    guard isAttached, !isRendering else { return }
+    var passes = 0
+    repeat {
+      needsRender = false
+      dirtySlots.removeAll(keepingCapacity: true)
+      isRendering = true
+
+      var stats = NativeRenderStats()
+      var mutations: [NativeMutation] = []
+
+      let savedEnv = EnvironmentValues.current
+      var env = backend.environment
+      env.usesNativeVirtualization = true
+      env.usesNativeScroll = true
+      EnvironmentValues.current = env
+
+      let evalStart = Date.timeIntervalSinceReferenceDate
+      StateRegistry.shared.begin(root: rootPath)
+      LifecycleRegistry.shared.begin(root: rootPath)
+      let savedActiveRoot = LifecycleRegistry.shared.activeRoot
+      LifecycleRegistry.shared.activeRoot = ObjectIdentifier(rootPath)
+      var raw = evaluations.evaluateRoot { _render(root, path: rootPath) }
+      LifecycleRegistry.shared.activeRoot = savedActiveRoot
+      StateRegistry.shared.end(root: rootPath)
+      LifecycleRegistry.shared.commit(root: rootPath)
+      stats.evaluateMs = (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
+
+      let coalesceStart = Date.timeIntervalSinceReferenceDate
+      raw = normalize(raw)
+      resolveEnvironment(&raw)
+      let proposed = viewportSize.map {
+        NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
+      }
+      let coalesced = NativeNodeCoalescer.coalesce(raw, siblingIndex: 0, proposedSize: proposed)
+      stats.coalesceMs = (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
+
+      EnvironmentValues.current = savedEnv
+
+      let recStart = Date.timeIntervalSinceReferenceDate
+      session.commitRoot(coalesced, into: &mutations, stats: &stats)
+      stats.reconcileMs = (Date.timeIntervalSinceReferenceDate - recStart) * 1000
+
+      let scheme = findColorSchemeOverride(in: coalesced)
+      if scheme != appliedColorScheme {
+        appliedColorScheme = scheme
+        backend.setColorScheme(scheme)
+      }
+
+      if !mutations.isEmpty {
+        let commitStart = Date.timeIntervalSinceReferenceDate
+        backend.apply(mutations)
+        stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
+        stats.mutationsCount = mutations.count
+      }
+      for (hostedID, adapter) in session.drainHostedSyncs() {
+        backend.syncHostedView(id: hostedID, adapter: adapter)
+      }
+
+      lastStats = stats
+      isRendering = false
+      passes += 1
+    } while needsRender && passes < 8
+
+    if !dirtySlots.isEmpty {
+      flushDirtySlots()
+    }
+
+    onDidFinishRenderPasses?()
+  }
+
+  private func findColorSchemeOverride(in node: CoalescedNativeNode) -> ColorScheme? {
+    if let cs = node.props.colorSchemeOverride { return cs }
+    for child in node.children {
+      if let cs = findColorSchemeOverride(in: child) { return cs }
+    }
+    return nil
+  }
+}

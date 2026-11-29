@@ -63,6 +63,7 @@ public enum ElementKind: Hashable, CustomStringConvertible {
   case frame, layer, shape, styledButton
   case presentation, grid, zStack, scroll, geometry, customLayout, textField, image, path, gradient
   case hostedView
+  case virtualList
   case text
   case button
   case spacer
@@ -85,6 +86,7 @@ public enum ElementKind: Hashable, CustomStringConvertible {
     case .path: return "Path"
     case .gradient: return "Gradient"
     case .hostedView: return "HostedView"
+    case .virtualList: return "VirtualList"
     case .frame: return "Frame"
     case .layer: return "Layer"
     case .shape: return "Shape"
@@ -199,6 +201,8 @@ public struct NodeProps: Equatable {
   public var imageTemplate = false
   public var path = Path()
   public var gradient: LinearGradient.Data? = nil
+  public var alphaMaskGradient: LinearGradient.Data? = nil
+  public var isGlassSurface = false
   public var accessibilityLabel = "", accessibilityValue = "", accessibilityHidden = false
   public var keyboardShortcut: KeyboardShortcut? = nil
   public var coordinateSpace: AnyHashable? = nil
@@ -262,6 +266,10 @@ public struct NodeProps: Equatable {
   /// Optional semantic control metadata used by native platform hosts (e.g. Android Compose).
   public var semanticControl: SemanticControl? = nil
   public var isLazyPlaceholder: Bool = false
+  /// True when a `.shape` element is a standard box primitive (`Rectangle`, `RoundedRectangle`,
+  /// `Capsule`, `Circle`) that native engines can draw directly as a styled box/border without
+  /// rasterizing or freezing a fixed-size `pathBuilder` geometry.
+  public var isBoxShape: Bool = false
 
   /// Compares only properties that affect visual rendering, ignoring metadata
   /// such as `animationPass`, accessibility labels, tooltips, and focus flags
@@ -434,6 +442,8 @@ public struct Element {
     var tabItemTitle: String? = nil
     var tabItemIcon: String? = nil
     var tabItemContent: AnyView? = nil
+    var virtualListSource: NativeVirtualListSource? = nil
+    var alphaMaskBuilder: ((CGRect) -> LinearGradient.Data?)? = nil
     init() {}
     init(copying other: Extras) {
       horizontalGuides = other.horizontalGuides
@@ -490,6 +500,8 @@ public struct Element {
       tabItemTitle = other.tabItemTitle
       tabItemIcon = other.tabItemIcon
       tabItemContent = other.tabItemContent
+      virtualListSource = other.virtualListSource
+      alphaMaskBuilder = other.alphaMaskBuilder
     }
   }
   private var extras = Extras.empty
@@ -502,6 +514,20 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.horizontalGuides
+    }
+  }
+  package var virtualListSource: NativeVirtualListSource? {
+    get { extras.virtualListSource }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.virtualListSource
+    }
+  }
+  package var alphaMaskBuilder: ((CGRect) -> LinearGradient.Data?)? {
+    get { extras.alphaMaskBuilder }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.alphaMaskBuilder
     }
   }
   var verticalGuides: [VerticalAlignment: (ViewDimensions) -> CGFloat] {
@@ -1018,7 +1044,25 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
   var counterparts = PreviousChildren(previous)
   if element.kind == .layer {
     result.children = element.children.enumerated().map { index, child in
-      normalize(child, previous: counterparts.match(child, at: index))
+      if index == 1, child.kind == .fragment {
+        // An `.overlay` / `.background` ViewBuilder with multiple siblings (e.g. `ForEach`)
+        // stacks them on the Z axis, not vertically like a top-level fragment.
+        var flat: [Element] = []
+        for (ci, sub) in child.children.enumerated() {
+          let norm = normalize(sub, previous: counterparts.match(sub, at: ci))
+          switch norm.kind {
+          case .fragment: flat.append(contentsOf: norm.children)
+          case .empty: break
+          default: flat.append(norm)
+          }
+        }
+        if flat.isEmpty { return Element(kind: .empty) }
+        if flat.count == 1 { return flat[0] }
+        var zp = child.props
+        zp.alignment = element.props.alignment
+        return Element(kind: .zStack, props: zp, children: flat)
+      }
+      return normalize(child, previous: counterparts.match(child, at: index))
     }
     return result
   }
@@ -1160,6 +1204,29 @@ func resolveEnvironment(
       startAngle: grad.startAngle,
       endAngle: grad.endAngle
     )
+  }
+  if let maskGrad = element.props.alphaMaskGradient {
+    element.props.alphaMaskGradient = LinearGradient.Data(
+      kind: maskGrad.kind,
+      colors: maskGrad.colors.map { $0.resolved(in: effectiveScheme) },
+      locations: maskGrad.locations,
+      start: maskGrad.start,
+      end: maskGrad.end,
+      startRadius: maskGrad.startRadius,
+      endRadius: maskGrad.endRadius,
+      startAngle: maskGrad.startAngle,
+      endAngle: maskGrad.endAngle
+    )
+  }
+  if !element.props.shadows.isEmpty {
+    element.props.shadows = element.props.shadows.map {
+      Shadow(
+        color: $0.color.resolved(in: effectiveScheme),
+        radius: $0.radius,
+        x: $0.x,
+        y: $0.y
+      )
+    }
   }
   element.props.enabled = !disabled
   element.props.visible = element.props.visible && inheritedVisible

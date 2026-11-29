@@ -122,15 +122,26 @@ private final class DesktopSceneCoordinator {
   final class ManagedWindow {
     let id: String
     let window: NativeAPI.Window
-    let renderer: Renderer
+    let renderer: Renderer?
+    let nativeRenderer: NativeRenderer?
     let retainBackend: AnyObject
+    let usesGTK4Window: Bool
     var closeListener: ListenerId?
 
-    init(id: String, window: NativeAPI.Window, renderer: Renderer, backend: AnyObject) {
+    init(
+      id: String,
+      window: NativeAPI.Window,
+      renderer: Renderer? = nil,
+      nativeRenderer: NativeRenderer? = nil,
+      backend: AnyObject,
+      usesGTK4Window: Bool = false
+    ) {
       self.id = id
       self.window = window
       self.renderer = renderer
+      self.nativeRenderer = nativeRenderer
       self.retainBackend = backend
+      self.usesGTK4Window = usesGTK4Window
     }
   }
 
@@ -244,6 +255,38 @@ private final class DesktopSceneCoordinator {
     }
 
     #if os(Windows)
+      let requestedBackend = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
+      let preferWinUI3 = requestedBackend == "winui3"
+        || (requestedBackend == nil && WinUIBackend.isAvailable)
+      if preferWinUI3 {
+        if let winuiBackend = WinUIBackend(window: window) {
+          winuiBackend.environmentTransform = { env in
+            env.openWindow = openAction
+            env.dismissWindow = dismissAction
+          }
+          let nativeRenderer = NativeRenderer(backend: winuiBackend, root: rootView)
+          nativeRenderer.mount()
+          window.show()
+          winuiBackend.syncSize()
+          let managed = ManagedWindow(
+            id: key,
+            window: window,
+            nativeRenderer: nativeRenderer,
+            backend: winuiBackend
+          )
+          managed.closeListener = window.addListener { [weak self] event in
+            if case .closed = event {
+              Task { @MainActor in
+                self?.openWindows.removeValue(forKey: key)
+              }
+            }
+          }
+          openWindows[key] = managed
+          return managed
+        } else if requestedBackend == "winui3" {
+          fatalError("CROSS_SWIFTUI_BACKEND=winui3 failed to initialize: \(WinUIBackend.lastError)")
+        }
+      }
       guard let backend = WindowsDrawingBackend(window: window, schedulesUpdates: true) else {
         fatalError("Could not attach the Windows drawing backend")
       }
@@ -253,6 +296,54 @@ private final class DesktopSceneCoordinator {
       }
       let layout = LayoutEngine(textMeasurer: WindowsDrawingBackend.measureText)
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      let requestedBackend = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
+      let preferGTK4 = requestedBackend == "gtk4"
+        || (requestedBackend == nil && GTK4Backend.isAvailable)
+      if preferGTK4 {
+        let resolvedTitle = title.isEmpty ? Self.defaultWindowTitle() : title
+        if let gtk4Backend = GTK4Backend(
+          window: window,
+          title: resolvedTitle,
+          size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
+          frameless: false
+        ) {
+          gtk4Backend.environmentTransform = { env in
+            env.openWindow = openAction
+            env.dismissWindow = dismissAction
+          }
+          let nativeRenderer = NativeRenderer(backend: gtk4Backend, root: rootView)
+          gtk4Backend.onResize = { [weak nativeRenderer] size in
+            nativeRenderer?.resize(to: size)
+          }
+          gtk4Backend.onPreKeyDown = { [weak nativeRenderer] keyval, modifiers in
+            guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
+              return false
+            }
+            return nativeRenderer?.dispatchKeyPress(press) ?? false
+          }
+          nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
+          nativeRenderer.mount()
+          gtk4Backend.show()
+          let managed = ManagedWindow(
+            id: key,
+            window: window,
+            nativeRenderer: nativeRenderer,
+            backend: gtk4Backend,
+            usesGTK4Window: true
+          )
+          gtk4Backend.onClose = { [weak self, weak nativeRenderer] in
+            nativeRenderer?.unmount()
+            self?.openWindows.removeValue(forKey: key)
+            if self?.openWindows.isEmpty == true {
+              NativeAPI.Application.shared.quit(0)
+            }
+          }
+          openWindows[key] = managed
+          return managed
+        } else if requestedBackend == "gtk4" {
+          fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
+        }
+      }
       guard let backend = LinuxDrawingBackend(window: window) else {
         fatalError("Could not attach the Linux drawing backend")
       }
@@ -558,9 +649,10 @@ public func runApp<A: App>(_ app: A) {
           g_application_set_application_id(gtkApplication, candidate)
         }
         let flags = g_application_get_flags(gtkApplication)
+        // G_APPLICATION_NON_UNIQUE == (1 << 5) across all GLib versions.
         g_application_set_flags(
           gtkApplication,
-          GApplicationFlags(rawValue: flags.rawValue | G_APPLICATION_NON_UNIQUE.rawValue)
+          GApplicationFlags(rawValue: flags.rawValue | (1 << 5))
         )
       }
     }
@@ -601,7 +693,11 @@ public func runApp<A: App>(_ app: A) {
     NSApplication.shared.finishLaunching()
     UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
     withExtendedLifetime((coordinator, primary, menuHosts)) {
-      _ = application.runWithWindow(primary.window)
+      if primary.usesGTK4Window {
+        _ = application.run()
+      } else {
+        _ = application.runWithWindow(primary.window)
+      }
     }
     UIApplication.shared._notifyWillTerminate()
     return
@@ -618,6 +714,67 @@ public func runApp<A: App>(_ app: A) {
   UIApplication.shared._notifyWillTerminate()
   #endif
 }
+
+#if os(Linux) && !CROSS_SWIFTUI_HARMONY
+  internal func gtk4KeyPress(forKeyval keyval: UInt32, modifiers: EventModifiers) -> KeyPress? {
+    let key: KeyEquivalent
+    let chars: String
+    switch keyval {
+    case 0xFF0D, 0xFF8D: key = .return; chars = "\r"
+    case 0xFF1B: key = .escape; chars = "\u{1B}"
+    case 0xFF09, 0xFE20: key = .tab; chars = "\t"
+    case 0x0020: key = .space; chars = " "
+    case 0xFF08: key = .delete; chars = "\u{7F}"
+    case 0xFFFF: key = .deleteForward; chars = "\u{F728}"
+    case 0xFF52: key = .upArrow; chars = "\u{F700}"
+    case 0xFF54: key = .downArrow; chars = "\u{F701}"
+    case 0xFF51: key = .leftArrow; chars = "\u{F702}"
+    case 0xFF53: key = .rightArrow; chars = "\u{F703}"
+    case 0xFF50: key = .home; chars = "\u{F729}"
+    case 0xFF57: key = .end; chars = "\u{F72B}"
+    case 0xFF55: key = .pageUp; chars = "\u{F72C}"
+    case 0xFF56: key = .pageDown; chars = "\u{F72D}"
+    default:
+      if keyval >= 0x20 && keyval <= 0x7E, let scalar = UnicodeScalar(keyval) {
+        let s = String(scalar).lowercased()
+        guard let ch = s.first else { return nil }
+        key = KeyEquivalent(ch)
+        chars = s
+      } else {
+        return nil
+      }
+    }
+    return KeyPress(key: key, characters: chars, modifiers: modifiers)
+  }
+
+  internal func gtk4KeyvalToWin32VK(_ keyval: UInt32) -> Int {
+    switch keyval {
+    case 0xFF0D, 0xFF8D: return 0x0D
+    case 0xFF1B: return 0x1B
+    case 0xFF09, 0xFE20: return 0x09
+    case 0x0020: return 0x20
+    case 0xFF08: return 0x08
+    case 0xFFFF: return 0x2E
+    case 0xFF52: return 0x26
+    case 0xFF54: return 0x28
+    case 0xFF51: return 0x25
+    case 0xFF53: return 0x27
+    case 0xFF50: return 0x24
+    case 0xFF57: return 0x23
+    case 0xFF55: return 0x21
+    case 0xFF56: return 0x22
+    case 0x002C: return 0xBC
+    case 0x002E: return 0xBE
+    case 0x002D: return 0xBD
+    case 0x003D: return 0xBB
+    default:
+      if keyval >= 0x30 && keyval <= 0x39 { return Int(keyval) }
+      if keyval >= 0x41 && keyval <= 0x5A { return Int(keyval) }
+      if keyval >= 0x61 && keyval <= 0x7A { return Int(keyval - 0x20) }
+      return 0
+    }
+  }
+#endif
 
 private func startSmokeTimer() {
   DispatchQueue.main.asyncAfter(deadline: .now() + 3) {

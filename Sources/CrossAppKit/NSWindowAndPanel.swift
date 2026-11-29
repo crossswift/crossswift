@@ -731,7 +731,7 @@ open class NSWindow: NSResponder {
   private weak var previousKeyWindow: NSWindow?
   private var didNotifyWillClose = false
   #if os(Windows)
-    private static let transparentEnvelopeBleed: Double = 6.0
+    private static let transparentEnvelopeBleed: Double = 24.0
     private var nativeEnvelopeTopLeft: (x: Double, y: Double, width: Double, height: Double)?
     public private(set) var nativeContentOffset: NSPoint = .zero
   #endif
@@ -750,8 +750,10 @@ open class NSWindow: NSResponder {
 
   /// Hook invoked whenever `contentView` is assigned or resized so `NSHostingView` attaches cleanly.
   public var onContentViewChanged: ((NSView?) -> Void)?
-  /// Hook invoked when the window orders to the front (used by surface-hosted backends like HarmonyOS).
+  /// Hook invoked when the window orders to the front (used by surface-hosted backends like HarmonyOS and GTK 4).
   public var onDidOrderFront: (() -> Void)?
+  /// Hook invoked when the window orders out (used by externally-hosted surfaces such as GTK 4).
+  public var onDidOrderOut: (() -> Void)?
   #if CROSS_SWIFTUI_HARMONY
     internal var _harmonyAssignedSurfaceId: Int?
     public var harmonySurfaceId: Int {
@@ -1677,6 +1679,7 @@ open class NSWindow: NSResponder {
     #elseif !os(macOS)
       nativeWindow?.hide()
     #endif
+    onDidOrderOut?()
     if let target = restoreTarget {
       target.makeKey()
     }
@@ -2201,6 +2204,7 @@ open class NSSplitViewController: NSViewController {
   }
 }
 
+@MainActor
 public protocol NSToolbarDelegate: NSObjectProtocol {
   func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier]
   func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier]
@@ -2327,6 +2331,7 @@ open class NSToolbar: NSObject, @unchecked Sendable {
     super.init()
   }
 
+  @MainActor
   public func populateFromDelegateIfNeeded() {
     guard items.isEmpty, let delegate else { return }
     let ids = delegate.toolbarDefaultItemIdentifiers(self)
@@ -2339,6 +2344,7 @@ open class NSToolbar: NSObject, @unchecked Sendable {
     items = built
   }
 
+  @MainActor
   public func insertItem(withItemIdentifier itemIdentifier: NSToolbarItem.Identifier, at index: Int) {
     let item = delegate?.toolbar(self, itemForItemIdentifier: itemIdentifier, willBeInsertedIntoToolbar: true)
       ?? NSToolbarItem(itemIdentifier: itemIdentifier)

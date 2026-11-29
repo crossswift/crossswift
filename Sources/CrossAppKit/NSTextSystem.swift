@@ -122,7 +122,7 @@ open class NSTextStorage: NSMutableAttributedString {
     }
   #endif
 
-  public override init(string str: String) {
+  public override init(string str: String = "") {
     #if os(macOS)
       super.init()
     #else

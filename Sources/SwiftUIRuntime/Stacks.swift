@@ -33,8 +33,16 @@ extension EnvironmentValues {
 extension VStack: _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
     let saved = EnvironmentValues.current.enclosingStackAxis
+    let savedLazyCtx = EnvironmentValues.current.lazyContainerContext
+    let savedLazyKey = EnvironmentValues.current.lazyStackKey
     EnvironmentValues.current.enclosingStackAxis = .vertical
-    defer { EnvironmentValues.current.enclosingStackAxis = saved }
+    EnvironmentValues.current.lazyContainerContext = nil
+    EnvironmentValues.current.lazyStackKey = nil
+    defer {
+      EnvironmentValues.current.enclosingStackAxis = saved
+      EnvironmentValues.current.lazyContainerContext = savedLazyCtx
+      EnvironmentValues.current.lazyStackKey = savedLazyKey
+    }
     let contentElement = _render(content, path: path)
     var props = NodeProps()
     props.spacing = spacing
@@ -71,8 +79,16 @@ public struct HStack<Content: View>: View {
 extension HStack: _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
     let saved = EnvironmentValues.current.enclosingStackAxis
+    let savedLazyCtx = EnvironmentValues.current.lazyContainerContext
+    let savedLazyKey = EnvironmentValues.current.lazyStackKey
     EnvironmentValues.current.enclosingStackAxis = .horizontal
-    defer { EnvironmentValues.current.enclosingStackAxis = saved }
+    EnvironmentValues.current.lazyContainerContext = nil
+    EnvironmentValues.current.lazyStackKey = nil
+    defer {
+      EnvironmentValues.current.enclosingStackAxis = saved
+      EnvironmentValues.current.lazyContainerContext = savedLazyCtx
+      EnvironmentValues.current.lazyStackKey = savedLazyKey
+    }
     let contentElement = _render(content, path: path)
     var props = NodeProps()
     props.spacing = spacing

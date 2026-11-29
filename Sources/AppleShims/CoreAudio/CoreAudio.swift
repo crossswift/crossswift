@@ -2,7 +2,7 @@ import Foundation
 import CoreFoundation
 
 #if !os(macOS)
-  public let noErr: Int32 = 0
+  @_exported import Carbon
   public typealias AudioObjectID = UInt32
   public typealias AudioDeviceID = AudioObjectID
   public typealias AudioObjectPropertySelector = UInt32

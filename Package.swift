@@ -136,6 +136,10 @@ if buildDesktopNative {
 
   targets.append(
     .target(
+      name: "CSwiftUIWinUI",
+      publicHeadersPath: "include"))
+  targets.append(
+    .target(
       name: "CSwiftUIWindows", dependencies: [.product(name: "CNativeAPI", package: "NativeAPI")],
       publicHeadersPath: "include",
       linkerSettings: [
@@ -160,11 +164,18 @@ if buildDesktopNative {
         "CrossUIKit",
       ]))
 }
-let drawingDependencies: [Target.Dependency] = ["CSwiftUIWindows"]
+let drawingDependencies: [Target.Dependency] = ["CSwiftUIWindows", "CSwiftUIWinUI"]
 #elseif !os(macOS)
-let drawingDependencies: [Target.Dependency] = []
 #if os(Linux)
+let drawingDependencies: [Target.Dependency] = ["CSwiftUIGTK4"]
 if buildDesktopNative {
+  targets.append(
+    .target(
+      name: "CSwiftUIGTK4",
+      publicHeadersPath: "include",
+      linkerSettings: [.linkedLibrary("dl")]
+    )
+  )
   targets.append(
     .target(
       name: "SQLite3",
@@ -174,7 +185,20 @@ if buildDesktopNative {
   )
   products.append(.library(name: "SQLite3", targets: ["SQLite3"]))
   targets.append(.testTarget(name: "LinuxDrawingTests", dependencies: ["CrossSwiftUI"]))
+  targets.append(
+    .testTarget(
+      name: "CrossSwiftUITests",
+      dependencies: [
+        "CrossAppKit",
+        "CrossSwiftUI",
+        "SwiftUIRuntime",
+        .product(name: "NativeAPI", package: "NativeAPI"),
+      ]
+    )
+  )
 }
+#else
+let drawingDependencies: [Target.Dependency] = []
 #endif
 #endif
 
@@ -283,8 +307,8 @@ if buildDesktopNative {
     .target(name: "AVFoundation", dependencies: ["CoreGraphics", "CrossAppKit", "CoreMedia"], path: "Sources/AppleShims/AVFoundation"),
     .target(name: "AVKit", dependencies: ["CrossAppKit", "CrossUIKit", "AVFoundation"], path: "Sources/AppleShims/AVKit"),
     .target(name: "QuartzCore", dependencies: ["CrossAppKit", "CoreGraphics"], path: "Sources/AppleShims/QuartzCore"),
-    .target(name: "CoreAudio", dependencies: ["CoreFoundation"], path: "Sources/AppleShims/CoreAudio"),
-    .target(name: "AudioToolbox", path: "Sources/AppleShims/AudioToolbox"),
+    .target(name: "CoreAudio", dependencies: ["CoreFoundation", "Carbon"], path: "Sources/AppleShims/CoreAudio"),
+    .target(name: "AudioToolbox", dependencies: ["Carbon"], path: "Sources/AppleShims/AudioToolbox"),
     .target(name: "CoreMedia", dependencies: ["CoreFoundation", "AudioToolbox"], path: "Sources/AppleShims/CoreMedia"),
     .target(name: "CoreServices", dependencies: ["CoreFoundation", "Carbon"], path: "Sources/AppleShims/CoreServices"),
     .target(name: "CoreText", dependencies: ["CoreFoundation", "CoreGraphics", "CrossAppKit"], path: "Sources/AppleShims/CoreText"),

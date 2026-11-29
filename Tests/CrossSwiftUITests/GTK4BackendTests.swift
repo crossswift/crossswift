@@ -1,0 +1,257 @@
+#if os(Linux)
+import CrossAppKit
+import CrossSwiftUI
+import Foundation
+import NativeAPI
+import SwiftUIRuntime
+import XCTest
+
+final class GTK4BackendTests: XCTestCase {
+  func testGTK4BackendMountsCounterAndUpdatesStateDelta() throws {
+    try MainActor.assumeIsolated {
+      guard GTK4Backend.isAvailable else {
+        throw XCTSkip("GTK 4 host not built; run scripts/build-gtk4.sh to enable GTK 4 tests")
+      }
+      guard let backend = GTK4Backend(
+        window: nil,
+        title: "GTK4 Counter Probe",
+        size: SwiftUIRuntime.Size(width: 480, height: 320)
+      ) else {
+        throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
+      }
+
+      struct CounterProbeView: SwiftUIRuntime.View {
+        @State private var count = 0
+        var body: some SwiftUIRuntime.View {
+          VStack(spacing: 12) {
+            Text("Count: \(count)")
+              .font(.system(size: 18, weight: .semibold))
+            Button("Increment") {
+              count += 1
+            }
+          }
+          .padding(16)
+        }
+      }
+
+      let renderer = NativeRenderer(backend: backend, root: AnyView(CounterProbeView()))
+      renderer.mount()
+      backend.show()
+      XCTAssertTrue(backend.sync(settleFrames: 1, timeoutMs: 2000))
+      defer { renderer.unmount() }
+
+      XCTAssertNotNil(renderer.rootNodeID)
+      XCTAssertEqual(renderer.liveNodeCount, 3, "VStack + Text + Button should coalesce to 3 native GTK 4 nodes")
+
+      let buttonID = try XCTUnwrap(renderer.firstNodeID(of: .button))
+      renderer.dispatchTap(buttonID)
+      renderer.renderIfNeeded()
+      XCTAssertTrue(backend.sync(settleFrames: 1, timeoutMs: 2000))
+
+      XCTAssertEqual(renderer.lastStats.createdCount, 0, "Counter increment must not recreate GTK 4 widgets")
+      XCTAssertEqual(renderer.lastStats.removedCount, 0, "Counter increment must not destroy GTK 4 widgets")
+      XCTAssertEqual(renderer.lastStats.updatedCount, 1, "Only the Text label should receive a delta update")
+    }
+  }
+
+  func testGTK4BackendMountsControlsGradientsAndSFSymbolPaths() throws {
+    try MainActor.assumeIsolated {
+      guard GTK4Backend.isAvailable else {
+        throw XCTSkip("GTK 4 host not built; run scripts/build-gtk4.sh to enable GTK 4 tests")
+      }
+      guard let backend = GTK4Backend(
+        window: nil,
+        title: "GTK4 Controls Probe",
+        size: SwiftUIRuntime.Size(width: 640, height: 480)
+      ) else {
+        throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
+      }
+
+      struct ControlsProbeView: SwiftUIRuntime.View {
+        @State private var toggleOn = true
+        @State private var sliderVal = 0.4
+        @State private var text = "Hello GTK 4"
+        @State private var secret = ""
+        @State private var choice = 1
+
+        var body: some SwiftUIRuntime.View {
+          VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+              Image(systemName: "sparkles")
+                .foregroundStyle(Color.blue)
+                .frame(width: 20, height: 20)
+              Text("Pure Native GTK 4")
+                .font(.system(size: 16, weight: .bold))
+            }
+            TextField("Type here", text: $text)
+            SecureField("Password", text: $secret)
+            Toggle("Dark Mode", isOn: $toggleOn)
+            Slider(value: $sliderVal, in: 0...1)
+            ProgressView(value: 0.65)
+            ProgressView()
+            Picker("Theme", selection: $choice) {
+              Text("Light").tag(0)
+              Text("Dark").tag(1)
+            }
+            LinearGradient(colors: [.blue, .purple], startPoint: .leading, endPoint: .trailing)
+              .frame(width: 200, height: 24)
+              .cornerRadius(8)
+          }
+          .padding(16)
+        }
+      }
+
+      let renderer = NativeRenderer(backend: backend, root: AnyView(ControlsProbeView()))
+      renderer.mount()
+      backend.setColorScheme(.dark)
+      backend.show()
+      XCTAssertTrue(backend.sync(settleFrames: 2, timeoutMs: 2000))
+      defer { renderer.unmount() }
+
+      XCTAssertNotNil(renderer.firstNodeID(of: .path))
+      XCTAssertNotNil(renderer.firstNodeID(of: .textField))
+      XCTAssertNotNil(renderer.firstNodeID(of: .toggle))
+      XCTAssertNotNil(renderer.firstNodeID(of: .slider))
+      XCTAssertNotNil(renderer.firstNodeID(of: .progress))
+      XCTAssertNotNil(renderer.firstNodeID(of: .picker))
+      XCTAssertNotNil(renderer.firstNodeID(of: .gradient))
+    }
+  }
+
+  func testGTK4BackendTenThousandRowVirtualListAndScrollBenchmark() throws {
+    try MainActor.assumeIsolated {
+      guard GTK4Backend.isAvailable else {
+        throw XCTSkip("GTK 4 host not built; run scripts/build-gtk4.sh to enable GTK 4 tests")
+      }
+      guard let backend = GTK4Backend(
+        window: nil,
+        title: "GTK4 10k VirtualList Benchmark",
+        size: SwiftUIRuntime.Size(width: 640, height: 480)
+      ) else {
+        throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
+      }
+
+      var evaluatedRows = 0
+
+      struct ProbeView: SwiftUIRuntime.View {
+        let onRowEval: () -> Void
+        @State private var count = 0
+        @State private var enabled = true
+
+        var body: some SwiftUIRuntime.View {
+          VStack(spacing: 8) {
+            HStack(spacing: 8) {
+              Text("Count: \(count)")
+              Button("Increment") { count += 1 }
+              Toggle("Active", isOn: $enabled)
+            }
+            ScrollView {
+              LazyVStack(spacing: 4) {
+                ForEach(0..<10_000, id: \.self) { index in
+                  RowItem(index: index, onEval: onRowEval)
+                }
+              }
+            }
+          }
+          .padding(12)
+        }
+      }
+
+      struct RowItem: SwiftUIRuntime.View {
+        let index: Int
+        let onEval: () -> Void
+        var body: some SwiftUIRuntime.View {
+          let _ = onEval()
+          return HStack(spacing: 8) {
+            Text("Item #\(index)")
+            Spacer()
+            Text("Value \(index)")
+          }
+          .padding(6)
+        }
+      }
+
+      let renderer = NativeRenderer(
+        backend: backend,
+        root: AnyView(ProbeView { evaluatedRows += 1 })
+      )
+      renderer.mount()
+      backend.show()
+
+      // Wait for GTK 4's real GtkListView + GtkSignalListItemFactory full viewport realization pass.
+      for _ in 0..<5 {
+        _ = backend.sync(settleFrames: 2, timeoutMs: 2000)
+        if evaluatedRows >= 5 { break }
+      }
+
+      defer {
+        renderer.unmount()
+      }
+
+      print("[GTK4BackendTests] 10,000-row virtual list initial evaluatedRows=\(evaluatedRows) liveNodes=\(renderer.liveNodeCount)")
+      XCTAssertGreaterThan(evaluatedRows, 0, "GTK 4 GtkListView must bind visible viewport rows")
+      XCTAssertLessThan(evaluatedRows, 250, "GTK 4 GtkListView must virtualize 10,000 rows in O(viewport)")
+      XCTAssertNotNil(renderer.rootNodeID)
+
+      // Scroll 100 steps across 18,000px (~500+ rows) of the 10,000-row list on real GTK 4
+      // GtkScrolledWindow + GtkListView and measure per-step processing latency plus slot recycling.
+      let scrollID = try XCTUnwrap(renderer.firstNodeID(of: .scrollView))
+      var stepTimesMs: [Double] = []
+      let beforeScrollEvals = evaluatedRows
+      for step in 1...100 {
+        let t0 = Date.timeIntervalSinceReferenceDate
+        backend.scrollToOffset(scrollNodeID: scrollID, x: 0, y: Double(step * 180), animated: false)
+        _ = backend.sync(settleFrames: 0, timeoutMs: 1000)
+        let dt = (Date.timeIntervalSinceReferenceDate - t0) * 1000.0
+        stepTimesMs.append(dt)
+      }
+      _ = backend.sync(settleFrames: 1, timeoutMs: 2000)
+      stepTimesMs.sort()
+      let p50 = stepTimesMs[stepTimesMs.count / 2]
+      let p95 = stepTimesMs[Int(Double(stepTimesMs.count) * 0.95)]
+      let maxMs = stepTimesMs.last ?? 0
+      print(String(
+        format: "[GTK4BackendTests] 100-step 10k-row scroll: p50=%.2fms p95=%.2fms max=%.2fms evalDelta=%d liveNodes=%d activeSlots=%d",
+        p50, p95, maxMs, evaluatedRows - beforeScrollEvals, renderer.liveNodeCount,
+        renderer.firstNodeID(of: .virtualList).map { renderer.activeSlotCount(for: $0) } ?? 0
+      ))
+      XCTAssertLessThan(renderer.liveNodeCount, 900, "Recycled GTK 4 GtkListView row pool must keep live node count O(viewport) vs 10,000 rows")
+    }
+  }
+
+  func testGTK4NSHostingViewOrderFrontAndOrderOutLifecycle() throws {
+    try MainActor.assumeIsolated {
+      guard GTK4Backend.isAvailable else {
+        throw XCTSkip("GTK 4 host not built: \(GTK4Backend.lastError)")
+      }
+      // Verify standard AppKit order: attach NSHostingView BEFORE makeKeyAndOrderFront,
+      // then toggle orderOut / close cleanly without leaking a visible GTK 3 window.
+      let window = NSWindow(
+        contentRect: NSRect(x: 0, y: 0, width: 420, height: 300),
+        styleMask: [.titled, .closable, .resizable],
+        backing: .buffered,
+        defer: false
+      )
+      window.title = "Deferred OrderFront GTK4"
+      let hosting = NSHostingView(
+        rootView: VStack(spacing: 8) {
+          Text("Deferred AppKit Window")
+          Button("OK") {}
+        }.padding(12)
+      )
+      window.contentView = hosting
+      XCTAssertFalse(window.isVisible)
+      XCTAssertNotNil(window.onDidOrderFront, "GTK 4 NSHostingView must hook NSWindow.onDidOrderFront")
+      XCTAssertNotNil(window.onDidOrderOut, "GTK 4 NSHostingView must hook NSWindow.onDidOrderOut")
+
+      window.makeKeyAndOrderFront(nil)
+      XCTAssertTrue(window.isVisible)
+
+      window.orderOut(nil)
+      XCTAssertFalse(window.isVisible)
+
+      window.close()
+    }
+  }
+}
+#endif

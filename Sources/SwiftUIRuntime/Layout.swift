@@ -514,6 +514,8 @@ public struct LayoutEngine {
       } else {
         size = Size(width: Double(offer.width ?? 0), height: Double(offer.height ?? 0))
       }
+    case .virtualList:
+      size = Size(width: Double(offer.width ?? 0), height: Double(offer.height ?? 0))
     case .padding:
       let child = ProposedViewSize(
         width: offer.width.map { max(0, $0 - p.padding.horizontal) },
@@ -705,7 +707,7 @@ public struct LayoutEngine {
       let cross = measuredChildren.map { horizontal ? $0.height : $0.width }.max() ?? 0
       size = horizontal ? Size(width: main, height: cross) : Size(width: cross, height: main)
     case .shape, .path, .gradient: size = Size(width: offer.width ?? 0, height: offer.height ?? 0)
-    case .spacer, .empty: break
+    case .spacer, .empty, .virtualList: break
     }
     if p.fillWidth, let width = offer.width, width.isFinite { size.width = width }
     if p.fillHeight, let height = offer.height, height.isFinite { size.height = height }
@@ -854,6 +856,8 @@ public struct LayoutEngine {
         let expanded = measureFn(ProposedViewSize(width: nil, height: probe))
         return expanded.height > ideal.height + 0.5
       }
+    case .virtualList:
+      return true
     case .container(let axis):
       if (axis == .horizontal) == horizontal {
         return e.children.contains { $0.kind == .spacer || fills($0, horizontal: horizontal) }

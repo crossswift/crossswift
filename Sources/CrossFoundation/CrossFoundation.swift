@@ -24,6 +24,7 @@ import Carbon
   import SwiftUIRuntime
 
   public typealias LocalizedStringResource = SwiftUIRuntime.LocalizedStringResource
+  public typealias NSItemProvider = SwiftUIRuntime.NSItemProvider
 
   // MARK: - DateFormatter.FormattingContext
 

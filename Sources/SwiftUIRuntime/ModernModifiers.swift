@@ -683,6 +683,12 @@ extension View {
     }
   }
 
+  func _glassSurface() -> some View {
+    TransformView(content: self) { el in
+      el.props.isGlassSurface = true
+    }
+  }
+
   public func glassEffect<S: Shape>(
     _ glass: Glass = .regular,
     in shape: S = Capsule(),
@@ -716,7 +722,7 @@ extension View {
               shape.fill(fill)
                 ._backdropBlur(radius: blurRadius)
             }
-            .overlay { shape.strokeBorder(border, lineWidth: 1) }
+            .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
             .shadow(color: shadowColor, radius: 14, x: 0, y: 4)
         )
       }
@@ -726,21 +732,21 @@ extension View {
             shape.fill(fill)
               ._backdropBlur(radius: blurRadius)
           }
-          .overlay { shape.strokeBorder(border, lineWidth: 1) }
+          .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
       )
     #else
       let fill = Color { scheme in
         if let tint = glass.tintColor {
           let r = tint.resolved(in: scheme)
-          return (r.red, r.green, r.blue, max(0.18, r.opacity * 0.35))
+          return (r.red, r.green, r.blue, max(0.24, r.opacity * 0.45))
         }
         if glass.variant == .clear {
-          return scheme == .dark ? (1.0, 1.0, 1.0, 0.05) : (1.0, 1.0, 1.0, 0.35)
+          return scheme == .dark ? (1.0, 1.0, 1.0, 0.06) : (1.0, 1.0, 1.0, 0.42)
         }
-        return scheme == .dark ? (0.15, 0.15, 0.17, 0.94) : (0.96, 0.96, 0.98, 0.95)
+        return scheme == .dark ? (0.15, 0.15, 0.17, 0.82) : (0.935, 0.935, 0.955, 0.85)
       }
       let border = Color { scheme in
-        scheme == .dark ? (1.0, 1.0, 1.0, 0.14) : (0.0, 0.0, 0.0, 0.10)
+        scheme == .dark ? (1.0, 1.0, 1.0, 0.16) : (0.0, 0.0, 0.0, 0.18)
       }
       #if CROSS_SWIFTUI_HARMONY
         if shape.cornerRadius > 0 {
@@ -750,24 +756,64 @@ extension View {
           return AnyView(
             self
               .background(fill, in: shape)
-              .overlay { shape.strokeBorder(border, lineWidth: 1) }
+              .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
               .shadow(color: shadowColor, radius: 14, x: 0, y: 4)
           )
         }
         return AnyView(
           self
             .background(fill, in: shape)
-            .overlay { shape.strokeBorder(border, lineWidth: 1) }
+            .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
         )
       #else
+        let inferredRadius = Self.inferCornerRadius(of: shape)
+        if inferredRadius > 0 {
+          let shadowColor = Color { scheme in
+            scheme == .dark ? (0.0, 0.0, 0.0, 0.46) : (0.0, 0.0, 0.0, 0.15)
+          }
+          return AnyView(
+            self
+              .background {
+                shape.fill(fill)
+                  ._glassSurface()
+              }
+              .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
+              .shadow(color: shadowColor, radius: 18, x: 0, y: 6)
+          )
+        }
         return AnyView(
           self
-            .background(fill, in: shape)
-            .overlay { shape.strokeBorder(border, lineWidth: 1) }
+            .background {
+              shape.fill(fill)
+                ._glassSurface()
+            }
+            .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
         )
       #endif
     #endif
   }
+
+  internal static func inferCornerRadius<S: Shape>(of shape: S) -> Double {
+    _inferShapeCornerRadius(shape)
+  }
+}
+
+internal func _inferShapeCornerRadius<S: Shape>(_ shape: S) -> Double {
+  let direct = Double(shape.cornerRadius)
+  if direct > 0 { return direct }
+  let p = shape.path(in: CGRect(x: 0, y: 0, width: 100, height: 100))
+  let cmds = p.commands
+  // Detect MoveTo(r, 0), LineTo(100 - r, 0) emitted by rounded-rect shapes such as SurfaceShape.
+  if cmds.count >= 6, Int(cmds[0]) == 0, Int(cmds[3]) == 1 {
+    let x0 = cmds[1], y0 = cmds[2], x1 = cmds[4], y1 = cmds[5]
+    if abs(y0) < 0.5 && abs(y1) < 0.5 && x0 > 0.5 && x0 <= 50.0 && abs((100.0 - x1) - x0) < 6.0 {
+      return x0
+    }
+  }
+  return 0
+}
+
+extension View {
 
   public func glassEffectID(_ id: (some Hashable)?, in namespace: Namespace.ID) -> some View {
     self
@@ -1743,6 +1789,19 @@ private struct MaskView<Content: View, Mask: View>: View, _PrimitiveView {
     var cachedPath = Path()
   }
 
+  private static func extractAlphaMaskGradient(_ node: Element) -> LinearGradient.Data? {
+    guard node.props.visible else { return nil }
+    if node.kind == .gradient, let grad = node.props.gradient, grad.kind == .linear {
+      return grad
+    }
+    for child in node.children {
+      if let found = extractAlphaMaskGradient(child) {
+        return found
+      }
+    }
+    return nil
+  }
+
   func _makeElement(path: ViewPath) -> Element {
     let saved = EnvironmentValues.current
     var base = _render(content, path: path.appending(index: 0))
@@ -1753,6 +1812,7 @@ private struct MaskView<Content: View, Mask: View>: View, _PrimitiveView {
     EnvironmentValues.current = saved
     resolveEnvironment(
       &maskTemplate,
+      colorScheme: saved.colorScheme,
       inheritedForeground: saved.foregroundColor ?? .white,
       inheritedDisabled: !saved.isEnabled,
       inheritedOpacity: 1.0,
@@ -1764,6 +1824,39 @@ private struct MaskView<Content: View, Mask: View>: View, _PrimitiveView {
     let probeSize = CGSize(width: 100, height: 100)
     var probeCopy = maskTemplate
     LayoutEngine().layout(root: &probeCopy, in: Size(width: probeSize.width, height: probeSize.height))
+    if Self.extractAlphaMaskGradient(probeCopy) != nil {
+      let scheme = saved.colorScheme
+      base.alphaMaskBuilder = { [maskTemplate] bounds in
+        guard bounds.width > 0.5, bounds.height > 0.5 else { return nil }
+        var copy = maskTemplate
+        LayoutEngine().layout(root: &copy, in: Size(width: bounds.width, height: bounds.height))
+        guard let grad = Self.extractAlphaMaskGradient(copy) else { return nil }
+        let resolvedColors = grad.colors.map { $0.resolved(in: scheme) }
+        // Fully opaque single/multi-stop masks are a no-op (e.g. non-scrolling EdgeDissolveMask).
+        if resolvedColors.allSatisfy({ $0.opacity >= 0.999 }) { return nil }
+        return LinearGradient.Data(
+          kind: grad.kind,
+          colors: resolvedColors,
+          locations: grad.locations,
+          start: grad.start,
+          end: grad.end,
+          startRadius: grad.startRadius,
+          endRadius: grad.endRadius,
+          startAngle: grad.startAngle,
+          endAngle: grad.endAngle
+        )
+      }
+      base.props.clipped = true
+      return base
+    }
+    if maskTemplate.kind == .shape,
+      maskTemplate.props.borderWidth > 0,
+      (maskTemplate.props.background == nil || maskTemplate.props.background!.opacity == 0)
+    {
+      // Pure stroke-border masks (e.g. `selectedHalo.mask(shape.strokeBorder(lineWidth: 2))`)
+      // only tint a hairline stroke, never filling the interior over the underlying view.
+      return Element(kind: .empty)
+    }
     var probePath = Path()
     Self.collectMaskPaths(probeCopy, parentOpacity: 1.0, into: &probePath)
     if probePath == Path(CGRect(origin: .zero, size: probeSize)) {
@@ -1865,7 +1958,7 @@ extension View {
   }
 
   public func symbolRenderingMode(_ mode: SymbolRenderingMode?) -> some View {
-    self
+    environment(\.symbolRenderingMode, mode)
   }
 
   public func symbolVariant(_ variant: SymbolVariants) -> some View {
@@ -2203,7 +2296,17 @@ extension View {
 }
 
 #if !(os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
-  open class NSItemProvider: NSObject, @unchecked Sendable {}
+  open class NSItemProvider: NSObject, @unchecked Sendable {
+    public var fileURL: URL?
+    public override init() {
+      super.init()
+    }
+    public convenience init?(contentsOf fileURL: URL?) {
+      guard let fileURL else { return nil }
+      self.init()
+      self.fileURL = fileURL
+    }
+  }
 #endif
 
 // MARK: - Additional Environment Values (DismissAction, ControlActiveState, DisplayScale, etc.)
