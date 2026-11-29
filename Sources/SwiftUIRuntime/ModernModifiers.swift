@@ -133,6 +133,7 @@ private struct OnScrollGeometryChangeView<Content: View, T: Equatable>: View, _P
         actionFn(next, next)
       }
     }
+    el.markExternallyTransformedIfEvaluated()
     return el
   }
 }
@@ -143,11 +144,13 @@ private func attachScrollGeometryHandler(
 ) {
   if element.kind == .scroll {
     element.scrollGeometryHandlers.append(handler)
+    element.markExternallyTransformedIfEvaluated()
     return
   }
   for i in element.children.indices {
     if containsScrollNode(element.children[i]) {
       attachScrollGeometryHandler(&element.children[i], handler)
+      element.markExternallyTransformedIfEvaluated()
       return
     }
   }
@@ -159,11 +162,13 @@ private func attachScrollPhaseHandler(
 ) {
   if element.kind == .scroll {
     element.scrollPhaseHandlers.append(handler)
+    element.markExternallyTransformedIfEvaluated()
     return
   }
   for i in element.children.indices {
     if containsScrollNode(element.children[i]) {
       attachScrollPhaseHandler(&element.children[i], handler)
+      element.markExternallyTransformedIfEvaluated()
       return
     }
   }
@@ -290,6 +295,7 @@ private struct OnGeometryChangeView<Content: View, T: Equatable>: View, _Primiti
         actionFn(next, next)
       }
     }
+    el.markExternallyTransformedIfEvaluated()
     return el
   }
 }

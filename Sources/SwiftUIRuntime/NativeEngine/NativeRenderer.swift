@@ -27,6 +27,10 @@ public final class NativeRenderer {
   private var appliedColorScheme: ColorScheme?
   private var viewportSize: Size?
   private var measuredGeometrySizes: [AnyHashable: Size] = [:]
+  private var previousNormalized: Element?
+  private var previousResolved: Element?
+  private var previousResolvedScheme: ColorScheme?
+  private let coalesceCache = NativeNodeCoalescer.CoalesceCache()
 
   public private(set) var lastStats = NativeRenderStats()
   /// Optional performance collector; incurs no measurement work when `nil`.
@@ -149,6 +153,10 @@ public final class NativeRenderer {
       backend.apply(removals)
     }
     measuredGeometrySizes.removeAll()
+    previousNormalized = nil
+    previousResolved = nil
+    previousResolvedScheme = nil
+    coalesceCache.removeAll()
     session.reset()
     StateRegistry.shared.removeObserver(rootPath)
   }
@@ -161,6 +169,10 @@ public final class NativeRenderer {
 
   public func setRoot(_ newRoot: AnyView) {
     root = newRoot
+    previousNormalized = nil
+    previousResolved = nil
+    previousResolvedScheme = nil
+    coalesceCache.removeAll()
     setNeedsRender()
   }
 
@@ -430,17 +442,22 @@ public final class NativeRenderer {
       stats.evaluateMs = (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
       let coalesceStart = Date.timeIntervalSinceReferenceDate
-      raw = normalize(raw)
-      resolveEnvironment(&raw)
+      raw = normalize(raw, previous: previousNormalized)
+      previousNormalized = raw
+      let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousResolved : nil
+      resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
+      previousResolved = raw
+      previousResolvedScheme = env.colorScheme
       let proposed = viewportSize.map {
         NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
       }
-      let rootScheme = raw.findColorSchemeOverride() ?? env.colorScheme
+      let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
       let coalescedResult = NativeNodeCoalescer.coalesceRoot(
         raw,
         proposedSize: proposed,
         colorScheme: rootScheme,
-        measuredGeometrySizes: measuredGeometrySizes
+        measuredGeometrySizes: measuredGeometrySizes,
+        cache: coalesceCache
       )
       let coalesced = coalescedResult.root
       stats.coalesceMs = (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
@@ -456,7 +473,7 @@ public final class NativeRenderer {
       )
       stats.reconcileMs = (Date.timeIntervalSinceReferenceDate - recStart) * 1000
 
-      let scheme = findColorSchemeOverride(in: coalesced)
+      let scheme = coalesced.subtreeColorSchemeOverride
       if scheme != appliedColorScheme {
         appliedColorScheme = scheme
         backend.setColorScheme(scheme)
@@ -483,13 +500,5 @@ public final class NativeRenderer {
     }
 
     onDidFinishRenderPasses?()
-  }
-
-  private func findColorSchemeOverride(in node: CoalescedNativeNode) -> ColorScheme? {
-    if let cs = node.props.colorSchemeOverride { return cs }
-    for child in node.children {
-      if let cs = findColorSchemeOverride(in: child) { return cs }
-    }
-    return nil
   }
 }

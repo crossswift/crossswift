@@ -1154,6 +1154,7 @@ private struct _RedactedModifierView<Content: View>: View, _PrimitiveView {
     var el = _render(content, path: path)
     if !reasons.isEmpty {
       applyRedaction(&el)
+      el.markExternallyTransformedIfEvaluated()
     }
     return el
   }

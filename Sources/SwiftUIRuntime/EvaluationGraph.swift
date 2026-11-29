@@ -294,6 +294,7 @@ final class EvaluationGraph {
     result.evaluationID = node.id
     node.revision += 1
     result.evaluationRevision = node.revision
+    result.evaluationTransformed = false
     current = parent
     if node.cursor < node.children.count {
       node.children.removeLast(node.children.count - node.cursor)

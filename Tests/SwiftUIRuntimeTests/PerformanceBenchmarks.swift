@@ -328,4 +328,131 @@ final class PerformanceBenchmarks: XCTestCase {
       XCTAssertGreaterThan(node.frame.width, narrowWidth)
     }
   }
+
+  private final class TapCounterBox {
+    var values: [Int] = []
+  }
+
+  private struct OuterModifiedRowHost: View {
+    @State private var version = 1
+    let log: TapCounterBox
+    var body: some View {
+      VStack(spacing: 4) {
+        Button("Bump") { version += 1 }
+        StaticRow(index: 1)
+          .equatable()
+          .opacity(version % 2 == 0 ? 0.5 : 1.0)
+          .onTapGesture { [v = version, log] in
+            log.values.append(v)
+          }
+        StaticRow(index: 2).equatable()
+      }
+    }
+  }
+
+  @MainActor
+  func testNativeRendererIncrementalCacheInvalidatesOuterModifiersAndClosures() async throws {
+    StateRegistry.shared.reset()
+    let backend = FakeNativeBackend()
+    let log = TapCounterBox()
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(OuterModifiedRowHost(log: log))
+    )
+    renderer.mount()
+
+    let bumpID = try XCTUnwrap(renderer.firstNodeID(of: .button))
+    let initialTapNodes = backend.liveNodes.filter { $0.value.kind != .button && $0.value.props.hasTapAction }
+    XCTAssertEqual(initialTapNodes.count, 1)
+    let rowID = try XCTUnwrap(initialTapNodes.first?.key)
+    XCTAssertEqual(backend.liveNodes[rowID]?.props.opacity ?? 0, 1.0, accuracy: 1e-6)
+
+    renderer.dispatchTap(rowID)
+    XCTAssertEqual(log.values, [1])
+
+    renderer.dispatchTap(bumpID)
+    XCTAssertEqual(backend.liveNodes[rowID]?.props.opacity ?? 0, 0.5, accuracy: 1e-6)
+
+    renderer.dispatchTap(rowID)
+    XCTAssertEqual(log.values, [1, 2], "Outer onTapGesture closure must refresh even when inner Equatable row stays clean")
+  }
+
+  private struct SchemeAndPopoverHost: View {
+    @State private var dark = false
+    @State private var showPopover = false
+    var body: some View {
+      VStack(spacing: 6) {
+        Button("Scheme") { dark.toggle() }
+        Button("Popover") { showPopover.toggle() }
+          .popover(isPresented: $showPopover) {
+            Text("Popup Body")
+          }
+        StaticRow(index: 10).equatable()
+      }
+      .preferredColorScheme(dark ? .dark : .light)
+    }
+  }
+
+  @MainActor
+  func testNativeRendererIncrementalCacheHandlesColorSchemeAndHoistedOverlays() async throws {
+    StateRegistry.shared.reset()
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(SchemeAndPopoverHost())
+    )
+    renderer.mount()
+
+    XCTAssertEqual(backend.colorScheme, .light)
+    let buttons = backend.liveNodes.filter { $0.value.kind == .button }
+    let schemeBtnID = try XCTUnwrap(buttons.first { $0.value.props.text == "Scheme" }?.key)
+    let popBtnID = try XCTUnwrap(buttons.first { $0.value.props.text == "Popover" }?.key)
+
+    renderer.dispatchTap(schemeBtnID)
+    XCTAssertEqual(backend.colorScheme, .dark)
+
+    renderer.dispatchTap(popBtnID)
+    XCTAssertTrue(
+      backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "Popup Body" },
+      "Popover overlay must hoist when toggled"
+    )
+
+    renderer.dispatchTap(popBtnID)
+    XCTAssertFalse(
+      backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "Popup Body" },
+      "Popover overlay must tear down when dismissed"
+    )
+  }
+
+  private struct GeometryAndStaticHost: View {
+    var body: some View {
+      VStack(spacing: 6) {
+        GeometryReader { proxy in
+          Text("W=\(Int(proxy.size.width))")
+        }
+        StaticRow(index: 20).equatable()
+      }
+    }
+  }
+
+  @MainActor
+  func testNativeRendererIncrementalCacheHandlesGeometryReaderResize() async throws {
+    StateRegistry.shared.reset()
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(GeometryAndStaticHost())
+    )
+    renderer.resize(to: Size(width: 300, height: 200))
+    renderer.mount()
+
+    let geoNodeID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.reportsSize }?.key)
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "W=300" })
+
+    renderer.dispatchNodeSizeChanged(geoNodeID, size: Size(width: 480, height: 180))
+    XCTAssertTrue(
+      backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "W=480" },
+      "GeometryReader must re-coalesce when measured geometry size updates"
+    )
+  }
 }

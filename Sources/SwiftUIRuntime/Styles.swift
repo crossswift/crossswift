@@ -285,6 +285,7 @@ struct TransformView<Content: View>: View, _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
     var result = _render(content, path: path)
     transform(&result)
+    result.markExternallyTransformedIfEvaluated()
     return result
   }
 }

@@ -382,6 +382,11 @@ public struct Element {
   var layoutID: Int = 0
   var evaluationID: Int = 0
   var evaluationRevision: Int = 0
+  /// Set when a primitive modifier mutates an already-evaluated element in place
+  /// outside the view's own `EvaluationGraph` scope, preventing stale reuse.
+  var evaluationTransformed = false
+  var resolvedColorScheme: ColorScheme = .light
+  var subtreeColorSchemeOverride: ColorScheme? = nil
   package var reusesLayout = false
   package var hasOverflow = false
   var hasDynamicLayout = false
@@ -1106,6 +1111,15 @@ extension Element {
     return out
   }
 
+  /// Marks an already-evaluated element as externally mutated so incremental
+  /// normalization, environment resolution, and native coalescing do not reuse
+  /// a cached snapshot from before the outer modifier ran.
+  mutating func markExternallyTransformedIfEvaluated() {
+    if evaluationID != 0 {
+      evaluationTransformed = true
+    }
+  }
+
   /// Propagates inheritable modifier properties from an enclosing `.fragment`
   /// wrapper down onto a flattened child element.
   mutating func applyInheritedFragmentProperties(
@@ -1158,9 +1172,11 @@ extension Element {
 }
 
 func normalize(_ element: Element, previous: Element? = nil) -> Element {
-  if let previous, element.scrollTarget == nil, element.evaluationID != 0,
+  if let previous, !element.evaluationTransformed, element.scrollTarget == nil,
+    element.evaluationID != 0,
     element.evaluationID == previous.evaluationID,
     element.evaluationRevision == previous.evaluationRevision,
+    element.explicitID == previous.explicitID,
     element.kind == previous.kind
   {
     return previous
@@ -1194,8 +1210,36 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
   if result.children.isEmpty && element.kind != .fragment { return result }
   var children: [Element] = []
   children.reserveCapacity(element.children.count)
-  for (index, child) in element.children.enumerated() {
-    let normalized = normalize(child, previous: counterparts.match(child, at: index))
+  for child in element.children {
+    if child.kind == .fragment, child.evaluationID == 0, !child.evaluationTransformed,
+      child.preferences.isEmpty, child.anchorPreferences.isEmpty,
+      child.preferenceTransforms.isEmpty, child.preferenceAction == nil
+    {
+      for sub in child.children {
+        let normalized = normalize(sub, previous: counterparts.match(sub, at: children.count))
+        switch normalized.kind {
+        case .fragment:
+          for var nested in normalized.children {
+            if child.props.opacity != 1 { nested.props.opacity *= child.props.opacity }
+            if !child.props.visible { nested.props.visible = false }
+            if child.props.accessibilityHidden { nested.props.accessibilityHidden = true }
+            if normalized.props.opacity != 1 { nested.props.opacity *= normalized.props.opacity }
+            if !normalized.props.visible { nested.props.visible = false }
+            if normalized.props.accessibilityHidden { nested.props.accessibilityHidden = true }
+            children.append(nested)
+          }
+        case .empty: break
+        default:
+          var adjusted = normalized
+          if child.props.opacity != 1 { adjusted.props.opacity *= child.props.opacity }
+          if !child.props.visible { adjusted.props.visible = false }
+          if child.props.accessibilityHidden { adjusted.props.accessibilityHidden = true }
+          children.append(adjusted)
+        }
+      }
+      continue
+    }
+    let normalized = normalize(child, previous: counterparts.match(child, at: children.count))
     switch normalized.kind {
     case .fragment:
       for var nested in normalized.children {
@@ -1315,32 +1359,51 @@ func resolveEnvironment(
   element.props.lineLimit = element.props.lineLimit ?? inheritedLineLimit
   if element.props.lineSpacing == 0 { element.props.lineSpacing = inheritedLineSpacing }
 
-  if let previous, element.scrollTarget == nil, element.evaluationID != 0,
+  element.resolvedColorScheme = effectiveScheme
+
+  if let previous, !element.evaluationTransformed, element.scrollTarget == nil,
+    element.evaluationID != 0,
     element.evaluationID == previous.evaluationID,
     element.evaluationRevision == previous.evaluationRevision,
+    element.explicitID == previous.explicitID,
+    previous.resolvedColorScheme == effectiveScheme,
     !previous.hasPresentation, !previous.hasLayoutAnimation, !previous.hasScopedAnimation
   {
-    var oldProps = previous.props
-    oldProps.renderedText = element.props.renderedText
-    oldProps.animation = nil
-    oldProps.animationDisabled = false
-    oldProps.animationPass = 0
-    var candidateProps = element.props
-    if candidateProps.animationPass != AnimationContext.renderPass {
-      candidateProps.animation = nil
-      candidateProps.animationDisabled = false
-      candidateProps.animationPass = 0
+    let propsMatch: Bool
+    if element.props.animation == nil && previous.props.animation == nil
+      && !element.props.animationDisabled && !previous.props.animationDisabled
+      && element.props.animationPass == previous.props.animationPass
+      && element.props.renderedText == previous.props.renderedText
+    {
+      propsMatch = (previous.props == element.props)
+    } else {
+      var oldProps = previous.props
+      oldProps.renderedText = element.props.renderedText
+      oldProps.animation = nil
+      oldProps.animationDisabled = false
+      oldProps.animationPass = 0
+      var candidateProps = element.props
+      if candidateProps.animationPass != AnimationContext.renderPass {
+        candidateProps.animation = nil
+        candidateProps.animationDisabled = false
+        candidateProps.animationPass = 0
+      }
+      propsMatch = (oldProps == candidateProps)
     }
-    if oldProps == candidateProps {
+    if propsMatch {
       element = previous
-      element.props.animation = nil
-      element.props.animationDisabled = false
-      element.props.animationPass = 0
+      if element.props.animation != nil || element.props.animationDisabled || element.props.animationPass != 0 {
+        element.props.animation = nil
+        element.props.animationDisabled = false
+        element.props.animationPass = 0
+      }
       element.reusesLayout = true
       return
     }
   }
 
+  var hasPresentation = element.kind == .presentation
+  var schemeOverride = element.props.colorSchemeOverride
   var counterparts = PreviousChildren(previous)
   for index in element.children.indices {
     let counterpart = counterparts.match(element.children[index], at: index)
@@ -1356,5 +1419,13 @@ func resolveEnvironment(
       inheritedLineSpacing: element.props.lineSpacing,
       previous: counterpart
     )
+    if element.children[index].hasPresentation {
+      hasPresentation = true
+    }
+    if schemeOverride == nil, let childScheme = element.children[index].subtreeColorSchemeOverride {
+      schemeOverride = childScheme
+    }
   }
+  element.hasPresentation = hasPresentation
+  element.subtreeColorSchemeOverride = schemeOverride
 }

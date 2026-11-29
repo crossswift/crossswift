@@ -87,17 +87,23 @@ extension ModifiedView: _PrimitiveView {
       element = Element(kind: .frame, props: props, children: [element])
     case .background(let color):
       element.props.background = color
+      element.markExternallyTransformedIfEvaluated()
     case .foregroundColor(let color):
       element.props.foreground = color
+      element.markExternallyTransformedIfEvaluated()
     case .hidden:
       element.props.visible = false
+      element.markExternallyTransformedIfEvaluated()
     case .disabled(let disabled):
       element.props.disabledOverride = disabled
+      element.markExternallyTransformedIfEvaluated()
     case .onTapGesture(let action):
       // Windows routes both native button and host hit-test activation here.
       element.action = action
+      element.markExternallyTransformedIfEvaluated()
     case .id(let value):
       element.explicitID = value
+      element.markExternallyTransformedIfEvaluated()
     }
 
     return element

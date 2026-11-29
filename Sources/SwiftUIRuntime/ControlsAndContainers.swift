@@ -261,6 +261,7 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
     if let decrementAction { element.semanticDecrementAction = decrementAction }
     if let backAction { element.semanticBackAction = backAction }
     if let tapAction { element.action = tapAction }
+    element.markExternallyTransformedIfEvaluated()
     return element
   }
 }

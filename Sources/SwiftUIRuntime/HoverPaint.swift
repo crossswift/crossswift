@@ -89,6 +89,7 @@ private struct HoverPaintView<Content: View>: View, _PrimitiveView {
         }
       }
     }
+    node.markExternallyTransformedIfEvaluated()
     return node
   }
 }

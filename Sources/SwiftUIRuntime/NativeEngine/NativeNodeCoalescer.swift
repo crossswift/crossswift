@@ -9,6 +9,19 @@ enum NativeNodeKey: Hashable {
   case structural(NativeNodeKind, Int)
 }
 
+/// Bitmask summarizing side-effecting or context-sensitive descendants so
+/// coalescing and reconciliation can safely short-circuit clean subtrees in O(1).
+struct NativeSubtreeFlags: OptionSet, Hashable {
+  let rawValue: UInt8
+
+  static let hasPresentation = NativeSubtreeFlags(rawValue: 1 << 0)
+  static let hasGeometry = NativeSubtreeFlags(rawValue: 1 << 1)
+  static let hasAnchorToken = NativeSubtreeFlags(rawValue: 1 << 2)
+  static let hasScrollTarget = NativeSubtreeFlags(rawValue: 1 << 3)
+  static let hasHostedView = NativeSubtreeFlags(rawValue: 1 << 4)
+  static let hasVirtualList = NativeSubtreeFlags(rawValue: 1 << 5)
+}
+
 /// Intermediate coalesced node ready for structural diffing against the
 /// persistent native node arena.
 struct CoalescedNativeNode {
@@ -25,6 +38,11 @@ struct CoalescedNativeNode {
   var geometryKey: AnyHashable? = nil
   var scrollTarget: ScrollTarget? = nil
   var completeScrollTarget: (() -> Void)? = nil
+  /// Non-zero when this node (and its entire subtree) was served from or stored
+  /// into `NativeNodeCoalescer.CoalesceCache` without subsequent outer mutations.
+  var cacheToken: UInt64 = 0
+  var subtreeFlags: NativeSubtreeFlags = []
+  var subtreeColorSchemeOverride: ColorScheme? = nil
 }
 
 /// Latest live Swift closures bound to a retained native node.
@@ -79,7 +97,7 @@ struct NativeNodeHandlers {
 /// `.layer` background shapes, `.opacity`, `.cornerRadius`, `.border`,
 /// `.onTapGesture`, `.onHover`) into a shallow pure-native control tree.
 enum NativeNodeCoalescer {
-  struct OptionalSize {
+  struct OptionalSize: Equatable, Hashable {
     var width: Double?
     var height: Double?
     /// Set ONLY by a direct `.frame(width:height:)` wrapper so SF Symbols scale
@@ -88,18 +106,82 @@ enum NativeNodeCoalescer {
     var explicitHeight: Double? = nil
   }
 
+  /// Bounded two-generation cache keyed by `Element.evaluationID`, retaining
+  /// coalesced native subtrees across frames so clean views bypass recursive
+  /// coalescing and structural diffing in O(1).
+  final class CoalesceCache {
+    struct Key: Equatable {
+      let evaluationID: Int
+      let evaluationRevision: Int
+      let explicitID: AnyHashable?
+      let siblingIndex: Int
+      let proposedSize: OptionalSize?
+      let colorScheme: ColorScheme
+    }
+
+    private struct Entry {
+      let key: Key
+      let node: CoalescedNativeNode
+    }
+
+    private let store = TwoGenerationCache<Int, Entry>(generationLimit: 2048)
+    private var nextTokenValue: UInt64 = 1
+
+    func allocateToken() -> UInt64 {
+      let token = nextTokenValue
+      nextTokenValue &+= 1
+      if nextTokenValue == 0 { nextTokenValue = 1 }
+      return token
+    }
+
+    func lookup(_ key: Key) -> CoalescedNativeNode? {
+      guard let entry = store.value(forKey: key.evaluationID), entry.key == key else {
+        return nil
+      }
+      return entry.node
+    }
+
+    func insert(_ node: CoalescedNativeNode, forKey key: Key) {
+      store.setValue(Entry(key: key, node: node), forKey: key.evaluationID)
+    }
+
+    func removeAll() {
+      store.removeAll(keepingCapacity: true)
+    }
+  }
+
   final class Context {
     let measuredGeometrySizes: [AnyHashable: Size]
     let rootProposedSize: OptionalSize?
+    let cache: CoalesceCache?
     var hoistedOverlays: [CoalescedNativeNode] = []
     var nextOverlaySeq: Int = 0
+    var pathStack: [Int] = [0]
 
     init(
       measuredGeometrySizes: [AnyHashable: Size] = [:],
-      rootProposedSize: OptionalSize? = nil
+      rootProposedSize: OptionalSize? = nil,
+      cache: CoalesceCache? = nil
     ) {
       self.measuredGeometrySizes = measuredGeometrySizes
       self.rootProposedSize = rootProposedSize
+      self.cache = cache
+      self.pathStack.reserveCapacity(16)
+    }
+
+    @inline(__always)
+    func withPath<T>(_ index: Int, _ body: () -> T) -> T {
+      pathStack.append(index)
+      defer { pathStack.removeLast() }
+      return body()
+    }
+
+    @inline(__always)
+    func withPath<T>(_ i0: Int, _ i1: Int, _ body: () -> T) -> T {
+      pathStack.append(i0)
+      pathStack.append(i1)
+      defer { pathStack.removeLast(2) }
+      return body()
     }
   }
 
@@ -160,21 +242,76 @@ enum NativeNodeCoalescer {
     _ element: Element,
     proposedSize: OptionalSize? = nil,
     colorScheme: ColorScheme = EnvironmentValues.current.colorScheme,
-    measuredGeometrySizes: [AnyHashable: Size] = [:]
+    measuredGeometrySizes: [AnyHashable: Size] = [:],
+    cache: CoalesceCache? = nil
   ) -> CoalesceResult {
     let ctx = Context(
       measuredGeometrySizes: measuredGeometrySizes,
-      rootProposedSize: proposedSize
+      rootProposedSize: proposedSize,
+      cache: cache
     )
     let root = coalesce(
       element,
       siblingIndex: 0,
       proposedSize: proposedSize,
       colorScheme: colorScheme,
-      pathKey: [0],
       context: ctx
     )
     return CoalesceResult(root: root, overlays: ctx.hoistedOverlays)
+  }
+
+  @inline(__always)
+  private static func coalesceChild(
+    _ element: Element,
+    pathSegment: Int,
+    siblingIndex: Int,
+    proposedSize: OptionalSize?,
+    colorScheme: ColorScheme,
+    context: Context?
+  ) -> CoalescedNativeNode {
+    if let context {
+      return context.withPath(pathSegment) {
+        coalesce(
+          element,
+          siblingIndex: siblingIndex,
+          proposedSize: proposedSize,
+          colorScheme: colorScheme,
+          context: context
+        )
+      }
+    }
+    return coalesce(
+      element,
+      siblingIndex: siblingIndex,
+      proposedSize: proposedSize,
+      colorScheme: colorScheme,
+      context: nil
+    )
+  }
+
+  private static func finalizeSubtreeMetadata(_ node: inout CoalescedNativeNode) {
+    var flags = node.subtreeFlags
+    if node.anchorToken != nil || node.popupAnchorToken != nil {
+      flags.insert(.hasAnchorToken)
+    }
+    if node.scrollTarget != nil {
+      flags.insert(.hasScrollTarget)
+    }
+    if node.kind == .hostedView {
+      flags.insert(.hasHostedView)
+    }
+    if node.kind == .virtualList {
+      flags.insert(.hasVirtualList)
+    }
+    var scheme = node.props.colorSchemeOverride
+    for child in node.children {
+      flags.formUnion(child.subtreeFlags)
+      if scheme == nil, let childScheme = child.subtreeColorSchemeOverride {
+        scheme = childScheme
+      }
+    }
+    node.subtreeFlags = flags
+    node.subtreeColorSchemeOverride = scheme
   }
 
   static func coalesce(
@@ -182,10 +319,55 @@ enum NativeNodeCoalescer {
     siblingIndex: Int = 0,
     proposedSize: OptionalSize? = nil,
     colorScheme: ColorScheme = EnvironmentValues.current.colorScheme,
-    pathKey: [Int] = [],
     context: Context? = nil
   ) -> CoalescedNativeNode {
     let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
+    let cache = context?.cache
+    var cacheKey: CoalesceCache.Key? = nil
+    if let cache, element.evaluationID != 0, !element.evaluationTransformed,
+      element.scrollTarget == nil
+    {
+      let key = CoalesceCache.Key(
+        evaluationID: element.evaluationID,
+        evaluationRevision: element.evaluationRevision,
+        explicitID: element.explicitID,
+        siblingIndex: siblingIndex,
+        proposedSize: proposedSize,
+        colorScheme: effectiveScheme
+      )
+      if element.reusesLayout, let hit = cache.lookup(key) {
+        return hit
+      }
+      cacheKey = key
+    }
+
+    var result = coalesceBody(
+      element,
+      siblingIndex: siblingIndex,
+      proposedSize: proposedSize,
+      effectiveScheme: effectiveScheme,
+      context: context
+    )
+    finalizeSubtreeMetadata(&result)
+
+    if let cache, let key = cacheKey {
+      if result.subtreeFlags.isDisjoint(with: [.hasPresentation, .hasGeometry, .hasScrollTarget]) {
+        result.cacheToken = cache.allocateToken()
+        cache.insert(result, forKey: key)
+      } else {
+        result.cacheToken = 0
+      }
+    }
+    return result
+  }
+
+  private static func coalesceBody(
+    _ element: Element,
+    siblingIndex: Int,
+    proposedSize: OptionalSize?,
+    effectiveScheme: ColorScheme,
+    context: Context?
+  ) -> CoalescedNativeNode {
 
     // 0a. Active or inactive `.presentation` (Popover, Menu, ContextMenu, Alert, Sheet, Dialog).
     // Skip semantic controls (e.g. `Picker(.menu)` which maps to a native ComboBox in step 1).
@@ -193,20 +375,23 @@ enum NativeNodeCoalescer {
       var anchorEl = element.children[0]
       if let sec = element.secondaryAction, anchorEl.secondaryAction == nil {
         anchorEl.secondaryAction = sec
+        anchorEl.markExternallyTransformedIfEvaluated()
       }
-      var anchor = coalesce(
+      var anchor = coalesceChild(
         anchorEl,
+        pathSegment: 0,
         siblingIndex: siblingIndex,
         proposedSize: proposedSize,
         colorScheme: effectiveScheme,
-        pathKey: pathKey + [0],
         context: context
       )
+      anchor.subtreeFlags.insert(.hasPresentation)
+      anchor.cacheToken = 0
       if element.children.count >= 2, let ctx = context {
         let overlaySeq = ctx.nextOverlaySeq
         ctx.nextOverlaySeq += 1
         let anchorToken: AnyHashable = element.presentationID.map { AnyHashable($0) }
-          ?? AnyHashable("pres-\(pathKey)-\(overlaySeq)")
+          ?? AnyHashable("pres-\(ctx.pathStack)-\(overlaySeq)")
         if !element.presentationCentered {
           anchor.anchorToken = anchorToken
         }
@@ -218,12 +403,12 @@ enum NativeNodeCoalescer {
         }
         panelEl = normalize(panelEl)
         resolveEnvironment(&panelEl, colorScheme: effectiveScheme)
-        var panelNode = coalesce(
+        var panelNode = coalesceChild(
           panelEl,
+          pathSegment: 1,
           siblingIndex: 1,
           proposedSize: ctx.rootProposedSize,
           colorScheme: effectiveScheme,
-          pathKey: pathKey + [1],
           context: ctx
         )
 
@@ -326,19 +511,19 @@ enum NativeNodeCoalescer {
     // best available measured or proposed size, and attach a live size reporter
     // so WinUI's real `ActualWidth`/`ActualHeight` refines layout dynamically.
     if element.kind == .geometry, let builder = element.geometryBuilder {
-      let geoKey: AnyHashable = element.explicitID ?? AnyHashable(pathKey)
+      let geoKey: AnyHashable = element.explicitID ?? AnyHashable(context?.pathStack ?? [])
       let measured = context?.measuredGeometrySizes[geoKey]
       let w = element.props.frameWidth ?? measured?.width ?? proposedSize?.width ?? element.props.idealWidth ?? 300
       let h = element.props.frameHeight ?? measured?.height ?? proposedSize?.height ?? element.props.idealHeight ?? 200
       var built = builder(CGRect(x: 0, y: 0, width: w, height: h))
       built = normalize(built)
       resolveEnvironment(&built, colorScheme: effectiveScheme)
-      let inner = coalesce(
+      let inner = coalesceChild(
         built,
+        pathSegment: 0,
         siblingIndex: 0,
         proposedSize: OptionalSize(width: w, height: h),
         colorScheme: effectiveScheme,
-        pathKey: pathKey + [0],
         context: context
       )
       var wrapProps = extractProps(
@@ -363,7 +548,8 @@ enum NativeNodeCoalescer {
         children: [inner],
         handlers: handlers,
         virtualListSource: nil,
-        geometryKey: geoKey
+        geometryKey: geoKey,
+        subtreeFlags: [.hasGeometry]
       )
     }
 
@@ -395,14 +581,26 @@ enum NativeNodeCoalescer {
         if rowEl.kind == .container(.horizontal) {
           var colIndex = 0
           for (rawIdx, cellEl) in rowEl.children.enumerated() {
-            var cell = coalesce(
-              cellEl,
-              siblingIndex: cells.count,
-              proposedSize: nil,
-              colorScheme: effectiveScheme,
-              pathKey: pathKey + [ci, rawIdx],
-              context: context
-            )
+            var cell: CoalescedNativeNode
+            if let context {
+              cell = context.withPath(ci, rawIdx) {
+                coalesce(
+                  cellEl,
+                  siblingIndex: cells.count,
+                  proposedSize: nil,
+                  colorScheme: effectiveScheme,
+                  context: context
+                )
+              }
+            } else {
+              cell = coalesce(
+                cellEl,
+                siblingIndex: cells.count,
+                proposedSize: nil,
+                colorScheme: effectiveScheme,
+                context: nil
+              )
+            }
             let span = max(1, cell.props.gridColumnSpan)
             let explicitAlign = cell.props.gridColumnAlignment ?? findGridColumnAlignment(cellEl)
             if let explicitAlign {
@@ -412,22 +610,24 @@ enum NativeNodeCoalescer {
             cell.props.gridRow = rowIndex
             cell.props.gridColumn = colIndex
             cell.props.gridColumnSpan = span
+            cell.cacheToken = 0
             cells.append(cell)
             colIndex += span
           }
           maxCols = max(maxCols, colIndex)
         } else {
-          var spanCell = coalesce(
+          var spanCell = coalesceChild(
             rowEl,
+            pathSegment: ci,
             siblingIndex: cells.count,
             proposedSize: proposedSize.map { OptionalSize(width: $0.width, height: nil) },
             colorScheme: effectiveScheme,
-            pathKey: pathKey + [ci],
             context: context
           )
           spanCell.props.gridRow = rowIndex
           spanCell.props.gridColumn = 0
           spanCell.props.gridColumnSpan = maxCols
+          spanCell.cacheToken = 0
           cells.append(spanCell)
         }
         rowIndex += 1
@@ -436,6 +636,7 @@ enum NativeNodeCoalescer {
         for i in cells.indices where cells[i].props.gridColumnSpan == 1 && cells[i].props.gridColumnAlignment == nil {
           if let a = colAlignments[cells[i].props.gridColumn] {
             cells[i].props.gridColumnAlignment = a
+            cells[i].cacheToken = 0
           }
         }
       }
@@ -484,12 +685,12 @@ enum NativeNodeCoalescer {
         {
           winnerEl = winnerEl.children[0]
         }
-        var winner = coalesce(
+        var winner = coalesceChild(
           winnerEl,
+          pathSegment: winIdx,
           siblingIndex: siblingIndex,
           proposedSize: OptionalSize(width: availW, height: availH),
           colorScheme: effectiveScheme,
-          pathKey: pathKey + [winIdx],
           context: context
         )
         if canFoldOuter(element, onto: winner) {
@@ -507,12 +708,12 @@ enum NativeNodeCoalescer {
       placedChildren.reserveCapacity(visibleIndices.count)
       for idx in visibleIndices {
         let f = placements[idx]
-        var child = coalesce(
+        var child = coalesceChild(
           element.children[idx],
+          pathSegment: idx,
           siblingIndex: idx,
           proposedSize: OptionalSize(width: Double(f.width), height: Double(f.height)),
           colorScheme: effectiveScheme,
-          pathKey: pathKey + [idx],
           context: context
         )
         // A child that wants to fill its offered slot (e.g. a card button inside a
@@ -521,13 +722,18 @@ enum NativeNodeCoalescer {
         // past its column boundary.
         if child.props.width == nil && f.width > 0.5 && subtreeWantsFillWidth(child) {
           child.props.width = Double(f.width)
+          child.cacheToken = 0
         }
-        child.props.margin = child.props.margin + EdgeInsets(
+        let marginDelta = EdgeInsets(
           top: Double(f.minY),
           leading: Double(f.minX),
           bottom: 0,
           trailing: 0
         )
+        if marginDelta != .zero {
+          child.props.margin = child.props.margin + marginDelta
+          child.cacheToken = 0
+        }
         placedChildren.append(child)
       }
       var props = extractProps(
@@ -603,16 +809,17 @@ enum NativeNodeCoalescer {
       let contentEl = element.children[0]
       let auxEl = element.children[1]
       if element.props.layerBehind, isPureBackgroundShape(auxEl) {
-        var child = coalesce(
+        var child = coalesceChild(
           contentEl,
+          pathSegment: 0,
           siblingIndex: siblingIndex,
           proposedSize: proposedSize,
           colorScheme: effectiveScheme,
-          pathKey: pathKey + [0],
           context: context
         )
         if !hasVisualChrome(child.props) {
           applyBackgroundShape(auxEl.props, onto: &child.props)
+          child.cacheToken = 0
           if canFoldOuter(element, onto: child) {
             foldOuter(element, onto: &child, proposedSize: proposedSize)
             return child
@@ -622,12 +829,12 @@ enum NativeNodeCoalescer {
             proposedSize: proposedSize, colorScheme: effectiveScheme)
         }
       } else if !element.props.layerBehind, isPureBorderOverlayShape(auxEl) {
-        var child = coalesce(
+        var child = coalesceChild(
           contentEl,
+          pathSegment: 0,
           siblingIndex: siblingIndex,
           proposedSize: proposedSize,
           colorScheme: effectiveScheme,
-          pathKey: pathKey + [0],
           context: context
         )
         if child.props.borderWidth == 0 {
@@ -636,6 +843,7 @@ enum NativeNodeCoalescer {
           if auxEl.props.cornerRadius > 0 && child.props.cornerRadius == 0 {
             child.props.cornerRadius = auxEl.props.cornerRadius
           }
+          child.cacheToken = 0
           if canFoldOuter(element, onto: child) {
             foldOuter(element, onto: &child, proposedSize: proposedSize)
             return child
@@ -645,19 +853,20 @@ enum NativeNodeCoalescer {
       // General multi-child `.layer` becomes a `.zStack` with proper back-to-front order.
       // The auxiliary `.background` / `.overlay` layer never expands its parent's intrinsic size
       // and must receive only the primary content's resolved size (never an outer HStack flexible share).
-      let c0 = coalesce(
-        contentEl, siblingIndex: 0, proposedSize: proposedSize,
-        colorScheme: effectiveScheme, pathKey: pathKey + [0], context: context)
+      let c0 = coalesceChild(
+        contentEl, pathSegment: 0, siblingIndex: 0, proposedSize: proposedSize,
+        colorScheme: effectiveScheme, context: context)
       let auxW: Double? =
         resolvedFixedWidth(c0) ?? (subtreeWantsFillWidth(c0) ? proposedSize?.width : nil)
       let auxH: Double? =
         resolvedFixedHeight(c0) ?? (subtreeWantsFillHeight(c0) ? proposedSize?.height : nil)
       let auxProposed: OptionalSize? =
         (auxW != nil || auxH != nil) ? OptionalSize(width: auxW, height: auxH) : nil
-      var c1 = coalesce(
-        auxEl, siblingIndex: 1, proposedSize: auxProposed,
-        colorScheme: effectiveScheme, pathKey: pathKey + [1], context: context)
+      var c1 = coalesceChild(
+        auxEl, pathSegment: 1, siblingIndex: 1, proposedSize: auxProposed,
+        colorScheme: effectiveScheme, context: context)
       c1.props.nonSizingLayer = true
+      c1.cacheToken = 0
       let ordered = element.props.layerBehind ? [c1, c0] : [c0, c1]
       var props = extractProps(
         from: element, kind: .zStack, proposedSize: proposedSize, colorScheme: effectiveScheme)
@@ -714,12 +923,12 @@ enum NativeNodeCoalescer {
         (nextW != nil || nextH != nil || nextExpW != nil || nextExpH != nil)
         ? OptionalSize(width: nextW, height: nextH, explicitWidth: nextExpW, explicitHeight: nextExpH)
         : nil
-      var child = coalesce(
+      var child = coalesceChild(
         element.children[0],
+        pathSegment: 0,
         siblingIndex: siblingIndex,
         proposedSize: childProposed,
         colorScheme: effectiveScheme,
-        pathKey: pathKey + [0],
         context: context
       )
       if element.props.fixedWidth {
@@ -905,35 +1114,28 @@ enum NativeNodeCoalescer {
       // (so e.g. NavigationSplitView's detail pane knows `windowW - sidebarW - 1`).
       var hStackFlexibleWidth: Double? = nil
       if kind == .hStack, let totalW = innerW {
-        let nonEmpty = element.children.filter { $0.kind != .empty }
-        let totalSpacing = max(0, Double(nonEmpty.count - 1)) * props.spacing
+        var nonEmptyCount = 0
         var fixedSum = 0.0
         var flexCount = 0
-        for ch in nonEmpty {
+        for ch in element.children where ch.kind != .empty {
+          nonEmptyCount += 1
           if let fw = knownFixedWidth(ch) {
             fixedSum += fw
           } else {
             flexCount += 1
           }
         }
+        let totalSpacing = max(0, Double(nonEmptyCount - 1)) * props.spacing
         if flexCount > 0 {
           hStackFlexibleWidth = max(0, (totalW - totalSpacing - fixedSum) / Double(flexCount))
         }
       }
 
       let hasCustomZ = (kind == .zStack) && element.children.contains(where: { $0.props.zIndex != 0 })
-      let orderedIndexed: [(Int, Element)] = {
-        let base = Array(element.children.enumerated())
-        if !hasCustomZ { return base }
-        return base.sorted { lhs, rhs in
-          if lhs.1.props.zIndex == rhs.1.props.zIndex { return lhs.0 < rhs.0 }
-          return lhs.1.props.zIndex < rhs.1.props.zIndex
-        }
-      }()
+      children.reserveCapacity(element.children.count)
 
-      children.reserveCapacity(orderedIndexed.count)
-      for (origIdx, child) in orderedIndexed {
-        if child.kind == .empty { continue }
+      func appendCoalescedChild(_ child: Element, origIdx: Int) {
+        if child.kind == .empty { return }
         let childProposed: OptionalSize?
         switch kind {
         case .zStack, .container:
@@ -953,20 +1155,37 @@ enum NativeNodeCoalescer {
         default:
           childProposed = nil
         }
-        var coalescedChild = coalesce(
+        var coalescedChild = coalesceChild(
           child,
+          pathSegment: origIdx,
           siblingIndex: origIdx,
           proposedSize: childProposed,
           colorScheme: effectiveScheme,
-          pathKey: pathKey + [origIdx],
           context: context
         )
         if hasCustomZ && coalescedChild.explicitID == nil {
           let zKey = AnyHashable("z-\(origIdx)")
           coalescedChild.explicitID = zKey
           coalescedChild.key = .explicit(zKey)
+          coalescedChild.cacheToken = 0
         }
         children.append(coalescedChild)
+      }
+
+      if !hasCustomZ {
+        for origIdx in element.children.indices {
+          appendCoalescedChild(element.children[origIdx], origIdx: origIdx)
+        }
+      } else {
+        let sortedIndices = element.children.indices.sorted { lhs, rhs in
+          let lz = element.children[lhs].props.zIndex
+          let rz = element.children[rhs].props.zIndex
+          if lz == rz { return lhs < rhs }
+          return lz < rz
+        }
+        for origIdx in sortedIndices {
+          appendCoalescedChild(element.children[origIdx], origIdx: origIdx)
+        }
       }
     }
 
@@ -974,6 +1193,7 @@ enum NativeNodeCoalescer {
     // native ScrollViewer content starts below floating headers and clears floating footers.
     if kind == .scrollView, element.props.scrollContentInsets != .zero, !children.isEmpty {
       children[0].props.margin = children[0].props.margin + element.props.scrollContentInsets
+      children[0].cacheToken = 0
     }
 
     // Unwrap a single `.virtualList` directly inside a stack container whose only purpose
@@ -988,8 +1208,12 @@ enum NativeNodeCoalescer {
       var list = children[0]
       if list.props.virtualListSpacing == 0 && props.spacing != 0 {
         list.props.virtualListSpacing = props.spacing
+        list.cacheToken = 0
       }
-      if list.explicitID == nil { list.explicitID = element.explicitID }
+      if list.explicitID == nil, let eid = element.explicitID {
+        list.explicitID = eid
+        list.cacheToken = 0
+      }
       return list
     }
 
@@ -1121,6 +1345,7 @@ enum NativeNodeCoalescer {
   /// Clears horizontal expansion inside a `.fixedSize()` subtree so controls like
   /// `Toggle("Dark").toggleStyle(.switch).fixedSize()` hug their intrinsic content.
   private static func collapseFillWidthForFixedSize(_ node: inout CoalescedNativeNode, depth: Int = 0) {
+    node.cacheToken = 0
     node.props.fillWidth = false
     if node.kind == .spacer {
       node.props.flex = 0
@@ -1241,6 +1466,7 @@ enum NativeNodeCoalescer {
     onto child: inout CoalescedNativeNode,
     proposedSize: OptionalSize? = nil
   ) {
+    child.cacheToken = 0
     let op = outer.props
 
     // Padding outside an already-painted box becomes outer margin; otherwise inner padding.

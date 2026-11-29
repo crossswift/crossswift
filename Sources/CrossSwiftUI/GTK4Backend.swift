@@ -366,13 +366,26 @@
       }
     }
 
+    private static let defaultProps = NativeNodeProps()
+
     public func apply(_ mutations: [NativeMutation]) {
       guard let host, !mutations.isEmpty else { return }
       for mutation in mutations {
         switch mutation {
         case .create(let id, let kind, let props):
           sui_gtk4_node_create(host, id.rawValue, kind.rawValue)
-          applyProps(host: host, id: id.rawValue, changed: .all, props: props)
+          var initialMask = props.changedFields(from: Self.defaultProps)
+          switch kind {
+          case .slider, .progress:
+            initialMask.insert(.controlValue)
+          case .virtualList:
+            initialMask.insert(.virtualList)
+          default:
+            break
+          }
+          if !initialMask.isEmpty {
+            applyProps(host: host, id: id.rawValue, changed: initialMask, props: props)
+          }
         case .insert(let id, let parent, let index):
           if let parent {
             sui_gtk4_node_insert(host, parent.rawValue, id.rawValue, Int32(index))

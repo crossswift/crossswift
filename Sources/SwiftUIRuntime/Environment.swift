@@ -208,6 +208,7 @@ struct EnvironmentView<Content: View, Value>: View, _PrimitiveView {
     var element = _render(content, path: path)
     if keyPath == \EnvironmentValues.colorScheme, let scheme = value as? ColorScheme {
       element.props.colorSchemeOverride = scheme
+      element.markExternallyTransformedIfEvaluated()
     }
     return element
   }
@@ -238,6 +239,7 @@ struct TransformEnvironmentView<Content: View, Value>: View, _PrimitiveView {
       let scheme = scoped[keyPath: keyPath] as? ColorScheme
     {
       element.props.colorSchemeOverride = scheme
+      element.markExternallyTransformedIfEvaluated()
     }
     return element
   }

@@ -17,6 +17,8 @@ final class NativeTreeSession {
     var virtualListSource: NativeVirtualListSource?
     var hostedAdapter: AnyObject?
     var geometryKey: AnyHashable?
+    var coalescedToken: UInt64
+    var containsVirtualList: Bool
 
     init(
       id: NativeNodeID,
@@ -26,7 +28,9 @@ final class NativeTreeSession {
       handlers: NativeNodeHandlers,
       virtualListSource: NativeVirtualListSource?,
       hostedAdapter: AnyObject? = nil,
-      geometryKey: AnyHashable? = nil
+      geometryKey: AnyHashable? = nil,
+      coalescedToken: UInt64 = 0,
+      containsVirtualList: Bool = false
     ) {
       self.id = id
       self.kind = kind
@@ -36,6 +40,8 @@ final class NativeTreeSession {
       self.virtualListSource = virtualListSource
       self.hostedAdapter = hostedAdapter
       self.geometryKey = geometryKey
+      self.coalescedToken = coalescedToken
+      self.containsVirtualList = containsVirtualList
     }
   }
 
@@ -231,7 +237,9 @@ final class NativeTreeSession {
     }
 
     // Rebind only currently visible bound virtual-list slots whose data source updated.
-    rebindActiveSlotsIfNeeded(under: newRootID, into: &mutations, stats: &stats)
+    if !virtualSlots.isEmpty {
+      rebindActiveSlotsIfNeeded(under: newRootID, into: &mutations, stats: &stats)
+    }
 
     // Process programmatic `ScrollViewReader.scrollTo(...)` requests.
     let scrollTargets = pendingScrollTargets
@@ -436,7 +444,7 @@ final class NativeTreeSession {
     into mutations: inout [NativeMutation],
     stats: inout NativeRenderStats
   ) {
-    guard let node = nodes[nodeID] else { return }
+    guard let node = nodes[nodeID], node.containsVirtualList else { return }
     if node.kind == .virtualList, let source = node.virtualListSource,
       let slots = virtualSlots[nodeID]
     {
@@ -474,7 +482,9 @@ final class NativeTreeSession {
       handlers: node.handlers,
       virtualListSource: node.virtualListSource,
       hostedAdapter: node.hostedAdapter,
-      geometryKey: node.geometryKey
+      geometryKey: node.geometryKey,
+      coalescedToken: node.cacheToken,
+      containsVirtualList: node.subtreeFlags.contains(.hasVirtualList)
     )
     nodes[id] = mounted
     if let token = node.anchorToken {
@@ -557,10 +567,22 @@ final class NativeTreeSession {
       return mountNewSubtree(new, parent: parent, index: index, into: &mutations, stats: &stats)
     }
 
+    // O(1) clean-subtree skip: identical coalesce cache token guarantees that
+    // props, closures, keys, and descendants are bit-for-bit unchanged.
+    if !reuseRootByKind,
+      old.coalescedToken != 0,
+      old.coalescedToken == new.cacheToken,
+      new.subtreeFlags.isDisjoint(with: [.hasAnchorToken, .hasScrollTarget, .hasHostedView, .hasVirtualList])
+    {
+      return oldID
+    }
+
     old.key = new.key
     old.handlers = new.handlers
     old.virtualListSource = new.virtualListSource
     old.geometryKey = new.geometryKey
+    old.coalescedToken = new.cacheToken
+    old.containsVirtualList = new.subtreeFlags.contains(.hasVirtualList)
     if let token = new.anchorToken {
       anchorNodeIDs[token] = oldID
     }

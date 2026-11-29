@@ -561,6 +561,7 @@ private struct ForegroundStyleView<Content: View, Style: ShapeStyle>: View, _Pri
     EnvironmentValues.current = saved
     if el.props.foreground == nil {
       el.props.foreground = color
+      el.markExternallyTransformedIfEvaluated()
     }
     return el
   }
