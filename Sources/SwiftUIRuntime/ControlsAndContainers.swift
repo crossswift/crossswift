@@ -757,11 +757,6 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
 
       case .menu:
         let selectedIdx = options.firstIndex(where: { $0.tag == currentKey }) ?? 0
-        #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-        let menuMinHeight: CGFloat = 38
-        #else
-        let menuMinHeight: CGFloat = 24
-        #endif
         SemanticControlWrapper(
           semantic: SemanticControl(
             kind: "menu",
@@ -781,22 +776,8 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(.secondary)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 4)
-            .frame(minHeight: menuMinHeight)
-            .background(
-              Color { s in s == .dark ? (1, 1, 1, 0.11) : (1, 1, 1, 0.96) },
-              in: RoundedRectangle(cornerRadius: 6)
-            )
-            .overlay {
-              RoundedRectangle(cornerRadius: 6)
-                .strokeBorder(
-                  Color { s in s == .dark ? (1, 1, 1, 0.16) : (0, 0, 0, 0.14) },
-                  lineWidth: 1
-                )
-            }
           }
-          .buttonStyle(.plain)
+          .buttonStyle(_MenuPickerButtonStyle(isExpanded: menuExpanded))
           ._menuPopover(isPresented: $menuExpanded, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 2) {
               ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
@@ -810,6 +791,7 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
                   HStack(spacing: 8) {
                     Image(systemName: "checkmark")
                       .font(.system(size: 11, weight: .semibold))
+                      .frame(width: 12, height: 12)
                       .opacity(isSelected ? 1 : 0)
                     Text(verbatim: opt.title)
                       .font(.callout)
@@ -1075,10 +1057,99 @@ public struct Stepper<Label: View>: View {
 
 // MARK: - Menu & ControlGroup
 
-public struct MenuStyle: Sendable {
-  public static let automatic = MenuStyle()
-  public static let button = MenuStyle()
-  public static let borderlessButton = MenuStyle()
+public struct MenuStyle: Sendable, Equatable {
+  enum Kind: Sendable, Equatable { case automatic, button, borderlessButton }
+  let kind: Kind
+  public static let automatic = MenuStyle(kind: .automatic)
+  public static let button = MenuStyle(kind: .button)
+  public static let borderlessButton = MenuStyle(kind: .borderlessButton)
+}
+
+private enum MenuStyleKey: EnvironmentKey {
+  static let defaultValue: MenuStyle = .automatic
+}
+
+extension EnvironmentValues {
+  fileprivate var menuStyle: MenuStyle {
+    get { self[MenuStyleKey.self] }
+    set { self[MenuStyleKey.self] = newValue }
+  }
+}
+
+struct _MenuPickerButtonStyle: ButtonStyle {
+  let isExpanded: Bool
+  var borderless: Bool = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    TriggerBody(configuration: configuration, isExpanded: isExpanded, borderless: borderless)
+  }
+
+  private struct TriggerBody: View {
+    let configuration: ButtonStyleConfiguration
+    let isExpanded: Bool
+    let borderless: Bool
+    @State private var hovered = false
+
+    var body: some View {
+      let env = EnvironmentValues.current
+      let isEnabled = env.isEnabled
+      let isPressed = isEnabled && configuration.isPressed
+      let isHovered = isEnabled && hovered
+      let isActive = isEnabled && (isPressed || isExpanded)
+      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+      let minHeight: CGFloat = 38
+      let hPad: CGFloat = 12
+      let vPad: CGFloat = 6
+      #else
+      let minHeight: CGFloat =
+        switch env.controlSize {
+        case .large, .extraLarge: 30
+        case .small, .mini: 22
+        case .regular: 26
+        }
+      let hPad: CGFloat = (env.controlSize == .small || env.controlSize == .mini) ? 8 : 10
+      let vPad: CGFloat = (env.controlSize == .small || env.controlSize == .mini) ? 2 : 4
+      #endif
+      let fill = Color { s in
+        if borderless {
+          if isActive { return s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.09) }
+          if isHovered { return s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.05) }
+          return (0, 0, 0, 0)
+        }
+        if isActive {
+          return s == .dark ? (1, 1, 1, 0.17) : (0.94, 0.94, 0.96, 1.0)
+        }
+        if isHovered {
+          return s == .dark ? (1, 1, 1, 0.14) : (0.97, 0.97, 0.985, 1.0)
+        }
+        return s == .dark ? (1, 1, 1, 0.10) : (1, 1, 1, 0.98)
+      }
+      let stroke = Color { s in
+        if borderless { return (0, 0, 0, 0) }
+        if isExpanded && isEnabled {
+          return s == .dark ? (0.04, 0.52, 1.0, 0.85) : (0.0, 0.48, 1.0, 0.85)
+        }
+        if isHovered {
+          return s == .dark ? (1, 1, 1, 0.24) : (0, 0, 0, 0.22)
+        }
+        return s == .dark ? (1, 1, 1, 0.16) : (0, 0, 0, 0.15)
+      }
+      configuration.label
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, hPad)
+        .padding(.vertical, vPad)
+        .frame(minHeight: minHeight)
+        .background(fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .overlay {
+          if !borderless {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(stroke, lineWidth: isExpanded && isEnabled ? 1.5 : 1)
+          }
+        }
+        .opacity(isEnabled ? 1.0 : 0.45)
+        .onHover { hovered = $0 }
+    }
+  }
 }
 
 public struct MenuOrder: Equatable, Sendable {
@@ -1155,7 +1226,7 @@ public struct Menu<Label: View, Content: View>: View {
         }
       }
     }
-    .buttonStyle(.bordered)
+    .buttonStyle(_MenuPickerButtonStyle(isExpanded: isExpanded, borderless: EnvironmentValues.current.menuStyle.kind == .borderlessButton))
     ._menuPopover(isPresented: $isExpanded, arrowEdge: .top) {
       VStack(alignment: .leading, spacing: 2) {
         content
@@ -1240,7 +1311,9 @@ extension EnvironmentValues {
 }
 
 extension View {
-  public func menuStyle(_ style: MenuStyle) -> some View { self }
+  public func menuStyle(_ style: MenuStyle) -> some View {
+    environment(\.menuStyle, style)
+  }
   public func menuIndicator(_ visibility: Visibility) -> some View {
     environment(\.menuIndicatorVisibility, visibility)
   }
@@ -2320,8 +2393,16 @@ public struct TextEditor: View {
   }
 
   public var body: some View {
-    TextField("", text: text, axis: .vertical)
-      .frame(minWidth: 160, minHeight: 180, idealHeight: 320, maxHeight: .infinity)
+    let hideBackground = EnvironmentValues.current.scrollContentBackgroundHidden
+    return Group {
+      if hideBackground {
+        TextField("", text: text, axis: .vertical)
+          .textFieldStyle(.plain)
+      } else {
+        TextField("", text: text, axis: .vertical)
+      }
+    }
+    .frame(minWidth: 160, minHeight: 180, idealHeight: 320, maxHeight: .infinity)
   }
 }
 

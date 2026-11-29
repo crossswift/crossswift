@@ -457,7 +457,8 @@ public final class NativeRenderer {
         proposedSize: proposed,
         colorScheme: rootScheme,
         measuredGeometrySizes: measuredGeometrySizes,
-        cache: coalesceCache
+        cache: coalesceCache,
+        usesNativeMenuPicker: env.usesNativeMenuPicker
       )
       let coalesced = coalescedResult.root
       stats.coalesceMs = (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000

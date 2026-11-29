@@ -229,7 +229,7 @@ extension View {
   }
 
   public func scrollContentBackground(_ visibility: Visibility) -> some View {
-    self
+    environment(\.scrollContentBackgroundHidden, visibility == .hidden)
   }
 
   public func scrollClipDisabled(_ disabled: Bool = true) -> some View {

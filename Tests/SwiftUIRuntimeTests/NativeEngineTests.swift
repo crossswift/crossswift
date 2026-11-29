@@ -1420,4 +1420,226 @@ final class NativeEngineTests: XCTestCase {
       )
     }
   }
+
+  func testCustomMenuPickerMenuLayoutBorderlessStyleAndPlainTextEditor() {
+    MainActor.assumeIsolated {
+      @MainActor
+      final class CustomMenuBackend: NativeNodeBackend {
+        let inner = FakeNativeBackend()
+        var onTap: ((NativeNodeID) -> Void)? {
+          get { inner.onTap }
+          set { inner.onTap = newValue }
+        }
+        var onHover: ((NativeNodeID, Bool) -> Void)? {
+          get { inner.onHover }
+          set { inner.onHover = newValue }
+        }
+        var onTextChanged: ((NativeNodeID, String) -> Void)? {
+          get { inner.onTextChanged }
+          set { inner.onTextChanged = newValue }
+        }
+        var onBoolChanged: ((NativeNodeID, Bool) -> Void)? {
+          get { inner.onBoolChanged }
+          set { inner.onBoolChanged = newValue }
+        }
+        var onDoubleChanged: ((NativeNodeID, Double) -> Void)? {
+          get { inner.onDoubleChanged }
+          set { inner.onDoubleChanged = newValue }
+        }
+        var onIntChanged: ((NativeNodeID, Int) -> Void)? {
+          get { inner.onIntChanged }
+          set { inner.onIntChanged = newValue }
+        }
+        var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? {
+          get { inner.onScrollGeometryChanged }
+          set { inner.onScrollGeometryChanged = newValue }
+        }
+        var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? {
+          get { inner.onBindVirtualRow }
+          set { inner.onBindVirtualRow = newValue }
+        }
+        var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? {
+          get { inner.onRecycleVirtualRow }
+          set { inner.onRecycleVirtualRow = newValue }
+        }
+        var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? {
+          get { inner.onTeardownVirtualRow }
+          set { inner.onTeardownVirtualRow = newValue }
+        }
+        var environment: EnvironmentValues {
+          var env = inner.environment
+          env.usesNativeMenuPicker = false
+          return env
+        }
+        func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+      }
+
+      struct Fixture: View {
+        @State var theme = "System"
+        @State var plainNotes = "plain-notes"
+        @State var borderedNotes = "bordered-notes"
+
+        var body: some View {
+          VStack(alignment: .leading, spacing: 12) {
+            Picker("Theme", selection: $theme) {
+              Text("System").tag("System")
+              Text("Light").tag("Light")
+              Text("Dark").tag("Dark")
+            }
+            .pickerStyle(.menu)
+            Text("Selected: \(theme)")
+
+            Menu("Actions") {
+              Button("New File") {}
+              Divider()
+              Button("Delete", role: .destructive) {}
+            }
+
+            Menu("Borderless") {
+              Button("Only Option") {}
+            }
+            .menuStyle(.borderlessButton)
+
+            TextEditor(text: $plainNotes)
+              .scrollContentBackground(.hidden)
+            TextEditor(text: $borderedNotes)
+          }
+        }
+      }
+
+      let backend = CustomMenuBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 600, height: 500))
+      renderer.mount()
+
+      @MainActor
+      func subtreeIDs(from root: NativeNodeID) -> [NativeNodeID] {
+        var out: [NativeNodeID] = [root]
+        var idx = 0
+        while idx < out.count {
+          let cur = out[idx]
+          idx += 1
+          if let kids = backend.inner.childrenByParent[cur] {
+            out.append(contentsOf: kids)
+          }
+        }
+        return out
+      }
+
+      @MainActor
+      func buttonID(containingText title: String) -> NativeNodeID? {
+        backend.inner.liveNodes.first { id, entry in
+          entry.kind == .button && (
+            entry.props.text == title
+            || subtreeIDs(from: id).contains { backend.inner.liveNodes[$0]?.props.text == title }
+          )
+        }?.key
+      }
+
+      // 1. With `usesNativeMenuPicker == false`, Picker(.menu) never emits a native `.picker`.
+      XCTAssertFalse(
+        backend.inner.liveNodes.values.contains { $0.kind == .picker },
+        "Custom menu backend must not emit native .picker ComboBox nodes"
+      )
+      XCTAssertTrue(backend.inner.liveNodes.values.contains { $0.props.text == "Selected: System" })
+
+      // 2. Tapping custom Picker trigger opens hoisted menu popover; selecting an option updates binding & closes.
+      guard let pickerBtn = buttonID(containingText: "System") else {
+        return XCTFail("Expected custom Picker(.menu) trigger button")
+      }
+      renderer.dispatchTap(pickerBtn)
+      renderer.renderIfNeeded()
+      XCTAssertTrue(backend.inner.liveNodes.values.contains { $0.props.text == "Light" })
+      guard let darkOptionBtn = buttonID(containingText: "Dark") else {
+        return XCTFail("Expected Dark menu option button inside custom Picker popover")
+      }
+      renderer.dispatchTap(darkOptionBtn)
+      renderer.renderIfNeeded()
+      XCTAssertTrue(backend.inner.liveNodes.values.contains { $0.props.text == "Selected: Dark" })
+      XCTAssertFalse(backend.inner.liveNodes.values.contains { $0.props.text == "Light" })
+
+      // Re-open custom Picker popover and confirm Escape dismisses it cleanly.
+      guard let pickerBtnAfter = buttonID(containingText: "Dark") else {
+        return XCTFail("Expected updated custom Picker trigger button showing Dark")
+      }
+      renderer.dispatchTap(pickerBtnAfter)
+      renderer.renderIfNeeded()
+      XCTAssertTrue(backend.inner.liveNodes.values.contains { $0.props.text == "Light" })
+      XCTAssertTrue(renderer.dispatchKeyPress(KeyPress(key: .escape, characters: "\u{1B}")))
+      renderer.renderIfNeeded()
+      XCTAssertFalse(backend.inner.liveNodes.values.contains { $0.props.text == "Light" })
+
+      // 3. `.menuStyle(.borderlessButton)` suppresses resting border/fill chrome vs `.automatic`.
+      guard let borderedMenuBtn = buttonID(containingText: "Actions"),
+        let borderlessMenuBtn = buttonID(containingText: "Borderless")
+      else {
+        return XCTFail("Expected Actions and Borderless Menu trigger buttons")
+      }
+      let borderedSubtree = subtreeIDs(from: borderedMenuBtn).compactMap { backend.inner.liveNodes[$0] }
+      let borderlessSubtree = subtreeIDs(from: borderlessMenuBtn).compactMap { backend.inner.liveNodes[$0] }
+      XCTAssertTrue(
+        borderedSubtree.contains { $0.kind != .path && $0.props.borderWidth > 0 },
+        "Default Menu trigger must draw border chrome"
+      )
+      XCTAssertFalse(
+        borderlessSubtree.contains { $0.kind != .path && $0.props.borderWidth > 0 },
+        "Borderless Menu trigger must omit resting border chrome"
+      )
+      XCTAssertFalse(
+        borderlessSubtree.contains { $0.kind != .path && ($0.props.background?.opacity ?? 0) > 0.01 },
+        "Borderless Menu trigger must keep a transparent resting background"
+      )
+
+      // 4. Open `Menu("Actions")`: fixedWidth VStack preserves fillWidth on Divider & row buttons,
+      //    and bare `.text` menu item labels inherit `.leading` horizontal alignment.
+      renderer.dispatchTap(borderedMenuBtn)
+      renderer.renderIfNeeded()
+      guard let newFileNode = backend.inner.liveNodes.values.first(where: { $0.props.text == "New File" }) else {
+        return XCTFail("Expected New File menu item after opening Actions menu")
+      }
+      XCTAssertEqual(
+        newFileNode.props.horizontalAlignment, .leading,
+        "Menu row bare .text label must inherit .leading alignment from .frame(maxWidth: .infinity, alignment: .leading)"
+      )
+      let menuVStackEntry = backend.inner.liveNodes.first { id, entry in
+        entry.kind == .vStack
+          && subtreeIDs(from: id).contains { backend.inner.liveNodes[$0]?.props.text == "New File" }
+          && entry.props.fixedWidth
+      }
+      guard let (menuVStackID, menuVStack) = menuVStackEntry else {
+        return XCTFail("Expected fixedWidth .vStack inside Actions menu popover")
+      }
+      XCTAssertFalse(menuVStack.props.fillWidth, "Fixed-width menu VStack must size to its widest child")
+      let menuVStackChildIDs = backend.inner.childrenByParent[menuVStackID] ?? []
+      let menuVStackChildren = menuVStackChildIDs.compactMap { backend.inner.liveNodes[$0] }
+      let menuDivider = menuVStackChildren.first { $0.kind == .shape }
+      XCTAssertNotNil(menuDivider, "Expected Divider .shape inside menu VStack")
+      XCTAssertEqual(menuDivider?.props.fillWidth, true, "Menu Divider must retain fillWidth inside fixedWidth VStack")
+      let menuRowButtonIDs = menuVStackChildIDs.filter { backend.inner.liveNodes[$0]?.kind == .button }
+      XCTAssertEqual(menuRowButtonIDs.count, 2, "Expected 2 menu row buttons")
+      for rowID in menuRowButtonIDs {
+        let rowSubtree = subtreeIDs(from: rowID).compactMap { backend.inner.liveNodes[$0] }
+        XCTAssertTrue(
+          rowSubtree.contains { $0.props.fillWidth },
+          "Menu row buttons must retain fillWidth to highlight edge-to-edge"
+        )
+      }
+      _ = renderer.dispatchKeyPress(KeyPress(key: .escape, characters: "\u{1B}"))
+      renderer.renderIfNeeded()
+
+      // 5. `TextEditor.scrollContentBackground(.hidden)` sets `plainTextField = true`; default keeps `false`.
+      let plainEditor = backend.inner.liveNodes.values.first {
+        $0.kind == .textField && $0.props.text == "plain-notes"
+      }
+      let borderedEditor = backend.inner.liveNodes.values.first {
+        $0.kind == .textField && $0.props.text == "bordered-notes"
+      }
+      XCTAssertNotNil(plainEditor, "Expected multiline TextField for plain TextEditor")
+      XCTAssertEqual(plainEditor?.props.multiline, true)
+      XCTAssertEqual(plainEditor?.props.plainTextField, true)
+      XCTAssertNotNil(borderedEditor, "Expected multiline TextField for bordered TextEditor")
+      XCTAssertEqual(borderedEditor?.props.multiline, true)
+      XCTAssertEqual(borderedEditor?.props.plainTextField, false)
+    }
+  }
 }

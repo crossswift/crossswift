@@ -915,7 +915,7 @@ extension View {
       .frame(maxWidth: 300, alignment: .leading)
       .fixedSize(horizontal: true, vertical: false)
       .background(
-        Color { s in s == .dark ? (0.16, 0.16, 0.18, 0.98) : (0.98, 0.98, 0.99, 0.98) },
+        Color { s in s == .dark ? (0.15, 0.15, 0.17, 0.98) : (0.99, 0.99, 0.995, 0.98) },
         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
       )
       .overlay {
@@ -925,7 +925,7 @@ extension View {
             lineWidth: 1
           )
       }
-      .shadow(color: .black.opacity(shadowOpacity), radius: 12, x: 0, y: 4)
+      .shadow(color: .black.opacity(shadowOpacity), radius: 14, x: 0, y: 5)
   }
 }
 private struct ContextMenuView<Content: View, Menu: View>: View, _PrimitiveView {

@@ -8,6 +8,14 @@ private enum UsesNativeScrollKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
 
+private enum UsesNativeMenuPickerKey: EnvironmentKey {
+  static let defaultValue: Bool = true
+}
+
+private enum ScrollContentBackgroundHiddenKey: EnvironmentKey {
+  static let defaultValue: Bool = false
+}
+
 final class NativeVirtualRowDecoratorBox {
   let decorate: (inout Element) -> Void
   init(_ decorate: @escaping (inout Element) -> Void) {
@@ -32,6 +40,21 @@ extension EnvironmentValues {
   public var usesNativeScroll: Bool {
     get { self[UsesNativeScrollKey.self] }
     set { self[UsesNativeScrollKey.self] = newValue }
+  }
+
+  /// When true, `Picker` with `.menu` / `.automatic` style maps to a platform-native
+  /// picker control (`.picker`). When false (e.g. WinUI 3), it uses CrossSwift's
+  /// custom-styled SwiftUI menu trigger and popover menu instead of the OS default ComboBox.
+  public var usesNativeMenuPicker: Bool {
+    get { self[UsesNativeMenuPickerKey.self] }
+    set { self[UsesNativeMenuPickerKey.self] = newValue }
+  }
+
+  /// When true, `.scrollContentBackground(.hidden)` requests suppressing default
+  /// editor/scroll chrome (e.g. on `TextEditor`).
+  var scrollContentBackgroundHidden: Bool {
+    get { self[ScrollContentBackgroundHiddenKey.self] }
+    set { self[ScrollContentBackgroundHiddenKey.self] = newValue }
   }
 
   var nativeVirtualRowDecorator: NativeVirtualRowDecoratorBox? {

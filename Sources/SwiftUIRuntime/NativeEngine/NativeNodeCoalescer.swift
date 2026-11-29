@@ -154,6 +154,7 @@ enum NativeNodeCoalescer {
     let measuredGeometrySizes: [AnyHashable: Size]
     let rootProposedSize: OptionalSize?
     let cache: CoalesceCache?
+    let usesNativeMenuPicker: Bool
     var hoistedOverlays: [CoalescedNativeNode] = []
     var nextOverlaySeq: Int = 0
     var pathStack: [Int] = [0]
@@ -161,11 +162,13 @@ enum NativeNodeCoalescer {
     init(
       measuredGeometrySizes: [AnyHashable: Size] = [:],
       rootProposedSize: OptionalSize? = nil,
-      cache: CoalesceCache? = nil
+      cache: CoalesceCache? = nil,
+      usesNativeMenuPicker: Bool = true
     ) {
       self.measuredGeometrySizes = measuredGeometrySizes
       self.rootProposedSize = rootProposedSize
       self.cache = cache
+      self.usesNativeMenuPicker = usesNativeMenuPicker
       self.pathStack.reserveCapacity(16)
     }
 
@@ -243,12 +246,14 @@ enum NativeNodeCoalescer {
     proposedSize: OptionalSize? = nil,
     colorScheme: ColorScheme = EnvironmentValues.current.colorScheme,
     measuredGeometrySizes: [AnyHashable: Size] = [:],
-    cache: CoalesceCache? = nil
+    cache: CoalesceCache? = nil,
+    usesNativeMenuPicker: Bool = true
   ) -> CoalesceResult {
     let ctx = Context(
       measuredGeometrySizes: measuredGeometrySizes,
       rootProposedSize: proposedSize,
-      cache: cache
+      cache: cache,
+      usesNativeMenuPicker: usesNativeMenuPicker
     )
     let root = coalesce(
       element,
@@ -370,8 +375,14 @@ enum NativeNodeCoalescer {
   ) -> CoalescedNativeNode {
 
     // 0a. Active or inactive `.presentation` (Popover, Menu, ContextMenu, Alert, Sheet, Dialog).
-    // Skip semantic controls (e.g. `Picker(.menu)` which maps to a native ComboBox in step 1).
-    if element.kind == .presentation, element.props.semanticControl == nil, !element.children.isEmpty {
+    // Skip semantic controls when mapped to a native picker (e.g. `Picker(.menu)` on GTK4);
+    // when `usesNativeMenuPicker == false` (e.g. WinUI 3), render SwiftUI's custom menu popover.
+    let bypassNativeMenuPicker =
+      (element.props.semanticControl?.kind == "menu" && !(context?.usesNativeMenuPicker ?? true))
+    if element.kind == .presentation,
+      (element.props.semanticControl == nil || bypassNativeMenuPicker),
+      !element.children.isEmpty
+    {
       var anchorEl = element.children[0]
       if let sec = element.secondaryAction, anchorEl.secondaryAction == nil {
         anchorEl.secondaryAction = sec
@@ -794,9 +805,12 @@ enum NativeNodeCoalescer {
         node.props.fillWidth = false
         return node
       case "menu":
-        return makeSemanticNode(
-          .picker, from: element, semantic: semantic,
-          siblingIndex: siblingIndex, colorScheme: effectiveScheme)
+        if context?.usesNativeMenuPicker ?? true {
+          return makeSemanticNode(
+            .picker, from: element, semantic: semantic,
+            siblingIndex: siblingIndex, colorScheme: effectiveScheme)
+        }
+        break
       default:
         break
       }
@@ -1347,11 +1361,17 @@ enum NativeNodeCoalescer {
   private static func collapseFillWidthForFixedSize(_ node: inout CoalescedNativeNode, depth: Int = 0) {
     node.cacheToken = 0
     node.props.fillWidth = false
+    node.props.fixedWidth = true
     if node.kind == .spacer {
       node.props.flex = 0
       if node.props.width == nil {
         node.props.width = max(node.props.spacerMinLength, 8)
       }
+      return
+    }
+    // A fixed-width VStack/Grid sizes to its widest child; preserve its children's
+    // `fillWidth` so dividers and full-width menu rows stretch to the stack's width.
+    if node.kind == .vStack || node.kind == .grid {
       return
     }
     guard depth < 4 else { return }
@@ -1548,7 +1568,9 @@ enum NativeNodeCoalescer {
     if op.fillHeight { child.props.fillHeight = true }
     if outer.kind == .frame {
       child.props.alignment = op.alignment
-      if child.kind == .container {
+      if child.kind == .container || child.kind == .text || child.kind == .image
+        || child.kind == .path || child.kind == .button
+      {
         child.props.horizontalAlignment = op.alignment.horizontal
         child.props.verticalAlignment = op.alignment.vertical
       }

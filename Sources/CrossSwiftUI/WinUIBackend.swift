@@ -60,6 +60,7 @@
       var env = EnvironmentValues.hosting(window)
       env.usesNativeVirtualization = true
       env.usesNativeScroll = true
+      env.usesNativeMenuPicker = false
       environmentTransform?(&env)
       return env
     }
@@ -352,6 +353,8 @@
           sui_winui_node_create(host, id.rawValue, kind.rawValue)
           var initialMask = props.changedFields(from: Self.defaultProps)
           switch kind {
+          case .textField:
+            initialMask.insert(.textFieldFlags)
           case .slider, .progress:
             initialMask.insert(.controlValue)
           case .virtualList:

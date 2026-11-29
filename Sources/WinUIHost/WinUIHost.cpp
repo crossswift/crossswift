@@ -220,6 +220,8 @@ struct SuiWinUIHost {
   bool root_layout_dirty = true;
   muxc::ControlTemplate flat_button_template{nullptr};
   muxc::ControlTemplate plain_textbox_template{nullptr};
+  muxc::ControlTemplate plain_multiline_textbox_template{nullptr};
+  muxc::ControlTemplate plain_passwordbox_template{nullptr};
   muxm::SolidColorBrush transparent_brush{nullptr};
   struct CachedBitmap {
     muxmi::BitmapImage image{nullptr};
@@ -343,6 +345,17 @@ struct NodeRecord {
   bool updating_from_swift = false;
   bool is_styled_button = false;
   bool is_plain_text_field = false;
+  bool tf_is_multiline = false;
+  bool tf_is_focused = false;
+  bool tf_is_hovered = false;
+  bool tf_is_enabled = true;
+  bool tf_has_explicit_bg = false;
+  bool tf_has_explicit_border = false;
+  bool tf_has_explicit_radius = false;
+  bool tf_has_explicit_padding = false;
+  bool tf_has_explicit_min_height = false;
+  bool tf_events_wired = false;
+  int32_t tf_applied_template_kind = 0; // 0=none, 1=single_tb, 2=multi_tb, 3=pb
   bool is_capsule_radius = false;
   bool has_capsule_size_wired = false;
   bool has_tap_wired = false;
@@ -460,7 +473,7 @@ bool NodeWantsFillWidth(SuiWinUIHost *host, const NodeRecord *n_const, int depth
     return n->cached_fill_w;
   }
   bool result = false;
-  if (!n->has_explicit_width) {
+  if (!n->has_explicit_width && !n->text_fixed_width) {
     if (n->fill_width ||
         n->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
         n->kind == SUI_WINUI_NODE_VIRTUAL_LIST) {
@@ -1319,7 +1332,95 @@ muxm::SolidColorBrush GetTransparentBrush(SuiWinUIHost *host) {
   return muxm::SolidColorBrush(wui::Colors::Transparent());
 }
 
-void ApplyPlainTextFieldStyle(SuiWinUIHost *host, muxc::Control const &ctrl) {
+void UpdateCustomTextFieldChrome(SuiWinUIHost *host, NodeRecord *node) {
+  if (!host || !node || node->kind != SUI_WINUI_NODE_TEXT_FIELD) return;
+  try {
+    const uint32_t sel_argb = host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu;
+    if (auto tb = node->control.try_as<muxc::TextBox>()) {
+      tb.SelectionHighlightColor(ArgbToBrush(sel_argb));
+    } else if (auto pb = node->control.try_as<muxc::PasswordBox>()) {
+      pb.SelectionHighlightColor(ArgbToBrush(sel_argb));
+    }
+
+    if (!node->is_plain_text_field) {
+      EnsureChromeBorder(host, node);
+      auto border = node->chrome_border;
+      if (!border) return;
+
+      if (!node->tf_has_explicit_bg) {
+        uint32_t bg_argb = 0;
+        if (!node->tf_is_enabled) {
+          bg_argb = host->is_dark ? 0x0AFFFFFFu : 0xFFF5F5F7u;
+        } else if (host->is_dark) {
+          bg_argb = (node->tf_is_focused || node->tf_is_hovered) ? 0x18FFFFFFu : 0x12FFFFFFu;
+        } else {
+          bg_argb = 0xFFFFFFFFu;
+        }
+        border.Background(ArgbToBrush(bg_argb));
+      }
+
+      if (!node->tf_has_explicit_radius) {
+        border.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(6.0));
+      }
+
+      double default_border_w = 1.0;
+      if (!node->tf_has_explicit_border) {
+        uint32_t border_argb = 0;
+        if (!node->tf_is_enabled) {
+          border_argb = host->is_dark ? 0x16FFFFFFu : 0x18000000u;
+          default_border_w = 1.0;
+        } else if (node->tf_is_focused) {
+          border_argb = host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu;
+          default_border_w = 1.5;
+        } else if (node->tf_is_hovered) {
+          border_argb = host->is_dark ? 0x42FFFFFFu : 0x42000000u;
+          default_border_w = 1.0;
+        } else {
+          border_argb = host->is_dark ? 0x26FFFFFFu : 0x29000000u;
+          default_border_w = 1.0;
+        }
+        border.BorderBrush(ArgbToBrush(border_argb));
+        border.BorderThickness(mux::ThicknessHelper::FromUniformLength(default_border_w));
+      }
+
+      if (!node->tf_has_explicit_padding) {
+        const double comp = (!node->tf_has_explicit_border) ? (default_border_w - 1.0) : 0.0;
+        const double h_pad = std::max(0.0, 8.0 - comp);
+        const double v_pad = std::max(0.0, (node->tf_is_multiline ? 6.0 : 4.0) - comp);
+        border.Padding(mux::ThicknessHelper::FromLengths(h_pad, v_pad, h_pad, v_pad));
+      }
+
+      if (!node->tf_has_explicit_min_height) {
+        border.MinHeight(node->tf_is_multiline ? 0.0 : 28.0);
+      }
+    } else if (node->chrome_border) {
+      auto border = node->chrome_border;
+      if (!node->tf_has_explicit_bg) {
+        border.Background(nullptr);
+      }
+      if (!node->tf_has_explicit_border) {
+        border.BorderBrush(nullptr);
+        border.BorderThickness(mux::ThicknessHelper::FromUniformLength(0.0));
+      }
+      if (!node->tf_has_explicit_radius) {
+        border.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(0.0));
+      }
+      if (!node->tf_has_explicit_padding) {
+        border.Padding(mux::ThicknessHelper::FromUniformLength(0.0));
+      }
+      if (!node->tf_has_explicit_min_height) {
+        border.MinHeight(0.0);
+      }
+    }
+  } catch (...) {
+  }
+}
+
+void ApplyHeadlessTextFieldStyle(
+    SuiWinUIHost *host,
+    NodeRecord *node,
+    muxc::Control const &ctrl,
+    bool multiline) {
   auto transparent = GetTransparentBrush(host);
   auto zero_thick = mux::ThicknessHelper::FromUniformLength(0);
   ctrl.Background(transparent);
@@ -1328,7 +1429,8 @@ void ApplyPlainTextFieldStyle(SuiWinUIHost *host, muxc::Control const &ctrl) {
   ctrl.Padding(zero_thick);
   ctrl.MinWidth(0);
   ctrl.MinHeight(0);
-  ctrl.VerticalContentAlignment(mux::VerticalAlignment::Center);
+  ctrl.VerticalContentAlignment(
+      multiline ? mux::VerticalAlignment::Top : mux::VerticalAlignment::Center);
   ctrl.UseSystemFocusVisuals(false);
   ctrl.FocusVisualPrimaryThickness(zero_thick);
   ctrl.FocusVisualSecondaryThickness(zero_thick);
@@ -1352,34 +1454,138 @@ void ApplyPlainTextFieldStyle(SuiWinUIHost *host, muxc::Control const &ctrl) {
     res.Insert(winrt::box_value(L"TextControlBorderThemeThickness"), winrt::box_value(zero_thick));
     res.Insert(winrt::box_value(L"TextControlBorderThemeThicknessFocused"), winrt::box_value(zero_thick));
     res.Insert(winrt::box_value(L"TextControlThemePadding"), winrt::box_value(zero_thick));
-    if (ctrl.try_as<muxc::TextBox>()) {
-      if (host && !host->plain_textbox_template) {
-        static const wchar_t *kPlainTextBoxTemplate =
-            L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
-            L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='TextBox'>"
-            L"<Grid Background='Transparent'>"
-            L"<ScrollViewer x:Name='ContentElement' "
-            L"HorizontalScrollMode='{TemplateBinding ScrollViewer.HorizontalScrollMode}' "
-            L"HorizontalScrollBarVisibility='{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}' "
-            L"VerticalScrollMode='{TemplateBinding ScrollViewer.VerticalScrollMode}' "
-            L"VerticalScrollBarVisibility='{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}' "
-            L"IsHorizontalRailEnabled='{TemplateBinding ScrollViewer.IsHorizontalRailEnabled}' "
-            L"IsVerticalRailEnabled='{TemplateBinding ScrollViewer.IsVerticalRailEnabled}' "
-            L"IsDeferredScrollingEnabled='{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}' "
-            L"Margin='0' Padding='0' HorizontalAlignment='Stretch' VerticalAlignment='Center' Foreground='{TemplateBinding Foreground}'/>"
-            L"<TextBlock x:Name='PlaceholderTextContentPresenter' "
-            L"Text='{TemplateBinding PlaceholderText}' "
-            L"Foreground='{TemplateBinding Foreground}' "
-            L"FontSize='{TemplateBinding FontSize}' FontWeight='{TemplateBinding FontWeight}' "
-            L"FontFamily='{TemplateBinding FontFamily}' "
-            L"Margin='3,0,0,0' Padding='0' HorizontalAlignment='Left' TextAlignment='Left' VerticalAlignment='Center' IsHitTestVisible='False' Opacity='0.45'/>"
-            L"</Grid></ControlTemplate>";
-        host->plain_textbox_template =
-            muxmk::XamlReader::Load(kPlainTextBoxTemplate).try_as<muxc::ControlTemplate>();
+
+    if (auto tb = ctrl.try_as<muxc::TextBox>()) {
+      tb.SelectionFlyout(nullptr);
+      const int32_t want_kind = multiline ? 2 : 1;
+      if (!node || node->tf_applied_template_kind != want_kind) {
+        if (multiline) {
+          if (host && !host->plain_multiline_textbox_template) {
+            static const wchar_t *kPlainMultilineTextBoxTemplate =
+                L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
+                L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='TextBox'>"
+                L"<Grid Background='Transparent'>"
+                L"<ScrollViewer x:Name='ContentElement' "
+                L"HorizontalScrollMode='{TemplateBinding ScrollViewer.HorizontalScrollMode}' "
+                L"HorizontalScrollBarVisibility='{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}' "
+                L"VerticalScrollMode='{TemplateBinding ScrollViewer.VerticalScrollMode}' "
+                L"VerticalScrollBarVisibility='{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}' "
+                L"IsHorizontalRailEnabled='{TemplateBinding ScrollViewer.IsHorizontalRailEnabled}' "
+                L"IsVerticalRailEnabled='{TemplateBinding ScrollViewer.IsVerticalRailEnabled}' "
+                L"IsDeferredScrollingEnabled='{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}' "
+                L"Margin='0' Padding='0' HorizontalAlignment='Stretch' VerticalAlignment='Stretch' Foreground='{TemplateBinding Foreground}'/>"
+                L"<TextBlock x:Name='PlaceholderTextContentPresenter' "
+                L"Text='{TemplateBinding PlaceholderText}' "
+                L"Foreground='{TemplateBinding Foreground}' "
+                L"FontSize='{TemplateBinding FontSize}' FontWeight='{TemplateBinding FontWeight}' "
+                L"FontFamily='{TemplateBinding FontFamily}' FontStyle='{TemplateBinding FontStyle}' "
+                L"TextWrapping='Wrap' Margin='2,0,0,0' Padding='0' HorizontalAlignment='Left' TextAlignment='Left' VerticalAlignment='Top' IsHitTestVisible='False' Opacity='0.45'/>"
+                L"</Grid></ControlTemplate>";
+            host->plain_multiline_textbox_template =
+                muxmk::XamlReader::Load(kPlainMultilineTextBoxTemplate).try_as<muxc::ControlTemplate>();
+          }
+          if (host && host->plain_multiline_textbox_template) {
+            ctrl.Template(host->plain_multiline_textbox_template);
+            if (node) node->tf_applied_template_kind = 2;
+          }
+        } else {
+          if (host && !host->plain_textbox_template) {
+            static const wchar_t *kPlainTextBoxTemplate =
+                L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
+                L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='TextBox'>"
+                L"<Grid Background='Transparent'>"
+                L"<ScrollViewer x:Name='ContentElement' "
+                L"HorizontalScrollMode='{TemplateBinding ScrollViewer.HorizontalScrollMode}' "
+                L"HorizontalScrollBarVisibility='{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}' "
+                L"VerticalScrollMode='{TemplateBinding ScrollViewer.VerticalScrollMode}' "
+                L"VerticalScrollBarVisibility='{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}' "
+                L"IsHorizontalRailEnabled='{TemplateBinding ScrollViewer.IsHorizontalRailEnabled}' "
+                L"IsVerticalRailEnabled='{TemplateBinding ScrollViewer.IsVerticalRailEnabled}' "
+                L"IsDeferredScrollingEnabled='{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}' "
+                L"Margin='0' Padding='0' HorizontalAlignment='Stretch' VerticalAlignment='Center' Foreground='{TemplateBinding Foreground}'/>"
+                L"<TextBlock x:Name='PlaceholderTextContentPresenter' "
+                L"Text='{TemplateBinding PlaceholderText}' "
+                L"Foreground='{TemplateBinding Foreground}' "
+                L"FontSize='{TemplateBinding FontSize}' FontWeight='{TemplateBinding FontWeight}' "
+                L"FontFamily='{TemplateBinding FontFamily}' FontStyle='{TemplateBinding FontStyle}' "
+                L"Margin='2,0,0,0' Padding='0' HorizontalAlignment='Left' TextAlignment='Left' VerticalAlignment='Center' IsHitTestVisible='False' Opacity='0.45'/>"
+                L"</Grid></ControlTemplate>";
+            host->plain_textbox_template =
+                muxmk::XamlReader::Load(kPlainTextBoxTemplate).try_as<muxc::ControlTemplate>();
+          }
+          if (host && host->plain_textbox_template) {
+            ctrl.Template(host->plain_textbox_template);
+            if (node) node->tf_applied_template_kind = 1;
+          }
+        }
       }
-      if (host && host->plain_textbox_template) {
-        ctrl.Template(host->plain_textbox_template);
+    } else if (auto pb = ctrl.try_as<muxc::PasswordBox>()) {
+      pb.SelectionFlyout(nullptr);
+      if (!node || node->tf_applied_template_kind != 3) {
+        if (host && !host->plain_passwordbox_template) {
+          static const wchar_t *kPlainPasswordBoxTemplate =
+              L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
+              L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='PasswordBox'>"
+              L"<Grid Background='Transparent'>"
+              L"<ScrollViewer x:Name='ContentElement' "
+              L"HorizontalScrollMode='{TemplateBinding ScrollViewer.HorizontalScrollMode}' "
+              L"HorizontalScrollBarVisibility='{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}' "
+              L"VerticalScrollMode='{TemplateBinding ScrollViewer.VerticalScrollMode}' "
+              L"VerticalScrollBarVisibility='{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}' "
+              L"IsHorizontalRailEnabled='{TemplateBinding ScrollViewer.IsHorizontalRailEnabled}' "
+              L"IsVerticalRailEnabled='{TemplateBinding ScrollViewer.IsVerticalRailEnabled}' "
+              L"IsDeferredScrollingEnabled='{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}' "
+              L"Margin='0' Padding='0' HorizontalAlignment='Stretch' VerticalAlignment='Center' Foreground='{TemplateBinding Foreground}'/>"
+              L"<TextBlock x:Name='PlaceholderTextContentPresenter' "
+              L"Text='{TemplateBinding PlaceholderText}' "
+              L"Foreground='{TemplateBinding Foreground}' "
+              L"FontSize='{TemplateBinding FontSize}' FontWeight='{TemplateBinding FontWeight}' "
+              L"FontFamily='{TemplateBinding FontFamily}' FontStyle='{TemplateBinding FontStyle}' "
+              L"Margin='2,0,0,0' Padding='0' HorizontalAlignment='Left' TextAlignment='Left' VerticalAlignment='Center' IsHitTestVisible='False' Opacity='0.45'/>"
+              L"</Grid></ControlTemplate>";
+          host->plain_passwordbox_template =
+              muxmk::XamlReader::Load(kPlainPasswordBoxTemplate).try_as<muxc::ControlTemplate>();
+        }
+        if (host && host->plain_passwordbox_template) {
+          ctrl.Template(host->plain_passwordbox_template);
+          if (node) node->tf_applied_template_kind = 3;
+        }
       }
+    }
+
+    if (host && node && !node->tf_events_wired) {
+      node->tf_events_wired = true;
+      uint32_t id = node->id;
+      auto alive = host->alive;
+      ctrl.GotFocus([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+        if (!alive || !*alive) return;
+        if (auto *n = host->FindNode(id)) {
+          n->tf_is_focused = true;
+          host->focused_input_node_id = id;
+          UpdateCustomTextFieldChrome(host, n);
+        }
+      });
+      ctrl.LostFocus([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+        if (!alive || !*alive) return;
+        if (auto *n = host->FindNode(id)) {
+          n->tf_is_focused = false;
+          UpdateCustomTextFieldChrome(host, n);
+        }
+      });
+      ctrl.PointerEntered([host, alive, id](wf::IInspectable const &, muxi::PointerRoutedEventArgs const &) {
+        if (!alive || !*alive) return;
+        if (auto *n = host->FindNode(id)) {
+          n->tf_is_hovered = true;
+          UpdateCustomTextFieldChrome(host, n);
+        }
+      });
+      ctrl.PointerExited([host, alive, id](wf::IInspectable const &, muxi::PointerRoutedEventArgs const &) {
+        if (!alive || !*alive) return;
+        if (auto *n = host->FindNode(id)) {
+          n->tf_is_hovered = false;
+          UpdateCustomTextFieldChrome(host, n);
+        }
+      });
     }
   } catch (...) {
   }
@@ -2497,6 +2703,8 @@ WINUI_EXPORT void winui_impl_host_destroy(SuiWinUIHost *host) {
     host->image_cache_order.clear();
     host->flat_button_template = nullptr;
     host->plain_textbox_template = nullptr;
+    host->plain_multiline_textbox_template = nullptr;
+    host->plain_passwordbox_template = nullptr;
     host->transparent_brush = nullptr;
     if (host->xaml_source) {
       host->xaml_source.Content(nullptr);
@@ -2631,6 +2839,8 @@ WINUI_EXPORT void winui_impl_host_set_theme(SuiWinUIHost *host, int32_t is_dark)
         auto fe = kv.second->control.try_as<mux::FrameworkElement>();
         UpdateDeterminateProgressBar(
             host, kv.second.get(), fe ? fe.ActualWidth() : 0.0, fe ? fe.ActualHeight() : 6.0);
+      } else if (kv.second->kind == SUI_WINUI_NODE_TEXT_FIELD) {
+        UpdateCustomTextFieldChrome(host, kv.second.get());
       }
     }
   } catch (...) {
@@ -2844,6 +3054,7 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
           }
         });
         rec->control = tb;
+        ApplyHeadlessTextFieldStyle(host, rec.get(), tb, false);
         break;
       }
       case SUI_WINUI_NODE_TOGGLE: {
@@ -3292,8 +3503,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
             host->callbacks.on_text_changed(host->context, id, utf8.c_str());
           }
         });
-        node->is_plain_text_field = false;
+        node->tf_events_wired = false;
+        node->tf_applied_template_kind = 0;
         SwapNodeControl(host, node, pb);
+        ApplyHeadlessTextFieldStyle(host, node, pb, false);
         mask |= SUI_WINUI_PROP_TEXT | SUI_WINUI_PROP_PLACEHOLDER | SUI_WINUI_PROP_TEXT_FIELD_FLAGS |
                 SUI_WINUI_PROP_FONT | SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED | SUI_WINUI_PROP_SIZE;
       } else if (props->secure == 0 && node->control.try_as<muxc::PasswordBox>()) {
@@ -3309,8 +3522,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
             host->callbacks.on_text_changed(host->context, id, utf8.c_str());
           }
         });
-        node->is_plain_text_field = false;
+        node->tf_events_wired = false;
+        node->tf_applied_template_kind = 0;
         SwapNodeControl(host, node, tb);
+        ApplyHeadlessTextFieldStyle(host, node, tb, props->multiline != 0);
         mask |= SUI_WINUI_PROP_TEXT | SUI_WINUI_PROP_PLACEHOLDER | SUI_WINUI_PROP_TEXT_FIELD_FLAGS |
                 SUI_WINUI_PROP_FONT | SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED | SUI_WINUI_PROP_SIZE;
       }
@@ -3328,13 +3543,18 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       }
     }
 
-    // Wrap non-Border controls in a chrome Border only when background/border/cornerRadius/padding is used.
+    // Wrap non-Border controls in a chrome Border when background/border/cornerRadius/padding is used,
+    // or for non-plain TextField controls so CrossSwift owns their custom border/surface/focus ring.
     // Path nodes render their own Fill/Stroke directly on muxs::Path without a chrome Border.
     const bool is_path_node = (node->kind == SUI_WINUI_NODE_PATH);
     const bool has_pad =
         props->pad_top != 0 || props->pad_leading != 0 ||
         props->pad_bottom != 0 || props->pad_trailing != 0;
+    const bool is_custom_chrome_tf =
+        (node->kind == SUI_WINUI_NODE_TEXT_FIELD) &&
+        ((mask & SUI_WINUI_PROP_TEXT_FIELD_FLAGS) ? (props->plain_text_field == 0) : !node->is_plain_text_field);
     const bool needs_chrome =
+        is_custom_chrome_tf ||
         (!is_path_node && ((props->has_background != 0) ||
                            (props->has_border != 0 && props->border_width > 0) ||
                            (props->corner_radius > 0) ||
@@ -3555,13 +3775,14 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     // Placeholder & TextField flags (and focus routing for non-text focusables)
     if (mask & (SUI_WINUI_PROP_PLACEHOLDER | SUI_WINUI_PROP_TEXT_FIELD_FLAGS)) {
       stage = "text_field";
+      if (node->kind == SUI_WINUI_NODE_TEXT_FIELD && (mask & SUI_WINUI_PROP_TEXT_FIELD_FLAGS)) {
+        node->is_plain_text_field = (props->plain_text_field != 0);
+        node->tf_is_multiline = (props->multiline != 0);
+      }
       if (auto pb = node->control.try_as<muxc::PasswordBox>()) {
         pb.PlaceholderText(Utf8ToHString(props->placeholder));
         pb.VerticalContentAlignment(mux::VerticalAlignment::Center);
-        if (props->plain_text_field && !node->is_plain_text_field) {
-          node->is_plain_text_field = true;
-          ApplyPlainTextFieldStyle(host, pb);
-        }
+        ApplyHeadlessTextFieldStyle(host, node, pb, false);
         if (props->focus_requested) {
           host->focused_input_node_id = id;
           if (pb.IsLoaded()) {
@@ -3587,10 +3808,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           muxc::ScrollViewer::SetVerticalScrollBarVisibility(box, muxc::ScrollBarVisibility::Auto);
           muxc::ScrollViewer::SetHorizontalScrollBarVisibility(box, muxc::ScrollBarVisibility::Disabled);
         }
-        if (props->plain_text_field && !is_multi && !node->is_plain_text_field) {
-          node->is_plain_text_field = true;
-          ApplyPlainTextFieldStyle(host, box);
-        }
+        ApplyHeadlessTextFieldStyle(host, node, box, is_multi);
         if (props->focus_requested) {
           host->focused_input_node_id = id;
           if (box.IsLoaded()) {
@@ -3692,6 +3910,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     if (mask & (SUI_WINUI_PROP_BACKGROUND | SUI_WINUI_PROP_GRADIENT | SUI_WINUI_PROP_GLASS)) {
       stage = "background";
       node->is_glass_surface = (props->is_glass_surface != 0);
+      if (node->kind == SUI_WINUI_NODE_TEXT_FIELD) {
+        node->tf_has_explicit_bg =
+            (props->has_background != 0 || props->has_gradient != 0 || props->is_glass_surface != 0);
+      }
       muxm::Brush bg_brush{nullptr};
       if (props->is_glass_surface != 0) {
         bg_brush = BuildAcrylicBrush(host, props->has_background != 0, props->background_argb);
@@ -3749,6 +3971,14 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           (std::isfinite(props->border_width) && props->border_width > 0)
               ? props->border_width
               : 0.0;
+      if (node->kind == SUI_WINUI_NODE_TEXT_FIELD) {
+        if (mask & SUI_WINUI_PROP_BORDER) {
+          node->tf_has_explicit_border = (props->has_border != 0 && safe_border_w > 0);
+        }
+        if (mask & SUI_WINUI_PROP_CORNER_RADIUS) {
+          node->tf_has_explicit_radius = (safe_radius > 0.0 || is_capsule);
+        }
+      }
       if (chrome) {
         if (props->has_border && safe_border_w > 0) {
           if (gradient_is_border && props->grad_stop_count > 0 && props->grad_colors_argb) {
@@ -3879,6 +4109,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       }
     }
     if (mask & SUI_WINUI_PROP_ENABLED) {
+      if (node->kind == SUI_WINUI_NODE_TEXT_FIELD) {
+        node->tf_is_enabled = (props->enabled != 0);
+      }
       if (outer_fe) outer_fe.IsHitTestVisible(props->hit_testing != 0);
       if (auto ctrl = node->control.try_as<muxc::Control>()) {
         ctrl.IsEnabled(props->enabled != 0);
@@ -3887,6 +4120,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
 
     // Padding & Margin
     if (mask & SUI_WINUI_PROP_PADDING) {
+      if (node->kind == SUI_WINUI_NODE_TEXT_FIELD) {
+        node->tf_has_explicit_padding = has_pad;
+      }
       auto safe_pad = [](double v) { return (std::isfinite(v) && v > 0.0) ? v : 0.0; };
       auto safe_mar = [](double v) { return std::isfinite(v) ? v : 0.0; };
       node->pad_v = safe_pad(props->pad_top) + safe_pad(props->pad_bottom);
@@ -3955,6 +4191,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       node->has_explicit_height = has_h;
       node->fill_width = (props->fill_width != 0);
       node->fill_height = (props->fill_height != 0);
+      node->text_fixed_width = (props->fixed_width != 0);
+      if (node->kind == SUI_WINUI_NODE_TEXT_FIELD) {
+        node->tf_has_explicit_min_height = (has_h || node->requested_min_height > 0.0);
+      }
       if (node->kind == SUI_WINUI_NODE_TEXT) {
         SyncTextBlockHeight(node);
         text_height_dirty = false;
@@ -3964,6 +4204,12 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     if (text_height_dirty) {
       SyncTextBlockHeight(node);
       layout_dirty = true;
+    }
+    if (node->kind == SUI_WINUI_NODE_TEXT_FIELD &&
+        (mask & (SUI_WINUI_PROP_TEXT_FIELD_FLAGS | SUI_WINUI_PROP_BACKGROUND | SUI_WINUI_PROP_BORDER |
+                 SUI_WINUI_PROP_CORNER_RADIUS | SUI_WINUI_PROP_PADDING | SUI_WINUI_PROP_SIZE |
+                 SUI_WINUI_PROP_ENABLED))) {
+      UpdateCustomTextFieldChrome(host, node);
     }
 
     // Layout (spacing, alignment, grid coords, transforms, geometry size, popup anchoring)

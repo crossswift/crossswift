@@ -288,6 +288,7 @@ public struct NativeNodeProps: Equatable {
       || minWidth != other.minWidth || minHeight != other.minHeight
       || maxWidth != other.maxWidth || maxHeight != other.maxHeight
       || fillWidth != other.fillWidth || fillHeight != other.fillHeight
+      || fixedWidth != other.fixedWidth
     {
       mask.insert(.size)
     }
