@@ -566,7 +566,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(inspection.needsAdaptation)
     XCTAssertEqual(inspection.targets.count, 1)
     XCTAssertEqual(inspection.targets[0].name, "IconKit")
-    XCTAssertEqual(inspection.targets[0].importedCrossSwiftModules, ["AppKit", "SwiftUI"])
+    XCTAssertEqual(inspection.targets[0].importedCrossSwiftModules, ["AppKit", "CrossFoundation", "SwiftUI"])
     XCTAssertEqual(inspection.targets[0].undeclaredAssetCatalogs, ["Assets/IconKit.xcassets"])
 
     let adaptedDir = tmp.appendingPathComponent("adapted/iconkit")
@@ -582,6 +582,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(patchedManifest.contains(".package(path:"))
     XCTAssertTrue(patchedManifest.contains(".product(name: \"SwiftUI\""))
     XCTAssertTrue(patchedManifest.contains(".product(name: \"AppKit\""))
+    XCTAssertTrue(patchedManifest.contains(".product(name: \"CrossFoundation\""))
     XCTAssertTrue(patchedManifest.contains(".copy(\"Assets/IconKit.xcassets\")"))
 
     // Pure Swift packages without Apple imports or undeclared .xcassets are left untouched.
