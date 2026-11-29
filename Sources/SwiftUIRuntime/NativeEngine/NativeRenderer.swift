@@ -29,6 +29,8 @@ public final class NativeRenderer {
   private var measuredGeometrySizes: [AnyHashable: Size] = [:]
 
   public private(set) var lastStats = NativeRenderStats()
+  /// Optional performance collector; incurs no measurement work when `nil`.
+  public var perfMonitor: PerfMonitor?
   public var onDidFinishRenderPasses: (() -> Void)?
 
   public var rootNodeID: NativeNodeID? { session.rootID }
@@ -389,6 +391,7 @@ public final class NativeRenderer {
         stats.mutationsCount = mutations.count
       }
       lastStats = stats
+      perfMonitor?.record(nativeStats: stats)
       isRendering = false
       passes += 1
       if needsRender {
@@ -470,6 +473,7 @@ public final class NativeRenderer {
       }
 
       lastStats = stats
+      perfMonitor?.record(nativeStats: stats)
       isRendering = false
       passes += 1
     } while needsRender && passes < 8

@@ -157,11 +157,7 @@ public final class HarmonyBackend: RenderBackend {
   private var renderScheduled = false
   private var animationTimer: DispatchSourceTimer?
 
-  private struct TextKey: Hashable {
-    var text: String
-    var font: Font
-  }
-  private var textSizes: [TextKey: Size] = [:]
+  private let textSizes = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
 
   public init(
     context: UnsafeMutableRawPointer,
@@ -212,8 +208,8 @@ public final class HarmonyBackend: RenderBackend {
   }
 
   public func measureText(_ text: String, _ font: Font) -> Size {
-    let key = TextKey(text: text, font: font)
-    if let cached = textSizes[key] { return cached }
+    let key = TextMetricKey(text: text, font: font)
+    if let cached = textSizes.value(forKey: key) { return cached }
     var width = 0.0
     var height = 0.0
     let measured = text.withCString { string in
@@ -226,8 +222,7 @@ public final class HarmonyBackend: RenderBackend {
     let size = measured
       ? Size(width: (width / pixelsPerPoint).rounded(.up) + 3, height: (height / pixelsPerPoint).rounded(.up))
       : Size(width: Double(text.count) * font.size * 0.6 + 3, height: font.size)
-    if textSizes.count >= 8192 { textSizes.removeAll(keepingCapacity: true) }
-    textSizes[key] = size
+    textSizes.setValue(size, forKey: key)
     return size
   }
 

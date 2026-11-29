@@ -477,8 +477,13 @@ private final class TextMeasurer {
   // JNIEnv and the host reference belong to the current JNI call.
   var context: Context?
   var method: jmethodID?
+  private let cache = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 1024)
 
   func measure(_ text: String, font: Font) -> Size {
+    let key = TextMetricKey(text: text, font: font)
+    if let cached = cache.value(forKey: key) {
+      return cached
+    }
     guard let context else {
       return Size(width: Double(text.count) * 8, height: Double(font.size))
     }
@@ -486,9 +491,11 @@ private final class TextMeasurer {
     let packed = UInt64(bitPattern: swiftui_android_measure_text(
       env, context.host, context.method, javaString(text, in: env), Double(font.size),
       javaString(font.family, in: env), Int32(font.weight.value)))
-    return Size(
+    let size = Size(
       width: Double(Float(bitPattern: UInt32(packed >> 32))),
       height: Double(Float(bitPattern: UInt32(truncatingIfNeeded: packed))))
+    cache.setValue(size, forKey: key)
+    return size
   }
 }
 

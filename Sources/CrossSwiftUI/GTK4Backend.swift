@@ -400,16 +400,25 @@
       changed: NativePropFields,
       props: NativeNodeProps
     ) {
-      let text = props.text
-      let placeholder = props.placeholder
-      let fontFamily = props.font?.family ?? ""
-      let imagePath = props.imagePath
-      let a11yLabel = props.accessibilityLabel
-      let tooltip = props.tooltip
-      let pickerJoined = props.pickerItems.joined(separator: "\n")
-      let gradColors: [UInt32] = props.gradient?.colors.map(packARGB) ?? []
-      let gradLocations: [Double] = props.gradient?.locations ?? []
-      let pathCmds = props.pathCommands
+      let needsText = !changed.isDisjoint(with: [.text, .placeholder, .textFieldFlags])
+      let needsPlaceholder = !changed.isDisjoint(with: [.placeholder, .textFieldFlags])
+      let needsFont = changed.contains(.font)
+      let needsImage = changed.contains(.image)
+      let needsA11y = changed.contains(.accessibility)
+      let needsPicker = changed.contains(.pickerItems)
+      let needsGradient = !changed.isDisjoint(with: [.background, .gradient])
+      let needsPath = changed.contains(.path)
+
+      let text = needsText ? props.text : ""
+      let placeholder = needsPlaceholder ? props.placeholder : ""
+      let fontFamily = needsFont ? (props.font?.family ?? "") : ""
+      let imagePath = needsImage ? props.imagePath : ""
+      let a11yLabel = needsA11y ? props.accessibilityLabel : ""
+      let tooltip = needsA11y ? props.tooltip : ""
+      let pickerJoined = needsPicker ? props.pickerItems.joined(separator: "\n") : ""
+      let gradColors: [UInt32] = needsGradient ? (props.gradient?.colors.map(packARGB) ?? []) : []
+      let gradLocations: [Double] = needsGradient ? (props.gradient?.locations ?? []) : []
+      let pathCmds = needsPath ? props.pathCommands : []
 
       text.withCString { cText in
         placeholder.withCString { cPlaceholder in

@@ -112,6 +112,21 @@ final class EvaluationGraph {
     }
   }
 
+  /// Marks only nodes that depend on scroll viewport metrics (and their
+  /// ancestors) dirty. Falls back to `invalidateAll()` if no viewport readers
+  /// have been registered yet.
+  func invalidateScrollViewportReaders() {
+    var found = false
+    for entry in nodesByID.values {
+      guard let node = entry.value, node.readsScrollViewport else { continue }
+      found = true
+      markNodeDirty(node)
+    }
+    if !found {
+      invalidateAll()
+    }
+  }
+
   private func markNodeDirty(_ node: Node) {
     node.dirty = true
     var ancestor: Node? = node

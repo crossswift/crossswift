@@ -1,12 +1,29 @@
 import SwiftUIRuntime
 
-/// Owns native masks, independent of position, tint and animated opacity.
+/// Owns native shadow masks, independent of position, tint, and animated opacity.
+///
+/// Uses a bounded byte- and entry-budgeted LRU policy (high/low watermarks) so
+/// working-set churn evicts only cold masks instead of flushing the entire cache.
 final class ShadowCache<Value> {
   private struct Key: Hashable {
     let width, height, corner, radius, scale: Double
   }
-  private var entries: [Key: (ShadowMask, Value)] = [:]
+
+  private struct Entry {
+    let mask: ShadowMask
+    let value: Value
+    let bytes: Int
+    var lastUsed: UInt64
+  }
+
+  private let highBytes = 32 * 1024 * 1024
+  private let lowBytes = 24 * 1024 * 1024
+  private let highEntries = 128
+  private let lowEntries = 96
+
+  private var entries: [Key: Entry] = [:]
   private var bytes = 0
+  private var clock: UInt64 = 0
 
   func value(
     width: Double, height: Double, corner: Double, radius: Double, scale: Double,
@@ -17,19 +34,36 @@ final class ShadowCache<Value> {
     }
     let corner = max(0, min(corner, min(width, height) / 2))
     let key = Key(width: width, height: height, corner: corner, radius: radius, scale: scale)
-    if let entry = entries[key] { return entry }
+    clock &+= 1
+    if var existing = entries[key] {
+      existing.lastUsed = clock
+      entries[key] = existing
+      return (existing.mask, existing.value)
+    }
     guard
       let mask = ShadowMask(
         width: width, height: height, cornerRadius: corner,
-        radius: radius, scale: scale), let value = create(mask)
+        radius: radius, scale: scale),
+      let value = create(mask)
     else { return nil }
     // Native surfaces need up to four bytes per pixel in addition to alpha.
-    if entries.count >= 16 || bytes + mask.alpha.count * 5 > 16 * 1024 * 1024 {
-      entries.removeAll(keepingCapacity: true)
-      bytes = 0
+    let cost = mask.alpha.count * 5
+    entries[key] = Entry(mask: mask, value: value, bytes: cost, lastUsed: clock)
+    bytes += cost
+    if entries.count > highEntries || bytes > highBytes {
+      evict()
     }
-    entries[key] = (mask, value)
-    bytes += mask.alpha.count * 5
     return (mask, value)
+  }
+
+  private func evict() {
+    let sorted = entries.sorted { $0.value.lastUsed < $1.value.lastUsed }
+    for (key, entry) in sorted {
+      if entries.count <= lowEntries && bytes <= lowBytes {
+        break
+      }
+      entries.removeValue(forKey: key)
+      bytes -= entry.bytes
+    }
   }
 }

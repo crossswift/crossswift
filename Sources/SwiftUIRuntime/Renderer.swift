@@ -96,6 +96,8 @@ import Foundation
   public private(set) var lastCommands: [RenderCommand] = []
   /// Milliseconds spent in each stage of the most recent render transaction.
   public private(set) var lastTimings: [String: Double] = [:]
+  /// Optional performance collector; incurs no measurement work when `nil`.
+  public var perfMonitor: PerfMonitor?
 
   public init(
     backend: any RenderBackend,
@@ -318,7 +320,7 @@ import Foundation
       abs(size.height - contentSize.height) > 0.5 || abs(size.width - contentSize.width) > 0.5,
       containsLazyContainer(mounted)
     {
-      evaluations.invalidateAll()
+      evaluations.invalidateScrollViewportReaders()
     }
     contentSize = size
     otherStateChanged = true
@@ -427,6 +429,7 @@ import Foundation
       update()
     }
     backend.didMeasureRender(lastTimings)
+    perfMonitor?.record(timings: lastTimings, commandCount: lastCommands.count)
     unpublishedOffsets.removeAll(keepingCapacity: true)
     if needsRender { renderIfNeeded() }
     return layoutAnimations.hasActiveMotions
@@ -471,6 +474,7 @@ import Foundation
       needsRender = false
       update(allowSkipIntermediatePublish: passes < 7)
       backend.didMeasureRender(lastTimings)
+      perfMonitor?.record(timings: lastTimings, commandCount: lastCommands.count)
       unpublishedOffsets.removeAll(keepingCapacity: true)
       passes += 1
     } while needsRender && passes < 8
@@ -1462,6 +1466,7 @@ import Foundation
         animator: layoutAnimations,
         evaluations: evaluations,
         mountedGeometryChildren: mountedGeometryChildren,
+        previous: previousBase,
         renderPass: currentPass,
         now: now)
       if refineViewport {

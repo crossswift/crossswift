@@ -393,7 +393,9 @@
       let a11yLabel = changed.contains(.accessibility) ? props.accessibilityLabel : ""
       let tooltip = changed.contains(.accessibility) ? props.tooltip : ""
       let pickerJoined = changed.contains(.pickerItems) ? props.pickerItems.joined(separator: "\n") : ""
-      let needGrad = changed.contains(.gradient) || changed.contains(.background) || changed.contains(.border)
+      let needGrad = !changed.isDisjoint(with: [
+        .gradient, .background, .border, .cornerRadius, .foreground, .glass, .path,
+      ])
       let gradColors: [UInt32] = needGrad ? (props.gradient?.colors.map(packARGB) ?? []) : []
       let gradLocations: [Double] = needGrad ? (props.gradient?.locations ?? []) : []
       let needAlphaMask = changed.contains(.alphaMask)
