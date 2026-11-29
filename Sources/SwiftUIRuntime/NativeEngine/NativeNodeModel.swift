@@ -40,6 +40,7 @@ public enum NativeNodeKind: UInt8, Hashable, Sendable, CustomStringConvertible {
   case picker = 17
   case path = 18
   case gradient = 19
+  case grid = 20
 
   public var description: String {
     switch self {
@@ -63,6 +64,7 @@ public enum NativeNodeKind: UInt8, Hashable, Sendable, CustomStringConvertible {
     case .picker: return "Picker"
     case .path: return "Path"
     case .gradient: return "Gradient"
+    case .grid: return "Grid"
     }
   }
 }
@@ -120,11 +122,17 @@ public struct NativeNodeProps: Equatable {
   public var font: Font? = nil
   public var textAlignment: TextAlignment = .leading
   public var lineLimit: Int? = nil
+  public var lineSpacing: Double = 0
+  public var tracking: Double = 0
+  public var underline: Bool = false
+  public var fixedWidth: Bool = false
   public var multiline: Bool = false
   public var secure: Bool = false
   public var plainTextField: Bool = false
   public var focusRequested: Bool = false
+  public var focusable: Bool = false
   public var isStyledButton: Bool = false
+  public var keyboardShortcut: KeyboardShortcut? = nil
 
   // Colors & visual chrome
   public var foreground: Color? = nil
@@ -160,14 +168,31 @@ public struct NativeNodeProps: Equatable {
   public var fillWidth: Bool = false
   public var fillHeight: Bool = false
   public var spacing: Double = 0
+  public var columnSpacing: Double = 0
   public var horizontalAlignment: HorizontalAlignment = .center
   public var verticalAlignment: VerticalAlignment = .center
   public var alignment: Alignment = .center
   public var offsetX: Double = 0
   public var offsetY: Double = 0
+  public var scaleX: Double = 1
+  public var scaleY: Double = 1
+  public var rotationDegrees: Double = 0
+  public var gridRow: Int = -1
+  public var gridColumn: Int = -1
+  public var gridColumnSpan: Int = 1
   public var layoutPriority: Double = 0
   public var flex: Double = 0
   public var spacerMinLength: Double = 0
+  public var reportsSize: Bool = false
+
+  // Anchored popup overlay positioning (0=none, 1=popover, 2=menu, 3=contextMenu)
+  public var popupAnchorID: NativeNodeID? = nil
+  public var popupStyle: Int = 0
+  /// 0=top, 1=bottom, 2=leading, 3=trailing
+  public var popupEdge: Int = 0
+  public var popupPointX: Double = 0
+  public var popupPointY: Double = 0
+  public var hasPopupPoint: Bool = false
 
   // Scroll
   public var scrollAxes: Axis.Set = .vertical
@@ -198,6 +223,7 @@ public struct NativeNodeProps: Equatable {
   public var virtualListAxis: Axis = .vertical
   public var virtualListSpacing: Double = 0
   public var virtualListGridLanes: Int = 0
+  public var virtualListGridMinItemExtent: Double = 0
   public var virtualListRevision: UInt64 = 0
 
   // Accessibility & interaction flags
@@ -205,6 +231,8 @@ public struct NativeNodeProps: Equatable {
   public var tooltip: String = ""
   public var hasTapAction: Bool = false
   public var hasHoverAction: Bool = false
+  public var hasSecondaryAction: Bool = false
+  public var hasDragAction: Bool = false
   public var hasTextAction: Bool = false
   public var hasBoolAction: Bool = false
   public var hasDoubleAction: Bool = false
@@ -216,7 +244,10 @@ public struct NativeNodeProps: Equatable {
   public func changedFields(from other: NativeNodeProps) -> NativePropFields {
     if self == other { return [] }
     var mask: NativePropFields = []
-    if text != other.text || lineLimit != other.lineLimit || textAlignment != other.textAlignment {
+    if text != other.text || lineLimit != other.lineLimit || textAlignment != other.textAlignment
+      || lineSpacing != other.lineSpacing || tracking != other.tracking
+      || underline != other.underline || fixedWidth != other.fixedWidth
+    {
       mask.insert(.text)
     }
     if placeholder != other.placeholder {
@@ -257,16 +288,30 @@ public struct NativeNodeProps: Equatable {
       mask.insert(.size)
     }
     if spacing != other.spacing
+      || columnSpacing != other.columnSpacing
       || horizontalAlignment != other.horizontalAlignment
       || verticalAlignment != other.verticalAlignment
       || alignment != other.alignment
       || offsetX != other.offsetX
       || offsetY != other.offsetY
+      || scaleX != other.scaleX
+      || scaleY != other.scaleY
+      || rotationDegrees != other.rotationDegrees
+      || gridRow != other.gridRow
+      || gridColumn != other.gridColumn
+      || gridColumnSpan != other.gridColumnSpan
       || layoutPriority != other.layoutPriority
       || flex != other.flex
       || spacerMinLength != other.spacerMinLength
       || isStyledButton != other.isStyledButton
       || nonSizingLayer != other.nonSizingLayer
+      || reportsSize != other.reportsSize
+      || popupAnchorID != other.popupAnchorID
+      || popupStyle != other.popupStyle
+      || popupEdge != other.popupEdge
+      || popupPointX != other.popupPointX
+      || popupPointY != other.popupPointY
+      || hasPopupPoint != other.hasPopupPoint
     {
       mask.insert(.layout)
     }
@@ -298,8 +343,10 @@ public struct NativeNodeProps: Equatable {
       mask.insert(.accessibility)
     }
     if hasTapAction != other.hasTapAction || hasHoverAction != other.hasHoverAction
+      || hasSecondaryAction != other.hasSecondaryAction || hasDragAction != other.hasDragAction
       || hasTextAction != other.hasTextAction || hasBoolAction != other.hasBoolAction
       || hasDoubleAction != other.hasDoubleAction || hasIntAction != other.hasIntAction
+      || focusable != other.focusable
     {
       mask.insert(.interaction)
     }
@@ -307,6 +354,7 @@ public struct NativeNodeProps: Equatable {
       || virtualListAxis != other.virtualListAxis
       || virtualListSpacing != other.virtualListSpacing
       || virtualListGridLanes != other.virtualListGridLanes
+      || virtualListGridMinItemExtent != other.virtualListGridMinItemExtent
       || virtualListRevision != other.virtualListRevision
     {
       mask.insert(.virtualList)
@@ -375,6 +423,9 @@ public protocol NativeNodeBackend: AnyObject {
 
   var onTap: ((NativeNodeID) -> Void)? { get set }
   var onHover: ((NativeNodeID, Bool) -> Void)? { get set }
+  var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get set }
+  var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get set }
+  var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get set }
   var onTextChanged: ((NativeNodeID, String) -> Void)? { get set }
   var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get set }
   var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get set }
@@ -394,6 +445,18 @@ extension NativeNodeBackend {
     env.usesNativeScroll = true
     return env
   }
+  public var onSecondaryTap: ((NativeNodeID, Point) -> Void)? {
+    get { nil }
+    set {}
+  }
+  public var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? {
+    get { nil }
+    set {}
+  }
+  public var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? {
+    get { nil }
+    set {}
+  }
   public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
   public func setColorScheme(_ scheme: ColorScheme?) {}
   public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {}
@@ -411,6 +474,9 @@ public final class FakeNativeBackend: NativeNodeBackend {
 
   public var onTap: ((NativeNodeID) -> Void)?
   public var onHover: ((NativeNodeID, Bool) -> Void)?
+  public var onSecondaryTap: ((NativeNodeID, Point) -> Void)?
+  public var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)?
+  public var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)?
   public var onTextChanged: ((NativeNodeID, String) -> Void)?
   public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
   public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
@@ -457,8 +523,15 @@ public final class FakeNativeBackend: NativeNodeBackend {
           childrenByParent[parent] = list
         }
       case .remove(let id):
-        liveNodes.removeValue(forKey: id)
-        childrenByParent.removeValue(forKey: id)
+        func removeSubtree(_ nodeID: NativeNodeID) {
+          if let children = childrenByParent.removeValue(forKey: nodeID) {
+            for child in children {
+              removeSubtree(child)
+            }
+          }
+          liveNodes.removeValue(forKey: nodeID)
+        }
+        removeSubtree(id)
         for key in Array(childrenByParent.keys) {
           childrenByParent[key]?.removeAll { $0 == id }
         }

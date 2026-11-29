@@ -488,8 +488,9 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
     }
     p.dash = dash
     p.isBoxShape =
-      (shape is Rectangle || shape is RoundedRectangle || shape is Capsule || shape is Circle
-        || shape is UnevenRoundedRectangle || (shape as? AnyShape)?.isBoxShape == true
+      !(shape is Ellipse) && !(shape is UnevenRoundedRectangle)
+      && (shape is Rectangle || shape is RoundedRectangle || shape is Capsule || shape is Circle
+        || (shape as? AnyShape)?.isBoxShape == true
         || inferredRadius > 0)
     var e = Element(kind: .shape, props: p)
     e.pathBuilder = { r in shape.path(in: inset ? r.insetBy(dx: lineWidth / 2, dy: lineWidth / 2) : r) }
@@ -685,11 +686,13 @@ extension Font {
   }
 
   public func italic() -> Font {
-    self
+    italic(true)
   }
 
   public func italic(_ isActive: Bool) -> Font {
-    self
+    var copy = self
+    copy.isItalic = isActive
+    return copy
   }
 
   public func leading(_ leading: Leading) -> Font {
@@ -703,11 +706,17 @@ extension Font {
 
 extension Text {
   public func bold(_ isActive: Bool = true) -> Text {
-    font((textFont ?? .body).bold(isActive))
+    var copy = self
+    copy.textBold = isActive
+    for idx in copy.runs.indices { copy.runs[idx].isBold = isActive }
+    return copy
   }
 
   public func italic(_ isActive: Bool = true) -> Text {
-    self
+    var copy = self
+    copy.textItalic = isActive
+    for idx in copy.runs.indices { copy.runs[idx].isItalic = isActive }
+    return copy
   }
 
   public func monospaced(_ isActive: Bool = true) -> Text {
@@ -745,7 +754,7 @@ extension View {
   }
 
   public func italic(_ isActive: Bool = true) -> some View {
-    self
+    FontTransform(content: self) { $0.italic(isActive) }
   }
 }
 

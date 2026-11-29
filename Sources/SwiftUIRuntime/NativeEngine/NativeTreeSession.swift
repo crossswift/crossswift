@@ -16,6 +16,7 @@ final class NativeTreeSession {
     var handlers: NativeNodeHandlers
     var virtualListSource: NativeVirtualListSource?
     var hostedAdapter: AnyObject?
+    var geometryKey: AnyHashable?
 
     init(
       id: NativeNodeID,
@@ -24,7 +25,8 @@ final class NativeTreeSession {
       props: NativeNodeProps,
       handlers: NativeNodeHandlers,
       virtualListSource: NativeVirtualListSource?,
-      hostedAdapter: AnyObject? = nil
+      hostedAdapter: AnyObject? = nil,
+      geometryKey: AnyHashable? = nil
     ) {
       self.id = id
       self.kind = kind
@@ -33,6 +35,7 @@ final class NativeTreeSession {
       self.handlers = handlers
       self.virtualListSource = virtualListSource
       self.hostedAdapter = hostedAdapter
+      self.geometryKey = geometryKey
     }
   }
 
@@ -55,6 +58,9 @@ final class NativeTreeSession {
   private var nodes: [NativeNodeID: MountedNode] = [:]
   private var virtualSlots: [NativeNodeID: [UInt64: VirtualRowSlot]] = [:]
   private(set) var rootID: NativeNodeID?
+  private(set) var overlayIDs: [NativeNodeID] = []
+  private var anchorNodeIDs: [AnyHashable: NativeNodeID] = [:]
+  private var pendingScrollTargets: [(scrollNodeID: NativeNodeID, target: ScrollTarget, complete: (() -> Void)?)] = []
 
   /// Called when an `@Observable` read inside an active virtual row slot mutates.
   var onSlotInvalidated: ((NativeNodeID, UInt64) -> Void)?
@@ -67,10 +73,31 @@ final class NativeTreeSession {
     return items
   }
 
-  /// Dispatches a key press through mounted `.onKeyPress` / `.onSubmit` handlers (innermost first).
+  /// Dispatches a key press through mounted overlays (topmost first) and root
+  /// `.onKeyPress` / `.onSubmit` / `.keyboardShortcut` handlers (innermost first).
   func dispatchKeyPress(_ press: KeyPress) -> Bool {
+    for overlayID in overlayIDs.reversed() {
+      if dispatchKeyPressRecursive(nodeID: overlayID, press: press) { return true }
+    }
     guard let rootID else { return false }
     return dispatchKeyPressRecursive(nodeID: rootID, press: press)
+  }
+
+  private static func matchesShortcut(_ shortcut: KeyboardShortcut, press: KeyPress) -> Bool {
+    guard shortcut.key.character.lowercased() == press.key.character.lowercased() else {
+      return false
+    }
+    let want = shortcut.modifiers
+    if want.isEmpty {
+      return press.modifiers.isEmpty
+    }
+    let wantCmd = want.contains(.command)
+    let hasCmdOrCtrl = press.modifiers.contains(.command) || press.modifiers.contains(.control)
+    if wantCmd && !hasCmdOrCtrl { return false }
+    if want.contains(.shift) != press.modifiers.contains(.shift) { return false }
+    if want.contains(.option) != press.modifiers.contains(.option) { return false }
+    if !wantCmd && want.contains(.control) != press.modifiers.contains(.control) { return false }
+    return true
   }
 
   private func dispatchKeyPressRecursive(nodeID: NativeNodeID, press: KeyPress) -> Bool {
@@ -88,6 +115,13 @@ final class NativeTreeSession {
       }
     }
     if let keyAction = node.handlers.keyAction, keyAction(press) == .handled {
+      return true
+    }
+    if let shortcut = node.props.keyboardShortcut,
+      Self.matchesShortcut(shortcut, press: press),
+      let action = node.handlers.action
+    {
+      action()
       return true
     }
     if press.key == .return, let submit = node.handlers.submitAction {
@@ -122,15 +156,22 @@ final class NativeTreeSession {
     virtualSlots.removeAll()
     nodes.removeAll()
     rootID = nil
+    overlayIDs.removeAll()
+    anchorNodeIDs.removeAll()
+    pendingScrollTargets.removeAll()
   }
 
-  /// Reconciles a newly coalesced root tree against the persistent arena,
-  /// emitting only the minimal structural and property-delta mutations.
+  /// Reconciles a newly coalesced root tree and hoisted overlays against the
+  /// persistent arena, emitting only minimal structural and property-delta mutations.
   func commitRoot(
     _ next: CoalescedNativeNode,
+    overlays: [CoalescedNativeNode] = [],
     into mutations: inout [NativeMutation],
     stats: inout NativeRenderStats
   ) {
+    anchorNodeIDs.removeAll(keepingCapacity: true)
+    pendingScrollTargets.removeAll(keepingCapacity: true)
+
     let oldRootID = rootID
     let newRootID = reconcileNode(
       oldID: oldRootID,
@@ -146,8 +187,93 @@ final class NativeTreeSession {
       mutations.append(.setRoot(id: newRootID))
     }
 
+    // Reconcile root-level hoisted overlays (Popover, Menu, ContextMenu, Alert, Sheet, Dialog).
+    if !overlayIDs.isEmpty || !overlays.isEmpty {
+      let resolvedOverlays = overlays.map { resolvePopupAnchors($0) }
+      overlayIDs = reconcileKeyedChildren(
+        old: overlayIDs,
+        new: resolvedOverlays,
+        oldKey: { nodes[$0]?.key },
+        newKey: { $0.key },
+        trackOrder: true,
+        removeOld: { id in
+          removeSubtree(id, emitRemove: true, into: &mutations, stats: &stats)
+        },
+        kindChanged: { oldID, newChild in
+          nodes[oldID]?.kind != newChild.kind
+        },
+        moveOld: { oldID, index in
+          mutations.append(.move(id: oldID, parent: nil, index: index))
+        },
+        reconcileMatch: { oldID, newChild, index in
+          reconcileNode(
+            oldID: oldID,
+            new: newChild,
+            parent: nil,
+            index: index,
+            reuseRootByKind: false,
+            into: &mutations,
+            stats: &stats
+          )
+        },
+        createNew: { newChild, index in
+          let mountedID = mountNewSubtree(
+            newChild,
+            parent: nil,
+            index: index,
+            into: &mutations,
+            stats: &stats
+          )
+          mutations.append(.insert(id: mountedID, parent: nil, index: index))
+          return mountedID
+        }
+      )
+    }
+
     // Rebind only currently visible bound virtual-list slots whose data source updated.
     rebindActiveSlotsIfNeeded(under: newRootID, into: &mutations, stats: &stats)
+
+    // Process programmatic `ScrollViewReader.scrollTo(...)` requests.
+    let scrollTargets = pendingScrollTargets
+    pendingScrollTargets.removeAll(keepingCapacity: true)
+    for req in scrollTargets {
+      if let (listID, rowIdx) = findVirtualListItem(under: req.scrollNodeID, targetID: req.target.id) {
+        mutations.append(.scrollToItem(listID: listID, index: rowIdx))
+      }
+      req.complete?()
+    }
+  }
+
+  private func resolvePopupAnchors(_ node: CoalescedNativeNode) -> CoalescedNativeNode {
+    var copy = node
+    if let token = copy.popupAnchorToken, let anchorID = anchorNodeIDs[token] {
+      copy.props.popupAnchorID = anchorID
+    }
+    if !copy.children.isEmpty {
+      copy.children = copy.children.map { resolvePopupAnchors($0) }
+    }
+    return copy
+  }
+
+  private func findVirtualListItem(
+    under nodeID: NativeNodeID,
+    targetID: AnyHashable
+  ) -> (NativeNodeID, Int)? {
+    guard let node = nodes[nodeID] else { return nil }
+    if node.kind == .virtualList, let source = node.virtualListSource {
+      for idx in 0..<source.count {
+        if source.itemID(at: idx) == targetID {
+          return (nodeID, idx)
+        }
+      }
+      return nil
+    }
+    for childID in node.children {
+      if let found = findVirtualListItem(under: childID, targetID: targetID) {
+        return found
+      }
+    }
+    return nil
   }
 
   /// Pull-based row bind invoked by native recycling list (`ItemsRepeater` / `GtkListView`).
@@ -347,9 +473,16 @@ final class NativeTreeSession {
       props: node.props,
       handlers: node.handlers,
       virtualListSource: node.virtualListSource,
-      hostedAdapter: node.hostedAdapter
+      hostedAdapter: node.hostedAdapter,
+      geometryKey: node.geometryKey
     )
     nodes[id] = mounted
+    if let token = node.anchorToken {
+      anchorNodeIDs[token] = id
+    }
+    if let target = node.scrollTarget {
+      pendingScrollTargets.append((id, target, node.completeScrollTarget))
+    }
     mutations.append(.create(id: id, kind: node.kind, props: node.props))
     if node.kind == .hostedView, let adapter = node.hostedAdapter {
       pendingHostedSyncs.append((id, adapter))
@@ -427,6 +560,13 @@ final class NativeTreeSession {
     old.key = new.key
     old.handlers = new.handlers
     old.virtualListSource = new.virtualListSource
+    old.geometryKey = new.geometryKey
+    if let token = new.anchorToken {
+      anchorNodeIDs[token] = oldID
+    }
+    if let target = new.scrollTarget {
+      pendingScrollTargets.append((oldID, target, new.completeScrollTarget))
+    }
     if new.kind == .hostedView {
       old.hostedAdapter = new.hostedAdapter
       pendingHostedSyncs.append((oldID, new.hostedAdapter))

@@ -133,11 +133,26 @@ private struct GridContent<Content: View>: View, _PrimitiveView {
       viewportExtent: vw,
       defaultSpacing: layout.spacing
     )
+    let adaptiveMin: Double = {
+      if layout.columns.count == 1, case .adaptive(let minExtent, _) = layout.columns[0].size {
+        return Double(minExtent)
+      }
+      return 0
+    }()
     EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
-      key: stackKey, axis: .verticalGrid(columns: colEstimate), spacing: Double(layout.spacing))
+      key: stackKey,
+      axis: .verticalGrid(columns: colEstimate),
+      spacing: Double(layout.spacing),
+      minItemExtent: adaptiveMin
+    )
     defer { EnvironmentValues.current.lazyContainerContext = savedCtx }
     let contentElement = _render(content, path: path)
     let children = flattenChildren(contentElement)
+    if EnvironmentValues.current.usesNativeVirtualization,
+      children.count == 1, children[0].kind == .virtualList
+    {
+      return children[0]
+    }
     var props = NodeProps()
     props.isLazyContainer =
       contentElement.props.isLazyContainer
@@ -273,11 +288,56 @@ private struct HGridContent<Content: View>: View, _PrimitiveView {
       viewportExtent: vh,
       defaultSpacing: layout.spacing
     )
+    let adaptiveMinH: Double = {
+      if layout.rows.count == 1, case .adaptive(let minExtent, _) = layout.rows[0].size {
+        return Double(minExtent)
+      }
+      return 0
+    }()
     EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
-      key: stackKey, axis: .horizontalGrid(rows: rowEstimate), spacing: Double(layout.spacing))
+      key: stackKey,
+      axis: .horizontalGrid(rows: rowEstimate),
+      spacing: Double(layout.spacing),
+      minItemExtent: adaptiveMinH
+    )
     defer { EnvironmentValues.current.lazyContainerContext = savedCtx }
     let contentElement = _render(content, path: path)
     let children = flattenChildren(contentElement)
+    if EnvironmentValues.current.usesNativeVirtualization {
+      if children.count == 1, children[0].kind == .virtualList {
+        return children[0]
+      }
+      if !children.isEmpty {
+        let rowCount = max(1, rowEstimate)
+        let rowSpacing = Double(layout.rows.first?.spacing ?? layout.spacing)
+        var columns: [Element] = []
+        for start in stride(from: 0, to: children.count, by: rowCount) {
+          let end = min(start + rowCount, children.count)
+          var colChildren: [Element] = []
+          for idx in start..<end {
+            var item = children[idx]
+            item.props.fillWidth = true
+            let rowIdx = idx - start
+            if rowIdx < layout.rows.count, case .fixed(let h) = layout.rows[rowIdx].size {
+              var slotProps = NodeProps()
+              slotProps.frameHeight = Double(h)
+              slotProps.fillWidth = true
+              slotProps.alignment = .center
+              item = Element(kind: .frame, props: slotProps, children: [item])
+            }
+            colChildren.append(item)
+          }
+          var colProps = NodeProps()
+          colProps.spacing = rowSpacing
+          colProps.horizontalAlignment = .leading
+          columns.append(Element(kind: .container(.vertical), props: colProps, children: colChildren))
+        }
+        var rowProps = NodeProps()
+        rowProps.spacing = Double(layout.spacing)
+        rowProps.verticalAlignment = .top
+        return Element(kind: .container(.horizontal), props: rowProps, children: columns)
+      }
+    }
     var props = NodeProps()
     props.isLazyContainer =
       contentElement.props.isLazyContainer

@@ -252,9 +252,25 @@ private final class DesktopSceneCoordinator {
         env.dismissWindow = dismissAction
       }
       let nativeRenderer = NativeRenderer(backend: winuiBackend, root: rootView)
+      winuiBackend.onResize = { [weak nativeRenderer] size in
+        nativeRenderer?.resize(to: size)
+      }
+      winuiBackend.onPreKeyDown = { [weak nativeRenderer] vk, modifiers in
+        guard let press = win32KeyPress(forVK: vk, modifiers: modifiers) else {
+          return false
+        }
+        return nativeRenderer?.dispatchKeyPress(press) ?? false
+      }
+      nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
       nativeRenderer.mount()
       window.show()
       winuiBackend.syncSize()
+      let shownSize = window.contentSize
+      if shownSize.width > 0 && shownSize.height > 0 {
+        nativeRenderer.resize(
+          to: SwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
+        )
+      }
       let managed = ManagedWindow(
         id: key,
         window: window,
@@ -690,6 +706,44 @@ public func runApp<A: App>(_ app: A) {
   UIApplication.shared._notifyWillTerminate()
   #endif
 }
+
+#if os(Windows)
+  internal func win32KeyPress(forVK vk: Int, modifiers: EventModifiers) -> KeyPress? {
+    let key: KeyEquivalent
+    let chars: String
+    switch vk {
+    case 0x0D: key = .return; chars = "\r"
+    case 0x1B: key = .escape; chars = "\u{1B}"
+    case 0x09: key = .tab; chars = "\t"
+    case 0x20: key = .space; chars = " "
+    case 0x08: key = .delete; chars = "\u{08}"
+    case 0x2E: key = .deleteForward; chars = "\u{7F}"
+    case 0x26: key = .upArrow; chars = "\u{F700}"
+    case 0x28: key = .downArrow; chars = "\u{F701}"
+    case 0x25: key = .leftArrow; chars = "\u{F702}"
+    case 0x27: key = .rightArrow; chars = "\u{F703}"
+    case 0x24: key = .home; chars = "\u{F729}"
+    case 0x23: key = .end; chars = "\u{F72B}"
+    case 0x21: key = .pageUp; chars = "\u{F72C}"
+    case 0x22: key = .pageDown; chars = "\u{F72D}"
+    default:
+      if vk >= 0x30 && vk <= 0x39, let scalar = UnicodeScalar(vk) {
+        let s = String(scalar)
+        guard let ch = s.first else { return nil }
+        key = KeyEquivalent(ch)
+        chars = s
+      } else if vk >= 0x41 && vk <= 0x5A, let scalar = UnicodeScalar(vk + 0x20) {
+        let s = String(scalar)
+        guard let ch = s.first else { return nil }
+        key = KeyEquivalent(ch)
+        chars = modifiers.contains(.shift) ? s.uppercased() : s
+      } else {
+        return nil
+      }
+    }
+    return KeyPress(key: key, characters: chars, modifiers: modifiers)
+  }
+#endif
 
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
   internal func gtk4KeyPress(forKeyval keyval: UInt32, modifiers: EventModifiers) -> KeyPress? {

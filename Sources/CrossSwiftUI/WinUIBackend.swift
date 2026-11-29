@@ -40,6 +40,9 @@
 
     public var onTap: ((NativeNodeID) -> Void)?
     public var onHover: ((NativeNodeID, Bool) -> Void)?
+    public var onSecondaryTap: ((NativeNodeID, SwiftUIRuntime.Point) -> Void)?
+    public var onDrag: ((NativeNodeID, Int, SwiftUIRuntime.Point, SwiftUIRuntime.Point) -> Void)?
+    public var onNodeSizeChanged: ((NativeNodeID, SwiftUIRuntime.Size) -> Void)?
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
     public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
@@ -49,6 +52,7 @@
     public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onPreKeyDown: ((Int, EventModifiers) -> Bool)?
+    public var onResize: ((SwiftUIRuntime.Size) -> Void)?
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     public var environment: EnvironmentValues {
@@ -176,6 +180,38 @@
               SwiftUIRuntime.Size(width: vw, height: vh)
             )
           }
+        },
+        on_secondary_tap: { ctx, nodeID, x, y in
+          guard let ctx else { return }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onSecondaryTap?(
+              NativeNodeID(rawValue: nodeID),
+              SwiftUIRuntime.Point(x: x, y: y)
+            )
+          }
+        },
+        on_drag: { ctx, nodeID, phase, sx, sy, cx, cy in
+          guard let ctx else { return }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onDrag?(
+              NativeNodeID(rawValue: nodeID),
+              Int(phase),
+              SwiftUIRuntime.Point(x: sx, y: sy),
+              SwiftUIRuntime.Point(x: cx, y: cy)
+            )
+          }
+        },
+        on_node_size_changed: { ctx, nodeID, w, h in
+          guard let ctx else { return }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onNodeSizeChanged?(
+              NativeNodeID(rawValue: nodeID),
+              SwiftUIRuntime.Size(width: w, height: h)
+            )
+          }
         }
       )
 
@@ -222,8 +258,11 @@
       sui_winui_scroll_to_offset(host, scrollNodeID.rawValue, x, y, animated ? 1 : 0)
     }
 
-    private func resizeToCurrentContent(fallbackLogical _: NativeAPI.Size) {
+    private func resizeToCurrentContent(fallbackLogical size: NativeAPI.Size) {
       syncSize()
+      if size.width > 0 && size.height > 0 {
+        onResize?(SwiftUIRuntime.Size(width: size.width, height: size.height))
+      }
     }
 
     public func requestRender(_ render: @escaping () -> Void) -> Bool {
@@ -303,13 +342,9 @@
           sui_winui_node_create(host, id.rawValue, kind.rawValue)
           applyProps(host: host, id: id.rawValue, changed: .all, props: props)
         case .insert(let id, let parent, let index):
-          if let parent {
-            sui_winui_node_insert(host, parent.rawValue, id.rawValue, Int32(index))
-          }
+          sui_winui_node_insert(host, parent?.rawValue ?? 0, id.rawValue, Int32(index))
         case .move(let id, let parent, let index):
-          if let parent {
-            sui_winui_node_move(host, parent.rawValue, id.rawValue, Int32(index))
-          }
+          sui_winui_node_move(host, parent?.rawValue ?? 0, id.rawValue, Int32(index))
         case .remove(let id):
           sui_winui_node_remove(host, id.rawValue)
         case .updateProps(let id, let changed, let props):
@@ -489,6 +524,47 @@
                                 raw.alpha_mask_locations = alphaMaskLocations.count == alphaMaskColors.count ? cMaskLocs.baseAddress : nil
                                 raw.alpha_mask_stop_count = Int32(alphaMaskColors.count)
                               }
+
+                              raw.font_italic = (props.font?.isItalic ?? false) ? 1 : 0
+                              raw.text_underline = props.underline ? 1 : 0
+                              raw.text_tracking = props.tracking
+                              raw.line_spacing = props.lineSpacing
+                              raw.fixed_width = props.fixedWidth ? 1 : 0
+
+                              raw.scale_x = props.scaleX
+                              raw.scale_y = props.scaleY
+                              raw.rotation_degrees = props.rotationDegrees
+
+                              raw.grid_row = Int32(props.gridRow)
+                              raw.grid_column = Int32(props.gridColumn)
+                              raw.grid_column_span = Int32(props.gridColumnSpan)
+                              raw.column_spacing = props.columnSpacing
+
+                              raw.virtual_list_grid_min_extent = props.virtualListGridMinItemExtent
+
+                              if let grad = props.gradient, !gradColors.isEmpty {
+                                switch grad.kind {
+                                case .linear: raw.grad_kind = 0
+                                case .radial: raw.grad_kind = 1
+                                case .angular: raw.grad_kind = 2
+                                }
+                                raw.grad_start_radius = grad.startRadius
+                                raw.grad_end_radius = grad.endRadius
+                                raw.grad_start_angle = grad.startAngle
+                                raw.grad_end_angle = grad.endAngle
+                              }
+
+                              raw.has_secondary_action = props.hasSecondaryAction ? 1 : 0
+                              raw.has_drag_action = props.hasDragAction ? 1 : 0
+                              raw.focusable = props.focusable ? 1 : 0
+                              raw.reports_size = props.reportsSize ? 1 : 0
+
+                              raw.popup_anchor_id = props.popupAnchorID?.rawValue ?? 0
+                              raw.popup_style = Int32(props.popupStyle)
+                              raw.popup_edge = Int32(props.popupEdge)
+                              raw.has_popup_point = props.hasPopupPoint ? 1 : 0
+                              raw.popup_point_x = props.popupPointX
+                              raw.popup_point_y = props.popupPointY
 
                               sui_winui_node_apply_props(host, id, changed.rawValue, &raw)
                             }

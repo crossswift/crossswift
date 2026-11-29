@@ -169,16 +169,33 @@ public struct TextField: View, _PrimitiveView {
   }
   public var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
+    let env = EnvironmentValues.current
     var p = NodeProps()
     p.text = text.wrappedValue
     p.placeholder = title
     p.multiline = axis == .vertical
     p.secure = secure
-    p.plainTextField = EnvironmentValues.current.plainTextFieldStyle
-    p.font = EnvironmentValues.current.font
+    p.plainTextField = env.plainTextFieldStyle
+    p.font = env.font
     p.fillWidth = true
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
+    if env.inGroupedForm && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
+      var labelProps = NodeProps()
+      labelProps.text = title
+      labelProps.font = env.font
+      let labelEl = Element(kind: .text, props: labelProps)
+      var spacerProps = NodeProps()
+      spacerProps.flex = 1
+      spacerProps.spacerMinLength = 12
+      let spacerEl = Element(kind: .spacer, props: spacerProps)
+      e.props.maxWidth = 240
+      var rowProps = NodeProps()
+      rowProps.spacing = 12
+      rowProps.verticalAlignment = .center
+      rowProps.fillWidth = true
+      return Element(kind: .container(.horizontal), props: rowProps, children: [labelEl, spacerEl, e])
+    }
     return e
   }
 }

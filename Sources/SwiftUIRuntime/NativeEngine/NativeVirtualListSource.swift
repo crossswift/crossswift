@@ -53,6 +53,7 @@ public final class NativeVirtualListSource {
   public let horizontalAlignment: HorizontalAlignment
   public let verticalAlignment: VerticalAlignment
   public let gridLanes: Int
+  public let gridMinItemExtent: Double
   public let count: Int
   public let revision: UInt64
 
@@ -74,6 +75,7 @@ public final class NativeVirtualListSource {
     horizontalAlignment: HorizontalAlignment = .center,
     verticalAlignment: VerticalAlignment = .center,
     gridLanes: Int = 0,
+    gridMinItemExtent: Double = 0,
     count: Int,
     capturedEnvironment: EnvironmentValues,
     itemID: @escaping (Int) -> AnyHashable,
@@ -85,6 +87,7 @@ public final class NativeVirtualListSource {
     self.horizontalAlignment = horizontalAlignment
     self.verticalAlignment = verticalAlignment
     self.gridLanes = gridLanes
+    self.gridMinItemExtent = gridMinItemExtent
     self.count = count
     self.revision = Self.allocateRevision()
     self.capturedEnvironment = capturedEnvironment

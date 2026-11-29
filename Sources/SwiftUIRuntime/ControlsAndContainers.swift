@@ -437,12 +437,25 @@ public struct ButtonToggleStyle: ToggleStyle {
       configuration.isOn.toggle()
     } label: {
       configuration.label
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .font(.callout.weight(configuration.isOn ? .medium : .regular))
+        .foregroundStyle(configuration.isOn ? Color.white : Color.primary)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
         .background(
-          configuration.isOn ? Color.accentColor.opacity(0.22) : Color.primary.opacity(0.06),
+          configuration.isOn
+            ? Color.accentColor
+            : Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) },
           in: RoundedRectangle(cornerRadius: 6)
         )
+        .overlay {
+          RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(
+              configuration.isOn
+                ? Color.clear
+                : Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) },
+              lineWidth: 1
+            )
+        }
     }
     .buttonStyle(.plain)
     #endif
@@ -1034,11 +1047,13 @@ public struct Stepper<Label: View>: View {
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .accessibilityLabel("Decrement")
         Button { onIncrement?() } label: {
           Image(systemName: "plus").font(.system(size: 11, weight: .semibold)).frame(width: 14, height: 14)
         }
         .buttonStyle(.bordered)
         .controlSize(.small)
+        .accessibilityLabel("Increment")
       }
       .frame(minWidth: stepW, minHeight: stepH),
       incrementAction: onIncrement,
@@ -1355,7 +1370,7 @@ private enum FormStyleKindKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-  fileprivate var inGroupedForm: Bool {
+  var inGroupedForm: Bool {
     get { self[InGroupedFormKey.self] }
     set { self[InGroupedFormKey.self] = newValue }
   }
@@ -1626,6 +1641,8 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         func tintSelectedTexts(_ el: inout Element) {
           if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
             el.props.foreground = .white
+          } else if el.kind == .image {
+            el.props.foreground = .white
           }
           for i in el.children.indices {
             tintSelectedTexts(&el.children[i])
@@ -1681,6 +1698,8 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
         func tintSelectedStaticTexts(_ el: inout Element) {
           if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
+            el.props.foreground = .white
+          } else if el.kind == .image {
             el.props.foreground = .white
           }
           for i in el.children.indices {

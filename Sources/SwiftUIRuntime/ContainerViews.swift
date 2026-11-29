@@ -216,6 +216,7 @@ struct LazyContainerContext: Equatable {
   var key: AnyHashable
   var axis: AxisKind
   var spacing: Double
+  var minItemExtent: Double = 0
 }
 
 private enum ScrollViewportContextKey: EnvironmentKey {
@@ -285,7 +286,11 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
     let lazyCtx: LazyContainerContext? =
       env.lazyContainerContext
       ?? env.lazyStackKey.map { LazyContainerContext(key: $0, axis: .verticalStack, spacing: 8) }
-    if env.usesNativeVirtualization, let lazyCtx {
+    let skipSmallHGridVirtualization: Bool = {
+      guard let lazyCtx, case .horizontalGrid = lazyCtx.axis else { return false }
+      return data.count <= ScrollViewportContext.virtualizationThreshold
+    }()
+    if env.usesNativeVirtualization, let lazyCtx, !skipSmallHGridVirtualization {
       let axis: Axis
       let gridLanes: Int
       switch lazyCtx.axis {
@@ -312,6 +317,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
         axis: axis,
         spacing: lazyCtx.spacing,
         gridLanes: gridLanes,
+        gridMinItemExtent: lazyCtx.minItemExtent,
         count: data.count,
         capturedEnvironment: capturedEnv,
         itemID: { [data, id] index in

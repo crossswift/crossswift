@@ -24,10 +24,17 @@ public struct Font: Hashable, Sendable {
   public var size: CGFloat
   public var weight: Weight
   public var family: String
-  package init(size: CGFloat, weight: Weight = .regular, family: String = "Segoe UI") {
+  public var isItalic: Bool = false
+  package init(
+    size: CGFloat,
+    weight: Weight = .regular,
+    family: String = "Segoe UI",
+    isItalic: Bool = false
+  ) {
     self.size = size
     self.weight = weight
     self.family = family
+    self.isItalic = isItalic
   }
   public static func system(size: CGFloat, weight: Weight = .regular, design: Design = .default)
     -> Font
@@ -47,16 +54,23 @@ public struct Font: Hashable, Sendable {
     public let pointSize: CGFloat
     public let weight: Weight
     public let family: String
+    public let isItalic: Bool
 
-    public init(pointSize: CGFloat, weight: Weight = .regular, family: String = "Segoe UI") {
+    public init(
+      pointSize: CGFloat,
+      weight: Weight = .regular,
+      family: String = "Segoe UI",
+      isItalic: Bool = false
+    ) {
       self.pointSize = pointSize
       self.weight = weight
       self.family = family
+      self.isItalic = isItalic
     }
   }
 
   public func resolve(in context: Context) -> Resolved {
-    Resolved(pointSize: size, weight: weight, family: family)
+    Resolved(pointSize: size, weight: weight, family: family, isItalic: isItalic)
   }
 }
 public struct Animation: Equatable, Sendable {

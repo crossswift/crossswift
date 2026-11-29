@@ -32,11 +32,15 @@ public struct Text: View {
     var font: Font?
     var color: Color?
     var tracking: Double = 0
+    var isBold: Bool? = nil
+    var isItalic: Bool? = nil
     var link: URL? = nil
   }
   var runs: [Run] = []
   var textTracking: Double = 0
   var textFont: Font?, textColor: Color?
+  var textBold: Bool? = nil
+  var textItalic: Bool? = nil
   var localizedKey: LocalizedStringKey?
   var localizedTableName: String?
   public let content: String
@@ -110,20 +114,58 @@ public struct Text: View {
   public var body: Never { fatalError("Text is a primitive view") }
 }
 extension Text: _PrimitiveView {
+  private static func resolveRunFont(base: Font?, bold: Bool?, italic: Bool?) -> Font? {
+    guard bold != nil || italic != nil else { return base }
+    var f = base ?? .body
+    if let bold { f = f.bold(bold) }
+    if let italic { f = f.italic(italic) }
+    return f
+  }
+
+  private static func preserveRunSpaces(_ text: String, isLastRun: Bool) -> (text: String, trailingSpaces: Int) {
+    guard text.hasPrefix(" ") || text.hasSuffix(" ") else { return (text, 0) }
+    var scalars = Array(text.unicodeScalars)
+    var trailing = 0
+    if !isLastRun {
+      while let last = scalars.last, last == " " {
+        scalars.removeLast()
+        trailing += 1
+      }
+    }
+    var i = 0
+    while i < scalars.count && scalars[i] == " " {
+      scalars[i] = "\u{00A0}"
+      i += 1
+    }
+    return (String(String.UnicodeScalarView(scalars)), trailing)
+  }
+
   func _makeElement(path: ViewPath) -> Element {
     var props = NodeProps()
     let resolvedText = localizedKey?.resolved(tableName: localizedTableName, locale: EnvironmentValues.current.locale) ?? content
     props.text = resolvedText
-    props.font = textFont ?? EnvironmentValues.current.font
+    let baseFont = textFont ?? EnvironmentValues.current.font
+    props.font = Self.resolveRunFont(base: baseFont, bold: textBold, italic: textItalic)
     props.foreground = textColor
     props.tracking = textTracking
     if !runs.isEmpty {
-      let children = runs.map { run -> Element in
+      let lastIdx = runs.count - 1
+      let children = runs.enumerated().map { (idx, run) -> Element in
         var child = props
-        child.text = run.text
-        child.font = run.font ?? props.font
+        let (cleanText, trailingSpaces) = Self.preserveRunSpaces(run.text, isLastRun: idx == lastIdx)
+        child.text = cleanText
+        child.font = Self.resolveRunFont(
+          base: run.font ?? baseFont,
+          bold: run.isBold ?? textBold,
+          italic: run.isItalic ?? textItalic
+        )
         child.foreground = run.color ?? props.foreground
         child.tracking = run.tracking
+        child.fixedWidth = true
+        if trailingSpaces > 0 {
+          let fontSize = Double(child.font?.size ?? 14)
+          child.padding.trailing += Double(trailingSpaces) * fontSize * 0.28
+        }
         guard let url = run.link else { return Element(kind: .text, props: child) }
         let openURL = EnvironmentValues.current.openURL
         child.underline = true
@@ -329,12 +371,14 @@ extension Text {
       (lhs.runs.isEmpty
         ? [
           Run(
-            text: lhs.content, font: lhs.textFont, color: lhs.textColor, tracking: lhs.textTracking)
+            text: lhs.content, font: lhs.textFont, color: lhs.textColor,
+            tracking: lhs.textTracking, isBold: lhs.textBold, isItalic: lhs.textItalic)
         ] : lhs.runs)
       + (rhs.runs.isEmpty
         ? [
           Run(
-            text: rhs.content, font: rhs.textFont, color: rhs.textColor, tracking: rhs.textTracking)
+            text: rhs.content, font: rhs.textFont, color: rhs.textColor,
+            tracking: rhs.textTracking, isBold: rhs.textBold, isItalic: rhs.textItalic)
         ] : rhs.runs)
     return text
   }

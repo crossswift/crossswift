@@ -926,4 +926,229 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertNotNil(navHairline, "Navigation ControlGroup should render center divider hairline")
     }
   }
+
+  func testGridCustomLayoutPresentationHoistingAndEscapeDismissal() {
+    MainActor.assumeIsolated {
+      struct SimpleFlow: Layout {
+        var spacing: CGFloat = 8
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          let maxW = proposal.width ?? 200
+          var x: CGFloat = 0
+          var y: CGFloat = 0
+          var rowH: CGFloat = 0
+          for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > maxW {
+              x = 0
+              y += rowH + spacing
+              rowH = 0
+            }
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+          }
+          return CGSize(width: maxW, height: y + rowH)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          var x = bounds.minX
+          var y = bounds.minY
+          var rowH: CGFloat = 0
+          for s in subviews {
+            let sz = s.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + sz.width > bounds.maxX {
+              x = bounds.minX
+              y += rowH + spacing
+              rowH = 0
+            }
+            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(sz))
+            x += sz.width + spacing
+            rowH = max(rowH, sz.height)
+          }
+        }
+      }
+
+      struct Fixture: View {
+        @State var showPopover = false
+        var body: some View {
+          VStack(spacing: 12) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+              GridRow {
+                Text("Platform")
+                Text("Status")
+              }
+              Divider()
+              GridRow {
+                Text("Windows")
+                Text("Native")
+              }
+            }
+
+            ViewThatFits(in: .horizontal) {
+              Text("Very Wide Banner That Exceeds Small Proposed Width Easily").frame(width: 400, height: 24)
+              Text("Compact Fit").frame(width: 120, height: 24)
+            }
+            .frame(width: 180)
+
+            SimpleFlow(spacing: 8) {
+              Text("One").frame(width: 80, height: 20)
+              Text("Two").frame(width: 80, height: 20)
+              Text("Three").frame(width: 80, height: 20)
+            }
+            .frame(width: 180)
+
+            Button("Open Popover") { showPopover = true }
+              .popover(isPresented: $showPopover, arrowEdge: .bottom) {
+                Text("Popover Content")
+              }
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 600, height: 500))
+      renderer.mount()
+
+      // 1. 2D Grid with GridRow cell coords and spanning Divider.
+      guard let gridID = backend.liveNodes.first(where: { $0.value.kind == .grid })?.key,
+        let gridNode = backend.liveNodes[gridID]
+      else {
+        return XCTFail("Expected .grid node")
+      }
+      XCTAssertEqual(gridNode.props.columnSpacing, 16)
+      XCTAssertEqual(gridNode.props.spacing, 6)
+      let gridKids = (backend.childrenByParent[gridID] ?? []).compactMap { backend.liveNodes[$0] }
+      XCTAssertTrue(gridKids.contains { $0.props.gridRow == 0 && $0.props.gridColumn == 0 })
+      XCTAssertTrue(gridKids.contains { $0.props.gridRow == 1 && $0.props.gridColumnSpan == 2 })
+      XCTAssertTrue(gridKids.contains { $0.props.gridRow == 2 && $0.props.gridColumn == 1 })
+
+      // 2. ViewThatFits emits ONLY the single fitting candidate.
+      XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Compact Fit" })
+      XCTAssertFalse(backend.liveNodes.values.contains { $0.props.text.contains("Very Wide Banner") })
+
+      // 3. FlowLayout wraps "Three" onto row 2 (margin.top > 0).
+      let threeNode = backend.liveNodes.values.first { $0.props.text == "Three" }
+      XCTAssertNotNil(threeNode)
+      XCTAssertGreaterThan(threeNode?.props.margin.top ?? 0, 20)
+
+      // 4. Opening popover hoists overlay without replacing root, resolves popupAnchorID, and Escape dismisses it.
+      let rootBefore = renderer.rootNodeID
+      guard let openBtn = backend.liveNodes.first(where: { $0.value.props.text == "Open Popover" })?.key else {
+        return XCTFail("Expected Open Popover button")
+      }
+      renderer.dispatchTap(openBtn)
+      renderer.renderIfNeeded()
+      XCTAssertEqual(renderer.rootNodeID, rootBefore, "Popover presentation must not tear down root")
+      XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Popover Content" })
+      let anchoredBubble = backend.liveNodes.values.first { $0.props.popupAnchorID != nil }
+      XCTAssertNotNil(anchoredBubble, "Popover bubble must resolve live popupAnchorID")
+      XCTAssertEqual(anchoredBubble?.props.popupEdge, 1, "arrowEdge .bottom maps to edge 1")
+
+      let handledEsc = renderer.dispatchKeyPress(KeyPress(key: .escape, characters: "\u{1B}"))
+      XCTAssertTrue(handledEsc, "Escape must dismiss active hoisted popover")
+      renderer.renderIfNeeded()
+      XCTAssertFalse(backend.liveNodes.values.contains { $0.props.text == "Popover Content" })
+    }
+  }
+
+  func testLightModeSymbolScalingTransformsZIndexRichTextAndVectorShapes() {
+    MainActor.assumeIsolated {
+      struct Fixture: View {
+        @State var frontBlue = false
+        var body: some View {
+          VStack(spacing: 12) {
+            Image(systemName: "star.fill")
+              .frame(width: 48, height: 48)
+
+            (Text("Hello ") + Text("Bold").bold() + Text(" ") + Text("Italic").italic())
+              .font(.system(size: 14))
+
+            RoundedRectangle(cornerRadius: 8)
+              .fill(Color.purple)
+              .frame(width: 40, height: 40)
+              .scaleEffect(1.25)
+              .rotationEffect(.degrees(45))
+
+            ZStack {
+              Text("BlueLayer").zIndex(frontBlue ? 2 : 0)
+              Text("OrangeLayer").zIndex(1)
+            }
+
+            Ellipse().fill(Color.pink).frame(width: 60, height: 36)
+            UnevenRoundedRectangle(
+              topLeadingRadius: 14, bottomLeadingRadius: 2,
+              bottomTrailingRadius: 14, topTrailingRadius: 2
+            )
+            .fill(Color.purple)
+            .frame(width: 50, height: 40)
+
+            Button("Swap") { frontBlue.toggle() }
+          }
+          .preferredColorScheme(.light)
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 500, height: 500))
+      renderer.mount()
+
+      // 1. Light-mode SF Symbol resolves `.primary` to dark ink (NOT white) and scales path into 48x48.
+      let symbolNode = backend.liveNodes.values.first {
+        $0.kind == .path && $0.props.width == 48 && $0.props.height == 48
+      }
+      XCTAssertNotNil(symbolNode, "SF Symbol inside .frame(width: 48, height: 48) must scale to 48x48")
+      if let tint = symbolNode?.props.background ?? symbolNode?.props.borderColor {
+        XCTAssertLessThan(tint.red, 0.3, "Light-mode .primary SF Symbol must resolve to dark color, not white")
+      } else {
+        XCTFail("Expected resolved tint color on SF Symbol .path node")
+      }
+
+      // 2. Multi-run Text preserves trailing space as trailing padding and resolves bold/italic on outer 14pt font.
+      let helloRun = backend.liveNodes.values.first { $0.props.text == "Hello" }
+      XCTAssertNotNil(helloRun)
+      XCTAssertGreaterThan(helloRun?.props.padding.trailing ?? 0, 2.0)
+      let boldRun = backend.liveNodes.values.first { $0.props.text == "Bold" }
+      XCTAssertEqual(boldRun?.props.font?.size, 14)
+      XCTAssertEqual(boldRun?.props.font?.weight, .bold)
+      let italicRun = backend.liveNodes.values.first { $0.props.text == "Italic" }
+      XCTAssertEqual(italicRun?.props.font?.size, 14)
+      XCTAssertEqual(italicRun?.props.font?.isItalic, true)
+
+      // 3. scaleEffect & rotationEffect propagate onto NativeNodeProps.
+      let transformed = backend.liveNodes.values.first {
+        abs($0.props.scaleX - 1.25) < 0.01 && abs($0.props.rotationDegrees - 45) < 0.01
+      }
+      XCTAssertNotNil(transformed, "scaleEffect and rotationEffect must propagate to NativeNodeProps")
+
+      // 4. Ellipse & UnevenRoundedRectangle emit vector `.path` nodes instead of box `.shape`.
+      let ellipsePath = backend.liveNodes.values.first {
+        $0.kind == .path && $0.props.width == 60 && $0.props.height == 36
+      }
+      let unevenPath = backend.liveNodes.values.first {
+        $0.kind == .path && $0.props.width == 50 && $0.props.height == 40
+      }
+      XCTAssertNotNil(ellipsePath, "Ellipse must emit a vector .path node")
+      XCTAssertNotNil(unevenPath, "UnevenRoundedRectangle must emit a vector .path node")
+
+      // 5. ZStack orders children by zIndex and reorders when state toggles.
+      guard let zID = backend.liveNodes.first(where: { node in
+        node.value.kind == .zStack
+          && (backend.childrenByParent[node.key] ?? []).contains {
+            backend.liveNodes[$0]?.props.text == "BlueLayer"
+          }
+      })?.key else {
+        return XCTFail("Expected ZStack with BlueLayer")
+      }
+      let beforeOrder = (backend.childrenByParent[zID] ?? []).compactMap { backend.liveNodes[$0]?.props.text }
+      XCTAssertEqual(beforeOrder, ["BlueLayer", "OrangeLayer"])
+
+      guard let swapBtn = backend.liveNodes.first(where: { $0.value.props.text == "Swap" })?.key else {
+        return XCTFail("Expected Swap button")
+      }
+      renderer.dispatchTap(swapBtn)
+      renderer.renderIfNeeded()
+      let afterOrder = (backend.childrenByParent[zID] ?? []).compactMap { backend.liveNodes[$0]?.props.text }
+      XCTAssertEqual(afterOrder, ["OrangeLayer", "BlueLayer"])
+    }
+  }
 }

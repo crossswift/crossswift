@@ -31,6 +31,7 @@ enum SuiWinUINodeKind {
   SUI_WINUI_NODE_PICKER = 17,
   SUI_WINUI_NODE_PATH = 18,
   SUI_WINUI_NODE_GRADIENT = 19,
+  SUI_WINUI_NODE_GRID = 20,
 };
 
 /* Mirrors SwiftUIRuntime.NativePropFields */
@@ -187,6 +188,48 @@ typedef struct SuiWinUINodeProps {
   const uint32_t *alpha_mask_colors_argb;
   const double *alpha_mask_locations;
   int32_t alpha_mask_stop_count;
+
+  /* Extended typography */
+  int32_t font_italic;
+  int32_t text_underline;
+  double text_tracking;
+  double line_spacing;
+  int32_t fixed_width;
+
+  /* Transforms */
+  double scale_x;
+  double scale_y;
+  double rotation_degrees;
+
+  /* 2D Grid & GridRow */
+  int32_t grid_row;
+  int32_t grid_column;
+  int32_t grid_column_span;
+  double column_spacing;
+
+  /* Virtual adaptive grid minimum lane extent */
+  double virtual_list_grid_min_extent;
+
+  /* Radial & Angular gradient parameters (0=linear, 1=radial, 2=angular) */
+  int32_t grad_kind;
+  double grad_start_radius;
+  double grad_end_radius;
+  double grad_start_angle;
+  double grad_end_angle;
+
+  /* Extended interactions & live geometry reporting */
+  int32_t has_secondary_action;
+  int32_t has_drag_action;
+  int32_t focusable;
+  int32_t reports_size;
+
+  /* Hoisted anchored popup positioning */
+  uint32_t popup_anchor_id;
+  int32_t popup_style;             /* 0=none, 1=popover, 2=menu, 3=contextMenu */
+  int32_t popup_edge;              /* 0=top, 1=bottom, 2=leading, 3=trailing */
+  int32_t has_popup_point;
+  double popup_point_x;
+  double popup_point_y;
 } SuiWinUINodeProps;
 
 typedef struct SuiWinUICallbacks {
@@ -209,6 +252,16 @@ typedef struct SuiWinUICallbacks {
       double content_h,
       double container_w,
       double container_h);
+  void (*on_secondary_tap)(void *ctx, uint32_t node_id, double x, double y);
+  void (*on_drag)(
+      void *ctx,
+      uint32_t node_id,
+      int32_t phase,
+      double start_x,
+      double start_y,
+      double cur_x,
+      double cur_y);
+  void (*on_node_size_changed)(void *ctx, uint32_t node_id, double width, double height);
 } SuiWinUICallbacks;
 
 /* Dynamic loader & lifecycle */

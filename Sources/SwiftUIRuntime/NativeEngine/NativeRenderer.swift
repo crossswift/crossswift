@@ -26,6 +26,7 @@ public final class NativeRenderer {
   private var dirtySlots: [(listID: NativeNodeID, slotID: UInt64)] = []
   private var appliedColorScheme: ColorScheme?
   private var viewportSize: Size?
+  private var measuredGeometrySizes: [AnyHashable: Size] = [:]
 
   public private(set) var lastStats = NativeRenderStats()
   public var onDidFinishRenderPasses: (() -> Void)?
@@ -76,6 +77,15 @@ public final class NativeRenderer {
     backend.onHover = { [weak self] id, hovered in
       self?.dispatchHover(id, hovered: hovered)
     }
+    backend.onSecondaryTap = { [weak self] id, point in
+      self?.dispatchSecondaryTap(id, at: point)
+    }
+    backend.onDrag = { [weak self] id, phase, start, current in
+      self?.dispatchDrag(id, phase: phase, start: start, current: current)
+    }
+    backend.onNodeSizeChanged = { [weak self] id, size in
+      self?.dispatchNodeSizeChanged(id, size: size)
+    }
     backend.onTextChanged = { [weak self] id, text in
       self?.dispatchTextChanged(id, text: text)
     }
@@ -114,6 +124,9 @@ public final class NativeRenderer {
     session.onSlotInvalidated = nil
     backend.onTap = nil
     backend.onHover = nil
+    backend.onSecondaryTap = nil
+    backend.onDrag = nil
+    backend.onNodeSizeChanged = nil
     backend.onTextChanged = nil
     backend.onBoolChanged = nil
     backend.onDoubleChanged = nil
@@ -122,9 +135,14 @@ public final class NativeRenderer {
     backend.onBindVirtualRow = nil
     backend.onRecycleVirtualRow = nil
     backend.onTeardownVirtualRow = nil
+    var removals: [NativeMutation] = session.overlayIDs.map { .remove(id: $0) }
     if let rootID = session.rootID {
-      backend.apply([.remove(id: rootID)])
+      removals.append(.remove(id: rootID))
     }
+    if !removals.isEmpty {
+      backend.apply(removals)
+    }
+    measuredGeometrySizes.removeAll()
     session.reset()
     StateRegistry.shared.removeObserver(rootPath)
   }
@@ -175,6 +193,36 @@ public final class NativeRenderer {
   public func dispatchHover(_ id: NativeNodeID, hovered: Bool) {
     guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
     node.handlers.hoverAction?(hovered)
+  }
+
+  public func dispatchSecondaryTap(_ id: NativeNodeID, at point: Point) {
+    guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
+    node.handlers.secondaryAction?(point)
+  }
+
+  public func dispatchDrag(_ id: NativeNodeID, phase: Int, start: Point, current: Point) {
+    guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
+    let value = DragGesture.Value(
+      location: CGPoint(x: current.x, y: current.y),
+      startLocation: CGPoint(x: start.x, y: start.y),
+      translation: CGSize(width: current.x - start.x, height: current.y - start.y),
+      time: Date()
+    )
+    node.handlers.dragAction?(value, phase == 2)
+  }
+
+  public func dispatchNodeSizeChanged(_ id: NativeNodeID, size: Size) {
+    guard size.width > 1, size.height > 1,
+      let node = session.node(for: id),
+      let geoKey = node.geometryKey
+    else { return }
+    if let prev = measuredGeometrySizes[geoKey],
+      abs(prev.width - size.width) <= 1.0 && abs(prev.height - size.height) <= 1.0
+    {
+      return
+    }
+    measuredGeometrySizes[geoKey] = size
+    scheduleRender()
   }
 
   public func dispatchTextChanged(_ id: NativeNodeID, text: String) {
@@ -375,13 +423,25 @@ public final class NativeRenderer {
       let proposed = viewportSize.map {
         NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
       }
-      let coalesced = NativeNodeCoalescer.coalesce(raw, siblingIndex: 0, proposedSize: proposed)
+      let rootScheme = raw.findColorSchemeOverride() ?? env.colorScheme
+      let coalescedResult = NativeNodeCoalescer.coalesceRoot(
+        raw,
+        proposedSize: proposed,
+        colorScheme: rootScheme,
+        measuredGeometrySizes: measuredGeometrySizes
+      )
+      let coalesced = coalescedResult.root
       stats.coalesceMs = (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
       EnvironmentValues.current = savedEnv
 
       let recStart = Date.timeIntervalSinceReferenceDate
-      session.commitRoot(coalesced, into: &mutations, stats: &stats)
+      session.commitRoot(
+        coalesced,
+        overlays: coalescedResult.overlays,
+        into: &mutations,
+        stats: &stats
+      )
       stats.reconcileMs = (Date.timeIntervalSinceReferenceDate - recStart) * 1000
 
       let scheme = findColorSchemeOverride(in: coalesced)
