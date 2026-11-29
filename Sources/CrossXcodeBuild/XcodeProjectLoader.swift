@@ -1441,7 +1441,8 @@ public final class XcodeProjectLoader {
         } else {
           result.conditionalImports.insert(module)
           let combined = conditionStack.joined(separator: " && ")
-          if combined.contains("os(macOS)") || combined.contains("canImport(\(module))")
+          if combined.contains("os(macOS)")
+            || combined.contains("os(iOS)")
             || combined.contains("canImport(Darwin)")
           {
             result.darwinGuardedModules.insert(module)

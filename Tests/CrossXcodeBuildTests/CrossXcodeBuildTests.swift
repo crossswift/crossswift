@@ -857,6 +857,70 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertFalse(resolved.localPackages.contains(where: { $0.name == "AppleWidgets" }))
   }
 
+  func testXcodeProjectLoaderKeepsCanImportGuardedPortableLocalPackage() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("CrossXcodeBuild-CanImport-\(UUID().uuidString)")
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let clientDir = tmp.appendingPathComponent("LocalClient")
+    try fm.createDirectory(at: clientDir.appendingPathComponent("Sources/LocalClient"), withIntermediateDirectories: true)
+    try """
+      // swift-tools-version: 5.9
+      import PackageDescription
+      let package = Package(
+        name: "LocalClient",
+        products: [.library(name: "LocalClient", targets: ["LocalClient"])],
+        targets: [.target(name: "LocalClient")]
+      )
+      """.write(to: clientDir.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+    try "public func ping() -> Bool { true }\n".write(
+      to: clientDir.appendingPathComponent("Sources/LocalClient/Client.swift"),
+      atomically: true,
+      encoding: .utf8
+    )
+
+    let appSrcDir = tmp.appendingPathComponent("App")
+    try fm.createDirectory(at: appSrcDir, withIntermediateDirectories: true)
+    try """
+      import SwiftUI
+      #if canImport(LocalClient)
+        import LocalClient
+      #endif
+      @main struct AppMain: App { var body: some Scene { WindowGroup { Text("Hi") } } }
+      """.write(to: appSrcDir.appendingPathComponent("App.swift"), atomically: true, encoding: .utf8)
+
+    let projDir = tmp.appendingPathComponent("App.xcodeproj")
+    try fm.createDirectory(at: projDir, withIntermediateDirectories: true)
+    try """
+      {
+        "default-configuration": "Release",
+        "configurations": ["Debug", "Release"],
+        "packages": [
+          { "kind": "local", "path": "LocalClient" },
+        ],
+        "files": [
+          { "kind": "folder", "path": "App", "target-membership": ["App"] },
+        ],
+        "targets": [
+          {
+            "name": "App",
+            "product-type": "application",
+            "package-product-members": [
+              { "package": "LocalClient", "product-name": "LocalClient" },
+            ],
+            "build-settings": { "PRODUCT_NAME": "App" },
+          },
+        ],
+      }
+      """.write(to: projDir.appendingPathComponent("project.xcproj"), atomically: true, encoding: .utf8)
+
+    let resolved = try XcodeProjectLoader().load(from: projDir, configuration: .release, targetName: "App")
+    XCTAssertFalse(resolved.skippedDarwinOnlyProducts.contains("LocalClient"))
+    XCTAssertTrue(resolved.productDependencies.contains(where: { $0.productName == "LocalClient" }))
+    XCTAssertTrue(resolved.localPackages.contains(where: { $0.name == "LocalClient" }))
+  }
+
   func testPatchManifestRewritesRemoteOverrideWithCRLFLineEndings() {
     let manifest = [
       "// swift-tools-version: 5.9",
