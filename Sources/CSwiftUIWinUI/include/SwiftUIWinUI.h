@@ -64,6 +64,24 @@ enum SuiWinUINodeKind {
 #define SUI_WINUI_PROP_ALPHA_MASK       (1ULL << 26)
 #define SUI_WINUI_PROP_GLASS            (1ULL << 27)
 
+/* Per-run inline text styling for native WinUI 3 TextBlock.Inlines(). */
+typedef struct SuiWinUITextRun {
+  const char *text;
+  const char *font_family;
+  double font_size;
+  int32_t font_weight;
+  int32_t font_italic;
+  int32_t underline;
+  int32_t strikethrough;
+  int32_t has_foreground;
+  uint32_t foreground_argb;
+  int32_t has_background;
+  uint32_t background_argb;
+  int32_t has_link;
+  int32_t link_index;
+  double tracking;
+} SuiWinUITextRun;
+
 /* Flat POD property transfer struct (valid for the duration of the call). */
 typedef struct SuiWinUINodeProps {
   const char *text;
@@ -230,6 +248,12 @@ typedef struct SuiWinUINodeProps {
   int32_t has_popup_point;
   double popup_point_x;
   double popup_point_y;
+
+  /* Rich inline runs, strikethrough & per-cell grid column alignment */
+  int32_t text_strikethrough;
+  int32_t grid_column_alignment;   /* -1=inherit, 0=leading, 1=center, 2=trailing */
+  const SuiWinUITextRun *text_runs;
+  int32_t text_run_count;
 } SuiWinUINodeProps;
 
 typedef struct SuiWinUICallbacks {
@@ -262,6 +286,7 @@ typedef struct SuiWinUICallbacks {
       double cur_x,
       double cur_y);
   void (*on_node_size_changed)(void *ctx, uint32_t node_id, double width, double height);
+  void (*on_link_tap)(void *ctx, uint32_t node_id, int32_t link_index);
 } SuiWinUICallbacks;
 
 /* Dynamic loader & lifecycle */

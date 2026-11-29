@@ -1,4 +1,7 @@
 import CrossAppKit
+#if !os(macOS)
+  import CrossFoundation
+#endif
 import CrossUIKit
 import Foundation
 import NativeAPI
@@ -1628,6 +1631,11 @@ internal func installAssetResolversOnce() {
     bootstrapAppResources()
   #endif
   _ = VectorImage.hasSymbol("circle")
+  #if !os(macOS)
+    SwiftUIRuntime.Text.inlineIntentExtractor = { run in
+      run.inlinePresentationIntent?.rawValue ?? 0
+    }
+  #endif
   let previousAssetResolver = SwiftUIRuntime.Image.assetPathResolver
   SwiftUIRuntime.Image.assetPathResolver = { name, bundle in
     CrossAppKit.NSImage.resolveAssetPath(named: name, in: bundle)

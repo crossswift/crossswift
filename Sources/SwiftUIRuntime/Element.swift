@@ -170,8 +170,40 @@ public struct SemanticControl: Equatable {
   }
 }
 
+public struct NativeTextRun: Equatable, Sendable {
+  public var text: String
+  public var font: Font? = nil
+  public var foreground: Color? = nil
+  public var background: Color? = nil
+  public var underline: Bool = false
+  public var strikethrough: Bool = false
+  public var tracking: Double = 0
+  public var linkIndex: Int? = nil
+
+  public init(
+    text: String,
+    font: Font? = nil,
+    foreground: Color? = nil,
+    background: Color? = nil,
+    underline: Bool = false,
+    strikethrough: Bool = false,
+    tracking: Double = 0,
+    linkIndex: Int? = nil
+  ) {
+    self.text = text
+    self.font = font
+    self.foreground = foreground
+    self.background = background
+    self.underline = underline
+    self.strikethrough = strikethrough
+    self.tracking = tracking
+    self.linkIndex = linkIndex
+  }
+}
+
 public struct NodeProps: Equatable {
   public var text: String = ""
+  public var textRuns: [NativeTextRun] = []
   public var renderedText: String? = nil
   public var idealWidth: Double? = nil, idealHeight: Double? = nil
   public var tracking: Double = 0
@@ -181,7 +213,7 @@ public struct NodeProps: Equatable {
   public var offsetX: Double = 0, offsetY: Double = 0
   public var scaleX: Double = 1, scaleY: Double = 1, rotation: Double = 0
   public var zIndex: Double = 0
-  public var underline = false, aspectFit = false, hasAspectConstraint = false
+  public var underline = false, strikethrough = false, aspectFit = false, hasAspectConstraint = false
   public var selectableText = false
   public var aspectRatio: Double? = nil
   package var intrinsicImageWidth: Double? = nil, intrinsicImageHeight: Double? = nil
@@ -259,6 +291,8 @@ public struct NodeProps: Equatable {
   public var spacing: Double = 0
   public var horizontalAlignment: HorizontalAlignment = .center
   public var verticalAlignment: VerticalAlignment = .center
+  public var gridColumnAlignment: HorizontalAlignment? = nil
+  public var gridColumnSpan: Int = 1
   /// Main-axis share for `Spacer`; 0 means fixed.
   public var flex: Double = 0
   /// Minimum main-axis length for `Spacer(minLength:)`.
@@ -444,6 +478,7 @@ public struct Element {
     var tabItemContent: AnyView? = nil
     var virtualListSource: NativeVirtualListSource? = nil
     var alphaMaskBuilder: ((CGRect) -> LinearGradient.Data?)? = nil
+    var linkActions: [Int: () -> Void] = [:]
     init() {}
     init(copying other: Extras) {
       horizontalGuides = other.horizontalGuides
@@ -502,6 +537,7 @@ public struct Element {
       tabItemContent = other.tabItemContent
       virtualListSource = other.virtualListSource
       alphaMaskBuilder = other.alphaMaskBuilder
+      linkActions = other.linkActions
     }
   }
   private var extras = Extras.empty
@@ -528,6 +564,13 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.alphaMaskBuilder
+    }
+  }
+  package var linkActions: [Int: () -> Void] {
+    get { extras.linkActions }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.linkActions
     }
   }
   var verticalGuides: [VerticalAlignment: (ViewDimensions) -> CGFloat] {
@@ -1237,6 +1280,16 @@ func resolveEnvironment(
   let disabled = element.props.disabledOverride ?? inheritedDisabled
 
   element.props.foreground = foreground
+  if !element.props.textRuns.isEmpty {
+    for i in element.props.textRuns.indices {
+      if let fg = element.props.textRuns[i].foreground {
+        element.props.textRuns[i].foreground = fg.resolved(in: effectiveScheme)
+      }
+      if let bg = element.props.textRuns[i].background {
+        element.props.textRuns[i].background = bg.resolved(in: effectiveScheme)
+      }
+    }
+  }
   element.props.background = element.props.background?.resolved(in: effectiveScheme)
   element.props.borderColor = element.props.borderColor.resolved(in: effectiveScheme)
   if let grad = element.props.gradient {

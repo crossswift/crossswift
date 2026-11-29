@@ -2320,6 +2320,7 @@ public struct TextEditor: View {
 
   public var body: some View {
     TextField("", text: text, axis: .vertical)
+      .frame(minWidth: 160, minHeight: 180, idealHeight: 320, maxHeight: .infinity)
   }
 }
 

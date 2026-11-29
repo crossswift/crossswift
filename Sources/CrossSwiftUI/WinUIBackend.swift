@@ -39,6 +39,7 @@
     }
 
     public var onTap: ((NativeNodeID) -> Void)?
+    public var onLinkTap: ((NativeNodeID, Int) -> Void)?
     public var onHover: ((NativeNodeID, Bool) -> Void)?
     public var onSecondaryTap: ((NativeNodeID, SwiftUIRuntime.Point) -> Void)?
     public var onDrag: ((NativeNodeID, Int, SwiftUIRuntime.Point, SwiftUIRuntime.Point) -> Void)?
@@ -212,6 +213,13 @@
               SwiftUIRuntime.Size(width: w, height: h)
             )
           }
+        },
+        on_link_tap: { ctx, nodeID, linkIndex in
+          guard let ctx else { return }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onLinkTap?(NativeNodeID(rawValue: nodeID), Int(linkIndex))
+          }
         }
       )
 
@@ -334,13 +342,26 @@
       }
     }
 
+    private static let defaultProps = NativeNodeProps()
+
     public func apply(_ mutations: [NativeMutation]) {
       guard let host, !mutations.isEmpty else { return }
       for mutation in mutations {
         switch mutation {
         case .create(let id, let kind, let props):
           sui_winui_node_create(host, id.rawValue, kind.rawValue)
-          applyProps(host: host, id: id.rawValue, changed: .all, props: props)
+          var initialMask = props.changedFields(from: Self.defaultProps)
+          switch kind {
+          case .slider, .progress:
+            initialMask.insert(.controlValue)
+          case .virtualList:
+            initialMask.insert(.virtualList)
+          default:
+            break
+          }
+          if !initialMask.isEmpty {
+            applyProps(host: host, id: id.rawValue, changed: initialMask, props: props)
+          }
         case .insert(let id, let parent, let index):
           sui_winui_node_insert(host, parent?.rawValue ?? 0, id.rawValue, Int32(index))
         case .move(let id, let parent, let index):
@@ -364,18 +385,21 @@
       changed: NativePropFields,
       props: NativeNodeProps
     ) {
-      let text = props.text
-      let placeholder = props.placeholder
-      let fontFamily = props.font?.family ?? ""
-      let imagePath = props.imagePath
-      let a11yLabel = props.accessibilityLabel
-      let tooltip = props.tooltip
-      let pickerJoined = props.pickerItems.joined(separator: "\n")
-      let gradColors: [UInt32] = props.gradient?.colors.map(packARGB) ?? []
-      let gradLocations: [Double] = props.gradient?.locations ?? []
-      let alphaMaskColors: [UInt32] = props.alphaMaskGradient?.colors.map(packARGB) ?? []
-      let alphaMaskLocations: [Double] = props.alphaMaskGradient?.locations ?? []
-      let pathCmds = props.pathCommands
+      let needText = changed.contains(.text) || changed.contains(.font) || changed.contains(.textFieldFlags)
+      let text = needText ? props.text : ""
+      let placeholder = (changed.contains(.placeholder) || changed.contains(.textFieldFlags)) ? props.placeholder : ""
+      let fontFamily = (changed.contains(.font) || changed.contains(.textFieldFlags)) ? (props.font?.family ?? "") : ""
+      let imagePath = changed.contains(.image) ? props.imagePath : ""
+      let a11yLabel = changed.contains(.accessibility) ? props.accessibilityLabel : ""
+      let tooltip = changed.contains(.accessibility) ? props.tooltip : ""
+      let pickerJoined = changed.contains(.pickerItems) ? props.pickerItems.joined(separator: "\n") : ""
+      let needGrad = changed.contains(.gradient) || changed.contains(.background) || changed.contains(.border)
+      let gradColors: [UInt32] = needGrad ? (props.gradient?.colors.map(packARGB) ?? []) : []
+      let gradLocations: [Double] = needGrad ? (props.gradient?.locations ?? []) : []
+      let needAlphaMask = changed.contains(.alphaMask)
+      let alphaMaskColors: [UInt32] = needAlphaMask ? (props.alphaMaskGradient?.colors.map(packARGB) ?? []) : []
+      let alphaMaskLocations: [Double] = needAlphaMask ? (props.alphaMaskGradient?.locations ?? []) : []
+      let pathCmds = changed.contains(.path) ? props.pathCommands : []
 
       text.withCString { cText in
         placeholder.withCString { cPlaceholder in
@@ -566,7 +590,62 @@
                               raw.popup_point_x = props.popupPointX
                               raw.popup_point_y = props.popupPointY
 
-                              sui_winui_node_apply_props(host, id, changed.rawValue, &raw)
+                              raw.text_strikethrough = props.strikethrough ? 1 : 0
+                              raw.grid_column_alignment = props.gridColumnAlignment.map { mapHAlign($0) } ?? -1
+
+                              if !needText || props.textRuns.isEmpty {
+                                raw.text_runs = nil
+                                raw.text_run_count = 0
+                                sui_winui_node_apply_props(host, id, changed.rawValue, &raw)
+                              } else {
+                                var ownedCStrings: [UnsafeMutablePointer<CChar>] = []
+                                ownedCStrings.reserveCapacity(props.textRuns.count * 2)
+                                defer {
+                                  for ptr in ownedCStrings { ptr.deallocate() }
+                                }
+                                func copyCString(_ s: String) -> UnsafePointer<CChar> {
+                                  let utf8 = Array(s.utf8CString)
+                                  let buf = UnsafeMutablePointer<CChar>.allocate(capacity: utf8.count)
+                                  buf.initialize(from: utf8, count: utf8.count)
+                                  ownedCStrings.append(buf)
+                                  return UnsafePointer(buf)
+                                }
+                                var cRuns: [SuiWinUITextRun] = []
+                                cRuns.reserveCapacity(props.textRuns.count)
+                                for run in props.textRuns {
+                                  var r = SuiWinUITextRun()
+                                  r.text = copyCString(run.text)
+                                  if let fam = run.font?.family, !fam.isEmpty {
+                                    r.font_family = copyCString(fam)
+                                  } else {
+                                    r.font_family = nil
+                                  }
+                                  r.font_size = Double(run.font?.size ?? 0)
+                                  r.font_weight = Int32((run.font?.weight.value ?? 0).rounded())
+                                  r.font_italic = (run.font?.isItalic ?? false) ? 1 : 0
+                                  r.underline = run.underline ? 1 : 0
+                                  r.strikethrough = run.strikethrough ? 1 : 0
+                                  if let fg = run.foreground {
+                                    r.has_foreground = 1
+                                    r.foreground_argb = packARGB(fg)
+                                  }
+                                  if let bg = run.background {
+                                    r.has_background = 1
+                                    r.background_argb = packARGB(bg)
+                                  }
+                                  if let li = run.linkIndex {
+                                    r.has_link = 1
+                                    r.link_index = Int32(li)
+                                  }
+                                  r.tracking = run.tracking
+                                  cRuns.append(r)
+                                }
+                                cRuns.withUnsafeBufferPointer { cRunBuf in
+                                  raw.text_runs = cRunBuf.baseAddress
+                                  raw.text_run_count = Int32(cRunBuf.count)
+                                  sui_winui_node_apply_props(host, id, changed.rawValue, &raw)
+                                }
+                              }
                             }
                           }
                         }
@@ -598,8 +677,8 @@
     }
 
     private func mapVAlign(_ align: VerticalAlignment) -> Int32 {
-      if align == .top { return 0 }
-      if align == .bottom { return 2 }
+      if align == .top || align == .firstTextBaseline { return 0 }
+      if align == .bottom || align == .lastTextBaseline { return 2 }
       return 1
     }
   }

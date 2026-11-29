@@ -1394,8 +1394,8 @@ import Foundation
       if !needsRender, pendingScroll != nil,
          let old = mounted, !hasObservableLayout(old), !hasObservableLayout(element),
          !LifecycleRegistry.shared.hasUserEffects(root: rootPath) {
-        StateRegistry.shared.end(root: rootPath)
         LifecycleRegistry.shared.commit(root: rootPath)
+        StateRegistry.shared.end(root: rootPath)
         if !needsRender, updateScroll() {
           lastTimings["evaluate"] = evaluationTime
           lastTimings["scroll.preflight"] = 1

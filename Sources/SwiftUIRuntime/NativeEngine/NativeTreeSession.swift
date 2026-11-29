@@ -336,8 +336,8 @@ final class NativeTreeSession {
       source.makeRowElement(at: rowIndex, path: rowPath)
     }
     LifecycleRegistry.shared.activeRoot = savedActiveRoot
-    StateRegistry.shared.end(root: slot.slotRootPath)
     LifecycleRegistry.shared.commit(root: slot.slotRootPath)
+    StateRegistry.shared.end(root: slot.slotRootPath)
     stats.evaluateMs += (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
     let coalesceStart = Date.timeIntervalSinceReferenceDate

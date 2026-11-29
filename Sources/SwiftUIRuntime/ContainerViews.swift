@@ -1120,11 +1120,14 @@ extension View {
   }
 
   public func gridColumnAlignment(_ alignment: HorizontalAlignment) -> some View {
-    TransformView(content: self) { $0.props.horizontalAlignment = alignment }
+    TransformView(content: self) {
+      $0.props.horizontalAlignment = alignment
+      $0.props.gridColumnAlignment = alignment
+    }
   }
 
   public func gridCellColumns(_ count: Int) -> some View {
-    self
+    TransformView(content: self) { $0.props.gridColumnSpan = max(1, count) }
   }
 
   public func gridCellAnchor(_ anchor: UnitPoint) -> some View {

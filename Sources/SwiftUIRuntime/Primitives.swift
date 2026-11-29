@@ -27,13 +27,23 @@ public struct Text: View {
     public static let offset = DateStyle(raw: 3)
     public static let timer = DateStyle(raw: 4)
   }
+  /// Optional platform hook (registered by `CrossSwiftUI`) to extract
+  /// `InlinePresentationIntent` bitflags from an `AttributedString` run without
+  /// adding a direct dependency on `CrossFoundation`.
+  /// Bits: 0=emphasized(italic), 1=stronglyEmphasized(bold), 2=code(monospaced), 3=strikethrough.
+  nonisolated(unsafe) public static var inlineIntentExtractor: ((AttributedString.Runs.Run) -> UInt)? = nil
+
   struct Run: Sendable {
     var text: String
     var font: Font?
     var color: Color?
+    var backgroundColor: Color? = nil
     var tracking: Double = 0
     var isBold: Bool? = nil
     var isItalic: Bool? = nil
+    var isUnderline: Bool = false
+    var isStrikethrough: Bool = false
+    var isCode: Bool = false
     var link: URL? = nil
   }
   var runs: [Run] = []
@@ -104,7 +114,27 @@ public struct Text: View {
         let slice = content[run.range]
         let font = slice[AttributeScopes.SwiftUIAttributes.FontAttribute.self]
         let color = slice[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self]
-        return Run(text: String(content.characters[run.range]), font: font, color: color, link: run.link)
+        let bgColor = slice[AttributeScopes.SwiftUIAttributes.BackgroundColorAttribute.self]
+        let strikeAttr = slice[AttributeScopes.SwiftUIAttributes.StrikethroughStyleAttribute.self]
+        let underlineAttr = slice[AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self]
+        let intentBits = Self.inlineIntentExtractor?(run) ?? 0
+        let isItalic: Bool? = (intentBits & (1 << 0)) != 0 ? true : nil
+        let isBold: Bool? = (intentBits & (1 << 1)) != 0 ? true : nil
+        let isCode = (intentBits & (1 << 2)) != 0
+        let isStrikethrough = (intentBits & (1 << 3)) != 0 || strikeAttr != nil
+        let isUnderline = underlineAttr != nil
+        return Run(
+          text: String(content.characters[run.range]),
+          font: font,
+          color: color,
+          backgroundColor: bgColor,
+          isBold: isBold,
+          isItalic: isItalic,
+          isUnderline: isUnderline,
+          isStrikethrough: isStrikethrough,
+          isCode: isCode,
+          link: run.link
+        )
       #else
         return Run(text: String(content.characters[run.range]), font: nil, color: nil, link: run.link)
       #endif
@@ -149,6 +179,52 @@ extension Text: _PrimitiveView {
     props.foreground = textColor
     props.tracking = textTracking
     if !runs.isEmpty {
+      if EnvironmentValues.current.usesNativeVirtualization {
+        let openURL = EnvironmentValues.current.openURL
+        let tint = EnvironmentValues.current.tint
+        var nativeRuns: [NativeTextRun] = []
+        nativeRuns.reserveCapacity(runs.count)
+        var linkActions: [Int: () -> Void] = [:]
+        var nextLinkIdx = 0
+        for run in runs {
+          guard !run.text.isEmpty else { continue }
+          var rFont = Self.resolveRunFont(
+            base: run.font ?? baseFont,
+            bold: run.isBold ?? textBold,
+            italic: run.isItalic ?? textItalic
+          )
+          if run.isCode || (run.backgroundColor != nil && run.link == nil && run.font == nil) {
+            rFont = (rFont ?? baseFont ?? .body).monospaced()
+          }
+          var rFg = run.color ?? props.foreground
+          var rUnderline = run.isUnderline
+          var linkIdx: Int? = nil
+          if let url = run.link {
+            let idx = nextLinkIdx
+            nextLinkIdx += 1
+            linkIdx = idx
+            linkActions[idx] = { _ = openURL(url) }
+            rFg = run.color ?? tint
+            if !run.isUnderline { rUnderline = true }
+          }
+          nativeRuns.append(NativeTextRun(
+            text: run.text,
+            font: rFont,
+            foreground: rFg,
+            background: run.backgroundColor,
+            underline: rUnderline,
+            strikethrough: run.isStrikethrough,
+            tracking: run.tracking != 0 ? run.tracking : props.tracking,
+            linkIndex: linkIdx
+          ))
+        }
+        props.textRuns = nativeRuns
+        var el = Element(kind: .text, props: props)
+        if !linkActions.isEmpty {
+          el.linkActions = linkActions
+        }
+        return el
+      }
       let lastIdx = runs.count - 1
       let children = runs.enumerated().map { (idx, run) -> Element in
         var child = props

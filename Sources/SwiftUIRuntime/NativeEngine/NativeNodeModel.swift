@@ -118,6 +118,7 @@ public struct NativePropFields: OptionSet, Hashable, Sendable {
 public struct NativeNodeProps: Equatable {
   // Text & input
   public var text: String = ""
+  public var textRuns: [NativeTextRun] = []
   public var placeholder: String = ""
   public var font: Font? = nil
   public var textAlignment: TextAlignment = .leading
@@ -125,6 +126,7 @@ public struct NativeNodeProps: Equatable {
   public var lineSpacing: Double = 0
   public var tracking: Double = 0
   public var underline: Bool = false
+  public var strikethrough: Bool = false
   public var fixedWidth: Bool = false
   public var multiline: Bool = false
   public var secure: Bool = false
@@ -180,6 +182,7 @@ public struct NativeNodeProps: Equatable {
   public var gridRow: Int = -1
   public var gridColumn: Int = -1
   public var gridColumnSpan: Int = 1
+  public var gridColumnAlignment: HorizontalAlignment? = nil
   public var layoutPriority: Double = 0
   public var flex: Double = 0
   public var spacerMinLength: Double = 0
@@ -244,9 +247,10 @@ public struct NativeNodeProps: Equatable {
   public func changedFields(from other: NativeNodeProps) -> NativePropFields {
     if self == other { return [] }
     var mask: NativePropFields = []
-    if text != other.text || lineLimit != other.lineLimit || textAlignment != other.textAlignment
-      || lineSpacing != other.lineSpacing || tracking != other.tracking
-      || underline != other.underline || fixedWidth != other.fixedWidth
+    if text != other.text || textRuns != other.textRuns || lineLimit != other.lineLimit
+      || textAlignment != other.textAlignment || lineSpacing != other.lineSpacing
+      || tracking != other.tracking || underline != other.underline
+      || strikethrough != other.strikethrough || fixedWidth != other.fixedWidth
     {
       mask.insert(.text)
     }
@@ -300,6 +304,7 @@ public struct NativeNodeProps: Equatable {
       || gridRow != other.gridRow
       || gridColumn != other.gridColumn
       || gridColumnSpan != other.gridColumnSpan
+      || gridColumnAlignment != other.gridColumnAlignment
       || layoutPriority != other.layoutPriority
       || flex != other.flex
       || spacerMinLength != other.spacerMinLength
@@ -422,6 +427,7 @@ public protocol NativeNodeBackend: AnyObject {
   func syncHostedView(id: NativeNodeID, adapter: AnyObject?)
 
   var onTap: ((NativeNodeID) -> Void)? { get set }
+  var onLinkTap: ((NativeNodeID, Int) -> Void)? { get set }
   var onHover: ((NativeNodeID, Bool) -> Void)? { get set }
   var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get set }
   var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get set }
@@ -449,6 +455,10 @@ extension NativeNodeBackend {
     get { nil }
     set {}
   }
+  public var onLinkTap: ((NativeNodeID, Int) -> Void)? {
+    get { nil }
+    set {}
+  }
   public var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? {
     get { nil }
     set {}
@@ -473,6 +483,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public private(set) var colorScheme: ColorScheme?
 
   public var onTap: ((NativeNodeID) -> Void)?
+  public var onLinkTap: ((NativeNodeID, Int) -> Void)?
   public var onHover: ((NativeNodeID, Bool) -> Void)?
   public var onSecondaryTap: ((NativeNodeID, Point) -> Void)?
   public var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)?

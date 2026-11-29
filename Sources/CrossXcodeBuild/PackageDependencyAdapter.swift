@@ -195,8 +195,11 @@ public enum PackageDependencyAdapter {
       {
         filteredImports.remove("UIKit")
       }
+      let supportsCrossFoundation =
+        allowedCrossSwiftModules.contains("CrossFoundation")
+        || allowedCrossSwiftModules.contains("CoreGraphics")
       if (!filteredImports.isEmpty || scan.hasCrossPlatformRewrites)
-        && allowedCrossSwiftModules.contains("CrossFoundation")
+        && supportsCrossFoundation
       {
         filteredImports.insert("CrossFoundation")
       }
@@ -532,7 +535,7 @@ public enum PackageDependencyAdapter {
     let localSources = resolveRelativePaths
       ? try swiftSourceStamp(in: sourceRoot, targets: inspection.targets)
       : ""
-    let stampText = patchedManifest + "\n// PRUNED-V12:\n" + stampSummary + "\n" + localSources
+    let stampText = patchedManifest + "\n// PRUNED-V14:\n" + stampSummary + "\n" + localSources
     let stampURL = outputDirectory.appendingPathComponent(".crossswift-adapt-stamp")
     let dstManifestURL = outputDirectory.appendingPathComponent("Package.swift")
     if let existingStamp = try? String(contentsOf: stampURL, encoding: .utf8),
@@ -559,13 +562,6 @@ public enum PackageDependencyAdapter {
 
     // Only stage the directories actually referenced by declared targets (plus Package.swift),
     // avoiding unrelated repository trees (such as web/android assets or docs).
-    let needsObjCStrip = inspection.targets.contains { $0.hasObjCAttributes }
-    let needsCTFontDedupe = inspection.targets.contains { $0.hasRedundantCTFontConformance }
-    let applyDesktopRewrites = !useWasmBundleShim
-      && inspection.targets.contains { $0.hasCrossPlatformRewrites || !$0.importedCrossSwiftModules.isEmpty }
-    let guardDarwinCanImport = !useWasmBundleShim
-      && inspection.targets.contains { $0.hasCrossPlatformDarwinGuard }
-    let needsSwiftRewrite = needsObjCStrip || needsCTFontDedupe || applyDesktopRewrites || guardDarwinCanImport
     // Targets with explicit Windows/Linux dependency conditions already select
     // their own implementations for those hosts, often in separate files.
     let declarations = parseTargetDeclarations(from: originalManifest)
@@ -587,7 +583,17 @@ public enum PackageDependencyAdapter {
         keptEnumCases = kept
       }
 
-      if !needsSwiftRewrite
+      let targetApplyDesktopRewrites =
+        !useWasmBundleShim
+        && target.importedCrossSwiftModules.contains("CrossFoundation")
+        && (target.hasCrossPlatformRewrites || !target.importedCrossSwiftModules.isEmpty)
+      let targetNeedsSwiftRewrite =
+        target.hasObjCAttributes
+        || target.hasRedundantCTFontConformance
+        || targetApplyDesktopRewrites
+        || (!useWasmBundleShim && target.hasCrossPlatformDarwinGuard)
+
+      if !targetNeedsSwiftRewrite
         && !targetHasPrunedCatalog
         && target.largeAssetCatalogs.isEmpty
         && !(useWasmBundleShim && !target.undeclaredAssetCatalogs.isEmpty)
@@ -599,12 +605,12 @@ public enum PackageDependencyAdapter {
           from: srcTarget,
           to: dstTarget,
           skipNames: Set(target.largeAssetCatalogs.map { URL(fileURLWithPath: $0).lastPathComponent }),
-          stripObjCInSwiftFiles: needsObjCStrip,
-          dedupeCTFontConformances: needsCTFontDedupe,
-          applyDesktopRewrites: applyDesktopRewrites,
+          stripObjCInSwiftFiles: target.hasObjCAttributes,
+          dedupeCTFontConformances: target.hasRedundantCTFontConformance,
+          applyDesktopRewrites: targetApplyDesktopRewrites,
           macOSFallbackPlatforms: declarations.first { $0.name == target.name }?.macOSFallbackPlatforms
             ?? ["Windows", "Linux"],
-          guardDarwinCanImport: guardDarwinCanImport,
+          guardDarwinCanImport: !useWasmBundleShim && target.hasCrossPlatformDarwinGuard,
           pruneEnumCases: keptEnumCases
         )
       }
@@ -845,24 +851,48 @@ public enum PackageDependencyAdapter {
   private static func rewriteMacOSGuardsForDesktop(_ source: String, platforms: [String]) -> String {
     guard !platforms.isEmpty, source.contains("os(macOS)"),
           !source.contains("os(Windows)"),
-          !source.contains("os(Linux)")
+          !source.contains("os(Linux)"),
+          !source.contains("canImport(WebKit)")
     else { return source }
     let condition = (["macOS"] + platforms).map { "os(\($0))" }.joined(separator: " || ")
-    var lines: [String] = []
-    lines.reserveCapacity(128)
-    source.enumerateLines { line, _ in
+    let rawLines = source.components(separatedBy: "\n")
+    var outLines: [String] = []
+    outLines.reserveCapacity(rawLines.count)
+    for idx in rawLines.indices {
+      let line = rawLines[idx]
       let trimmed = line.trimmingCharacters(in: .whitespaces)
       if (trimmed.hasPrefix("#if ") || trimmed.hasPrefix("#if(") || trimmed.hasPrefix("#elseif ") || trimmed.hasPrefix("#elseif(")),
          line.contains("os(macOS)")
       {
-        lines.append(
-          line.replacingOccurrences(of: "os(macOS)", with: "(\(condition))")
-        )
+        // Do not widen a guard whose direct branch body uses an Apple-only view (e.g. SVGView).
+        var blockUsesAppleOnly = false
+        var depth = 0
+        var scan = idx + 1
+        while scan < rawLines.count {
+          let st = rawLines[scan].trimmingCharacters(in: .whitespaces)
+          if st.hasPrefix("#if ") || st.hasPrefix("#if(") {
+            depth += 1
+          } else if st.hasPrefix("#endif") {
+            if depth == 0 { break }
+            depth -= 1
+          } else if depth == 0 && (st.hasPrefix("#else") || st.hasPrefix("#elseif")) {
+            break
+          } else if depth == 0 && (st.contains("SVGView") || st.contains("WKWebView")) {
+            blockUsesAppleOnly = true
+            break
+          }
+          scan += 1
+        }
+        if blockUsesAppleOnly {
+          outLines.append(line)
+        } else {
+          outLines.append(line.replacingOccurrences(of: "os(macOS)", with: "(\(condition))"))
+        }
       } else {
-        lines.append(line)
+        outLines.append(line)
       }
     }
-    return lines.joined(separator: "\n") + (source.hasSuffix("\n") ? "\n" : "")
+    return outLines.joined(separator: "\n")
   }
 
   /// Works around a Swift 6.4.x Windows SILGen assertion (`!E->getType()->hasLValueType()`)
@@ -1151,7 +1181,7 @@ public enum PackageDependencyAdapter {
     let rawBody: String
 
     var macOSFallbackPlatforms: [String] {
-      ["Windows", "Linux"].filter { platform in
+      return ["Windows", "Linux"].filter { platform in
         let pattern = #"\.when\s*\(\s*platforms\s*:\s*\[[^\]]*\."# + platform.lowercased() + #"\b"#
         return rawBody.range(of: pattern, options: .regularExpression) == nil
       }
@@ -1283,7 +1313,8 @@ public enum PackageDependencyAdapter {
         hasRedundantCTFont = true
       }
       if !hasCrossPlatformRewrites {
-        if (text.contains("os(macOS)") && !text.contains("os(Windows)") && !text.contains("os(Linux)"))
+        if (text.contains("os(macOS)") && !text.contains("os(Windows)") && !text.contains("os(Linux)")
+          && !text.contains("os(visionOS)"))
           || text.contains("#selector(")
           || text.contains("override func observeValue(")
           || text.contains("import AppKit.")

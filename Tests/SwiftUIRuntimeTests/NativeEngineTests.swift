@@ -1103,16 +1103,20 @@ final class NativeEngineTests: XCTestCase {
         XCTFail("Expected resolved tint color on SF Symbol .path node")
       }
 
-      // 2. Multi-run Text preserves trailing space as trailing padding and resolves bold/italic on outer 14pt font.
-      let helloRun = backend.liveNodes.values.first { $0.props.text == "Hello" }
-      XCTAssertNotNil(helloRun)
-      XCTAssertGreaterThan(helloRun?.props.padding.trailing ?? 0, 2.0)
-      let boldRun = backend.liveNodes.values.first { $0.props.text == "Bold" }
-      XCTAssertEqual(boldRun?.props.font?.size, 14)
-      XCTAssertEqual(boldRun?.props.font?.weight, .bold)
-      let italicRun = backend.liveNodes.values.first { $0.props.text == "Italic" }
-      XCTAssertEqual(italicRun?.props.font?.size, 14)
-      XCTAssertEqual(italicRun?.props.font?.isItalic, true)
+      // 2. Multi-run Text emits a single wrapping `.text` node with native inline `textRuns`
+      //    preserving spaces verbatim and resolving bold/italic on the outer 14pt font.
+      let richTextNode = backend.liveNodes.values.first {
+        $0.kind == .text && !$0.props.textRuns.isEmpty
+      }
+      XCTAssertNotNil(richTextNode, "Multi-run Text must emit a single native .text node with textRuns")
+      let helloRun = richTextNode?.props.textRuns.first { $0.text.hasPrefix("Hello") }
+      XCTAssertEqual(helloRun?.text, "Hello ")
+      let boldRun = richTextNode?.props.textRuns.first { $0.text.trimmingCharacters(in: .whitespaces) == "Bold" }
+      XCTAssertEqual(boldRun?.font?.size, 14)
+      XCTAssertEqual(boldRun?.font?.weight, .bold)
+      let italicRun = richTextNode?.props.textRuns.first { $0.text.trimmingCharacters(in: .whitespaces) == "Italic" }
+      XCTAssertEqual(italicRun?.font?.size, 14)
+      XCTAssertEqual(italicRun?.font?.isItalic, true)
 
       // 3. scaleEffect & rotationEffect propagate onto NativeNodeProps.
       let transformed = backend.liveNodes.values.first {

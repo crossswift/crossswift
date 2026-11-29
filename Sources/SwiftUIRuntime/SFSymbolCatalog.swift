@@ -99,6 +99,13 @@ internal func ensureBuiltinSFSymbolsRegistered() {
       "M8 8V4a2 2 0 0 1 2-2h8l4 4v10a2 2 0 0 1-2 2h-4",
       "M4 10a2 2 0 0 1 2-2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z",
     ],
+    "dot.radiowaves.left.and.right": [
+      "M12 10.5a1.5 1.5 0 1 0 0 3 1.5 1.5 0 1 0 0-3Z",
+      "M8.5 8.5a5 5 0 0 0 0 7",
+      "M15.5 8.5a5 5 0 0 1 0 7",
+      "M5.5 5.5a9.2 9.2 0 0 0 0 13",
+      "M18.5 5.5a9.2 9.2 0 0 1 0 13",
+    ],
     "doc.text": [docBase, "M8 13h8M8 17h8M8 9h2"],
     "doc.text.viewfinder": [
       "M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2",

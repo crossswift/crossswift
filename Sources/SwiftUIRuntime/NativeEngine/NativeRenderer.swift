@@ -74,6 +74,9 @@ public final class NativeRenderer {
     backend.onTap = { [weak self] id in
       self?.dispatchTap(id)
     }
+    backend.onLinkTap = { [weak self] id, linkIndex in
+      self?.dispatchLinkTap(id, linkIndex: linkIndex)
+    }
     backend.onHover = { [weak self] id, hovered in
       self?.dispatchHover(id, hovered: hovered)
     }
@@ -123,6 +126,7 @@ public final class NativeRenderer {
     evaluations.onObservableChange = nil
     session.onSlotInvalidated = nil
     backend.onTap = nil
+    backend.onLinkTap = nil
     backend.onHover = nil
     backend.onSecondaryTap = nil
     backend.onDrag = nil
@@ -188,6 +192,11 @@ public final class NativeRenderer {
   public func dispatchTap(_ id: NativeNodeID) {
     guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
     node.handlers.action?()
+  }
+
+  public func dispatchLinkTap(_ id: NativeNodeID, linkIndex: Int) {
+    guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
+    node.handlers.linkActions[linkIndex]?()
   }
 
   public func dispatchHover(_ id: NativeNodeID, hovered: Bool) {
@@ -413,8 +422,8 @@ public final class NativeRenderer {
       LifecycleRegistry.shared.activeRoot = ObjectIdentifier(rootPath)
       var raw = evaluations.evaluateRoot { _render(root, path: rootPath) }
       LifecycleRegistry.shared.activeRoot = savedActiveRoot
-      StateRegistry.shared.end(root: rootPath)
       LifecycleRegistry.shared.commit(root: rootPath)
+      StateRegistry.shared.end(root: rootPath)
       stats.evaluateMs = (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
       let coalesceStart = Date.timeIntervalSinceReferenceDate

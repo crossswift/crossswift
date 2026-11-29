@@ -41,6 +41,7 @@ struct NativeNodeHandlers {
   var keyAction: ((KeyPress) -> KeyPress.Result)?
   var submitAction: (() -> Void)?
   var scrollGeometryHandlers: [(ScrollGeometry) -> Void] = []
+  var linkActions: [Int: () -> Void] = [:]
 
   mutating func mergeOuter(_ outer: NativeNodeHandlers) {
     if action == nil { action = outer.action }
@@ -57,6 +58,9 @@ struct NativeNodeHandlers {
     if submitAction == nil { submitAction = outer.submitAction }
     if !outer.scrollGeometryHandlers.isEmpty {
       scrollGeometryHandlers.append(contentsOf: outer.scrollGeometryHandlers)
+    }
+    if linkActions.isEmpty && !outer.linkActions.isEmpty {
+      linkActions = outer.linkActions
     }
     if let outerKey = outer.keyAction {
       if let innerKey = keyAction {
@@ -211,6 +215,14 @@ enum NativeNodeCoalescer {
         let isModal = element.presentationCentered
         let isPopover = !isModal && element.presentationStyle == .popover && element.presentationPopoverChrome
         if isPopover {
+          let maxPopW = max(180.0, (ctx.rootProposedSize?.width ?? 640.0) - 32.0)
+          let maxPopH = max(160.0, (ctx.rootProposedSize?.height ?? 520.0) - 84.0)
+          if panelNode.props.width == nil, let iw = findIdealWidth(panelEl), iw > 0 {
+            panelNode.props.width = min(iw, maxPopW)
+          }
+          if panelNode.props.height == nil, let ih = findIdealHeight(panelEl), ih > 0 {
+            panelNode.props.height = min(ih, maxPopH)
+          }
           let isDark = effectiveScheme == .dark
           let surfaceFill = isDark
             ? Color(red: 0.165, green: 0.168, blue: 0.185, opacity: 0.98)
@@ -221,6 +233,8 @@ enum NativeNodeCoalescer {
           bubbleProps.borderColor = borderStroke
           bubbleProps.borderWidth = 1.0
           bubbleProps.cornerRadius = 12.0
+          bubbleProps.maxWidth = maxPopW
+          bubbleProps.maxHeight = maxPopH
           bubbleProps.shadowColor = Color.black.opacity(isDark ? 0.45 : 0.18)
           bubbleProps.shadowRadius = 16.0
           bubbleProps.shadowOffsetX = 0
@@ -360,23 +374,33 @@ enum NativeNodeCoalescer {
 
       var cells: [CoalescedNativeNode] = []
       var rowIndex = 0
+      var colAlignments: [Int: HorizontalAlignment] = [:]
       for (ci, rowEl) in element.children.enumerated() {
         if rowEl.kind == .empty { continue }
         if rowEl.kind == .container(.horizontal) {
-          for (colIndex, cellEl) in rowEl.children.enumerated() {
+          var colIndex = 0
+          for (rawIdx, cellEl) in rowEl.children.enumerated() {
             var cell = coalesce(
               cellEl,
               siblingIndex: cells.count,
               proposedSize: nil,
               colorScheme: effectiveScheme,
-              pathKey: pathKey + [ci, colIndex],
+              pathKey: pathKey + [ci, rawIdx],
               context: context
             )
+            let span = max(1, cell.props.gridColumnSpan)
+            let explicitAlign = cell.props.gridColumnAlignment ?? findGridColumnAlignment(cellEl)
+            if let explicitAlign {
+              cell.props.gridColumnAlignment = explicitAlign
+              colAlignments[colIndex] = explicitAlign
+            }
             cell.props.gridRow = rowIndex
             cell.props.gridColumn = colIndex
-            cell.props.gridColumnSpan = 1
+            cell.props.gridColumnSpan = span
             cells.append(cell)
+            colIndex += span
           }
+          maxCols = max(maxCols, colIndex)
         } else {
           var spanCell = coalesce(
             rowEl,
@@ -392,6 +416,13 @@ enum NativeNodeCoalescer {
           cells.append(spanCell)
         }
         rowIndex += 1
+      }
+      if !colAlignments.isEmpty {
+        for i in cells.indices where cells[i].props.gridColumnSpan == 1 && cells[i].props.gridColumnAlignment == nil {
+          if let a = colAlignments[cells[i].props.gridColumn] {
+            cells[i].props.gridColumnAlignment = a
+          }
+        }
       }
       return CoalescedNativeNode(
         kind: .grid,
@@ -973,6 +1004,33 @@ enum NativeNodeCoalescer {
     return nil
   }
 
+  private static func findIdealWidth(_ el: Element, depth: Int = 0) -> Double? {
+    if let w = el.props.idealWidth, w > 0 { return w }
+    guard depth < 6 else { return nil }
+    if el.children.count == 1 {
+      return findIdealWidth(el.children[0], depth: depth + 1)
+    }
+    return nil
+  }
+
+  private static func findIdealHeight(_ el: Element, depth: Int = 0) -> Double? {
+    if let h = el.props.idealHeight, h > 0 { return h }
+    guard depth < 6 else { return nil }
+    if el.children.count == 1 {
+      return findIdealHeight(el.children[0], depth: depth + 1)
+    }
+    return nil
+  }
+
+  private static func findGridColumnAlignment(_ el: Element, depth: Int = 0) -> HorizontalAlignment? {
+    if let a = el.props.gridColumnAlignment { return a }
+    guard depth < 6 else { return nil }
+    if el.children.count == 1 {
+      return findGridColumnAlignment(el.children[0], depth: depth + 1)
+    }
+    return nil
+  }
+
   /// Clears horizontal expansion inside a `.fixedSize()` subtree so controls like
   /// `Toggle("Dark").toggleStyle(.switch).fixedSize()` hug their intrinsic content.
   private static func collapseFillWidthForFixedSize(_ node: inout CoalescedNativeNode, depth: Int = 0) {
@@ -1138,6 +1196,13 @@ enum NativeNodeCoalescer {
       child.props.colorSchemeOverride = cs
     }
     if op.underline { child.props.underline = true }
+    if op.strikethrough { child.props.strikethrough = true }
+    if let gca = op.gridColumnAlignment, child.props.gridColumnAlignment == nil {
+      child.props.gridColumnAlignment = gca
+    }
+    if op.gridColumnSpan > 1 && child.props.gridColumnSpan <= 1 {
+      child.props.gridColumnSpan = op.gridColumnSpan
+    }
     if op.tracking != 0 && child.props.tracking == 0 { child.props.tracking = op.tracking }
     if op.lineSpacing != 0 && child.props.lineSpacing == 0 { child.props.lineSpacing = op.lineSpacing }
     if op.fixedWidth { child.props.fixedWidth = true }
@@ -1240,7 +1305,11 @@ enum NativeNodeCoalescer {
     if kind == .slider || (kind == .progress && !semantic.isIndeterminate) {
       if props.width == nil { props.fillWidth = true }
     }
-    if let tint = semantic.tint, kind != .picker {
+    if kind == .toggle || kind == .checkbox || kind == .slider || kind == .progress {
+      // Never let inherited dark-mode text foreground (white) paint control tracks/fills;
+      // only an explicit semantic `.tint(...)` overrides the native accent brush.
+      props.foreground = semantic.tint?.resolved(in: colorScheme)
+    } else if let tint = semantic.tint, kind != .picker {
       props.foreground = tint.resolved(in: colorScheme)
     }
     let handlers = extractHandlers(from: element)
@@ -1289,6 +1358,7 @@ enum NativeNodeCoalescer {
     let ep = element.props
     var p = NativeNodeProps()
     p.text = ep.renderedText ?? ep.text
+    p.textRuns = ep.textRuns
     p.placeholder = ep.placeholder
     p.font = ep.font
     p.textAlignment = ep.textAlignment
@@ -1296,6 +1366,9 @@ enum NativeNodeCoalescer {
     p.lineSpacing = ep.lineSpacing
     p.tracking = ep.tracking
     p.underline = ep.underline
+    p.strikethrough = ep.strikethrough
+    p.gridColumnAlignment = ep.gridColumnAlignment
+    p.gridColumnSpan = max(1, ep.gridColumnSpan)
     p.fixedWidth = ep.fixedWidth
     p.multiline = ep.multiline
     p.secure = ep.secure
@@ -1421,7 +1494,8 @@ enum NativeNodeCoalescer {
       intAction: element.semanticIntAction,
       keyAction: element.keyAction,
       submitAction: element.submitAction,
-      scrollGeometryHandlers: element.scrollGeometryHandlers
+      scrollGeometryHandlers: element.scrollGeometryHandlers,
+      linkActions: element.linkActions
     )
   }
 

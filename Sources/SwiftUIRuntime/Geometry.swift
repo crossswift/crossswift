@@ -169,6 +169,8 @@ public struct VerticalAlignment: Equatable, Hashable, Sendable {
     case top
     case center
     case bottom
+    case firstTextBaseline
+    case lastTextBaseline
     case custom(ObjectIdentifier)
   }
 
@@ -178,8 +180,8 @@ public struct VerticalAlignment: Equatable, Hashable, Sendable {
   public static let top = VerticalAlignment(kind: .top, defaultProvider: nil)
   public static let center = VerticalAlignment(kind: .center, defaultProvider: nil)
   public static let bottom = VerticalAlignment(kind: .bottom, defaultProvider: nil)
-  public static let firstTextBaseline: VerticalAlignment = .center
-  public static let lastTextBaseline: VerticalAlignment = .center
+  public static let firstTextBaseline = VerticalAlignment(kind: .firstTextBaseline, defaultProvider: nil)
+  public static let lastTextBaseline = VerticalAlignment(kind: .lastTextBaseline, defaultProvider: nil)
 
   public init(_ id: any AlignmentID.Type) {
     self.kind = .custom(ObjectIdentifier(id))
@@ -200,8 +202,8 @@ public struct VerticalAlignment: Equatable, Hashable, Sendable {
   package func defaultValue(in dimensions: ViewDimensions) -> CGFloat {
     if let defaultProvider { return defaultProvider(dimensions) }
     switch kind {
-    case .top: return 0
-    case .bottom: return dimensions.height
+    case .top, .firstTextBaseline: return 0
+    case .bottom, .lastTextBaseline: return dimensions.height
     case .center: return dimensions.height / 2
     case .custom: return dimensions.height / 2
     }
