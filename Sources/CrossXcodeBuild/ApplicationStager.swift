@@ -19,159 +19,6 @@ public struct StagedApplication: Sendable {
   public let linuxIconsDirectory: URL?
 }
 
-public enum PEImportScanner {
-  public static func directImportedDLLs(at url: URL) throws -> [String] {
-    let data = try Data(contentsOf: url, options: .mappedIfSafe)
-    return parseImportedDLLNames(from: data)
-  }
-
-  public static func parseImportedDLLNames(from data: Data) -> [String] {
-    guard data.count >= 0x40 else { return [] }
-    guard readUInt16LE(data, at: 0) == 0x5A4D else { return [] } // "MZ"
-    let peOffset = Int(readUInt32LE(data, at: 0x3C))
-    guard peOffset >= 0, peOffset + 24 <= data.count else { return [] }
-    guard readUInt32LE(data, at: peOffset) == 0x0000_4550 else { return [] } // "PE\0\0"
-
-    let coffOffset = peOffset + 4
-    let numberOfSections = Int(readUInt16LE(data, at: coffOffset + 2))
-    let sizeOfOptionalHeader = Int(readUInt16LE(data, at: coffOffset + 16))
-    let optionalOffset = coffOffset + 20
-    guard optionalOffset + sizeOfOptionalHeader <= data.count else { return [] }
-
-    let magic = readUInt16LE(data, at: optionalOffset)
-    let dataDirStartOffset: Int
-    let numberOfRvaAndSizesOffset: Int
-    if magic == 0x020B { // PE32+
-      numberOfRvaAndSizesOffset = optionalOffset + 108
-      dataDirStartOffset = optionalOffset + 112
-    } else if magic == 0x010B { // PE32
-      numberOfRvaAndSizesOffset = optionalOffset + 92
-      dataDirStartOffset = optionalOffset + 96
-    } else {
-      return []
-    }
-    guard numberOfRvaAndSizesOffset + 4 <= data.count else { return [] }
-    let dirCount = Int(readUInt32LE(data, at: numberOfRvaAndSizesOffset))
-
-    struct Section {
-      let virtualSize: UInt32
-      let virtualAddress: UInt32
-      let rawSize: UInt32
-      let rawPointer: UInt32
-    }
-
-    let sectionTableOffset = optionalOffset + sizeOfOptionalHeader
-    guard sectionTableOffset + numberOfSections * 40 <= data.count else { return [] }
-    var sections: [Section] = []
-    sections.reserveCapacity(numberOfSections)
-    for i in 0..<numberOfSections {
-      let sOff = sectionTableOffset + i * 40
-      sections.append(
-        Section(
-          virtualSize: readUInt32LE(data, at: sOff + 8),
-          virtualAddress: readUInt32LE(data, at: sOff + 12),
-          rawSize: readUInt32LE(data, at: sOff + 16),
-          rawPointer: readUInt32LE(data, at: sOff + 20)
-        )
-      )
-    }
-
-    func rvaToOffset(_ rva: UInt32) -> Int? {
-      for sec in sections {
-        let span = max(sec.virtualSize, sec.rawSize)
-        if rva >= sec.virtualAddress && rva < sec.virtualAddress &+ span {
-          let offset = Int(sec.rawPointer) + Int(rva - sec.virtualAddress)
-          if offset >= 0 && offset < data.count { return offset }
-        }
-      }
-      return nil
-    }
-
-    func readCString(at offset: Int) -> String? {
-      guard offset >= 0 && offset < data.count else { return nil }
-      var end = offset
-      while end < data.count && data[end] != 0 {
-        end += 1
-      }
-      return String(data: data[offset..<end], encoding: .ascii)
-    }
-
-    var results: [String] = []
-    var seen = Set<String>()
-    func appendName(_ name: String?) {
-      guard let name, !name.isEmpty else { return }
-      if seen.insert(name.lowercased()).inserted {
-        results.append(name)
-      }
-    }
-
-    // DataDirectory[1]: Import Table
-    if dirCount > 1 && dataDirStartOffset + 16 <= data.count {
-      let importRVA = readUInt32LE(data, at: dataDirStartOffset + 8)
-      if importRVA != 0, var cursor = rvaToOffset(importRVA) {
-        while cursor + 20 <= data.count {
-          let originalFirstThunk = readUInt32LE(data, at: cursor)
-          let nameRVA = readUInt32LE(data, at: cursor + 12)
-          let firstThunk = readUInt32LE(data, at: cursor + 16)
-          if originalFirstThunk == 0 && nameRVA == 0 && firstThunk == 0 { break }
-          if nameRVA != 0, let nameOff = rvaToOffset(nameRVA) {
-            appendName(readCString(at: nameOff))
-          }
-          cursor += 20
-        }
-      }
-    }
-
-    // DataDirectory[13]: Delay Import Descriptor
-    if dirCount > 13 && dataDirStartOffset + 14 * 8 <= data.count {
-      let delayRVA = readUInt32LE(data, at: dataDirStartOffset + 13 * 8)
-      if delayRVA != 0, var cursor = rvaToOffset(delayRVA) {
-        while cursor + 32 <= data.count {
-          let attrs = readUInt32LE(data, at: cursor)
-          let dllNameRVA = readUInt32LE(data, at: cursor + 4)
-          if attrs == 0 && dllNameRVA == 0 { break }
-          if dllNameRVA != 0, let nameOff = rvaToOffset(dllNameRVA) {
-            appendName(readCString(at: nameOff))
-          }
-          cursor += 32
-        }
-      }
-    }
-
-    return results
-  }
-
-  public static func readPESubsystem(at url: URL) -> UInt16? {
-    guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
-          data.count >= 0x40,
-          readUInt16LE(data, at: 0) == 0x5A4D
-    else {
-      return nil
-    }
-    let peOffset = Int(readUInt32LE(data, at: 0x3C))
-    guard peOffset >= 0, peOffset + 24 <= data.count,
-          readUInt32LE(data, at: peOffset) == 0x0000_4550
-    else {
-      return nil
-    }
-    let optionalOffset = peOffset + 24
-    let subsystemOffset = optionalOffset + 68
-    guard subsystemOffset + 2 <= data.count else { return nil }
-    return readUInt16LE(data, at: subsystemOffset)
-  }
-
-  private static func readUInt16LE(_ data: Data, at offset: Int) -> UInt16 {
-    UInt16(data[offset]) | (UInt16(data[offset + 1]) << 8)
-  }
-
-  private static func readUInt32LE(_ data: Data, at offset: Int) -> UInt32 {
-    UInt32(data[offset])
-      | (UInt32(data[offset + 1]) << 8)
-      | (UInt32(data[offset + 2]) << 16)
-      | (UInt32(data[offset + 3]) << 24)
-  }
-}
-
 public final class ApplicationStager {
   public init() {}
 
@@ -302,7 +149,7 @@ public final class ApplicationStager {
       if let template = try? String(contentsOf: templateIndexHTML, encoding: .utf8) {
         let rendered = template.replacingOccurrences(
           of: "<title>CrossSwiftUI</title>",
-          with: "<title>\(htmlEscape(displayName))</title>"
+          with: "<title>\(CodegenEscaping.html(displayName))</title>"
         )
         try IncrementalFileWriter.writeIfChanged(text: rendered, to: indexHTMLURL)
       } else {
@@ -312,7 +159,7 @@ public final class ApplicationStager {
         <head>
           <meta charset="utf-8">
           <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>\(htmlEscape(displayName))</title>
+          <title>\(CodegenEscaping.html(displayName))</title>
           <script type="importmap">
             { "imports": { "@bjorn3/browser_wasi_shim": "./app/node_modules/@bjorn3/browser_wasi_shim/dist/index.js" } }
           </script>
@@ -413,7 +260,7 @@ public final class ApplicationStager {
   }
 
   private func isLegacyDesktopBackendRequested() -> Bool {
-    guard let raw = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?
+    guard let raw = ProcessRunner.environmentValue("CROSS_SWIFTUI_BACKEND")?
       .trimmingCharacters(in: .whitespacesAndNewlines)
       .lowercased(),
       !raw.isEmpty
@@ -439,7 +286,7 @@ public final class ApplicationStager {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
     var gtk4SearchDirs: [URL] = []
-    if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_GTK4_HOST"], !explicit.isEmpty {
+    if let explicit = ProcessRunner.environmentValue("CROSS_SWIFTUI_GTK4_HOST"), !explicit.isEmpty {
       gtk4SearchDirs.append(URL(fileURLWithPath: explicit).deletingLastPathComponent())
     }
     gtk4SearchDirs.append(crossSwiftRoot.appendingPathComponent("build/gtk4-host"))
@@ -543,7 +390,7 @@ public final class ApplicationStager {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
     var winuiDirs = searchDirs
-    if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WINUI_DLL"], !explicit.isEmpty {
+    if let explicit = ProcessRunner.environmentValue("CROSS_SWIFTUI_WINUI_DLL"), !explicit.isEmpty {
       winuiDirs.insert(URL(fileURLWithPath: explicit).deletingLastPathComponent(), at: 0)
     }
     winuiDirs.append(crossSwiftRoot.appendingPathComponent("build/winui3-host/Release"))
@@ -577,7 +424,6 @@ public final class ApplicationStager {
         }
       }
     #endif
-
     for optionalDLL in ["CrossSwiftUIWinUI.dll", "Microsoft.WindowsAppRuntime.Bootstrap.dll"] {
       if let src = findDLL(named: optionalDLL, in: winuiDirs) {
         let dst = destinationDir.appendingPathComponent(optionalDLL)
@@ -709,7 +555,7 @@ public final class ApplicationStager {
     if fm.fileExists(atPath: fallbackLibDir.path) && !ldPaths.contains(fallbackLibDir.path) {
       ldPaths.append(fallbackLibDir.path)
     }
-    if let existingLD = ProcessInfo.processInfo.environment["LD_LIBRARY_PATH"], !existingLD.isEmpty {
+    if let existingLD = ProcessRunner.environmentValue("LD_LIBRARY_PATH"), !existingLD.isEmpty {
       ldPaths.append(existingLD)
     }
     if !ldPaths.isEmpty {
@@ -944,31 +790,22 @@ public final class ApplicationStager {
     }
 
     func scanCatalogs(under root: URL, isInsideResources: Bool) {
-      guard fm.fileExists(atPath: root.path),
-            let enumerator = fm.enumerator(
-              at: root,
-              includingPropertiesForKeys: [.isDirectoryKey],
-              options: [.skipsHiddenFiles]
-            )
-      else { return }
-      for case let url as URL in enumerator {
+      DirectoryWalker.walk(at: root, skipsHiddenFiles: true) { url, _ in
         let name = url.lastPathComponent
         if name == ".build" || name == ".git" || name == "node_modules" {
-          enumerator.skipDescendants()
-          continue
+          return .skipDescendants
         }
         let lower = name.lowercased()
         if isInsideResources && lower.hasSuffix(".xcstrings") {
           if let text = try? String(contentsOf: url, encoding: .utf8) {
             xcstrings.append(text)
           }
-          continue
+          return .descend
         }
         if lower.hasSuffix(".imageset") {
-          enumerator.skipDescendants()
           let assetName = String(name.dropLast(".imageset".count))
-          guard !assetName.isEmpty, images[assetName] == nil else { continue }
-          guard let fileURL = resolveImagesetFile(in: url) else { continue }
+          guard !assetName.isEmpty, images[assetName] == nil else { return .skipDescendants }
+          guard let fileURL = resolveImagesetFile(in: url) else { return .skipDescendants }
           let ext = fileURL.pathExtension.lowercased()
           if ext == "pdf" {
             if let vector = PDFVectorParser.parse(filePath: fileURL.path) {
@@ -994,7 +831,9 @@ public final class ApplicationStager {
               images[assetName] = rel
             }
           }
+          return .skipDescendants
         }
+        return .descend
       }
     }
 
@@ -1017,13 +856,5 @@ public final class ApplicationStager {
     let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     let manifestURL = resourcesDestURL.appendingPathComponent("web-manifest.json")
     try IncrementalFileWriter.writeIfChanged(data: jsonData, to: manifestURL)
-  }
-
-  private func htmlEscape(_ text: String) -> String {
-    text
-      .replacingOccurrences(of: "&", with: "&amp;")
-      .replacingOccurrences(of: "<", with: "&lt;")
-      .replacingOccurrences(of: ">", with: "&gt;")
-      .replacingOccurrences(of: "\"", with: "&quot;")
   }
 }

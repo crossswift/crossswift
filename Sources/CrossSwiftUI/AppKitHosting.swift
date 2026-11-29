@@ -4,9 +4,6 @@ import Foundation
 import NativeAPI
 import Observation
 import SwiftUIRuntime
-#if !os(macOS)
-  import Combine
-#endif
 #if os(Windows)
   import CAppKitWindows
 #elseif CROSS_SWIFTUI_HARMONY
@@ -249,29 +246,7 @@ extension EnvironmentValues {
   }
 }
 
-private enum ActiveHostingContext {
-  nonisolated(unsafe) static weak var currentHostingView: NSView?
-  @MainActor static var mountsByHost: [ObjectIdentifier: [AnyHashable: any _HostedViewMount]] = [:]
-
-  @MainActor static func mount(for host: NSView?, key: AnyHashable?) -> (any _HostedViewMount)? {
-    guard let host, let key else { return nil }
-    return mountsByHost[ObjectIdentifier(host)]?[key]
-  }
-
-  @MainActor static func setMount(_ mount: any _HostedViewMount, for host: NSView?, key: AnyHashable?) {
-    guard let host, let key else { return }
-    mountsByHost[ObjectIdentifier(host), default: [:]][key] = mount
-  }
-
-  @MainActor static func removeMount(for host: NSView?, key: AnyHashable?) {
-    guard let host, let key else { return }
-    let id = ObjectIdentifier(host)
-    mountsByHost[id]?.removeValue(forKey: key)
-    if mountsByHost[id]?.isEmpty == true {
-      mountsByHost.removeValue(forKey: id)
-    }
-  }
-}
+private let ActiveHostingContext = ActiveHostMountRegistry<NSView>()
 
 private final class HostedMountInstance<R: NSViewRepresentable>: _HostedViewMount {
   let typedView: R.NSViewType
@@ -1303,7 +1278,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       nativeRenderer = nil
       gtk4Backend = nil
     #endif
-    ActiveHostingContext.mountsByHost.removeValue(forKey: ObjectIdentifier(self))
+    ActiveHostingContext.removeAllMounts(for: self)
     renderer = nil
     #if !os(Windows)
       backend = nil
@@ -1753,52 +1728,15 @@ internal func installAssetResolversOnce() {
     }
     CrossUIKit.UIImage.offscreenRenderer = CrossAppKit.NSImage.offscreenRenderer
     CrossAppKit.NSImage.vectorRasterizer = { spec, size in
-      guard let vec = VectorImage.load(spec), vec.bounds.width > 0, vec.bounds.height > 0 else {
-        return nil
-      }
       let pxSide = Int32(max(64, Int(ceil(Double(max(size.width, size.height)) * 2.0))))
-      guard let canvas = cak_offscreen_create(pxSide, pxSide) else { return nil }
-      let box = Double(pxSide)
-      let pad = box * 0.08
-      let avail = max(1.0, box - pad * 2.0)
-      let s = min(avail / vec.bounds.width, avail / vec.bounds.height)
-      let tx = pad + (avail - vec.bounds.width * s) * 0.5 - vec.bounds.minX * s
-      let ty = pad + (avail - vec.bounds.height * s) * 0.5 - vec.bounds.minY * s
-      func packARGB(_ c: SwiftUIRuntime.Color) -> UInt32 {
-        func byte(_ v: Double) -> UInt32 { UInt32(max(0, min(255, (v * 255).rounded()))) }
-        return (byte(c.opacity) << 24) | (byte(c.red) << 16) | (byte(c.green) << 8) | byte(c.blue)
-      }
-      for layer in vec.layers {
-        let tp = layer.path.transformed(x: tx, y: ty, sx: s, sy: s)
-        let fillARGB: UInt32
-        if let f = layer.fill, f.opacity > 0 {
-          fillARGB = packARGB(f)
-        } else if layer.stroke == nil && vec.strokeWidth == 0 {
-          fillARGB = 0xFF000000
-        } else {
-          fillARGB = 0
-        }
-        let strokeARGB: UInt32
-        let strokeW: Double
-        if let st = layer.stroke, st.opacity > 0 {
-          strokeARGB = packARGB(st)
-          strokeW = max(1.5, layer.strokeWidth * s)
-        } else if vec.strokeWidth > 0 && fillARGB == 0 {
-          strokeARGB = 0xFF000000
-          strokeW = max(1.5, vec.strokeWidth * s)
-        } else {
-          strokeARGB = 0
-          strokeW = 0
-        }
-        tp.commands.withUnsafeBufferPointer { buf in
-          cak_offscreen_path(canvas, buf.baseAddress, Int32(buf.count), fillARGB, strokeARGB, strokeW)
-        }
-      }
-      var outLen: Int32 = 0
-      guard let ptr = cak_offscreen_finish_png(canvas, &outLen), outLen > 0 else { return nil }
-      let data = Data(bytes: ptr, count: Int(outLen))
-      cak_free(ptr)
-      return data
+      return _rasterizeVectorToPNG(
+        spec: spec,
+        pxSide: pxSide,
+        create: { cak_offscreen_create($0, $1) },
+        drawPath: { cak_offscreen_path($0, $1, $2, $3, $4, $5) },
+        finishPNG: { cak_offscreen_finish_png($0, $1) },
+        freeBytes: { cak_free($0) }
+      )
     }
   #elseif CROSS_SWIFTUI_HARMONY
     MainActor.assumeIsolated {
@@ -1821,56 +1759,79 @@ internal func installAssetResolversOnce() {
       }
     }
     CrossAppKit.NSImage.vectorRasterizer = { spec, size in
-      guard let vec = VectorImage.load(spec), vec.bounds.width > 0, vec.bounds.height > 0 else {
-        return nil
-      }
       // HarmonyOS PC statusBarManager recommends 24vp (48px @2x) and enforces a PixelMap size cap.
       let pxSide = Int32(max(32, min(48, Int(ceil(Double(max(size.width, size.height)) * 1.5)))))
-      guard let canvas = harmony_offscreen_create(pxSide, pxSide) else { return nil }
-      let box = Double(pxSide)
-      let pad = box * 0.08
-      let avail = max(1.0, box - pad * 2.0)
-      let s = min(avail / vec.bounds.width, avail / vec.bounds.height)
-      let tx = pad + (avail - vec.bounds.width * s) * 0.5 - vec.bounds.minX * s
-      let ty = pad + (avail - vec.bounds.height * s) * 0.5 - vec.bounds.minY * s
-      func packARGB(_ c: SwiftUIRuntime.Color) -> UInt32 {
-        func byte(_ v: Double) -> UInt32 { UInt32(max(0, min(255, (v * 255).rounded()))) }
-        return (byte(c.opacity) << 24) | (byte(c.red) << 16) | (byte(c.green) << 8) | byte(c.blue)
-      }
-      for layer in vec.layers {
-        let tp = layer.path.transformed(x: tx, y: ty, sx: s, sy: s)
-        let fillARGB: UInt32
-        if let f = layer.fill, f.opacity > 0 {
-          fillARGB = packARGB(f)
-        } else if layer.stroke == nil && vec.strokeWidth == 0 {
-          fillARGB = 0xFF000000
-        } else {
-          fillARGB = 0
-        }
-        let strokeARGB: UInt32
-        let strokeW: Double
-        if let st = layer.stroke, st.opacity > 0 {
-          strokeARGB = packARGB(st)
-          strokeW = max(1.5, layer.strokeWidth * s)
-        } else if vec.strokeWidth > 0 && fillARGB == 0 {
-          strokeARGB = 0xFF000000
-          strokeW = max(1.5, vec.strokeWidth * s)
-        } else {
-          strokeARGB = 0
-          strokeW = 0
-        }
-        tp.commands.withUnsafeBufferPointer { buf in
-          harmony_offscreen_path(canvas, buf.baseAddress, Int32(buf.count), fillARGB, strokeARGB, strokeW)
-        }
-      }
-      var outLen: Int32 = 0
-      guard let ptr = harmony_offscreen_finish_png(canvas, &outLen), outLen > 0 else { return nil }
-      let data = Data(bytes: ptr, count: Int(outLen))
-      harmony_free_bytes(ptr)
-      return data
+      return _rasterizeVectorToPNG(
+        spec: spec,
+        pxSide: pxSide,
+        create: { harmony_offscreen_create($0, $1) },
+        drawPath: { harmony_offscreen_path($0, $1, $2, $3, $4, $5) },
+        finishPNG: { harmony_offscreen_finish_png($0, $1) },
+        freeBytes: { harmony_free_bytes($0) }
+      )
     }
   #endif
 }
+
+#if os(Windows) || CROSS_SWIFTUI_HARMONY
+  private func _rasterizeVectorToPNG(
+    spec: String,
+    pxSide: Int32,
+    create: (Int32, Int32) -> UnsafeMutableRawPointer?,
+    drawPath: (
+      UnsafeMutableRawPointer?,
+      UnsafePointer<Double>?,
+      Int32,
+      UInt32,
+      UInt32,
+      Double
+    ) -> Void,
+    finishPNG: (UnsafeMutableRawPointer?, UnsafeMutablePointer<Int32>?) -> UnsafeMutablePointer<UInt8>?,
+    freeBytes: (UnsafeMutablePointer<UInt8>?) -> Void
+  ) -> Data? {
+    guard let vec = VectorImage.load(spec), vec.bounds.width > 0, vec.bounds.height > 0 else {
+      return nil
+    }
+    guard let canvas = create(pxSide, pxSide) else { return nil }
+    let box = Double(pxSide)
+    let pad = box * 0.08
+    let avail = max(1.0, box - pad * 2.0)
+    let s = min(avail / vec.bounds.width, avail / vec.bounds.height)
+    let tx = pad + (avail - vec.bounds.width * s) * 0.5 - vec.bounds.minX * s
+    let ty = pad + (avail - vec.bounds.height * s) * 0.5 - vec.bounds.minY * s
+    for layer in vec.layers {
+      let tp = layer.path.transformed(x: tx, y: ty, sx: s, sy: s)
+      let fillARGB: UInt32
+      if let f = layer.fill, f.opacity > 0 {
+        fillARGB = f.argb
+      } else if layer.stroke == nil && vec.strokeWidth == 0 {
+        fillARGB = 0xFF000000
+      } else {
+        fillARGB = 0
+      }
+      let strokeARGB: UInt32
+      let strokeW: Double
+      if let st = layer.stroke, st.opacity > 0 {
+        strokeARGB = st.argb
+        strokeW = max(1.5, layer.strokeWidth * s)
+      } else if vec.strokeWidth > 0 && fillARGB == 0 {
+        strokeARGB = 0xFF000000
+        strokeW = max(1.5, vec.strokeWidth * s)
+      } else {
+        strokeARGB = 0
+        strokeW = 0
+      }
+      tp.commands.withUnsafeBufferPointer { buf in
+        drawPath(canvas, buf.baseAddress, Int32(buf.count), fillARGB, strokeARGB, strokeW)
+      }
+    }
+    var outLen: Int32 = 0
+    guard let ptr = finishPNG(canvas, &outLen), outLen > 0 else { return nil }
+    let data = Data(bytes: ptr, count: Int(outLen))
+    freeBytes(ptr)
+    return data
+  }
+#endif
 
 #if !os(macOS)
   private func bootstrapAppResources() {
@@ -1964,63 +1925,5 @@ internal func installAssetResolversOnce() {
     }
     XCStringsCatalog.shared.latchLaunchLanguageIfNeeded()
     CrossAppKit.NSImage.resourceSearchPaths = searchPaths
-  }
-#endif
-
-#if !os(macOS)
-  private final class _WinCombineCancellableBox {
-    var cancellable: AnyCancellable?
-  }
-
-  private struct _WinOnReceiveView<Content: SwiftUIRuntime.View, P: Combine.Publisher>: SwiftUIRuntime.View
-  where P.Failure == Never {
-    let content: Content
-    let publisher: P
-    let action: (P.Output) -> Void
-    @State private var box = _WinCombineCancellableBox()
-
-    var body: some SwiftUIRuntime.View {
-      content
-        .onAppear {
-          box.cancellable = publisher.sink(receiveValue: action)
-        }
-        .onDisappear {
-          box.cancellable?.cancel()
-          box.cancellable = nil
-        }
-    }
-  }
-
-  extension SwiftUIRuntime.View {
-    public func onReceive<P: Combine.Publisher>(
-      _ publisher: P,
-      perform action: @escaping (P.Output) -> Void
-    ) -> some SwiftUIRuntime.View where P.Failure == Never {
-      _WinOnReceiveView(content: self, publisher: publisher, action: action)
-    }
-  }
-
-  extension SwiftUIRuntime.Published.Publisher: Combine.Publisher {
-    public typealias Output = Value
-    public typealias Failure = Never
-
-    public func sink(
-      receiveCompletion: @escaping (Subscribers.Completion<Never>) -> Void,
-      receiveValue: @escaping (Value) -> Void
-    ) -> AnyCancellable {
-      AnyCancellable(_subscribe(receiveValue))
-    }
-  }
-
-  extension SwiftUIRuntime.ObservableObjectPublisher: Combine.Publisher {
-    public typealias Output = Void
-    public typealias Failure = Never
-
-    public func sink(
-      receiveCompletion: @escaping (Subscribers.Completion<Never>) -> Void,
-      receiveValue: @escaping (()) -> Void
-    ) -> AnyCancellable {
-      AnyCancellable(_subscribe { receiveValue(()) })
-    }
   }
 #endif

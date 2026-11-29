@@ -506,14 +506,13 @@ public final class XcodeBuildDriver {
         if fm.fileExists(atPath: appDir.path) {
           try fm.removeItem(at: appDir)
         }
-        if let crossSwiftRoot = try? SwiftPMBackend.resolveCrossSwiftRoot(explicit: options.crossSwiftPath) {
+        if (try? SwiftPMBackend.resolveCrossSwiftRoot(explicit: options.crossSwiftPath)) != nil {
           let buildRoot = buildBackend.resolveBuildDirectory(
             project: project,
             platform: platform,
             configuration: configuration,
             derivedDataURL: derivedDataURL,
-            scratchDirectory: options.scratchDirectory,
-            crossSwiftRoot: crossSwiftRoot
+            scratchDirectory: options.scratchDirectory
           )
           if fm.fileExists(atPath: buildRoot.path) {
             try fm.removeItem(at: buildRoot)

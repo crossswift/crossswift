@@ -8,6 +8,27 @@ public struct AndroidBuildArtifacts: Sendable {
   public let configuration: BuildConfiguration
   public let androidSDKURL: URL?
   public let androidNDKURL: URL
+  public let apiLevel: Int
+
+  public init(
+    jniLibsDirectory: URL,
+    abis: [String],
+    libraryName: String,
+    androidPackageName: String,
+    configuration: BuildConfiguration,
+    androidSDKURL: URL?,
+    androidNDKURL: URL,
+    apiLevel: Int = 23
+  ) {
+    self.jniLibsDirectory = jniLibsDirectory
+    self.abis = abis
+    self.libraryName = libraryName
+    self.androidPackageName = androidPackageName
+    self.configuration = configuration
+    self.androidSDKURL = androidSDKURL
+    self.androidNDKURL = androidNDKURL
+    self.apiLevel = apiLevel
+  }
 }
 
 public enum AndroidBuilder {
@@ -119,12 +140,16 @@ public enum AndroidBuilder {
   public static func resolveAndroidABIs(for project: ResolvedXcodeProject) -> [String] {
     let raw = project.mainTarget.buildSettings["ANDROID_ABIS"]
       ?? ProcessRunner.environmentValue("ANDROID_ABIS")
-      ?? "arm64-v8a"
-    let parsed = raw
-      .split(whereSeparator: { $0 == "," || $0 == " " })
-      .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-      .filter { !$0.isEmpty }
-    return parsed.isEmpty ? ["arm64-v8a"] : parsed
+    return ToolchainDiscovery.parseDelimitedList(raw, defaultValue: ["arm64-v8a"])
+  }
+
+  public static func resolveAndroidAPILevel(for project: ResolvedXcodeProject) -> Int {
+    let raw = project.mainTarget.buildSettings["ANDROID_API_LEVEL"]
+      ?? ProcessRunner.environmentValue("ANDROID_API_LEVEL")
+    if let raw, let parsed = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)), parsed >= 21 {
+      return parsed
+    }
+    return 23
   }
 
   public static func resolveAndroidSDK() -> URL? {
@@ -202,28 +227,9 @@ public enum AndroidBuilder {
     crossSwiftRoot: URL
   ) throws -> (executable: URL, prefixArgs: [String], sdkID: String, sdksPath: String?) {
     let fm = FileManager.default
-    let home = fm.homeDirectoryForCurrentUser
-
-    var swiftCandidates: [(URL, [String])] = []
-    if let toolchainBin = ProcessRunner.environmentValue("SWIFT_TOOLCHAIN_BIN"), !toolchainBin.isEmpty {
-      let swiftBin = URL(fileURLWithPath: toolchainBin).appendingPathComponent("swift")
-      if fm.isExecutableFile(atPath: swiftBin.path) {
-        swiftCandidates.append((swiftBin, []))
-      }
-    }
-    let swiftlyDirs = [
-      home.appendingPathComponent(".swiftly/bin"),
-      home.appendingPathComponent(".local/share/swiftly/bin"),
-      home.appendingPathComponent(".local/bin"),
-    ]
-    if let swiftly = ProcessRunner.findExecutable(named: ["swiftly"], extraDirectories: swiftlyDirs) {
-      let toolchain = ProcessRunner.environmentValue("SWIFT_ANDROID_TOOLCHAIN") ?? "6.4.2"
-      swiftCandidates.append((swiftly, ["run", "+\(toolchain)", "swift"]))
-      swiftCandidates.append((swiftly, ["run", "swift"]))
-    }
-    if let defaultSwift = ProcessRunner.findExecutable(named: ["swift"]) {
-      swiftCandidates.append((defaultSwift, []))
-    }
+    let swiftCandidates = ToolchainDiscovery.candidateSwiftInvocations(
+      toolchainEnvKey: "SWIFT_ANDROID_TOOLCHAIN"
+    )
 
     var sdkPathCandidates: [String?] = []
     if let explicit = preferredSDKsPath, !explicit.isEmpty {
@@ -235,27 +241,22 @@ public enum AndroidBuilder {
     }
     sdkPathCandidates.append(nil)
 
+    let defaultSDK = "swift-\(CrossSwiftCatalog.defaultSwiftToolchainVersion)-RELEASE_android"
     for (exe, prefix) in swiftCandidates {
       for sdksPath in sdkPathCandidates {
-        var listArgs = prefix + ["sdk", "list"]
-        if let sdksPath {
-          listArgs += ["--swift-sdks-path", sdksPath]
-        }
-        guard let res = try? ProcessRunner.run(executable: exe, arguments: listArgs),
-              res.exitCode == 0
-        else {
+        guard let sdks = ToolchainDiscovery.listSwiftSDKs(
+          executable: exe,
+          prefixArgs: prefix,
+          sdksPath: sdksPath
+        ) else {
           continue
         }
-        let sdks = res.stdout
-          .components(separatedBy: .newlines)
-          .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-          .filter { !$0.isEmpty }
 
         if let preferred = preferredSDK, !preferred.isEmpty, sdks.contains(preferred) {
           return (exe, prefix, preferred, sdksPath)
         }
-        if sdks.contains("swift-6.4.2-RELEASE_android") {
-          return (exe, prefix, "swift-6.4.2-RELEASE_android", sdksPath)
+        if sdks.contains(defaultSDK) {
+          return (exe, prefix, defaultSDK, sdksPath)
         }
         if let matched = sdks.first(where: { $0.hasSuffix("_android") }) {
           return (exe, prefix, matched, sdksPath)
@@ -264,7 +265,7 @@ public enum AndroidBuilder {
     }
 
     throw BuildBackendError.toolMissing(
-      "Could not find an installed Swift SDK for Android (e.g. swift-6.4.2-RELEASE_android). Install one with 'swift sdk install' or set SWIFTUI_ANDROID_SDKS_PATH."
+      "Could not find an installed Swift SDK for Android (e.g. \(defaultSDK)). Install one with 'swift sdk install' or set SWIFTUI_ANDROID_SDKS_PATH."
     )
   }
 
@@ -294,7 +295,7 @@ public enum AndroidBuilder {
 
     let mainTarget = project.mainTarget
     let androidPackageName = sanitizedAndroidPackageName(from: mainTarget.bundleIdentifier)
-    let appTypeName = HarmonyBuilder.detectMainAppTypeName(in: mainTarget.swiftSources)
+    let appTypeName = SwiftSourceUtilities.detectMainAppTypeName(in: mainTarget.swiftSources)
       ?? "\(mainTarget.name)App"
 
     let mainSourcesDir = buildRoot.appendingPathComponent("Sources/\(mainTarget.name)")
@@ -313,7 +314,8 @@ public enum AndroidBuilder {
     try fm.createDirectory(at: jniLibsDir, withIntermediateDirectories: true)
 
     let libName = mainTarget.executableName
-    let apiLevel = project.mainTarget.buildSettings["ANDROID_API_LEVEL"] ?? "23"
+    let apiLevelInt = resolveAndroidAPILevel(for: project)
+    let apiLevel = String(apiLevelInt)
 
     for abi in abis {
       let arch: String
@@ -413,7 +415,8 @@ public enum AndroidBuilder {
       androidPackageName: androidPackageName,
       configuration: configuration,
       androidSDKURL: androidSDK,
-      androidNDKURL: ndkURL
+      androidNDKURL: ndkURL,
+      apiLevel: apiLevelInt
     )
   }
 
@@ -535,7 +538,7 @@ public enum AndroidBuilder {
 
         defaultConfig {
             applicationId = '\(escapeGroovy(pkg))'
-            minSdk = 23
+            minSdk = \(androidArtifacts.apiLevel)
             targetSdk = 36
             versionCode = \(versionCode)
             versionName = '\(escapeGroovy(target.marketingVersion))'
@@ -776,36 +779,13 @@ public enum AndroidBuilder {
   }
 
   private static func runStrip(stripBin: URL, input: URL, output: URL) throws {
-    let res = try ProcessRunner.run(
+    try ProcessRunner.runChecked(
       executable: stripBin,
       arguments: ["--strip-unneeded", input.path, "-o", output.path]
     )
-    if res.exitCode != 0 {
-      throw ProcessRunnerError.commandFailed(
-        command: "\(stripBin.path) --strip-unneeded \(input.path) -o \(output.path)",
-        exitCode: res.exitCode,
-        output: res.stdout + "\n" + res.stderr
-      )
-    }
   }
 
-  private static func escapeGroovy(_ value: String) -> String {
-    value
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "'", with: "\\'")
-  }
-
-  private static func escapeKotlin(_ value: String) -> String {
-    value
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
-  }
-
-  private static func escapeXML(_ value: String) -> String {
-    value
-      .replacingOccurrences(of: "&", with: "&amp;")
-      .replacingOccurrences(of: "<", with: "&lt;")
-      .replacingOccurrences(of: ">", with: "&gt;")
-      .replacingOccurrences(of: "\"", with: "&quot;")
-  }
+  private static func escapeGroovy(_ value: String) -> String { CodegenEscaping.singleQuoted(value) }
+  private static func escapeKotlin(_ value: String) -> String { CodegenEscaping.doubleQuoted(value) }
+  private static func escapeXML(_ value: String) -> String { CodegenEscaping.html(value) }
 }

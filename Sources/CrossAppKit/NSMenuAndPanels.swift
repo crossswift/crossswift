@@ -581,36 +581,24 @@ open class NSSavePanel: NSPanel {
     internal static func _normalizeDialogExtensions(
       _ types: [UTType], allowAppBundleShortcuts: Bool
     ) -> [String] {
-      var seen = Set<String>()
-      var result: [String] = []
-      func append(_ raw: String) {
-        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
-        guard !trimmed.isEmpty else { return }
-        let dotted = ".\(trimmed.lowercased())"
-        if seen.insert(dotted).inserted {
-          result.append(dotted)
-        }
-      }
+      var raw: [String] = []
       for ut in types {
         #if os(Windows)
           if allowAppBundleShortcuts && ut == .applicationBundle {
-            append("exe")
-            append("lnk")
+            raw.append("exe")
+            raw.append("lnk")
             continue
           }
         #endif
         if ut.conforms(to: .directory) { continue }
         if let ext = ut.preferredFilenameExtension {
-          append(ext)
+          raw.append(ext)
         }
       }
-      return result
+      return _crossNormalizeDialogFileExtensions(raw)
     }
-  #endif
 
-  open func runModal() -> NSModalResponse {
-    #if !os(macOS)
-      guard let dialog = NativeAPI.FileDialog.create(.saveFile) else { return .cancel }
+    internal func _withModalPanelScope<T>(_ body: () -> T) -> T {
       let previousKey = NSApplication.shared.keyWindow
       let previousModal = NSApplication.shared.modalWindow
       NSApplication.shared.modalWindow = self
@@ -622,18 +610,27 @@ open class NSSavePanel: NSPanel {
           previousKey.makeKey()
         }
       }
-      Self._attachActiveParentWindow(dialog, excluding: self)
-      if !nameFieldStringValue.isEmpty {
-        _ = dialog.setSuggestedFileName(nameFieldStringValue)
+      return body()
+    }
+  #endif
+
+  open func runModal() -> NSModalResponse {
+    #if !os(macOS)
+      guard let dialog = NativeAPI.FileDialog.create(.saveFile) else { return .cancel }
+      return _withModalPanelScope {
+        Self._attachActiveParentWindow(dialog, excluding: self)
+        if !nameFieldStringValue.isEmpty {
+          _ = dialog.setSuggestedFileName(nameFieldStringValue)
+        }
+        let exts = Self._normalizeDialogExtensions(
+          allowedContentTypes, allowAppBundleShortcuts: false)
+        if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
+        guard dialog.open(), dialog.result == .accepted, let first = dialog.paths.first else {
+          return .cancel
+        }
+        self.url = URL(filePath: first)
+        return .OK
       }
-      let exts = Self._normalizeDialogExtensions(
-        allowedContentTypes, allowAppBundleShortcuts: false)
-      if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
-      guard dialog.open(), dialog.result == .accepted, let first = dialog.paths.first else {
-        return .cancel
-      }
-      self.url = URL(filePath: first)
-      return .OK
     #else
       return .cancel
     #endif
@@ -671,29 +668,20 @@ open class NSOpenPanel: NSSavePanel {
         mode = .openFile
       }
       guard let dialog = NativeAPI.FileDialog.create(mode) else { return .cancel }
-      let previousKey = NSApplication.shared.keyWindow
-      let previousModal = NSApplication.shared.modalWindow
-      NSApplication.shared.modalWindow = self
-      defer {
-        NSApplication.shared.modalWindow = previousModal
-        if let previousKey, previousKey !== self, previousKey.isVisible, previousKey.canBecomeKey,
-          NSApplication.shared.keyWindow == nil
-        {
-          previousKey.makeKey()
+      return _withModalPanelScope {
+        Self._attachActiveParentWindow(dialog, excluding: self)
+        if mode != .selectFolder {
+          let exts = Self._normalizeDialogExtensions(
+            allowedContentTypes, allowAppBundleShortcuts: true)
+          if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
         }
+        guard dialog.open(), dialog.result == .accepted, !dialog.paths.isEmpty else {
+          return .cancel
+        }
+        self.urls = dialog.paths.map { URL(filePath: $0) }
+        self.url = self.urls.first
+        return .OK
       }
-      Self._attachActiveParentWindow(dialog, excluding: self)
-      if mode != .selectFolder {
-        let exts = Self._normalizeDialogExtensions(
-          allowedContentTypes, allowAppBundleShortcuts: true)
-        if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
-      }
-      guard dialog.open(), dialog.result == .accepted, !dialog.paths.isEmpty else {
-        return .cancel
-      }
-      self.urls = dialog.paths.map { URL(filePath: $0) }
-      self.url = self.urls.first
-      return .OK
     #else
       return .cancel
     #endif

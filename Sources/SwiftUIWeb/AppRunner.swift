@@ -126,19 +126,6 @@ private struct HotReloadEnvelope: Codable {
   JSObject.global.__crossSwiftUIHotReload = .object(bridge)
 }
 
-@MainActor
-private func _webFlattenScenes(_ scene: any Scene) -> [any Scene] {
-  if let composite = scene as? any _CompositeScene {
-    return composite._childScenes.flatMap { _webFlattenScenes($0) }
-  }
-  if scene is EmptyScene || scene is any _WindowScene || scene is any _MenuBarExtraScene {
-    return [scene]
-  }
-  let body = scene.body
-  if body is EmptyScene { return [scene] }
-  return _webFlattenScenes(body)
-}
-
 @MainActor public func runApp<A: App>(_ app: A) {
   JavaScriptEventLoop.installGlobalExecutor()
   isUnmounted = false
@@ -158,7 +145,7 @@ private func _webFlattenScenes(_ scene: any Scene) -> [any Scene] {
     }
   }
 
-  let scenes = _webFlattenScenes(app.body)
+  let scenes = flattenScenes(app.body)
   guard let scene = scenes.first(where: { ($0 as? any _WindowScene)?._opensAtLaunch == true }) as? any _WindowScene
     ?? scenes.first(where: { $0 is any _WindowScene }) as? any _WindowScene
   else {

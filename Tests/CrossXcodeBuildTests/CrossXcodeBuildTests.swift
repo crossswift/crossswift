@@ -11,6 +11,10 @@ final class CrossXcodeBuildTests: XCTestCase {
       .deletingLastPathComponent()
   }
 
+  private var crossSwiftPackageIdentity: String {
+    repositoryRoot.lastPathComponent.lowercased()
+  }
+
   func testOpenStepPlistParserHandlesCommentsEscapesAndNestedStructures() throws {
     let source = """
     // !$*UTF8*$!
@@ -432,10 +436,10 @@ final class CrossXcodeBuildTests: XCTestCase {
     )
 
     XCTAssertTrue(manifest.contains("JavaScriptKit.git"))
-    XCTAssertTrue(manifest.contains(".product(name: \"SwiftUI\", package: \"crossswift\")"))
+    XCTAssertTrue(manifest.contains(".product(name: \"SwiftUI\", package: \"\(crossSwiftPackageIdentity)\")"))
     XCTAssertTrue(manifest.contains("stack-size=16777216"))
     XCTAssertTrue(manifest.contains(".when(platforms: [.wasi])"))
-    XCTAssertTrue(manifest.contains(".product(name: \"AppKit\", package: \"crossswift\")"))
+    XCTAssertTrue(manifest.contains(".product(name: \"AppKit\", package: \"\(crossSwiftPackageIdentity)\")"))
     XCTAssertFalse(manifest.contains(".product(name: \"CryptoKit\""))
     XCTAssertFalse(manifest.contains(".product(name: \"NativeAPI\""))
   }
@@ -485,7 +489,7 @@ final class CrossXcodeBuildTests: XCTestCase {
       compiledResourceURL: nil
     )
     XCTAssertTrue(manifest.contains(".library(name: \"XcodeDemo\", type: .dynamic, targets: [\"XcodeDemo\"])"))
-    XCTAssertTrue(manifest.contains(".product(name: \"SwiftUI\", package: \"crossswift\")"))
+    XCTAssertTrue(manifest.contains(".product(name: \"SwiftUI\", package: \"\(crossSwiftPackageIdentity)\")"))
     XCTAssertFalse(manifest.contains(".executableTarget("))
     XCTAssertFalse(manifest.contains(".product(name: \"AppKit\""))
 
@@ -626,7 +630,7 @@ final class CrossXcodeBuildTests: XCTestCase {
 
     XCTAssertTrue(manifest.hasPrefix("// swift-tools-version: 6.0\n"))
     XCTAssertFalse(manifest.contains("enableUpcomingFeature(\"BareSlashRegexLiterals\")"))
-    XCTAssertTrue(manifest.contains(".product(name: \"CrossFoundation\", package: \"crossswift\")"))
+    XCTAssertTrue(manifest.contains(".product(name: \"CrossFoundation\", package: \"\(crossSwiftPackageIdentity)\")"))
   }
 
   func testLocalPackageAdaptationWithUnicodeCommentRemoteOverrideAndWasmJSKit() throws {
@@ -1047,8 +1051,7 @@ final class CrossXcodeBuildTests: XCTestCase {
       windowsResourceScriptURL: nil,
       windowsManifestURL: nil,
       linuxIconVariants: [],
-      generatedSymbolsSwiftURL: nil,
-      usesSQLite3: false
+      generatedSymbolsSwiftURL: nil
     )
     _ = try HarmonyBuilder.stageProject(
       project: project,
@@ -1158,8 +1161,7 @@ final class CrossXcodeBuildTests: XCTestCase {
       windowsResourceScriptURL: nil,
       windowsManifestURL: nil,
       linuxIconVariants: [],
-      generatedSymbolsSwiftURL: nil,
-      usesSQLite3: true
+      generatedSymbolsSwiftURL: nil
     )
     _ = try HarmonyBuilder.stageProject(
       project: project,
@@ -1721,6 +1723,52 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(manifest.contains(".product(name: \"LocalUI\", package: \"localui\")"))
     XCTAssertTrue(manifest.contains(".product(name: \"IconPack\", package: \"icon-pack\")"))
     XCTAssertTrue(manifest.contains("-default-isolation"))
+  }
+
+  func testDirectoryWalkerSkipDescendantsPreservesSiblingSubtrees() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("dirwalker-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: tmp) }
+
+    let assetsDir = tmp.appendingPathComponent("A_Assets.xcassets/Icon.imageset")
+    let sourcesDir = tmp.appendingPathComponent("B_Sources/Nested")
+    try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+    try fm.createDirectory(at: sourcesDir, withIntermediateDirectories: true)
+    try "ignored".write(to: assetsDir.appendingPathComponent("Ignored.swift"), atomically: true, encoding: .utf8)
+    try "kept".write(to: sourcesDir.appendingPathComponent("Kept.swift"), atomically: true, encoding: .utf8)
+
+    let found = DirectoryWalker.collectFiles(
+      under: tmp,
+      withExtension: "swift",
+      skippingDirectoryExtensions: ["xcassets"]
+    )
+    XCTAssertEqual(found.map(\.lastPathComponent), ["Kept.swift"])
+  }
+
+  func testCodegenEscapingAndSwiftSourceUtilities() {
+    XCTAssertEqual(
+      CodegenEscaping.json("line1\nline2\t\"quoted\"\\end\r"),
+      #"line1\nline2\t\"quoted\"\\end\r"#
+    )
+    XCTAssertEqual(CodegenEscaping.xml("A & <B> \"C\" 'D'"), "A &amp; &lt;B&gt; &quot;C&quot; &apos;D&apos;")
+    XCTAssertEqual(CodegenEscaping.singleQuoted("a'b\\c"), #"a\'b\\c"#)
+
+    let source = """
+    let url = "https://example.com /* not a comment */"
+    /* outer /* nested */ comment */
+    // line comment
+    let ok = true
+    """
+    let stripped = SwiftSourceUtilities.stripCommentsPreservingStrings(source)
+    XCTAssertTrue(stripped.contains("\"https://example.com /* not a comment */\""))
+    XCTAssertFalse(stripped.contains("nested"))
+    XCTAssertFalse(stripped.contains("line comment"))
+    XCTAssertTrue(stripped.contains("let ok = true"))
+
+    let expr = #"func f() { let s = "}"; return { 1 }() }"#
+    let openIdx = expr.utf16.distance(from: expr.utf16.startIndex, to: expr.firstIndex(of: "{")!)
+    let closeIdx = SwiftSourceUtilities.findMatchingDelimiter(in: expr, openIndex: openIdx, open: "{", close: "}")
+    XCTAssertEqual(closeIdx, expr.utf16.count - 1)
   }
 
   private func makeMinimalPNG(width: Int, height: Int) -> Data {

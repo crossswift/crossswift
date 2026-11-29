@@ -902,22 +902,30 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
 extension View {
   /// Receives a secondary press in the view's local coordinates.
   public func onSecondaryClick(perform action: @escaping (CGPoint) -> Void) -> some View {
-    SecondaryClickView(content: self, action: action)
+    TransformView(content: self) { $0.secondaryAction = action }
   }
 
   public func contextMenu<Menu: View>(@ViewBuilder menuItems: () -> Menu) -> some View {
     ContextMenuView(content: self, menu: menuItems())
   }
-}
-private struct SecondaryClickView<Content: View>: View, _PrimitiveView {
-  typealias Body = Never
-  let content: Content
-  let action: (CGPoint) -> Void
-  var body: Never { fatalError() }
-  func _makeElement(path: ViewPath) -> Element {
-    var element = _render(content, path: path)
-    element.secondaryAction = action
-    return element
+
+  func _menuPopupChrome(shadowOpacity: Double = 0.16) -> some View {
+    frame(maxWidth: .infinity, alignment: .leading)
+      .padding(6)
+      .frame(maxWidth: 300, alignment: .leading)
+      .fixedSize(horizontal: true, vertical: false)
+      .background(
+        Color { s in s == .dark ? (0.16, 0.16, 0.18, 0.98) : (0.98, 0.98, 0.99, 0.98) },
+        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+      )
+      .overlay {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+          .strokeBorder(
+            Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) },
+            lineWidth: 1
+          )
+      }
+      .shadow(color: .black.opacity(shadowOpacity), radius: 12, x: 0, y: 4)
   }
 }
 private struct ContextMenuView<Content: View, Menu: View>: View, _PrimitiveView {
@@ -934,22 +942,7 @@ private struct ContextMenuView<Content: View, Menu: View>: View, _PrimitiveView 
         menu
           ._menuItemButtonStyle()
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(6)
-      .frame(maxWidth: 300, alignment: .leading)
-      .fixedSize(horizontal: true, vertical: false)
-      .background(
-        Color { s in s == .dark ? (0.16, 0.16, 0.18, 0.98) : (0.98, 0.98, 0.99, 0.98) },
-        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-      )
-      .overlay {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(
-            Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) },
-            lineWidth: 1
-          )
-      }
-      .shadow(color: .black.opacity(0.18), radius: 12, x: 0, y: 4)
+      ._menuPopupChrome(shadowOpacity: 0.18)
       children.append(_render(panel, path: path.appending(index: 1)))
     }
     var element = Element(kind: .presentation, children: children)
@@ -972,97 +965,28 @@ extension View {
     _ title: String, isPresented: Binding<Bool>, @ViewBuilder actions: () -> Actions,
     @ViewBuilder message: () -> Message
   ) -> some View {
-    AlertPresentation(
-      content: self, title: title, isPresented: isPresented,
-      actions: actions(), message: message())
+    ModalCardPresentation(
+      content: self,
+      title: title,
+      titleVisibility: .visible,
+      isPresented: isPresented,
+      actions: actions(),
+      message: message(),
+      emitsAlertSemanticControl: true
+    )
   }
 
   public func alert<Actions: View>(
     _ title: String, isPresented: Binding<Bool>, @ViewBuilder actions: () -> Actions
   ) -> some View {
-    AlertPresentation(
-      content: self, title: title, isPresented: isPresented,
-      actions: actions(), message: EmptyView())
-  }
-}
-
-private struct AlertPresentation<Content: View, Actions: View, Message: View>: View, _PrimitiveView
-{
-  typealias Body = Never
-  let content: Content
-  let title: String
-  let isPresented: Binding<Bool>
-  let actions: Actions
-  let message: Message
-  @Environment(\.colorScheme) private var scheme
-
-  var body: Never { fatalError("AlertPresentation is primitive") }
-
-  func _makeElement(path: ViewPath) -> Element {
-    var children = [_render(content, path: path.appending(index: 0))]
-    if isPresented.wrappedValue {
-      var panelElement = _renderModalDialogCard(
-        title: title,
-        titleVisibility: .visible,
-        scheme: scheme,
-        actions: actions,
-        message: message,
-        path: path.appending(index: 1)
-      )
-
-      // Extract semantic alert metadata for native mobile hosts (Android Material 3 / iOS style)
-      let msgTree = _render(message, path: path.appending(index: 2))
-      func extractTexts(_ el: Element) -> [String] {
-        var out: [String] = []
-        if el.kind == .text, !el.props.text.isEmpty { out.append(el.props.text) }
-        for c in el.children { out.append(contentsOf: extractTexts(c)) }
-        return out
-      }
-      let messageText = extractTexts(msgTree).joined(separator: "\n")
-
-      let actionsTree = _render(actions, path: path.appending(index: 3))
-      var alertItems: [SemanticControl.AlertActionItem] = []
-      var alertClosures: [() -> Void] = []
-      func collectButtons(_ el: Element, inheritedEnabled: Bool) {
-        let effectiveEnabled = inheritedEnabled && (el.props.disabledOverride.map { !$0 } ?? el.props.enabled)
-        if el.kind == .button || el.kind == .styledButton {
-          let label = el.props.text.isEmpty ? extractTexts(el).joined(separator: " ") : el.props.text
-          let role: String
-          if el.props.keyboardShortcut == .cancelAction {
-            role = "cancel"
-          } else if el.props.foreground == Color(hex: 0xb91c1c) || el.props.foreground == .red
-            || el.props.semanticControl?.subtitle == "destructive"
-          {
-            role = "destructive"
-          } else {
-            role = "default"
-          }
-          alertItems.append(SemanticControl.AlertActionItem(title: label.isEmpty ? "OK" : label, role: role, enabled: effectiveEnabled))
-          alertClosures.append(el.action ?? {})
-          return
-        }
-        for c in el.children { collectButtons(c, inheritedEnabled: effectiveEnabled) }
-      }
-      collectButtons(actionsTree, inheritedEnabled: true)
-      if alertItems.isEmpty {
-        alertItems.append(SemanticControl.AlertActionItem(title: "OK", role: "default", enabled: true))
-        alertClosures.append({})
-      }
-
-      panelElement.props.semanticControl = SemanticControl(
-        kind: "alert",
-        title: title,
-        subtitle: messageText,
-        alertActions: alertItems
-      )
-      panelElement.semanticAlertActions = alertClosures
-      panelElement.dismissPresentation = { isPresented.wrappedValue = false }
-      children.append(panelElement)
-    }
-    var element = Element(kind: .presentation, children: children)
-    element.presentationCentered = true
-    element.dismissOnAction = true
-    element.dismissPresentation = { isPresented.wrappedValue = false }
-    return element
+    ModalCardPresentation(
+      content: self,
+      title: title,
+      titleVisibility: .visible,
+      isPresented: isPresented,
+      actions: actions(),
+      message: EmptyView(),
+      emitsAlertSemanticControl: true
+    )
   }
 }

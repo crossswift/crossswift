@@ -343,6 +343,7 @@ open class NSEvent: NSObject, @unchecked Sendable {
     init(isGlobal: Bool) { self.isGlobal = isGlobal }
   }
 
+  private static let monitorLock = NSLock()
   nonisolated(unsafe) private static var localMonitors: [(id: UUID, mask: EventTypeMask, handler: (NSEvent) -> NSEvent?)] = []
   nonisolated(unsafe) private static var globalMonitors: [(id: UUID, mask: EventTypeMask, handler: (NSEvent) -> Void)] = []
 
@@ -351,7 +352,9 @@ open class NSEvent: NSObject, @unchecked Sendable {
     handler block: @escaping (NSEvent) -> NSEvent?
   ) -> Any? {
     let token = MonitorToken(isGlobal: false)
+    monitorLock.lock()
     localMonitors.append((token.id, mask, block))
+    monitorLock.unlock()
     return token
   }
 
@@ -360,22 +363,29 @@ open class NSEvent: NSObject, @unchecked Sendable {
     handler block: @escaping (NSEvent) -> Void
   ) -> Any? {
     let token = MonitorToken(isGlobal: true)
+    monitorLock.lock()
     globalMonitors.append((token.id, mask, block))
+    monitorLock.unlock()
     return token
   }
 
   public static func removeMonitor(_ eventMonitor: Any) {
     guard let token = eventMonitor as? MonitorToken else { return }
+    monitorLock.lock()
     if token.isGlobal {
       globalMonitors.removeAll { $0.id == token.id }
     } else {
       localMonitors.removeAll { $0.id == token.id }
     }
+    monitorLock.unlock()
   }
 
   public static func dispatchLocalMonitors(_ event: NSEvent) -> NSEvent? {
+    monitorLock.lock()
+    let matching = localMonitors.filter { $0.mask.matches(event.type) }
+    monitorLock.unlock()
     var current: NSEvent? = event
-    for entry in localMonitors where entry.mask.matches(event.type) {
+    for entry in matching {
       guard let ev = current else { return nil }
       current = entry.handler(ev)
     }
@@ -383,7 +393,10 @@ open class NSEvent: NSObject, @unchecked Sendable {
   }
 
   public static func dispatchGlobalMonitors(_ event: NSEvent) {
-    for entry in globalMonitors where entry.mask.matches(event.type) {
+    monitorLock.lock()
+    let matching = globalMonitors.filter { $0.mask.matches(event.type) }
+    monitorLock.unlock()
+    for entry in matching {
       entry.handler(event)
     }
   }

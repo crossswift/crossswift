@@ -111,10 +111,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
     appearance ?? NSAppearance.systemAppearance
   }
 
-  private struct WeakWindow {
-    weak var window: NSWindow?
-  }
-  private var trackedWindows: [WeakWindow] = []
+  private var trackedWindows: [_CrossWeakBox<NSWindow>] = []
   private var appearanceObservers: [UUID: () -> Void] = [:]
   private var didEnsureSingleInstance = false
   private var didCompleteFinishLaunching = false
@@ -124,7 +121,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   #endif
 
   public var windows: [NSWindow] {
-    trackedWindows.compactMap(\.window)
+    trackedWindows.compactMap(\.value)
   }
 
   public var keyWindow: NSWindow? {
@@ -173,12 +170,12 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   }
 
   internal func registerWindow(_ window: NSWindow) {
-    trackedWindows.removeAll { $0.window == nil || $0.window === window }
-    trackedWindows.append(WeakWindow(window: window))
+    trackedWindows.removeAll { $0.value == nil || $0.value === window }
+    trackedWindows.append(_CrossWeakBox(window))
   }
 
   internal func unregisterWindow(_ window: NSWindow) {
-    trackedWindows.removeAll { $0.window == nil || $0.window === window }
+    trackedWindows.removeAll { $0.value == nil || $0.value === window }
   }
 
   #if !os(macOS)

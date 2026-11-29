@@ -74,18 +74,21 @@ open class NSBitmapImageRep: NSImageRep, @unchecked Sendable {
   }
 
   public init?(data: Data) {
+    let dims = _crossImageDataDimensions(data)
+    let width = max(dims?.width ?? 1, 1)
+    let height = max(dims?.height ?? 1, 1)
     self.pngData = data
-    var w: Int32 = 0, h: Int32 = 0
-    #if os(Windows)
-      _ = data.withUnsafeBytes { raw in
-        cak_image_dimensions(raw.bindMemory(to: UInt8.self).baseAddress, data.count, &w, &h)
-      }
-    #endif
-    let width = max(Int(w), 1)
-    let height = max(Int(h), 1)
     self.bytesPerRow = width * 4
     let sz = NSSize(width: CGFloat(width), height: CGFloat(height))
     super.init(size: sz, pixelsWide: width, pixelsHigh: height)
+  }
+
+  internal init(pngData: Data, width: Int, height: Int) {
+    let w = max(width, 1)
+    let h = max(height, 1)
+    self.pngData = pngData
+    self.bytesPerRow = w * 4
+    super.init(size: NSSize(width: CGFloat(w), height: CGFloat(h)), pixelsWide: w, pixelsHigh: h)
   }
 
   #if !os(macOS)
@@ -100,6 +103,19 @@ open class NSBitmapImageRep: NSImageRep, @unchecked Sendable {
     }
   #endif
 
+  private static func allocatePixelBuffer(
+    width: Int,
+    height: Int,
+    samplesPerPixel spp: Int,
+    bytesPerRow rowBytes: Int
+  ) -> (bytesPerRow: Int, buffer: UnsafeMutableBufferPointer<UInt8>) {
+    let bpr = rowBytes > 0 ? rowBytes : max(width, 1) * max(spp, 4)
+    let total = max(bpr * max(height, 1), 1)
+    let buf = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: total)
+    buf.initialize(repeating: 0)
+    return (bpr, buf)
+  }
+
   public init?(
     bitmapDataPlanes planes: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,
     pixelsWide width: Int,
@@ -113,12 +129,10 @@ open class NSBitmapImageRep: NSImageRep, @unchecked Sendable {
     bitsPerPixel pixelBits: Int
   ) {
     self.pngData = nil
-    let bpr = rowBytes > 0 ? rowBytes : max(width, 1) * max(spp, 4)
-    self.bytesPerRow = bpr
-    let total = max(bpr * max(height, 1), 1)
-    let buf = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: total)
-    buf.initialize(repeating: 0)
-    self.pixelBuffer = buf
+    let allocated = Self.allocatePixelBuffer(
+      width: width, height: height, samplesPerPixel: spp, bytesPerRow: rowBytes)
+    self.bytesPerRow = allocated.bytesPerRow
+    self.pixelBuffer = allocated.buffer
     super.init(
       size: NSSize(width: width, height: height),
       pixelsWide: width,
@@ -140,12 +154,10 @@ open class NSBitmapImageRep: NSImageRep, @unchecked Sendable {
     bitsPerPixel pixelBits: Int
   ) {
     self.pngData = nil
-    let bpr = rowBytes > 0 ? rowBytes : max(width, 1) * max(spp, 4)
-    self.bytesPerRow = bpr
-    let total = max(bpr * max(height, 1), 1)
-    let buf = UnsafeMutableBufferPointer<UInt8>.allocate(capacity: total)
-    buf.initialize(repeating: 0)
-    self.pixelBuffer = buf
+    let allocated = Self.allocatePixelBuffer(
+      width: width, height: height, samplesPerPixel: spp, bytesPerRow: rowBytes)
+    self.bytesPerRow = allocated.bytesPerRow
+    self.pixelBuffer = allocated.buffer
     super.init(
       size: NSSize(width: width, height: height),
       pixelsWide: width,
@@ -174,7 +186,31 @@ open class NSGraphicsContext: NSObject, @unchecked Sendable {
     case high = 3
   }
 
-  nonisolated(unsafe) public static var current: NSGraphicsContext? = NSGraphicsContext()
+  private static let currentLock = NSLock()
+  private static let defaultContext = NSGraphicsContext()
+  nonisolated(unsafe) private static var currentByThread: [UInt64: NSGraphicsContext?] = [:]
+
+  public static var current: NSGraphicsContext? {
+    get {
+      let tid = _crossCurrentThreadKey()
+      currentLock.lock()
+      defer { currentLock.unlock() }
+      if let entry = currentByThread[tid] {
+        return entry
+      }
+      return defaultContext
+    }
+    set {
+      let tid = _crossCurrentThreadKey()
+      currentLock.lock()
+      if newValue === defaultContext {
+        currentByThread.removeValue(forKey: tid)
+      } else {
+        currentByThread[tid] = newValue
+      }
+      currentLock.unlock()
+    }
+  }
   public var imageInterpolation: ImageInterpolation = .high
   #if !os(macOS)
     public let cgContext = CGContext()
@@ -228,21 +264,21 @@ public final class _OffscreenDrawingContext {
   public init() {}
 
   public static var current: _OffscreenDrawingContext? {
-    let tid = _crossAppKitThreadKey()
+    let tid = _crossCurrentThreadKey()
     lock.lock()
     defer { lock.unlock() }
     return stacks[tid]?.last
   }
 
   public static func push(_ ctx: _OffscreenDrawingContext) {
-    let tid = _crossAppKitThreadKey()
+    let tid = _crossCurrentThreadKey()
     lock.lock()
     stacks[tid, default: []].append(ctx)
     lock.unlock()
   }
 
   public static func pop() {
-    let tid = _crossAppKitThreadKey()
+    let tid = _crossCurrentThreadKey()
     lock.lock()
     if var arr = stacks[tid] {
       _ = arr.popLast()
@@ -432,22 +468,12 @@ open class NSImage: NSObject, @unchecked Sendable {
   public init?(data: Data) {
     guard !data.isEmpty else { return nil }
     self.imageData = data
-    var w: Int32 = 0, h: Int32 = 0
-    #if os(Windows)
-      let ok = data.withUnsafeBytes { raw in
-        cak_image_dimensions(raw.bindMemory(to: UInt8.self).baseAddress, data.count, &w, &h)
-      }
-      if ok == 0 {
-        w = 32; h = 32
-      }
-    #else
-      w = 32; h = 32
-    #endif
-    self.size = NSSize(width: CGFloat(max(Int(w), 1)), height: CGFloat(max(Int(h), 1)))
+    let dims = _crossImageDataDimensions(data)
+    let w = max(dims?.width ?? 32, 1)
+    let h = max(dims?.height ?? 32, 1)
+    self.size = NSSize(width: CGFloat(w), height: CGFloat(h))
     super.init()
-    if let rep = NSBitmapImageRep(data: data) {
-      self.representations = [rep]
-    }
+    self.representations = [NSBitmapImageRep(pngData: data, width: dims?.width ?? 1, height: dims?.height ?? 1)]
   }
 
   public convenience init?(contentsOf url: URL) {
@@ -462,14 +488,23 @@ open class NSImage: NSObject, @unchecked Sendable {
     if !isVectorFile {
       self.imageData = try? Data(contentsOf: URL(fileURLWithPath: fileName))
     }
-    var w: Int32 = 0, h: Int32 = 0
+    var w = 0
+    var h = 0
     #if os(Windows)
       if !isVectorFile {
-        _ = cak_image_file_dimensions(fileName, &w, &h)
+        var cw: Int32 = 0, ch: Int32 = 0
+        _ = cak_image_file_dimensions(fileName, &cw, &ch)
+        w = Int(cw)
+        h = Int(ch)
       }
     #endif
-    if w <= 0 || h <= 0 { w = 32; h = 32 }
-    self.size = NSSize(width: CGFloat(w), height: CGFloat(h))
+    if (w <= 0 || h <= 0), let data = imageData, let dims = _crossParsePNGHeaderDimensions(data) {
+      w = dims.width
+      h = dims.height
+    }
+    let resolvedW = w > 0 ? w : 32
+    let resolvedH = h > 0 ? h : 32
+    self.size = NSSize(width: CGFloat(resolvedW), height: CGFloat(resolvedH))
     let parentURL = URL(fileURLWithPath: fileName).deletingLastPathComponent()
     if parentURL.pathExtension.lowercased() == "imageset" {
       let contentsURL = parentURL.appendingPathComponent("Contents.json")
@@ -482,8 +517,8 @@ open class NSImage: NSObject, @unchecked Sendable {
       }
     }
     super.init()
-    if let data = imageData, let rep = NSBitmapImageRep(data: data) {
-      self.representations = [rep]
+    if let data = imageData {
+      self.representations = [NSBitmapImageRep(pngData: data, width: w > 0 ? w : 1, height: h > 0 ? h : 1)]
     }
   }
 
@@ -577,19 +612,7 @@ open class NSImage: NSObject, @unchecked Sendable {
       return (cached, false)
     }
     guard let data = imageData, !data.isEmpty else { return nil }
-    var hash = UInt64(1469598103934665603)
-    let step = max(1, data.count / 256)
-    data.withUnsafeBytes { raw in
-      let bytes = raw.bindMemory(to: UInt8.self)
-      var idx = 0
-      while idx < bytes.count {
-        hash = (hash ^ UInt64(bytes[idx])) &* 1099511628211
-        idx += step
-      }
-      if bytes.count > 1 {
-        hash = (hash ^ UInt64(bytes[bytes.count - 1])) &* 1099511628211
-      }
-    }
+    let hash = _crossSampledFNV1aHash(data)
     let key = "mem://img_\(data.count)_\(String(hash, radix: 16))"
     _memoryImageKey = key
     return (key, true)
@@ -600,19 +623,7 @@ open class NSImage: NSObject, @unchecked Sendable {
       return filePath
     }
     guard let data = imageData, !data.isEmpty else { return nil }
-    var hash = UInt64(1469598103934665603)
-    let step = max(1, data.count / 256)
-    data.withUnsafeBytes { raw in
-      let bytes = raw.bindMemory(to: UInt8.self)
-      var idx = 0
-      while idx < bytes.count {
-        hash = (hash ^ UInt64(bytes[idx])) &* 1099511628211
-        idx += step
-      }
-      if bytes.count > 1 {
-        hash = (hash ^ UInt64(bytes[bytes.count - 1])) &* 1099511628211
-      }
-    }
+    let hash = _crossSampledFNV1aHash(data)
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("CrossAppKitImages", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let file = dir.appendingPathComponent("img_\(data.count)_\(String(hash, radix: 16)).png")
@@ -623,23 +634,32 @@ open class NSImage: NSObject, @unchecked Sendable {
     return file.path
   }
 
+  private static let externalCatalogLock = NSLock()
   private nonisolated(unsafe) static var externalCatalogCache: [String: [String]] = [:]
 
   private static func loadExternalCatalogPaths(in root: URL) -> [String] {
     let manifestURL = root.appendingPathComponent("crossswift-assets.json")
     let key = manifestURL.path
+    externalCatalogLock.lock()
     if let cached = externalCatalogCache[key] {
+      externalCatalogLock.unlock()
       return cached
     }
-    guard let data = try? Data(contentsOf: manifestURL),
-          let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-          let paths = json["catalogPaths"] as? [String]
-    else {
-      externalCatalogCache[key] = []
-      return []
+    externalCatalogLock.unlock()
+
+    let resolved: [String]
+    if let data = try? Data(contentsOf: manifestURL),
+       let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let paths = json["catalogPaths"] as? [String]
+    {
+      resolved = paths
+    } else {
+      resolved = []
     }
-    externalCatalogCache[key] = paths
-    return paths
+    externalCatalogLock.lock()
+    externalCatalogCache[key] = resolved
+    externalCatalogLock.unlock()
+    return resolved
   }
 
   public static func resolveAssetPath(named name: String, in bundle: Bundle? = nil) -> String? {

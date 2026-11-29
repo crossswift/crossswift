@@ -198,11 +198,7 @@ final class EvaluationGraph {
   }
   private static func sameEquatableView(_ lhs: (any Equatable)?, _ rhs: any Equatable) -> Bool {
     guard let lhs else { return false }
-    func equal<T: Equatable>(_ a: T, _ b: any Equatable) -> Bool {
-      guard let b = b as? T else { return false }
-      return a == b
-    }
-    return equal(lhs, rhs)
+    return existentialEquals(lhs, rhs)
   }
 
   func evaluate(

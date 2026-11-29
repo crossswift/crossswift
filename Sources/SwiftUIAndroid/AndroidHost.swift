@@ -2,10 +2,7 @@ import CSwiftUIAndroid
 import Foundation
 import SwiftUIRuntime
 
-private func encodeARGB(_ color: Color) -> UInt32 {
-  func byte(_ value: Double) -> UInt32 { UInt32((min(1, max(0, value)) * 255).rounded()) }
-  return byte(color.opacity) << 24 | byte(color.red) << 16 | byte(color.green) << 8 | byte(color.blue)
-}
+private func encodeARGB(_ color: Color) -> UInt32 { color.argb }
 
 private struct EncodedVectorLayer: Encodable {
   let commands: [Double]
@@ -535,89 +532,10 @@ public final class AndroidHost {
   /// Installs extracted Android app resources (`*.xcstrings` catalogs and `*.xcassets` imagesets)
   /// and preferred device language before mounting the root SwiftUI view tree.
   public static func configureResources(directory: String, preferredLanguage: String? = nil) {
-    if let preferredLanguage, !preferredLanguage.isEmpty {
-      XCStringsCatalog.shared.preferredLanguage = preferredLanguage
-    }
-    let fm = FileManager.default
-    let rootURL = URL(fileURLWithPath: directory)
-    guard fm.fileExists(atPath: rootURL.path) else { return }
-
-    var exactImages: [String: String] = [:]
-    var lowerImages: [String: String] = [:]
-
-    func registerImage(name: String, path: String) {
-      if exactImages[name] == nil { exactImages[name] = path }
-      let lower = name.lowercased()
-      if lowerImages[lower] == nil { lowerImages[lower] = path }
-    }
-
-    let supportedImageExts: Set<String> = ["svg", "pdf", "png", "jpg", "jpeg", "webp"]
-
-    if let enumerator = fm.enumerator(
-      at: rootURL,
-      includingPropertiesForKeys: [.isDirectoryKey],
-      options: [.skipsHiddenFiles]
-    ) {
-      for case let fileURL as URL in enumerator {
-        let ext = fileURL.pathExtension.lowercased()
-        if ext == "xcstrings" {
-          if let data = try? Data(contentsOf: fileURL) {
-            _ = XCStringsCatalog.shared.load(data: data, merge: true)
-          }
-        } else if ext == "imageset" {
-          let assetName = fileURL.deletingPathExtension().lastPathComponent
-          if let bestImage = resolveImagesetFile(in: fileURL, allowedExtensions: supportedImageExts) {
-            registerImage(name: assetName, path: bestImage.path)
-          }
-          enumerator.skipDescendants()
-        } else if supportedImageExts.contains(ext) {
-          let stem = fileURL.deletingPathExtension().lastPathComponent
-          registerImage(name: stem, path: fileURL.path)
-        }
-      }
-    }
-
-    if !exactImages.isEmpty {
-      SwiftUIRuntime.Image.assetPathResolver = { name, _ in
-        exactImages[name] ?? lowerImages[name.lowercased()]
-      }
-    }
-  }
-
-  private static func resolveImagesetFile(
-    in imagesetDir: URL,
-    allowedExtensions: Set<String>
-  ) -> URL? {
-    let fm = FileManager.default
-    let contentsURL = imagesetDir.appendingPathComponent("Contents.json")
-    if let data = try? Data(contentsOf: contentsURL),
-       let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-       let images = root["images"] as? [[String: Any]]
-    {
-      var ranked: [(score: Int, url: URL)] = []
-      for item in images {
-        guard let filename = item["filename"] as? String, !filename.isEmpty else { continue }
-        let candidate = imagesetDir.appendingPathComponent(filename)
-        guard fm.fileExists(atPath: candidate.path) else { continue }
-        let ext = candidate.pathExtension.lowercased()
-        guard allowedExtensions.contains(ext) else { continue }
-        let scaleStr = (item["scale"] as? String) ?? ""
-        let score: Int
-        if ext == "svg" || ext == "pdf" { score = 4 }
-        else if scaleStr == "3x" { score = 3 }
-        else if scaleStr == "2x" { score = 2 }
-        else if scaleStr == "1x" { score = 1 }
-        else { score = 2 }
-        ranked.append((score, candidate))
-      }
-      if let best = ranked.max(by: { $0.score < $1.score }) {
-        return best.url
-      }
-    }
-    if let children = try? fm.contentsOfDirectory(at: imagesetDir, includingPropertiesForKeys: nil) {
-      return children.first { allowedExtensions.contains($0.pathExtension.lowercased()) }
-    }
-    return nil
+    BundleResourceLoader.configureResources(
+      directory: directory,
+      preferredLanguage: preferredLanguage
+    )
   }
 
   fileprivate static func fromHandle(_ handle: jlong) -> Unmanaged<AndroidHost> {

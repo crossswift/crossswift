@@ -275,4 +275,38 @@ final class CrossUIKitTests: XCTestCase {
     XCTAssertEqual(dataSource.itemIdentifier(for: IndexPath(row: 1, section: 0)), "Beta")
     XCTAssertEqual(dataSource.indexPath(for: "Gamma"), IndexPath(row: 0, section: 1))
   }
+
+  @MainActor
+  func testAppAppearanceOverrideSyncsBetweenAppKitAndUIKit() async {
+    let previous = CrossAppKit.NSApplication.shared.appearance
+    defer { CrossAppKit.NSApplication.shared.appearance = previous }
+
+    CrossAppKit.NSApplication.shared.appearance = CrossAppKit.NSAppearance(named: .darkAqua)
+    XCTAssertEqual(UITraitCollection.systemTraitCollection.userInterfaceStyle, .dark)
+
+    CrossAppKit.NSApplication.shared.appearance = CrossAppKit.NSAppearance(named: .aqua)
+    XCTAssertEqual(UITraitCollection.systemTraitCollection.userInterfaceStyle, .light)
+
+    UITraitCollection._appStyleOverride = .dark
+    XCTAssertEqual(CrossAppKit.NSAppearance.currentDrawing().name, .darkAqua)
+  }
+
+  func testConcurrentPasteboardAccessIsThreadSafe() {
+    let pb = UIPasteboard.withUniqueName()
+    let group = DispatchGroup()
+    for i in 0..<24 {
+      group.enter()
+      DispatchQueue.global().async {
+        pb.string = "item-\(i)"
+        _ = pb.string
+        pb.color = UIColor(red: 0.2, green: 0.4, blue: 0.6, alpha: 1)
+        _ = pb.color
+        _ = pb.changeCount
+        group.leave()
+      }
+    }
+    XCTAssertEqual(group.wait(timeout: .now() + 5.0), .success)
+    XCTAssertNotNil(pb.string)
+    XCTAssertNotNil(pb.color)
+  }
 }

@@ -300,10 +300,9 @@ import Foundation
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
     #if os(Windows)
-      if cak_cred_available() != 0, cak_cred_delete(q.targetKey) != 0 {
-        return errSecSuccess
-      }
-      return _FileKeychainStore.shared.delete(key: q.targetKey) ? errSecSuccess : errSecItemNotFound
+      let deletedCred = cak_cred_available() != 0 && cak_cred_delete(q.targetKey) != 0
+      let deletedFile = _FileKeychainStore.shared.delete(key: q.targetKey)
+      return (deletedCred || deletedFile) ? errSecSuccess : errSecItemNotFound
     #elseif os(Linux)
       return _FileKeychainStore.shared.delete(key: q.targetKey) ? errSecSuccess : errSecItemNotFound
     #else

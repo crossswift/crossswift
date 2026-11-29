@@ -50,10 +50,26 @@ open class NSLayoutConstraint: NSObject {
   private static let registryLock = NSLock()
   nonisolated(unsafe) private static var activeRegistry: [ObjectIdentifier: NSLayoutConstraint] = [:]
 
+  private var isOrphaned: Bool {
+    (hadFirstItem && firstItem == nil) || (hadSecondItem && secondItem == nil)
+  }
+
+  private static func detachOrphanedLocked() -> [NSLayoutConstraint] {
+    var orphaned: [NSLayoutConstraint] = []
+    for (key, constraint) in activeRegistry where constraint.isOrphaned {
+      orphaned.append(constraint)
+      activeRegistry.removeValue(forKey: key)
+    }
+    return orphaned
+  }
+
   public static var _allActiveConstraints: [NSLayoutConstraint] {
     registryLock.lock()
-    defer { registryLock.unlock() }
-    return Array(activeRegistry.values)
+    let orphaned = detachOrphanedLocked()
+    let live = Array(activeRegistry.values)
+    registryLock.unlock()
+    withExtendedLifetime(orphaned) {}
+    return live
   }
 
   public class func constraints(
@@ -74,18 +90,22 @@ open class NSLayoutConstraint: NSObject {
   public var constant: CGFloat = 0
   public var priority: NSLayoutPriority = .required
   public var identifier: String?
+  private let hadFirstItem: Bool
+  private let hadSecondItem: Bool
 
   public var isActive: Bool = false {
     didSet {
       guard isActive != oldValue else { return }
       let key = ObjectIdentifier(self)
       Self.registryLock.lock()
-      if isActive {
+      let orphaned = Self.detachOrphanedLocked()
+      if isActive && !isOrphaned {
         Self.activeRegistry[key] = self
       } else {
         Self.activeRegistry.removeValue(forKey: key)
       }
       Self.registryLock.unlock()
+      withExtendedLifetime(orphaned) {}
     }
   }
 
@@ -97,6 +117,8 @@ open class NSLayoutConstraint: NSObject {
     self.secondAttribute = .notAnAttribute
     self.multiplier = 1.0
     self.constant = 0
+    self.hadFirstItem = false
+    self.hadSecondItem = false
     super.init()
   }
 
@@ -109,13 +131,17 @@ open class NSLayoutConstraint: NSObject {
     multiplier: CGFloat,
     constant c: CGFloat
   ) {
-    self.firstItem = view1 as AnyObject
+    let firstObj = view1 as AnyObject
+    let secondObj = view2 as AnyObject?
+    self.firstItem = firstObj
     self.firstAttribute = attr1
     self.relation = relation
-    self.secondItem = view2 as AnyObject?
+    self.secondItem = secondObj
     self.secondAttribute = attr2
     self.multiplier = multiplier
     self.constant = c
+    self.hadFirstItem = true
+    self.hadSecondItem = secondObj != nil
     super.init()
   }
 

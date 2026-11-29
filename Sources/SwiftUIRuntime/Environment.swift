@@ -119,8 +119,8 @@ public struct EnvironmentValues {
   }
 
   private static func valuesEqual(_ lhs: Any, _ rhs: Any) -> Bool {
-    if let eq = lhs as? any Equatable {
-      return openEquatableEqual(eq, rhs)
+    if lhs is any Equatable {
+      return existentialEquals(lhs, rhs)
     }
     if let lhsOpt = lhs as? any _OptionalEnvironmentValue,
       let rhsOpt = rhs as? any _OptionalEnvironmentValue
@@ -137,11 +137,6 @@ public struct EnvironmentValues {
       return (lhs as AnyObject) === (rhs as AnyObject)
     }
     return false
-  }
-
-  private static func openEquatableEqual<T: Equatable>(_ lhs: T, _ rhs: Any) -> Bool {
-    guard let rhs = rhs as? T else { return false }
-    return lhs == rhs
   }
 }
 private protocol _OptionalEnvironmentValue {
@@ -195,9 +190,9 @@ extension Optional: _OptionalEnvironmentValue {
 }
 struct EnvironmentView<Content: View, Value>: View, _PrimitiveView {
   typealias Body = Never
-  nonisolated let content: Content
-  nonisolated let keyPath: WritableKeyPath<EnvironmentValues, Value>
-  nonisolated let value: Value
+  nonisolated(unsafe) let content: Content
+  nonisolated(unsafe) let keyPath: WritableKeyPath<EnvironmentValues, Value>
+  nonisolated(unsafe) let value: Value
   nonisolated init(content: Content, keyPath: WritableKeyPath<EnvironmentValues, Value>, value: Value) {
     self.content = content
     self.keyPath = keyPath
@@ -219,9 +214,9 @@ struct EnvironmentView<Content: View, Value>: View, _PrimitiveView {
 }
 struct TransformEnvironmentView<Content: View, Value>: View, _PrimitiveView {
   typealias Body = Never
-  nonisolated let content: Content
-  nonisolated let keyPath: WritableKeyPath<EnvironmentValues, Value>
-  nonisolated let transform: (inout Value) -> Void
+  nonisolated(unsafe) let content: Content
+  nonisolated(unsafe) let keyPath: WritableKeyPath<EnvironmentValues, Value>
+  nonisolated(unsafe) let transform: (inout Value) -> Void
   nonisolated init(
     content: Content,
     keyPath: WritableKeyPath<EnvironmentValues, Value>,

@@ -303,12 +303,7 @@ open class UILabel: UIView {
       }
       if let tc = textColor {
         let c = tc.resolved(for: traitCollection)
-        lbl.setTextColor(NativeAPI.Color(
-          r: UInt8(clamping: Int((c.r * 255).rounded())),
-          g: UInt8(clamping: Int((c.g * 255).rounded())),
-          b: UInt8(clamping: Int((c.b * 255).rounded())),
-          a: UInt8(clamping: Int((c.a * 255).rounded()))
-        ))
+        lbl.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
       }
       switch textAlignment {
       case .center: lbl.setTextAlignment(.center)
@@ -936,12 +931,7 @@ open class UITextField: UIControl {
       }
       if let tc = textColor {
         let c = tc.resolved(for: traitCollection)
-        tf.setTextColor(NativeAPI.Color(
-          r: UInt8(clamping: Int((c.r * 255).rounded())),
-          g: UInt8(clamping: Int((c.g * 255).rounded())),
-          b: UInt8(clamping: Int((c.b * 255).rounded())),
-          a: UInt8(clamping: Int((c.a * 255).rounded()))
-        ))
+        tf.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
       }
     #endif
   }
@@ -1266,12 +1256,7 @@ open class UITextView: UIScrollView {
       }
       if let tc = textColor {
         let c = tc.resolved(for: traitCollection)
-        tf.setTextColor(NativeAPI.Color(
-          r: UInt8(clamping: Int((c.r * 255).rounded())),
-          g: UInt8(clamping: Int((c.g * 255).rounded())),
-          b: UInt8(clamping: Int((c.b * 255).rounded())),
-          a: UInt8(clamping: Int((c.a * 255).rounded()))
-        ))
+        tf.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
       }
     #endif
   }

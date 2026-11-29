@@ -631,31 +631,54 @@ extension Publisher {
 
   public func tryMap<T>(_ transform: @escaping (Output) throws -> T) -> AnyPublisher<T, any Error> {
     AnyPublisher { onCompletion, onValue in
+      let lock = NSLock()
       var terminated = false
       var upstream: AnyCancellable?
-      upstream = self.sink(
+      let sub = self.sink(
         receiveCompletion: { comp in
-          guard !terminated else { return }
+          lock.lock()
+          guard !terminated else {
+            lock.unlock()
+            return
+          }
           terminated = true
+          lock.unlock()
           switch comp {
           case .finished: onCompletion(.finished)
           case .failure(let err): onCompletion(.failure(err))
           }
         },
         receiveValue: { value in
-          guard !terminated else { return }
+          lock.lock()
+          let active = !terminated
+          lock.unlock()
+          guard active else { return }
           do {
             onValue(try transform(value))
           } catch {
+            lock.lock()
+            let shouldFail = !terminated
             terminated = true
-            upstream?.cancel()
-            onCompletion(.failure(error))
+            let toCancel = upstream
+            upstream = nil
+            lock.unlock()
+            toCancel?.cancel()
+            if shouldFail { onCompletion(.failure(error)) }
           }
         }
       )
+      lock.lock()
+      let alreadyTerminated = terminated
+      if !alreadyTerminated { upstream = sub }
+      lock.unlock()
+      if alreadyTerminated { sub.cancel() }
       return AnyCancellable {
+        lock.lock()
         terminated = true
-        upstream?.cancel()
+        let toCancel = upstream
+        upstream = nil
+        lock.unlock()
+        toCancel?.cancel()
       }
     }
   }
@@ -792,33 +815,61 @@ extension Publisher {
 
   public func prefix(_ maxLength: Int) -> AnyPublisher<Output, Failure> {
     AnyPublisher { onCompletion, onValue in
-      var remaining = max(0, maxLength)
-      var finished = false
-      if remaining == 0 {
+      let initialRemaining = max(0, maxLength)
+      if initialRemaining == 0 {
         onCompletion(.finished)
         return AnyCancellable {}
       }
+      let lock = NSLock()
+      var remaining = initialRemaining
+      var finished = false
       var upstream: AnyCancellable?
-      upstream = self.sink(
+      let sub = self.sink(
         receiveCompletion: { comp in
-          guard !finished else { return }
+          lock.lock()
+          guard !finished else {
+            lock.unlock()
+            return
+          }
           finished = true
+          upstream = nil
+          lock.unlock()
           onCompletion(comp)
         },
         receiveValue: { value in
-          guard !finished, remaining > 0 else { return }
+          lock.lock()
+          guard !finished, remaining > 0 else {
+            lock.unlock()
+            return
+          }
           remaining -= 1
-          onValue(value)
-          if remaining == 0 {
+          let completedNow = remaining == 0
+          var toCancel: AnyCancellable?
+          if completedNow {
             finished = true
-            upstream?.cancel()
+            toCancel = upstream
+            upstream = nil
+          }
+          lock.unlock()
+          onValue(value)
+          if completedNow {
+            toCancel?.cancel()
             onCompletion(.finished)
           }
         }
       )
+      lock.lock()
+      let alreadyFinished = finished
+      if !alreadyFinished { upstream = sub }
+      lock.unlock()
+      if alreadyFinished { sub.cancel() }
       return AnyCancellable {
+        lock.lock()
         finished = true
-        upstream?.cancel()
+        let toCancel = upstream
+        upstream = nil
+        lock.unlock()
+        toCancel?.cancel()
       }
     }
   }
@@ -849,21 +900,30 @@ extension Publisher {
     options: S.SchedulerOptions? = nil
   ) -> AnyPublisher<Output, Failure> {
     AnyPublisher { onCompletion, onValue in
+      let lock = NSLock()
       var cancelled = false
       let upstream = self.sink(
         receiveCompletion: { comp in
           scheduler.schedule(options: options) {
-            if !cancelled { onCompletion(comp) }
+            lock.lock()
+            let active = !cancelled
+            lock.unlock()
+            if active { onCompletion(comp) }
           }
         },
         receiveValue: { value in
           scheduler.schedule(options: options) {
-            if !cancelled { onValue(value) }
+            lock.lock()
+            let active = !cancelled
+            lock.unlock()
+            if active { onValue(value) }
           }
         }
       )
       return AnyCancellable {
+        lock.lock()
         cancelled = true
+        lock.unlock()
         upstream.cancel()
       }
     }
@@ -874,15 +934,28 @@ extension Publisher {
     options: S.SchedulerOptions? = nil
   ) -> AnyPublisher<Output, Failure> {
     AnyPublisher { onCompletion, onValue in
+      let lock = NSLock()
       var cancelled = false
       var upstream: AnyCancellable?
       scheduler.schedule(options: options) {
-        guard !cancelled else { return }
-        upstream = self.sink(receiveCompletion: onCompletion, receiveValue: onValue)
+        lock.lock()
+        let active = !cancelled
+        lock.unlock()
+        guard active else { return }
+        let sub = self.sink(receiveCompletion: onCompletion, receiveValue: onValue)
+        lock.lock()
+        let cancelledDuringSink = cancelled
+        if !cancelledDuringSink { upstream = sub }
+        lock.unlock()
+        if cancelledDuringSink { sub.cancel() }
       }
       return AnyCancellable {
+        lock.lock()
         cancelled = true
-        upstream?.cancel()
+        let toCancel = upstream
+        upstream = nil
+        lock.unlock()
+        toCancel?.cancel()
       }
     }
   }
@@ -894,21 +967,30 @@ extension Publisher {
     options: S.SchedulerOptions? = nil
   ) -> AnyPublisher<Output, Failure> {
     AnyPublisher { onCompletion, onValue in
+      let lock = NSLock()
       var cancelled = false
       let upstream = self.sink(
         receiveCompletion: { comp in
           scheduler.schedule(after: interval, tolerance: tolerance, options: options) {
-            if !cancelled { onCompletion(comp) }
+            lock.lock()
+            let active = !cancelled
+            lock.unlock()
+            if active { onCompletion(comp) }
           }
         },
         receiveValue: { value in
           scheduler.schedule(after: interval, tolerance: tolerance, options: options) {
-            if !cancelled { onValue(value) }
+            lock.lock()
+            let active = !cancelled
+            lock.unlock()
+            if active { onValue(value) }
           }
         }
       )
       return AnyCancellable {
+        lock.lock()
         cancelled = true
+        lock.unlock()
         upstream.cancel()
       }
     }
@@ -975,7 +1057,10 @@ extension Publisher {
       let upstream = self.sink(
         receiveCompletion: { comp in
           scheduler.schedule(options: nil) {
-            if !cancelled { onCompletion(comp) }
+            lock.lock()
+            let active = !cancelled
+            lock.unlock()
+            if active { onCompletion(comp) }
           }
         },
         receiveValue: { value in
@@ -986,7 +1071,10 @@ extension Publisher {
             pending = nil
             lock.unlock()
             scheduler.schedule(options: nil) {
-              if !cancelled { onValue(value) }
+              lock.lock()
+              let active = !cancelled
+              lock.unlock()
+              if active { onValue(value) }
             }
           } else {
             if latest || pending == nil { pending = value }
@@ -1033,16 +1121,24 @@ extension Publisher {
       let c1 = self.sink(
         receiveCompletion: { comp in
           lock.lock()
-          defer { lock.unlock() }
-          guard !terminated else { return }
+          guard !terminated else {
+            lock.unlock()
+            return
+          }
+          var completionToDeliver: Subscribers.Completion<Failure>?
           switch comp {
           case .finished:
             leftDone = true
-            if rightDone { terminated = true; onCompletion(.finished) }
+            if rightDone {
+              terminated = true
+              completionToDeliver = .finished
+            }
           case .failure(let err):
             terminated = true
-            onCompletion(.failure(err))
+            completionToDeliver = .failure(err)
           }
+          lock.unlock()
+          if let completionToDeliver { onCompletion(completionToDeliver) }
         },
         receiveValue: { v in
           lock.lock()
@@ -1056,16 +1152,24 @@ extension Publisher {
       let c2 = other.sink(
         receiveCompletion: { comp in
           lock.lock()
-          defer { lock.unlock() }
-          guard !terminated else { return }
+          guard !terminated else {
+            lock.unlock()
+            return
+          }
+          var completionToDeliver: Subscribers.Completion<Failure>?
           switch comp {
           case .finished:
             rightDone = true
-            if leftDone { terminated = true; onCompletion(.finished) }
+            if leftDone {
+              terminated = true
+              completionToDeliver = .finished
+            }
           case .failure(let err):
             terminated = true
-            onCompletion(.failure(err))
+            completionToDeliver = .failure(err)
           }
+          lock.unlock()
+          if let completionToDeliver { onCompletion(completionToDeliver) }
         },
         receiveValue: { v in
           lock.lock()
@@ -1163,11 +1267,19 @@ extension Publisher {
       let c1 = self.sink(
         receiveCompletion: { comp in
           lock.lock()
-          defer { lock.unlock() }
-          guard !terminated else { return }
+          guard !terminated else {
+            lock.unlock()
+            return
+          }
           switch comp {
-          case .finished: leftDone = true; drain()
-          case .failure(let err): terminated = true; onCompletion(.failure(err))
+          case .finished:
+            leftDone = true
+            drain()
+            lock.unlock()
+          case .failure(let err):
+            terminated = true
+            lock.unlock()
+            onCompletion(.failure(err))
           }
         },
         receiveValue: { v in
@@ -1180,11 +1292,19 @@ extension Publisher {
       let c2 = other.sink(
         receiveCompletion: { comp in
           lock.lock()
-          defer { lock.unlock() }
-          guard !terminated else { return }
+          guard !terminated else {
+            lock.unlock()
+            return
+          }
           switch comp {
-          case .finished: rightDone = true; drain()
-          case .failure(let err): terminated = true; onCompletion(.failure(err))
+          case .finished:
+            rightDone = true
+            drain()
+            lock.unlock()
+          case .failure(let err):
+            terminated = true
+            lock.unlock()
+            onCompletion(.failure(err))
           }
         },
         receiveValue: { v in

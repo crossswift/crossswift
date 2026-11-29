@@ -207,7 +207,7 @@ public enum ViewBuilder {
 public struct TupleView: View {
   public typealias Body = Never
 
-  private let builder: @MainActor (ViewPath) -> [Element]
+  nonisolated(unsafe) private let builder: @MainActor (ViewPath) -> [Element]
 
   nonisolated init(_ builder: @escaping @MainActor (ViewPath) -> [Element]) {
     self.builder = builder
@@ -223,7 +223,7 @@ extension TupleView: _PrimitiveView {
 public struct OptionalView<Content: View>: View {
   public typealias Body = Never
 
-  private let content: Content?
+  nonisolated(unsafe) private let content: Content?
 
   nonisolated init(_ content: Content?) {
     self.content = content
@@ -260,7 +260,7 @@ extension _ConditionalContent: _PrimitiveView {
 public struct ArrayView<Content: View>: View {
   public typealias Body = Never
 
-  private let content: [Content]
+  nonisolated(unsafe) private let content: [Content]
 
   nonisolated init(_ content: [Content]) {
     self.content = content

@@ -214,6 +214,8 @@ import Foundation
     normalized = nil
     tree = nil
     mountedGeometryChildren.removeAll()
+    layoutAnimations.reset()
+    layoutEngine.invalidateMeasurements()
     StateRegistry.shared.removeObserver(rootPath)
   }
 

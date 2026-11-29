@@ -44,53 +44,6 @@ public struct Gradient: Equatable, Sendable {
       }
     }
   }
-
-  func sampledColors(steps: Int = 17) -> [Color] {
-    guard !stops.isEmpty else { return [.clear] }
-    let sorted = stops.sorted { $0.location < $1.location }
-    if sorted.count == 1 { return [sorted[0].color, sorted[0].color] }
-
-    var isUniform = true
-    for (idx, s) in sorted.enumerated() {
-      let expected = CGFloat(idx) / CGFloat(sorted.count - 1)
-      if abs(s.location - expected) > 0.005 {
-        isUniform = false
-        break
-      }
-    }
-    if isUniform {
-      return sorted.map(\.color)
-    }
-
-    let count = max(2, steps)
-    return (0..<count).map { step in
-      let t = Double(step) / Double(count - 1)
-      if t <= Double(sorted.first!.location) { return sorted.first!.color }
-      if t >= Double(sorted.last!.location) { return sorted.last!.color }
-      for i in 0..<(sorted.count - 1) {
-        let a = sorted[i]
-        let b = sorted[i + 1]
-        let locA = Double(a.location)
-        let locB = Double(b.location)
-        if t >= locA && t <= locB {
-          let span = locB - locA
-          guard span > 1e-6 else { return b.color }
-          let frac = (t - locA) / span
-          return Color { scheme in
-            let ca = a.color.resolved(in: scheme)
-            let cb = b.color.resolved(in: scheme)
-            return (
-              ca.red + (cb.red - ca.red) * frac,
-              ca.green + (cb.green - ca.green) * frac,
-              ca.blue + (cb.blue - ca.blue) * frac,
-              ca.opacity + (cb.opacity - ca.opacity) * frac
-            )
-          }
-        }
-      }
-      return sorted.last!.color
-    }
-  }
 }
 
 extension LinearGradient {
@@ -250,7 +203,9 @@ public struct Ellipse: Shape {
   nonisolated public init() {}
   nonisolated public var cornerRadius: CGFloat { .infinity }
   nonisolated public func path(in rect: CGRect) -> Path {
-    Circle().path(in: rect)
+    var p = Path()
+    p.addEllipse(in: rect)
+    return p
   }
 }
 
@@ -269,17 +224,7 @@ extension ShapeStyle {
       colorResolver: { env in self._resolvePrimaryColor(in: env).opacity(opacity) },
       gradientResolver: {
         guard let g = self._resolveGradientData() else { return nil }
-        return LinearGradient.Data(
-          kind: g.kind,
-          colors: g.colors.map { $0.opacity(opacity) },
-          locations: g.locations,
-          start: g.start,
-          end: g.end,
-          startRadius: g.startRadius,
-          endRadius: g.endRadius,
-          startAngle: g.startAngle,
-          endAngle: g.endAngle
-        )
+        return g.mappingColors { $0.opacity(opacity) }
       }
     )
   }
@@ -776,7 +721,7 @@ extension Text {
   public func fontDesign(_ design: Font.Design?) -> Text {
     guard let design else { return self }
     var f = textFont ?? .body
-    f.family = design == .monospaced ? "Consolas" : (design == .serif ? "Georgia" : "Segoe UI")
+    f.family = design.defaultFamilyName
     return font(f)
   }
 }
@@ -786,7 +731,7 @@ extension View {
     FontTransform(content: self) { font in
       guard let design else { return font }
       var copy = font
-      copy.family = design == .monospaced ? "Consolas" : (design == .serif ? "Georgia" : "Segoe UI")
+      copy.family = design.defaultFamilyName
       return copy
     }
   }
@@ -864,6 +809,27 @@ extension Animation {
     var copy = self
     copy.autoreverses = autoreverses
     return copy
+  }
+}
+
+public struct Transaction: Equatable, Sendable {
+  public var animation: Animation?
+  public var disablesAnimations: Bool = false
+  public init(animation: Animation? = nil) { self.animation = animation }
+}
+
+extension View {
+  public func transaction(_ transform: @escaping (inout Transaction) -> Void) -> some View {
+    TransformView(content: self) { node in
+      var transaction = Transaction(animation: node.props.animation)
+      transform(&transaction)
+      if transaction.disablesAnimations {
+        node.props.animation = nil
+        node.props.animationDisabled = true
+      } else {
+        node.props.animation = transaction.animation
+      }
+    }
   }
 }
 

@@ -24,12 +24,18 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `.navigationDestination`), presentations, SVG/PDF vector parsing, embedded
   `SFSymbolCatalog`, `.xcstrings` localization (`XCStringsCatalog`), multi-segment
   `Path.trimmedPath`, rich `Canvas`, true linear/radial/angular gradients,
-  timed `LongPressGesture` + gesture arbitration, and color/transition/layout
-  animations. Imports no `NativeAPI`, AppKit, browser, or Android APIs.
+  timed `LongPressGesture` + gesture arbitration, color/transition/layout
+  animations, retained native-control reconciliation (`NativeEngine`:
+  `NativeRenderer` and `NativeTreeSession`), and shared pure-Swift backend
+  primitives (`BackendSupport`: `Color.argb`, `flattenScenes`, `Element` paint
+  order & accessibility labels, `Path.svgPathData`, `DrawingMotion`,
+  `BundleResourceLoader`). Imports no `NativeAPI`, AppKit, browser, or Android
+  APIs.
 - `CrossSwiftUI`: desktop (`NativeAPI`) integration for **Windows and Linux** —
   `WinUIBackend` (sole Windows backend over `NativeRenderer` / `CSwiftUIWinUI`),
   `GTK4Backend` (default Linux backend over `NativeRenderer` / `CSwiftUIGTK4`,
   with opt-out `CROSS_SWIFTUI_BACKEND=legacy` fallback to `LinuxDrawingBackend`),
+  centralized backend selection (`DesktopBackendSelection`), `NativeViewBackend`,
   the multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`
   (`.menu` and `.window`) / `Scene.commands` runner (`runApp`), native window
   dark/light chrome synchronization, and `CrossAppKit` + `CrossUIKit` hosting
@@ -39,7 +45,7 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `UIViewControllerRepresentable`, `UIApplicationDelegateAdaptor`, plus
   `Color`/`Font`/`Image`/`EdgeInsets` ↔ `NSColor`/`UIColor`, `NSFont`/`UIFont`,
   `NSImage`/`UIImage`, `UIEdgeInsets`/`NSDirectionalEdgeInsets` conversions and
-  `Combine` `Published`/`ObservableObjectPublisher` bridging).
+  `CombineBridge` `Published`/`ObservableObjectPublisher` bridging).
 - `CSwiftUIWinUI` + `WinUIHost`: C ABI loader and C++/WinRT pure-native **WinUI 3**
   XAML Islands host (`CrossSwiftUIWinUI.dll`), built via `scripts/build-winui3.ps1`
   and dynamically loaded alongside the executable or from `build/winui3-host/Release`.
@@ -49,10 +55,13 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
 - `CrossAppKit` + `AppKit` + `CAppKitWindows`: cross-platform AppKit views,
   controls, windows/panels, menus, status items, TextKit 1/2, pasteboard,
   workspace (`/proc` and `xdg-open` on Linux, Shell/Win32 on Windows),
-  colors/appearances, fonts, images, and Carbon global hotkeys over
-  `NativeAPI` (with Win32/DWM/Shell/COM/Credential Manager/Accessibility glue
-  in `CAppKitWindows` on Windows). `CrossAppKit` compiles standalone on macOS
-  for unit tests; `AppKit` is the `import AppKit` facade on Windows and Linux.
+  colors/appearances, fonts, images, shared cross-kit primitives
+  (`CrossPrimitives`: weak boxes, thread keys, font metrics cache, PNG/image
+  header parsing, file-dialog extension normalization), and Carbon global
+  hotkeys over `NativeAPI` (with Win32/DWM/Shell/COM/Credential
+  Manager/Accessibility glue in `CAppKitWindows` on Windows). `CrossAppKit`
+  compiles standalone on macOS for unit tests; `AppKit` is the `import AppKit`
+  facade on Windows and Linux.
 - `CrossUIKit` + `UIKit`: cross-platform UIKit application & scene lifecycle
   (`UIApplication`, `UIApplicationDelegate.main()`, `UIWindowScene`, `UIWindow`),
   top-left coordinate `UIView` hierarchy with iterative Auto Layout anchor
@@ -70,10 +79,10 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   from `swift-corelibs-foundation` on Windows/Linux, standalone framework
   targets (`CoreGraphics`, full `Combine` publishers/operators/schedulers,
   `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`, `OSLog`, `os`, `SQLite3`),
-  and 35 system/framework shims under `Sources/AppleShims/` (including
-  `QuartzCore`, real `Security` Keychain persistence via Win32 Credential Manager /
-  Linux 0600 XDG keystore, and `ServiceManagement` login items on Windows and
-  Linux XDG).
+  and 42 system/framework shim modules under `Sources/AppleShims/` (41 Swift
+  framework shims plus `CDarwinShims`, including `QuartzCore`, real `Security`
+  Keychain persistence via Win32 Credential Manager / Linux 0600 XDG keystore,
+  and `ServiceManagement` login items on Windows and Linux XDG).
 - `SwiftUIWeb`: WebAssembly (`os(WASI)`) `WindowGroup` hosting, DOM/SVG/CSS
   renderer (including live dark-mode sync, `openURL`, `scrollTo` DOM sync, CSS
   filters, conic/radial/linear gradients, and multi-layer SVG/PDF vectors), and
@@ -93,15 +102,19 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `SwiftUIWeb` on WASI, `SwiftUIAndroid` on Android, or `SwiftUIHarmony` under
   `CROSS_SWIFTUI_HARMONY` for HarmonyOS.
 - `CrossXcodeBuild` + `CrossXcodeBuildCLI`: pure-Swift `.xcodeproj` /
-  `.xcworkspace` parser, Apple-framework & SwiftPM dependency adapter,
-  `.xcassets` / `.xcstrings` / icon compiler, and the `xcodebuild` CLI driver
+  `.xcworkspace` parser (`ScalarTextScanner`, `OpenStepPlistParser`,
+  `XCProjParser`), canonical CrossSwift module & shim catalog
+  (`CrossSwiftCatalog`), Apple-framework & SwiftPM dependency adapter,
+  `.xcassets` / `.xcstrings` / `.icon` / `.ico` compilers, Windows-safe
+  `DirectoryWalker` & `ToolchainDiscovery`, and the `xcodebuild` CLI driver
   for Windows, Linux, WebAssembly, HarmonyOS (`HarmonyBuilder`), and Android
   (`AndroidBuilder`).
 
 On macOS, `swift build` / `swift test` builds `SwiftUIRuntime`, `CrossAppKit`,
-`CrossXcodeBuild` (`xcodebuild`), their test suites, and `Counter` compiled
-against Apple's native SwiftUI. Windows, Linux, WebAssembly, HarmonyOS, and
-Android builds consume CrossSwift's `SwiftUI` (and `AppKit` on desktop) facades.
+`CrossUIKit`, `CrossXcodeBuild` (`xcodebuild`), their test suites, and `Counter`
+compiled against Apple's native SwiftUI (enforced with `-warnings-as-errors` in
+CI). Windows, Linux, WebAssembly, HarmonyOS, and Android builds consume
+CrossSwift's `SwiftUI` (and `AppKit`/`UIKit` on desktop) facades.
 
 ## Render pass
 
@@ -207,8 +220,12 @@ passes; changing the text measurer or fallback metrics clears them immediately.
 
 The test suites cover runtime layout, diffing, `NativeRenderer` / `NativeTreeSession`,
 multi-window state isolation, environment scope, observation, controls/containers,
-`CrossAppKit` / `CrossUIKit` shims, `CrossXcodeBuild` project parsing/adaptation,
-`CrossSwiftUITests` (WinUI 3 & GTK 4 pure-native backends), and
+`CrossAppKit` & `CrossUIKit` shims, `CrossXcodeBuild` project parsing/adaptation,
+machine-enforced architectural invariants (`ArchitectureGovernanceTests`:
+catalog/manifest lockstep, import boundaries, bilingual doc parity, Windows-safe
+directory/environment rules, and `swift-corelibs-xctest` `@MainActor` test
+discipline), `CrossSwiftUITests` (WinUI 3 & GTK 4 pure-native backends),
+non-macOS framework shims (`CrossShimsTests`), and
 [`COMPAT.md`](COMPAT.md) symbol verification (`COMPATTests`). `Counter --smoke`
 opens a real window and exits after three seconds to exercise the native
 application loop.

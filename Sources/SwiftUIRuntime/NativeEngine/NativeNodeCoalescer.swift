@@ -359,8 +359,7 @@ enum NativeNodeCoalescer {
     // Apply `safeAreaInset` scroll content insets as inner margins on the scroll child so
     // native ScrollViewer content starts below floating headers and clears floating footers.
     if kind == .scrollView, element.props.scrollContentInsets != .zero, !children.isEmpty {
-      children[0].props.margin = addInsets(
-        children[0].props.margin, element.props.scrollContentInsets)
+      children[0].props.margin = children[0].props.margin + element.props.scrollContentInsets
     }
 
     // Unwrap a single `.virtualList` directly inside a stack container whose only purpose
@@ -502,9 +501,9 @@ enum NativeNodeCoalescer {
     // Padding outside an already-painted box becomes outer margin; otherwise inner padding.
     if op.padding != .zero {
       if hasVisualChrome(child.props) {
-        child.props.margin = addInsets(child.props.margin, op.padding)
+        child.props.margin = child.props.margin + op.padding
       } else {
-        child.props.padding = addInsets(child.props.padding, op.padding)
+        child.props.padding = child.props.padding + op.padding
       }
     }
 
@@ -770,15 +769,6 @@ enum NativeNodeCoalescer {
       keyAction: element.keyAction,
       submitAction: element.submitAction,
       scrollGeometryHandlers: element.scrollGeometryHandlers
-    )
-  }
-
-  private static func addInsets(_ a: EdgeInsets, _ b: EdgeInsets) -> EdgeInsets {
-    EdgeInsets(
-      top: a.top + b.top,
-      leading: a.leading + b.leading,
-      bottom: a.bottom + b.bottom,
-      trailing: a.trailing + b.trailing
     )
   }
 

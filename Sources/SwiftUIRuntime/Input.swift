@@ -222,12 +222,6 @@ extension TextFieldStyle where Self == RoundedBorderTextFieldStyle {
 extension TextFieldStyle where Self == DefaultTextFieldStyle {
   public static var automatic: Self { Self() }
 }
-public struct PlainButtonStyle: ButtonStyle {
-  public init() {}
-  public func makeBody(configuration: Configuration) -> some View { configuration.label }
-  public static let plain = Self()
-}
-extension ButtonStyle where Self == PlainButtonStyle { public static var plain: Self { Self() } }
 private struct PlainTextFieldStyleKey: EnvironmentKey {
   static let defaultValue = false
 }
@@ -239,6 +233,12 @@ extension EnvironmentValues {
   }
 }
 
+enum _GesturePriority {
+  case standard
+  case simultaneous
+  case highPriority
+}
+
 extension View {
   public func textFieldStyle<S: TextFieldStyle>(_ style: S) -> some View {
     environment(\.plainTextFieldStyle, style is PlainTextFieldStyle)
@@ -246,7 +246,12 @@ extension View {
   public func onSubmit(_ action: @escaping () -> Void) -> some View {
     TransformView(content: self) { $0.submitAction = action }
   }
-  public func gesture<G: Gesture>(_ gesture: G, isEnabled: Bool = true) -> some View {
+
+  func _attachGesture<G: Gesture>(
+    _ gesture: G,
+    isEnabled: Bool,
+    priority: _GesturePriority
+  ) -> some View {
     TransformView(content: self) { el in
       guard isEnabled else { return }
       if let lp = gesture as? LongPressGesture {
@@ -254,26 +259,62 @@ extension View {
           minimumDuration: lp.minimumDuration,
           maximumDistance: Double(lp.maximumDistance),
           onPressingChanged: lp.pressingChanged,
-          onEnded: { lp.ended?(DragGesture.Value(location: .zero, startLocation: .zero, translation: .zero, time: Date())) }
+          onEnded: {
+            lp.ended?(DragGesture.Value(location: .zero, startLocation: .zero, translation: .zero, time: Date()))
+          }
         )
       } else if let tap = gesture as? TapGesture, let cb = tap.tapCallback {
         if tap.count == 2 {
-          el.doubleTapAction = cb
+          if priority == .simultaneous, let prev = el.doubleTapAction {
+            el.doubleTapAction = {
+              cb()
+              prev()
+            }
+          } else {
+            el.doubleTapAction = cb
+          }
         } else {
-          el.action = cb
+          switch priority {
+          case .standard: el.action = cb
+          case .simultaneous: el.simultaneousActions.append(cb)
+          case .highPriority: el.highPriorityAction = cb
+          }
         }
       } else if let spatial = gesture as? SpatialTapGesture, spatial.count == 2 {
-        el.doubleTapLocationAction = { pt in
+        let handler: (CGPoint) -> Void = { pt in
           spatial.ended?(
-            DragGesture.Value(location: pt, startLocation: pt, translation: .zero, time: Date()))
+            DragGesture.Value(location: pt, startLocation: pt, translation: .zero, time: Date())
+          )
+        }
+        if priority == .simultaneous, let prev = el.doubleTapLocationAction {
+          el.doubleTapLocationAction = { pt in
+            handler(pt)
+            prev(pt)
+          }
+        } else {
+          el.doubleTapLocationAction = handler
         }
       } else {
-        el.dragMinimumDistance = Double((gesture as? DragGesture)?.minimumDistance ?? 0)
-        el.dragAction = { value, ended in
+        let minDist = Double((gesture as? DragGesture)?.minimumDistance ?? 0)
+        let dragHandler: (DragGesture.Value, Bool) -> Void = { value, ended in
           if ended { gesture.ended?(value) } else { gesture.changed?(value) }
+        }
+        switch priority {
+        case .standard:
+          el.dragMinimumDistance = minDist
+          el.dragAction = dragHandler
+        case .simultaneous:
+          el.simultaneousDragActions.append(dragHandler)
+        case .highPriority:
+          el.highPriorityDragMinimumDistance = minDist
+          el.highPriorityDragAction = dragHandler
         }
       }
     }
+  }
+
+  public func gesture<G: Gesture>(_ gesture: G, isEnabled: Bool = true) -> some View {
+    _attachGesture(gesture, isEnabled: isEnabled, priority: .standard)
   }
   public func onTapGesture(count: Int, perform action: @escaping () -> Void) -> some View {
     TransformView(content: self) {

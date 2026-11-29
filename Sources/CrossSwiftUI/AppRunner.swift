@@ -11,20 +11,6 @@ import SwiftUIRuntime
   import SwiftUIHarmony
 #endif
 
-/// Collects leaf scenes recursively from `@SceneBuilder` trees (`TupleScene`, custom `Scene`s).
-@MainActor
-private func flattenScenes(_ scene: any Scene) -> [any Scene] {
-  if let composite = scene as? any _CompositeScene {
-    return composite._childScenes.flatMap { flattenScenes($0) }
-  }
-  if scene is EmptyScene || scene is any _WindowScene || scene is any _MenuBarExtraScene {
-    return [scene]
-  }
-  let body = scene.body
-  if body is EmptyScene { return [scene] }
-  return flattenScenes(body)
-}
-
 /// Collects `.commands { ... }` providers attached anywhere in the scene hierarchy.
 @MainActor
 private func collectCommandSections(_ scene: any Scene) -> [_ResolvedCommandSection] {

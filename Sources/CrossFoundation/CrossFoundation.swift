@@ -1069,9 +1069,15 @@ import Carbon
         if let appData = ProcessInfo.processInfo.environment["APPDATA"], !appData.isEmpty {
           return URL(fileURLWithPath: appData, isDirectory: true)
         }
+        return FileManager.default.homeDirectoryForCurrentUser
+          .appendingPathComponent("AppData/Roaming", isDirectory: true)
+      #else
+        if let xdg = ProcessInfo.processInfo.environment["XDG_DATA_HOME"], !xdg.isEmpty {
+          return URL(fileURLWithPath: xdg, isDirectory: true)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser
+          .appendingPathComponent(".local/share", isDirectory: true)
       #endif
-      return FileManager.default.homeDirectoryForCurrentUser
-        .appendingPathComponent("AppData/Roaming", isDirectory: true)
     }
 
     static var documentsDirectory: URL {

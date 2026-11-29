@@ -42,13 +42,9 @@ import Foundation
 
   @MainActor
   internal enum HarmonyWindowBridge {
-    private struct WeakNSWindow {
-      weak var window: NSWindow?
-    }
-
     static let transparentBleed: Double = 24.0
     private static var nextSecondaryId: Int = 1
-    private static var windowsBySurface: [Int: WeakNSWindow] = [:]
+    private static var windowsBySurface: [Int: _CrossWeakBox<NSWindow>] = [:]
     private static var nativeWindows: [Int: NativeAPI.Window] = [:]
     private static var listenerIds: [Int: ListenerId] = [:]
     private static var lastBounds: [Int: NativeAPI.Rectangle] = [:]
@@ -57,23 +53,23 @@ import Foundation
 
     static func surfaceId(for window: NSWindow) -> Int {
       if let existing = window._harmonyAssignedSurfaceId {
-        windowsBySurface[existing] = WeakNSWindow(window: window)
+        windowsBySurface[existing] = _CrossWeakBox(window)
         return existing
       }
       let id: Int
-      if windowsBySurface[0]?.window == nil && window.parent == nil {
+      if windowsBySurface[0]?.value == nil && window.parent == nil {
         id = 0
       } else {
         id = nextSecondaryId
         nextSecondaryId += 1
       }
       window._harmonyAssignedSurfaceId = id
-      windowsBySurface[id] = WeakNSWindow(window: window)
+      windowsBySurface[id] = _CrossWeakBox(window)
       return id
     }
 
     static func window(forSurface id: Int) -> NSWindow? {
-      windowsBySurface[id]?.window
+      windowsBySurface[id]?.value
     }
 
     static func isTransparentFrameless(_ window: NSWindow) -> Bool {
@@ -137,13 +133,13 @@ import Foundation
     private static func handleNativeEvent(_ event: NativeAPI.WindowEvent, forSurface id: Int) {
       switch event {
       case .focused:
-        if let win = windowsBySurface[id]?.window, win.isVisible {
+        if let win = windowsBySurface[id]?.value, win.isVisible {
           win.becomeKey()
         }
       case .blurred:
         let presentTime = lastPresentUptime[id] ?? 0
         guard ProcessInfo.processInfo.systemUptime - presentTime > 0.35 else { return }
-        guard let win = windowsBySurface[id]?.window, win.isVisible, win.isKeyWindow,
+        guard let win = windowsBySurface[id]?.value, win.isVisible, win.isKeyWindow,
           NSWindow._suppressResignKeyCount == 0
         else { return }
         if win.parent != nil {
@@ -157,7 +153,7 @@ import Foundation
           win.resignKey()
         }
       case .moved(_, let newPos):
-        guard let win = windowsBySurface[id]?.window, win.isVisible else { return }
+        guard let win = windowsBySurface[id]?.value, win.isVisible else { return }
         let bleed = isTransparentFrameless(win) ? transparentBleed : 0.0
         win.storedFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
           x: newPos.x + bleed,
@@ -169,14 +165,14 @@ import Foundation
         NotificationCenter.default.post(note)
         win.delegate?.windowDidMove(note)
       case .resized(_, let newSize):
-        guard let win = windowsBySurface[id]?.window, win.isVisible else { return }
+        guard let win = windowsBySurface[id]?.value, win.isVisible else { return }
         guard !isTransparentFrameless(win) else { return }
         win.storedFrame.size = NSSize(width: CGFloat(newSize.width), height: CGFloat(newSize.height))
         let note = Notification(name: NSWindow.didResizeNotification, object: win)
         NotificationCenter.default.post(note)
         win.delegate?.windowDidResize(note)
       case .closeRequested(_, let req):
-        if let win = windowsBySurface[id]?.window {
+        if let win = windowsBySurface[id]?.value {
           if let should = win.delegate?.windowShouldClose(win), !should {
             _ = req?.cancel()
             return
@@ -195,7 +191,7 @@ import Foundation
     static func openOrShow(_ window: NSWindow, focus: Bool) {
       hideGeneration &+= 1
       let id = surfaceId(for: window)
-      windowsBySurface[id] = WeakNSWindow(window: window)
+      windowsBySurface[id] = _CrossWeakBox(window)
       lastPresentUptime[id] = ProcessInfo.processInfo.systemUptime
       if id == 0 {
         ensurePrimaryWindowAttachedIfNeeded()
@@ -297,14 +293,14 @@ import Foundation
     static func presentMainWindow() {
       hideGeneration &+= 1
       _ = NativeAPI.Application.shared.show()
-      if let primaryWin = windowsBySurface[0]?.window, primaryWin.isVisible {
+      if let primaryWin = windowsBySurface[0]?.value, primaryWin.isVisible {
         lastPresentUptime[0] = ProcessInfo.processInfo.systemUptime
         harmony_host_focus_window(0)
       }
     }
 
     static func handleKeyEvent(surfaceId: Int, keyCode: Int) -> Bool {
-      guard let win = windowsBySurface[surfaceId]?.window, win.isVisible else { return false }
+      guard let win = windowsBySurface[surfaceId]?.value, win.isVisible else { return false }
       let carbonCode: UInt16
       let chars: String
       switch keyCode {
@@ -991,14 +987,20 @@ open class NSWindow: NSResponder {
   }
 
   #if !os(macOS)
+    nonisolated private static let pendingTransitionLock = NSLock()
     nonisolated(unsafe) private static var pendingTransitionBoundsByWindow: [ObjectIdentifier: NativeAPI.Rectangle] = [:]
 
     public final var _hasPendingTransitionFrame: Bool {
-      Self.pendingTransitionBoundsByWindow[ObjectIdentifier(self)] != nil
+      Self.pendingTransitionLock.lock()
+      defer { Self.pendingTransitionLock.unlock() }
+      return Self.pendingTransitionBoundsByWindow[ObjectIdentifier(self)] != nil
     }
 
     public final func _commitPendingTransitionFrameIfNeeded() {
-      guard let rect = Self.pendingTransitionBoundsByWindow.removeValue(forKey: ObjectIdentifier(self)) else {
+      Self.pendingTransitionLock.lock()
+      let rect = Self.pendingTransitionBoundsByWindow.removeValue(forKey: ObjectIdentifier(self))
+      Self.pendingTransitionLock.unlock()
+      guard let rect else {
         return
       }
       hasPendingNativeBounds = false
@@ -1019,7 +1021,9 @@ open class NSWindow: NSResponder {
 
   deinit {
     #if !os(macOS)
+      Self.pendingTransitionLock.lock()
       Self.pendingTransitionBoundsByWindow.removeValue(forKey: ObjectIdentifier(self))
+      Self.pendingTransitionLock.unlock()
       if let id = nativeListenerId {
         _ = nativeWindow?.removeListener(id)
       }
@@ -1078,12 +1082,7 @@ open class NSWindow: NSResponder {
         applyWindowsBackdrop(.none)
         return
       }
-      nw.setBackgroundColor(NativeAPI.Color(
-        r: UInt8(clamping: Int((c.r * 255).rounded())),
-        g: UInt8(clamping: Int((c.g * 255).rounded())),
-        b: UInt8(clamping: Int((c.b * 255).rounded())),
-        a: UInt8(clamping: Int((c.a * 255).rounded()))
-      ))
+      nw.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
     #endif
   }
 
@@ -1403,7 +1402,9 @@ open class NSWindow: NSResponder {
         )
         hasPendingNativeBounds = true
         pendingContentSize = targetClientSize
+        Self.pendingTransitionLock.lock()
         Self.pendingTransitionBoundsByWindow[ObjectIdentifier(self)] = r
+        Self.pendingTransitionLock.unlock()
         contentView?.frame = NSRect(origin: .zero, size: targetClientSize)
         return
       }

@@ -10,7 +10,17 @@ public struct Font: Hashable, Sendable {
     public static let regular = Weight(400), medium = Weight(500), semibold = Weight(600)
     public static let bold = Weight(700), heavy = Weight(800), black = Weight(900)
   }
-  public enum Design: Sendable { case `default`, monospaced, rounded, serif }
+  public enum Design: Sendable {
+    case `default`, monospaced, rounded, serif
+
+    var defaultFamilyName: String {
+      switch self {
+      case .monospaced: return "Consolas"
+      case .serif: return "Georgia"
+      case .default, .rounded: return "Segoe UI"
+      }
+    }
+  }
   public var size: CGFloat
   public var weight: Weight
   public var family: String
@@ -22,9 +32,7 @@ public struct Font: Hashable, Sendable {
   public static func system(size: CGFloat, weight: Weight = .regular, design: Design = .default)
     -> Font
   {
-    Font(
-      size: size, weight: weight,
-      family: design == .monospaced ? "Consolas" : design == .serif ? "Georgia" : "Segoe UI")
+    Font(size: size, weight: weight, family: design.defaultFamilyName)
   }
   public static func custom(_ name: String, size: CGFloat) -> Font {
     Font(size: size, weight: .regular, family: name)
@@ -154,8 +162,8 @@ private struct _ModifierStoredContent<Content: View>: View, _PrimitiveView {
 }
 struct ModifierContent<Content: View, Modifier: ViewModifier>: View, _PrimitiveView {
   typealias Body = Never
-  nonisolated let content: Content
-  nonisolated let modifier: Modifier
+  nonisolated(unsafe) let content: Content
+  nonisolated(unsafe) let modifier: Modifier
   nonisolated init(content: Content, modifier: Modifier) {
     self.content = content
     self.modifier = modifier

@@ -67,49 +67,96 @@ open class CASpringAnimation: CABasicAnimation {
 }
 
 open class CATransaction: NSObject {
-  nonisolated(unsafe) private static var disableActionsStack: [Bool] = []
-  nonisolated(unsafe) private static var completionStack: [(() -> Void)?] = []
-  nonisolated(unsafe) private static var animationDurationValue: TimeInterval = 0.25
+  private struct ThreadState {
+    var disableActionsStack: [Bool] = []
+    var completionStack: [(() -> Void)?] = []
+    var animationDuration: TimeInterval = 0.25
+  }
+
+  private static let lock = NSLock()
+  nonisolated(unsafe) private static var statesByThread: [UInt64: ThreadState] = [:]
 
   public static func begin() {
-    disableActionsStack.append(false)
-    completionStack.append(nil)
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    var state = statesByThread[tid] ?? ThreadState()
+    state.disableActionsStack.append(false)
+    state.completionStack.append(nil)
+    statesByThread[tid] = state
+    lock.unlock()
   }
 
   public static func commit() {
-    _ = disableActionsStack.popLast()
-    if let completion = completionStack.popLast() ?? nil {
-      completion()
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    var state = statesByThread[tid] ?? ThreadState()
+    _ = state.disableActionsStack.popLast()
+    let completion = state.completionStack.popLast() ?? nil
+    if state.disableActionsStack.isEmpty && state.completionStack.isEmpty && state.animationDuration == 0.25 {
+      statesByThread.removeValue(forKey: tid)
+    } else {
+      statesByThread[tid] = state
     }
+    lock.unlock()
+    completion?()
   }
 
   public static func flush() {}
 
   public static func disableActions() -> Bool {
-    disableActionsStack.last ?? false
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    defer { lock.unlock() }
+    return statesByThread[tid]?.disableActionsStack.last ?? false
   }
 
   public static func setDisableActions(_ flag: Bool) {
-    if disableActionsStack.isEmpty {
-      disableActionsStack.append(flag)
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    var state = statesByThread[tid] ?? ThreadState()
+    if state.disableActionsStack.isEmpty {
+      state.disableActionsStack.append(flag)
     } else {
-      disableActionsStack[disableActionsStack.count - 1] = flag
+      state.disableActionsStack[state.disableActionsStack.count - 1] = flag
     }
+    statesByThread[tid] = state
+    lock.unlock()
   }
 
-  public static func animationDuration() -> TimeInterval { animationDurationValue }
-  public static func setAnimationDuration(_ dur: TimeInterval) { animationDurationValue = dur }
+  public static func animationDuration() -> TimeInterval {
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    defer { lock.unlock() }
+    return statesByThread[tid]?.animationDuration ?? 0.25
+  }
+
+  public static func setAnimationDuration(_ dur: TimeInterval) {
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    var state = statesByThread[tid] ?? ThreadState()
+    state.animationDuration = dur
+    statesByThread[tid] = state
+    lock.unlock()
+  }
 
   public static func completionBlock() -> (() -> Void)? {
-    completionStack.last ?? nil
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    defer { lock.unlock() }
+    return statesByThread[tid]?.completionStack.last ?? nil
   }
 
   public static func setCompletionBlock(_ block: (() -> Void)?) {
-    if completionStack.isEmpty {
-      completionStack.append(block)
+    let tid = _crossCurrentThreadKey()
+    lock.lock()
+    var state = statesByThread[tid] ?? ThreadState()
+    if state.completionStack.isEmpty {
+      state.completionStack.append(block)
     } else {
-      completionStack[completionStack.count - 1] = block
+      state.completionStack[state.completionStack.count - 1] = block
     }
+    statesByThread[tid] = state
+    lock.unlock()
   }
 }
 
@@ -1268,21 +1315,11 @@ open class NSTextView: NSText {
       let app = window?.effectiveAppearance ?? NSAppearance.systemAppearance
       let fallbackTc: NSColor = isEditable ? .labelColor : .disabledControlTextColor
       let tc = (textColor ?? fallbackTc).resolved(for: app)
-      tf.setTextColor(NativeAPI.Color(
-        r: UInt8(clamping: Int((tc.r * 255).rounded())),
-        g: UInt8(clamping: Int((tc.g * 255).rounded())),
-        b: UInt8(clamping: Int((tc.b * 255).rounded())),
-        a: UInt8(clamping: Int((tc.a * 255).rounded()))
-      ))
+      tf.setTextColor(_crossNativeColor(r: tc.r, g: tc.g, b: tc.b, a: tc.a))
       if drawsBackground {
         let bg = backgroundColor.resolved(for: app)
         if bg.a >= 0.999 {
-          tf.setBackgroundColor(NativeAPI.Color(
-            r: UInt8(clamping: Int((bg.r * 255).rounded())),
-            g: UInt8(clamping: Int((bg.g * 255).rounded())),
-            b: UInt8(clamping: Int((bg.b * 255).rounded())),
-            a: UInt8(clamping: Int((bg.a * 255).rounded()))
-          ))
+          tf.setBackgroundColor(_crossNativeColor(r: bg.r, g: bg.g, b: bg.b, a: bg.a))
         }
       }
     }

@@ -97,8 +97,7 @@ public final class SwiftPMBackend {
       platform: platform,
       configuration: configuration,
       derivedDataURL: derivedDataURL,
-      scratchDirectory: options.scratchDirectory,
-      crossSwiftRoot: crossSwiftRoot
+      scratchDirectory: options.scratchDirectory
     )
     let scratchDir = buildRoot.appendingPathComponent(".b")
     try fm.createDirectory(at: buildRoot, withIntermediateDirectories: true)
@@ -510,8 +509,7 @@ public final class SwiftPMBackend {
     platform: TargetPlatform,
     configuration: BuildConfiguration,
     derivedDataURL: URL,
-    scratchDirectory: URL?,
-    crossSwiftRoot _: URL
+    scratchDirectory: URL?
   ) -> URL {
     let slug = ProcessRunner.sanitizedSlug(project.mainTarget.executableName).prefix(16)
     let hash = ProcessRunner.fnv1aHex(
@@ -561,17 +559,11 @@ public final class SwiftPMBackend {
     let cmdExe = URL(fileURLWithPath: ProcessRunner.environmentValue("ComSpec") ?? "C:\\Windows\\System32\\cmd.exe")
     let winLinkPath = coreLink.path.replacingOccurrences(of: "/", with: "\\")
     let winTargetPath = coreTarget.path.replacingOccurrences(of: "/", with: "\\")
-    let res = try ProcessRunner.run(
+    try ProcessRunner.runChecked(
       executable: cmdExe,
-      arguments: ["/c", "mklink", "/J", winLinkPath, winTargetPath]
+      arguments: ["/c", "mklink", "/J", winLinkPath, winTargetPath],
+      commandDescription: "mklink /J \(coreLink.path) \(coreTarget.path)"
     )
-    if res.exitCode != 0 {
-      throw ProcessRunnerError.commandFailed(
-        command: "mklink /J \(coreLink.path) \(coreTarget.path)",
-        exitCode: res.exitCode,
-        output: res.stdout + "\n" + res.stderr
-      )
-    }
   }
 
   #if os(Windows)
@@ -760,7 +752,7 @@ public final class SwiftPMBackend {
         "-mexec-model=reactor",
         "-Xlinker", "--global-base=4096",
         "-Xlinker", "--table-base=4096",
-        "-Xlinker", "-z", "-Xlinker", "stack-size=16777216",
+        "-Xlinker", "-z", "-Xlinker", "stack-size=\(CrossSwiftCatalog.defaultStackSizeBytes)",
         "-Xlinker", "--gc-sections",
         "-Xlinker", "--export-if-defined=__main_argc_argv",
       ]
@@ -894,50 +886,24 @@ public final class SwiftPMBackend {
   private func resolveWasmToolchainAndSDKUncached(
     preferredSDK: String?
   ) throws -> (executable: URL, prefixArgs: [String], sdkID: String) {
-    let fm = FileManager.default
-    let home = fm.homeDirectoryForCurrentUser
-    var candidates: [(URL, [String])] = []
-
-    if let toolchainBin = ProcessRunner.environmentValue("SWIFT_TOOLCHAIN_BIN"), !toolchainBin.isEmpty {
-      let swiftBin = URL(fileURLWithPath: toolchainBin).appendingPathComponent("swift")
-      if fm.isExecutableFile(atPath: swiftBin.path) {
-        candidates.append((swiftBin, []))
-      }
-    }
-
-    let swiftlyDirs = [
-      home.appendingPathComponent(".swiftly/bin"),
-      home.appendingPathComponent(".local/share/swiftly/bin"),
-      home.appendingPathComponent(".local/bin"),
-    ]
-    if let swiftly = ProcessRunner.findExecutable(named: ["swiftly"], extraDirectories: swiftlyDirs) {
-      let toolchain = ProcessRunner.environmentValue("SWIFT_WASM_TOOLCHAIN") ?? "6.4.2"
-      candidates.append((swiftly, ["run", "+\(toolchain)", "swift"]))
-      candidates.append((swiftly, ["run", "swift"]))
-    }
-
-    if let defaultSwift = try? locateSwiftExecutable() {
-      candidates.append((defaultSwift, []))
-    }
+    let candidates = ToolchainDiscovery.candidateSwiftInvocations(
+      toolchainEnvKey: "SWIFT_WASM_TOOLCHAIN",
+      fallbackSwift: try? locateSwiftExecutable()
+    )
+    let defaultSDK = "swift-\(CrossSwiftCatalog.defaultSwiftToolchainVersion)-RELEASE_wasm"
 
     for (exe, prefix) in candidates {
-      guard let res = try? ProcessRunner.run(executable: exe, arguments: prefix + ["sdk", "list"]),
-            res.exitCode == 0
-      else {
+      guard let sdks = ToolchainDiscovery.listSwiftSDKs(executable: exe, prefixArgs: prefix) else {
         continue
       }
-      let sdks = res.stdout
-        .components(separatedBy: .newlines)
-        .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
 
       if let preferred = preferredSDK, !preferred.isEmpty {
         if sdks.contains(preferred) {
           return (exe, prefix, preferred)
         }
       }
-      if sdks.contains("swift-6.4.2-RELEASE_wasm") {
-        return (exe, prefix, "swift-6.4.2-RELEASE_wasm")
+      if sdks.contains(defaultSDK) {
+        return (exe, prefix, defaultSDK)
       }
       if let matched = sdks.first(where: { $0.hasSuffix("_wasm") && !$0.contains("embedded") }) {
         return (exe, prefix, matched)
@@ -1389,29 +1355,7 @@ public final class SwiftPMBackend {
   }
 
   private static func findMatchingBrace(in text: String, openIndex: Int) -> Int? {
-    let units = Array(text.utf16)
-    guard openIndex < units.count, units[openIndex] == 0x7B else { return nil }
-    var depth = 0
-    var inString = false
-    var escaped = false
-    var i = openIndex
-    while i < units.count {
-      let b = units[i]
-      if inString {
-        if escaped { escaped = false }
-        else if b == 0x5C { escaped = true }
-        else if b == 0x22 { inString = false }
-      } else {
-        if b == 0x22 { inString = true }
-        else if b == 0x7B { depth += 1 }
-        else if b == 0x7D {
-          depth -= 1
-          if depth == 0 { return i }
-        }
-      }
-      i += 1
-    }
-    return nil
+    SwiftSourceUtilities.findMatchingDelimiter(in: text, openIndex: openIndex, open: "{", close: "}")
   }
 
   private static func selectorString(from expr: String) -> String {
@@ -1460,14 +1404,7 @@ public final class SwiftPMBackend {
     var adaptedLocal: [String: URL] = [:]
     let cacheRoot = buildRoot.deletingLastPathComponent().appendingPathComponent("AdaptedPackageCache")
     let stagingRoot = buildRoot.appendingPathComponent("AdaptedPackages")
-    let allowedModules: Set<String>
-    if platform == .wasm {
-      allowedModules = ["SwiftUI", "SwiftUIRuntime", "OSLog", "os", "CoreText", "AppKit"]
-    } else if platform == .android || platform == .harmonyos {
-      allowedModules = ["SwiftUI", "SwiftUIRuntime"]
-    } else {
-      allowedModules = PackageDependencyAdapter.crossSwiftProvidedModules
-    }
+    let allowedModules = CrossSwiftCatalog.allowedModules(for: platform, forPackageAdaptation: true)
 
     let consumerRefs = (project.remotePackages.isEmpty && project.localPackages.isEmpty)
       ? nil
@@ -1479,7 +1416,7 @@ public final class SwiftPMBackend {
         projectURL: project.projectURL,
         projectRootURL: project.projectRootURL
       )
-      let transitive = XcodeProjectLoader.discoverTransitiveRemoteDependencies(
+      let transitive = SwiftSourceUtilities.discoverTransitiveRemoteDependencies(
         in: project.localPackages,
         pins: pins
       )
@@ -1572,9 +1509,7 @@ public final class SwiftPMBackend {
     ]
 
     if platform == .wasm {
-      packageDecls.append(
-        "    .package(url: \"https://github.com/swiftwasm/JavaScriptKit.git\", exact: \"0.63.0\")"
-      )
+      packageDecls.append("    \(CrossSwiftCatalog.javaScriptKitPackageDeclaration)")
     }
 
     let needsDirectNativeAPI = platform != .wasm && platform != .android
@@ -1662,10 +1597,9 @@ public final class SwiftPMBackend {
         }
       }
 
-      let wasmAllowedModules: Set<String> = ["SwiftUI", "SwiftUIRuntime", "OSLog", "os", "CoreText", "AppKit"]
+      let allowedPlatformModules = CrossSwiftCatalog.allowedModules(for: platform)
       for mod in project.inferredCrossSwiftModules {
-        if platform == .wasm && !wasmAllowedModules.contains(mod) { continue }
-        if platform == .android && mod != "SwiftUI" && mod != "SwiftUIRuntime" { continue }
+        guard allowedPlatformModules.contains(mod) else { continue }
         if mod == "SQLite3" && platform != .windows && platform != .linux { continue }
         if target.importedModules.contains(mod)
           || (isMain && mod == "SwiftUI" && project.inferredCrossSwiftModules.contains("SwiftUI"))
@@ -1725,7 +1659,7 @@ public final class SwiftPMBackend {
         let extraLibNames = Self.resolvedLinkedLibraries(for: target)
 
         if platform == .windows {
-          var flags = ["-Xlinker", "/STACK:16777216"]
+          var flags = ["-Xlinker", "/STACK:\(CrossSwiftCatalog.defaultStackSizeBytes)"]
           if !consoleSubsystem {
             flags += ["-Xlinker", "/SUBSYSTEM:WINDOWS", "-Xlinker", "/ENTRY:mainCRTStartup"]
           }
@@ -1756,7 +1690,7 @@ public final class SwiftPMBackend {
           }
           linkerSettingLines.append("        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))])")
         } else if platform == .wasm {
-          var flags = ["-Xlinker", "-z", "-Xlinker", "stack-size=16777216"]
+          var flags = ["-Xlinker", "-z", "-Xlinker", "stack-size=\(CrossSwiftCatalog.defaultStackSizeBytes)"]
           if configuration == .release {
             flags += ["-Xlinker", "--gc-sections", "-Xlinker", "--strip-all"]
           }

@@ -4,17 +4,6 @@ import Foundation
   import CoreGraphics
   import NativeAPI
 #endif
-#if os(Windows)
-  import CAppKitWindows
-#endif
-
-internal func _crossUIKitThreadKey() -> UInt64 {
-  #if os(Windows)
-    return UInt64(cak_current_thread_id())
-  #else
-    return UInt64(UInt(bitPattern: ObjectIdentifier(Thread.current)))
-  #endif
-}
 
 // MARK: - UITraitCollection & Trait Environment
 
@@ -79,12 +68,31 @@ open class UITraitCollection: NSObject, NSCopying, @unchecked Sendable {
 
   private static let threadLock = NSLock()
   nonisolated(unsafe) private static var threadTraits: [UInt64: UITraitCollection] = [:]
-  nonisolated(unsafe) internal static var _appStyleOverride: UIUserInterfaceStyle = .unspecified
+
+  internal static var _appStyleOverride: UIUserInterfaceStyle {
+    get {
+      guard let appearance = NSAppearance._appAppearanceOverride else {
+        return .unspecified
+      }
+      return appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+    }
+    set {
+      switch newValue {
+      case .dark:
+        NSAppearance._appAppearanceOverride = NSAppearance(named: .darkAqua)
+      case .light:
+        NSAppearance._appAppearanceOverride = NSAppearance(named: .aqua)
+      case .unspecified:
+        NSAppearance._appAppearanceOverride = nil
+      }
+    }
+  }
 
   public static var systemTraitCollection: UITraitCollection {
     let style: UIUserInterfaceStyle
-    if _appStyleOverride != .unspecified {
-      style = _appStyleOverride
+    let appOverride = _appStyleOverride
+    if appOverride != .unspecified {
+      style = appOverride
     } else {
       #if !os(macOS)
         let brightness = NativeAPI.Application.shared.getSystemBrightness()
@@ -111,14 +119,14 @@ open class UITraitCollection: NSObject, NSCopying, @unchecked Sendable {
 
   public static var current: UITraitCollection {
     get {
-      let tid = _crossUIKitThreadKey()
+      let tid = _crossCurrentThreadKey()
       threadLock.lock()
       let found = threadTraits[tid]
       threadLock.unlock()
       return found ?? systemTraitCollection
     }
     set {
-      let tid = _crossUIKitThreadKey()
+      let tid = _crossCurrentThreadKey()
       threadLock.lock()
       threadTraits[tid] = newValue
       threadLock.unlock()
@@ -279,7 +287,7 @@ open class UITraitCollection: NSObject, NSCopying, @unchecked Sendable {
   }
 
   public func performAsCurrent(_ actions: () -> Void) {
-    let tid = _crossUIKitThreadKey()
+    let tid = _crossCurrentThreadKey()
     Self.threadLock.lock()
     let previous = Self.threadTraits[tid]
     Self.threadTraits[tid] = self

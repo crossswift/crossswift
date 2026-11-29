@@ -190,16 +190,8 @@ public final class LinuxDrawingBackend: RenderBackend {
   public func perform(_ commands: [RenderCommand]) {}
   public var needsRenderCommands: Bool { false }
 
-  private func findColorSchemeOverride(_ node: Element) -> ColorScheme? {
-    if let scheme = node.props.colorSchemeOverride { return scheme }
-    for child in node.children {
-      if let scheme = findColorSchemeOverride(child) { return scheme }
-    }
-    return nil
-  }
-
   private func syncWindowAppearance(_ root: Element) {
-    guard let scheme = findColorSchemeOverride(root) else { return }
+    guard let scheme = root.findColorSchemeOverride() else { return }
     let isDark = (scheme == .dark)
     guard appliedDarkMode != isDark else { return }
     appliedDarkMode = isDark
@@ -549,7 +541,7 @@ public final class LinuxDrawingBackend: RenderBackend {
       if let old = prior[node.id], old != values {
         if let animation, animation.duration > 0 {
           let origin =
-            motions[node.id].flatMap { $0.isActive(at: now) ? $0.interpolated(to: old, now: now) : nil }
+            motions[node.id].flatMap { $0.isActive(at: now) ? $0.interpolated(to: old, at: now) : nil }
             ?? old
           motions[node.id] = LinuxDrawing.Motion(from: origin, animation: animation, start: now + animation.delay)
         } else {
@@ -717,7 +709,7 @@ public final class LinuxDrawingBackend: RenderBackend {
         hostedViews[node.id] = (created.mount, created.nativeView)
       }
     }
-    LinuxDrawing.forEachOrderedChild(node) { child in
+    node.forEachOrderedChild { child in
       updateControls(child, clip: clip, background: background, allowed: allowed,
                      focus: &focus, modal: modal, inModal: inModal,
                      accessibilityLabel: accessibilityLabel, refreshContent: refreshContent,
@@ -940,12 +932,7 @@ private final class Activation {
   }
 
   func updateContent(_ node: Element) {
-    func label(_ element: Element) -> String {
-      if !element.props.accessibilityLabel.isEmpty { return element.props.accessibilityLabel }
-      if !element.props.text.isEmpty { return element.props.text }
-      return element.children.map(label).filter { !$0.isEmpty }.joined(separator: " ")
-    }
-    let label = label(node)
+    let label = node.resolvedAccessibilityLabel
     if name != label {
       name = label
       atk_object_set_name(gtk_widget_get_accessible(widget), label)

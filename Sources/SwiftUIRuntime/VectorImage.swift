@@ -40,7 +40,7 @@ public struct VectorImage {
     self.layers = layers
     self.strokeWidth = strokeWidth
   }
-  private static let lock = NSLock()
+  private static let lock = NSRecursiveLock()
   nonisolated(unsafe) package static var cache: [String: VectorImage] = [:]
   nonisolated(unsafe) package static var symbolDefinitions: [String: (viewBox: CGRect, strokeWidth: Double, paths: [String])] = [:]
 
@@ -50,7 +50,9 @@ public struct VectorImage {
     strokeWidth: Double = 2.0,
     paths: [String]
   ) {
+    lock.lock()
     symbolDefinitions[name] = (viewBox, strokeWidth, paths)
+    lock.unlock()
   }
 
   private static func strippedSymbolVariant(_ name: String) -> String {
@@ -103,59 +105,48 @@ public struct VectorImage {
       return image
     }
     guard let source = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
-    func attribute(_ name: String, in fragment: String) -> String? {
-      let pattern = "(?:^|\\s)" + name + "\\s*=\\s*[\"']([^\"']*)[\"']"
-      guard let regex = try? NSRegularExpression(pattern: pattern),
-            let match = regex.firstMatch(in: fragment, range: NSRange(fragment.startIndex..., in: fragment)),
-            let range = Range(match.range(at: 1), in: fragment)
-      else { return nil }
-      return String(fragment[range])
-    }
     let box =
-      attribute("viewBox", in: source)?.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap {
+      svgAttribute("viewBox", in: source)?.split(whereSeparator: { $0 == " " || $0 == "," }).compactMap {
         Double($0)
       } ?? []
     guard box.count == 4, box[2] > 0, box[3] > 0 else { return nil }
 
     let svgTag: String = {
-      guard let regex = try? NSRegularExpression(pattern: "<svg\\b[^>]*>"),
-            let match = regex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
+      guard let match = svgTagRegex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
             let range = Range(match.range, in: source)
       else { return "" }
       return String(source[range])
     }()
-    let defaultFillAttr = attribute("fill", in: svgTag)
+    let defaultFillAttr = svgAttribute("fill", in: svgTag)
 
     var layers: [VectorLayer] = []
-    if let pathRegex = try? NSRegularExpression(pattern: "<path\\b[^>]*/?>") {
-      let matches = pathRegex.matches(in: source, range: NSRange(source.startIndex..., in: source))
-      for match in matches {
-        guard let range = Range(match.range, in: source) else { continue }
-        let tag = String(source[range])
-        guard let d = attribute("d", in: tag) else { continue }
-        let fillAttr = attribute("fill", in: tag) ?? defaultFillAttr
-        let fillColor: Color?
-        if let fillAttr {
-          fillColor = parseSVGColor(fillAttr)
-        } else {
-          // SVG default fill is black when omitted.
-          fillColor = .black
-        }
-        let strokeAttr = attribute("stroke", in: tag)
-        let strokeColor = strokeAttr.flatMap(parseSVGColor)
-        let strokeW: Double
-        if strokeColor != nil {
-          strokeW = attribute("stroke-width", in: tag).flatMap(Double.init) ?? 1.0
-        } else {
-          strokeW = 0
-        }
-        layers.append(VectorLayer(
-          path: parse(d),
-          fill: fillColor,
-          stroke: strokeColor,
-          strokeWidth: strokeW
-        ))
+    let matches = pathTagRegex.matches(in: source, range: NSRange(source.startIndex..., in: source))
+    for match in matches {
+      guard let range = Range(match.range, in: source) else { continue }
+      let tag = String(source[range])
+      guard let d = svgAttribute("d", in: tag) else { continue }
+      let fillAttr = svgAttribute("fill", in: tag) ?? defaultFillAttr
+      let fillColor: Color?
+      if let fillAttr {
+        fillColor = parseSVGColor(fillAttr)
+      } else {
+        // SVG default fill is black when omitted.
+        fillColor = .black
       }
+      let strokeAttr = svgAttribute("stroke", in: tag)
+      let strokeColor = strokeAttr.flatMap(parseSVGColor)
+      let strokeW: Double
+      if strokeColor != nil {
+        strokeW = svgAttribute("stroke-width", in: tag).flatMap(Double.init) ?? 1.0
+      } else {
+        strokeW = 0
+      }
+      layers.append(VectorLayer(
+        path: parse(d),
+        fill: fillColor,
+        stroke: strokeColor,
+        strokeWidth: strokeW
+      ))
     }
 
     let image = VectorImage(
@@ -167,6 +158,28 @@ public struct VectorImage {
     cache[file] = image
     lock.unlock()
     return image
+  }
+
+  private static let svgTagRegex = try! NSRegularExpression(pattern: "<svg\\b[^>]*>")
+  private static let pathTagRegex = try! NSRegularExpression(pattern: "<path\\b[^>]*/?>")
+  private static let pathTokenRegex = try! NSRegularExpression(
+    pattern: "[a-zA-Z]|[-+]?(?:[0-9]*[.])?[0-9]+(?:[eE][-+]?[0-9]+)?"
+  )
+  private static let attrRegexByName: [String: NSRegularExpression] = [
+    "viewBox": try! NSRegularExpression(pattern: "(?:^|\\s)viewBox\\s*=\\s*[\"']([^\"']*)[\"']"),
+    "fill": try! NSRegularExpression(pattern: "(?:^|\\s)fill\\s*=\\s*[\"']([^\"']*)[\"']"),
+    "d": try! NSRegularExpression(pattern: "(?:^|\\s)d\\s*=\\s*[\"']([^\"']*)[\"']"),
+    "stroke": try! NSRegularExpression(pattern: "(?:^|\\s)stroke\\s*=\\s*[\"']([^\"']*)[\"']"),
+    "stroke-width": try! NSRegularExpression(pattern: "(?:^|\\s)stroke-width\\s*=\\s*[\"']([^\"']*)[\"']"),
+  ]
+
+  private static func svgAttribute(_ name: String, in fragment: String) -> String? {
+    guard let regex = attrRegexByName[name]
+      ?? (try? NSRegularExpression(pattern: "(?:^|\\s)" + name + "\\s*=\\s*[\"']([^\"']*)[\"']")),
+      let match = regex.firstMatch(in: fragment, range: NSRange(fragment.startIndex..., in: fragment)),
+      let range = Range(match.range(at: 1), in: fragment)
+    else { return nil }
+    return String(fragment[range])
   }
 
   private static func parseSVGColor(_ raw: String) -> Color? {
@@ -206,9 +219,7 @@ public struct VectorImage {
   }
 
   private static func parse(_ source: String) -> Path {
-    let regex = try! NSRegularExpression(
-      pattern: "[a-zA-Z]|[-+]?(?:[0-9]*[.])?[0-9]+(?:[eE][-+]?[0-9]+)?")
-    let tokens = regex.matches(in: source, range: NSRange(source.startIndex..., in: source)).map {
+    let tokens = pathTokenRegex.matches(in: source, range: NSRange(source.startIndex..., in: source)).map {
       String(source[Range($0.range, in: source)!])
     }
     var i = 0

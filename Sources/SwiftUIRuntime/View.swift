@@ -146,7 +146,7 @@ private struct ViewTypeTraits {
 public struct AnyView: View {
   public typealias Body = Never
 
-  nonisolated private let builder: @MainActor (ViewPath) -> Element
+  nonisolated(unsafe) private let builder: @MainActor (ViewPath) -> Element
 
   nonisolated public init<V: View>(_ view: V) {
     self.builder = { path in _render(view, path: path) }

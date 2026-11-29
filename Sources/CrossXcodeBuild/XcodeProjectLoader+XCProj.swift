@@ -18,6 +18,59 @@ extension XcodeProjectLoader {
     let globalExcludedPaths: Set<String>
   }
 
+  internal func inspectXCProjMetadata(
+    projectURL: URL,
+    projectName: String,
+    xcprojURL: URL
+  ) throws -> XcodeProjectMetadata {
+    let rawRoot = try XCProjParser.parse(fileAt: xcprojURL)
+    guard let root = rawRoot as? [String: Any] else {
+      throw XcodeProjectLoaderError.invalidProjectStructure("Expected root object in project.xcproj")
+    }
+
+    let rawTargets = (root["targets"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    let targetNames = rawTargets.compactMap { $0["name"] as? String }
+
+    var configurations: [String] = []
+    if let rawConfigs = root["configurations"] as? [Any] {
+      for entry in rawConfigs {
+        if let name = entry as? String, !name.isEmpty, !configurations.contains(name) {
+          configurations.append(name)
+        } else if let dict = entry as? [String: Any],
+                  let name = dict["name"] as? String,
+                  !name.isEmpty,
+                  !configurations.contains(name)
+        {
+          configurations.append(name)
+        }
+      }
+    }
+    if configurations.isEmpty {
+      configurations = ["Debug", "Release"]
+    }
+
+    let defaultConfigName: String
+    if let def = root["default-configuration"] as? String, !def.isEmpty {
+      defaultConfigName = def
+    } else if let def = root["defaultConfiguration"] as? String, !def.isEmpty {
+      defaultConfigName = def
+    } else {
+      defaultConfigName = configurations.contains("Release") ? "Release" : (configurations.first ?? "Release")
+    }
+
+    let discoveredSchemes = Self.discoverSchemeNames(in: projectURL)
+    let schemes = discoveredSchemes.isEmpty ? targetNames : discoveredSchemes
+
+    return XcodeProjectMetadata(
+      name: projectName,
+      projectURL: projectURL,
+      configurations: configurations,
+      targets: targetNames,
+      schemes: schemes,
+      defaultConfigurationName: defaultConfigName
+    )
+  }
+
   internal func loadXCProj(
     projectURL: URL,
     projectRootURL: URL,
@@ -768,212 +821,4 @@ extension XcodeProjectLoader {
     )
   }
 
-  // MARK: - Transitive Local Package Dependency Scanner
-
-  /// Scans local SwiftPM packages' `Package.swift` manifests (recursively across literal
-  /// relative local dependencies) to discover transitive remote `.package(url: ...)`
-  /// declarations and `.product(name: ..., package: ...)` product mappings.
-  internal static func discoverTransitiveRemoteDependencies(
-    in localPackages: [LocalPackageDependency],
-    pins: [PackageResolvedPin] = []
-  ) -> TransitiveRemoteDiscovery {
-    var visitedDirs = Set<String>()
-    var remotesByNormalizedURL: [String: RemotePackageDependency] = [:]
-    var productToPackageKey: [String: String] = [:]
-
-    func scanPackage(at packageRoot: URL, accumulatedPins: [PackageResolvedPin]) {
-      let stdPath = packageRoot.standardizedFileURL.path
-      guard visitedDirs.insert(stdPath).inserted else { return }
-
-      let manifestURL = packageRoot.appendingPathComponent("Package.swift")
-      guard let rawManifest = try? String(contentsOf: manifestURL, encoding: .utf8) else { return }
-
-      var effectivePins = accumulatedPins
-      let localResolved = packageRoot.appendingPathComponent("Package.resolved")
-      if FileManager.default.fileExists(atPath: localResolved.path) {
-        effectivePins.append(
-          contentsOf: loadPackageResolvedPins(projectURL: packageRoot, projectRootURL: packageRoot)
-        )
-      }
-
-      let manifest = stripSwiftCommentsPreservingStrings(rawManifest)
-      let packageCalls = extractParenthesizedCalls(marker: ".package(", in: manifest)
-      for call in packageCalls {
-        if let url = extractFirstRegexGroup(#"\burl\s*:\s*"([^"]+)""#, in: call) {
-          let normURL = normalizeGitURL(url)
-          let explicitName = extractFirstRegexGroup(#"\bname\s*:\s*"([^"]+)""#, in: call)
-          let urlSlug = packageNameFromURL(url)
-          let pkgName = explicitName ?? urlSlug
-          let requirement = parseSwiftPMRequirement(from: call)
-          let pin = effectivePins.first(where: {
-            normalizeGitURL($0.location) == normURL
-              || $0.identity == urlSlug.lowercased()
-              || $0.identity == pkgName.lowercased()
-          })
-          if remotesByNormalizedURL[normURL] == nil {
-            remotesByNormalizedURL[normURL] = RemotePackageDependency(
-              id: "transitive:\(urlSlug.lowercased())",
-              repositoryURL: url,
-              packageName: urlSlug,
-              requirement: requirement,
-              pinnedRevision: pin?.revision,
-              pinnedVersion: pin?.version
-            )
-          }
-        } else if let relPath = extractFirstRegexGroup(#"\bpath\s*:\s*"([^"]+)""#, in: call),
-                  !relPath.isEmpty,
-                  !relPath.contains("\\(")
-        {
-          let childDir = URL(fileURLWithPath: relPath, relativeTo: packageRoot).standardizedFileURL
-          if FileManager.default.fileExists(atPath: childDir.appendingPathComponent("Package.swift").path) {
-            scanPackage(at: childDir, accumulatedPins: effectivePins)
-          }
-        }
-      }
-
-      let productCalls = extractParenthesizedCalls(marker: ".product(", in: manifest)
-      for call in productCalls {
-        guard let prodName = extractFirstRegexGroup(#"\bname\s*:\s*"([^"]+)""#, in: call),
-              let pkgRef = extractFirstRegexGroup(#"\bpackage\s*:\s*"([^"]+)""#, in: call),
-              !prodName.isEmpty,
-              !pkgRef.isEmpty
-        else {
-          continue
-        }
-        if productToPackageKey[prodName] == nil {
-          productToPackageKey[prodName] = pkgRef.lowercased()
-        }
-      }
-    }
-
-    for local in localPackages {
-      scanPackage(at: local.path, accumulatedPins: pins)
-    }
-
-    return TransitiveRemoteDiscovery(
-      remotes: Array(remotesByNormalizedURL.values).sorted { $0.packageName < $1.packageName },
-      productToPackageKey: productToPackageKey
-    )
-  }
-
-  private static func parseSwiftPMRequirement(from packageCall: String) -> PackageRequirement {
-    if let rev = extractFirstRegexGroup(#"\brevision\s*:\s*"([^"]+)""#, in: packageCall) {
-      return .revision(rev)
-    }
-    if let branch = extractFirstRegexGroup(#"\bbranch\s*:\s*"([^"]+)""#, in: packageCall) {
-      return .branch(branch)
-    }
-    if let exact = extractFirstRegexGroup(#"\bexact\s*:\s*"([^"]+)""#, in: packageCall) {
-      return .exact(exact)
-    }
-    if let upMinor = extractFirstRegexGroup(#"\.upToNextMinor\s*\(\s*from\s*:\s*"([^"]+)""#, in: packageCall) {
-      return .upToNextMinor(upMinor)
-    }
-    if let from = extractFirstRegexGroup(#"\bfrom\s*:\s*"([^"]+)""#, in: packageCall) {
-      return .upToNextMajor(from)
-    }
-    if let regex = try? NSRegularExpression(pattern: #""([^"]+)"\s*\.\.<\s*"([^"]+)""#),
-       let match = regex.firstMatch(in: packageCall, range: NSRange(packageCall.startIndex..., in: packageCall)),
-       let r1 = Range(match.range(at: 1), in: packageCall),
-       let r2 = Range(match.range(at: 2), in: packageCall)
-    {
-      return .range(from: String(packageCall[r1]), to: String(packageCall[r2]))
-    }
-    return .upToNextMajor("1.0.0")
-  }
-
-  private static func stripSwiftCommentsPreservingStrings(_ text: String) -> String {
-    let chars = Array(text)
-    let count = chars.count
-    var out = ""
-    out.reserveCapacity(count)
-    var i = 0
-    while i < count {
-      if chars[i] == "\"" {
-        let start = i
-        i += 1
-        while i < count {
-          if chars[i] == "\\" { i += 2; continue }
-          if chars[i] == "\"" { i += 1; break }
-          i += 1
-        }
-        out.append(contentsOf: chars[start..<min(i, count)])
-        continue
-      }
-      if i + 1 < count && chars[i] == "/" && chars[i + 1] == "/" {
-        i += 2
-        while i < count && !chars[i].isNewline { i += 1 }
-        continue
-      }
-      if i + 1 < count && chars[i] == "/" && chars[i + 1] == "*" {
-        i += 2
-        while i + 1 < count && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
-        i = min(count, i + 2)
-        continue
-      }
-      out.append(chars[i])
-      i += 1
-    }
-    return out
-  }
-
-  private static func extractParenthesizedCalls(marker: String, in text: String) -> [String] {
-    let chars = Array(text)
-    let markerChars = Array(marker)
-    let count = chars.count
-    var results: [String] = []
-    var i = 0
-
-    func matchesMarker(at idx: Int) -> Bool {
-      guard idx + markerChars.count <= count else { return false }
-      for k in 0..<markerChars.count where chars[idx + k] != markerChars[k] { return false }
-      return true
-    }
-
-    while i < count {
-      if chars[i] == "\"" {
-        i += 1
-        while i < count {
-          if chars[i] == "\\" { i += 2; continue }
-          if chars[i] == "\"" { i += 1; break }
-          i += 1
-        }
-        continue
-      }
-      if matchesMarker(at: i) {
-        let start = i
-        var j = i + markerChars.count
-        var depth = 1
-        while j < count && depth > 0 {
-          if chars[j] == "\"" {
-            j += 1
-            while j < count {
-              if chars[j] == "\\" { j += 2; continue }
-              if chars[j] == "\"" { j += 1; break }
-              j += 1
-            }
-            continue
-          }
-          if chars[j] == "(" { depth += 1 }
-          else if chars[j] == ")" { depth -= 1 }
-          j += 1
-        }
-        results.append(String(chars[start..<j]))
-        i = j
-        continue
-      }
-      i += 1
-    }
-    return results
-  }
-
-  private static func extractFirstRegexGroup(_ pattern: String, in text: String) -> String? {
-    guard let regex = try? NSRegularExpression(pattern: pattern),
-          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-          let range = Range(match.range(at: 1), in: text)
-    else {
-      return nil
-    }
-    return String(text[range])
-  }
 }

@@ -447,4 +447,104 @@ final class CrossAppKitTests: XCTestCase {
       XCTAssertTrue(parent.isKeyWindow)
     }
   }
+
+  func testNSLayoutConstraintPrunesOrphanedActiveConstraintsOnItemDealloc() {
+    weak var weakConstraint: CrossAppKit.NSLayoutConstraint?
+    do {
+      let view = NSObject()
+      let constraint = CrossAppKit.NSLayoutConstraint(
+        item: view,
+        attribute: .width,
+        relatedBy: .equal,
+        toItem: nil,
+        attribute: .notAnAttribute,
+        multiplier: 1,
+        constant: 120
+      )
+      CrossAppKit.NSLayoutConstraint.activate([constraint])
+      weakConstraint = constraint
+      XCTAssertTrue(CrossAppKit.NSLayoutConstraint._allActiveConstraints.contains { $0 === constraint })
+    }
+    XCTAssertFalse(CrossAppKit.NSLayoutConstraint._allActiveConstraints.contains { $0 === weakConstraint })
+    XCTAssertNil(weakConstraint, "Orphaned active constraints must be pruned and released once their items deallocate")
+  }
+
+  func testNSImageParsesPNGHeaderDimensionsAndNormalizesExtensions() {
+    var png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+    png.append(contentsOf: [0x00, 0x00, 0x00, 0x0D]) // IHDR length
+    png.append(contentsOf: [0x49, 0x48, 0x44, 0x52]) // "IHDR"
+    png.append(contentsOf: [0x00, 0x00, 0x00, 123])  // width = 123
+    png.append(contentsOf: [0x00, 0x00, 0x00, 45])   // height = 45
+
+    let image = CrossAppKit.NSImage(data: png)
+    XCTAssertNotNil(image)
+    XCTAssertEqual(image?.size.width, 123)
+    XCTAssertEqual(image?.size.height, 45)
+    XCTAssertEqual(image?.representations.first?.pixelsWide, 123)
+    XCTAssertEqual(image?.representations.first?.pixelsHigh, 45)
+
+    XCTAssertEqual(
+      _crossNormalizeDialogFileExtensions([" .PNG ", "png", "  ", "*", "JPEG"], allowWildcard: true),
+      [".png", "*", ".jpeg"]
+    )
+    XCTAssertEqual(
+      _crossNormalizeDialogFileExtensions([" .PNG ", "png", "TXT"]),
+      [".png", ".txt"]
+    )
+  }
+
+  func testNSEventMonitorSnapshotAllowsSelfRemovalDuringDispatch() {
+    var secondCalled = false
+    nonisolated(unsafe) var firstToken: Any?
+    firstToken = CrossAppKit.NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+      if let token = firstToken {
+        CrossAppKit.NSEvent.removeMonitor(token)
+      }
+      return ev
+    }
+    let secondToken = CrossAppKit.NSEvent.addLocalMonitorForEvents(matching: .keyDown) { ev in
+      secondCalled = true
+      return ev
+    }
+    defer {
+      if let secondToken { CrossAppKit.NSEvent.removeMonitor(secondToken) }
+    }
+
+    let event = CrossAppKit.NSEvent.keyEvent(
+      with: .keyDown,
+      location: .zero,
+      modifierFlags: [],
+      timestamp: 0,
+      windowNumber: 0,
+      context: nil,
+      characters: "a",
+      charactersIgnoringModifiers: "a",
+      isARepeat: false,
+      keyCode: 0
+    )!
+    _ = CrossAppKit.NSEvent.dispatchLocalMonitors(event)
+    XCTAssertTrue(secondCalled)
+  }
+
+  func testCATransactionAndNSGraphicsContextAreThreadLocal() {
+    XCTAssertFalse(CrossAppKit.CATransaction.disableActions())
+    let mainContext = CrossAppKit.NSGraphicsContext.current
+
+    let expectation = expectation(description: "background thread isolation")
+    DispatchQueue.global().async {
+      CrossAppKit.CATransaction.begin()
+      CrossAppKit.CATransaction.setDisableActions(true)
+      let bgContext = CrossAppKit.NSGraphicsContext()
+      CrossAppKit.NSGraphicsContext.current = bgContext
+      XCTAssertTrue(CrossAppKit.CATransaction.disableActions())
+      XCTAssertTrue(CrossAppKit.NSGraphicsContext.current === bgContext)
+      CrossAppKit.CATransaction.commit()
+      CrossAppKit.NSGraphicsContext.current = nil
+      expectation.fulfill()
+    }
+    wait(for: [expectation], timeout: 2.0)
+
+    XCTAssertFalse(CrossAppKit.CATransaction.disableActions())
+    XCTAssertTrue(CrossAppKit.NSGraphicsContext.current === mainContext)
+  }
 }

@@ -281,11 +281,7 @@ extension View {
     FontTransform(content: self) { $0.weight(weight ?? .regular) }
   }
   public func monospacedDigit() -> some View {
-    FontTransform(content: self) {
-      var font = $0
-      font.family = "Consolas"
-      return font
-    }
+    FontTransform(content: self) { $0.monospacedDigit() }
   }
   public func underline(_ active: Bool = true, color: Color? = nil) -> some View {
     TransformView(content: self) { $0.props.underline = active }

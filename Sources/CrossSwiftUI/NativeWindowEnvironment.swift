@@ -32,11 +32,7 @@ extension EnvironmentValues {
         if let window {
           _ = dialog.setParentWindow(window)
         }
-        let dotted = allowedExtensions.compactMap { ext -> String? in
-          let clean = ext.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
-          if clean == "*" { return "*" }
-          return clean.isEmpty ? nil : ".\(clean.lowercased())"
-        }
+        let dotted = _crossNormalizeDialogFileExtensions(allowedExtensions, allowWildcard: true)
         if !dotted.isEmpty {
           _ = dialog.setFileTypes(dotted)
         }
@@ -75,5 +71,22 @@ extension EnvironmentValues {
       }
     )
     return values
+  }
+}
+
+extension SwiftUIRuntime.Color {
+  var nativeColor: NativeAPI.Color {
+    NativeAPI.Color.fromRgba(
+      UInt8(clamping: Int((red * 255).rounded())),
+      green: UInt8(clamping: Int((green * 255).rounded())),
+      blue: UInt8(clamping: Int((blue * 255).rounded())),
+      alpha: UInt8(clamping: Int((opacity * 255).rounded()))
+    )
+  }
+}
+
+extension SwiftUIRuntime.EdgeInsets {
+  var nativeInsets: NativeAPI.EdgeInsets {
+    NativeAPI.EdgeInsets(top: top, right: trailing, bottom: bottom, left: leading)
   }
 }

@@ -57,6 +57,40 @@ public enum ProcessRunner {
     )
   }
 
+  @discardableResult
+  public static func runChecked(
+    executable: URL,
+    arguments: [String],
+    workingDirectory: URL? = nil,
+    environmentOverrides: [String: String] = [:],
+    logFile: URL? = nil,
+    echoOutput: Bool = false,
+    onOutput: (@Sendable (Data, Bool) -> Void)? = nil,
+    commandDescription: String? = nil
+  ) throws -> ProcessResult {
+    let result = try run(
+      executable: executable,
+      arguments: arguments,
+      workingDirectory: workingDirectory,
+      environmentOverrides: environmentOverrides,
+      logFile: logFile,
+      echoOutput: echoOutput,
+      onOutput: onOutput
+    )
+    guard result.exitCode == 0 else {
+      let cmd = commandDescription ?? ([executable.path] + arguments).joined(separator: " ")
+      let output = result.stderr.isEmpty
+        ? result.stdout
+        : (result.stdout.isEmpty ? result.stderr : result.stdout + "\n" + result.stderr)
+      throw ProcessRunnerError.commandFailed(
+        command: cmd,
+        exitCode: result.exitCode,
+        output: output
+      )
+    }
+    return result
+  }
+
   internal static func runImpl(
     executable: URL,
     arguments: [String],
@@ -134,14 +168,13 @@ public enum ProcessRunner {
         defer { lock.unlock() }
         guard !finished else { return }
         lastActivity = Date()
-        if isStderr {
-          stderr.append(chunk)
-        } else {
-          stdout.append(chunk)
-        }
         if let logHandle {
           combined.append(chunk)
           try? logHandle.write(contentsOf: chunk)
+        } else if isStderr {
+          stderr.append(chunk)
+        } else {
+          stdout.append(chunk)
         }
         if echoOutput {
           let target = isStderr ? FileHandle.standardError : FileHandle.standardOutput

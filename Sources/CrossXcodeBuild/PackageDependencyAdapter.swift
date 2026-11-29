@@ -17,56 +17,7 @@ import Foundation
 /// need neither patch are left untouched.
 public enum PackageDependencyAdapter {
   /// Modules provided by CrossSwiftUI that Apple packages import implicitly from the SDK.
-  public static let crossSwiftProvidedModules: Set<String> = [
-    "SwiftUI",
-    "AppKit",
-    "UIKit",
-    "Cocoa",
-    "QuartzCore",
-    "CoreGraphics",
-    "Combine",
-    "CryptoKit",
-    "UniformTypeIdentifiers",
-    "OSLog",
-    "os",
-    "CoreText",
-    "PDFKit",
-    "CoreFoundation",
-    "Carbon",
-    "ApplicationServices",
-    "ServiceManagement",
-    "ImageIO",
-    "QuickLookThumbnailing",
-    "QuickLookUI",
-    "AVFoundation",
-    "AVKit",
-    "AudioToolbox",
-    "CoreAudio",
-    "CoreMedia",
-    "CoreServices",
-    "CloudKit",
-    "EventKit",
-    "ColorSync",
-    "CommonCrypto",
-    "Compression",
-    "JavaScriptCore",
-    "Translation",
-    "Network",
-    "Security",
-    "SystemConfiguration",
-    "AuthenticationServices",
-    "IOKit",
-    "Accelerate",
-    "NaturalLanguage",
-    "FoundationModels",
-    "AppleArchive",
-    "Sparkle",
-    "Vision",
-    "StoreKit",
-    "UserNotifications",
-    "AppIntents",
-    "SwiftData",
-  ]
+  public static let crossSwiftProvidedModules: Set<String> = CrossSwiftCatalog.adapterProvidedModules
 
   /// Consumer-side symbol and string-literal references collected from the app
   /// targets and local packages, used to generically tree-shake oversized `*.xcassets`
@@ -102,22 +53,16 @@ public enum PackageDependencyAdapter {
       additionalDirectories: [URL] = []
     ) -> ConsumerReferences {
       var allFiles = swiftFiles
-      let fm = FileManager.default
       for dir in additionalDirectories {
-        guard let enumerator = fm.enumerator(
-          at: dir,
-          includingPropertiesForKeys: [.isDirectoryKey],
-          options: [.skipsHiddenFiles]
-        ) else { continue }
-        for case let fileURL as URL in enumerator {
+        DirectoryWalker.walk(at: dir, skipsHiddenFiles: true) { fileURL, _ in
           let name = fileURL.lastPathComponent
           if name == ".build" || name == ".git" || name == "node_modules" || name.lowercased().hasSuffix(".xcassets") {
-            enumerator.skipDescendants()
-            continue
+            return .skipDescendants
           }
           if fileURL.pathExtension.lowercased() == "swift" {
             allFiles.append(fileURL)
           }
+          return .descend
         }
       }
 
@@ -329,7 +274,7 @@ public enum PackageDependencyAdapter {
     if inspection.targets.contains(where: { $0.importsJavaScriptKit }) && !updated.contains("JavaScriptKit") {
       updated = injectTopLevelPackageDependency(
         updated,
-        packageDecl: ".package(url: \"https://github.com/swiftwasm/JavaScriptKit.git\", exact: \"0.63.0\")"
+        packageDecl: CrossSwiftCatalog.javaScriptKitPackageDeclaration
       )
     }
 
@@ -389,13 +334,12 @@ public enum PackageDependencyAdapter {
     var files: [String] = []
     for target in targets {
       let directory = root.appendingPathComponent(target.relativePath)
-      guard let entries = FileManager.default.enumerator(at: directory, includingPropertiesForKeys: nil,
-                                                         options: [.skipsHiddenFiles]) else { continue }
-      for case let file as URL in entries {
-        if file.pathExtension == "xcassets" { entries.skipDescendants() }
-        if file.pathExtension != "swift" { continue }
+      try DirectoryWalker.walk(at: directory, skipsHiddenFiles: true) { file, _ in
+        if file.pathExtension == "xcassets" { return .skipDescendants }
+        if file.pathExtension != "swift" { return .descend }
         let text = try String(contentsOf: file, encoding: .utf8)
         files.append("\(file.path):\(ProcessRunner.fnv1aHex(text))")
+        return .descend
       }
     }
     return ProcessRunner.fnv1aHex(files.sorted().joined(separator: "\n"))
@@ -753,22 +697,14 @@ public enum PackageDependencyAdapter {
     let members = consumerReferences.memberIdentifiers
     guard !members.isEmpty else { return candidates }
 
-    let fm = FileManager.default
-    guard let enumerator = fm.enumerator(
-      at: targetDir,
-      includingPropertiesForKeys: [.isDirectoryKey],
-      options: [.skipsHiddenFiles]
-    ) else { return candidates }
-
-    for case let fileURL as URL in enumerator {
+    DirectoryWalker.walk(at: targetDir, skipsHiddenFiles: true) { fileURL, _ in
       let name = fileURL.lastPathComponent
       if name.lowercased().hasSuffix(".xcassets") || name == ".build" || name == ".git" {
-        enumerator.skipDescendants()
-        continue
+        return .skipDescendants
       }
       guard fileURL.pathExtension.lowercased() == "swift",
             let text = try? String(contentsOf: fileURL, encoding: .utf8)
-      else { continue }
+      else { return .descend }
 
       text.enumerateLines { line, _ in
         guard line.contains("case "), line.contains("\"") else { return }
@@ -789,6 +725,7 @@ public enum PackageDependencyAdapter {
           candidates.insert(value)
         }
       }
+      return .descend
     }
 
     return candidates
@@ -970,33 +907,31 @@ public enum PackageDependencyAdapter {
   /// internal references (such as `#Preview` blocks) are preserved when pruning an
   /// oversized generated asset enum file in the same target.
   private static func scanSmallSiblingMemberReferences(in targetDir: URL) -> Set<String> {
-    let fm = FileManager.default
-    guard let enumerator = fm.enumerator(
-      at: targetDir,
-      includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
-      options: [.skipsHiddenFiles]
-    ) else { return [] }
     guard let regex = try? NSRegularExpression(pattern: "\\.([A-Za-z_][A-Za-z0-9_]*)\\b") else {
       return []
     }
     var members = Set<String>()
-    for case let url as URL in enumerator {
+    DirectoryWalker.walk(
+      at: targetDir,
+      skipsHiddenFiles: true,
+      includingPropertiesForKeys: [.fileSizeKey]
+    ) { url, _ in
       let name = url.lastPathComponent
       if name.lowercased().hasSuffix(".xcassets") || name == ".build" || name == ".git" {
-        enumerator.skipDescendants()
-        continue
+        return .skipDescendants
       }
-      guard url.pathExtension.lowercased() == "swift" else { continue }
+      guard url.pathExtension.lowercased() == "swift" else { return .descend }
       if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 100_000 {
-        continue
+        return .descend
       }
-      guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+      guard let text = try? String(contentsOf: url, encoding: .utf8) else { return .descend }
       let range = NSRange(text.startIndex..., in: text)
       for m in regex.matches(in: text, range: range) {
         if let r = Range(m.range(at: 1), in: text) {
           members.insert(String(text[r]))
         }
       }
+      return .descend
     }
     return members
   }
@@ -1042,23 +977,19 @@ public enum PackageDependencyAdapter {
   }
 
   private static func directoryContainsSwiftFiles(_ dir: URL) -> Bool {
-    let fm = FileManager.default
-    guard let enumerator = fm.enumerator(
-      at: dir,
-      includingPropertiesForKeys: [.isDirectoryKey],
-      options: [.skipsHiddenFiles]
-    ) else { return false }
-    for case let url as URL in enumerator {
+    var found = false
+    DirectoryWalker.walk(at: dir, skipsHiddenFiles: true) { url, _ in
       let name = url.lastPathComponent
       if name.lowercased().hasSuffix(".xcassets") || name == ".build" || name == ".git" {
-        enumerator.skipDescendants()
-        continue
+        return .skipDescendants
       }
       if url.pathExtension.lowercased() == "swift" {
-        return true
+        found = true
+        return .stop
       }
+      return .descend
     }
-    return false
+    return found
   }
 
   private static func stripObjCAttributes(_ source: String) -> String {
@@ -1286,42 +1217,10 @@ public enum PackageDependencyAdapter {
   private static func findMatchingDelimiter(
     in text: String,
     openIndex: Int,
-    open: UInt16,
-    close: UInt16
-  ) -> Int? {
-    let units = Array(text.utf16)
-    guard openIndex < units.count, units[openIndex] == open else { return nil }
-    var depth = 0
-    var inString = false
-    var escaped = false
-    var i = openIndex
-    while i < units.count {
-      let b = units[i]
-      if inString {
-        if escaped { escaped = false }
-        else if b == 0x5C { escaped = true }
-        else if b == 0x22 { inString = false }
-      } else {
-        if b == 0x22 { inString = true }
-        else if b == open { depth += 1 }
-        else if b == close {
-          depth -= 1
-          if depth == 0 { return i }
-        }
-      }
-      i += 1
-    }
-    return nil
-  }
-
-  private static func findMatchingDelimiter(
-    in text: String,
-    openIndex: Int,
     open: Character,
     close: Character
   ) -> Int? {
-    guard let o = open.asciiValue, let c = close.asciiValue else { return nil }
-    return findMatchingDelimiter(in: text, openIndex: openIndex, open: UInt16(o), close: UInt16(c))
+    SwiftSourceUtilities.findMatchingDelimiter(in: text, openIndex: openIndex, open: open, close: close)
   }
 
   private static func scanSwiftSources(
@@ -1334,13 +1233,6 @@ public enum PackageDependencyAdapter {
     hasCrossPlatformRewrites: Bool,
     hasCrossPlatformDarwinGuard: Bool
   ) {
-    let fm = FileManager.default
-    guard let enumerator = fm.enumerator(
-      at: directory,
-      includingPropertiesForKeys: [.isDirectoryKey],
-      options: [.skipsHiddenFiles]
-    ) else { return ([], [], false, false, false, false) }
-
     guard let importRegex = try? NSRegularExpression(
       pattern: "^\\s*(?:@\\w+\\s+)*import\\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\\s+)?([A-Za-z_][A-Za-z0-9_]*)"
     ) else { return ([], [], false, false, false, false) }
@@ -1352,15 +1244,14 @@ public enum PackageDependencyAdapter {
     var hasRedundantCTFont = false
     var hasCrossPlatformRewrites = false
     var hasCrossPlatformDarwinGuard = false
-    for case let fileURL as URL in enumerator {
+    DirectoryWalker.walk(at: directory, skipsHiddenFiles: true) { fileURL, _ in
       let name = fileURL.lastPathComponent
       if name.lowercased().hasSuffix(".xcassets") || name == ".build" || name == ".git" {
-        enumerator.skipDescendants()
-        continue
+        return .skipDescendants
       }
       guard fileURL.pathExtension.lowercased() == "swift",
             let text = try? String(contentsOf: fileURL, encoding: .utf8)
-      else { continue }
+      else { return .descend }
       var condDepth = 0
       text.enumerateLines { line, _ in
         let trimmed = line.trimmingCharacters(in: .whitespaces)
@@ -1410,21 +1301,15 @@ public enum PackageDependencyAdapter {
           hasCrossPlatformDarwinGuard = true
         }
       }
+      return .descend
     }
     return (modules, unconditionalModules, hasObjC, hasRedundantCTFont, hasCrossPlatformRewrites, hasCrossPlatformDarwinGuard)
   }
 
   private static func findAssetCatalogs(in targetDir: URL) -> [String] {
-    let fm = FileManager.default
-    guard let enumerator = fm.enumerator(
-      at: targetDir,
-      includingPropertiesForKeys: [.isDirectoryKey],
-      options: [.skipsHiddenFiles]
-    ) else { return [] }
-
     let basePath = targetDir.standardizedFileURL.path
     var catalogs: [String] = []
-    for case let itemURL as URL in enumerator {
+    DirectoryWalker.walk(at: targetDir, skipsHiddenFiles: true) { itemURL, _ in
       if itemURL.lastPathComponent.lowercased().hasSuffix(".xcassets") {
         let full = itemURL.standardizedFileURL.path
         if full.hasPrefix(basePath + "/") {
@@ -1432,66 +1317,15 @@ public enum PackageDependencyAdapter {
         } else {
           catalogs.append(itemURL.lastPathComponent)
         }
-        enumerator.skipDescendants()
+        return .skipDescendants
       }
+      return .descend
     }
     return catalogs
   }
 
   private static func stripSwiftComments(_ text: String) -> String {
-    let chars = Array(text)
-    let count = chars.count
-    var out: [Character] = []
-    out.reserveCapacity(count)
-    var i = 0
-    while i < count {
-      // Preserve string literals intact so URLs like "https://..." aren't treated as comments.
-      if chars[i] == "\"" {
-        out.append(chars[i])
-        i += 1
-        while i < count {
-          if chars[i] == "\\" && i + 1 < count {
-            out.append(chars[i])
-            out.append(chars[i + 1])
-            i += 2
-            continue
-          }
-          out.append(chars[i])
-          if chars[i] == "\"" {
-            i += 1
-            break
-          }
-          i += 1
-        }
-        continue
-      }
-      // Line comment
-      if chars[i] == "/" && i + 1 < count && chars[i + 1] == "/" {
-        i += 2
-        while i < count && !chars[i].isNewline { i += 1 }
-        continue
-      }
-      // Block comment (supports nesting)
-      if chars[i] == "/" && i + 1 < count && chars[i + 1] == "*" {
-        var depth = 1
-        i += 2
-        while i < count && depth > 0 {
-          if chars[i] == "/" && i + 1 < count && chars[i + 1] == "*" {
-            depth += 1
-            i += 2
-          } else if chars[i] == "*" && i + 1 < count && chars[i + 1] == "/" {
-            depth -= 1
-            i += 2
-          } else {
-            i += 1
-          }
-        }
-        continue
-      }
-      out.append(chars[i])
-      i += 1
-    }
-    return String(out)
+    SwiftSourceUtilities.stripCommentsPreservingStrings(text)
   }
 
   /// Finds the index of a top-level argument label (e.g. `dependencies` or `targets`)

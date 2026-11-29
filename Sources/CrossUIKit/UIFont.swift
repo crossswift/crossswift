@@ -1,8 +1,5 @@
 import CrossAppKit
 import Foundation
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 open class UIFontDescriptor: NSObject, NSCopying, @unchecked Sendable {
   public struct SystemDesign: RawRepresentable, Equatable, Hashable, Sendable {
@@ -196,17 +193,7 @@ open class UIFont: NSObject, NSCopying, _CrossFontPointSizeProviding, @unchecked
     public static let black = Weight(0.62)
 
     public var cssWeight: Double {
-      switch rawValue {
-      case ..<(-0.7): return 100
-      case ..<(-0.5): return 200
-      case ..<(-0.2): return 300
-      case ..<0.15: return 400
-      case ..<0.27: return 500
-      case ..<0.35: return 600
-      case ..<0.50: return 700
-      case ..<0.60: return 800
-      default: return 900
-      }
+      _crossCSSWeight(for: rawValue)
     }
   }
 
@@ -347,25 +334,18 @@ open class UIFont: NSObject, NSCopying, _CrossFontPointSizeProviding, @unchecked
     return UIFont(descriptor: desc, size: desc.pointSize)
   }
 
-  private var computedMetrics: (ascender: CGFloat, descender: CGFloat, cap: CGFloat, x: CGFloat, leading: CGFloat) {
-    #if os(Windows)
-      var asc = 0.0, desc = 0.0, cap = 0.0, xh = 0.0, lead = 0.0
-      cak_font_metrics(
-        fontDescriptor.familyName,
-        Double(pointSize),
-        fontDescriptor.weight.cssWeight,
-        &asc, &desc, &cap, &xh, &lead
-      )
-      return (CGFloat(asc), CGFloat(desc), CGFloat(cap), CGFloat(xh), CGFloat(lead))
-    #else
-      return (pointSize * 0.85, -pointSize * 0.20, pointSize * 0.70, pointSize * 0.50, pointSize * 0.15)
-    #endif
+  private var computedMetrics: _CrossFontMetrics {
+    _crossCachedFontMetrics(
+      familyName: fontDescriptor.familyName,
+      pointSize: pointSize,
+      cssWeight: fontDescriptor.weight.cssWeight
+    )
   }
 
   public var ascender: CGFloat { computedMetrics.ascender }
   public var descender: CGFloat { computedMetrics.descender }
-  public var capHeight: CGFloat { computedMetrics.cap }
-  public var xHeight: CGFloat { computedMetrics.x }
+  public var capHeight: CGFloat { computedMetrics.capHeight }
+  public var xHeight: CGFloat { computedMetrics.xHeight }
   public var leading: CGFloat { computedMetrics.leading }
   public var lineHeight: CGFloat {
     let m = computedMetrics

@@ -56,17 +56,9 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
     }
 
     if let styleName {
-      func hasOnlyText(_ el: Element) -> Bool {
-        if el.kind == .image || el.kind == .path || el.kind == .textField { return false }
-        return el.children.allSatisfy(hasOnlyText)
-      }
-      func extractText(_ el: Element) -> String {
-        if el.kind == .text { return el.props.text }
-        return el.children.map(extractText).filter { !$0.isEmpty }.joined(separator: " ")
-      }
       let labelEl = _render(button.label, path: path.appending(index: 1))
-      if hasOnlyText(labelEl) {
-        let titleText = button.title.isEmpty ? extractText(labelEl) : button.title
+      if labelEl.hasOnlyTextContent {
+        let titleText = button.title.isEmpty ? labelEl.joinedText : button.title
         if !titleText.isEmpty {
           let roleStr: String
           switch button.role {
@@ -109,4 +101,236 @@ extension ButtonStyle where Self == AccessoryBarButtonStyle {
 
 extension ButtonStyle where Self == AccessoryBarActionButtonStyle {
   public static var accessoryBarAction: AccessoryBarActionButtonStyle { AccessoryBarActionButtonStyle() }
+}
+
+// MARK: - ControlSize & Standard Button Styles
+
+public enum ControlSize: CaseIterable, Hashable, Sendable {
+  case mini, small, regular, large, extraLarge
+}
+
+private enum ControlSizeKey: EnvironmentKey {
+  static let defaultValue: ControlSize = .regular
+}
+
+private enum InheritedButtonStyleKey: EnvironmentKey {
+  nonisolated(unsafe) static let defaultValue:
+    (@MainActor (AnyView, ButtonRole?, ViewPath, @escaping () -> Void) -> Element)? = nil
+}
+
+extension EnvironmentValues {
+  public var controlSize: ControlSize {
+    get { self[ControlSizeKey.self] }
+    set { self[ControlSizeKey.self] = newValue }
+  }
+  package var inheritedButtonStyle:
+    (@MainActor (AnyView, ButtonRole?, ViewPath, @escaping () -> Void) -> Element)?
+  {
+    get { self[InheritedButtonStyleKey.self] }
+    set { self[InheritedButtonStyleKey.self] = newValue }
+  }
+}
+
+public struct PlainButtonStyle: ButtonStyle {
+  public init() {}
+  public func makeBody(configuration: Configuration) -> some View { configuration.label }
+  public static let plain = Self()
+}
+
+public struct DefaultButtonStyle: ButtonStyle {
+  public init() {}
+  public func makeBody(configuration: Configuration) -> some View {
+    BorderedButtonStyle().makeBody(configuration: configuration)
+  }
+}
+
+public struct BorderedButtonStyle: ButtonStyle {
+  public init() {}
+  private struct BodyView: View {
+    let configuration: Configuration
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+    @State private var hovered = false
+
+    var body: some View {
+      let enabled = isEnabled
+      let isHovered = hovered
+      let isPressed = enabled && configuration.isPressed
+      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+      let hPad: CGFloat = 18
+      let vPad: CGFloat = 10
+      let minHeight: CGFloat = 38
+      let labelFont: Font = .body.weight(.medium)
+      #else
+      let hPad: CGFloat
+      let vPad: CGFloat
+      let minHeight: CGFloat
+      let labelFont: Font
+      switch controlSize {
+      case .mini:
+        hPad = 7; vPad = 2; minHeight = 18; labelFont = .caption
+      case .small:
+        hPad = 8; vPad = 3; minHeight = 20; labelFont = .callout
+      case .large, .extraLarge:
+        hPad = 14; vPad = 6; minHeight = 28; labelFont = .body.weight(.medium)
+      default:
+        hPad = 11; vPad = 4; minHeight = 24; labelFont = .callout
+      }
+      #endif
+      let destructiveInk = Color { scheme in
+        scheme == .dark ? (0.98, 0.45, 0.45, 1.0) : (0.80, 0.14, 0.14, 1.0)
+      }
+      let styled = configuration.label
+        .font(labelFont)
+        .opacity(enabled ? 1.0 : 0.42)
+        .padding(.horizontal, hPad)
+        .padding(.vertical, vPad)
+        .frame(minHeight: minHeight)
+        .background(
+          Color { scheme in
+            if !enabled {
+              return scheme == .dark ? (1, 1, 1, 0.04) : (0, 0, 0, 0.03)
+            }
+            if isPressed {
+              return scheme == .dark ? (1, 1, 1, 0.20) : (0, 0, 0, 0.12)
+            }
+            if isHovered {
+              return scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.07)
+            }
+            #if CROSS_SWIFTUI_HARMONY_DESKTOP
+            return scheme == .dark ? (1, 1, 1, 0.11) : (1, 1, 1, 0.96)
+            #else
+            return scheme == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055)
+            #endif
+          },
+          in: RoundedRectangle(cornerRadius: 6)
+        )
+        .overlay {
+          RoundedRectangle(cornerRadius: 6)
+            .strokeBorder(
+              Color { scheme in
+                let alpha = !enabled ? 0.07 : (scheme == .dark ? 0.15 : 0.13)
+                return scheme == .dark ? (1, 1, 1, alpha) : (0, 0, 0, alpha)
+              },
+              lineWidth: 1
+            )
+        }
+        .onHover { hovered = $0 }
+      if configuration.role == .destructive {
+        return AnyView(styled.foregroundStyle(destructiveInk))
+      }
+      return AnyView(styled)
+    }
+  }
+  public func makeBody(configuration: Configuration) -> some View {
+    BodyView(configuration: configuration)
+  }
+}
+
+public struct BorderedProminentButtonStyle: ButtonStyle {
+  public init() {}
+  public func makeBody(configuration: Configuration) -> some View {
+    let isEnabled = EnvironmentValues.current.isEnabled
+    let isPressed = isEnabled && configuration.isPressed
+    let controlSize = EnvironmentValues.current.controlSize
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    let hPad: CGFloat = 20
+    let vPad: CGFloat = 10
+    let labelFont: Font = .body.weight(.semibold)
+    #else
+    let hPad: CGFloat
+    let vPad: CGFloat
+    let labelFont: Font
+    switch controlSize {
+    case .mini:
+      hPad = 8; vPad = 2; labelFont = .caption.weight(.medium)
+    case .small:
+      hPad = 10; vPad = 3; labelFont = .callout.weight(.medium)
+    case .large, .extraLarge:
+      hPad = 16; vPad = 6; labelFont = .body.weight(.semibold)
+    default:
+      hPad = 12; vPad = 4; labelFont = .callout.weight(.medium)
+    }
+    #endif
+    let activeBg: Color = configuration.role == .destructive
+      ? Color(red: 0.86, green: 0.22, blue: 0.20)
+      : Color.accentColor
+    return configuration.label
+      .font(labelFont)
+      .foregroundStyle(
+        isEnabled
+          ? Color.white
+          : Color { scheme in scheme == .dark ? (1, 1, 1, 0.42) : (0, 0, 0, 0.38) }
+      )
+      .padding(.horizontal, hPad)
+      .padding(.vertical, vPad)
+      .background(
+        isEnabled
+          ? activeBg.opacity(isPressed ? 0.80 : 1.0)
+          : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
+        in: RoundedRectangle(cornerRadius: 6)
+      )
+  }
+}
+
+public struct BorderlessButtonStyle: ButtonStyle {
+  public init() {}
+  public func makeBody(configuration: Configuration) -> some View {
+    let isEnabled = EnvironmentValues.current.isEnabled
+    let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.65 : 1.0)
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    return configuration.label
+      .font(.body.weight(.medium))
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .opacity(alpha)
+    #else
+    return configuration.label
+      .opacity(alpha)
+    #endif
+  }
+}
+
+public struct LinkButtonStyle: ButtonStyle {
+  public init() {}
+  public func makeBody(configuration: Configuration) -> some View {
+    let isEnabled = EnvironmentValues.current.isEnabled
+    let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.70 : 1.0)
+    return configuration.label
+      .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
+      .opacity(alpha)
+  }
+}
+
+extension ButtonStyle where Self == PlainButtonStyle {
+  public static var plain: Self { Self() }
+}
+extension ButtonStyle where Self == DefaultButtonStyle {
+  public static var automatic: DefaultButtonStyle { DefaultButtonStyle() }
+}
+extension ButtonStyle where Self == BorderedButtonStyle {
+  public static var bordered: BorderedButtonStyle { BorderedButtonStyle() }
+}
+extension ButtonStyle where Self == BorderedProminentButtonStyle {
+  public static var borderedProminent: BorderedProminentButtonStyle { BorderedProminentButtonStyle() }
+}
+extension ButtonStyle where Self == BorderlessButtonStyle {
+  public static var borderless: BorderlessButtonStyle { BorderlessButtonStyle() }
+}
+extension ButtonStyle where Self == LinkButtonStyle {
+  public static var link: LinkButtonStyle { LinkButtonStyle() }
+}
+
+extension View {
+  @_disfavoredOverload
+  public func buttonStyle<S: ButtonStyle>(_ style: S) -> some View {
+    environment(\.inheritedButtonStyle) { label, role, path, action in
+      let btn = Button(role: role, action: action) { label }
+      return _render(StyledButton(button: btn, style: style), path: path)
+    }
+  }
+
+  public func controlSize(_ controlSize: ControlSize) -> some View {
+    environment(\.controlSize, controlSize)
+  }
 }

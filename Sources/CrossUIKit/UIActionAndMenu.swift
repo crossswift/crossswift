@@ -1,3 +1,4 @@
+import CrossAppKit
 import Foundation
 #if !os(macOS)
   import NativeAPI
@@ -307,12 +308,12 @@ open class UIMenu: UIMenuElement, @unchecked Sendable {
           if let icon = act.image?.toNativeImage() {
             item.setIcon(icon)
           }
-          weak let weakSender = sender as AnyObject?
+          let weakSender = _CrossWeakBox(sender as AnyObject?)
           _ = item.addListener { event in
             if case .itemClicked = event {
               DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                  act.performWithSender(weakSender, target: nil)
+                  act.performWithSender(weakSender.value, target: nil)
                 }
               }
             }

@@ -131,7 +131,8 @@ public struct HorizontalAlignment: Equatable, Hashable, Sendable {
 
   public init(_ id: any AlignmentID.Type) {
     self.kind = .custom(ObjectIdentifier(id))
-    self.defaultProvider = { id.defaultValue(in: $0) }
+    nonisolated(unsafe) let alignmentID = id
+    self.defaultProvider = { alignmentID.defaultValue(in: $0) }
   }
 
   private init(kind: Kind, defaultProvider: (@Sendable (ViewDimensions) -> CGFloat)?) {
@@ -182,7 +183,8 @@ public struct VerticalAlignment: Equatable, Hashable, Sendable {
 
   public init(_ id: any AlignmentID.Type) {
     self.kind = .custom(ObjectIdentifier(id))
-    self.defaultProvider = { id.defaultValue(in: $0) }
+    nonisolated(unsafe) let alignmentID = id
+    self.defaultProvider = { alignmentID.defaultValue(in: $0) }
   }
 
   private init(kind: Kind, defaultProvider: (@Sendable (ViewDimensions) -> CGFloat)?) {

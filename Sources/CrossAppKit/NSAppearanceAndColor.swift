@@ -3,17 +3,6 @@ import Foundation
   import CoreGraphics
   import NativeAPI
 #endif
-#if os(Windows)
-  import CAppKitWindows
-#endif
-
-internal func _crossAppKitThreadKey() -> UInt64 {
-  #if os(Windows)
-    return UInt64(cak_current_thread_id())
-  #else
-    return UInt64(UInt(bitPattern: ObjectIdentifier(Thread.current)))
-  #endif
-}
 
 open class NSAppearance: NSObject, @unchecked Sendable {
   public struct Name: RawRepresentable, Equatable, Hashable, Sendable {
@@ -31,17 +20,30 @@ open class NSAppearance: NSObject, @unchecked Sendable {
 
   private static let threadAppearanceLock = NSLock()
   nonisolated(unsafe) private static var threadAppearances: [UInt64: NSAppearance] = [:]
-  nonisolated(unsafe) internal static var _appAppearanceOverride: NSAppearance?
+  nonisolated(unsafe) private static var _appAppearanceOverrideStorage: NSAppearance?
+
+  package static var _appAppearanceOverride: NSAppearance? {
+    get {
+      threadAppearanceLock.lock()
+      defer { threadAppearanceLock.unlock() }
+      return _appAppearanceOverrideStorage
+    }
+    set {
+      threadAppearanceLock.lock()
+      _appAppearanceOverrideStorage = newValue
+      threadAppearanceLock.unlock()
+    }
+  }
 
   private static var _currentDrawingAppearance: NSAppearance? {
     get {
-      let tid = _crossAppKitThreadKey()
+      let tid = _crossCurrentThreadKey()
       threadAppearanceLock.lock()
       defer { threadAppearanceLock.unlock() }
       return threadAppearances[tid]
     }
     set {
-      let tid = _crossAppKitThreadKey()
+      let tid = _crossCurrentThreadKey()
       threadAppearanceLock.lock()
       defer { threadAppearanceLock.unlock() }
       threadAppearances[tid] = newValue

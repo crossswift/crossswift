@@ -70,7 +70,6 @@ private func writeAll(_ data: Data) {
 
 private struct ParsedEntryDecl {
   let rawName: String
-  let identToken: String
   let typeAnnotation: String?
   let initializerExpr: String?
 }
@@ -142,21 +141,17 @@ private func parseEntryDecl(_ source: String) -> ParsedEntryDecl? {
       i = skipWhitespaceAndComments(chars, from: i)
       guard i < n else { return nil }
       let rawName: String
-      let identToken: String
       if chars[i] == "`" {
-        let start = i
         i += 1
         let nameStart = i
         while i < n && chars[i] != "`" { i += 1 }
         rawName = String(chars[nameStart..<i])
         if i < n { i += 1 }
-        identToken = String(chars[start..<i])
       } else {
         let nameStart = i
         while i < n && isIdentContinuation(chars[i]) { i += 1 }
         guard i > nameStart else { return nil }
         rawName = String(chars[nameStart..<i])
-        identToken = rawName
       }
 
       // Scan remaining tokens at top level for `:` and `=`
@@ -230,7 +225,6 @@ private func parseEntryDecl(_ source: String) -> ParsedEntryDecl? {
 
       return ParsedEntryDecl(
         rawName: rawName,
-        identToken: identToken,
         typeAnnotation: typeStr,
         initializerExpr: initStr
       )

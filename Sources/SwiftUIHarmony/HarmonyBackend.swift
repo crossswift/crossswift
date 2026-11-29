@@ -137,88 +137,10 @@ public enum HarmonyHost {
   @MainActor
   public static func configureResources(directory: String, preferredLanguage: String? = nil) {
     resourcesDirectory = directory
-    if let preferredLanguage, !preferredLanguage.isEmpty {
-      XCStringsCatalog.shared.preferredLanguage = preferredLanguage
-    }
-    let fm = FileManager.default
-    let rootURL = URL(fileURLWithPath: directory)
-    guard fm.fileExists(atPath: rootURL.path) else { return }
-
-    var exactImages: [String: String] = [:]
-    var lowerImages: [String: String] = [:]
-
-    func registerImage(name: String, path: String) {
-      if exactImages[name] == nil { exactImages[name] = path }
-      let lower = name.lowercased()
-      if lowerImages[lower] == nil { lowerImages[lower] = path }
-    }
-
-    let supportedImageExts: Set<String> = ["svg", "pdf", "png", "jpg", "jpeg", "webp"]
-    if let enumerator = fm.enumerator(
-      at: rootURL,
-      includingPropertiesForKeys: [.isDirectoryKey],
-      options: [.skipsHiddenFiles]
-    ) {
-      for case let fileURL as URL in enumerator {
-        let ext = fileURL.pathExtension.lowercased()
-        if ext == "xcstrings" {
-          if let data = try? Data(contentsOf: fileURL) {
-            _ = XCStringsCatalog.shared.load(data: data, merge: true)
-          }
-        } else if ext == "imageset" {
-          let assetName = fileURL.deletingPathExtension().lastPathComponent
-          if let bestImage = resolveImagesetFile(in: fileURL, allowedExtensions: supportedImageExts) {
-            registerImage(name: assetName, path: bestImage.path)
-          }
-          enumerator.skipDescendants()
-        } else if supportedImageExts.contains(ext) {
-          let stem = fileURL.deletingPathExtension().lastPathComponent
-          registerImage(name: stem, path: fileURL.path)
-        }
-      }
-    }
-
-    if !exactImages.isEmpty {
-      SwiftUIRuntime.Image.assetPathResolver = { name, _ in
-        exactImages[name] ?? lowerImages[name.lowercased()]
-      }
-    }
-  }
-
-  private static func resolveImagesetFile(
-    in imagesetDir: URL,
-    allowedExtensions: Set<String>
-  ) -> URL? {
-    let fm = FileManager.default
-    let contentsURL = imagesetDir.appendingPathComponent("Contents.json")
-    if let data = try? Data(contentsOf: contentsURL),
-       let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-       let images = root["images"] as? [[String: Any]]
-    {
-      var ranked: [(score: Int, url: URL)] = []
-      for item in images {
-        guard let filename = item["filename"] as? String, !filename.isEmpty else { continue }
-        let candidate = imagesetDir.appendingPathComponent(filename)
-        guard fm.fileExists(atPath: candidate.path) else { continue }
-        let ext = candidate.pathExtension.lowercased()
-        guard allowedExtensions.contains(ext) else { continue }
-        let scaleStr = (item["scale"] as? String) ?? ""
-        let score: Int
-        if ext == "svg" || ext == "pdf" { score = 4 }
-        else if scaleStr == "3x" { score = 3 }
-        else if scaleStr == "2x" { score = 2 }
-        else if scaleStr == "1x" { score = 1 }
-        else { score = 2 }
-        ranked.append((score, candidate))
-      }
-      if let best = ranked.max(by: { $0.score < $1.score }) {
-        return best.url
-      }
-    }
-    if let children = try? fm.contentsOfDirectory(at: imagesetDir, includingPropertiesForKeys: nil) {
-      return children.first { allowedExtensions.contains($0.pathExtension.lowercased()) }
-    }
-    return nil
+    BundleResourceLoader.configureResources(
+      directory: directory,
+      preferredLanguage: preferredLanguage
+    )
   }
 }
 
@@ -607,58 +529,14 @@ public final class HarmonyBackend: RenderBackend {
   }
 
   private func scaledCommands(_ path: Path, scale: Double, tx: Double, ty: Double) -> String {
-    var parts: [String] = []
-    var index = 0
-    while index < path.commands.count {
-      let command: String, points: Int
-      switch path.commands[index] {
-      case 0: (command, points) = ("M", 2)
-      case 1: (command, points) = ("L", 2)
-      case 2: (command, points) = ("C", 6)
-      case 3: (command, points) = ("Z", 0)
-      default: return ""
-      }
-      let end = index + 1 + points
-      guard end <= path.commands.count else { return "" }
-      var values: [Double] = []
-      values.reserveCapacity(points)
-      for i in 0..<points {
-        let raw = path.commands[index + 1 + i]
-        let transformed = (i % 2 == 0 ? raw * scale + tx : raw * scale + ty) * pixelsPerPoint
-        guard transformed.isFinite else { return "" }
-        values.append(transformed)
-      }
-      parts.append(command + values.map { String($0) }.joined(separator: " "))
-      index = end
-    }
-    return parts.joined(separator: " ")
+    path.svgPathData(scale: scale, offsetX: tx, offsetY: ty, pixelScale: pixelsPerPoint)
   }
 
   private func buttonLabel(_ element: Element) -> String {
-    if !element.props.accessibilityLabel.isEmpty { return element.props.accessibilityLabel }
-    if !element.props.text.isEmpty { return element.props.text }
-    return element.children.map(buttonLabel).filter { !$0.isEmpty }.joined(separator: " ")
+    element.resolvedAccessibilityLabel
   }
 
   private func commands(_ path: Path) -> String {
-    var parts: [String] = []
-    var index = 0
-    while index < path.commands.count {
-      let command: String, points: Int
-      switch path.commands[index] {
-      case 0: (command, points) = ("M", 2)
-      case 1: (command, points) = ("L", 2)
-      case 2: (command, points) = ("C", 6)
-      case 3: (command, points) = ("Z", 0)
-      default: return ""
-      }
-      let end = index + 1 + points
-      guard end <= path.commands.count else { return "" }
-      let values = path.commands[(index + 1)..<end].map { $0 * pixelsPerPoint }
-      guard values.allSatisfy(\.isFinite) else { return "" }
-      parts.append(command + values.map { String($0) }.joined(separator: " "))
-      index = end
-    }
-    return parts.joined(separator: " ")
+    path.svgPathData(pixelScale: pixelsPerPoint)
   }
 }

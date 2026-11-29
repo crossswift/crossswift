@@ -1032,6 +1032,88 @@ struct PreviousChildren {
   }
 }
 
+extension Element {
+  var hasOnlyTextContent: Bool {
+    if kind == .image || kind == .path || kind == .textField || kind == .hostedView {
+      return false
+    }
+    return children.allSatisfy(\.hasOnlyTextContent)
+  }
+
+  var joinedText: String {
+    if kind == .text { return props.text }
+    return children.map(\.joinedText).filter { !$0.isEmpty }.joined(separator: " ")
+  }
+
+  var firstNonEmptyText: String {
+    if kind == .text && !props.text.isEmpty { return props.text }
+    for child in children {
+      let text = child.firstNonEmptyText
+      if !text.isEmpty { return text }
+    }
+    return ""
+  }
+
+  var allNonEmptyTexts: [String] {
+    var out: [String] = []
+    if kind == .text, !props.text.isEmpty { out.append(props.text) }
+    for child in children {
+      out.append(contentsOf: child.allNonEmptyTexts)
+    }
+    return out
+  }
+
+  /// Propagates inheritable modifier properties from an enclosing `.fragment`
+  /// wrapper down onto a flattened child element.
+  mutating func applyInheritedFragmentProperties(
+    from source: Element,
+    inheritExplicitID: Bool
+  ) {
+    if props.lineLimit == nil, let limit = source.props.lineLimit {
+      props.lineLimit = limit
+    }
+    if props.lineSpacing == 0, source.props.lineSpacing != 0 {
+      props.lineSpacing = source.props.lineSpacing
+    }
+    if props.foreground == nil, let fg = source.props.foreground {
+      props.foreground = fg
+    }
+    if props.font == nil, let font = source.props.font {
+      props.font = font
+    }
+    if props.truncationMode == .tail, source.props.truncationMode != .tail {
+      props.truncationMode = source.props.truncationMode
+    }
+    if source.props.opacity != 1 { props.opacity *= source.props.opacity }
+    if !source.props.visible { props.visible = false }
+    if source.props.accessibilityHidden { props.accessibilityHidden = true }
+    if props.disabledOverride == nil, let disabled = source.props.disabledOverride {
+      props.disabledOverride = disabled
+    }
+    if props.colorSchemeOverride == nil, let scheme = source.props.colorSchemeOverride {
+      props.colorSchemeOverride = scheme
+    }
+    if source.props.fixedWidth { props.fixedWidth = true }
+    if source.props.fixedHeight { props.fixedHeight = true }
+    if props.layoutPriority == 0, source.props.layoutPriority != 0 {
+      props.layoutPriority = source.props.layoutPriority
+    }
+    if props.zIndex == 0, source.props.zIndex != 0 {
+      props.zIndex = source.props.zIndex
+    }
+    if !source.props.hitTesting { props.hitTesting = false }
+    if props.help.isEmpty, !source.props.help.isEmpty {
+      props.help = source.props.help
+    }
+    if inheritExplicitID, explicitID == nil {
+      explicitID = source.explicitID
+    }
+    if tagValue == nil {
+      tagValue = source.tagValue
+    }
+  }
+}
+
 func normalize(_ element: Element, previous: Element? = nil) -> Element {
   if let previous, element.scrollTarget == nil, element.evaluationID != 0,
     element.evaluationID == previous.evaluationID,
@@ -1090,42 +1172,7 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
       return Element(kind: .empty)
     case 1:
       var single = result.children[0]
-      if single.props.lineLimit == nil, let limit = result.props.lineLimit {
-        single.props.lineLimit = limit
-      }
-      if single.props.lineSpacing == 0, result.props.lineSpacing != 0 {
-        single.props.lineSpacing = result.props.lineSpacing
-      }
-      if single.props.foreground == nil, let fg = result.props.foreground {
-        single.props.foreground = fg
-      }
-      if single.props.font == nil, let font = result.props.font {
-        single.props.font = font
-      }
-      if single.props.truncationMode == .tail, result.props.truncationMode != .tail {
-        single.props.truncationMode = result.props.truncationMode
-      }
-      if result.props.opacity != 1 { single.props.opacity *= result.props.opacity }
-      if single.props.disabledOverride == nil, let disabled = result.props.disabledOverride {
-        single.props.disabledOverride = disabled
-      }
-      if single.props.colorSchemeOverride == nil, let scheme = result.props.colorSchemeOverride {
-        single.props.colorSchemeOverride = scheme
-      }
-      if result.props.fixedWidth { single.props.fixedWidth = true }
-      if result.props.fixedHeight { single.props.fixedHeight = true }
-      if single.props.layoutPriority == 0, result.props.layoutPriority != 0 {
-        single.props.layoutPriority = result.props.layoutPriority
-      }
-      if single.props.zIndex == 0, result.props.zIndex != 0 {
-        single.props.zIndex = result.props.zIndex
-      }
-      if !result.props.hitTesting { single.props.hitTesting = false }
-      if single.props.help.isEmpty, !result.props.help.isEmpty {
-        single.props.help = result.props.help
-      }
-      if single.explicitID == nil { single.explicitID = result.explicitID }
-      if single.tagValue == nil { single.tagValue = result.tagValue }
+      single.applyInheritedFragmentProperties(from: result, inheritExplicitID: true)
       for (k, v) in result.preferences {
         if let existing = single.preferences[k] {
           single.preferences[k] = PreferenceValue(value: v.reduce(existing.value, v.value), reduce: v.reduce)
@@ -1193,30 +1240,10 @@ func resolveEnvironment(
   element.props.background = element.props.background?.resolved(in: effectiveScheme)
   element.props.borderColor = element.props.borderColor.resolved(in: effectiveScheme)
   if let grad = element.props.gradient {
-    element.props.gradient = LinearGradient.Data(
-      kind: grad.kind,
-      colors: grad.colors.map { $0.resolved(in: effectiveScheme) },
-      locations: grad.locations,
-      start: grad.start,
-      end: grad.end,
-      startRadius: grad.startRadius,
-      endRadius: grad.endRadius,
-      startAngle: grad.startAngle,
-      endAngle: grad.endAngle
-    )
+    element.props.gradient = grad.mappingColors { $0.resolved(in: effectiveScheme) }
   }
   if let maskGrad = element.props.alphaMaskGradient {
-    element.props.alphaMaskGradient = LinearGradient.Data(
-      kind: maskGrad.kind,
-      colors: maskGrad.colors.map { $0.resolved(in: effectiveScheme) },
-      locations: maskGrad.locations,
-      start: maskGrad.start,
-      end: maskGrad.end,
-      startRadius: maskGrad.startRadius,
-      endRadius: maskGrad.endRadius,
-      startAngle: maskGrad.startAngle,
-      endAngle: maskGrad.endAngle
-    )
+    element.props.alphaMaskGradient = maskGrad.mappingColors { $0.resolved(in: effectiveScheme) }
   }
   if !element.props.shadows.isEmpty {
     element.props.shadows = element.props.shadows.map {
@@ -1276,13 +1303,5 @@ func resolveEnvironment(
       inheritedLineSpacing: element.props.lineSpacing,
       previous: counterpart
     )
-  }
-}
-func collectActions(_ element: Element, into actions: inout [NodeID: () -> Void]) {
-  if let action = element.action {
-    actions[element.id] = action
-  }
-  for child in element.children {
-    collectActions(child, into: &actions)
   }
 }

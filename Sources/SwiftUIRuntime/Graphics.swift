@@ -476,27 +476,6 @@ public struct UnevenRoundedRectangle: Shape {
     return p
   }
 }
-struct PaintedShape<S: Shape>: View, _PrimitiveView {
-  typealias Body = Never
-  let shape: S
-  let fill: Color
-  let stroke: Color
-  let width: CGFloat
-  let inset: Bool
-  var body: Never { fatalError() }
-  func _makeElement(path: ViewPath) -> Element {
-    var p = NodeProps()
-    p.fillWidth = true
-    p.fillHeight = true
-    p.background = fill
-    p.cornerRadius = Double(shape.cornerRadius)
-    p.borderColor = stroke
-    p.borderWidth = width
-    var e = Element(kind: .shape, props: p)
-    e.pathBuilder = { r in shape.path(in: inset ? r.insetBy(dx: width / 2, dy: width / 2) : r) }
-    return e
-  }
-}
 public struct TrimmedShape<S: Shape>: Shape {
   let shape: S
   let from: CGFloat
@@ -589,6 +568,20 @@ public struct LinearGradient: View, _PrimitiveView, Sendable {
       self.endRadius = endRadius
       self.startAngle = startAngle
       self.endAngle = endAngle
+    }
+
+    func mappingColors(_ transform: (Color) -> Color) -> Data {
+      Data(
+        kind: kind,
+        colors: colors.map(transform),
+        locations: locations,
+        start: start,
+        end: end,
+        startRadius: startRadius,
+        endRadius: endRadius,
+        startAngle: startAngle,
+        endAngle: endAngle
+      )
     }
   }
   let data: Data
@@ -898,17 +891,7 @@ public struct GraphicsContext {
       )
     case .style(let style):
       guard let data = style._resolveGradientData() else { return nil }
-      return LinearGradient.Data(
-        kind: data.kind,
-        colors: data.colors.map { $0.opacity(opacity) },
-        locations: data.locations,
-        start: data.start,
-        end: data.end,
-        startRadius: data.startRadius,
-        endRadius: data.endRadius,
-        startAngle: data.startAngle,
-        endAngle: data.endAngle
-      )
+      return data.mappingColors { $0.opacity(opacity) }
     }
   }
 

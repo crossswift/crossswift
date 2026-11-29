@@ -129,6 +129,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   }
 
   public var changeCount: Int {
+    lock.lock()
+    defer { lock.unlock() }
     #if !os(macOS)
       if isSystemGeneral {
         let count = Int(NativeAPI.Clipboard.shared.getChangeCount())
@@ -246,6 +248,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   }
 
   public func string(forType dataType: PasteboardType) -> String? {
+    lock.lock()
+    defer { lock.unlock() }
     #if os(Windows)
       if isSystemGeneral {
         return readSystemString(forType: dataType)
@@ -322,6 +326,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   }
 
   public func data(forType dataType: PasteboardType) -> Data? {
+    lock.lock()
+    defer { lock.unlock() }
     #if os(Windows)
       if isSystemGeneral {
         return readSystemData(forType: dataType)
@@ -339,6 +345,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
 
   @discardableResult
   public func writeObjects(_ objects: [any NSPasteboardWriting]) -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
     var urls: [URL] = []
     var strings: [String] = []
     var images: [NSImage] = []
@@ -424,6 +432,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   }
 
   public var pasteboardItems: [NSPasteboardItem]? {
+    lock.lock()
+    defer { lock.unlock() }
     #if os(Windows)
       if isSystemGeneral {
         let sysTypes = querySystemTypes()
@@ -449,6 +459,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   }
 
   public var types: [PasteboardType]? {
+    lock.lock()
+    defer { lock.unlock() }
     #if os(Windows) || os(Linux)
       if isSystemGeneral {
         let sys = querySystemTypes()
@@ -478,6 +490,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   }
 
   private func readFileURLs() -> [URL] {
+    lock.lock()
+    defer { lock.unlock() }
     #if os(Windows)
       if isSystemGeneral {
         return readSystemFileURLs()

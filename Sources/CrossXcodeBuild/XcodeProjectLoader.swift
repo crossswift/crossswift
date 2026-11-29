@@ -24,63 +24,11 @@ public enum XcodeProjectLoaderError: Error, LocalizedError {
 }
 
 public final class XcodeProjectLoader {
-  public static let crossSwiftProvidedModules: Set<String> = Set(orderedCrossSwiftModules)
+  public static let crossSwiftProvidedModules: Set<String> = CrossSwiftCatalog.desktopModules
 
-  private static let orderedCrossSwiftModules: [String] = [
-    "SwiftUI",
-    "AppKit",
-    "UIKit",
-    "QuartzCore",
-    "CrossFoundation",
-    "CoreFoundation",
-    "Darwin",
-    "ApplicationServices",
-    "ServiceManagement",
-    "Security",
-    "CloudKit",
-    "EventKit",
-    "AVFoundation",
-    "AVKit",
-    "CoreAudio",
-    "AudioToolbox",
-    "CoreMedia",
-    "CoreServices",
-    "CoreText",
-    "ImageIO",
-    "ColorSync",
-    "PDFKit",
-    "QuickLookUI",
-    "QuickLookThumbnailing",
-    "Network",
-    "SystemConfiguration",
-    "AuthenticationServices",
-    "JavaScriptCore",
-    "IOKit",
-    "Compression",
-    "System",
-    "AppleArchive",
-    "Accelerate",
-    "notify",
-    "CommonCrypto",
-    "FoundationModels",
-    "NaturalLanguage",
-    "Translation",
-    "Cocoa",
-    "Sparkle",
-    "Vision",
-    "StoreKit",
-    "UserNotifications",
-    "AppIntents",
-    "SwiftData",
-    "Combine",
-    "CoreGraphics",
-    "Carbon",
-    "CryptoKit",
-    "OSLog",
-    "os",
-    "UniformTypeIdentifiers",
-    "SQLite3",
-  ]
+  private static var orderedCrossSwiftModules: [String] {
+    CrossSwiftCatalog.orderedDesktopModules
+  }
 
   public init() {}
 
@@ -218,59 +166,6 @@ public final class XcodeProjectLoader {
         defaultConfigurationName: defaultConfigName
       )
     }
-  }
-
-  private func inspectXCProjMetadata(
-    projectURL: URL,
-    projectName: String,
-    xcprojURL: URL
-  ) throws -> XcodeProjectMetadata {
-    let rawRoot = try XCProjParser.parse(fileAt: xcprojURL)
-    guard let root = rawRoot as? [String: Any] else {
-      throw XcodeProjectLoaderError.invalidProjectStructure("Expected root object in project.xcproj")
-    }
-
-    let rawTargets = (root["targets"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
-    let targetNames = rawTargets.compactMap { $0["name"] as? String }
-
-    var configurations: [String] = []
-    if let rawConfigs = root["configurations"] as? [Any] {
-      for entry in rawConfigs {
-        if let name = entry as? String, !name.isEmpty, !configurations.contains(name) {
-          configurations.append(name)
-        } else if let dict = entry as? [String: Any],
-                  let name = dict["name"] as? String,
-                  !name.isEmpty,
-                  !configurations.contains(name)
-        {
-          configurations.append(name)
-        }
-      }
-    }
-    if configurations.isEmpty {
-      configurations = ["Debug", "Release"]
-    }
-
-    let defaultConfigName: String
-    if let def = root["default-configuration"] as? String, !def.isEmpty {
-      defaultConfigName = def
-    } else if let def = root["defaultConfiguration"] as? String, !def.isEmpty {
-      defaultConfigName = def
-    } else {
-      defaultConfigName = configurations.contains("Release") ? "Release" : (configurations.first ?? "Release")
-    }
-
-    let discoveredSchemes = Self.discoverSchemeNames(in: projectURL)
-    let schemes = discoveredSchemes.isEmpty ? targetNames : discoveredSchemes
-
-    return XcodeProjectMetadata(
-      name: projectName,
-      projectURL: projectURL,
-      configurations: configurations,
-      targets: targetNames,
-      schemes: schemes,
-      defaultConfigurationName: defaultConfigName
-    )
   }
 
   public func load(
@@ -513,7 +408,7 @@ public final class XcodeProjectLoader {
     // when an app or internal target directly imports them (e.g., an Xcode project
     // linking local package `DazzUI` while target Swift files `import FluentIcons`).
     if !filteredLocals.isEmpty {
-      let transitive = Self.discoverTransitiveRemoteDependencies(
+      let transitive = SwiftSourceUtilities.discoverTransitiveRemoteDependencies(
         in: filteredLocals,
         pins: resolvedPins
       )
@@ -629,7 +524,7 @@ public final class XcodeProjectLoader {
     throw XcodeProjectLoaderError.projectNotFound(standardized.path)
   }
 
-  private static func discoverSchemeNames(in projectURL: URL) -> [String] {
+  internal static func discoverSchemeNames(in projectURL: URL) -> [String] {
     let fm = FileManager.default
     var names = Set<String>()
     let sharedDir = projectURL.appendingPathComponent("xcshareddata/xcschemes")

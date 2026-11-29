@@ -133,6 +133,20 @@ final class LayoutAnimator {
     !colorMotions.isEmpty && motions.isEmpty && activeInsertions.isEmpty && activeRemovals.isEmpty
   }
 
+  func reset() {
+    targets.removeAll()
+    motions.removeAll()
+    colorMotions.removeAll()
+    activeInsertions.removeAll()
+    activeRemovals.removeAll()
+    geometryScopes.removeAll()
+    visitedMotions.removeAll()
+    visitedColorMotions.removeAll()
+    visitedInsertions.removeAll()
+    visitedRemovals.removeAll()
+    passes = 0
+  }
+
   /// Color targets are resolved during the regular state update. Between
   /// updates they can be sampled on the mounted tree without changing layout.
   func advanceColors(in element: inout Element, at now: TimeInterval,

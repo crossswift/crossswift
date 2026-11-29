@@ -1,3 +1,4 @@
+import CrossAppKit
 import Foundation
 #if !os(macOS)
   import NativeAPI
@@ -1238,11 +1239,7 @@ open class UIDocumentPickerViewController: UIViewController {
       if let owner = UIApplication.shared.keyWindow?.nativeWindow {
         _ = dialog.setParentWindow(owner)
       }
-      let dotted = allowedExtensions.compactMap { ext -> String? in
-        let clean = ext.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
-        if clean == "*" { return "*" }
-        return clean.isEmpty ? nil : ".\(clean.lowercased())"
-      }
+      let dotted = _crossNormalizeDialogFileExtensions(allowedExtensions, allowWildcard: true)
       if !dotted.isEmpty {
         _ = dialog.setFileTypes(dotted)
       }

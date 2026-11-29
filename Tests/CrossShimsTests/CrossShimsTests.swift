@@ -173,5 +173,83 @@
           "Expected child1 to receive pipe EOF immediately (<0.5s) while sibling runs, got \(elapsed)s")
       #endif
     }
+
+    func testCombineLatestAndZipCompletionAllowsReentrantCancelWithoutDeadlock() {
+      let left = PassthroughSubject<Int, ShimTestError>()
+      let right = PassthroughSubject<Int, ShimTestError>()
+      var combineSub: AnyCancellable?
+      var combineCompleted = false
+      combineSub = left.combineLatest(right).sink(
+        receiveCompletion: { _ in
+          combineCompleted = true
+          // Re-entrant cancel inside completion must not deadlock on Combine's internal lock.
+          combineSub?.cancel()
+        },
+        receiveValue: { _ in }
+      )
+      left.send(completion: .failure(.boom))
+      XCTAssertTrue(combineCompleted)
+
+      let z1 = PassthroughSubject<Int, ShimTestError>()
+      let z2 = PassthroughSubject<Int, ShimTestError>()
+      var zipSub: AnyCancellable?
+      var zipCompleted = false
+      zipSub = z1.zip(z2).sink(
+        receiveCompletion: { _ in
+          zipCompleted = true
+          zipSub?.cancel()
+        },
+        receiveValue: { _ in }
+      )
+      z1.send(completion: .failure(.boom))
+      XCTAssertTrue(zipCompleted)
+    }
+
+    func testCombineTryMapAndPrefixTerminateCleanlyOnThrowAndLimit() {
+      let subject = PassthroughSubject<Int, Never>()
+      var received: [Int] = []
+      var failed = false
+      let c1 = subject
+        .tryMap { value -> Int in
+          if value == 2 { throw ShimTestError.boom }
+          return value * 10
+        }
+        .sink(
+          receiveCompletion: { comp in
+            if case .failure = comp { failed = true }
+          },
+          receiveValue: { received.append($0) }
+        )
+      subject.send(1)
+      subject.send(2)
+      subject.send(3)
+      c1.cancel()
+      XCTAssertEqual(received, [10])
+      XCTAssertTrue(failed)
+
+      let numbers = PassthroughSubject<Int, Never>()
+      var prefixed: [Int] = []
+      var finished = false
+      let c2 = numbers.prefix(2).sink(
+        receiveCompletion: { if case .finished = $0 { finished = true } },
+        receiveValue: { prefixed.append($0) }
+      )
+      numbers.send(10)
+      numbers.send(20)
+      numbers.send(30)
+      c2.cancel()
+      XCTAssertEqual(prefixed, [10, 20])
+      XCTAssertTrue(finished)
+    }
+
+    func testApplicationSupportDirectoryUsesPlatformConvention() {
+      let dir = URL.applicationSupportDirectory.path
+      XCTAssertFalse(dir.isEmpty)
+      #if os(Linux)
+        XCTAssertFalse(dir.contains("AppData"), "Linux applicationSupportDirectory must not fall back to AppData/Roaming: \(dir)")
+      #elseif os(Windows)
+        XCTAssertFalse(dir.hasSuffix(".local/share"), "Windows applicationSupportDirectory must use APPDATA/Roaming: \(dir)")
+      #endif
+    }
   }
 #endif

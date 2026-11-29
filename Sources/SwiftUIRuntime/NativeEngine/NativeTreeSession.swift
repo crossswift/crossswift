@@ -58,8 +58,6 @@ final class NativeTreeSession {
 
   /// Called when an `@Observable` read inside an active virtual row slot mutates.
   var onSlotInvalidated: ((NativeNodeID, UInt64) -> Void)?
-  /// Called when a `.hostedView` (`NSViewRepresentable`) mounts, updates, or unmounts (`nil`).
-  var onHostedViewSync: ((NativeNodeID, AnyObject?) -> Void)?
   /// Pending hosted-view updates flushed right after backend mutations commit.
   private var pendingHostedSyncs: [(NativeNodeID, AnyObject?)] = []
 
@@ -386,6 +384,7 @@ final class NativeTreeSession {
     if let slots = virtualSlots.removeValue(forKey: id) {
       for slot in slots.values {
         slot.evaluationGraph.reset()
+        StateRegistry.shared.removeObserver(slot.slotRootPath)
         if let slotRoot = slot.rootNodeID {
           removeSubtree(slotRoot, emitRemove: true, into: &mutations, stats: &stats)
         }
@@ -494,40 +493,24 @@ final class NativeTreeSession {
     }
 
     // General keyed diff path.
-    var oldByKey: [NativeNodeKey: NativeNodeID] = [:]
-    oldByKey.reserveCapacity(oldChildIDs.count)
-    for id in oldChildIDs {
-      if let child = nodes[id], oldByKey[child.key] == nil {
-        oldByKey[child.key] = id
-      }
-    }
-
-    let newKeySet = Set(newChildren.map(\.key))
-    for id in oldChildIDs.reversed() {
-      if let child = nodes[id], !newKeySet.contains(child.key) {
+    parent.children = reconcileKeyedChildren(
+      old: oldChildIDs,
+      new: newChildren,
+      oldKey: { nodes[$0]?.key },
+      newKey: { $0.key },
+      trackOrder: true,
+      removeOld: { id in
         removeSubtree(id, emitRemove: true, into: &mutations, stats: &stats)
-      }
-    }
-
-    var liveKeys = oldChildIDs.compactMap { id -> NativeNodeKey? in
-      guard let child = nodes[id], newKeySet.contains(child.key) else { return nil }
-      return child.key
-    }
-
-    var nextChildIDs: [NativeNodeID] = []
-    nextChildIDs.reserveCapacity(newChildren.count)
-
-    for (index, newChild) in newChildren.enumerated() {
-      if let matchedID = oldByKey[newChild.key], let oldChild = nodes[matchedID] {
-        let currentPosition = liveKeys.firstIndex(of: newChild.key) ?? index
-        let kindChanged = oldChild.kind != newChild.kind
-        if !kindChanged && currentPosition != index {
-          mutations.append(.move(id: matchedID, parent: parentID, index: index))
-          liveKeys.remove(at: currentPosition)
-          liveKeys.insert(newChild.key, at: index)
-        }
-        let resultingID = reconcileNode(
-          oldID: matchedID,
+      },
+      kindChanged: { oldID, newChild in
+        nodes[oldID]?.kind != newChild.kind
+      },
+      moveOld: { oldID, index in
+        mutations.append(.move(id: oldID, parent: parentID, index: index))
+      },
+      reconcileMatch: { oldID, newChild, index in
+        reconcileNode(
+          oldID: oldID,
           new: newChild,
           parent: parentID,
           index: index,
@@ -535,26 +518,16 @@ final class NativeTreeSession {
           into: &mutations,
           stats: &stats
         )
-        if kindChanged {
-          if let pos = liveKeys.firstIndex(of: newChild.key) {
-            liveKeys.remove(at: pos)
-          }
-          liveKeys.insert(newChild.key, at: min(index, liveKeys.count))
-        }
-        nextChildIDs.append(resultingID)
-      } else {
-        let createdID = mountNewSubtree(
+      },
+      createNew: { newChild, index in
+        mountNewSubtree(
           newChild,
           parent: parentID,
           index: index,
           into: &mutations,
           stats: &stats
         )
-        liveKeys.insert(newChild.key, at: min(index, liveKeys.count))
-        nextChildIDs.append(createdID)
       }
-    }
-
-    parent.children = nextChildIDs
+    )
   }
 }

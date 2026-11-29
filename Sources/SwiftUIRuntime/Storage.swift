@@ -441,15 +441,24 @@ public protocol FocusedValueKey {
 
 public struct FocusedValues {
   nonisolated(unsafe) static var active = FocusedValues()
+  nonisolated(unsafe) private static var suppressNotificationsDepth = 0
   private var storage: [ObjectIdentifier: Any] = [:]
 
   public init() {}
+
+  static func withoutNotifying(_ body: () -> Void) {
+    suppressNotificationsDepth += 1
+    defer { suppressNotificationsDepth -= 1 }
+    body()
+  }
 
   public subscript<Key: FocusedValueKey>(key: Key.Type) -> Key.Value? {
     get { storage[ObjectIdentifier(key)] as? Key.Value }
     set {
       storage[ObjectIdentifier(key)] = newValue
-      StateRegistry.shared.notifyChange()
+      if Self.suppressNotificationsDepth == 0 {
+        StateRegistry.shared.notifyChange()
+      }
     }
   }
 
@@ -491,7 +500,9 @@ private struct FocusedValueModifierView<Content: View>: View, _PrimitiveView {
   var body: Never { fatalError("FocusedValueModifierView is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
-    apply()
+    FocusedValues.withoutNotifying {
+      apply()
+    }
     return _render(content, path: path)
   }
 }

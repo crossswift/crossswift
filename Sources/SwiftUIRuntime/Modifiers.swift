@@ -25,6 +25,15 @@ public enum Edge: Equatable, Hashable, Sendable {
     public static let horizontal: Set = [.leading, .trailing]
     public static let vertical: Set = [.top, .bottom]
     public static let all: Set = [.top, .leading, .bottom, .trailing]
+
+    nonisolated func edgeInsets(length: Double) -> EdgeInsets {
+      EdgeInsets(
+        top: contains(.top) ? length : 0,
+        leading: contains(.leading) ? length : 0,
+        bottom: contains(.bottom) ? length : 0,
+        trailing: contains(.trailing) ? length : 0
+      )
+    }
   }
 }
 enum ViewModifierValue {
@@ -40,8 +49,8 @@ enum ViewModifierValue {
 public struct ModifiedView<Content: View>: View {
   public typealias Body = Never
 
-  nonisolated let content: Content
-  nonisolated let modifier: ViewModifierValue
+  nonisolated(unsafe) let content: Content
+  nonisolated(unsafe) let modifier: ViewModifierValue
 
   nonisolated init(content: Content, modifier: ViewModifierValue) {
     self.content = content
@@ -107,13 +116,7 @@ extension View {
 
   /// Pads only the selected edges.
   nonisolated public func padding(_ edges: Edge.Set, _ value: CGFloat? = nil) -> some View {
-    let length = Double(value ?? 8)
-    var insets = EdgeInsets.zero
-    if edges.contains(.top) { insets.top = length }
-    if edges.contains(.leading) { insets.leading = length }
-    if edges.contains(.bottom) { insets.bottom = length }
-    if edges.contains(.trailing) { insets.trailing = length }
-    return padding(insets)
+    padding(edges.edgeInsets(length: Double(value ?? 8)))
   }
 
   nonisolated public func safeAreaPadding(_ edges: Edge.Set = .all, _ length: CGFloat? = nil) -> some View {

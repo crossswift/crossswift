@@ -51,20 +51,15 @@ public enum HarmonyBuilder {
       home.appendingPathComponent(".swiftpm/swift-sdks"),
     ]
     for root in sdkRoots where fm.fileExists(atPath: root.path) {
-      if let enumerator = fm.enumerator(
-        at: root,
-        includingPropertiesForKeys: [.isDirectoryKey],
-        options: [.skipsHiddenFiles]
-      ) {
-        for case let url as URL in enumerator {
-          if url.lastPathComponent == "aarch64",
-             url.path.contains("musl-"),
-             fm.fileExists(atPath: url.appendingPathComponent("usr/lib/swift_static/linux-static").path)
-          {
-            candidates.append(url.standardizedFileURL)
-            enumerator.skipDescendants()
-          }
+      DirectoryWalker.walk(at: root, skipsHiddenFiles: true) { url, _ in
+        if url.lastPathComponent == "aarch64",
+           url.path.contains("musl-"),
+           fm.fileExists(atPath: url.appendingPathComponent("usr/lib/swift_static/linux-static").path)
+        {
+          candidates.append(url.standardizedFileURL)
+          return .skipDescendants
         }
+        return .descend
       }
     }
 
@@ -76,7 +71,7 @@ public enum HarmonyBuilder {
     }
 
     throw BuildBackendError.toolMissing(
-      "Could not locate the ARM64 Swift Static Linux SDK (musl-1.2.5.sdk/aarch64). Set SWIFT_STATIC_LINUX_SDK or install swift-6.4.2-RELEASE_static-linux-0.1.0."
+      "Could not locate the ARM64 Swift Static Linux SDK (musl-1.2.5.sdk/aarch64). Set SWIFT_STATIC_LINUX_SDK or install swift-\(CrossSwiftCatalog.defaultSwiftToolchainVersion)-RELEASE_static-linux-0.1.0."
     )
   }
 
@@ -89,18 +84,16 @@ public enum HarmonyBuilder {
       }
     }
 
-    let home = fm.homeDirectoryForCurrentUser
-    let extraDirs = [
-      home.appendingPathComponent(".swiftly/bin"),
-      home.appendingPathComponent(".local/share/swiftly/bin"),
-      home.appendingPathComponent(".local/bin"),
-    ]
+    let extraDirs = ToolchainDiscovery.swiftlySearchDirectories()
     if let swiftly = ProcessRunner.findExecutable(named: ["swiftly"], extraDirectories: extraDirs) {
+      let toolchain =
+        ProcessRunner.environmentValue("SWIFT_HARMONY_TOOLCHAIN")
+        ?? CrossSwiftCatalog.defaultSwiftToolchainVersion
       if let check = try? ProcessRunner.run(
         executable: swiftly,
-        arguments: ["run", "+6.4.2", "swiftc", "--version"]
+        arguments: ["run", "+\(toolchain)", "swiftc", "--version"]
       ), check.exitCode == 0 {
-        return (swiftly, ["run", "+6.4.2", "swiftc"], [])
+        return (swiftly, ["run", "+\(toolchain)", "swiftc"], [])
       }
     }
 
@@ -109,25 +102,12 @@ public enum HarmonyBuilder {
     }
 
     throw BuildBackendError.toolMissing(
-      "Could not locate Swift 6.4.2 'swiftc' for HarmonyOS cross-compilation; set SWIFT_TOOLCHAIN_BIN or install via swiftly."
+      "Could not locate Swift \(CrossSwiftCatalog.defaultSwiftToolchainVersion) 'swiftc' for HarmonyOS cross-compilation; set SWIFT_TOOLCHAIN_BIN or install via swiftly."
     )
   }
 
   public static func detectMainAppTypeName(in swiftSources: [URL]) -> String? {
-    let pattern = "@main\\s+(?:(?:public|internal|private|fileprivate|final|@MainActor)\\s+)*(?:struct|class|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)"
-    guard let regex = try? NSRegularExpression(pattern: pattern, options: [.dotMatchesLineSeparators]) else {
-      return nil
-    }
-    for url in swiftSources {
-      guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
-      let range = NSRange(text.startIndex..., in: text)
-      if let match = regex.firstMatch(in: text, range: range),
-         let nameRange = Range(match.range(at: 1), in: text)
-      {
-        return String(text[nameRange])
-      }
-    }
-    return nil
+    SwiftSourceUtilities.detectMainAppTypeName(in: swiftSources)
   }
 
   public static func usesDesktopShims(project: ResolvedXcodeProject) -> Bool {
@@ -135,14 +115,8 @@ public enum HarmonyBuilder {
       $0 != "SwiftUI" && $0 != "SwiftUIRuntime"
     }
     if !nonSwiftUI.isEmpty { return true }
-    let desktopIndicators: Set<String> = [
-      "AppKit", "CrossAppKit", "UIKit", "CrossUIKit", "CrossFoundation",
-      "CoreGraphics", "CoreText", "Combine", "CryptoKit", "Carbon",
-      "UniformTypeIdentifiers", "OSLog", "os", "SQLite3", "Darwin",
-      "CoreFoundation", "QuartzCore", "Security", "IOKit",
-    ]
     return project.allTargets.contains { target in
-      target.importedModules.contains { desktopIndicators.contains($0) }
+      target.importedModules.contains { CrossSwiftCatalog.desktopIndicatorModules.contains($0) }
     }
   }
 
@@ -649,13 +623,7 @@ public enum HarmonyBuilder {
     let nativeAPIHeaders = nativeAPISwiftRoot.appendingPathComponent("Sources/CNativeAPI/include")
     var cShimIncludeFlags: [String] = []
     if desktopShims {
-      for rel in [
-        "Sources/AppleShims/CDarwinShims/include",
-        "Sources/Carbon/include",
-        "Sources/AppleShims/IOKit/include",
-        "Sources/SQLite3/include",
-        "Sources/CQuickJS/include",
-      ] {
+      for rel in CrossSwiftCatalog.harmonyDesktopCShimIncludePaths {
         let dir = crossSwiftRoot.appendingPathComponent(rel)
         if fm.fileExists(atPath: dir.path) {
           cShimIncludeFlags += ["-I", dir.path]
@@ -747,11 +715,9 @@ public enum HarmonyBuilder {
       return objURL
     }
 
-    // 2. Compile SwiftUIRuntime
+    // 2. Compile SwiftUIRuntime (recursive so subdirectories like NativeEngine/ are included)
     let runtimeSrcDir = crossSwiftRoot.appendingPathComponent("Sources/SwiftUIRuntime")
-    let runtimeSources = try fm.contentsOfDirectory(at: runtimeSrcDir, includingPropertiesForKeys: nil)
-      .filter { $0.pathExtension.lowercased() == "swift" }
-      .sorted { $0.path < $1.path }
+    let runtimeSources = collectSwiftFiles(in: runtimeSrcDir)
     _ = try compileSwiftModule(
       moduleName: "SwiftUIRuntime",
       outputStem: "SwiftUIRuntime",
@@ -786,64 +752,9 @@ public enum HarmonyBuilder {
 
     // 3b. Compile desktop Apple-framework compatibility shims & AppKit/UIKit hosting when needed
     if desktopShims {
-      let desktopShimSpecs: [(name: String, relPath: String, excludes: Set<String>, extraFlags: [String])] = [
-        ("CoreFoundation", "Sources/AppleShims/CoreFoundation", [], []),
-        ("Combine", "Sources/Combine", [], []),
-        ("UniformTypeIdentifiers", "Sources/UniformTypeIdentifiers", [], []),
-        ("OSLog", "Sources/OSLog", [], []),
-        ("os", "Sources/os", [], []),
-        ("CryptoKit", "Sources/CryptoKit", [], []),
-        ("Darwin", "Sources/AppleShims/Darwin", [], []),
-        ("CoreGraphics", "Sources/CoreGraphics", [], []),
-        ("CoreServices", "Sources/AppleShims/CoreServices", [], []),
-        ("ApplicationServices", "Sources/AppleShims/ApplicationServices", [], []),
-        ("CrossFoundation", "Sources/CrossFoundation", [], []),
-        ("CrossAppKit", "Sources/CrossAppKit", [], []),
-        ("CrossUIKit", "Sources/CrossUIKit", [], []),
-        ("ServiceManagement", "Sources/AppleShims/ServiceManagement", [], []),
-        ("Security", "Sources/AppleShims/Security", [], []),
-        ("CloudKit", "Sources/AppleShims/CloudKit", [], []),
-        ("EventKit", "Sources/AppleShims/EventKit", [], []),
-        ("AudioToolbox", "Sources/AppleShims/AudioToolbox", [], []),
-        ("CoreMedia", "Sources/AppleShims/CoreMedia", [], []),
-        ("AVFoundation", "Sources/AppleShims/AVFoundation", [], []),
-        ("AVKit", "Sources/AppleShims/AVKit", [], []),
-        ("QuartzCore", "Sources/AppleShims/QuartzCore", [], []),
-        ("CoreAudio", "Sources/AppleShims/CoreAudio", [], []),
-        ("CoreText", "Sources/AppleShims/CoreText", [], []),
-        ("ImageIO", "Sources/AppleShims/ImageIO", [], []),
-        ("ColorSync", "Sources/AppleShims/ColorSync", [], []),
-        ("PDFKit", "Sources/AppleShims/PDFKit", [], []),
-        ("QuickLookUI", "Sources/AppleShims/QuickLookUI", [], []),
-        ("QuickLookThumbnailing", "Sources/AppleShims/QuickLookThumbnailing", [], []),
-        ("Network", "Sources/AppleShims/Network", [], []),
-        ("SystemConfiguration", "Sources/AppleShims/SystemConfiguration", [], []),
-        ("AuthenticationServices", "Sources/AppleShims/AuthenticationServices", [], []),
-        ("JavaScriptCore", "Sources/AppleShims/JavaScriptCore", [], []),
-        ("Compression", "Sources/AppleShims/Compression", [], []),
-        ("System", "Sources/AppleShims/System", [], []),
-        ("AppleArchive", "Sources/AppleShims/AppleArchive", [], []),
-        ("Accelerate", "Sources/AppleShims/Accelerate", [], []),
-        ("notify", "Sources/AppleShims/notify", [], []),
-        ("CommonCrypto", "Sources/AppleShims/CommonCrypto", [], []),
-        ("FoundationModels", "Sources/AppleShims/FoundationModels", [], []),
-        ("NaturalLanguage", "Sources/AppleShims/NaturalLanguage", [], []),
-        ("Translation", "Sources/AppleShims/Translation", [], []),
-        ("AppKit", "Sources/AppKit", [], []),
-        ("UIKit", "Sources/UIKit", [], []),
-        (
-          "CrossSwiftUI",
-          "Sources/CrossSwiftUI",
-          [
-            "LinuxDrawing.swift", "LinuxDrawingBackend.swift", "GTK4Backend.swift",
-            "WinUIBackend.swift",
-          ],
-          ["-package-name", "CrossSwiftUI"]
-        ),
-      ]
       var compiledModURLs: [URL] = [nativeModURL, runtimeModURL, harmonyModURL]
-      for spec in desktopShimSpecs {
-        let dir = crossSwiftRoot.appendingPathComponent(spec.relPath)
+      for spec in CrossSwiftCatalog.harmonyDesktopSwiftShims {
+        let dir = crossSwiftRoot.appendingPathComponent(spec.relativePath)
         let swiftFiles = collectSwiftFiles(in: dir).filter { !spec.excludes.contains($0.lastPathComponent) }
         guard !swiftFiles.isEmpty else { continue }
         _ = try compileSwiftModule(
@@ -899,20 +810,15 @@ public enum HarmonyBuilder {
         internalObjectNames.append("\(targetInfo.name).o")
       }
       // Copy any staged *.xcassets catalogs from adapted dependency packages into Resources.
-      if let enumerator = fm.enumerator(
-        at: pkgRoot,
-        includingPropertiesForKeys: [.isDirectoryKey],
-        options: [.skipsHiddenFiles]
-      ) {
-        for case let url as URL in enumerator {
-          if url.pathExtension.lowercased() == "xcassets" {
-            let dst = compiledAssets.resourcesDirectory.appendingPathComponent(url.lastPathComponent)
-            if !fm.fileExists(atPath: dst.path) {
-              try? fm.copyItem(at: url, to: dst)
-            }
-            enumerator.skipDescendants()
+      DirectoryWalker.walk(at: pkgRoot, skipsHiddenFiles: true) { url, _ in
+        if url.pathExtension.lowercased() == "xcassets" {
+          let dst = compiledAssets.resourcesDirectory.appendingPathComponent(url.lastPathComponent)
+          if !fm.fileExists(atPath: dst.path) {
+            try? fm.copyItem(at: url, to: dst)
           }
+          return .skipDescendants
         }
+        return .descend
       }
     }
 
@@ -1330,15 +1236,9 @@ public enum HarmonyBuilder {
     var cShimSources: [String] = []
     var cShimIncludeDirs: [String] = []
     if harmonyArtifacts.usesDesktopShims {
-      let cShimSpecs: [(name: String, relDir: String, cFile: String)] = [
-        ("CDarwinShims", "Sources/AppleShims/CDarwinShims", "CDarwinShims.c"),
-        ("Carbon", "Sources/Carbon", "Carbon.c"),
-        ("IOKit", "Sources/AppleShims/IOKit", "IOKit.c"),
-        ("SQLite3", "Sources/SQLite3", "SQLite3.c"),
-      ]
       let cShimsDestRoot = cppDir.appendingPathComponent("cshims")
-      for spec in cShimSpecs {
-        let srcDir = crossSwiftRoot.appendingPathComponent(spec.relDir)
+      for spec in CrossSwiftCatalog.harmonyDesktopCShims {
+        let srcDir = crossSwiftRoot.appendingPathComponent(spec.relativeDirectory)
         let srcC = srcDir.appendingPathComponent(spec.cFile)
         guard fm.fileExists(atPath: srcC.path) else { continue }
         let dstDir = cShimsDestRoot.appendingPathComponent(spec.name)
@@ -2931,19 +2831,12 @@ public enum HarmonyBuilder {
   }
 
   private static func collectSwiftFiles(in directory: URL) -> [URL] {
-    let fm = FileManager.default
-    guard let enumerator = fm.enumerator(
-      at: directory,
-      includingPropertiesForKeys: [.isDirectoryKey],
-      options: [.skipsHiddenFiles]
-    ) else { return [] }
-    var files: [URL] = []
-    for case let url as URL in enumerator {
-      if url.pathExtension.lowercased() == "swift" {
-        files.append(url)
-      }
-    }
-    return files.sorted { $0.path < $1.path }
+    DirectoryWalker.collectFiles(
+      under: directory,
+      withExtension: "swift",
+      skippingDirectoryNames: [],
+      skippingDirectoryExtensions: []
+    )
   }
 
   private static func writeText(_ text: String, to url: URL) throws {
@@ -2951,8 +2844,6 @@ public enum HarmonyBuilder {
   }
 
   private static func escapeJSON(_ value: String) -> String {
-    value
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
+    CodegenEscaping.json(value)
   }
 }

@@ -112,6 +112,77 @@ func reconcile(
       allocator: &allocator)
   }
 }
+/// Generic keyed sibling reconciliation shared by `Diff.swift` (Element tree)
+/// and `NativeTreeSession` (retained native node arena).
+func reconcileKeyedChildren<Key: Hashable, OldItem, NewItem, Output>(
+  old: [OldItem],
+  new: [NewItem],
+  oldKey: (OldItem) -> Key?,
+  newKey: (NewItem) -> Key,
+  trackOrder: Bool,
+  removeOld: (OldItem) -> Void,
+  kindChanged: (OldItem, NewItem) -> Bool,
+  moveOld: (OldItem, Int) -> Void,
+  reconcileMatch: (OldItem, NewItem, Int) -> Output,
+  createNew: (NewItem, Int) -> Output
+) -> [Output] {
+  var oldByKey: [Key: OldItem] = [:]
+  oldByKey.reserveCapacity(old.count)
+  for item in old {
+    if let k = oldKey(item), oldByKey[k] == nil {
+      oldByKey[k] = item
+    }
+  }
+
+  var liveKeys: [Key]?
+  if trackOrder {
+    let newKeySet = Set(new.map(newKey))
+    // Remove old-only children in reverse order before calculating moves and insertions.
+    for item in old.reversed() {
+      if let k = oldKey(item), !newKeySet.contains(k) {
+        removeOld(item)
+      }
+    }
+    liveKeys = old.compactMap { item -> Key? in
+      guard let k = oldKey(item), newKeySet.contains(k) else { return nil }
+      return k
+    }
+  }
+
+  var result: [Output] = []
+  result.reserveCapacity(new.count)
+
+  for (index, child) in new.enumerated() {
+    let key = newKey(child)
+    if let oldChild = oldByKey[key] {
+      let currentPosition = liveKeys?.firstIndex(of: key) ?? index
+      let replaced = kindChanged(oldChild, child)
+      if !replaced && currentPosition != index {
+        moveOld(oldChild, index)
+        liveKeys?.remove(at: currentPosition)
+        liveKeys?.insert(key, at: index)
+      }
+      let reconciled = reconcileMatch(oldChild, child, index)
+      if replaced {
+        if let pos = liveKeys?.firstIndex(of: key) {
+          liveKeys?.remove(at: pos)
+        }
+        if let count = liveKeys?.count {
+          liveKeys?.insert(key, at: min(index, count))
+        }
+      }
+      result.append(reconciled)
+    } else {
+      let created = createNew(child, index)
+      if let count = liveKeys?.count {
+        liveKeys?.insert(key, at: min(index, count))
+      }
+      result.append(created)
+    }
+  }
+  return result
+}
+
 private func diffChildren(
   old: [Element],
   new: [Element],
@@ -119,57 +190,33 @@ private func diffChildren(
   commands: inout [RenderCommand]?,
   allocator: inout NodeIDAllocator
 ) -> [Element] {
-  var oldByKey: [ElementKey: Element] = [:]
-  for child in old where oldByKey[child.key] == nil {
-    oldByKey[child.key] = child
-  }
-  var live: [ElementKey]?
-  if commands != nil {
-    let newKeys = Set(new.map(\.key))
-    // Remove old-only children before calculating moves and insertions.
-    for child in old.reversed() where !newKeys.contains(child.key) {
-      commands?.append(.remove(id: child.id))
-    }
-    live = old.filter { newKeys.contains($0.key) }.map(\.key)
-  }
-  var result: [Element] = []
-  result.reserveCapacity(new.count)
-
-  for (index, child) in new.enumerated() {
-    if let oldChild = oldByKey[child.key] {
-      let position = live?.firstIndex(of: child.key) ?? index
-      let kindChanged = oldChild.kind != child.kind
-      if !kindChanged && position != index {
-        commands?.append(.move(id: oldChild.id, parent: parent, index: index))
-        live?.remove(at: position)
-        live?.insert(child.key, at: index)
-      }
-      let reconciled = diffElement(
+  reconcileKeyedChildren(
+    old: old,
+    new: new,
+    oldKey: { $0.key },
+    newKey: { $0.key },
+    trackOrder: commands != nil,
+    removeOld: { commands?.append(.remove(id: $0.id)) },
+    kindChanged: { $0.kind != $1.kind },
+    moveOld: { commands?.append(.move(id: $0.id, parent: parent, index: $1)) },
+    reconcileMatch: { oldChild, newChild, index in
+      diffElement(
         old: oldChild,
-        new: child,
+        new: newChild,
         parent: parent,
         index: index,
         commands: &commands,
         allocator: &allocator
       )
-      if kindChanged {
-        if let current = live?.firstIndex(of: child.key) {
-          live?.remove(at: current)
-        }
-        if let count = live?.count { live?.insert(child.key, at: min(index, count)) }
-      }
-      result.append(reconciled)
-    } else {
-      let created = createSubtree(
-        child,
+    },
+    createNew: { newChild, index in
+      createSubtree(
+        newChild,
         parent: parent,
         index: index,
         commands: &commands,
         allocator: &allocator
       )
-      if let count = live?.count { live?.insert(child.key, at: min(index, count)) }
-      result.append(created)
     }
-  }
-  return result
+  )
 }

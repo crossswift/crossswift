@@ -23,8 +23,7 @@ public enum OpenStepPlistError: Error, LocalizedError {
 /// Pure-Swift parser for OpenStep ASCII property lists (`.pbxproj` and `.plist`),
 /// with automatic fallback to `PropertyListSerialization` for XML/binary plists.
 public struct OpenStepPlistParser {
-  private let scalars: [UnicodeScalar]
-  private var index: Int = 0
+  private var scanner: ScalarTextScanner
 
   public static func parse(fileAt url: URL) throws -> Any {
     let data = try Data(contentsOf: url)
@@ -47,57 +46,21 @@ public struct OpenStepPlistParser {
   }
 
   private init(text: String) {
-    self.scalars = Array(text.unicodeScalars)
+    self.scanner = ScalarTextScanner(text: text)
   }
 
   private mutating func parseRoot() throws -> Any {
-    skipWhitespaceAndComments()
+    scanner.skipWhitespaceAndComments()
     let value = try parseValue()
-    skipWhitespaceAndComments()
+    scanner.skipWhitespaceAndComments()
     return value
   }
 
-  private var isAtEnd: Bool { index >= scalars.count }
-
-  private func peek(_ offset: Int = 0) -> UnicodeScalar? {
-    let pos = index + offset
-    return pos < scalars.count ? scalars[pos] : nil
-  }
-
-  private mutating func advance() -> UnicodeScalar {
-    let s = scalars[index]
-    index += 1
-    return s
-  }
-
-  private mutating func skipWhitespaceAndComments() {
-    while !isAtEnd {
-      let s = scalars[index]
-      if s == " " || s == "\t" || s == "\r" || s == "\n" {
-        index += 1
-        continue
-      }
-      if s == "/" && peek(1) == "/" {
-        index += 2
-        while !isAtEnd && scalars[index] != "\n" {
-          index += 1
-        }
-        continue
-      }
-      if s == "/" && peek(1) == "*" {
-        index += 2
-        while !isAtEnd {
-          if scalars[index] == "*" && peek(1) == "/" {
-            index += 2
-            break
-          }
-          index += 1
-        }
-        continue
-      }
-      break
-    }
-  }
+  private var index: Int { scanner.index }
+  private var isAtEnd: Bool { scanner.isAtEnd }
+  private func peek(_ offset: Int = 0) -> UnicodeScalar? { scanner.peek(offset) }
+  private mutating func advance() -> UnicodeScalar { scanner.advance() }
+  private mutating func skipWhitespaceAndComments() { scanner.skipWhitespaceAndComments() }
 
   private mutating func parseValue() throws -> Any {
     skipWhitespaceAndComments()
@@ -270,8 +233,7 @@ public struct OpenStepPlistParser {
   private mutating func parseUnquotedString() throws -> String {
     let startOffset = index
     var out = ""
-    while !isAtEnd {
-      let ch = scalars[index]
+    while let ch = peek() {
       if ch == "/" && (peek(1) == "/" || peek(1) == "*") {
         break
       }
@@ -289,7 +251,7 @@ public struct OpenStepPlistParser {
   }
 
   private func isHexDigit(_ s: UnicodeScalar) -> Bool {
-    (s >= "0" && s <= "9") || (s >= "a" && s <= "f") || (s >= "A" && s <= "F")
+    ScalarTextScanner.isHexDigit(s)
   }
 
   private func isUnquotedScalar(_ s: UnicodeScalar) -> Bool {

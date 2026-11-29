@@ -172,13 +172,10 @@ open class UIWindowScene: UIScene {
   public let statusBarManager: UIStatusBarManager? = UIStatusBarManager()
   public let sizeRestrictions: UISceneSizeRestrictions? = UISceneSizeRestrictions()
 
-  private struct WeakUIWindow {
-    weak var window: UIWindow?
-  }
-  private var sceneWindows: [WeakUIWindow] = []
+  private var sceneWindows: [_CrossWeakBox<UIWindow>] = []
 
   public var windows: [UIWindow] {
-    sceneWindows.compactMap(\.window)
+    sceneWindows.compactMap(\.value)
   }
 
   public var keyWindow: UIWindow? {
@@ -207,14 +204,14 @@ open class UIWindowScene: UIScene {
   }
 
   internal func _registerWindow(_ win: UIWindow) {
-    sceneWindows.removeAll { $0.window == nil || $0.window === win }
-    sceneWindows.append(WeakUIWindow(window: win))
+    sceneWindows.removeAll { $0.value == nil || $0.value === win }
+    sceneWindows.append(_CrossWeakBox(win))
     _syncSceneTitle()
     _syncSizeRestrictions()
   }
 
   internal func _unregisterWindow(_ win: UIWindow) {
-    sceneWindows.removeAll { $0.window == nil || $0.window === win }
+    sceneWindows.removeAll { $0.value == nil || $0.value === win }
   }
 
   internal func _syncSceneTitle() {
@@ -391,12 +388,7 @@ open class UIWindow: UIView {
     #if !os(macOS)
       guard let nw = nativeWindow else { return }
       let c = (backgroundColor ?? .systemBackground).resolved(for: traitCollection)
-      nw.setBackgroundColor(NativeAPI.Color(
-        r: UInt8(clamping: Int((c.r * 255).rounded())),
-        g: UInt8(clamping: Int((c.g * 255).rounded())),
-        b: UInt8(clamping: Int((c.b * 255).rounded())),
-        a: UInt8(clamping: Int((c.a * 255).rounded()))
-      ))
+      nw.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
     #endif
   }
 
@@ -646,16 +638,13 @@ open class UIApplication: UIResponder, @unchecked Sendable {
   public var supportsMultipleScenes: Bool = false
   public var preferredContentSizeCategory: UIContentSizeCategory = .large
 
-  private struct WeakWindow {
-    weak var window: UIWindow?
-  }
-  private var trackedWindows: [WeakWindow] = []
+  private var trackedWindows: [_CrossWeakBox<UIWindow>] = []
   public private(set) var connectedScenes: Set<UIScene> = []
   public private(set) var openSessions: Set<UISceneSession> = []
   private var nextBackgroundTaskID: Int = 1
 
   public var windows: [UIWindow] {
-    trackedWindows.compactMap(\.window)
+    trackedWindows.compactMap(\.value)
   }
 
   public var keyWindow: UIWindow? {
@@ -674,8 +663,8 @@ open class UIApplication: UIResponder, @unchecked Sendable {
   }
 
   internal func _registerWindow(_ window: UIWindow) {
-    trackedWindows.removeAll { $0.window == nil || $0.window === window }
-    trackedWindows.append(WeakWindow(window: window))
+    trackedWindows.removeAll { $0.value == nil || $0.value === window }
+    trackedWindows.append(_CrossWeakBox(window))
   }
 
   public func _installRetainedDelegate(_ delegate: any UIApplicationDelegate) {

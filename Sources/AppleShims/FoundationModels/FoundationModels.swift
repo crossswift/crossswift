@@ -9,7 +9,7 @@ import Foundation
     public enum Segment: Sendable {
       case text(TextSegment)
     }
-    public struct Instructions: Sendable {
+    public struct Instructions: @unchecked Sendable {
       public let segments: [Segment]
       public let toolDefinitions: [Any]
       public init(segments: [Segment], toolDefinitions: [Any] = []) {

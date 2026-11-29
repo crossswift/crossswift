@@ -132,6 +132,7 @@ public final class NativeRenderer {
   public func mount() {
     if !isAttached { attach() }
     renderNow()
+    StateRegistry.shared.finishHotReloadRestore()
   }
 
   public func setRoot(_ newRoot: AnyView) {

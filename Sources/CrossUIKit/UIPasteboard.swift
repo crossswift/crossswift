@@ -17,6 +17,7 @@ open class UIPasteboard: NSObject, @unchecked Sendable {
   public let name: Name
   public let isPersistent: Bool
   private let backing: CrossAppKit.NSPasteboard
+  private let colorLock = NSLock()
   private var storedColor: UIColor?
 
   private init(backing: CrossAppKit.NSPasteboard, name: Name, isPersistent: Bool = true) {
@@ -66,7 +67,7 @@ open class UIPasteboard: NSObject, @unchecked Sendable {
   }
 
   public var hasColors: Bool {
-    storedColor != nil
+    color != nil
   }
 
   public var string: String? {
@@ -157,15 +158,21 @@ open class UIPasteboard: NSObject, @unchecked Sendable {
   }
 
   public var color: UIColor? {
-    get { storedColor }
+    get {
+      colorLock.lock()
+      defer { colorLock.unlock() }
+      return storedColor
+    }
     set {
+      colorLock.lock()
       storedColor = newValue
+      colorLock.unlock()
       NotificationCenter.default.post(name: Self.changedNotification, object: self)
     }
   }
 
   public var colors: [UIColor]? {
-    get { storedColor.map { [$0] } }
+    get { color.map { [$0] } }
     set { color = newValue?.first }
   }
 

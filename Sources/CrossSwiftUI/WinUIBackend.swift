@@ -505,13 +505,7 @@
       }
     }
 
-    private func packARGB(_ c: SwiftUIRuntime.Color) -> UInt32 {
-      let a = UInt32(max(0, min(255, (c.opacity * 255).rounded())))
-      let r = UInt32(max(0, min(255, (c.red * 255).rounded())))
-      let g = UInt32(max(0, min(255, (c.green * 255).rounded())))
-      let b = UInt32(max(0, min(255, (c.blue * 255).rounded())))
-      return (a << 24) | (r << 16) | (g << 8) | b
-    }
+    private func packARGB(_ c: SwiftUIRuntime.Color) -> UInt32 { c.argb }
 
     private func mapTextAlignment(_ align: SwiftUIRuntime.TextAlignment) -> Int32 {
       switch align {

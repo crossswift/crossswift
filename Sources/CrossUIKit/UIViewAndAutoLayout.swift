@@ -398,12 +398,7 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
       guard let nv = ownedNativeView else { return }
       if let bg = backgroundColor {
         let c = bg.resolved(for: traitCollection)
-        nv.setBackgroundColor(NativeAPI.Color(
-          r: UInt8(clamping: Int((c.r * 255).rounded())),
-          g: UInt8(clamping: Int((c.g * 255).rounded())),
-          b: UInt8(clamping: Int((c.b * 255).rounded())),
-          a: UInt8(clamping: Int((c.a * 255).rounded()))
-        ))
+        nv.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
       } else {
         nv.setBackgroundColor(.transparent)
       }

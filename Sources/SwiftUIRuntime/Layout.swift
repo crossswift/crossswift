@@ -707,7 +707,7 @@ public struct LayoutEngine {
       let cross = measuredChildren.map { horizontal ? $0.height : $0.width }.max() ?? 0
       size = horizontal ? Size(width: main, height: cross) : Size(width: cross, height: main)
     case .shape, .path, .gradient: size = Size(width: offer.width ?? 0, height: offer.height ?? 0)
-    case .spacer, .empty, .virtualList: break
+    case .spacer, .empty: break
     }
     if p.fillWidth, let width = offer.width, width.isFinite { size.width = width }
     if p.fillHeight, let height = offer.height, height.isFinite { size.height = height }

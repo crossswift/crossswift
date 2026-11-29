@@ -1,10 +1,6 @@
 import CrossXcodeBuild
 import Foundation
 
-private func writeStderr(_ message: String) {
-  FileHandle.standardError.write(Data(message.utf8))
-}
-
 do {
   let args = Array(CommandLine.arguments.dropFirst())
   let outcome = try XcodeBuildCLIParser.parse(arguments: args)
@@ -27,6 +23,6 @@ do {
     }
   }
 } catch {
-  writeStderr("xcodebuild: error: \(error.localizedDescription)\n")
+  ProcessRunner.writeStderr("xcodebuild: error: \(error.localizedDescription)\n")
   exit(65)
 }

@@ -41,87 +41,8 @@ final class LinuxDrawing {
     for desc in fontDescriptions.values { pango_font_description_free(desc) }
     if let textContext { g_object_unref(UnsafeMutableRawPointer(textContext)) }
   }
-  struct Motion {
-    let from: DrawingValues
-    let animation: Animation
-    let start: TimeInterval
-
-    func isActive(at now: TimeInterval) -> Bool {
-      animation.repeats || now < start + animation.duration
-    }
-
-    func interpolated(to target: DrawingValues, now: TimeInterval) -> DrawingValues {
-      let progress = animation.progress(at: now, start: start)
-      func mix(_ from: Double, _ to: Double) -> Double { from + (to - from) * progress }
-      func mixColor(_ a: Color?, _ b: Color?) -> Color? {
-        guard let a, let b else { return b }
-        return Color(
-          red: mix(a.red, b.red),
-          green: mix(a.green, b.green),
-          blue: mix(a.blue, b.blue),
-          opacity: mix(a.opacity, b.opacity)
-        )
-      }
-      return DrawingValues(
-        rotation: mix(from.rotation, target.rotation),
-        scaleX: mix(from.scaleX, target.scaleX),
-        scaleY: mix(from.scaleY, target.scaleY),
-        opacity: mix(from.opacity, target.opacity),
-        offsetX: mix(from.offsetX, target.offsetX),
-        offsetY: mix(from.offsetY, target.offsetY),
-        background: mixColor(from.background, target.background),
-        foreground: mixColor(from.foreground, target.foreground),
-        borderColor: mixColor(from.borderColor, target.borderColor) ?? target.borderColor)
-    }
-
-    func apply(to props: inout NodeProps, now: TimeInterval) -> CGPoint {
-      let current = interpolated(to: DrawingValues(props), now: now)
-      props.rotation = current.rotation
-      props.scaleX = current.scaleX
-      props.scaleY = current.scaleY
-      props.opacity = current.opacity
-      props.background = current.background
-      props.foreground = current.foreground
-      props.borderColor = current.borderColor
-      return CGPoint(x: current.offsetX - props.offsetX,
-                     y: current.offsetY - props.offsetY)
-    }
-  }
-
-  struct DrawingValues: Equatable {
-    let rotation, scaleX, scaleY, opacity, offsetX, offsetY: Double
-    let background: Color?
-    let foreground: Color?
-    let borderColor: Color
-
-    init(_ props: NodeProps) {
-      rotation = props.rotation
-      scaleX = props.scaleX
-      scaleY = props.scaleY
-      opacity = props.opacity
-      offsetX = props.offsetX
-      offsetY = props.offsetY
-      background = props.background
-      foreground = props.foreground
-      borderColor = props.borderColor
-    }
-
-    init(
-      rotation: Double, scaleX: Double, scaleY: Double,
-      opacity: Double, offsetX: Double, offsetY: Double,
-      background: Color? = nil, foreground: Color? = nil, borderColor: Color = .clear
-    ) {
-      self.rotation = rotation
-      self.scaleX = scaleX
-      self.scaleY = scaleY
-      self.opacity = opacity
-      self.offsetX = offsetX
-      self.offsetY = offsetY
-      self.background = background
-      self.foreground = foreground
-      self.borderColor = borderColor
-    }
-  }
+  typealias Motion = DrawingMotion
+  typealias DrawingValues = AnimatedDrawingValues
 
   func measure(_ text: String, font: Font) -> SwiftUIRuntime.Size {
     let key = TextKey(text: text, font: font)
@@ -169,7 +90,7 @@ final class LinuxDrawing {
                     motions: [NodeID: Motion], now: TimeInterval, inheritedOpacity: Double = 1,
                     isScaled: Bool = false) {
     var props = node.props
-    let translation = motions[node.id]?.apply(to: &props, now: now) ?? .zero
+    let translation = motions[node.id]?.apply(to: &props, at: now) ?? .zero
     let frame = node.frame
     guard props.visible, props.opacity > 0, frame.width.isFinite, frame.height.isFinite else { return }
     // The runtime resolves cumulative opacity. Cairo applies the relative
@@ -274,7 +195,7 @@ final class LinuxDrawing {
     }
     let childClip = props.clipped ? area : clip
     let childDamage = transformed ? clip : damage
-    Self.forEachOrderedChild(node) { child in
+    node.forEachOrderedChild { child in
       paint(child, in: context, clip: childClip, damage: childDamage,
             motions: motions, now: now,
             inheritedOpacity: node.props.opacity, isScaled: scaled)
@@ -722,48 +643,9 @@ final class LinuxDrawing {
     }
   }
 
-  static func forEachOrderedChild(_ node: Element, _ body: (Element) -> Void) {
-    let children = node.children
-    let count = children.count
-    if count == 0 { return }
-    if count == 1 {
-      body(children[0])
-      return
-    }
-    let behind = node.kind == .layer && node.props.layerBehind
-    if children.contains(where: { $0.props.zIndex != 0 }) {
-      let base = behind ? Array(children.reversed()) : children
-      let sorted = base.enumerated().sorted {
-        $0.element.props.zIndex == $1.element.props.zIndex
-          ? $0.offset < $1.offset : $0.element.props.zIndex < $1.element.props.zIndex
-      }
-      for entry in sorted { body(entry.element) }
-    } else if behind {
-      for i in stride(from: count - 1, through: 0, by: -1) { body(children[i]) }
-    } else {
-      for i in 0..<count { body(children[i]) }
-    }
-  }
-
-  static func orderedChildren(_ node: Element) -> [Element] {
-    let children = node.kind == .layer && node.props.layerBehind ? Array(node.children.reversed()) : node.children
-    if !children.contains(where: { $0.props.zIndex != 0 }) { return children }
-    return children.enumerated().sorted {
-      $0.element.props.zIndex == $1.element.props.zIndex
-        ? $0.offset < $1.offset : $0.element.props.zIndex < $1.element.props.zIndex
-    }.map(\.element)
-  }
 }
 
 extension Rect {
   var cgRect: CGRect { CGRect(x: minX, y: minY, width: width, height: height) }
-  var isEmpty: Bool { width <= 0 || height <= 0 }
-
-  func intersection(_ other: Rect) -> Rect {
-    let x = max(minX, other.minX)
-    let y = max(minY, other.minY)
-    return Rect(x: x, y: y, width: max(0, min(maxX, other.maxX) - x),
-                height: max(0, min(maxY, other.maxY) - y))
-  }
 }
 #endif

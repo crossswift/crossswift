@@ -181,229 +181,6 @@ extension Button where Label == SwiftUIRuntime.Label<Text, Image> {
   }
 }
 
-// MARK: - ButtonStyle Variants & ControlSize
-
-public enum ControlSize: CaseIterable, Hashable, Sendable {
-  case mini, small, regular, large, extraLarge
-}
-
-private enum ControlSizeKey: EnvironmentKey {
-  static let defaultValue: ControlSize = .regular
-}
-
-private enum InheritedButtonStyleKey: EnvironmentKey {
-  nonisolated(unsafe) static let defaultValue:
-    (@MainActor (AnyView, ButtonRole?, ViewPath, @escaping () -> Void) -> Element)? = nil
-}
-
-extension EnvironmentValues {
-  public var controlSize: ControlSize {
-    get { self[ControlSizeKey.self] }
-    set { self[ControlSizeKey.self] = newValue }
-  }
-  package var inheritedButtonStyle:
-    (@MainActor (AnyView, ButtonRole?, ViewPath, @escaping () -> Void) -> Element)?
-  {
-    get { self[InheritedButtonStyleKey.self] }
-    set { self[InheritedButtonStyleKey.self] = newValue }
-  }
-}
-
-public struct DefaultButtonStyle: ButtonStyle {
-  public init() {}
-  public func makeBody(configuration: Configuration) -> some View {
-    BorderedButtonStyle().makeBody(configuration: configuration)
-  }
-}
-
-public struct BorderedButtonStyle: ButtonStyle {
-  public init() {}
-  private struct BodyView: View {
-    let configuration: Configuration
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.controlSize) private var controlSize
-    @State private var hovered = false
-
-    var body: some View {
-      let enabled = isEnabled
-      let isHovered = hovered
-      let isPressed = enabled && configuration.isPressed
-      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      let hPad: CGFloat = 18
-      let vPad: CGFloat = 10
-      let minHeight: CGFloat = 38
-      let labelFont: Font = .body.weight(.medium)
-      #else
-      let hPad: CGFloat
-      let vPad: CGFloat
-      let minHeight: CGFloat
-      let labelFont: Font
-      switch controlSize {
-      case .mini:
-        hPad = 7; vPad = 2; minHeight = 18; labelFont = .caption
-      case .small:
-        hPad = 8; vPad = 3; minHeight = 20; labelFont = .callout
-      case .large, .extraLarge:
-        hPad = 14; vPad = 6; minHeight = 28; labelFont = .body.weight(.medium)
-      default:
-        hPad = 11; vPad = 4; minHeight = 24; labelFont = .callout
-      }
-      #endif
-      let destructiveInk = Color { scheme in
-        scheme == .dark ? (0.98, 0.45, 0.45, 1.0) : (0.80, 0.14, 0.14, 1.0)
-      }
-      let styled = configuration.label
-        .font(labelFont)
-        .opacity(enabled ? 1.0 : 0.42)
-        .padding(.horizontal, hPad)
-        .padding(.vertical, vPad)
-        .frame(minHeight: minHeight)
-        .background(
-          Color { scheme in
-            if !enabled {
-              return scheme == .dark ? (1, 1, 1, 0.04) : (0, 0, 0, 0.03)
-            }
-            if isPressed {
-              return scheme == .dark ? (1, 1, 1, 0.20) : (0, 0, 0, 0.12)
-            }
-            if isHovered {
-              return scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.07)
-            }
-            #if CROSS_SWIFTUI_HARMONY_DESKTOP
-            return scheme == .dark ? (1, 1, 1, 0.11) : (1, 1, 1, 0.96)
-            #else
-            return scheme == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055)
-            #endif
-          },
-          in: RoundedRectangle(cornerRadius: 6)
-        )
-        .overlay {
-          RoundedRectangle(cornerRadius: 6)
-            .strokeBorder(
-              Color { scheme in
-                let alpha = !enabled ? 0.07 : (scheme == .dark ? 0.15 : 0.13)
-                return scheme == .dark ? (1, 1, 1, alpha) : (0, 0, 0, alpha)
-              },
-              lineWidth: 1
-            )
-        }
-        .onHover { hovered = $0 }
-      if configuration.role == .destructive {
-        return AnyView(styled.foregroundStyle(destructiveInk))
-      }
-      return AnyView(styled)
-    }
-  }
-  public func makeBody(configuration: Configuration) -> some View {
-    BodyView(configuration: configuration)
-  }
-}
-
-public struct BorderedProminentButtonStyle: ButtonStyle {
-  public init() {}
-  public func makeBody(configuration: Configuration) -> some View {
-    let isEnabled = EnvironmentValues.current.isEnabled
-    let isPressed = isEnabled && configuration.isPressed
-    let controlSize = EnvironmentValues.current.controlSize
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    let hPad: CGFloat = 20
-    let vPad: CGFloat = 10
-    let labelFont: Font = .body.weight(.semibold)
-    #else
-    let hPad: CGFloat
-    let vPad: CGFloat
-    let labelFont: Font
-    switch controlSize {
-    case .mini:
-      hPad = 8; vPad = 2; labelFont = .caption.weight(.medium)
-    case .small:
-      hPad = 10; vPad = 3; labelFont = .callout.weight(.medium)
-    case .large, .extraLarge:
-      hPad = 16; vPad = 6; labelFont = .body.weight(.semibold)
-    default:
-      hPad = 12; vPad = 4; labelFont = .callout.weight(.medium)
-    }
-    #endif
-    let activeBg: Color = configuration.role == .destructive
-      ? Color(red: 0.86, green: 0.22, blue: 0.20)
-      : Color.accentColor
-    return configuration.label
-      .font(labelFont)
-      .foregroundStyle(
-        isEnabled
-          ? Color.white
-          : Color { scheme in scheme == .dark ? (1, 1, 1, 0.42) : (0, 0, 0, 0.38) }
-      )
-      .padding(.horizontal, hPad)
-      .padding(.vertical, vPad)
-      .background(
-        isEnabled
-          ? activeBg.opacity(isPressed ? 0.80 : 1.0)
-          : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
-        in: RoundedRectangle(cornerRadius: 6)
-      )
-  }
-}
-
-public struct BorderlessButtonStyle: ButtonStyle {
-  public init() {}
-  public func makeBody(configuration: Configuration) -> some View {
-    let isEnabled = EnvironmentValues.current.isEnabled
-    let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.65 : 1.0)
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    return configuration.label
-      .font(.body.weight(.medium))
-      .padding(.horizontal, 16)
-      .padding(.vertical, 8)
-      .opacity(alpha)
-    #else
-    return configuration.label
-      .opacity(alpha)
-    #endif
-  }
-}
-
-public struct LinkButtonStyle: ButtonStyle {
-  public init() {}
-  public func makeBody(configuration: Configuration) -> some View {
-    let isEnabled = EnvironmentValues.current.isEnabled
-    let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.70 : 1.0)
-    return configuration.label
-      .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
-      .opacity(alpha)
-  }
-}
-
-extension ButtonStyle where Self == DefaultButtonStyle {
-  public static var automatic: DefaultButtonStyle { DefaultButtonStyle() }
-}
-extension ButtonStyle where Self == BorderedButtonStyle {
-  public static var bordered: BorderedButtonStyle { BorderedButtonStyle() }
-}
-extension ButtonStyle where Self == BorderedProminentButtonStyle {
-  public static var borderedProminent: BorderedProminentButtonStyle { BorderedProminentButtonStyle() }
-}
-extension ButtonStyle where Self == BorderlessButtonStyle {
-  public static var borderless: BorderlessButtonStyle { BorderlessButtonStyle() }
-}
-extension ButtonStyle where Self == LinkButtonStyle {
-  public static var link: LinkButtonStyle { LinkButtonStyle() }
-}
-
-extension View {
-  @_disfavoredOverload
-  public func buttonStyle<S: ButtonStyle>(_ style: S) -> some View {
-    environment(\.inheritedButtonStyle) { label, role, path, action in
-      let btn = Button(role: role, action: action) { label }
-      return _render(StyledButton(button: btn, style: style), path: path)
-    }
-  }
-
-  public func controlSize(_ controlSize: ControlSize) -> some View {
-    environment(\.controlSize, controlSize)
-  }
-}
-
 // MARK: - LabeledContent
 
 public struct LabeledContent<Label: View, Content: View>: View {
@@ -460,7 +237,7 @@ public struct LabeledContent<Label: View, Content: View>: View {
 
 // MARK: - Semantic Control Wrapper
 
-private struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
+struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
   typealias Body = Never
   let semantic: SemanticControl
   let content: Content
@@ -778,19 +555,11 @@ private struct ExtractedOption {
 
 @MainActor
 private func extractTaggedOptions<C: View>(from content: C) -> [ExtractedOption] {
-  let tree = _render(content, path: ViewPath())
+  let tree = withDetachedViewPath { _render(content, path: $0) }
   var results: [ExtractedOption] = []
-  func textOf(_ el: Element) -> String {
-    if el.kind == .text && !el.props.text.isEmpty { return el.props.text }
-    for c in el.children {
-      let t = textOf(c)
-      if !t.isEmpty { return t }
-    }
-    return ""
-  }
   func walk(_ el: Element) {
     if let tag = el.tagValue ?? el.explicitID {
-      let t = textOf(el)
+      let t = el.firstNonEmptyText
       if !t.isEmpty || el.tagValue != nil {
         results.append(ExtractedOption(tag: tag, title: t))
         return
@@ -1036,19 +805,7 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
                 .buttonStyle(_MenuRowButtonStyle(isSelected: isSelected, role: nil))
               }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(6)
-            .frame(maxWidth: 300, alignment: .leading)
-            .fixedSize(horizontal: true, vertical: false)
-            .background(
-              Color { s in s == .dark ? (0.16, 0.16, 0.18, 0.98) : (0.98, 0.98, 0.99, 0.98) },
-              in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-            )
-            .overlay {
-              RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) }, lineWidth: 1)
-            }
-            .shadow(color: .black.opacity(0.16), radius: 12, x: 0, y: 4)
+            ._menuPopupChrome()
           },
           intAction: { idx in
             guard idx >= 0, idx < options.count else { return }
@@ -1388,19 +1145,7 @@ public struct Menu<Label: View, Content: View>: View {
         content
           ._menuItemButtonStyle()
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(6)
-      .frame(maxWidth: 300, alignment: .leading)
-      .fixedSize(horizontal: true, vertical: false)
-      .background(
-        Color { s in s == .dark ? (0.16, 0.16, 0.18, 0.98) : (0.98, 0.98, 0.99, 0.98) },
-        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
-      )
-      .overlay {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-          .strokeBorder(Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) }, lineWidth: 1)
-      }
-      .shadow(color: .black.opacity(0.16), radius: 12, x: 0, y: 4)
+      ._menuPopupChrome()
     }
   }
 }
@@ -1605,21 +1350,32 @@ private enum InGroupedFormKey: EnvironmentKey {
   static let defaultValue = false
 }
 
+private enum FormStyleKindKey: EnvironmentKey {
+  static let defaultValue: FormStyle.Kind? = nil
+}
+
 extension EnvironmentValues {
   fileprivate var inGroupedForm: Bool {
     get { self[InGroupedFormKey.self] }
     set { self[InGroupedFormKey.self] = newValue }
   }
+
+  fileprivate var formStyleKind: FormStyle.Kind? {
+    get { self[FormStyleKindKey.self] }
+    set { self[FormStyleKindKey.self] = newValue }
+  }
 }
 
 extension View {
   public func formStyle(_ style: FormStyle) -> some View {
-    environment(\.inGroupedForm, style.kind != .columns)
+    environment(\.formStyleKind, style.kind)
+      .environment(\.inGroupedForm, style.kind != .columns)
   }
 }
 
 public struct Form<Content: View>: View {
   let content: Content
+  @Environment(\.formStyleKind) private var formStyleKind
 
   public init(@ViewBuilder content: () -> Content) {
     self.content = content()
@@ -1633,7 +1389,7 @@ public struct Form<Content: View>: View {
       .padding(.horizontal, 20)
       .padding(.vertical, 12)
       .frame(maxWidth: .infinity, alignment: .leading)
-      .environment(\.inGroupedForm, true)
+      .environment(\.inGroupedForm, formStyleKind != .columns)
     }
   }
 }
@@ -1979,18 +1735,21 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       if let tag = el.tagValue {
         let isSel = (tag == selectedTag)
         let selBind = selection
-        var rowProps = NodeProps()
-        rowProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
-        rowProps.cornerRadius = 7
-        rowProps.fillWidth = true
-        rowProps.alignment = .leading
-        rowProps.background = isSel
+        var buttonProps = NodeProps()
+        buttonProps.cornerRadius = 7
+        buttonProps.fillWidth = true
+        buttonProps.alignment = .leading
+        buttonProps.background = isSel
           ? Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
           : .clear
+        var padProps = NodeProps()
+        padProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+        padProps.fillWidth = true
+        padProps.alignment = .leading
         el = Element(
           kind: .styledButton,
-          props: rowProps,
-          children: [Element(kind: .padding, props: rowProps, children: [el])],
+          props: buttonProps,
+          children: [Element(kind: .padding, props: padProps, children: [el])],
           explicitID: el.explicitID ?? tag,
           action: {
             if let typed = tag.base as? SelectionValue {
@@ -2090,519 +1849,7 @@ public struct List<SelectionValue: Hashable, Content: View>: View {
   }
 }
 
-// MARK: - NavigationSplitView, Toolbar & Searchable
-
-public struct NavigationSplitViewVisibility: Equatable, Sendable {
-  public static let automatic = NavigationSplitViewVisibility()
-  public static let all = NavigationSplitViewVisibility()
-  public static let doubleColumn = NavigationSplitViewVisibility()
-  public static let detailOnly = NavigationSplitViewVisibility()
-}
-
-public struct NavigationSplitViewStyle: Sendable {
-  public static let automatic = NavigationSplitViewStyle()
-  public static let balanced = NavigationSplitViewStyle()
-  public static let prominentDetail = NavigationSplitViewStyle()
-}
-
-private struct SidebarColumnWidthPreferenceKey: PreferenceKey {
-  static var defaultValue: CGFloat? { nil }
-  static func reduce(value: inout CGFloat?, nextValue: () -> CGFloat?) {
-    value = value ?? nextValue()
-  }
-}
-
-private struct _ToolbarContentBox {
-  let view: AnyView
-}
-
-private enum _NavigationTitleOverrideKey: EnvironmentKey {
-  static let defaultValue: String? = nil
-}
-
-private enum _NavigationToolbarContentKey: EnvironmentKey {
-  static let defaultValue: _ToolbarContentBox? = nil
-}
-
-extension EnvironmentValues {
-  fileprivate var _navigationTitleOverride: String? {
-    get { self[_NavigationTitleOverrideKey.self] }
-    set { self[_NavigationTitleOverrideKey.self] = newValue }
-  }
-
-  fileprivate var _navigationToolbarContent: _ToolbarContentBox? {
-    get { self[_NavigationToolbarContentKey.self] }
-    set { self[_NavigationToolbarContentKey.self] = newValue }
-  }
-}
-
-public struct NavigationSplitView<Sidebar: View, Content: View, Detail: View>: View {
-  let sidebar: Sidebar
-  let content: Content
-  let detail: Detail
-  @State private var sidebarWidth: CGFloat = 232
-  @State private var detailPrefTitle: String? = nil
-  @Environment(\._navigationTitleOverride) private var envTitle
-  @Environment(\._navigationToolbarContent) private var envToolbar
-
-  public init(
-    columnVisibility: Binding<NavigationSplitViewVisibility> = .constant(.all),
-    @ViewBuilder sidebar: () -> Sidebar,
-    @ViewBuilder detail: () -> Detail
-  ) where Content == EmptyView {
-    self.sidebar = sidebar()
-    self.content = EmptyView()
-    self.detail = detail()
-  }
-
-  public init(
-    columnVisibility: Binding<NavigationSplitViewVisibility> = .constant(.all),
-    @ViewBuilder sidebar: () -> Sidebar,
-    @ViewBuilder content: () -> Content,
-    @ViewBuilder detail: () -> Detail
-  ) {
-    self.sidebar = sidebar()
-    self.content = content()
-    self.detail = detail()
-  }
-
-  public var body: some View {
-    let activeTitle = (detailPrefTitle?.isEmpty == false ? detailPrefTitle : nil) ?? envTitle
-    let hasHeaderBar = envToolbar != nil || (activeTitle != nil && !(activeTitle ?? "").isEmpty)
-    return HStack(spacing: 0) {
-      sidebar
-        .environment(\._navigationToolbarContent, nil)
-        .environment(\._navigationTitleOverride, nil)
-        .frame(width: sidebarWidth)
-        .frame(maxHeight: .infinity)
-        .background(Color { s in s == .dark ? (0.13, 0.13, 0.145, 1.0) : (0.945, 0.945, 0.96, 1.0) })
-        .onPreferenceChange(SidebarColumnWidthPreferenceKey.self) { w in
-          if let w, w > 0 { sidebarWidth = w }
-        }
-      Divider()
-      if Content.self != EmptyView.self {
-        content
-          .environment(\._navigationToolbarContent, nil)
-          .environment(\._navigationTitleOverride, nil)
-          .frame(maxHeight: .infinity)
-          .background(Color { s in s == .dark ? (0.105, 0.105, 0.12, 1.0) : (0.965, 0.965, 0.973, 1.0) })
-        Divider()
-      }
-      VStack(spacing: 0) {
-        if hasHeaderBar {
-          HStack(spacing: 10) {
-            if let toolbar = envToolbar {
-              toolbar.view
-            }
-            if let title = activeTitle, !title.isEmpty {
-              Text(verbatim: title)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
-            }
-            Spacer()
-          }
-          .padding(.horizontal, 16)
-          .frame(height: 44)
-          .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) })
-          Divider()
-        }
-        detail
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-            if let title, !title.isEmpty { detailPrefTitle = title }
-          }
-      }
-      .environment(\._navigationToolbarContent, nil)
-      .environment(\._navigationTitleOverride, nil)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Color { s in s == .dark ? (0.105, 0.105, 0.12, 1.0) : (0.965, 0.965, 0.973, 1.0) })
-    }
-  }
-}
-
-private struct _NavigationEntry: Identifiable {
-  let id: Int
-  let title: String
-  let view: AnyView
-}
-
-struct _NavigationActions: Sendable {
-  let push: (@MainActor @Sendable (String, AnyView) -> Void)?
-  let pushValue: (@MainActor @Sendable (ObjectIdentifier, AnyHashable, Any, String) -> Void)?
-  let pop: (@MainActor @Sendable () -> Void)?
-  let popToRoot: (@MainActor @Sendable () -> Void)?
-}
-
-private enum _NavigationActionsKey: EnvironmentKey {
-  static let defaultValue = _NavigationActions(push: nil, pushValue: nil, pop: nil, popToRoot: nil)
-}
-
-extension EnvironmentValues {
-  var _navigationActions: _NavigationActions {
-    get { self[_NavigationActionsKey.self] }
-    set { self[_NavigationActionsKey.self] = newValue }
-  }
-}
-
-private struct _NavigationTitlePreferenceKey: PreferenceKey {
-  static let defaultValue: String? = nil
-  static func reduce(value: inout String?, nextValue: () -> String?) {
-    if let next = nextValue() { value = next }
-  }
-}
-
-public struct NavigationStack<Data, Root: View>: View {
-  let root: Root
-  private let pathBinding: Binding<NavigationPath>?
-  private let arrayPathSync: ((inout [NavigationPath.Box]) -> Void)?
-  private let arrayPathPush: ((Any) -> Void)?
-  private let arrayPathPop: (() -> Void)?
-  private let arrayPathCount: (() -> Int)?
-  private let arrayPathLast: (() -> NavigationPath.Box?)?
-  @State private var entries: [_NavigationEntry] = []
-  @State private var nextID: Int = 1
-  @State private var rootTitle: String = ""
-  @State private var detailTitle: String = ""
-  @State private var destinationRegistry = _NavigationDestinationRegistry()
-
-  public init(@ViewBuilder root: () -> Root) where Data == Never {
-    self.root = root()
-    self.pathBinding = nil
-    self.arrayPathSync = nil
-    self.arrayPathPush = nil
-    self.arrayPathPop = nil
-    self.arrayPathCount = nil
-    self.arrayPathLast = nil
-  }
-
-  public init(path: Binding<NavigationPath>, @ViewBuilder root: () -> Root) where Data == NavigationPath {
-    self.root = root()
-    self.pathBinding = path
-    self.arrayPathSync = nil
-    self.arrayPathPush = nil
-    self.arrayPathPop = nil
-    self.arrayPathCount = nil
-    self.arrayPathLast = nil
-  }
-
-  public init<Element: Hashable>(
-    path: Binding<[Element]>,
-    @ViewBuilder root: () -> Root
-  ) where Data == [Element] {
-    self.root = root()
-    self.pathBinding = nil
-    self.arrayPathSync = nil
-    self.arrayPathPush = { raw in
-      if let typed = raw as? Element {
-        path.wrappedValue.append(typed)
-      }
-    }
-    self.arrayPathPop = {
-      if !path.wrappedValue.isEmpty {
-        path.wrappedValue.removeLast()
-      }
-    }
-    self.arrayPathCount = { path.wrappedValue.count }
-    self.arrayPathLast = { path.wrappedValue.last.map { NavigationPath.Box($0) } }
-  }
-
-  @_disfavoredOverload
-  public init(path: Binding<Data>, @ViewBuilder root: () -> Root) {
-    self.root = root()
-    self.pathBinding = nil
-    self.arrayPathSync = nil
-    self.arrayPathPush = nil
-    self.arrayPathPop = nil
-    self.arrayPathCount = nil
-    self.arrayPathLast = nil
-  }
-
-  public var body: some View {
-    let registry = destinationRegistry
-    let actions = _NavigationActions(
-      push: { title, dest in
-        let id = nextID
-        nextID += 1
-        detailTitle = title
-        entries.append(_NavigationEntry(id: id, title: title, view: dest))
-      },
-      pushValue: { typeID, hashable, raw, label in
-        if let pathBinding {
-          pathBinding.wrappedValue.boxes.append(NavigationPath.Box(hashable))
-          // Preserve concrete payload for typed destination resolution.
-          let idx = pathBinding.wrappedValue.boxes.count - 1
-          pathBinding.wrappedValue.boxes[idx] = NavigationPath.Box(
-            _RawBoxPayload(typeID: typeID, hashable: hashable, raw: raw, label: label)
-          )
-        } else if let arrayPathPush {
-          arrayPathPush(raw)
-        } else if let view = registry.resolve(typeID: typeID, value: raw) {
-          let id = nextID
-          nextID += 1
-          detailTitle = label
-          entries.append(_NavigationEntry(id: id, title: label, view: view))
-        }
-      },
-      pop: {
-        if let pathBinding, !pathBinding.wrappedValue.isEmpty {
-          pathBinding.wrappedValue.removeLast()
-          detailTitle = ""
-        } else if let arrayPathPop, (arrayPathCount?() ?? 0) > 0 {
-          arrayPathPop()
-          detailTitle = ""
-        } else if !entries.isEmpty {
-          entries.removeLast()
-          detailTitle = entries.last?.title ?? ""
-        }
-      },
-      popToRoot: {
-        if let pathBinding {
-          pathBinding.wrappedValue.removeLast(pathBinding.wrappedValue.count)
-        } else if let arrayPathPop, let count = arrayPathCount?(), count > 0 {
-          for _ in 0..<count { arrayPathPop() }
-        }
-        entries.removeAll()
-        detailTitle = ""
-      }
-    )
-
-    let externalDepth: Int = {
-      if let pathBinding { return pathBinding.wrappedValue.count }
-      if let arrayPathCount { return arrayPathCount() }
-      return 0
-    }()
-    let totalDepth = externalDepth > 0 ? externalDepth : entries.count
-    let topExternalBox: NavigationPath.Box? = {
-      if let pathBinding { return pathBinding.wrappedValue.boxes.last }
-      if let arrayPathLast { return arrayPathLast() }
-      return nil
-    }()
-    let topExternalView: AnyView? = topExternalBox.flatMap { box in
-      let resolved: AnyView?
-      if let deferred = box.raw as? _DeferredCodableNavigationPayload {
-        resolved = registry.resolveDeferred(typeName: deferred.typeName, payload: deferred.payload)
-      } else if let payload = box.raw as? _RawBoxPayload {
-        resolved = registry.resolve(typeID: payload.typeID, value: payload.raw)
-      } else {
-        resolved = registry.resolve(typeID: box.typeID, value: box.raw)
-      }
-      if resolved == nil {
-        registry.markNeedsResolution()
-      }
-      return resolved
-    }
-
-    let activeTitle = totalDepth == 0
-      ? rootTitle
-      : (detailTitle.isEmpty ? (entries.last?.title ?? topExternalBox?.label ?? "") : detailTitle)
-    let backTitle = totalDepth <= 1
-      ? (rootTitle.isEmpty ? "Back" : rootTitle)
-      : (entries.count >= 2 ? entries[entries.count - 2].title : "Back")
-
-    let pageKey: String = {
-      if let box = topExternalBox {
-        return "path-\(totalDepth)-\(box.label)"
-      }
-      return entries.last.map { String($0.id) } ?? "0"
-    }()
-
-    SemanticControlWrapper(
-      semantic: SemanticControl(
-        kind: "navStack",
-        intValue: totalDepth,
-        subtitle: pageKey,
-        canGoBack: totalDepth > 0
-      ),
-      content: VStack(spacing: 0) {
-        if !activeTitle.isEmpty || totalDepth > 0 {
-          SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "navBar",
-              title: activeTitle,
-              subtitle: backTitle,
-              canGoBack: totalDepth > 0
-            ),
-            content: HStack(spacing: 8) {
-              if totalDepth > 0 {
-                Button {
-                  actions.pop?()
-                } label: {
-                  HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                    Text(verbatim: backTitle)
-                  }
-                  .foregroundStyle(Color.accentColor)
-                }
-                .buttonStyle(.plain)
-              }
-              Spacer()
-              Text(verbatim: activeTitle)
-                .font(.headline)
-              Spacer()
-              if totalDepth > 0 {
-                Color.clear.frame(width: 44, height: 1)
-              }
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
-            .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }),
-            backAction: { actions.pop?() }
-          )
-          #if !(os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP))
-          Divider()
-          #endif
-        }
-
-        Group {
-          if let topExternalView {
-            topExternalView
-              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                if let title, !title.isEmpty { detailTitle = title }
-              }
-          } else if let top = entries.last {
-            top.view
-              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                if let title, !title.isEmpty { detailTitle = title }
-              }
-          } else {
-            root
-              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                if let title, !title.isEmpty { rootTitle = title }
-              }
-          }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .environment(\._navigationActions, actions)
-        .environment(\._navigationDestinations, registry)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity),
-      backAction: { actions.pop?() }
-    )
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-  }
-}
-
-struct _RawBoxPayload: Hashable {
-  let typeID: ObjectIdentifier
-  let hashable: AnyHashable
-  let raw: Any
-  let label: String
-
-  static func == (lhs: _RawBoxPayload, rhs: _RawBoxPayload) -> Bool {
-    lhs.typeID == rhs.typeID && lhs.hashable == rhs.hashable
-  }
-
-  func hash(into hasher: inout Hasher) {
-    hasher.combine(typeID)
-    hasher.combine(hashable)
-  }
-}
-
-public struct NavigationLink<Label: View, Destination: View>: View {
-  let label: Label
-  private let destinationBuilder: (() -> AnyView)?
-  let fallbackTitle: String
-  private let valuePush: (@MainActor (_NavigationActions) -> Void)?
-  @Environment(\._navigationActions) private var navActions
-
-  public init(@ViewBuilder destination: () -> Destination, @ViewBuilder label: () -> Label) {
-    let dest = destination()
-    self.destinationBuilder = { AnyView(dest) }
-    self.label = label()
-    self.fallbackTitle = ""
-    self.valuePush = nil
-  }
-  public init(_ titleKey: LocalizedStringKey, @ViewBuilder destination: () -> Destination)
-  where Label == Text {
-    let dest = destination()
-    self.destinationBuilder = { AnyView(dest) }
-    self.label = Text(titleKey)
-    self.fallbackTitle = titleKey.resolved()
-    self.valuePush = nil
-  }
-  @_disfavoredOverload
-  public init<S: StringProtocol>(_ title: S, @ViewBuilder destination: () -> Destination)
-  where Label == Text {
-    let str = String(title)
-    let dest = destination()
-    self.destinationBuilder = { AnyView(dest) }
-    self.label = Text(verbatim: str)
-    self.fallbackTitle = str
-    self.valuePush = nil
-  }
-
-  public init<P: Hashable>(
-    value: P?,
-    @ViewBuilder label: () -> Label
-  ) where Destination == Never {
-    self.destinationBuilder = nil
-    self.label = label()
-    self.fallbackTitle = value.map { String(describing: $0) } ?? ""
-    if let value {
-      self.valuePush = { actions in
-        actions.pushValue?(ObjectIdentifier(P.self), AnyHashable(value), value, String(describing: value))
-      }
-    } else {
-      self.valuePush = nil
-    }
-  }
-
-  public init<P: Hashable>(
-    _ titleKey: LocalizedStringKey,
-    value: P?
-  ) where Label == Text, Destination == Never {
-    self.destinationBuilder = nil
-    self.label = Text(titleKey)
-    self.fallbackTitle = titleKey.resolved()
-    if let value {
-      let title = titleKey.resolved()
-      self.valuePush = { actions in
-        actions.pushValue?(ObjectIdentifier(P.self), AnyHashable(value), value, title)
-      }
-    } else {
-      self.valuePush = nil
-    }
-  }
-
-  @_disfavoredOverload
-  public init<S: StringProtocol, P: Hashable>(
-    _ title: S,
-    value: P?
-  ) where Label == Text, Destination == Never {
-    let str = String(title)
-    self.destinationBuilder = nil
-    self.label = Text(verbatim: str)
-    self.fallbackTitle = str
-    if let value {
-      self.valuePush = { actions in
-        actions.pushValue?(ObjectIdentifier(P.self), AnyHashable(value), value, str)
-      }
-    } else {
-      self.valuePush = nil
-    }
-  }
-
-  public var body: some View {
-    Button {
-      if let valuePush {
-        valuePush(navActions)
-      } else if let destinationBuilder {
-        navActions.push?(fallbackTitle, destinationBuilder())
-      }
-    } label: {
-      HStack(spacing: 8) {
-        label
-        Spacer(minLength: 8)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(.secondary)
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-  }
-}
+// MARK: - Toolbar & Searchable
 
 public struct ToolbarItemPlacement: Equatable, Sendable {
   public static let automatic = ToolbarItemPlacement()
@@ -2724,39 +1971,6 @@ public struct SearchFieldPlacement: Equatable, Sendable {
 }
 
 extension View {
-  public func navigationSplitViewStyle(_ style: NavigationSplitViewStyle) -> some View { self }
-
-  public func navigationSplitViewColumnWidth(_ width: CGFloat) -> some View {
-    preference(key: SidebarColumnWidthPreferenceKey.self, value: width)
-  }
-
-  public func navigationSplitViewColumnWidth(
-    min: CGFloat? = nil,
-    ideal: CGFloat,
-    max: CGFloat? = nil
-  ) -> some View {
-    preference(key: SidebarColumnWidthPreferenceKey.self, value: ideal)
-  }
-
-  public func navigationTitle(_ titleKey: LocalizedStringKey) -> some View {
-    let resolved = titleKey.resolved()
-    return preference(key: _NavigationTitlePreferenceKey.self, value: resolved)
-      .environment(\._navigationTitleOverride, resolved)
-  }
-  @_disfavoredOverload
-  public func navigationTitle<S: StringProtocol>(_ title: S) -> some View {
-    let resolved = String(title)
-    return preference(key: _NavigationTitlePreferenceKey.self, value: resolved)
-      .environment(\._navigationTitleOverride, resolved)
-  }
-  public func navigationTitle(_ title: Text) -> some View {
-    preference(key: _NavigationTitlePreferenceKey.self, value: title.content)
-      .environment(\._navigationTitleOverride, title.content)
-  }
-  public func navigationSubtitle(_ subtitleKey: LocalizedStringKey) -> some View { self }
-  @_disfavoredOverload
-  public func navigationSubtitle<S: StringProtocol>(_ subtitle: S) -> some View { self }
-
   public func toolbar<Content: View>(@ViewBuilder content: () -> Content) -> some View {
     _ToolbarHostView(content: self, toolbar: content())
   }
@@ -3121,131 +2335,6 @@ public struct Link<Label: View>: View {
   }
 }
 
-// MARK: - LazyHGrid
-
-public struct LazyHGrid<Content: View>: View {
-  let rows: [GridItem]
-  let spacing: CGFloat
-  let content: Content
-  public init(
-    rows: [GridItem],
-    alignment: VerticalAlignment = .center,
-    spacing: CGFloat? = nil,
-    pinnedViews: PinnedScrollableViews = [],
-    @ViewBuilder content: () -> Content
-  ) {
-    self.rows = rows
-    self.spacing = spacing ?? 8
-    self.content = content()
-  }
-  public var body: some View {
-    HGridContent(layout: HGridLayout(rows: rows, spacing: spacing), content: content)
-  }
-}
-
-private struct HGridContent<Content: View>: View, _PrimitiveView {
-  typealias Body = Never
-  let layout: HGridLayout
-  let content: Content
-  var body: Never { fatalError("HGrid content is primitive") }
-
-  func _makeElement(path: ViewPath) -> Element {
-    let stackKey = AnyHashable(path)
-    let savedCtx = EnvironmentValues.current.lazyContainerContext
-    let rowEstimate: Int
-    if layout.rows.count == 1, case .adaptive(let minH, _) = layout.rows[0].size {
-      let vh = EnvironmentValues.current.scrollViewportContext?.viewportHeight ?? 400
-      rowEstimate = max(1, Int((vh + Double(layout.spacing)) / (Double(minH) + Double(layout.spacing))))
-    } else {
-      rowEstimate = max(1, layout.rows.count)
-    }
-    EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
-      key: stackKey, axis: .horizontalGrid(rows: rowEstimate), spacing: Double(layout.spacing))
-    defer { EnvironmentValues.current.lazyContainerContext = savedCtx }
-    let contentElement = _render(content, path: path)
-    let children = flattenChildren(contentElement)
-    var props = NodeProps()
-    props.isLazyContainer =
-      contentElement.props.isLazyContainer
-      || children.count > ScrollViewportContext.virtualizationThreshold
-    var node = Element(kind: .customLayout, props: props, children: children)
-    node.layout = layout
-    node.lazyCacheKey = stackKey
-    return node
-  }
-}
-
-private struct HGridLayout: _LayoutBridge {
-  var translatesWithBounds: Bool { true }
-  let rows: [GridItem]
-  let spacing: CGFloat
-
-  func heights(_ proposal: ProposedViewSize) -> [CGFloat] {
-    let height = proposal.height ?? 300
-    if rows.count == 1, case .adaptive(let minimum, let maximum) = rows[0].size {
-      let n = max(1, Int((height + spacing) / (minimum + spacing)))
-      return Array(
-        repeating: min(maximum, (height - CGFloat(n - 1) * spacing) / CGFloat(n)), count: n)
-    }
-    let flexible = rows.filter {
-      if case .fixed = $0.size { return false }
-      return true
-    }.count
-    let fixed = rows.reduce(CGFloat(0)) { sum, row in
-      if case .fixed(let h) = row.size { return sum + h }
-      return sum
-    }
-    let remaining =
-      max(0, height - fixed - CGFloat(max(0, rows.count - 1)) * spacing)
-      / CGFloat(max(1, flexible))
-    return rows.map {
-      switch $0.size {
-      case .fixed(let h): return h
-      case .flexible(let min, let max), .adaptive(let min, let max):
-        return Swift.min(max, Swift.max(min, remaining))
-      }
-    }
-  }
-
-  func frames(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> [CGRect] {
-    let heights = heights(proposal)
-    guard !heights.isEmpty else { return [] }
-    var frames: [CGRect] = []
-    var x: CGFloat = 0
-    frames.reserveCapacity(children.count)
-    for start in stride(from: 0, to: children.count, by: heights.count) {
-      let end = min(start + heights.count, children.count)
-      var width: CGFloat = 0
-      for i in start..<end {
-        let size = engine.sizeThatFits(
-          children[i], proposal: ProposedViewSize(width: nil, height: heights[i - start]))
-        width = max(width, size.width)
-      }
-      var y: CGFloat = 0
-      for i in start..<end {
-        let h = heights[i - start]
-        frames.append(CGRect(x: x, y: y, width: width, height: h))
-        y += h + spacing
-      }
-      x += width + spacing
-    }
-    return frames
-  }
-
-  func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
-    let boxes = frames(proposal, children: children, engine: engine)
-    return CGSize(
-      width: boxes.map(\.maxX).max() ?? 0,
-      height: proposal.height ?? (boxes.map(\.maxY).max() ?? 0))
-  }
-
-  func placements(_ bounds: CGRect, children: [Element], engine: LayoutEngine) -> [CGRect] {
-    frames(ProposedViewSize(bounds.size), children: children, engine: engine).map {
-      $0.offsetBy(dx: bounds.minX, dy: bounds.minY)
-    }
-  }
-}
-
 // MARK: - TabView & tabItem
 
 private struct _TabItemDescriptor {
@@ -3264,14 +2353,6 @@ private struct _TabItemModifierView<Content: View, Label: View>: View, _Primitiv
 
   func _makeElement(path: ViewPath) -> Element {
     let labelEl = _render(label, path: path.appending(index: 1))
-    func findText(_ el: Element) -> String {
-      if el.kind == .text, !el.props.text.isEmpty { return el.props.text }
-      for c in el.children {
-        let t = findText(c)
-        if !t.isEmpty { return t }
-      }
-      return ""
-    }
     func findSymbol(_ el: Element) -> String {
       if el.kind == .image, el.props.imagePath.hasPrefix("sf://") {
         return String(el.props.imagePath.dropFirst(5))
@@ -3283,7 +2364,7 @@ private struct _TabItemModifierView<Content: View, Label: View>: View, _Primitiv
       return ""
     }
     var el = _render(content, path: path.appending(index: 0))
-    el.tabItemTitle = findText(labelEl)
+    el.tabItemTitle = labelEl.firstNonEmptyText
     el.tabItemIcon = findSymbol(labelEl)
     el.tabItemContent = AnyView(content)
     return el
@@ -3298,7 +2379,7 @@ extension View {
 
 @MainActor
 private func _extractTabItems<C: View>(from content: C) -> [_TabItemDescriptor] {
-  let tree = _render(content, path: ViewPath())
+  let tree = withDetachedViewPath { _render(content, path: $0) }
   var results: [_TabItemDescriptor] = []
   func walk(_ el: Element) {
     if let tabContent = el.tabItemContent {

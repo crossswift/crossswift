@@ -1,4 +1,7 @@
 import Foundation
+#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
+  import CoreGraphics
+#endif
 
 /// Read-only text, with wrapping and explicit newlines on the Windows backend.
 
@@ -198,18 +201,8 @@ extension Button: _PrimitiveView {
       }
       return el
     }
-    func hasOnlyText(_ el: Element) -> Bool {
-      if el.kind == .image || el.kind == .path || el.kind == .textField || el.kind == .hostedView {
-        return false
-      }
-      return el.children.allSatisfy(hasOnlyText)
-    }
-    func text(_ element: Element) -> String {
-      if element.kind == .text { return element.props.text }
-      return element.children.map(text).filter { !$0.isEmpty }.joined(separator: " ")
-    }
     let renderedLabel = _render(label, path: path.appending(index: 0))
-    let resolvedTitle = title.isEmpty ? text(renderedLabel) : title
+    let resolvedTitle = title.isEmpty ? renderedLabel.joinedText : title
     // Native push buttons only render plain text titles. Icon or composite
     // labels (e.g. Image(systemName: "chevron.up")) render through DefaultButtonStyle.
     #if CROSS_SWIFTUI_HARMONY_DESKTOP
@@ -220,7 +213,7 @@ extension Button: _PrimitiveView {
     if role == .cancel { styled.props.keyboardShortcut = .cancelAction }
     return styled
     #else
-    if !hasOnlyText(renderedLabel) || resolvedTitle.isEmpty {
+    if !renderedLabel.hasOnlyTextContent || resolvedTitle.isEmpty {
       var styled = _render(
         StyledButton(button: self, style: DefaultButtonStyle()),
         path: path.appending(index: 1)
@@ -273,75 +266,24 @@ func flattenChildren(_ element: Element) -> [Element] {
   if element.kind == .fragment {
     var children: [Element] = []
     children.reserveCapacity(element.children.count)
-    func append(
-      _ child: Element,
-      inheritedTag: AnyHashable?,
-      inheritedID: AnyHashable?,
-      inheritedLineLimit: Int?,
-      inheritedLineSpacing: Double,
-      inheritedForeground: Color?,
-      inheritedFont: Font?,
-      inheritedOpacity: Double,
-      inheritedVisible: Bool,
-      inheritedAccessibilityHidden: Bool
-    ) {
-      let tag = child.tagValue ?? inheritedTag
-      let eid = child.explicitID ?? inheritedID
-      let lineLimit = child.props.lineLimit ?? inheritedLineLimit
-      let lineSpacing = child.props.lineSpacing != 0 ? child.props.lineSpacing : inheritedLineSpacing
-      let foreground = child.props.foreground ?? inheritedForeground
-      let font = child.props.font ?? inheritedFont
-      let opacity = child.props.opacity * inheritedOpacity
-      let visible = child.props.visible && inheritedVisible
-      let accHidden = child.props.accessibilityHidden || inheritedAccessibilityHidden
-      switch child.kind {
+    func append(_ child: Element, inheritedFrom parent: Element, propagateID: Bool) {
+      var resolved = child
+      resolved.applyInheritedFragmentProperties(from: parent, inheritExplicitID: propagateID)
+      switch resolved.kind {
       case .fragment:
-        let propagateID = child.children.count == 1 ? eid : nil
-        for nested in child.children {
-          append(
-            nested,
-            inheritedTag: tag,
-            inheritedID: propagateID,
-            inheritedLineLimit: lineLimit,
-            inheritedLineSpacing: lineSpacing,
-            inheritedForeground: foreground,
-            inheritedFont: font,
-            inheritedOpacity: opacity,
-            inheritedVisible: visible,
-            inheritedAccessibilityHidden: accHidden)
+        let childPropagateID = resolved.children.count == 1
+        for nested in resolved.children {
+          append(nested, inheritedFrom: resolved, propagateID: childPropagateID)
         }
-      case .empty: break
+      case .empty:
+        break
       default:
-        var resolved = child
-        if resolved.tagValue == nil { resolved.tagValue = tag }
-        if resolved.explicitID == nil { resolved.explicitID = eid }
-        if resolved.props.lineLimit == nil, let lineLimit { resolved.props.lineLimit = lineLimit }
-        if resolved.props.lineSpacing == 0, lineSpacing != 0 {
-          resolved.props.lineSpacing = lineSpacing
-        }
-        if resolved.props.foreground == nil, let foreground {
-          resolved.props.foreground = foreground
-        }
-        if resolved.props.font == nil, let font { resolved.props.font = font }
-        resolved.props.opacity = opacity
-        resolved.props.visible = visible
-        resolved.props.accessibilityHidden = accHidden
         children.append(resolved)
       }
     }
-    let rootPropagateID = element.children.count == 1 ? element.explicitID : nil
+    let rootPropagateID = element.children.count == 1
     for child in element.children {
-      append(
-        child,
-        inheritedTag: element.tagValue,
-        inheritedID: rootPropagateID,
-        inheritedLineLimit: element.props.lineLimit,
-        inheritedLineSpacing: element.props.lineSpacing,
-        inheritedForeground: element.props.foreground,
-        inheritedFont: element.props.font,
-        inheritedOpacity: element.props.opacity,
-        inheritedVisible: element.props.visible,
-        inheritedAccessibilityHidden: element.props.accessibilityHidden)
+      append(child, inheritedFrom: element, propagateID: rootPropagateID)
     }
     return children
   }

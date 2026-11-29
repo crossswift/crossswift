@@ -225,23 +225,9 @@ open class UIImage: NSObject, NSCopying, @unchecked Sendable {
     self.scale = resolvedScale
     self.imageOrientation = .up
     self.renderingMode = .automatic
-    var w: Int32 = 0, h: Int32 = 0
-    #if os(Windows)
-      if data.withUnsafeBytes({ raw in
-        cak_image_dimensions(raw.bindMemory(to: UInt8.self).baseAddress, data.count, &w, &h)
-      }) == 0 {
-        if let dims = Self.parsePNGHeaderDimensions(data) {
-          w = Int32(dims.width)
-          h = Int32(dims.height)
-        }
-      }
-    #else
-      if let dims = Self.parsePNGHeaderDimensions(data) {
-        w = Int32(dims.width)
-        h = Int32(dims.height)
-      }
-    #endif
-    if w <= 0 || h <= 0 { w = 32; h = 32 }
+    let dims = _crossImageDataDimensions(data)
+    let w = max(dims?.width ?? 32, 1)
+    let h = max(dims?.height ?? 32, 1)
     self.size = CGSize(width: CGFloat(w) / resolvedScale, height: CGFloat(h) / resolvedScale)
     super.init()
   }
@@ -258,13 +244,17 @@ open class UIImage: NSObject, NSCopying, @unchecked Sendable {
     self.scale = 1.0
     self.imageOrientation = .up
     self.renderingMode = .automatic
-    var w: Int32 = 0, h: Int32 = 0
+    var w = 0
+    var h = 0
     #if os(Windows)
-      _ = cak_image_file_dimensions(path, &w, &h)
+      var cw: Int32 = 0, ch: Int32 = 0
+      _ = cak_image_file_dimensions(path, &cw, &ch)
+      w = Int(cw)
+      h = Int(ch)
     #endif
-    if (w <= 0 || h <= 0), let loaded, let dims = Self.parsePNGHeaderDimensions(loaded) {
-      w = Int32(dims.width)
-      h = Int32(dims.height)
+    if (w <= 0 || h <= 0), let loaded, let dims = _crossParsePNGHeaderDimensions(loaded) {
+      w = dims.width
+      h = dims.height
     }
     if w <= 0 || h <= 0 { w = 32; h = 32 }
     self.size = CGSize(width: CGFloat(w), height: CGFloat(h))
@@ -460,19 +450,7 @@ open class UIImage: NSObject, NSCopying, @unchecked Sendable {
       return filePath
     }
     guard let data = imageData, !data.isEmpty else { return nil }
-    var hash = UInt64(1469598103934665603)
-    let step = max(1, data.count / 256)
-    data.withUnsafeBytes { raw in
-      let bytes = raw.bindMemory(to: UInt8.self)
-      var idx = 0
-      while idx < bytes.count {
-        hash = (hash ^ UInt64(bytes[idx])) &* 1099511628211
-        idx += step
-      }
-      if bytes.count > 1 {
-        hash = (hash ^ UInt64(bytes[bytes.count - 1])) &* 1099511628211
-      }
-    }
+    let hash = _crossSampledFNV1aHash(data)
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("CrossUIKitImages", isDirectory: true)
     try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let file = dir.appendingPathComponent("uiimg_\(data.count)_\(String(hash, radix: 16)).png")
@@ -494,19 +472,6 @@ open class UIImage: NSObject, NSCopying, @unchecked Sendable {
       return nil
     }
   #endif
-
-  internal static func parsePNGHeaderDimensions(_ data: Data) -> (width: Int, height: Int)? {
-    guard data.count >= 24 else { return nil }
-    let sig: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    let header = [UInt8](data.prefix(24))
-    guard Array(header[0..<8]) == sig,
-          header[12] == 0x49, header[13] == 0x48, header[14] == 0x44, header[15] == 0x52
-    else { return nil }
-    let w = (Int(header[16]) << 24) | (Int(header[17]) << 16) | (Int(header[18]) << 8) | Int(header[19])
-    let h = (Int(header[20]) << 24) | (Int(header[21]) << 16) | (Int(header[22]) << 8) | Int(header[23])
-    guard w > 0 && h > 0 else { return nil }
-    return (w, h)
-  }
 
   internal static func encodeMinimalSolidPNG(width: Int, height: Int, argb: UInt32) -> Data {
     // 1x1 valid RGBA PNG header+IDAT+IEND fallback for headless tests when native rasterizer isn't attached.
@@ -928,7 +893,7 @@ public func UIGraphicsBeginImageContextWithOptions(_ size: CGSize, _ opaque: Boo
   let resolvedScale = scale > 0 ? scale : 2.0
   let drawing = _OffscreenDrawingContext()
   _OffscreenDrawingContext.push(drawing)
-  let tid = _crossUIKitThreadKey()
+  let tid = _crossCurrentThreadKey()
   _legacyCtxLock.lock()
   _legacyCtxStacks[tid, default: []].append(_LegacyImageContextEntry(size: size, scale: resolvedScale, drawing: drawing))
   _legacyCtxLock.unlock()
@@ -945,7 +910,7 @@ public func UIGraphicsBeginImageContext(_ size: CGSize) {
 #endif
 
 public func UIGraphicsGetImageFromCurrentImageContext() -> UIImage? {
-  let tid = _crossUIKitThreadKey()
+  let tid = _crossCurrentThreadKey()
   _legacyCtxLock.lock()
   let entry = _legacyCtxStacks[tid]?.last
   _legacyCtxLock.unlock()
@@ -959,7 +924,7 @@ public func UIGraphicsGetImageFromCurrentImageContext() -> UIImage? {
 }
 
 public func UIGraphicsEndImageContext() {
-  let tid = _crossUIKitThreadKey()
+  let tid = _crossCurrentThreadKey()
   _legacyCtxLock.lock()
   if var arr = _legacyCtxStacks[tid] {
     _ = arr.popLast()

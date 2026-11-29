@@ -113,6 +113,8 @@ public final class StateRegistry {
   public func reset() {
     LifecycleRegistry.shared.reset()
     SceneStorageStore.shared.reset()
+    LazyHeightCache.shared.reset()
+    FocusedValues.active = FocusedValues()
     values.removeAll()
     liveByRoot.removeAll()
     appStorageBindings.removeAll()
@@ -171,8 +173,7 @@ public final class StateRegistry {
     return values[key] as? Value ?? initial
   }
   func set<Value>(_ key: StateKey, value: Value) {
-    func equal<T: Equatable>(_ lhs: T, _ rhs: Any) -> Bool { (rhs as? T) == lhs }
-    if let old = values[key] as? any Equatable, equal(old, value) { return }
+    if let old = values[key], existentialEquals(old, value) { return }
     values[key] = value
     if let observer = observers[ObjectIdentifier(key.path.root)] {
       observer.stateChange(key)
@@ -182,6 +183,25 @@ public final class StateRegistry {
       onChange?()
     }
   }
+}
+
+/// Compares two arbitrary values using `Equatable` conformance when `lhs` conforms.
+func existentialEquals(_ lhs: Any, _ rhs: Any) -> Bool {
+  func openEqual<T: Equatable>(_ a: T, _ b: Any) -> Bool {
+    guard let b = b as? T else { return false }
+    return a == b
+  }
+  guard let eq = lhs as? any Equatable else { return false }
+  return openEqual(eq, rhs)
+}
+
+/// Evaluates `body` under an ephemeral `ViewPath` root and reclaims any
+/// state, lifecycle, or scene-storage entries created during the detached pass.
+@MainActor
+func withDetachedViewPath<R>(_ body: (ViewPath) -> R) -> R {
+  let path = ViewPath()
+  defer { StateRegistry.shared.removeObserver(path) }
+  return body(path)
 }
 @propertyWrapper public struct State<Value>: _StateProperty, @unchecked Sendable {
   private final class Storage {

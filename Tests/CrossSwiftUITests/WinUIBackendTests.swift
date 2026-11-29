@@ -123,7 +123,7 @@ final class WinUIBackendTests: XCTestCase {
   }
 
   @MainActor
-  func testNSHostingViewAndUIHostingControllerUseWinUI3ByDefault() throws {
+  func testNSHostingViewAndUIHostingControllerUseWinUI3ByDefault() async throws {
     guard WinUIBackend.isAvailable && WinUIBackend.bootstrap() else {
       throw XCTSkip("WinUI 3 runtime unavailable (\(WinUIBackend.lastError)); run scripts/build-winui3.ps1 with Windows App Runtime")
     }

@@ -242,13 +242,7 @@ extension View {
     _ length: CGFloat?,
     for placement: ContentMarginPlacement = .automatic
   ) -> some View {
-    let val = Double(length ?? 0)
-    var ins = EdgeInsets.zero
-    if edges.contains(.top) { ins.top = val }
-    if edges.contains(.leading) { ins.leading = val }
-    if edges.contains(.bottom) { ins.bottom = val }
-    if edges.contains(.trailing) { ins.trailing = val }
-    return contentMargins(edges, ins, for: placement)
+    contentMargins(edges, edges.edgeInsets(length: Double(length ?? 0)), for: placement)
   }
 
   public func contentMargins(
@@ -313,188 +307,111 @@ private func isSingleScrollWrapperChain(_ node: Element) -> Bool {
   }
 }
 
-private func isThinVerticalRule(_ node: Element) -> Bool {
-  if node.kind == .shape, let fw = node.props.frameWidth, fw <= 2 { return true }
-  if node.kind == .frame, let fw = node.props.frameWidth, fw <= 2,
-    node.children.count == 1, node.children[0].kind == .shape
-  {
-    return true
-  }
-  return false
-}
+private enum SafeAreaInsetEdge {
+  case top, bottom, leading, trailing
 
-private func isThinHorizontalRule(_ node: Element) -> Bool {
-  if node.kind == .shape, let fh = node.props.frameHeight, fh <= 2 { return true }
-  if node.kind == .frame, let fh = node.props.frameHeight, fh <= 2,
-    node.children.count == 1, node.children[0].kind == .shape
-  {
-    return true
-  }
-  return false
-}
+  var isVertical: Bool { self == .top || self == .bottom }
 
-private func canPropagateVerticalSafeArea(_ node: Element) -> Bool {
-  if isSingleScrollWrapperChain(node) { return true }
-  switch node.kind {
-  case .container(.horizontal):
-    return true
-  case .padding, .frame, .fragment, .geometry:
-    return node.children.count == 1 && canPropagateVerticalSafeArea(node.children[0])
-  case .layer:
-    return !node.children.isEmpty && canPropagateVerticalSafeArea(node.children[0])
-  default:
-    return false
-  }
-}
+  var crossStackAxis: Axis { isVertical ? .horizontal : .vertical }
 
-private func canPropagateHorizontalSafeArea(_ node: Element) -> Bool {
-  if isSingleScrollWrapperChain(node) { return true }
-  switch node.kind {
-  case .container(.vertical):
-    return true
-  case .padding, .frame, .fragment, .geometry:
-    return node.children.count == 1 && canPropagateHorizontalSafeArea(node.children[0])
-  case .layer:
-    return !node.children.isEmpty && canPropagateHorizontalSafeArea(node.children[0])
-  default:
-    return false
+  var scrollInsetKeyPath: WritableKeyPath<EdgeInsets, Double> {
+    switch self {
+    case .top: return \.top
+    case .bottom: return \.bottom
+    case .leading: return \.leading
+    case .trailing: return \.trailing
+    }
   }
-}
 
-private func applyVerticalSafeArea(_ node: inout Element, edge: VerticalEdge, amount: Double) {
-  if isSingleScrollWrapperChain(node) {
-    func updateScroll(_ cur: inout Element) -> Bool {
-      if cur.kind == .scroll {
-        if edge == .top {
-          let oldTop = cur.props.scrollContentInsets.top
-          cur.props.scrollContentInsets.top += amount
-          if abs(cur.props.scrollOffset.y - (-oldTop)) < 0.5 {
-            cur.props.scrollOffset.y = -cur.props.scrollContentInsets.top
+  func barExtent(of size: Size) -> Double {
+    isVertical ? size.height : size.width
+  }
+
+  func isThinCrossRule(_ node: Element) -> Bool {
+    let extent = isVertical ? node.props.frameWidth : node.props.frameHeight
+    guard let extent, extent <= 2 else { return false }
+    if node.kind == .shape { return true }
+    return node.kind == .frame && node.children.count == 1 && node.children[0].kind == .shape
+  }
+
+  func canPropagateSafeArea(_ node: Element) -> Bool {
+    if isSingleScrollWrapperChain(node) { return true }
+    switch node.kind {
+    case .container(let axis) where axis == crossStackAxis:
+      return true
+    case .padding, .frame, .fragment, .geometry:
+      return node.children.count == 1 && canPropagateSafeArea(node.children[0])
+    case .layer:
+      return !node.children.isEmpty && canPropagateSafeArea(node.children[0])
+    default:
+      return false
+    }
+  }
+
+  func applySafeArea(_ node: inout Element, amount: Double) {
+    if isSingleScrollWrapperChain(node) {
+      func updateScroll(_ cur: inout Element) -> Bool {
+        if cur.kind == .scroll {
+          if self == .top {
+            let oldTop = cur.props.scrollContentInsets.top
+            cur.props.scrollContentInsets.top += amount
+            if abs(cur.props.scrollOffset.y - (-oldTop)) < 0.5 {
+              cur.props.scrollOffset.y = -cur.props.scrollContentInsets.top
+            }
+          } else {
+            cur.props.scrollContentInsets[keyPath: scrollInsetKeyPath] += amount
           }
-        } else {
-          cur.props.scrollContentInsets.bottom += amount
+          return true
         }
-        return true
+        return !cur.children.isEmpty ? updateScroll(&cur.children[0]) : false
       }
-      if !cur.children.isEmpty {
-        return updateScroll(&cur.children[0])
+      _ = updateScroll(&node)
+      return
+    }
+    switch node.kind {
+    case .fragment, .frame, .geometry:
+      if node.children.count == 1 {
+        applySafeArea(&node.children[0], amount: amount)
+        return
       }
-      return false
-    }
-    _ = updateScroll(&node)
-    return
-  }
-  switch node.kind {
-  case .fragment, .frame, .geometry:
-    if node.children.count == 1 {
-      applyVerticalSafeArea(&node.children[0], edge: edge, amount: amount)
+    case .layer:
+      if !node.children.isEmpty {
+        applySafeArea(&node.children[0], amount: amount)
+        return
+      }
+    case .padding:
+      if node.children.count == 1 && canPropagateSafeArea(node.children[0]) {
+        applySafeArea(&node.children[0], amount: amount)
+        return
+      }
+      node.props.padding[keyPath: scrollInsetKeyPath] += amount
       return
-    }
-  case .layer:
-    if !node.children.isEmpty {
-      applyVerticalSafeArea(&node.children[0], edge: edge, amount: amount)
+    case .container(let axis) where axis == crossStackAxis:
+      for i in node.children.indices where !isThinCrossRule(node.children[i]) {
+        applySafeArea(&node.children[i], amount: amount)
+      }
       return
+    default:
+      break
     }
-  case .padding:
-    if node.children.count == 1 && canPropagateVerticalSafeArea(node.children[0]) {
-      applyVerticalSafeArea(&node.children[0], edge: edge, amount: amount)
-      return
-    }
-    if edge == .top {
-      node.props.padding.top += amount
-    } else {
-      node.props.padding.bottom += amount
-    }
-    return
-  case .container(.horizontal):
-    for i in node.children.indices {
-      if isThinVerticalRule(node.children[i]) { continue }
-      applyVerticalSafeArea(&node.children[i], edge: edge, amount: amount)
-    }
-    return
-  default:
-    break
+    var p = NodeProps()
+    p.padding[keyPath: scrollInsetKeyPath] = amount
+    node = Element(kind: .padding, props: p, children: [node])
   }
-  var p = NodeProps()
-  if edge == .top {
-    p.padding = EdgeInsets(top: amount, leading: 0, bottom: 0, trailing: 0)
-  } else {
-    p.padding = EdgeInsets(top: 0, leading: 0, bottom: amount, trailing: 0)
-  }
-  node = Element(kind: .padding, props: p, children: [node])
 }
 
-private func applyHorizontalSafeArea(_ node: inout Element, edge: HorizontalEdge, amount: Double) {
-  if isSingleScrollWrapperChain(node) {
-    func updateScroll(_ cur: inout Element) -> Bool {
-      if cur.kind == .scroll {
-        if edge == .leading {
-          cur.props.scrollContentInsets.leading += amount
-        } else {
-          cur.props.scrollContentInsets.trailing += amount
-        }
-        return true
-      }
-      if !cur.children.isEmpty {
-        return updateScroll(&cur.children[0])
-      }
-      return false
-    }
-    _ = updateScroll(&node)
-    return
-  }
-  switch node.kind {
-  case .fragment, .frame, .geometry:
-    if node.children.count == 1 {
-      applyHorizontalSafeArea(&node.children[0], edge: edge, amount: amount)
-      return
-    }
-  case .layer:
-    if !node.children.isEmpty {
-      applyHorizontalSafeArea(&node.children[0], edge: edge, amount: amount)
-      return
-    }
-  case .padding:
-    if node.children.count == 1 && canPropagateHorizontalSafeArea(node.children[0]) {
-      applyHorizontalSafeArea(&node.children[0], edge: edge, amount: amount)
-      return
-    }
-    if edge == .leading {
-      node.props.padding.leading += amount
-    } else {
-      node.props.padding.trailing += amount
-    }
-    return
-  case .container(.vertical):
-    for i in node.children.indices {
-      if isThinHorizontalRule(node.children[i]) { continue }
-      applyHorizontalSafeArea(&node.children[i], edge: edge, amount: amount)
-    }
-    return
-  default:
-    break
-  }
-  var p = NodeProps()
-  if edge == .leading {
-    p.padding = EdgeInsets(top: 0, leading: amount, bottom: 0, trailing: 0)
-  } else {
-    p.padding = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: amount)
-  }
-  node = Element(kind: .padding, props: p, children: [node])
-}
-
-private struct SafeAreaInsetVerticalView<Content: View, Bar: View>: View, _PrimitiveView {
+private struct SafeAreaInsetView<Content: View, Bar: View>: View, _PrimitiveView {
   typealias Body = Never
-  let content: Content
-  let edge: VerticalEdge
-  let alignment: HorizontalAlignment
+  nonisolated(unsafe) let content: Content
+  let edge: SafeAreaInsetEdge
+  let alignment: Alignment
   let spacing: CGFloat
-  let bar: Bar
+  nonisolated(unsafe) let bar: Bar
 
   nonisolated init(
     content: Content,
-    edge: VerticalEdge,
-    alignment: HorizontalAlignment,
+    edge: SafeAreaInsetEdge,
+    alignment: Alignment,
     spacing: CGFloat,
     bar: Bar
   ) {
@@ -505,7 +422,7 @@ private struct SafeAreaInsetVerticalView<Content: View, Bar: View>: View, _Primi
     self.bar = bar
   }
 
-  var body: Never { fatalError("SafeAreaInsetVerticalView is primitive") }
+  var body: Never { fatalError("SafeAreaInsetView is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
     var base = _render(content, path: path.appending(index: 0))
@@ -513,9 +430,9 @@ private struct SafeAreaInsetVerticalView<Content: View, Bar: View>: View, _Primi
     let padProps = NodeProps()
     if barEl.kind != .empty {
       let measuredBar = LayoutEngine().measuredSize(of: barEl)
-      let insetAmount = measuredBar.height + Double(spacing)
+      let insetAmount = edge.barExtent(of: measuredBar) + Double(spacing)
       if insetAmount > 0 {
-        applyVerticalSafeArea(&base, edge: edge, amount: insetAmount)
+        edge.applySafeArea(&base, amount: insetAmount)
       }
     }
     // Keep a single `.layer -> [.padding(base), bar]` shape across empty/non-empty
@@ -523,57 +440,10 @@ private struct SafeAreaInsetVerticalView<Content: View, Bar: View>: View, _Primi
     // retain their NodeID and native focus when siblings swap.
     let paddedBase = Element(kind: .padding, props: padProps, children: [base])
     var layerProps = NodeProps()
-    layerProps.alignment = Alignment(horizontal: alignment, vertical: edge == .top ? .top : .bottom)
+    layerProps.alignment = alignment
     layerProps.layerBehind = false
     return Element(kind: .layer, props: layerProps, children: [paddedBase, barEl])
   }
-}
-
-private struct SafeAreaInsetHorizontalView<Content: View, Bar: View>: View, _PrimitiveView {
-  typealias Body = Never
-  let content: Content
-  let edge: HorizontalEdge
-  let alignment: VerticalAlignment
-  let spacing: CGFloat
-  let bar: Bar
-
-  nonisolated init(
-    content: Content,
-    edge: HorizontalEdge,
-    alignment: VerticalAlignment,
-    spacing: CGFloat,
-    bar: Bar
-  ) {
-    self.content = content
-    self.edge = edge
-    self.alignment = alignment
-    self.spacing = spacing
-    self.bar = bar
-  }
-
-  var body: Never { fatalError("SafeAreaInsetHorizontalView is primitive") }
-
-  func _makeElement(path: ViewPath) -> Element {
-    var base = _render(content, path: path.appending(index: 0))
-    let barEl = _render(bar, path: path.appending(index: 1))
-    let padProps = NodeProps()
-    if barEl.kind != .empty {
-      let measuredBar = LayoutEngine().measuredSize(of: barEl)
-      let insetAmount = measuredBar.width + Double(spacing)
-      if insetAmount > 0 {
-        applyHorizontalSafeArea(&base, edge: edge, amount: insetAmount)
-      }
-    }
-    let paddedBase = Element(kind: .padding, props: padProps, children: [base])
-    var layerProps = NodeProps()
-    layerProps.alignment = Alignment(horizontal: edge == .leading ? .leading : .trailing, vertical: alignment)
-    layerProps.layerBehind = false
-    return Element(kind: .layer, props: layerProps, children: [paddedBase, barEl])
-  }
-}
-
-private func flattenChildrenList(_ elements: [Element]) -> [Element] {
-  elements.flatMap { flattenChildren($0) }
 }
 
 extension View {
@@ -601,8 +471,12 @@ extension View {
     spacing: CGFloat? = nil,
     @ViewBuilder content: () -> V
   ) -> some View {
-    SafeAreaInsetVerticalView(
-      content: self, edge: edge, alignment: alignment, spacing: spacing ?? 0, bar: content()
+    SafeAreaInsetView(
+      content: self,
+      edge: edge == .top ? .top : .bottom,
+      alignment: Alignment(horizontal: alignment, vertical: edge == .top ? .top : .bottom),
+      spacing: spacing ?? 0,
+      bar: content()
     )
   }
 
@@ -612,8 +486,12 @@ extension View {
     spacing: CGFloat? = nil,
     @ViewBuilder content: () -> V
   ) -> some View {
-    SafeAreaInsetHorizontalView(
-      content: self, edge: edge, alignment: alignment, spacing: spacing ?? 0, bar: content()
+    SafeAreaInsetView(
+      content: self,
+      edge: edge == .leading ? .leading : .trailing,
+      alignment: Alignment(horizontal: edge == .leading ? .leading : .trailing, vertical: alignment),
+      spacing: spacing ?? 0,
+      bar: content()
     )
   }
 }
@@ -972,7 +850,7 @@ internal func _renderModalDialogCard<Actions: View, Message: View>(
   return _render(panel, path: path)
 }
 
-private struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View, _PrimitiveView {
+struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View, _PrimitiveView {
   typealias Body = Never
   let content: Content
   let title: String
@@ -980,6 +858,7 @@ private struct ModalCardPresentation<Content: View, Actions: View, Message: View
   let isPresented: Binding<Bool>
   let actions: Actions
   let message: Message
+  var emitsAlertSemanticControl: Bool = false
   @Environment(\.colorScheme) private var scheme
 
   var body: Never { fatalError("ModalCardPresentation is primitive") }
@@ -987,16 +866,57 @@ private struct ModalCardPresentation<Content: View, Actions: View, Message: View
   func _makeElement(path: ViewPath) -> Element {
     var children = [_render(content, path: path.appending(index: 0))]
     if isPresented.wrappedValue {
-      children.append(
-        _renderModalDialogCard(
-          title: title,
-          titleVisibility: titleVisibility,
-          scheme: scheme,
-          actions: actions,
-          message: message,
-          path: path.appending(index: 1)
-        )
+      var panelElement = _renderModalDialogCard(
+        title: title,
+        titleVisibility: titleVisibility,
+        scheme: scheme,
+        actions: actions,
+        message: message,
+        path: path.appending(index: 1)
       )
+      if emitsAlertSemanticControl {
+        let msgTree = _render(message, path: path.appending(index: 2))
+        let messageText = msgTree.allNonEmptyTexts.joined(separator: "\n")
+        let actionsTree = _render(actions, path: path.appending(index: 3))
+        var alertItems: [SemanticControl.AlertActionItem] = []
+        var alertClosures: [() -> Void] = []
+        func collectButtons(_ el: Element, inheritedEnabled: Bool) {
+          let effectiveEnabled = inheritedEnabled && (el.props.disabledOverride.map { !$0 } ?? el.props.enabled)
+          if el.kind == .button || el.kind == .styledButton {
+            let label = el.props.text.isEmpty ? el.allNonEmptyTexts.joined(separator: " ") : el.props.text
+            let role: String
+            if el.props.keyboardShortcut == .cancelAction {
+              role = "cancel"
+            } else if el.props.foreground == Color(hex: 0xb91c1c) || el.props.foreground == .red
+              || el.props.semanticControl?.subtitle == "destructive"
+            {
+              role = "destructive"
+            } else {
+              role = "default"
+            }
+            alertItems.append(
+              SemanticControl.AlertActionItem(title: label.isEmpty ? "OK" : label, role: role, enabled: effectiveEnabled)
+            )
+            alertClosures.append(el.action ?? {})
+            return
+          }
+          for c in el.children { collectButtons(c, inheritedEnabled: effectiveEnabled) }
+        }
+        collectButtons(actionsTree, inheritedEnabled: true)
+        if alertItems.isEmpty {
+          alertItems.append(SemanticControl.AlertActionItem(title: "OK", role: "default", enabled: true))
+          alertClosures.append({})
+        }
+        panelElement.props.semanticControl = SemanticControl(
+          kind: "alert",
+          title: title,
+          subtitle: messageText,
+          alertActions: alertItems
+        )
+        panelElement.semanticAlertActions = alertClosures
+        panelElement.dismissPresentation = { isPresented.wrappedValue = false }
+      }
+      children.append(panelElement)
     }
     var element = Element(kind: .presentation, children: children)
     element.presentationCentered = true
@@ -1217,7 +1137,8 @@ extension View {
         set: { isPresented.wrappedValue = $0 }
       ),
       actions: Group { if let data { actions(data) } },
-      message: Group { if let data { message(data) } }
+      message: Group { if let data { message(data) } },
+      emitsAlertSemanticControl: true
     )
   }
 
@@ -1238,7 +1159,8 @@ extension View {
         set: { isPresented.wrappedValue = $0 }
       ),
       actions: Group { if let data { actions(data) } },
-      message: Group { if let data { message(data) } }
+      message: Group { if let data { message(data) } },
+      emitsAlertSemanticControl: true
     )
   }
 
@@ -1281,7 +1203,8 @@ extension View {
       },
       message: Group {
         if let msg = current?.message { msg }
-      }
+      },
+      emitsAlertSemanticControl: true
     )
   }
 
@@ -1311,7 +1234,8 @@ extension View {
       },
       message: Group {
         if let msg = current?.message { msg }
-      }
+      },
+      emitsAlertSemanticControl: true
     )
   }
 
@@ -1831,20 +1755,10 @@ private struct MaskView<Content: View, Mask: View>: View, _PrimitiveView {
         var copy = maskTemplate
         LayoutEngine().layout(root: &copy, in: Size(width: bounds.width, height: bounds.height))
         guard let grad = Self.extractAlphaMaskGradient(copy) else { return nil }
-        let resolvedColors = grad.colors.map { $0.resolved(in: scheme) }
+        let resolvedGrad = grad.mappingColors { $0.resolved(in: scheme) }
         // Fully opaque single/multi-stop masks are a no-op (e.g. non-scrolling EdgeDissolveMask).
-        if resolvedColors.allSatisfy({ $0.opacity >= 0.999 }) { return nil }
-        return LinearGradient.Data(
-          kind: grad.kind,
-          colors: resolvedColors,
-          locations: grad.locations,
-          start: grad.start,
-          end: grad.end,
-          startRadius: grad.startRadius,
-          endRadius: grad.endRadius,
-          startAngle: grad.startAngle,
-          endAngle: grad.endAngle
-        )
+        if resolvedGrad.colors.allSatisfy({ $0.opacity >= 0.999 }) { return nil }
+        return resolvedGrad
       }
       base.props.clipped = true
       return base
@@ -2033,63 +1947,11 @@ extension View {
   public func submitLabel(_ submitLabel: SubmitLabel) -> some View { self }
 
   public func simultaneousGesture<T: Gesture>(_ gesture: T, isEnabled: Bool = true) -> some View {
-    TransformView(content: self) { el in
-      guard isEnabled else { return }
-      if let lp = gesture as? LongPressGesture {
-        el.longPressAction = Element.LongPressConfig(
-          minimumDuration: lp.minimumDuration,
-          maximumDistance: Double(lp.maximumDistance),
-          onPressingChanged: lp.pressingChanged,
-          onEnded: { lp.ended?(DragGesture.Value(location: .zero, startLocation: .zero, translation: .zero, time: Date())) }
-        )
-      } else if let tap = gesture as? TapGesture, let cb = tap.tapCallback {
-        if tap.count == 2 {
-          let prev = el.doubleTapAction
-          el.doubleTapAction = {
-            cb()
-            prev?()
-          }
-        } else {
-          el.simultaneousActions.append(cb)
-        }
-      } else if let spatial = gesture as? SpatialTapGesture, spatial.count == 2 {
-        let prev = el.doubleTapLocationAction
-        el.doubleTapLocationAction = { pt in
-          spatial.ended?(
-            DragGesture.Value(location: pt, startLocation: pt, translation: .zero, time: Date()))
-          prev?(pt)
-        }
-      } else {
-        el.simultaneousDragActions.append { val, ended in
-          if ended { gesture.ended?(val) } else { gesture.changed?(val) }
-        }
-      }
-    }
+    _attachGesture(gesture, isEnabled: isEnabled, priority: .simultaneous)
   }
 
   public func highPriorityGesture<T: Gesture>(_ gesture: T, isEnabled: Bool = true) -> some View {
-    TransformView(content: self) { el in
-      guard isEnabled else { return }
-      if let lp = gesture as? LongPressGesture {
-        el.longPressAction = Element.LongPressConfig(
-          minimumDuration: lp.minimumDuration,
-          maximumDistance: Double(lp.maximumDistance),
-          onPressingChanged: lp.pressingChanged,
-          onEnded: { lp.ended?(DragGesture.Value(location: .zero, startLocation: .zero, translation: .zero, time: Date())) }
-        )
-      } else if let tap = gesture as? TapGesture, let cb = tap.tapCallback {
-        if tap.count == 2 {
-          el.doubleTapAction = cb
-        } else {
-          el.highPriorityAction = cb
-        }
-      } else {
-        el.highPriorityDragMinimumDistance = Double((gesture as? DragGesture)?.minimumDistance ?? 0)
-        el.highPriorityDragAction = { val, ended in
-          if ended { gesture.ended?(val) } else { gesture.changed?(val) }
-        }
-      }
-    }
+    _attachGesture(gesture, isEnabled: isEnabled, priority: .highPriority)
   }
 
   public func dropDestination<T>(

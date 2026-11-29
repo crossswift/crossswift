@@ -287,127 +287,6 @@ import CoreFoundation
       }
     #endif
   }
-
-  public let IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: Int32 = 3
-  public let IOPOL_SCOPE_THREAD: Int32 = 1
-  public let IOPOL_MATERIALIZE_DATALESS_FILES_OFF: Int32 = 1
-  public func getiopolicy_np(_ iotype: Int32, _ scope: Int32) -> Int32 { 0 }
-  @discardableResult
-  public func setiopolicy_np(_ iotype: Int32, _ scope: Int32, _ policy: Int32) -> Int32 { 0 }
-
-  public let ATTR_BIT_MAP_COUNT: Int32 = 5
-  public let ATTR_CMN_NAME: UInt32 = 0x00000001
-  public let ATTR_CMN_OBJTYPE: UInt32 = 0x00000008
-  public let ATTR_CMN_MODTIME: UInt32 = 0x00000400
-  public let ATTR_CMN_ERROR: UInt32 = 0x10000000
-  public let ATTR_CMN_RETURNED_ATTRS: UInt32 = 0x80000000
-  public let ATTR_DIR_MOUNTSTATUS: UInt32 = 0x00000001
-  public let DIR_MNTSTATUS_MNTPOINT: Int32 = 0x00000001
-  public let DIR_MNTSTATUS_TRIGGER: Int32 = 0x00000002
-
-  public struct vtype: Sendable {
-    public let rawValue: UInt32
-    public init(rawValue: UInt32) { self.rawValue = rawValue }
-  }
-  public let VREG = vtype(rawValue: 1)
-  public let VDIR = vtype(rawValue: 2)
-
-  public struct attribute_set_t: Sendable {
-    public var commonattr: attrgroup_t = 0
-    public var volattr: attrgroup_t = 0
-    public var dirattr: attrgroup_t = 0
-    public var fileattr: attrgroup_t = 0
-    public var forkattr: attrgroup_t = 0
-    public init() {}
-  }
-
-  public struct attrlist: Sendable {
-    public var bitmapcount: u_short = 0
-    public var reserved: UInt16 = 0
-    public var commonattr: attrgroup_t = 0
-    public var volattr: attrgroup_t = 0
-    public var dirattr: attrgroup_t = 0
-    public var fileattr: attrgroup_t = 0
-    public var forkattr: attrgroup_t = 0
-    public init() {}
-  }
-
-  public struct attrreference_t: Sendable {
-    public var attr_dataoffset: Int32 = 0
-    public var attr_length: UInt32 = 0
-    public init() {}
-  }
-
-  public func getattrlistbulk(
-    _ dirfd: Int32,
-    _ attrList: UnsafeMutableRawPointer?,
-    _ attrBuf: UnsafeMutableRawPointer,
-    _ attrBufSize: Int,
-    _ options: UInt64
-  ) -> Int32 { 0 }
-
-  public typealias integer_t = Int32
-  public typealias natural_t = UInt32
-  public typealias mach_port_t = UInt32
-  public typealias mach_msg_type_number_t = UInt32
-  public typealias processor_info_array_t = UnsafeMutablePointer<integer_t>
-  public typealias vm_address_t = UInt
-  public typealias vm_size_t = UInt
-
-  public let KERN_SUCCESS: Int32 = 0
-  public let HOST_VM_INFO64: Int32 = 4
-  public let PROCESSOR_CPU_LOAD_INFO: Int32 = 2
-  public let CLK_TCK: Int32 = 100
-  public let CPU_STATE_USER: Int32 = 0
-  public let CPU_STATE_SYSTEM: Int32 = 1
-  public let CPU_STATE_IDLE: Int32 = 2
-  public let CPU_STATE_NICE: Int32 = 3
-  public let CPU_STATE_MAX: Int32 = 4
-
-  public var mach_task_self_: mach_port_t { 0 }
-  public func mach_host_self() -> mach_port_t { 0 }
-
-  public struct vm_statistics64_data_t: Sendable {
-    public var free_count: UInt32 = 262_144
-    public var active_count: UInt32 = 0
-    public var inactive_count: UInt32 = 0
-    public var wire_count: UInt32 = 0
-    public init() {}
-  }
-
-  public func host_statistics64(
-    _ host_priv: mach_port_t,
-    _ flavor: Int32,
-    _ host_info64_out: UnsafeMutablePointer<integer_t>?,
-    _ host_info64_outCnt: UnsafeMutablePointer<mach_msg_type_number_t>?
-  ) -> Int32 {
-    KERN_SUCCESS
-  }
-
-  public func host_processor_info(
-    _ host: mach_port_t,
-    _ flavor: Int32,
-    _ out_processor_count: UnsafeMutablePointer<natural_t>?,
-    _ out_processor_info: UnsafeMutablePointer<processor_info_array_t?>?,
-    _ out_processor_infoCnt: UnsafeMutablePointer<mach_msg_type_number_t>?
-  ) -> Int32 {
-    let cpus = max(1, ProcessInfo.processInfo.processorCount)
-    let total = cpus * Int(CPU_STATE_MAX)
-    guard let buf = calloc(total, MemoryLayout<integer_t>.size)?.assumingMemoryBound(to: integer_t.self) else {
-      return -1
-    }
-    out_processor_count?.pointee = natural_t(cpus)
-    out_processor_info?.pointee = buf
-    out_processor_infoCnt?.pointee = mach_msg_type_number_t(total)
-    return KERN_SUCCESS
-  }
-
-  public func vm_deallocate(_ target_task: mach_port_t, _ address: vm_address_t, _ size: vm_size_t) -> Int32 {
-    if let ptr = UnsafeMutableRawPointer(bitPattern: address) {
-      free(ptr)
-    }
-    return KERN_SUCCESS
-  }
 #elseif !os(macOS)
   public typealias uid_t = UInt32
   public typealias gid_t = UInt32
@@ -759,70 +638,6 @@ import CoreFoundation
     #endif
   }
 
-  public let IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: Int32 = 3
-  public let IOPOL_SCOPE_THREAD: Int32 = 1
-  public let IOPOL_MATERIALIZE_DATALESS_FILES_OFF: Int32 = 1
-  public func getiopolicy_np(_ iotype: Int32, _ scope: Int32) -> Int32 { 0 }
-  @discardableResult
-  public func setiopolicy_np(_ iotype: Int32, _ scope: Int32, _ policy: Int32) -> Int32 { 0 }
-
-  public let ATTR_BIT_MAP_COUNT: Int32 = 5
-  public let ATTR_CMN_NAME: UInt32 = 0x00000001
-  public let ATTR_CMN_OBJTYPE: UInt32 = 0x00000008
-  public let ATTR_CMN_MODTIME: UInt32 = 0x00000400
-  public let ATTR_CMN_ERROR: UInt32 = 0x10000000
-  public let ATTR_CMN_RETURNED_ATTRS: UInt32 = 0x80000000
-  public let ATTR_DIR_MOUNTSTATUS: UInt32 = 0x00000001
-  public let DIR_MNTSTATUS_MNTPOINT: Int32 = 0x00000001
-  public let DIR_MNTSTATUS_TRIGGER: Int32 = 0x00000002
-
-  public struct vtype: Sendable {
-    public let rawValue: UInt32
-    public init(rawValue: UInt32) { self.rawValue = rawValue }
-  }
-  public let VREG = vtype(rawValue: 1)
-  public let VDIR = vtype(rawValue: 2)
-
-  public struct attribute_set_t: Sendable {
-    public var commonattr: attrgroup_t = 0
-    public var volattr: attrgroup_t = 0
-    public var dirattr: attrgroup_t = 0
-    public var fileattr: attrgroup_t = 0
-    public var forkattr: attrgroup_t = 0
-    public init() {}
-  }
-
-  public struct attrlist: Sendable {
-    public var bitmapcount: u_short = 0
-    public var reserved: UInt16 = 0
-    public var commonattr: attrgroup_t = 0
-    public var volattr: attrgroup_t = 0
-    public var dirattr: attrgroup_t = 0
-    public var fileattr: attrgroup_t = 0
-    public var forkattr: attrgroup_t = 0
-    public init() {}
-  }
-
-  public struct attrreference_t: Sendable {
-    public var attr_dataoffset: Int32 = 0
-    public var attr_length: UInt32 = 0
-    public init() {}
-  }
-
-  public func getattrlistbulk(
-    _ dirfd: Int32,
-    _ attrList: UnsafeMutableRawPointer?,
-    _ attrBuf: UnsafeMutableRawPointer,
-    _ attrBufSize: Int,
-    _ options: UInt64
-  ) -> Int32 {
-    #if os(Windows)
-      return cak_getattrlistbulk(dirfd, attrBuf, attrBufSize)
-    #else
-      return 0
-    #endif
-  }
-
   @discardableResult
   public func ftruncate(_ fd: Int32, _ length: off_t) -> Int32 {
     #if os(Windows)
@@ -915,77 +730,10 @@ import CoreFoundation
     return nil
   }
 
-  // MARK: - Mach / BSD host info & ifaddrs stubs for ExtensionNodeShims
-
-  public typealias integer_t = Int32
-  public typealias natural_t = UInt32
-  public typealias mach_port_t = UInt32
-  public typealias mach_msg_type_number_t = UInt32
-  public typealias processor_info_array_t = UnsafeMutablePointer<integer_t>
-  public typealias vm_address_t = UInt
-  public typealias vm_size_t = UInt
-
-  public let KERN_SUCCESS: Int32 = 0
-  public let HOST_VM_INFO64: Int32 = 4
-  public let PROCESSOR_CPU_LOAD_INFO: Int32 = 2
-  #if !os(Windows)
-    public let CLK_TCK: Int32 = 100
-  #endif
-  public let CPU_STATE_USER: Int32 = 0
-  public let CPU_STATE_SYSTEM: Int32 = 1
-  public let CPU_STATE_IDLE: Int32 = 2
-  public let CPU_STATE_NICE: Int32 = 3
-  public let CPU_STATE_MAX: Int32 = 4
-
-  public var mach_task_self_: mach_port_t { 0 }
-  public func mach_host_self() -> mach_port_t { 0 }
-
-  public struct vm_statistics64_data_t: Sendable {
-    public var free_count: UInt32 = 262_144
-    public var active_count: UInt32 = 0
-    public var inactive_count: UInt32 = 0
-    public var wire_count: UInt32 = 0
-    public init() {}
-  }
-
   public func getloadavg(_ loadavg: UnsafeMutablePointer<Double>?, _ nelem: Int32) -> Int32 {
     guard let loadavg, nelem > 0 else { return 0 }
     for i in 0..<Int(nelem) { loadavg[i] = 0 }
     return nelem
-  }
-
-  public func host_statistics64(
-    _ host_priv: mach_port_t,
-    _ flavor: Int32,
-    _ host_info64_out: UnsafeMutablePointer<integer_t>?,
-    _ host_info64_outCnt: UnsafeMutablePointer<mach_msg_type_number_t>?
-  ) -> Int32 {
-    KERN_SUCCESS
-  }
-
-  public func host_processor_info(
-    _ host: mach_port_t,
-    _ flavor: Int32,
-    _ out_processor_count: UnsafeMutablePointer<natural_t>?,
-    _ out_processor_info: UnsafeMutablePointer<processor_info_array_t?>?,
-    _ out_processor_infoCnt: UnsafeMutablePointer<mach_msg_type_number_t>?
-  ) -> Int32 {
-    let cpus = max(1, ProcessInfo.processInfo.processorCount)
-    let total = cpus * Int(CPU_STATE_MAX)
-    guard let buf = calloc(total, MemoryLayout<integer_t>.size)?.assumingMemoryBound(to: integer_t.self) else {
-      return -1
-    }
-    out_processor_count?.pointee = natural_t(cpus)
-    out_processor_info?.pointee = buf
-    out_processor_infoCnt?.pointee = mach_msg_type_number_t(total)
-    return KERN_SUCCESS
-  }
-
-  public func vm_deallocate(_ target_task: mach_port_t, _ address: vm_address_t, _ size: vm_size_t) -> Int32 {
-    if let ptr = UnsafeMutableRawPointer(bitPattern: address) {
-      free(ptr)
-    }
-    return KERN_SUCCESS
   }
 
   // POSIX termios & posix_spawn stubs for PseudoTerminal
@@ -1106,4 +854,137 @@ import CoreFoundation
   public func getaddrinfo(_ node: UnsafePointer<CChar>?, _ service: UnsafePointer<CChar>?, _ hints: UnsafePointer<addrinfo>?, _ res: UnsafeMutablePointer<UnsafeMutablePointer<addrinfo>?>?) -> Int32 { -1 }
   public func freeaddrinfo(_ res: UnsafeMutablePointer<addrinfo>?) {}
   public func getnameinfo(_ sa: UnsafePointer<sockaddr>?, _ salen: UInt32, _ host: UnsafeMutablePointer<CChar>?, _ hostlen: UInt32, _ serv: UnsafeMutablePointer<CChar>?, _ servlen: UInt32, _ flags: Int32) -> Int32 { -1 }
+#endif
+
+#if !os(macOS)
+  // MARK: - Shared Darwin IOPOL, getattrlistbulk, and Mach Host Info Shims
+
+  public let IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES: Int32 = 3
+  public let IOPOL_SCOPE_THREAD: Int32 = 1
+  public let IOPOL_MATERIALIZE_DATALESS_FILES_OFF: Int32 = 1
+  public func getiopolicy_np(_ iotype: Int32, _ scope: Int32) -> Int32 { 0 }
+  @discardableResult
+  public func setiopolicy_np(_ iotype: Int32, _ scope: Int32, _ policy: Int32) -> Int32 { 0 }
+
+  public let ATTR_BIT_MAP_COUNT: Int32 = 5
+  public let ATTR_CMN_NAME: UInt32 = 0x00000001
+  public let ATTR_CMN_OBJTYPE: UInt32 = 0x00000008
+  public let ATTR_CMN_MODTIME: UInt32 = 0x00000400
+  public let ATTR_CMN_ERROR: UInt32 = 0x10000000
+  public let ATTR_CMN_RETURNED_ATTRS: UInt32 = 0x80000000
+  public let ATTR_DIR_MOUNTSTATUS: UInt32 = 0x00000001
+  public let DIR_MNTSTATUS_MNTPOINT: Int32 = 0x00000001
+  public let DIR_MNTSTATUS_TRIGGER: Int32 = 0x00000002
+
+  public struct vtype: Sendable {
+    public let rawValue: UInt32
+    public init(rawValue: UInt32) { self.rawValue = rawValue }
+  }
+  public let VREG = vtype(rawValue: 1)
+  public let VDIR = vtype(rawValue: 2)
+
+  public struct attribute_set_t: Sendable {
+    public var commonattr: attrgroup_t = 0
+    public var volattr: attrgroup_t = 0
+    public var dirattr: attrgroup_t = 0
+    public var fileattr: attrgroup_t = 0
+    public var forkattr: attrgroup_t = 0
+    public init() {}
+  }
+
+  public struct attrlist: Sendable {
+    public var bitmapcount: u_short = 0
+    public var reserved: UInt16 = 0
+    public var commonattr: attrgroup_t = 0
+    public var volattr: attrgroup_t = 0
+    public var dirattr: attrgroup_t = 0
+    public var fileattr: attrgroup_t = 0
+    public var forkattr: attrgroup_t = 0
+    public init() {}
+  }
+
+  public struct attrreference_t: Sendable {
+    public var attr_dataoffset: Int32 = 0
+    public var attr_length: UInt32 = 0
+    public init() {}
+  }
+
+  public func getattrlistbulk(
+    _ dirfd: Int32,
+    _ attrList: UnsafeMutableRawPointer?,
+    _ attrBuf: UnsafeMutableRawPointer,
+    _ attrBufSize: Int,
+    _ options: UInt64
+  ) -> Int32 {
+    #if os(Windows)
+      return cak_getattrlistbulk(dirfd, attrBuf, attrBufSize)
+    #else
+      return 0
+    #endif
+  }
+
+  public typealias integer_t = Int32
+  public typealias natural_t = UInt32
+  public typealias mach_port_t = UInt32
+  public typealias mach_msg_type_number_t = UInt32
+  public typealias processor_info_array_t = UnsafeMutablePointer<integer_t>
+  public typealias vm_address_t = UInt
+  public typealias vm_size_t = UInt
+
+  public let KERN_SUCCESS: Int32 = 0
+  public let HOST_VM_INFO64: Int32 = 4
+  public let PROCESSOR_CPU_LOAD_INFO: Int32 = 2
+  #if !os(Windows)
+    public let CLK_TCK: Int32 = 100
+  #endif
+  public let CPU_STATE_USER: Int32 = 0
+  public let CPU_STATE_SYSTEM: Int32 = 1
+  public let CPU_STATE_IDLE: Int32 = 2
+  public let CPU_STATE_NICE: Int32 = 3
+  public let CPU_STATE_MAX: Int32 = 4
+
+  public var mach_task_self_: mach_port_t { 0 }
+  public func mach_host_self() -> mach_port_t { 0 }
+
+  public struct vm_statistics64_data_t: Sendable {
+    public var free_count: UInt32 = 262_144
+    public var active_count: UInt32 = 0
+    public var inactive_count: UInt32 = 0
+    public var wire_count: UInt32 = 0
+    public init() {}
+  }
+
+  public func host_statistics64(
+    _ host_priv: mach_port_t,
+    _ flavor: Int32,
+    _ host_info64_out: UnsafeMutablePointer<integer_t>?,
+    _ host_info64_outCnt: UnsafeMutablePointer<mach_msg_type_number_t>?
+  ) -> Int32 {
+    KERN_SUCCESS
+  }
+
+  public func host_processor_info(
+    _ host: mach_port_t,
+    _ flavor: Int32,
+    _ out_processor_count: UnsafeMutablePointer<natural_t>?,
+    _ out_processor_info: UnsafeMutablePointer<processor_info_array_t?>?,
+    _ out_processor_infoCnt: UnsafeMutablePointer<mach_msg_type_number_t>?
+  ) -> Int32 {
+    let cpus = max(1, ProcessInfo.processInfo.processorCount)
+    let total = cpus * Int(CPU_STATE_MAX)
+    guard let buf = calloc(total, MemoryLayout<integer_t>.size)?.assumingMemoryBound(to: integer_t.self) else {
+      return -1
+    }
+    out_processor_count?.pointee = natural_t(cpus)
+    out_processor_info?.pointee = buf
+    out_processor_infoCnt?.pointee = mach_msg_type_number_t(total)
+    return KERN_SUCCESS
+  }
+
+  public func vm_deallocate(_ target_task: mach_port_t, _ address: vm_address_t, _ size: vm_size_t) -> Int32 {
+    if let ptr = UnsafeMutableRawPointer(bitPattern: address) {
+      free(ptr)
+    }
+    return KERN_SUCCESS
+  }
 #endif

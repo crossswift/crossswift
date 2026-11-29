@@ -32,8 +32,7 @@ public enum XCProjParserError: Error, LocalizedError {
 /// (JSON5/JSONC-style). This parser handles standard JSON values plus trailing
 /// commas, `//` line comments, `/* ... */` block comments, and UTF-8 BOMs.
 public struct XCProjParser {
-  private let scalars: [UnicodeScalar]
-  private var index: Int = 0
+  private var scanner: ScalarTextScanner
 
   public static func parse(fileAt url: URL) throws -> Any {
     let data = try Data(contentsOf: url)
@@ -64,51 +63,15 @@ public struct XCProjParser {
   }
 
   private init(text: String) {
-    self.scalars = Array(text.unicodeScalars)
+    self.scanner = ScalarTextScanner(text: text)
   }
 
-  private var isAtEnd: Bool { index >= scalars.count }
-
-  private func peek(_ offset: Int = 0) -> UnicodeScalar? {
-    let pos = index + offset
-    return pos < scalars.count ? scalars[pos] : nil
-  }
-
+  private var index: Int { scanner.index }
+  private var isAtEnd: Bool { scanner.isAtEnd }
+  private func peek(_ offset: Int = 0) -> UnicodeScalar? { scanner.peek(offset) }
   @discardableResult
-  private mutating func advance() -> UnicodeScalar {
-    let s = scalars[index]
-    index += 1
-    return s
-  }
-
-  private mutating func skipWhitespaceAndComments() {
-    while !isAtEnd {
-      let s = scalars[index]
-      if s == " " || s == "\t" || s == "\r" || s == "\n" {
-        index += 1
-        continue
-      }
-      if s == "/" && peek(1) == "/" {
-        index += 2
-        while !isAtEnd && scalars[index] != "\n" {
-          index += 1
-        }
-        continue
-      }
-      if s == "/" && peek(1) == "*" {
-        index += 2
-        while !isAtEnd {
-          if scalars[index] == "*" && peek(1) == "/" {
-            index += 2
-            break
-          }
-          index += 1
-        }
-        continue
-      }
-      break
-    }
-  }
+  private mutating func advance() -> UnicodeScalar { scanner.advance() }
+  private mutating func skipWhitespaceAndComments() { scanner.skipWhitespaceAndComments() }
 
   private mutating func parseValue() throws -> Any {
     skipWhitespaceAndComments()
@@ -326,6 +289,6 @@ public struct XCProjParser {
   }
 
   private func isHexDigit(_ s: UnicodeScalar) -> Bool {
-    (s >= "0" && s <= "9") || (s >= "a" && s <= "f") || (s >= "A" && s <= "F")
+    ScalarTextScanner.isHexDigit(s)
   }
 }

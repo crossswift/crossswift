@@ -36,6 +36,12 @@ public final class XCStringsCatalog: @unchecked Sendable {
 
   public init() {}
 
+  deinit {
+    Self.cacheLock.lock()
+    Self.cachedDefaultPrefs.removeValue(forKey: ObjectIdentifier(self))
+    Self.cacheLock.unlock()
+  }
+
   private static let cacheLock = NSLock()
   nonisolated(unsafe) private static var cachedDefaultPrefs: [ObjectIdentifier: [String]] = [:]
   nonisolated(unsafe) private static var cachedCandidates: [String: [String]] = [:]

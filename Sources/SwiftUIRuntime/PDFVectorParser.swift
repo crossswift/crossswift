@@ -61,9 +61,21 @@ package enum PDFVectorParser {
     return VectorImage(bounds: mediaBox, paths: paths, strokeWidth: 0)
   }
 
+  private static let boxRegexByName: [String: NSRegularExpression] = [
+    "CropBox": try! NSRegularExpression(
+      pattern: "/CropBox\\s*\\[\\s*([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s*\\]"
+    ),
+    "MediaBox": try! NSRegularExpression(
+      pattern: "/MediaBox\\s*\\[\\s*([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s*\\]"
+    ),
+  ]
+
   private static func extractBox(named name: String, in text: String) -> CGRect? {
-    let pattern = "/\(name)\\s*\\[\\s*([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s*\\]"
-    guard let regex = try? NSRegularExpression(pattern: pattern),
+    let regex = boxRegexByName[name]
+      ?? (try? NSRegularExpression(
+        pattern: "/\(name)\\s*\\[\\s*([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s*\\]"
+      ))
+    guard let regex,
           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
           match.numberOfRanges == 5
     else {

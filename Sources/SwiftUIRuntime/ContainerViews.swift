@@ -105,6 +105,15 @@ final class LazyHeightCache {
   private var verticalSelections: [AnyHashable: VerticalSelection] = [:]
   private var viewportsByStack: [AnyHashable: StackViewportMetrics] = [:]
 
+  func reset() {
+    heightsByStack.removeAll()
+    extentCounts.removeAll()
+    averagesByStack.removeAll()
+    measurementRevisions.removeAll()
+    verticalSelections.removeAll()
+    viewportsByStack.removeAll()
+  }
+
   func record(stack: AnyHashable, item: AnyHashable, height: Double) {
     guard height.isFinite, height > 0 else { return }
     if let previous = heightsByStack[stack]?[item] {
@@ -740,12 +749,6 @@ public struct GeometryProxy {
   }
   public func bounds(of coordinateSpace: NamedCoordinateSpace) -> CGRect? {
     frame(in: coordinateSpace.coordinateSpace)
-  }
-}
-extension CoordinateSpace {
-  fileprivate var isLocal: Bool {
-    if case .local = self { return true }
-    return false
   }
 }
 public struct GeometryReader<Content: View>: View, _PrimitiveView {

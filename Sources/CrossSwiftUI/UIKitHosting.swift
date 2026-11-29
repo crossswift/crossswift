@@ -116,29 +116,7 @@ extension EnvironmentValues {
   }
 }
 
-private enum ActiveUIHostingContext {
-  nonisolated(unsafe) static weak var currentHostingView: UIView?
-  @MainActor static var mountsByHost: [ObjectIdentifier: [AnyHashable: any _HostedViewMount]] = [:]
-
-  @MainActor static func mount(for host: UIView?, key: AnyHashable?) -> (any _HostedViewMount)? {
-    guard let host, let key else { return nil }
-    return mountsByHost[ObjectIdentifier(host)]?[key]
-  }
-
-  @MainActor static func setMount(_ mount: any _HostedViewMount, for host: UIView?, key: AnyHashable?) {
-    guard let host, let key else { return }
-    mountsByHost[ObjectIdentifier(host), default: [:]][key] = mount
-  }
-
-  @MainActor static func removeMount(for host: UIView?, key: AnyHashable?) {
-    guard let host, let key else { return }
-    let id = ObjectIdentifier(host)
-    mountsByHost[id]?.removeValue(forKey: key)
-    if mountsByHost[id]?.isEmpty == true {
-      mountsByHost.removeValue(forKey: id)
-    }
-  }
-}
+private let ActiveUIHostingContext = ActiveHostMountRegistry<UIView>()
 
 @MainActor
 private func _syncTraitCollection(_ view: UIView, environment: EnvironmentValues) {
@@ -891,6 +869,10 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
+      } else {
+        backend?.environmentTransform = { env in
+          env.colorScheme = isDark ? .dark : .light
+        }
       }
     #endif
   }
@@ -1021,6 +1003,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       }
       guard let createdBackend = LinuxDrawingBackend(window: nativeWin) else { return }
       self.backend = createdBackend
+      syncAppearanceAndBackground()
       let layout = LayoutEngine(textMeasurer: createdBackend.measureText)
       ActiveUIHostingContext.currentHostingView = self
       let createdRenderer = Renderer(
@@ -1084,7 +1067,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       nativeRenderer = nil
       gtk4Backend = nil
     #endif
-    ActiveUIHostingContext.mountsByHost.removeValue(forKey: ObjectIdentifier(self))
+    ActiveUIHostingContext.removeAllMounts(for: self)
     renderer = nil
     #if !os(Windows)
       backend = nil

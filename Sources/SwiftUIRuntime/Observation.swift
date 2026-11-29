@@ -60,8 +60,40 @@ public final class ObservableObjectPublisher {
     }
   }
 }
+private final class _ObservableObjectPublisherStore: @unchecked Sendable {
+  static let shared = _ObservableObjectPublisherStore()
+
+  private struct Entry {
+    weak var owner: AnyObject?
+    let publisher: ObservableObjectPublisher
+  }
+
+  private let lock = NSLock()
+  private var entries: [ObjectIdentifier: Entry] = [:]
+  private var insertCount = 0
+
+  func publisher(for object: AnyObject) -> ObservableObjectPublisher {
+    let key = ObjectIdentifier(object)
+    lock.lock()
+    defer { lock.unlock() }
+    if let entry = entries[key], entry.owner === object {
+      return entry.publisher
+    }
+    insertCount += 1
+    if insertCount >= 64 {
+      insertCount = 0
+      entries = entries.filter { $0.value.owner != nil }
+    }
+    let publisher = ObservableObjectPublisher()
+    entries[key] = Entry(owner: object, publisher: publisher)
+    return publisher
+  }
+}
+
 extension ObservableObject {
-  public var objectWillChange: ObservableObjectPublisher { ObservableObjectPublisher() }
+  public var objectWillChange: ObservableObjectPublisher {
+    _ObservableObjectPublisherStore.shared.publisher(for: self)
+  }
 }
 @propertyWrapper public struct Published<Value> {
   fileprivate final class Storage {

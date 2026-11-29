@@ -312,18 +312,3 @@ public final class NativeViewBackend: RenderBackend {
     }
   }
 }
-extension SwiftUIRuntime.Color {
-  var nativeColor: NativeAPI.Color {
-    NativeAPI.Color.fromRgba(
-      UInt8(clamping: Int((red * 255).rounded())),
-      green: UInt8(clamping: Int((green * 255).rounded())),
-      blue: UInt8(clamping: Int((blue * 255).rounded())),
-      alpha: UInt8(clamping: Int((opacity * 255).rounded()))
-    )
-  }
-}
-extension SwiftUIRuntime.EdgeInsets {
-  var nativeInsets: NativeAPI.EdgeInsets {
-    NativeAPI.EdgeInsets(top: top, right: trailing, bottom: bottom, left: leading)
-  }
-}
