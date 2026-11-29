@@ -27,8 +27,10 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   timed `LongPressGesture` + gesture arbitration, and color/transition/layout
   animations. Imports no `NativeAPI`, AppKit, browser, or Android APIs.
 - `CrossSwiftUI`: desktop (`NativeAPI`) integration for **Windows and Linux** —
-  `WindowsDrawingBackend`, `LinuxDrawingBackend`, `NativeViewBackend`, the
-  multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`
+  `WinUIBackend` (sole Windows backend over `NativeRenderer` / `CSwiftUIWinUI`),
+  `GTK4Backend` (default Linux backend over `NativeRenderer` / `CSwiftUIGTK4`,
+  with opt-out `CROSS_SWIFTUI_BACKEND=legacy` fallback to `LinuxDrawingBackend`),
+  the multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`
   (`.menu` and `.window`) / `Scene.commands` runner (`runApp`), native window
   dark/light chrome synchronization, and `CrossAppKit` + `CrossUIKit` hosting
   (`NSHostingView`, `NSHostingController`, `NSViewRepresentable`,
@@ -38,14 +40,12 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `Color`/`Font`/`Image`/`EdgeInsets` ↔ `NSColor`/`UIColor`, `NSFont`/`UIFont`,
   `NSImage`/`UIImage`, `UIEdgeInsets`/`NSDirectionalEdgeInsets` conversions and
   `Combine` `Published`/`ObservableObjectPublisher` bridging).
-- `CSwiftUIWindows`: generic Win32/DirectWrite/GDI+ retained display list,
-  buffered `WM_PAINT` DIB compositor, DirectWrite text measurement and rendering
-  (numeric weights 100–900, font fallback, color fonts, with GDI+ fallback),
-  offscreen layer opacity and 3-pass box blur / brightness / contrast pixel
-  filters, radial/angular gradients, dual-pass matte transparent `EDIT`
-  compositing, borrowed `NativeAPI` `BUTTON` subclassing, focus/accessibility/tooltip
-  bridge, and layered window shadow helper. Owns no application design tokens,
-  domain components, or theme recipes.
+- `CSwiftUIWinUI` + `WinUIHost`: C ABI loader and C++/WinRT pure-native **WinUI 3**
+  XAML Islands host (`CrossSwiftUIWinUI.dll`), built via `scripts/build-winui3.ps1`
+  and dynamically loaded alongside the executable or from `build/winui3-host/Release`.
+- `CSwiftUIGTK4` + `GTK4Host`: C ABI loader/IPC bridge and C++ pure-native **GTK 4**
+  host (`libCrossSwiftUIGTK4.so` in-process or `CrossSwiftUIGTK4Host` isolated child
+  process when `NativeAPI` links `libgtk-3`), built via `scripts/build-gtk4.sh`.
 - `CrossAppKit` + `AppKit` + `CAppKitWindows`: cross-platform AppKit views,
   controls, windows/panels, menus, status items, TextKit 1/2, pasteboard,
   workspace (`/proc` and `xdg-open` on Linux, Shell/Win32 on Windows),
@@ -130,80 +130,46 @@ Removing a node disposes its subtree. Actions are looked up by retained
 `NodeID`, so a native callback never invokes a stale body closure. Reentrant
 writes are coalesced into at most eight follow-up render passes.
 
-## Windows backend
+## Windows backend (WinUI 3)
 
-`WindowsDrawingBackend` (in `CrossSwiftUI`) sets `NativeAPI`'s content view to
-absolute layout and publishes a retained display list after each diff. The
-bridge reparents borrowed button HWNDs directly; `NativeAPI` retains their
-lifetime and events, while `SwiftUIRuntime` owns layout without enrolling
-controls in a second layout tree. Shapes and `Text` share the surface;
-padding/frame/layer nodes determine paint order and coordinates. Native `BUTTON`
-HWNDs are created only for new button IDs and retained across state, theme, and
-resize changes. Hosted `CrossAppKit` views (`NSViewRepresentable`) mount once
-per host identity and update in place, while `NSHostingView` and
-`NSHostingController` embed independent `Renderer` instances inside AppKit
-windows and panels (including borderless per-pixel alpha windows with layered
-alpha-silhouette shadows). Removed controls unregister listeners and subclasses
-before disposal.
+`WinUIBackend` (in `CrossSwiftUI`, backed by `CSwiftUIWinUI` and `Sources/WinUIHost`)
+is the sole SwiftUI rendering backend on Windows. It hosts a WinUI 3
+`DesktopWindowXamlSource` (XAML Island) inside `NativeAPI`'s window/view HWND and
+drives a retained tree of pure-native WinUI 3 controls (`TextBlock`, `Button`,
+`TextBox`, `PasswordBox`, `ToggleSwitch`, `Slider`, `ComboBox`, `ScrollViewer`,
+`ItemsRepeater`, `Border`, `Grid`, `StackPanel`, `Canvas`, `Path`, `Image`,
+`Flyout`/`Popup`) through `NativeRenderer` and `NativeTreeSession`.
 
-`CSwiftUIWindows` subclasses the content HWND for buffered `WM_PAINT`. A
-retained physical-pixel DIB is shared by the host, owner-drawn buttons, and
-transparently composited `EDIT` controls (rendered over the canvas backdrop via
-dual-pass matte extraction so custom search bars, placeholders, scroll views,
-and disabled states blend cleanly). Display-list comparison invalidates only
-changed ink bounds. Structural/clip/transform changes repaint their common
-enclosing clip, or the full viewport when none is available. Painting clips to
-the accumulated damage and reuses bounded font resources. `ScrollView` controls
-share a fixed viewport and translated content HWND, including nested scroll
-views. Scrolling moves the content host instead of every button; viewport
-clipping and Tab eligibility keep offscreen controls out of input. Translations
-use `DeferWindowPos` without intermediate redraws. The native `BUTTON` still
-handles mouse capture, Space activation, enabled state, and `BN_CLICKED`; the
-bridge adds Enter activation, ordered Tab navigation, hover/pressed/focus
-callbacks, rounded hit regions, and tooltips. `EDIT` notifications update
-bindings after the native message unwinds, so a render can safely remove old
-controls. Deferred focus events are checked against current HWND focus. Host
-events route scrolling, gestures, and shortcuts through the renderer. No global
-input is injected.
+- Scrolling, inertia, animations, and rounded clipping run natively on Windows'
+  DirectComposition thread.
+- `LazyVStack`, `LazyHStack`, `LazyVGrid`, and `LazyHGrid` bind visible rows
+  through WinUI 3 `ItemsRepeater` with `O(viewport)` native control recycling.
+- `CrossSwiftUIWinUI.dll` (and `Microsoft.WindowsAppRuntime.Bootstrap.dll`) are
+  discovered automatically next to the executable, in parent `build/winui3-host/Release`,
+  or via `CROSS_SWIFTUI_WINUI_DLL`, and `CrossXcodeBuild` automatically builds and
+  stages them.
+- `App.main` configures Per-Monitor V2 DPI awareness before window creation;
+  embedders call `WinUIBackend.prepareApplication()` and
+  `WinUIBackend.setApplicationIdentifier(_:)`. Offscreen `NSImage`/`UIImage` PNG
+  rasterization for tray icons and `UIGraphicsImageRenderer` lives in
+  `CAppKitWindows`.
 
-Only controls intersecting the viewport acquire native handles; existing handles
-remain retained when scrolled away. Unchanged labels, frames, z-order, and hit
-regions skip native mutations. Local button regions exclude clipping already
-performed by their viewport, so scrolling does not rebuild per-button `HRGN`s.
-Offscreen text/images/shapes and transparent layout boxes do not generate
-drawing commands. Within a `ScrollView`, `LazyVStack`, `LazyHStack`, `LazyVGrid`, and `LazyHGrid`
-virtualize large `ForEach` collections (`> 72` items) using cached item-extent
-estimates and a viewport buffer, while smaller collections evaluate eagerly to
-preserve fast pixel-copy scroll translation.
-A focused container chooses one native descendant rather than requesting focus
-on every child.
+## Linux backend (GTK 4 default)
 
-`App.main` configures per-monitor V2 DPI awareness before application/window
-initialization. Embedders should call `WindowsDrawingBackend.prepareApplication()`
-before creating native windows, or provide their own DPI-aware application
-manifest. All geometry is in logical points. Painting scales using
-`GetDpiForWindow`; the drawing bridge converts borrowed control frames to the
-same device coordinates. Native text measurement uses the same font choice as
-painting. Resize uses the window's content size, not the event's decorated frame
-size. Framebuffer copies specify both rectangles in pixels, avoiding GDI+'s
-implicit image-DPI scaling. Display lists publish after native control updates,
-so intermediate messages still paint the previous complete frame.
+`GTK4Backend` (in `CrossSwiftUI`, backed by `CSwiftUIGTK4` and `Sources/GTK4Host`)
+is the default SwiftUI backend on Linux. It drives pure-native GTK 4 widgets
+(`GtkLabel`, `GtkButton`, `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkScale`,
+`GtkDropDown`, `GtkScrolledWindow`, `GtkListView` with `GtkSignalListItemFactory`
+`O(viewport)` recycling, `GtkPopover`, CSS styling, and GSK/Cairo vector drawing)
+through `NativeRenderer` and `NativeTreeSession`.
 
-The backend's `activate`/`nativeButton`/`advanceFocus` methods allow integration
-tests scoped to their own controls. Public `NativeAPI` core APIs and generated
-bindings remain decoupled from the SwiftUI display-list renderer.
-
-## Linux backend
-
-`LinuxDrawingBackend` (in `CrossSwiftUI`) hosts a GTK 3 drawing area in the
-`NativeAPI` window. Cairo paints the reconciled element tree (including view
-masks and cached Gaussian-approximated shadow masks), and Pango supplies text
-measurement and rendering. Retained GTK buttons, entries, and text views follow
-the shared layout, with GTK providing keyboard focus, activation, native text
-entry, multiline placeholder overlays, and AT-SPI names. Pointer and scroll
-events go through the runtime hit tester. GLib coalesces renders into an idle
-callback, services the Swift main queue, and schedules animated redraws. See
-[DIVERGENCES.md](DIVERGENCES.md) for platform limits.
+Because `NativeAPI` currently links `libgtk-3` on Linux (for Flutter compatibility)
+and GTK 4 forbids loading GTK 3 and GTK 4 in the same process, `GTK4Loader.c`
+automatically detects whether `libgtk-3` is resident: it launches the isolated
+`CrossSwiftUIGTK4Host` child process over a low-latency binary socketpair when
+GTK 3 is loaded, and loads `libCrossSwiftUIGTK4.so` in-process otherwise. Set
+`CROSS_SWIFTUI_BACKEND=legacy` to opt out to the legacy GTK 3/Cairo
+`LinuxDrawingBackend`. See [DIVERGENCES.md](DIVERGENCES.md) for platform limits.
 
 ## State, layout and testing
 
@@ -239,17 +205,10 @@ invalidate the relevant caches. Opaque custom layout/guide closures take the
 conservative path. Obsolete layout cache entries are reclaimed every eight
 passes; changing the text measurer or fallback metrics clears them immediately.
 
-On Windows, integer-pixel scrolls can reuse the framebuffer's interior when
-visible paint commands and clip stacks are exact translations over a uniform
-backdrop without intersecting stationary overlays; exposed strips, edges, and
-scroll indicators repaint, and pixel regression tests compare reuse against
-fresh rendering.
-
-The test suites cover runtime layout, diffing, multi-window state isolation,
-environment scope, observation, controls/containers, `CrossAppKit` shims,
-`CrossXcodeBuild` project parsing/adaptation, Windows/Linux drawing, and
+The test suites cover runtime layout, diffing, `NativeRenderer` / `NativeTreeSession`,
+multi-window state isolation, environment scope, observation, controls/containers,
+`CrossAppKit` / `CrossUIKit` shims, `CrossXcodeBuild` project parsing/adaptation,
+`CrossSwiftUITests` (WinUI 3 & GTK 4 pure-native backends), and
 [`COMPAT.md`](COMPAT.md) symbol verification (`COMPATTests`). `Counter --smoke`
 opens a real window and exits after three seconds to exercise the native
-application loop. `Renderer.lastTimings`, `WindowsDrawingBackend.lastTimings`,
-`lastPaintTimings`, and `lastReusedPixels` expose frame and rasterization
-telemetry.
+application loop.

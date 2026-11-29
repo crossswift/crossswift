@@ -836,7 +836,7 @@ public enum HarmonyBuilder {
           "Sources/CrossSwiftUI",
           [
             "LinuxDrawing.swift", "LinuxDrawingBackend.swift", "GTK4Backend.swift",
-            "WindowsDrawingBackend.swift", "WinUIBackend.swift",
+            "WinUIBackend.swift",
           ],
           ["-package-name", "CrossSwiftUI"]
         ),

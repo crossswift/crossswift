@@ -255,176 +255,166 @@ private final class DesktopSceneCoordinator {
     }
 
     #if os(Windows)
-      let requestedBackend = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
-      let preferWinUI3 = requestedBackend == "winui3"
-        || (requestedBackend == nil && WinUIBackend.isAvailable)
-      if preferWinUI3 {
-        if let winuiBackend = WinUIBackend(window: window) {
-          winuiBackend.environmentTransform = { env in
-            env.openWindow = openAction
-            env.dismissWindow = dismissAction
+      guard let winuiBackend = WinUIBackend(window: window) else {
+        fatalError(
+          "WinUI 3 backend failed to initialize: \(WinUIBackend.lastError). "
+            + "Run scripts/build-winui3.ps1 and ensure Windows App Runtime is installed."
+        )
+      }
+      winuiBackend.environmentTransform = { env in
+        env.openWindow = openAction
+        env.dismissWindow = dismissAction
+      }
+      let nativeRenderer = NativeRenderer(backend: winuiBackend, root: rootView)
+      nativeRenderer.mount()
+      window.show()
+      winuiBackend.syncSize()
+      let managed = ManagedWindow(
+        id: key,
+        window: window,
+        nativeRenderer: nativeRenderer,
+        backend: winuiBackend
+      )
+      managed.closeListener = window.addListener { [weak self] event in
+        if case .closed = event {
+          Task { @MainActor in
+            self?.openWindows.removeValue(forKey: key)
           }
-          let nativeRenderer = NativeRenderer(backend: winuiBackend, root: rootView)
-          nativeRenderer.mount()
-          window.show()
-          winuiBackend.syncSize()
-          let managed = ManagedWindow(
-            id: key,
+        }
+      }
+      openWindows[key] = managed
+      return managed
+    #else
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        if DesktopBackendSelection.prefersGTK4 {
+          let resolvedTitle = title.isEmpty ? Self.defaultWindowTitle() : title
+          if let gtk4Backend = GTK4Backend(
             window: window,
-            nativeRenderer: nativeRenderer,
-            backend: winuiBackend
-          )
-          managed.closeListener = window.addListener { [weak self] event in
-            if case .closed = event {
-              Task { @MainActor in
-                self?.openWindows.removeValue(forKey: key)
+            title: resolvedTitle,
+            size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
+            frameless: false
+          ) {
+            gtk4Backend.environmentTransform = { env in
+              env.openWindow = openAction
+              env.dismissWindow = dismissAction
+            }
+            let nativeRenderer = NativeRenderer(backend: gtk4Backend, root: rootView)
+            gtk4Backend.onResize = { [weak nativeRenderer] size in
+              nativeRenderer?.resize(to: size)
+            }
+            gtk4Backend.onPreKeyDown = { [weak nativeRenderer] keyval, modifiers in
+              guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
+                return false
+              }
+              return nativeRenderer?.dispatchKeyPress(press) ?? false
+            }
+            nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
+            nativeRenderer.mount()
+            gtk4Backend.show()
+            let managed = ManagedWindow(
+              id: key,
+              window: window,
+              nativeRenderer: nativeRenderer,
+              backend: gtk4Backend,
+              usesGTK4Window: true
+            )
+            gtk4Backend.onClose = { [weak self, weak nativeRenderer] in
+              nativeRenderer?.unmount()
+              self?.openWindows.removeValue(forKey: key)
+              if self?.openWindows.isEmpty == true {
+                NativeAPI.Application.shared.quit(0)
               }
             }
+            openWindows[key] = managed
+            return managed
+          } else if DesktopBackendSelection.requiresGTK4 {
+            fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
+          } else {
+            DesktopBackendSelection.warnFallbackOnce(
+              backend: "GTK 4",
+              fallback: "legacy GTK 3/Cairo drawing",
+              reason: GTK4Backend.lastError,
+              hint: "Set CROSS_SWIFTUI_BACKEND=legacy to silence."
+            )
           }
-          openWindows[key] = managed
-          return managed
-        } else if requestedBackend == "winui3" {
-          fatalError("CROSS_SWIFTUI_BACKEND=winui3 failed to initialize: \(WinUIBackend.lastError)")
         }
-      }
-      guard let backend = WindowsDrawingBackend(window: window, schedulesUpdates: true) else {
-        fatalError("Could not attach the Windows drawing backend")
-      }
-      backend.environmentTransform = { env in
-        env.openWindow = openAction
-        env.dismissWindow = dismissAction
-      }
-      let layout = LayoutEngine(textMeasurer: WindowsDrawingBackend.measureText)
-    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      let requestedBackend = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
-      let preferGTK4 = requestedBackend == "gtk4"
-        || (requestedBackend == nil && GTK4Backend.isAvailable)
-      if preferGTK4 {
-        let resolvedTitle = title.isEmpty ? Self.defaultWindowTitle() : title
-        if let gtk4Backend = GTK4Backend(
-          window: window,
-          title: resolvedTitle,
-          size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
-          frameless: false
-        ) {
-          gtk4Backend.environmentTransform = { env in
-            env.openWindow = openAction
-            env.dismissWindow = dismissAction
-          }
-          let nativeRenderer = NativeRenderer(backend: gtk4Backend, root: rootView)
-          gtk4Backend.onResize = { [weak nativeRenderer] size in
-            nativeRenderer?.resize(to: size)
-          }
-          gtk4Backend.onPreKeyDown = { [weak nativeRenderer] keyval, modifiers in
-            guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
-              return false
-            }
-            return nativeRenderer?.dispatchKeyPress(press) ?? false
-          }
-          nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
-          nativeRenderer.mount()
-          gtk4Backend.show()
-          let managed = ManagedWindow(
-            id: key,
-            window: window,
-            nativeRenderer: nativeRenderer,
-            backend: gtk4Backend,
-            usesGTK4Window: true
-          )
-          gtk4Backend.onClose = { [weak self, weak nativeRenderer] in
-            nativeRenderer?.unmount()
-            self?.openWindows.removeValue(forKey: key)
-            if self?.openWindows.isEmpty == true {
-              NativeAPI.Application.shared.quit(0)
-            }
-          }
-          openWindows[key] = managed
-          return managed
-        } else if requestedBackend == "gtk4" {
-          fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
+        guard let backend = LinuxDrawingBackend(window: window) else {
+          fatalError("Could not attach the Linux drawing backend")
         }
-      }
-      guard let backend = LinuxDrawingBackend(window: window) else {
-        fatalError("Could not attach the Linux drawing backend")
-      }
-      backend.environmentTransform = { env in
-        env.openWindow = openAction
-        env.dismissWindow = dismissAction
-      }
-      let layout = LayoutEngine(textMeasurer: backend.measureText)
-    #else
-      guard let backend = NativeViewBackend(window: window) else {
-        fatalError("nativeapi window has no content view")
-      }
-      let layout = LayoutEngine()
-    #endif
-
-    let renderer = Renderer(
-      backend: backend,
-      root: rootView,
-      size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
-      layoutEngine: layout
-    )
-    backend.onResize = { [weak renderer] size in
-      renderer?.resize(to: size)
-    }
-    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      #if os(Linux)
-        let usesCanvasPressState = true
+        backend.environmentTransform = { env in
+          env.openWindow = openAction
+          env.dismissWindow = dismissAction
+        }
+        let layout = LayoutEngine(textMeasurer: backend.measureText)
       #else
-        let usesCanvasPressState = false
+        guard let backend = NativeViewBackend(window: window) else {
+          fatalError("nativeapi window has no content view")
+        }
+        let layout = LayoutEngine()
       #endif
-      backend.inputHandler = { [weak renderer] id, event, point, value, modifiers, text in
-        renderer?.input(
-          id: id, event: event, point: point, value: value, modifiers: modifiers, text: text,
-          updatesPressedState: usesCanvasPressState) ?? false
-      }
-      backend.interactionHandler = { [weak renderer] id, interaction in
-        renderer?.interact(id, interaction)
-      }
-    #endif
-    renderer.mount()
 
-    if dumpTree,
-      let path = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_TREE_PATH"],
-      let tree = renderer.tree
-    {
-      func encode(_ node: Element) -> [String: Any] {
-        [
-          "kind": node.kind.description, "text": node.props.text, "id": node.id.rawValue,
-          "x": node.frame.minX, "y": node.frame.minY, "width": node.frame.width,
-          "height": node.frame.height, "children": node.children.map(encode),
-        ]
-      }
-      if let data = try? JSONSerialization.data(
-        withJSONObject: encode(tree), options: [.prettyPrinted, .sortedKeys])
-      {
-        try? data.write(to: URL(fileURLWithPath: path))
-      }
-    }
-
-    window.show()
-    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      backend.focusInitialControl()
-    #endif
-
-    let shownSize = window.contentSize
-    if shownSize.width > 0, shownSize.height > 0 {
-      renderer.resize(
-        to: SwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
+      let renderer = Renderer(
+        backend: backend,
+        root: rootView,
+        size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
+        layoutEngine: layout
       )
-    }
+      backend.onResize = { [weak renderer] size in
+        renderer?.resize(to: size)
+      }
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        backend.inputHandler = { [weak renderer] id, event, point, value, modifiers, text in
+          renderer?.input(
+            id: id, event: event, point: point, value: value, modifiers: modifiers, text: text,
+            updatesPressedState: true) ?? false
+        }
+        backend.interactionHandler = { [weak renderer] id, interaction in
+          renderer?.interact(id, interaction)
+        }
+      #endif
+      renderer.mount()
 
-    let managed = ManagedWindow(id: key, window: window, renderer: renderer, backend: backend)
-    managed.closeListener = window.addListener { [weak self] event in
-      if case .closed = event {
-        Task { @MainActor in
-          self?.openWindows.removeValue(forKey: key)
+      if dumpTree,
+        let path = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_TREE_PATH"],
+        let tree = renderer.tree
+      {
+        func encode(_ node: Element) -> [String: Any] {
+          [
+            "kind": node.kind.description, "text": node.props.text, "id": node.id.rawValue,
+            "x": node.frame.minX, "y": node.frame.minY, "width": node.frame.width,
+            "height": node.frame.height, "children": node.children.map(encode),
+          ]
+        }
+        if let data = try? JSONSerialization.data(
+          withJSONObject: encode(tree), options: [.prettyPrinted, .sortedKeys])
+        {
+          try? data.write(to: URL(fileURLWithPath: path))
         }
       }
-    }
-    openWindows[key] = managed
-    return managed
+
+      window.show()
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        backend.focusInitialControl()
+      #endif
+
+      let shownSize = window.contentSize
+      if shownSize.width > 0, shownSize.height > 0 {
+        renderer.resize(
+          to: SwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
+        )
+      }
+
+      let managed = ManagedWindow(id: key, window: window, renderer: renderer, backend: backend)
+      managed.closeListener = window.addListener { [weak self] event in
+        if case .closed = event {
+          Task { @MainActor in
+            self?.openWindows.removeValue(forKey: key)
+          }
+        }
+      }
+      openWindows[key] = managed
+      return managed
+    #endif
   }
 }
 
@@ -619,7 +609,7 @@ public func runApp<A: App>(_ app: A) {
   let primaryWindowScene = allWindowScenes.first(where: { $0._opensAtLaunch }) ?? allWindowScenes.first
   #if os(Windows)
     if let identifier = primaryWindowScene?._applicationIdentifier {
-      WindowsDrawingBackend.setApplicationIdentifier(identifier)
+      WinUIBackend.setApplicationIdentifier(identifier)
     }
   #endif
 

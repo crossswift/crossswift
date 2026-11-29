@@ -6,30 +6,19 @@ English | [简体中文](./DIVERGENCES-ZH.md)
 
 ## Platforms and controls
 
-On Windows, `CrossSwiftUI` (`WindowsDrawingBackend` + `CSwiftUIWindows`) uses a
-retained display list on a `NativeAPI` content HWND with DirectWrite text
-rendering (falling back to GDI+ if unavailable) and GDI+ vector/layer
-compositing. Styled buttons retain native `BUTTON` activation, capture, focus,
-accessible names/descriptions, and disabled state using owner drawing.
-`TextField`, `SecureField`, and `TextEditor` use native Win32 `EDIT` controls
-for selection, clipboard commands, and IME, composited transparently over the
-drawn canvas backdrop via dual-pass matte extraction so custom backgrounds,
-placeholders, scroll views, and disabled states show through cleanly. Native
-controls are clipped to scroll viewports. Borderless windows and floating AppKit
-panels (`CrossAppKit.NSPanel`) support per-pixel alpha and alpha-silhouette
-window shadows on Windows.
+On Windows, `CrossSwiftUI` (`WinUIBackend` + `Sources/WinUIHost`) renders
+exclusively with pure-native **WinUI 3** XAML Islands (`DesktopWindowXamlSource`)
+backed by `NativeRenderer` / `NativeTreeSession`: native `TextBlock`, `Button`,
+`TextBox`, `PasswordBox`, `ToggleSwitch`, `Slider`, `ComboBox`, `ScrollViewer`,
+`ItemsRepeater` virtualization, and DirectComposition-accelerated scrolling,
+clipping, and animations. Borderless windows and floating AppKit panels
+(`CrossAppKit.NSPanel`) host WinUI 3 XAML Islands directly.
 
-Decorative content has no complete UI Automation or AT-SPI provider.
-Accessibility modifiers retain metadata; native control names, descriptions,
-GTK/ATK roles, and modal control exclusion are implemented, while a full
-accessible hierarchy for non-control drawn shapes and focus scopes are not.
-
-On Linux, `CrossSwiftUI` (`LinuxDrawingBackend`) uses Cairo and Pango in a GTK 3
-drawing area (including detached Pango measurement in `NSHostingView` and
-live appearance synchronization). GTK entries and text views provide native
-editing, multiline placeholder overlays, and keyboard focus. GTK buttons expose
-native activation and AT-SPI names, descriptions, and roles. Window chrome
-follows light and dark appearances on both Windows and Linux.
+On Linux, `CrossSwiftUI` defaults to pure-native **GTK 4** (`GTK4Backend` +
+`Sources/GTK4Host`) with native GTK 4 widgets, CSS theming, GSK/Cairo vector
+drawing, and `GtkListView` recycling (`CROSS_SWIFTUI_BACKEND=legacy` remains
+available as an opt-out to the legacy GTK 3/Cairo `LinuxDrawingBackend`). Window
+chrome follows light and dark appearances on both Windows and Linux.
 
 On macOS, applications compile directly against Apple's native `SwiftUI` and
 `AppKit` SDKs; `SwiftUIRuntime`, `CrossAppKit`, `CrossUIKit`, and
@@ -125,10 +114,9 @@ root (allowing independent windows, `MenuBarExtra` popovers/menus, and
 siblings. `@Observable` (`@Bindable`) and `ObservableObject` models invalidate
 all observing renderers. Reflection installs directly stored wrappers rather
 than Apple SwiftUI's complete nested `DynamicProperty` graph. Measurement and
-placement caches reuse unchanged subtrees; `WindowsDrawingBackend` verifies
-display commands before reusing integer-pixel scroll interiors, falling back to
-normal damage repainting when unsafe. Use `Release` builds when benchmarking
-interactive frame rates.
+placement caches reuse unchanged subtrees, and WinUI 3 (`ItemsRepeater`) / GTK 4
+(`GtkListView`) recycle virtualized rows natively. Use `Release` builds when
+benchmarking interactive frame rates.
 
 Presentations (`.popover`, `.sheet`, `.confirmationDialog`, `.alert`,
 `.contextMenu`, and `Menu` dropdowns) hoist above scroll clipping on desktop and

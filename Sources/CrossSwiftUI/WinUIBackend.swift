@@ -1,4 +1,5 @@
 #if os(Windows)
+  import CAppKitWindows
   import CSwiftUIWinUI
   import Foundation
   import NativeAPI
@@ -14,6 +15,16 @@
   ///   transparent `EDIT` hacks.
   @MainActor
   public final class WinUIBackend: NativeNodeBackend {
+    /// Ensures NativeAPI's early Per-Monitor V2 DPI setup has run before any
+    /// standalone HWNDs are created outside `Application`.
+    public static func prepareApplication() {
+      _ = NativeAPI.Application.shared.isRunning()
+    }
+
+    public static func setApplicationIdentifier(_ identifier: String) {
+      cak_set_application_identifier(identifier)
+    }
+
     public static var isAvailable: Bool {
       sui_winui_is_available() != 0
     }

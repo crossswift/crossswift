@@ -223,8 +223,10 @@ public final class ApplicationStager {
       try collectWindowsRuntimeDLLs(
         executableURL: built.executableURL,
         swiftExecutableURL: built.swiftExecutableURL,
+        crossSwiftRoot: built.crossSwiftRoot,
         extraSearchDirectories: extraDLLDirs,
-        destinationDir: appDir
+        destinationDir: appDir,
+        quiet: quiet
       )
     case .linux:
       if !quiet {
@@ -252,35 +254,12 @@ public final class ApplicationStager {
         swiftExecutableURL: built.swiftExecutableURL,
         libDir: libDir
       )
-      // Stage optional pure-native GTK 4 host binaries when built alongside CrossSwift.
-      var gtk4SearchDirs: [URL] = []
-      if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_GTK4_HOST"], !explicit.isEmpty {
-        gtk4SearchDirs.append(URL(fileURLWithPath: explicit).deletingLastPathComponent())
-      }
-      let repoGTK4Build = URL(fileURLWithPath: #filePath)
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .deletingLastPathComponent()
-        .appendingPathComponent("build/gtk4-host")
-      gtk4SearchDirs.append(repoGTK4Build)
-      gtk4SearchDirs.append(built.crossSwiftRoot.appendingPathComponent("build/gtk4-host"))
-      for artifact in ["CrossSwiftUIGTK4Host", "libCrossSwiftUIGTK4.so"] {
-        for dir in gtk4SearchDirs {
-          let src = dir.appendingPathComponent(artifact)
-          if fm.fileExists(atPath: src.path) {
-            let dst = appDir.appendingPathComponent(artifact)
-            if !fm.fileExists(atPath: dst.path) {
-              try? fm.copyItem(at: src, to: dst)
-              #if !os(Windows)
-                if artifact == "CrossSwiftUIGTK4Host" {
-                  try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
-                }
-              #endif
-            }
-            break
-          }
-        }
-      }
+      // Stage default pure-native GTK 4 host binaries (auto-building when needed on Linux).
+      stageLinuxGTK4HostIfAvailable(
+        crossSwiftRoot: built.crossSwiftRoot,
+        destinationDir: appDir,
+        quiet: quiet
+      )
       desktopURL = try writeLinuxDesktopEntry(
         target: target,
         appDir: appDir
@@ -433,11 +412,100 @@ public final class ApplicationStager {
     }
   }
 
+  private func isLegacyDesktopBackendRequested() -> Bool {
+    guard let raw = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased(),
+      !raw.isEmpty
+    else {
+      return false
+    }
+    switch raw {
+    case "legacy", "gdi", "gdi+", "windows-drawing", "gtk3", "cairo", "linux-drawing", "drawing":
+      return true
+    default:
+      return false
+    }
+  }
+
+  private func stageLinuxGTK4HostIfAvailable(
+    crossSwiftRoot: URL,
+    destinationDir: URL,
+    quiet: Bool
+  ) {
+    let fm = FileManager.default
+    let repoRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+    var gtk4SearchDirs: [URL] = []
+    if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_GTK4_HOST"], !explicit.isEmpty {
+      gtk4SearchDirs.append(URL(fileURLWithPath: explicit).deletingLastPathComponent())
+    }
+    gtk4SearchDirs.append(crossSwiftRoot.appendingPathComponent("build/gtk4-host"))
+    gtk4SearchDirs.append(repoRoot.appendingPathComponent("build/gtk4-host"))
+
+    func hasBothArtifacts() -> Bool {
+      for artifact in ["CrossSwiftUIGTK4Host", "libCrossSwiftUIGTK4.so"] {
+        let found = gtk4SearchDirs.contains { fm.fileExists(atPath: $0.appendingPathComponent(artifact).path) }
+        if !found { return false }
+      }
+      return true
+    }
+
+    #if os(Linux)
+      if !isLegacyDesktopBackendRequested() && !hasBothArtifacts() {
+        let candidateRoots = [crossSwiftRoot, repoRoot]
+        if let buildRoot = candidateRoots.first(where: {
+          fm.fileExists(atPath: $0.appendingPathComponent("scripts/build-gtk4.sh").path)
+            && fm.fileExists(atPath: $0.appendingPathComponent("Sources/GTK4Host/CMakeLists.txt").path)
+        }),
+          let bash = ProcessRunner.findExecutable(named: ["bash"])
+        {
+          let script = buildRoot.appendingPathComponent("scripts/build-gtk4.sh")
+          if !quiet {
+            ProcessRunner.writeStdoutLine("Building default GTK 4 native host (scripts/build-gtk4.sh)...")
+          }
+          let res = try? ProcessRunner.run(
+            executable: bash,
+            arguments: [script.path],
+            workingDirectory: buildRoot
+          )
+          if let res, res.exitCode != 0, !quiet {
+            ProcessRunner.writeStdoutLine(
+              "Note: GTK 4 host auto-build skipped (exit \(res.exitCode)); install cmake + libgtk-4-dev or run scripts/build-gtk4.sh."
+            )
+          }
+        }
+      }
+    #endif
+
+    for artifact in ["CrossSwiftUIGTK4Host", "libCrossSwiftUIGTK4.so"] {
+      for dir in gtk4SearchDirs {
+        let src = dir.appendingPathComponent(artifact)
+        if fm.fileExists(atPath: src.path) {
+          let dst = destinationDir.appendingPathComponent(artifact)
+          if !fm.fileExists(atPath: dst.path) {
+            try? fm.copyItem(at: src, to: dst)
+            #if !os(Windows)
+              if artifact == "CrossSwiftUIGTK4Host" {
+                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
+              }
+            #endif
+          }
+          break
+        }
+      }
+    }
+  }
+
   private func collectWindowsRuntimeDLLs(
     executableURL: URL,
     swiftExecutableURL: URL,
+    crossSwiftRoot: URL,
     extraSearchDirectories: [URL] = [],
-    destinationDir: URL
+    destinationDir: URL,
+    quiet: Bool = false
   ) throws {
     let fm = FileManager.default
     let searchDirs = extraSearchDirectories + windowsRuntimeSearchDirectories(
@@ -469,17 +537,47 @@ public final class ApplicationStager {
       }
     }
 
-    // Stage optional dynamically-loaded WinUI 3 host DLLs when built alongside CrossSwift.
+    // Stage default dynamically-loaded WinUI 3 host DLLs (auto-building when needed on Windows).
+    let repoRoot = URL(fileURLWithPath: #filePath)
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
+      .deletingLastPathComponent()
     var winuiDirs = searchDirs
     if let explicit = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WINUI_DLL"], !explicit.isEmpty {
       winuiDirs.insert(URL(fileURLWithPath: explicit).deletingLastPathComponent(), at: 0)
     }
-    let repoWinUIRelease = URL(fileURLWithPath: #filePath)
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .deletingLastPathComponent()
-      .appendingPathComponent("build/winui3-host/Release")
-    winuiDirs.append(repoWinUIRelease)
+    winuiDirs.append(crossSwiftRoot.appendingPathComponent("build/winui3-host/Release"))
+    winuiDirs.append(crossSwiftRoot.appendingPathComponent("build/winui3-host/Debug"))
+    winuiDirs.append(repoRoot.appendingPathComponent("build/winui3-host/Release"))
+    winuiDirs.append(repoRoot.appendingPathComponent("build/winui3-host/Debug"))
+
+    #if os(Windows)
+      if findDLL(named: "CrossSwiftUIWinUI.dll", in: winuiDirs) == nil {
+        let candidateRoots = [crossSwiftRoot, repoRoot]
+        if let buildRoot = candidateRoots.first(where: {
+          fm.fileExists(atPath: $0.appendingPathComponent("scripts/build-winui3.ps1").path)
+            && fm.fileExists(atPath: $0.appendingPathComponent("Sources/WinUIHost/CMakeLists.txt").path)
+        }),
+          let shell = ProcessRunner.findExecutable(named: ["pwsh", "powershell"])
+        {
+          let script = buildRoot.appendingPathComponent("scripts/build-winui3.ps1")
+          if !quiet {
+            ProcessRunner.writeStdoutLine("Building WinUI 3 native host (scripts/build-winui3.ps1)...")
+          }
+          let res = try? ProcessRunner.run(
+            executable: shell,
+            arguments: ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.path],
+            workingDirectory: buildRoot
+          )
+          if let res, res.exitCode != 0, !quiet {
+            ProcessRunner.writeStdoutLine(
+              "Note: WinUI 3 host auto-build failed (exit \(res.exitCode)); run scripts/build-winui3.ps1 with Windows App SDK."
+            )
+          }
+        }
+      }
+    #endif
+
     for optionalDLL in ["CrossSwiftUIWinUI.dll", "Microsoft.WindowsAppRuntime.Bootstrap.dll"] {
       if let src = findDLL(named: optionalDLL, in: winuiDirs) {
         let dst = destinationDir.appendingPathComponent(optionalDLL)

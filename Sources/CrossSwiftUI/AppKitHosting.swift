@@ -8,7 +8,7 @@ import SwiftUIRuntime
   import Combine
 #endif
 #if os(Windows)
-  import CSwiftUIWindows
+  import CAppKitWindows
 #elseif CROSS_SWIFTUI_HARMONY
   import SwiftUIHarmony
 
@@ -188,21 +188,6 @@ extension SwiftUIRuntime.Image {
         self.init(filePath: existingFile, size: sz, isTemplate: nsImage.isTemplate)
         return
       }
-      #if os(Windows)
-        let reqBackend = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
-        let usingWinUI3 = reqBackend == "winui3" || (reqBackend == nil && WinUIBackend.isAvailable)
-        if !usingWinUI3, let mem = nsImage._ensureMemoryImageKey() {
-          if mem.isNew, let data = nsImage.imageData {
-            data.withUnsafeBytes { raw in
-              if let ptr = raw.bindMemory(to: UInt8.self).baseAddress {
-                sui_register_memory_image(mem.key, ptr, Int32(data.count))
-              }
-            }
-          }
-          self.init(filePath: mem.key, size: sz, isTemplate: nsImage.isTemplate)
-          return
-        }
-      #endif
       let path = nsImage.ensureTemporaryFilePath() ?? ""
       self.init(filePath: path, size: sz, isTemplate: nsImage.isTemplate)
     }
@@ -649,32 +634,22 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   }
 
   #if os(Windows)
-    internal private(set) var backend: WindowsDrawingBackend?
     internal private(set) var winuiBackend: WinUIBackend?
     public private(set) var nativeRenderer: NativeRenderer?
     private var keyWindowObserver: NSObjectProtocol?
-    private var isApplyingWindowResize = false
-    private var isCommittingPendingWindowBounds = false
-    private var pendingWindowBoundsCommit: (() -> Void)?
     private var surfaceContentOffset: NSPoint = .zero
     private var usesEnvelopeSizing = false
     private var usesRetainedChildSurface = false
     private weak var retainedWindow: NSWindow?
     private var lastRenderedToolbarSelection: NSToolbarItem.Identifier?
     private var lastSyncedDarkMode: Bool?
-
-    private static var prefersWinUI3Backend: Bool {
-      let req = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
-      return req == "winui3" || (req == nil && WinUIBackend.isAvailable)
-    }
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
     private var backend: LinuxDrawingBackend?
     internal private(set) var gtk4Backend: GTK4Backend?
     public private(set) var nativeRenderer: NativeRenderer?
 
     private static var prefersGTK4Backend: Bool {
-      let req = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?.lowercased()
-      return req == "gtk4" || (req == nil && GTK4Backend.isAvailable)
+      DesktopBackendSelection.prefersGTK4
     }
   #else
     private var backend: NativeViewBackend?
@@ -725,9 +700,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   }
 
   private func measureDetached(proposal: ProposedViewSize) -> NSSize {
-    #if os(Windows)
-      let engine = LayoutEngine(textMeasurer: WindowsDrawingBackend.measureText)
-    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
       let pango = LinuxDrawing()
       let engine = LayoutEngine(textMeasurer: pango.measure)
     #elseif CROSS_SWIFTUI_HARMONY
@@ -785,42 +758,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
             teardownRenderer()
           }
         }
-        if usesRetainedChildSurface, let renderer {
-          if retainedWindow === win {
-            let targetSize = frame.width > 0 && frame.height > 0 ? frame.size : win.contentLayoutRect.size
-            if targetSize.width > 0 && targetSize.height > 0 {
-              if frame.size != targetSize || frame.origin != .zero {
-                frame = NSRect(origin: .zero, size: targetSize)
-              } else {
-                ownedNativeView?.setFrame(NativeAPI.Rectangle(
-                  x: 0, y: 0, width: Double(targetSize.width), height: Double(targetSize.height)
-                ))
-              }
-              renderer.resize(to: SwiftUIRuntime.Size(width: Double(targetSize.width), height: Double(targetSize.height)))
-            }
-            let isDark = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            if lastSyncedDarkMode != isDark {
-              syncAppearanceAndBackground()
-              renderer.setNeedsRender()
-            }
-            let desiredSelection = win.toolbar?._effectiveSelectedItemIdentifier
-            if lastRenderedToolbarSelection != desiredSelection {
-              lastRenderedToolbarSelection = desiredSelection
-              renderer.setNeedsRender()
-            }
-            win.toolbar?.onSelectionChanged = { [weak self, weak renderer, weak win] in
-              self?.lastRenderedToolbarSelection = win?.toolbar?._effectiveSelectedItemIdentifier
-              renderer?.setNeedsRender()
-            }
-            ActiveHostingContext.currentHostingView = self
-            renderer.renderIfNeeded()
-            ActiveHostingContext.currentHostingView = nil
-            backend?.showOnTop(deferPaint: win._hasPendingTransitionFrame)
-            return
-          } else {
-            teardownRenderer()
-          }
-        }
         attachIfPossible()
       } else {
         if usesRetainedChildSurface, retainedWindow != nil {
@@ -856,11 +793,8 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       if let nativeRenderer {
         nativeRenderer.renderIfNeeded()
         winuiBackend?.syncSize()
-        return
       }
-      if !isApplyingWindowResize && pendingWindowBoundsCommit == nil {
-        backend?.flushSyncPaint()
-      }
+      return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       if let nativeRenderer {
         nativeRenderer.renderIfNeeded()
@@ -871,9 +805,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
 
   open override func applySurfaceContentOffset(x: Double, y: Double) {
     #if os(Windows)
-      let changed =
-        abs(Double(surfaceContentOffset.x) - x) > 1e-4
-        || abs(Double(surfaceContentOffset.y) - y) > 1e-4
       surfaceContentOffset = NSPoint(x: x, y: y)
       if x != 0 || y != 0 {
         usesEnvelopeSizing = true
@@ -882,11 +813,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         let w = Double(max(1, frame.width > 0 ? frame.width : (window?.contentLayoutRect.width ?? 1)))
         let h = Double(max(1, frame.height > 0 ? frame.height : (window?.contentLayoutRect.height ?? 1)))
         winuiBackend.setContentLayout(offsetX: x, offsetY: y, width: w, height: h)
-        return
-      }
-      backend?.setContentOffset(x: x, y: y)
-      if changed {
-        renderer?.setNeedsRender()
       }
     #endif
   }
@@ -898,13 +824,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         defer { ActiveHostingContext.currentHostingView = nil }
         nativeRenderer.renderIfNeeded()
         winuiBackend?.syncSize()
-        return
-      }
-      if !isApplyingWindowResize && pendingWindowBoundsCommit == nil {
-        ActiveHostingContext.currentHostingView = self
-        defer { ActiveHostingContext.currentHostingView = nil }
-        renderer?.renderIfNeeded()
-        backend?.flushSyncPaint()
       }
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       if let nativeRenderer {
@@ -916,13 +835,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   }
 
   open override func moveKeyViewFocus(from sender: Any?, backward: Bool) -> Bool {
-    #if os(Windows)
-      let raw = (sender as? NSView)?.ownedNativeView?.nativeObject
-      backend?.focusNextControl(from: raw, backward: backward)
-      return true
-    #else
-      return false
-    #endif
+    return false
   }
 
   open override func applyWindowFrameChange(
@@ -962,71 +875,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         }
         return true
       }
-      guard let renderer, let backend, ownedNativeView != nil else { return false }
-      let w = Double(max(1, contentSize.width))
-      let h = Double(max(1, contentSize.height))
-      let envSize = envelopeSize ?? contentSize
-      let surfW = Double(max(1, envSize.width))
-      let surfH = Double(max(1, envSize.height))
-      let hasEnv = envelopeSize != nil
-      if hasEnv {
-        usesEnvelopeSizing = true
-      }
-      let offsetChanged =
-        abs(Double(surfaceContentOffset.x) - Double(contentOffset.x)) > 1e-4
-        || abs(Double(surfaceContentOffset.y) - Double(contentOffset.y)) > 1e-4
-      surfaceContentOffset = contentOffset
-      let sizeChanged =
-        abs(Double(frame.width) - w) > 0.5 || abs(Double(frame.height) - h) > 0.5 || offsetChanged
-
-      if renderer.isRendering || isApplyingWindowResize {
-        pendingWindowBoundsCommit = commitNativeBounds
-        if sizeChanged || pendingWindowBoundsCommit != nil {
-          backend.beginPendingResize(width: surfW, height: surfH)
-          if hasEnv || offsetChanged {
-            backend.setPendingContentOffset(x: Double(contentOffset.x), y: Double(contentOffset.y))
-          }
-        }
-        if superview === window?.contentView, superview !== self {
-          superview?.frame = NSRect(origin: .zero, size: contentSize)
-        }
-        self.frame = NSRect(origin: .zero, size: contentSize)
-        renderer.resize(to: SwiftUIRuntime.Size(width: w, height: h))
-        return true
-      }
-
-      guard sizeChanged else {
-        commitNativeBounds()
-        if display {
-          renderer.renderIfNeeded()
-          backend.flushSyncPaint()
-        }
-        return true
-      }
-
-      isApplyingWindowResize = true
-      defer { isApplyingWindowResize = false }
-      pendingWindowBoundsCommit = commitNativeBounds
-
-      backend.beginPendingResize(width: surfW, height: surfH)
-      if hasEnv || offsetChanged {
-        backend.setPendingContentOffset(x: Double(contentOffset.x), y: Double(contentOffset.y))
-      }
-      if superview === window?.contentView, superview !== self {
-        superview?.frame = NSRect(origin: .zero, size: contentSize)
-      }
-      self.frame = NSRect(origin: .zero, size: contentSize)
-      renderer.resize(to: SwiftUIRuntime.Size(width: w, height: h))
-      renderer.renderIfNeeded()
-
-      let finalCommit = pendingWindowBoundsCommit ?? commitNativeBounds
-      pendingWindowBoundsCommit = nil
-      backend.prerenderPendingResize()
-      isCommittingPendingWindowBounds = true
-      finalCommit()
-      isCommittingPendingWindowBounds = false
-      backend.commitPendingResize()
-      return true
+      return false
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       if let gtk4Backend {
         if superview === window?.contentView, superview !== self {
@@ -1113,22 +962,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
-        return
-      }
-      backend?.environmentTransform = { env in
-        env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
-      }
-      let isFrameless = !win.styleMask.contains(.titled)
-      if !win.isOpaque || bg.a < 0.05 {
-        // Transparent borderless panels clear to per-pixel alpha=0 so outer margins stay hollow
-        backend?.setBackgroundColor(.clear)
-        backend?.setWindowShadow(enabled: isFrameless && win.hasShadow, isDark: isDark)
-        win.syncBackgroundToNative()
-      } else {
-        backend?.setWindowShadow(enabled: false, isDark: isDark)
-        backend?.setBackgroundColor(SwiftUIRuntime.Color(
-          red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
-        ))
       }
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
@@ -1182,31 +1015,23 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     let isContainerTabChild = !isDirectWindowContent
       && (superview === win.contentView && superview?.ownedNativeView == nil)
     #if os(Windows)
-      let useTopLevelWinUIHost = Self.prefersWinUI3Backend
-        && (isDirectWindowContent
-          || (isContainerTabChild
-            && (!win.isOpaque || !win.styleMask.contains(.titled))
-            && (superview?.subviews.count ?? 0) <= 1))
+      let useTopLevelWinUIHost = isDirectWindowContent
+        || (isContainerTabChild
+          && (!win.isOpaque || !win.styleMask.contains(.titled))
+          && (superview?.subviews.count ?? 0) <= 1)
       if (isDirectWindowContent || useTopLevelWinUIHost), let cv = nativeWin.contentView {
         self.ownedNativeView = cv
         self.usesRetainedChildSurface = false
         self.retainedWindow = nil
         targetView = cv
       } else if let subNV = ensureNativeView() {
-        // Hide container tab surfaces BEFORE reparenting/sizing only for legacy software drawing
-        // (WinUI 3 surfaces show immediately once DesktopWindowXamlSource mounts).
-        if isContainerTabChild && !Self.prefersWinUI3Backend {
-          subNV.setVisible(false)
-        }
         if let parentNV = superview?.ownedNativeView ?? nativeWin.contentView {
           parentNV.addSubview(subNV)
         }
         subNV.setFrame(NativeAPI.Rectangle(
           x: Double(frame.origin.x), y: Double(frame.origin.y), width: w, height: h
         ))
-        if !isContainerTabChild || Self.prefersWinUI3Backend {
-          subNV.setVisible(true)
-        }
+        subNV.setVisible(true)
         self.usesRetainedChildSurface = isContainerTabChild
         self.retainedWindow = isContainerTabChild ? win : nil
         targetView = subNV
@@ -1230,112 +1055,30 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #endif
 
     #if os(Windows)
-      WindowsDrawingBackend.prepareApplication()
-      if Self.prefersWinUI3Backend,
-        let createdWinUI = WinUIBackend(
-          view: targetView,
-          window: nativeWin,
-          isWindowContent: isDirectWindowContent || useTopLevelWinUIHost
+      WinUIBackend.prepareApplication()
+      guard let createdWinUI = WinUIBackend(
+        view: targetView,
+        window: nativeWin,
+        isWindowContent: isDirectWindowContent || useTopLevelWinUIHost
+      ) else {
+        fatalError(
+          "WinUI 3 backend failed to initialize: \(WinUIBackend.lastError). "
+            + "Run scripts/build-winui3.ps1 and ensure Windows App Runtime is installed."
         )
-      {
-        self.winuiBackend = createdWinUI
-        let initOffset = win.nativeContentOffset
-        if initOffset.x != 0 || initOffset.y != 0 {
-          surfaceContentOffset = initOffset
-          usesEnvelopeSizing = true
-          createdWinUI.setContentLayout(
-            offsetX: Double(initOffset.x),
-            offsetY: Double(initOffset.y),
-            width: w,
-            height: h
-          )
-        }
-        syncAppearanceAndBackground()
-        if let obs = keyWindowObserver {
-          NotificationCenter.default.removeObserver(obs)
-        }
-        keyWindowObserver = NotificationCenter.default.addObserver(
-          forName: NSWindow.didBecomeKeyNotification, object: win, queue: nil
-        ) { [weak self] _ in
-          MainActor.assumeIsolated {
-            self?.winuiBackend?.syncSize()
-            self?.winuiBackend?.focusPrimaryInput()
-          }
-        }
-        win.onDidOrderFront = { [weak self] in
-          MainActor.assumeIsolated {
-            self?.winuiBackend?.syncSize()
-            self?.winuiBackend?.focusPrimaryInput()
-          }
-        }
-        createdWinUI.onPreKeyDown = { [weak self] vk, modifiers in
-          guard let self, let nsWin = self.window else { return false }
-          ActiveHostingContext.currentHostingView = self
-          defer { ActiveHostingContext.currentHostingView = nil }
-          if self.forwardToNSWindowIfIntercepted(
-            nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
-          ) {
-            return true
-          }
-          if let press = Self.keyPress(forWin32VK: vk, modifiers: modifiers) {
-            if modifiers.contains(.control) && !modifiers.contains(.command) {
-              var cmdMods = modifiers
-              cmdMods.remove(.control)
-              cmdMods.insert(.command)
-              let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
-              if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
-            }
-            if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
-          }
-          return false
-        }
-        ActiveHostingContext.currentHostingView = self
-        let createdNative = NativeRenderer(
-          backend: createdWinUI,
-          root: AnyView(HostingScopeView(host: self, content: rootView))
-        )
-        self.nativeRenderer = createdNative
-        createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
-        createdNative.mount()
-        createdWinUI.syncSize()
-        lastRenderedToolbarSelection = win.toolbar?._effectiveSelectedItemIdentifier
-        lastSyncedDarkMode = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-        win.toolbar?.onSelectionChanged = { [weak self, weak createdNative, weak win] in
-          self?.lastRenderedToolbarSelection = win?.toolbar?._effectiveSelectedItemIdentifier
-          createdNative?.setNeedsRender()
-        }
-        ActiveHostingContext.currentHostingView = nil
-        return
       }
-      guard let createdBackend = WindowsDrawingBackend(view: targetView, window: nativeWin, schedulesUpdates: true) else {
-        return
-      }
-      self.backend = createdBackend
+      self.winuiBackend = createdWinUI
       let initOffset = win.nativeContentOffset
       if initOffset.x != 0 || initOffset.y != 0 {
         surfaceContentOffset = initOffset
         usesEnvelopeSizing = true
-        createdBackend.setContentOffset(x: Double(initOffset.x), y: Double(initOffset.y))
+        createdWinUI.setContentLayout(
+          offsetX: Double(initOffset.x),
+          offsetY: Double(initOffset.y),
+          width: w,
+          height: h
+        )
       }
       syncAppearanceAndBackground()
-
-      createdBackend.onTextSelectionOrCompositionChanged = { [weak self] in
-        guard let responder = self?.window?.firstResponder else { return }
-        NotificationCenter.default.post(
-          name: NSTextView.didChangeSelectionNotification,
-          object: responder
-        )
-      }
-
-      createdBackend.onPreInput = { [weak self] event, point, value, modifiers in
-        guard let self, let nsWin = self.window else { return false }
-        return self.forwardToNSWindowIfIntercepted(
-          nsWin: nsWin, event: event, point: point, value: value, modifiers: modifiers
-        )
-      }
-      createdBackend.canAcquireControlFocus = { [weak self] in
-        self?.window?.isKeyWindow ?? true
-      }
       if let obs = keyWindowObserver {
         NotificationCenter.default.removeObserver(obs)
       }
@@ -1343,168 +1086,135 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         forName: NSWindow.didBecomeKeyNotification, object: win, queue: nil
       ) { [weak self] _ in
         MainActor.assumeIsolated {
-          self?.backend?.applyPendingFocusIfNeeded()
+          self?.winuiBackend?.syncSize()
+          self?.winuiBackend?.focusPrimaryInput()
         }
       }
-
-      let layout = LayoutEngine(textMeasurer: WindowsDrawingBackend.measureText)
-      ActiveHostingContext.currentHostingView = self
-      let createdRenderer = Renderer(
-        backend: createdBackend,
-        root: AnyView(HostingScopeView(host: self, content: rootView)),
-        size: SwiftUIRuntime.Size(width: w, height: h),
-        layoutEngine: layout
-      )
-      self.renderer = createdRenderer
-
-      createdRenderer.onDidFinishRenderPasses = { [weak self] in
-        guard let self, !self.isApplyingWindowResize, !self.isCommittingPendingWindowBounds,
-          let commit = self.pendingWindowBoundsCommit
-        else {
-          return
+      win.onDidOrderFront = { [weak self] in
+        MainActor.assumeIsolated {
+          self?.winuiBackend?.syncSize()
+          self?.winuiBackend?.focusPrimaryInput()
         }
-        self.pendingWindowBoundsCommit = nil
-        self.backend?.prerenderPendingResize()
-        self.isCommittingPendingWindowBounds = true
-        commit()
-        self.isCommittingPendingWindowBounds = false
-        self.backend?.commitPendingResize()
       }
-      createdBackend.onResize = { [weak self, weak createdRenderer] newSize in
-        guard let self, let createdRenderer else { return }
-        if self.usesEnvelopeSizing {
-          return
-        }
-        if self.isCommittingPendingWindowBounds || self.isApplyingWindowResize || self.pendingWindowBoundsCommit != nil {
-          if abs(Double(self.frame.width) - newSize.width) < 1.0
-            && abs(Double(self.frame.height) - newSize.height) < 1.0
-          {
-            return
-          }
-        }
-        createdRenderer.resize(to: newSize)
-      }
-      createdBackend.inputHandler = { [weak self, weak createdRenderer] id, event, point, value, modifiers, text in
-        guard let self, let createdRenderer else { return false }
+      createdWinUI.onPreKeyDown = { [weak self] vk, modifiers in
+        guard let self, let nsWin = self.window else { return false }
         ActiveHostingContext.currentHostingView = self
-        if event == 6 {
-          if let id, self.backend?.handleHostedKeyDown(id: id, vk: value, modifiers: modifiers) == true {
-            return true
-          }
-          let resolvedText = !text.isEmpty ? text : Self.keyCharacter(forWin32VK: value)
+        defer { ActiveHostingContext.currentHostingView = nil }
+        if self.forwardToNSWindowIfIntercepted(
+          nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
+        ) {
+          return true
+        }
+        if let press = Self.keyPress(forWin32VK: vk, modifiers: modifiers) {
           if modifiers.contains(.control) && !modifiers.contains(.command) {
             var cmdMods = modifiers
             cmdMods.remove(.control)
             cmdMods.insert(.command)
-            if createdRenderer.input(
-              id: id, event: event, point: point, value: value, modifiers: cmdMods,
-              text: resolvedText, updatesPressedState: false
-            ) {
-              return true
-            }
-            if value == 0x58,
-              let editor = self.window?.firstResponder as? NSTextView,
-              editor.selectedRange().length > 0
-            {
-              return false
-            }
+            let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
+            if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
           }
-          return createdRenderer.input(
-            id: id, event: event, point: point, value: value, modifiers: modifiers,
-            text: resolvedText, updatesPressedState: false
-          )
+          if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
         }
-        return createdRenderer.input(
-          id: id, event: event, point: point, value: value, modifiers: modifiers, text: text,
-          updatesPressedState: false
-        )
+        return false
       }
-      createdBackend.interactionHandler = { [weak createdRenderer] id, interaction in
-        createdRenderer?.interact(id, interaction)
-      }
-      createdRenderer.mount()
-      if isContainerTabChild {
-        createdBackend.showOnTop(deferPaint: win._hasPendingTransitionFrame)
-      }
+      ActiveHostingContext.currentHostingView = self
+      let createdNative = NativeRenderer(
+        backend: createdWinUI,
+        root: AnyView(HostingScopeView(host: self, content: rootView))
+      )
+      self.nativeRenderer = createdNative
+      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.mount()
+      createdWinUI.syncSize()
       lastRenderedToolbarSelection = win.toolbar?._effectiveSelectedItemIdentifier
       lastSyncedDarkMode = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      win.toolbar?.onSelectionChanged = { [weak self, weak createdRenderer, weak win] in
+      win.toolbar?.onSelectionChanged = { [weak self, weak createdNative, weak win] in
         self?.lastRenderedToolbarSelection = win?.toolbar?._effectiveSelectedItemIdentifier
-        createdRenderer?.setNeedsRender()
+        createdNative?.setNeedsRender()
       }
       ActiveHostingContext.currentHostingView = nil
+      return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      if Self.prefersGTK4Backend,
-        let createdGTK4 = GTK4Backend(
+      if Self.prefersGTK4Backend {
+        if let createdGTK4 = GTK4Backend(
           window: nativeWin,
           title: win.title,
           size: SwiftUIRuntime.Size(width: w, height: h),
           frameless: !win.styleMask.contains(.titled)
-        )
-      {
-        self.gtk4Backend = createdGTK4
-        syncAppearanceAndBackground()
-        createdGTK4.onPreKeyDown = { [weak self] keyval, modifiers in
-          guard let self, let nsWin = self.window else { return false }
-          ActiveHostingContext.currentHostingView = self
-          defer { ActiveHostingContext.currentHostingView = nil }
-          let vk = gtk4KeyvalToWin32VK(keyval)
-          if vk != 0,
-            self.forwardToNSWindowIfIntercepted(
-              nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
-            )
-          {
-            return true
-          }
-          if let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) {
-            if modifiers.contains(.control) && !modifiers.contains(.command) {
-              var cmdMods = modifiers
-              cmdMods.remove(.control)
-              cmdMods.insert(.command)
-              let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
-              if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
+        ) {
+          self.gtk4Backend = createdGTK4
+          syncAppearanceAndBackground()
+          createdGTK4.onPreKeyDown = { [weak self] keyval, modifiers in
+            guard let self, let nsWin = self.window else { return false }
+            ActiveHostingContext.currentHostingView = self
+            defer { ActiveHostingContext.currentHostingView = nil }
+            let vk = gtk4KeyvalToWin32VK(keyval)
+            if vk != 0,
+              self.forwardToNSWindowIfIntercepted(
+                nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
+              )
+            {
+              return true
             }
-            if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
+            if let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) {
+              if modifiers.contains(.control) && !modifiers.contains(.command) {
+                var cmdMods = modifiers
+                cmdMods.remove(.control)
+                cmdMods.insert(.command)
+                let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
+                if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
+              }
+              if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
+            }
+            return false
           }
-          return false
+          ActiveHostingContext.currentHostingView = self
+          let createdNative = NativeRenderer(
+            backend: createdGTK4,
+            root: AnyView(HostingScopeView(host: self, content: rootView))
+          )
+          self.nativeRenderer = createdNative
+          createdGTK4.onResize = { [weak createdNative] newSize in
+            createdNative?.resize(to: newSize)
+          }
+          createdGTK4.onClose = { [weak win] in
+            win?.close()
+          }
+          createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+          createdNative.mount()
+          let prevOrderFront = win.onDidOrderFront
+          win.onDidOrderFront = { [weak self, weak win, weak createdGTK4] in
+            prevOrderFront?()
+            guard let self, let win, let createdGTK4 else { return }
+            win.nativeWindow?.hide()
+            createdGTK4.setTitle(win.title)
+            self.syncAppearanceAndBackground()
+            createdGTK4.show()
+          }
+          let prevOrderOut = win.onDidOrderOut
+          win.onDidOrderOut = { [weak createdGTK4] in
+            prevOrderOut?()
+            createdGTK4?.hide()
+          }
+          if win.isVisible {
+            nativeWin.hide()
+            createdGTK4.show()
+          }
+          win.toolbar?.onSelectionChanged = { [weak createdNative] in
+            createdNative?.setNeedsRender()
+          }
+          ActiveHostingContext.currentHostingView = nil
+          return
+        } else if DesktopBackendSelection.requiresGTK4 {
+          fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
+        } else {
+          DesktopBackendSelection.warnFallbackOnce(
+            backend: "GTK 4",
+            fallback: "legacy GTK 3/Cairo drawing",
+            reason: GTK4Backend.lastError,
+            hint: "Set CROSS_SWIFTUI_BACKEND=legacy to silence."
+          )
         }
-        ActiveHostingContext.currentHostingView = self
-        let createdNative = NativeRenderer(
-          backend: createdGTK4,
-          root: AnyView(HostingScopeView(host: self, content: rootView))
-        )
-        self.nativeRenderer = createdNative
-        createdGTK4.onResize = { [weak createdNative] newSize in
-          createdNative?.resize(to: newSize)
-        }
-        createdGTK4.onClose = { [weak win] in
-          win?.close()
-        }
-        createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
-        createdNative.mount()
-        let prevOrderFront = win.onDidOrderFront
-        win.onDidOrderFront = { [weak self, weak win, weak createdGTK4] in
-          prevOrderFront?()
-          guard let self, let win, let createdGTK4 else { return }
-          win.nativeWindow?.hide()
-          createdGTK4.setTitle(win.title)
-          self.syncAppearanceAndBackground()
-          createdGTK4.show()
-        }
-        let prevOrderOut = win.onDidOrderOut
-        win.onDidOrderOut = { [weak createdGTK4] in
-          prevOrderOut?()
-          createdGTK4?.hide()
-        }
-        if win.isVisible {
-          nativeWin.hide()
-          createdGTK4.show()
-        }
-        win.toolbar?.onSelectionChanged = { [weak createdNative] in
-          createdNative?.setNeedsRender()
-        }
-        ActiveHostingContext.currentHostingView = nil
-        return
       }
       guard let createdBackend = LinuxDrawingBackend(window: nativeWin) else { return }
       self.backend = createdBackend
@@ -1595,7 +1305,9 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #endif
     ActiveHostingContext.mountsByHost.removeValue(forKey: ObjectIdentifier(self))
     renderer = nil
-    backend = nil
+    #if !os(Windows)
+      backend = nil
+    #endif
   }
 
   private static func keyPress(forWin32VK value: Int, modifiers: EventModifiers) -> KeyPress? {
@@ -1960,7 +1672,7 @@ internal func installAssetResolversOnce() {
       let scale = 2.0
       let pxW = Int32(max(1, Int(ceil(Double(size.width) * scale))))
       let pxH = Int32(max(1, Int(ceil(Double(size.height) * scale))))
-      guard let canvas = sui_offscreen_create(pxW, pxH) else { return nil }
+      guard let canvas = cak_offscreen_create(pxW, pxH) else { return nil }
 
       func mapRect(_ r: NSRect) -> CGRect {
         let y = flipped ? Double(r.origin.y) : Double(size.height - r.origin.y - r.size.height)
@@ -1992,14 +1704,14 @@ internal func installAssetResolversOnce() {
         switch op {
         case .shape(let rect, let radius, let fillARGB, let strokeARGB, let strokeWidth):
           let mr = mapRect(rect)
-          sui_offscreen_shape(
+          cak_offscreen_shape(
             canvas, mr.minX, mr.minY, mr.width, mr.height,
             Double(radius) * scale, fillARGB, strokeARGB, Double(strokeWidth) * scale
           )
         case .path(let commands, let fillARGB, let strokeARGB, let strokeWidth):
           let mapped = mapCommands(commands)
           mapped.withUnsafeBufferPointer { buf in
-            sui_offscreen_path(
+            cak_offscreen_path(
               canvas, buf.baseAddress, Int32(buf.count),
               fillARGB, strokeARGB, Double(strokeWidth) * scale
             )
@@ -2016,7 +1728,7 @@ internal func installAssetResolversOnce() {
           for p in vec.paths {
             let tp = p.transformed(x: tx, y: ty, sx: s, sy: s)
             tp.commands.withUnsafeBufferPointer { buf in
-              sui_offscreen_path(
+              cak_offscreen_path(
                 canvas, buf.baseAddress, Int32(buf.count),
                 sw > 0 ? 0 : colorARGB, sw > 0 ? colorARGB : 0, sw
               )
@@ -2026,7 +1738,7 @@ internal func installAssetResolversOnce() {
           break
         case .text(let string, let rect, let fontSize, let colorARGB):
           let mr = mapRect(rect)
-          sui_offscreen_text(
+          cak_offscreen_text(
             canvas, mr.minX, mr.minY, mr.width, mr.height,
             string, Double(fontSize) * scale, colorARGB
           )
@@ -2034,9 +1746,9 @@ internal func installAssetResolversOnce() {
       }
 
       var outLen: Int32 = 0
-      guard let ptr = sui_offscreen_finish_png(canvas, &outLen), outLen > 0 else { return nil }
+      guard let ptr = cak_offscreen_finish_png(canvas, &outLen), outLen > 0 else { return nil }
       let data = Data(bytes: ptr, count: Int(outLen))
-      sui_free_bytes(ptr)
+      cak_free(ptr)
       return data
     }
     CrossUIKit.UIImage.offscreenRenderer = CrossAppKit.NSImage.offscreenRenderer
@@ -2045,7 +1757,7 @@ internal func installAssetResolversOnce() {
         return nil
       }
       let pxSide = Int32(max(64, Int(ceil(Double(max(size.width, size.height)) * 2.0))))
-      guard let canvas = sui_offscreen_create(pxSide, pxSide) else { return nil }
+      guard let canvas = cak_offscreen_create(pxSide, pxSide) else { return nil }
       let box = Double(pxSide)
       let pad = box * 0.08
       let avail = max(1.0, box - pad * 2.0)
@@ -2079,13 +1791,13 @@ internal func installAssetResolversOnce() {
           strokeW = 0
         }
         tp.commands.withUnsafeBufferPointer { buf in
-          sui_offscreen_path(canvas, buf.baseAddress, Int32(buf.count), fillARGB, strokeARGB, strokeW)
+          cak_offscreen_path(canvas, buf.baseAddress, Int32(buf.count), fillARGB, strokeARGB, strokeW)
         }
       }
       var outLen: Int32 = 0
-      guard let ptr = sui_offscreen_finish_png(canvas, &outLen), outLen > 0 else { return nil }
+      guard let ptr = cak_offscreen_finish_png(canvas, &outLen), outLen > 0 else { return nil }
       let data = Data(bytes: ptr, count: Int(outLen))
-      sui_free_bytes(ptr)
+      cak_free(ptr)
       return data
     }
   #elseif CROSS_SWIFTUI_HARMONY

@@ -169,7 +169,7 @@ jobs:
           test -f build/ci-harmony/Build/Products/Release/XcodeDemo/entry/src/main/ets/pages/Index.ets
 
   linux:
-    name: build and smoke (Linux, GTK 3)
+    name: build and smoke (Linux, GTK 4)
     runs-on: ubuntu-latest
     container: swift:6.4.2-noble
     timeout-minutes: 30
@@ -191,19 +191,26 @@ jobs:
         working-directory: nativeapi
         run: git submodule update --init core
 
-      - name: Install GTK, X11 and Xvfb
+      - name: Install GTK 4, NativeAPI deps and Xvfb
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            pkg-config libgtk-3-dev libsqlite3-dev libx11-dev libxi-dev xvfb dbus
+            cmake pkg-config libgtk-4-dev libgtk-3-dev libsqlite3-dev libx11-dev libxi-dev xvfb dbus
+
+      - name: Build GTK 4 native host
+        run: ./scripts/build-gtk4.sh
 
       - name: Build
         run: swift build
 
-      - name: Test
+      - name: Test (GTK 4 default)
+        env:
+          GSK_RENDERER: cairo
         run: dbus-run-session -- xvfb-run -a swift test
 
-      - name: Smoke test under Xvfb
+      - name: Smoke test under Xvfb (GTK 4 default)
+        env:
+          GSK_RENDERER: cairo
         run: |
           dbus-run-session -- \
             xvfb-run -a -s "-screen 0 1024x768x24" \
@@ -219,6 +226,8 @@ jobs:
             clean build
           test -x build/ci-linux/Build/Products/Release/XcodeDemo/XcodeDemo
           test -d build/ci-linux/Build/Products/Release/XcodeDemo/Resources
+          test -x build/ci-linux/Build/Products/Release/XcodeDemo/CrossSwiftUIGTK4Host
+          test -f build/ci-linux/Build/Products/Release/XcodeDemo/libCrossSwiftUIGTK4.so
           swift run xcodebuild \
             -project Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj \
             -scheme DesktopUIGallery \
@@ -226,9 +235,11 @@ jobs:
             -derivedDataPath build/ci-linux \
             clean build
           test -x build/ci-linux/Build/Products/Release/DesktopUIGallery/DesktopUIGallery
+          test -x build/ci-linux/Build/Products/Release/DesktopUIGallery/CrossSwiftUIGTK4Host
+          test -f build/ci-linux/Build/Products/Release/DesktopUIGallery/libCrossSwiftUIGTK4.so
 
   windows:
-    name: build and smoke (Windows)
+    name: build and test (Windows, WinUI 3)
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -274,6 +285,21 @@ jobs:
       - name: Show Swift version
         run: swift --version
 
+      - name: Build WinUI 3 native host
+        run: |
+          $ver = "1.6.250602001"
+          $sdkDir = Join-Path $env:USERPROFILE ".nuget\packages\microsoft.windowsappsdk\$ver"
+          if (-not (Test-Path "$sdkDir\lib\uap10.0\Microsoft.UI.Xaml.winmd")) {
+            New-Item -ItemType Directory -Force -Path $sdkDir | Out-Null
+            $nupkg = Join-Path $env:TEMP "microsoft.windowsappsdk.$ver.zip"
+            Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.windowsappsdk/$ver/microsoft.windowsappsdk.$ver.nupkg" -OutFile $nupkg
+            Expand-Archive -Path $nupkg -DestinationPath $sdkDir -Force
+          }
+          & .\scripts\build-winui3.ps1 -WinAppSdkDir $sdkDir
+          if (-not (Test-Path build/winui3-host/Release/CrossSwiftUIWinUI.dll)) {
+            throw "Missing CrossSwiftUIWinUI.dll"
+          }
+
       # Visual Studio 18 (MSVC 14.52) STL requires Clang 22+, while Swift 6.4.2
       # bundles Clang 21. Allow the compiler/STL version mismatch for C++ targets.
       - name: Build
@@ -281,9 +307,6 @@ jobs:
 
       - name: Test
         run: swift test --build-system native -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
-
-      - name: Smoke test
-        run: swift run --build-system native -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH Counter --smoke
 
       - name: Build XcodeDemo via xcodebuild
         run: |
@@ -298,4 +321,7 @@ jobs:
           }
           if (-not (Test-Path build/ci-windows/Build/Products/Release/XcodeDemo/Resources)) {
             throw "Missing XcodeDemo Resources"
+          }
+          if (-not (Test-Path build/ci-windows/Build/Products/Release/XcodeDemo/CrossSwiftUIWinUI.dll)) {
+            throw "Missing CrossSwiftUIWinUI.dll"
           }

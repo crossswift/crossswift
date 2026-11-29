@@ -17,9 +17,10 @@ import PackageDescription
 //   SwiftUIRuntime  platform-independent SwiftUI engine (views, layout, diff,
 //                   state, observation, controls, vector graphics, localization)
 //                   paired with `SwiftUIRuntimeMacros` (`@Entry`, `#Preview`).
-//   CrossSwiftUI    desktop NativeAPI backend (Windows GDI+ via `CSwiftUIWindows`,
-//                   Linux GTK/Cairo/Pango), `App`/`MenuBarExtra` runner, and
-//                   `CrossAppKit` hosting (`NSHostingView`, `NSViewRepresentable`).
+//   CrossSwiftUI    desktop NativeAPI backend (Windows WinUI 3 via
+//                   `CSwiftUIWinUI`, Linux GTK 4 default via `CSwiftUIGTK4`),
+//                   `App`/`MenuBarExtra` runner, and `CrossAppKit`/`CrossUIKit`
+//                   hosting (`NSHostingView`, `_UIHostingView`).
 //   CrossAppKit     cross-platform AppKit implementation (re-exported as `AppKit`
 //                   on Windows/Linux, backed by NativeAPI and `CAppKitWindows`).
 //   CrossFoundation Apple Foundation extensions plus `Sources/AppleShims/*` and
@@ -139,32 +140,17 @@ if buildDesktopNative {
       name: "CSwiftUIWinUI",
       publicHeadersPath: "include"))
   targets.append(
-    .target(
-      name: "CSwiftUIWindows", dependencies: [.product(name: "CNativeAPI", package: "NativeAPI")],
-      publicHeadersPath: "include",
-      linkerSettings: [
-        .linkedLibrary("gdiplus"),
-        .linkedLibrary("comctl32"),
-        .linkedLibrary("dwrite"),
-        .linkedLibrary("d2d1"),
-        .linkedLibrary("windowscodecs"),
-      ]))
-  targets.append(
-    .target(
-      name: "CSwiftUIWindowsTestSupport",
-      dependencies: ["CSwiftUIWindows", .product(name: "CNativeAPI", package: "NativeAPI")],
-      path: "Tests/CSwiftUIWindowsTestSupport", publicHeadersPath: "include"))
-  targets.append(
     .testTarget(
-      name: "WindowsDrawingTests",
+      name: "CrossSwiftUITests",
       dependencies: [
-        "CSwiftUIWindowsTestSupport",
-        "CrossSwiftUI",
         "CrossAppKit",
         "CrossUIKit",
+        "CrossSwiftUI",
+        "SwiftUIRuntime",
+        .product(name: "NativeAPI", package: "NativeAPI"),
       ]))
 }
-let drawingDependencies: [Target.Dependency] = ["CSwiftUIWindows", "CSwiftUIWinUI"]
+let drawingDependencies: [Target.Dependency] = ["CSwiftUIWinUI", "CAppKitWindows"]
 #elseif !os(macOS)
 #if os(Linux)
 let drawingDependencies: [Target.Dependency] = ["CSwiftUIGTK4"]
@@ -190,6 +176,7 @@ if buildDesktopNative {
       name: "CrossSwiftUITests",
       dependencies: [
         "CrossAppKit",
+        "CrossUIKit",
         "CrossSwiftUI",
         "SwiftUIRuntime",
         .product(name: "NativeAPI", package: "NativeAPI"),

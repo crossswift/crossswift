@@ -242,6 +242,39 @@ int cak_single_instance_acquire(
 );
 void cak_single_instance_release(void);
 char *cak_preferred_ui_languages_newline(void);
+void cak_set_application_identifier(const char *utf8_identifier);
+
+void *cak_offscreen_create(int width, int height);
+void cak_offscreen_shape(
+    void *canvas,
+    double x,
+    double y,
+    double width,
+    double height,
+    double radius,
+    uint32_t fill,
+    uint32_t stroke,
+    double stroke_width
+);
+void cak_offscreen_path(
+    void *canvas,
+    const double *commands,
+    int count,
+    uint32_t fill,
+    uint32_t stroke,
+    double stroke_width
+);
+void cak_offscreen_text(
+    void *canvas,
+    double x,
+    double y,
+    double width,
+    double height,
+    const char *text,
+    double size,
+    uint32_t color
+);
+uint8_t *cak_offscreen_finish_png(void *canvas, int *out_len);
 
 #ifdef __cplusplus
 }

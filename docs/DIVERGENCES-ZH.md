@@ -6,11 +6,9 @@
 
 ## 平台与原生控件
 
-在 Windows 上，`CrossSwiftUI`（`WindowsDrawingBackend` + `CSwiftUIWindows`）在 `NativeAPI` 内容 `HWND` 上维护保留式显示列表，采用 DirectWrite 渲染文本（不可用时自动回退 GDI+）并结合 GDI+ 矢量与离屏图层合成。带自定义样式的按钮保留原生 `BUTTON` 的点击激活、鼠标捕获、键盘焦点、无障碍名称/描述与禁用状态，并通过 Owner Draw 绘制视觉内容。`TextField`、`SecureField` 与 `TextEditor` 采用原生 Win32 `EDIT` 控件以提供选区、剪贴板快捷键与输入法（IME）支持，并通过双通道遮罩提取将文本透明合成在画布背景之上，使自定义背景、占位符、滚动视图与禁用态都能自然透出。原生控件按滚动视口进行裁剪。无边框窗口与浮动 AppKit 面板（`CrossAppKit.NSPanel`）在 Windows 上支持逐像素 Alpha 透明与基于 Alpha 轮廓的窗口阴影。
+在 Windows 上，`CrossSwiftUI`（`WinUIBackend` + `Sources/WinUIHost`）完全使用纯原生 **WinUI 3** XAML Islands（`DesktopWindowXamlSource`）与 `NativeRenderer` / `NativeTreeSession` 渲染：全部控件采用原生 WinUI 3（`TextBlock`、`Button`、`TextBox`、`PasswordBox`、`ToggleSwitch`、`Slider`、`ComboBox`、`ScrollViewer`、`ItemsRepeater` 虚拟化），滚动、裁剪与动画运行在 DirectComposition 线程。无边框窗口与浮动 AppKit 面板（`CrossAppKit.NSPanel`）直接承载 WinUI 3 宿主。
 
-纯自绘装饰内容尚未接入完整的 UI Automation 或 AT-SPI 无障碍树提供程序：无障碍修饰符会保留元数据，原生控件的无障碍名称、描述、GTK/ATK 角色与模态遮罩焦点排除已实现，但完整的非控件自绘节点无障碍层级与焦点作用域（Focus Scope）尚未实现。
-
-在 Linux 上，`CrossSwiftUI`（`LinuxDrawingBackend`）在 GTK 3 绘图区内使用 Cairo 与 Pango 绘制界面（含 `NSHostingView` 离屏 Pango 测量与实时外观同步）：由 GTK 单行输入框与多行文本视图提供原生文本编辑、多行占位符叠加层及键盘焦点，由 GTK 按钮提供原生激活与 AT-SPI 名称、描述及角色。Windows 与 Linux 窗口标题栏边框均会跟随深色/浅色外观同步切换。
+在 Linux 上，`CrossSwiftUI` 默认使用纯原生 **GTK 4** 后端（`GTK4Backend` + `Sources/GTK4Host`），提供原生 GTK 4 控件、CSS 样式、GSK/Cairo 矢量绘制与 `GtkListView` 虚拟化复用（如需回退旧 GTK 3/Cairo 渲染器可设置 `CROSS_SWIFTUI_BACKEND=legacy`）。Windows 与 Linux 窗口标题栏边框均会跟随深色/浅色外观同步切换。
 
 在 macOS 上，应用程序直接针对 Apple 原生 `SwiftUI` 与 `AppKit` SDK 编译；`SwiftUIRuntime`、`CrossAppKit`、`CrossUIKit` 与 `CrossXcodeBuild` 在 macOS 上编译用于运行单元测试及执行跨平台 `.xcodeproj` 构建。
 
@@ -36,7 +34,7 @@ Windows 下由 DirectWrite 按逻辑点测量和绘制字体，完整支持 100�
 
 `.hidden()` 会隐藏视觉绘制并禁用命中测试，同时保留布局空间；内层 `.disabled(false)` 可重新启用被祖先禁用的子树。拖拽、带时长与最大位移取消的定时 `LongPressGesture`、悬停及 `.highPriorityGesture` / `.simultaneousGesture` 优先级仲裁均由运行时统一处理，原生控件的键盘与焦点回调向祖先节点冒泡。在 Windows 上，`CrossAppKit` 与 `NSHostingView` 使用无死键副作用的 `ToUnicodeEx`（`0x0004`）与 `MapVirtualKeyExW` 实现当前键盘布局字符映射与 AppKit 快捷键匹配；Linux 端的完整物理键盘布局字符映射仍不完整。
 
-`StateRegistry` 为进程级单例，但 `@State`、`@SceneStorage` 及 `.onAppear` / `.onDisappear` / `.task` 生命周期均按每个 `Renderer` 根节点独立隔离（从而支持多窗口、`MenuBarExtra` 菜单/弹窗与多个 `NSHostingView` 并存）。`@AppStorage` 持久化至 `UserDefaults`，`@FocusedValue` / `@FocusedObject` 负责焦点值与对象传递。`@Observable`（`@Bindable`）与 `ObservableObject` 模型变更会通知所有观察该模型的渲染器刷新。运行时通过反射注入直接存储的属性包装器，而非完整复刻 Apple SwiftUI 嵌套的 `DynamicProperty` 图。测量与排布缓存会复用未变化子树；`WindowsDrawingBackend` 在验证显示指令安全可平移时直接复用整数像素滚动内部帧缓冲，不满足条件时自动回退至常规脏区重绘。评估交互帧率时请使用 `Release` 构建。
+`StateRegistry` 为进程级单例，但 `@State`、`@SceneStorage` 及 `.onAppear` / `.onDisappear` / `.task` 生命周期均按每个 `Renderer` 根节点独立隔离（从而支持多窗口、`MenuBarExtra` 菜单/弹窗与多个 `NSHostingView` 并存）。`@AppStorage` 持久化至 `UserDefaults`，`@FocusedValue` / `@FocusedObject` 负责焦点值与对象传递。`@Observable`（`@Bindable`）与 `ObservableObject` 模型变更会通知所有观察该模型的渲染器刷新。运行时通过反射注入直接存储的属性包装器，而非完整复刻 Apple SwiftUI 嵌套的 `DynamicProperty` 图。WinUI 3（`ItemsRepeater`）与 GTK 4（`GtkListView`）原生复用虚拟化列表行。评估交互帧率时请使用 `Release` 构建。
 
 各类弹出展示层（`.popover`、`.sheet`、`.confirmationDialog`、`.alert`、`.contextMenu` 与 `Menu` 下拉菜单）在桌面与 Web 端均会提升至滚动裁剪层之上，并支持外部点击或按 Escape 关闭。在 Windows 上，锚定式弹出层（`.popover`、`Menu` 下拉菜单与 `.contextMenu`）承载于无边框透明的所属顶层 Win32 工具窗口中，可突破紧凑宿主窗口边界、按显示器工作区自动钳制与四向翻转并支持嵌套弹出栈；模态展示层（`.sheet`、`.alert` 与 `.confirmationDialog`）保持在宿主窗口内。在 Linux 与 Web 端，弹出层仍在宿主窗口表面内绘制（`MenuBarExtra` 托盘项/浮动面板、声明式 `Window`/`Settings` 场景及显式创建的 `CrossAppKit` `NSWindow` / `NSPanel` 除外）。
 

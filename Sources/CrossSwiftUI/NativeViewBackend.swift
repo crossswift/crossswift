@@ -97,7 +97,7 @@ public final class NativeViewBackend: RenderBackend {
     case .layer, .shape, .styledButton, .presentation, .grid, .zStack, .scroll, .geometry,
       .customLayout, .textField, .image, .path, .gradient, .hostedView, .virtualList:
       preconditionFailure(
-        "Custom drawing and ButtonStyle require WindowsDrawingBackend; this backend supports native controls only"
+        "Custom drawing and ButtonStyle require WinUIBackend or GTK4Backend; this fallback backend supports basic native controls only"
       )
     case .spacer:
       guard let spacer = NativeAPI.View.create() else { return }

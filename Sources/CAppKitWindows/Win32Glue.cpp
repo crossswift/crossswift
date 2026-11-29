@@ -34,6 +34,7 @@
 #include <direct.h>
 #include <fcntl.h>
 #include <io.h>
+#include <memory>
 #include <mutex>
 #include <share.h>
 #include <string>
@@ -2971,6 +2972,229 @@ char *cak_preferred_ui_languages_newline(void) {
     }
   }
   return joined.empty() ? nullptr : DupString(joined);
+}
+
+void cak_set_application_identifier(const char *utf8_identifier) {
+  if (!utf8_identifier || !*utf8_identifier) return;
+  std::wstring wide = ToWide(utf8_identifier);
+  if (!wide.empty()) {
+    SetCurrentProcessExplicitAppUserModelID(wide.c_str());
+  }
+}
+
+} // extern "C"
+
+namespace {
+
+struct CakOffscreenCanvas {
+  std::unique_ptr<Gdiplus::Bitmap> bitmap;
+  std::unique_ptr<Gdiplus::Graphics> graphics;
+};
+
+void CakRoundedPath(Gdiplus::GraphicsPath &path, Gdiplus::RectF r, float radius) {
+  float d = (std::max)(0.0f, (std::min)(radius * 2.0f, (std::min)(r.Width, r.Height)));
+  if (d < 0.01f) {
+    path.AddRectangle(r);
+    return;
+  }
+  path.AddArc(r.X, r.Y, d, d, 180.0f, 90.0f);
+  path.AddArc(r.GetRight() - d, r.Y, d, d, 270.0f, 90.0f);
+  path.AddArc(r.GetRight() - d, r.GetBottom() - d, d, d, 0.0f, 90.0f);
+  path.AddArc(r.X, r.GetBottom() - d, d, d, 90.0f, 90.0f);
+  path.CloseFigure();
+}
+
+void CakVectorPath(Gdiplus::GraphicsPath &path, const double *commands, int count) {
+  Gdiplus::PointF current{};
+  Gdiplus::PointF figure_start{};
+  for (int i = 0; i < count;) {
+    const int op = int(commands[i++]);
+    if (op == 3) {
+      path.CloseFigure();
+      current = figure_start;
+      continue;
+    }
+    if (i + (op == 2 ? 6 : 2) > count) break;
+    Gdiplus::PointF p{float(commands[i]), float(commands[i + 1])};
+    i += 2;
+    if (op == 0) {
+      path.StartFigure();
+      current = p;
+      figure_start = p;
+    } else if (op == 1) {
+      if (std::abs(current.X - p.X) > 1e-6f || std::abs(current.Y - p.Y) > 1e-6f) {
+        path.AddLine(current, p);
+      }
+      current = p;
+    } else if (op == 2) {
+      Gdiplus::PointF c2{float(commands[i]), float(commands[i + 1])};
+      Gdiplus::PointF end{float(commands[i + 2]), float(commands[i + 3])};
+      i += 4;
+      const bool degenerate =
+          std::abs(current.X - p.X) <= 1e-6f && std::abs(current.Y - p.Y) <= 1e-6f &&
+          std::abs(p.X - c2.X) <= 1e-6f && std::abs(p.Y - c2.Y) <= 1e-6f &&
+          std::abs(c2.X - end.X) <= 1e-6f && std::abs(c2.Y - end.Y) <= 1e-6f;
+      if (!degenerate) {
+        path.AddBezier(current, p, c2, end);
+      }
+      current = end;
+    }
+  }
+}
+
+} // namespace
+
+extern "C" {
+
+void *cak_offscreen_create(int width, int height) {
+  if (width <= 0 || height <= 0) return nullptr;
+  EnsureGdiPlus();
+  auto *c = new CakOffscreenCanvas();
+  c->bitmap = std::make_unique<Gdiplus::Bitmap>(width, height, PixelFormat32bppARGB);
+  c->graphics = std::make_unique<Gdiplus::Graphics>(c->bitmap.get());
+  c->graphics->Clear(Gdiplus::Color(0, 0, 0, 0));
+  c->graphics->SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  c->graphics->SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+  c->graphics->SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+  return c;
+}
+
+void cak_offscreen_shape(
+    void *canvas,
+    double x,
+    double y,
+    double width,
+    double height,
+    double radius,
+    uint32_t fill,
+    uint32_t stroke,
+    double stroke_width
+) {
+  auto *c = static_cast<CakOffscreenCanvas *>(canvas);
+  if (!c || !c->graphics || width <= 0 || height <= 0) return;
+  Gdiplus::RectF rect{float(x), float(y), float(width), float(height)};
+  float rad = float(std::isfinite(radius) ? radius : (std::min)(width, height) * 0.5);
+  Gdiplus::GraphicsPath path;
+  CakRoundedPath(path, rect, rad);
+  if (fill >> 24) {
+    Gdiplus::Color fill_col(fill);
+    Gdiplus::SolidBrush brush(fill_col);
+    c->graphics->FillPath(&brush, &path);
+  }
+  if (stroke_width > 0 && (stroke >> 24)) {
+    Gdiplus::Color stroke_col(stroke);
+    Gdiplus::Pen pen(stroke_col, float(stroke_width));
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    c->graphics->DrawPath(&pen, &path);
+  }
+}
+
+void cak_offscreen_path(
+    void *canvas,
+    const double *commands,
+    int count,
+    uint32_t fill,
+    uint32_t stroke,
+    double stroke_width
+) {
+  auto *c = static_cast<CakOffscreenCanvas *>(canvas);
+  if (!c || !c->graphics || !commands || count <= 0) return;
+  Gdiplus::GraphicsPath path;
+  CakVectorPath(path, commands, count);
+  if (fill >> 24) {
+    path.SetFillMode(Gdiplus::FillModeWinding);
+    Gdiplus::Color fill_col(fill);
+    Gdiplus::SolidBrush brush(fill_col);
+    c->graphics->FillPath(&brush, &path);
+  }
+  if (stroke_width > 0 && (stroke >> 24)) {
+    Gdiplus::Color stroke_col(stroke);
+    Gdiplus::Pen pen(stroke_col, float(stroke_width));
+    pen.SetStartCap(Gdiplus::LineCapRound);
+    pen.SetEndCap(Gdiplus::LineCapRound);
+    pen.SetLineJoin(Gdiplus::LineJoinRound);
+    c->graphics->DrawPath(&pen, &path);
+  }
+}
+
+void cak_offscreen_text(
+    void *canvas,
+    double x,
+    double y,
+    double width,
+    double height,
+    const char *text,
+    double size,
+    uint32_t color
+) {
+  auto *c = static_cast<CakOffscreenCanvas *>(canvas);
+  if (!c || !c->graphics || !text || !(color >> 24)) return;
+  std::wstring wtext = ToWide(text);
+  if (wtext.empty()) return;
+  Gdiplus::FontFamily fam(L"Segoe UI");
+  Gdiplus::Font font(
+      fam.GetLastStatus() == Gdiplus::Ok ? &fam : Gdiplus::FontFamily::GenericSansSerif(),
+      float((std::max)(1.0, size)),
+      Gdiplus::FontStyleRegular,
+      Gdiplus::UnitPixel);
+  Gdiplus::Color text_col(color);
+  Gdiplus::SolidBrush brush(text_col);
+  Gdiplus::StringFormat fmt(Gdiplus::StringFormat::GenericTypographic());
+  fmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+  Gdiplus::RectF box{float(x), float(y), float(width), float(height)};
+  c->graphics->DrawString(wtext.c_str(), -1, &font, box, &fmt, &brush);
+}
+
+uint8_t *cak_offscreen_finish_png(void *canvas, int *out_len) {
+  if (out_len) *out_len = 0;
+  auto *c = static_cast<CakOffscreenCanvas *>(canvas);
+  if (!c) return nullptr;
+  uint8_t *result = nullptr;
+  if (c->graphics) c->graphics->Flush(Gdiplus::FlushIntentionSync);
+  c->graphics.reset();
+  if (c->bitmap) {
+    UINT num = 0, sz = 0;
+    Gdiplus::GetImageEncodersSize(&num, &sz);
+    CLSID png_clsid{};
+    bool found = false;
+    if (sz > 0) {
+      std::vector<uint8_t> buf(sz);
+      auto *info = reinterpret_cast<Gdiplus::ImageCodecInfo *>(buf.data());
+      Gdiplus::GetImageEncoders(num, sz, info);
+      for (UINT i = 0; i < num; ++i) {
+        if (wcscmp(info[i].MimeType, L"image/png") == 0) {
+          png_clsid = info[i].Clsid;
+          found = true;
+          break;
+        }
+      }
+    }
+    if (found) {
+      IStream *stream = nullptr;
+      if (SUCCEEDED(CreateStreamOnHGlobal(nullptr, TRUE, &stream)) && stream) {
+        if (c->bitmap->Save(stream, &png_clsid, nullptr) == Gdiplus::Ok) {
+          HGLOBAL hg = nullptr;
+          if (SUCCEEDED(GetHGlobalFromStream(stream, &hg)) && hg) {
+            SIZE_T bytes = GlobalSize(hg);
+            void *ptr = GlobalLock(hg);
+            if (ptr && bytes > 0) {
+              result = static_cast<uint8_t *>(std::malloc(bytes));
+              if (result) {
+                std::memcpy(result, ptr, bytes);
+                if (out_len) *out_len = int(bytes);
+              }
+              GlobalUnlock(hg);
+            }
+          }
+        }
+        stream->Release();
+      }
+    }
+  }
+  delete c;
+  return result;
 }
 
 } // extern "C"

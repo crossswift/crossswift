@@ -51,7 +51,30 @@ static fn_host_commit p_host_commit = NULL;
 
 static HMODULE try_load_dll_path(const wchar_t *path) {
   if (!path || !*path) return NULL;
+  if (wcschr(path, L'\\') || wcschr(path, L'/')) {
+    return LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
+  }
   return LoadLibraryW(path);
+}
+
+static HMODULE try_load_under_dir(const wchar_t *base_dir) {
+  if (!base_dir || !*base_dir) return NULL;
+  static const wchar_t *kSubpaths[] = {
+      L"\\CrossSwiftUIWinUI.dll",
+      L"\\build\\winui3-host\\Release\\CrossSwiftUIWinUI.dll",
+      L"\\build\\winui3-host\\Debug\\CrossSwiftUIWinUI.dll",
+      L"\\.build\\winui3-host\\Release\\CrossSwiftUIWinUI.dll",
+  };
+  wchar_t candidate[MAX_PATH * 2];
+  for (size_t i = 0; i < sizeof(kSubpaths) / sizeof(kSubpaths[0]); ++i) {
+    swprintf_s(candidate, MAX_PATH * 2, L"%s%s", base_dir, kSubpaths[i]);
+    DWORD attr = GetFileAttributesW(candidate);
+    if (attr != INVALID_FILE_ATTRIBUTES && !(attr & FILE_ATTRIBUTE_DIRECTORY)) {
+      HMODULE mod = try_load_dll_path(candidate);
+      if (mod) return mod;
+    }
+  }
+  return NULL;
 }
 
 static int ensure_loaded(void) {
@@ -69,13 +92,20 @@ static int ensure_loaded(void) {
     wchar_t exe_dir[MAX_PATH * 2];
     DWORD len = GetModuleFileNameW(NULL, exe_dir, MAX_PATH * 2);
     if (len > 0 && len < MAX_PATH * 2) {
-      wchar_t *slash = wcsrchr(exe_dir, L'\\');
-      if (slash) {
-        *(slash + 1) = L'\0';
-        wchar_t candidate[MAX_PATH * 2];
-        swprintf_s(candidate, MAX_PATH * 2, L"%sCrossSwiftUIWinUI.dll", exe_dir);
-        g_module = try_load_dll_path(candidate);
+      for (int up = 0; up < 6 && !g_module; ++up) {
+        wchar_t *slash = wcsrchr(exe_dir, L'\\');
+        if (!slash) break;
+        *slash = L'\0';
+        g_module = try_load_under_dir(exe_dir);
       }
+    }
+  }
+
+  if (!g_module) {
+    wchar_t cwd[MAX_PATH * 2];
+    DWORD cwd_len = GetCurrentDirectoryW(MAX_PATH * 2, cwd);
+    if (cwd_len > 0 && cwd_len < MAX_PATH * 2) {
+      g_module = try_load_under_dir(cwd);
     }
   }
 

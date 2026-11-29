@@ -4,9 +4,7 @@ import Foundation
 import NativeAPI
 import Observation
 import SwiftUIRuntime
-#if os(Windows)
-  import CSwiftUIWindows
-#elseif CROSS_SWIFTUI_HARMONY
+#if CROSS_SWIFTUI_HARMONY
   import SwiftUIHarmony
 #endif
 
@@ -741,10 +739,13 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
   }
 
   #if os(Windows)
-    private var backend: WindowsDrawingBackend?
-    private var keyWindowObserver: NSObjectProtocol?
+    internal private(set) var winuiBackend: WinUIBackend?
+    public private(set) var nativeRenderer: NativeRenderer?
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
     private var backend: LinuxDrawingBackend?
+    internal private(set) var gtk4Backend: GTK4Backend?
+    public private(set) var nativeRenderer: NativeRenderer?
+    private var visibilityObservers: [NSObjectProtocol] = []
   #else
     private var backend: NativeViewBackend?
   #endif
@@ -788,11 +789,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
   }
 
   private func measureDetached(proposal: ProposedViewSize) -> CGSize {
-    #if os(Windows)
-      let engine = LayoutEngine(textMeasurer: WindowsDrawingBackend.measureText)
-    #else
-      let engine = LayoutEngine()
-    #endif
+    let engine = LayoutEngine()
     let dummy = _HeadlessRenderBackend()
     let isDark = traitCollection.userInterfaceStyle == .dark
     dummy.environment.colorScheme = isDark ? .dark : .light
@@ -818,9 +815,31 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
   open override func layoutSubviews() {
     super.layoutSubviews()
     guard !isFlushingLayout else { return }
-    if renderer == nil && window != nil {
-      attachIfPossible()
-    }
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      if renderer == nil && nativeRenderer == nil && window != nil {
+        attachIfPossible()
+      }
+      if let nativeRenderer {
+        if bounds.width > 0 && bounds.height > 0 {
+          let sz = SwiftUIRuntime.Size(width: Double(bounds.width), height: Double(bounds.height))
+          nativeRenderer.resize(to: sz)
+          #if os(Windows)
+            winuiBackend?.syncSize()
+          #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+            gtk4Backend?.resize(width: sz.width, height: sz.height)
+          #endif
+        }
+        if nativeRenderer.isRenderingNow { return }
+        isFlushingLayout = true
+        defer { isFlushingLayout = false }
+        nativeRenderer.renderIfNeeded()
+        return
+      }
+    #else
+      if renderer == nil && window != nil {
+        attachIfPossible()
+      }
+    #endif
     if bounds.width > 0 && bounds.height > 0 {
       renderer?.resize(to: SwiftUIRuntime.Size(width: Double(bounds.width), height: Double(bounds.height)))
     }
@@ -828,31 +847,50 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     isFlushingLayout = true
     defer { isFlushingLayout = false }
     renderer?.renderIfNeeded()
-    #if os(Windows)
-      backend?.flushSyncPaint()
-    #endif
   }
 
   open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
     syncAppearanceAndBackground()
     renderer?.setNeedsRender()
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      nativeRenderer?.setNeedsRender()
+    #endif
   }
 
   private func syncAppearanceAndBackground() {
     let isDark = traitCollection.userInterfaceStyle == .dark
     #if os(Windows)
-      backend?.environmentTransform = { env in
-        env.colorScheme = isDark ? .dark : .light
-      }
       let bgUIColor = backgroundColor ?? window?.backgroundColor ?? .systemBackground
       let bg = bgUIColor.resolved(for: traitCollection)
-      if !isOpaque || bg.a < 0.05 {
-        backend?.setBackgroundColor(.clear)
-      } else {
-        backend?.setBackgroundColor(SwiftUIRuntime.Color(
-          red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
-        ))
+      if let winuiBackend {
+        winuiBackend.environmentTransform = { env in
+          env.colorScheme = isDark ? .dark : .light
+        }
+        winuiBackend.setColorScheme(isDark ? .dark : .light)
+        if !isOpaque || bg.a < 0.05 {
+          winuiBackend.setBackgroundColor(nil)
+        } else {
+          winuiBackend.setBackgroundColor(SwiftUIRuntime.Color(
+            red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
+          ))
+        }
+      }
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      if let gtk4Backend {
+        gtk4Backend.environmentTransform = { env in
+          env.colorScheme = isDark ? .dark : .light
+        }
+        gtk4Backend.setColorScheme(isDark ? .dark : .light)
+        let bgUIColor = backgroundColor ?? window?.backgroundColor ?? .systemBackground
+        let bg = bgUIColor.resolved(for: traitCollection)
+        if !isOpaque || bg.a < 0.05 {
+          gtk4Backend.setBackgroundColor(nil)
+        } else {
+          gtk4Backend.setBackgroundColor(SwiftUIRuntime.Color(
+            red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
+          ))
+        }
       }
     #endif
   }
@@ -863,7 +901,11 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       HarmonyHost.mountRootView(AnyView(UIHostingScopeView(host: self, content: rootView)))
       return
     #else
-    guard renderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      guard renderer == nil && nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+    #else
+      guard renderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+    #endif
     let targetView: NativeAPI.View
     let isWindowRootHost = (win.rootViewController?.viewIfLoaded === self)
       || (superview === win && win.subviews.count == 1)
@@ -886,75 +928,97 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     let h = Double(max(1, initialSize.height))
 
     #if os(Windows)
-      WindowsDrawingBackend.prepareApplication()
-      guard let createdBackend = WindowsDrawingBackend(view: targetView, window: nativeWin, schedulesUpdates: true) else {
-        return
-      }
-      self.backend = createdBackend
-      syncAppearanceAndBackground()
-      createdBackend.canAcquireControlFocus = { [weak self] in
-        self?.window?.isKeyWindow ?? true
-      }
-      if let obs = keyWindowObserver {
-        NotificationCenter.default.removeObserver(obs)
-      }
-      keyWindowObserver = NotificationCenter.default.addObserver(
-        forName: UIWindow.didBecomeKeyNotification, object: win, queue: nil
-      ) { [weak self] _ in
-        MainActor.assumeIsolated {
-          self?.backend?.applyPendingFocusIfNeeded()
-        }
-      }
-
-      let layout = LayoutEngine(textMeasurer: WindowsDrawingBackend.measureText)
-      ActiveUIHostingContext.currentHostingView = self
-      let createdRenderer = Renderer(
-        backend: createdBackend,
-        root: AnyView(UIHostingScopeView(host: self, content: rootView)),
-        size: SwiftUIRuntime.Size(width: w, height: h),
-        layoutEngine: layout
-      )
-      self.renderer = createdRenderer
-
-      createdBackend.onResize = { [weak self, weak createdRenderer] newSize in
-        guard let self, let createdRenderer else { return }
-        if isWindowRootHost {
-          self.frame = CGRect(x: 0, y: 0, width: newSize.width, height: newSize.height)
-        }
-        createdRenderer.resize(to: newSize)
-      }
-      createdBackend.inputHandler = { [weak self, weak createdRenderer] id, event, point, value, modifiers, text in
-        guard let self, let createdRenderer else { return false }
-        ActiveUIHostingContext.currentHostingView = self
-        if event == 6 {
-          let resolvedText = !text.isEmpty ? text : NSHostingView<EmptyView>.keyCharacter(forWin32VK: value)
-          if modifiers.contains(.control) && !modifiers.contains(.command) {
-            var cmdMods = modifiers
-            cmdMods.remove(.control)
-            cmdMods.insert(.command)
-            if createdRenderer.input(
-              id: id, event: event, point: point, value: value, modifiers: cmdMods,
-              text: resolvedText, updatesPressedState: false
-            ) {
-              return true
-            }
-          }
-          return createdRenderer.input(
-            id: id, event: event, point: point, value: value, modifiers: modifiers,
-            text: resolvedText, updatesPressedState: false
-          )
-        }
-        return createdRenderer.input(
-          id: id, event: event, point: point, value: value, modifiers: modifiers, text: text,
-          updatesPressedState: false
+      WinUIBackend.prepareApplication()
+      guard let createdWinUI = WinUIBackend(
+        view: targetView,
+        window: nativeWin,
+        isWindowContent: isWindowRootHost
+      ) else {
+        fatalError(
+          "WinUI 3 backend failed to initialize: \(WinUIBackend.lastError). "
+            + "Run scripts/build-winui3.ps1 and ensure Windows App Runtime is installed."
         )
       }
-      createdBackend.interactionHandler = { [weak createdRenderer] id, interaction in
-        createdRenderer?.interact(id, interaction)
-      }
-      createdRenderer.mount()
+      self.winuiBackend = createdWinUI
+      syncAppearanceAndBackground()
+      ActiveUIHostingContext.currentHostingView = self
+      let createdNative = NativeRenderer(
+        backend: createdWinUI,
+        root: AnyView(UIHostingScopeView(host: self, content: rootView))
+      )
+      self.nativeRenderer = createdNative
+      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.mount()
+      createdWinUI.syncSize()
       ActiveUIHostingContext.currentHostingView = nil
+      return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      if DesktopBackendSelection.prefersGTK4 {
+        if let createdGTK4 = GTK4Backend(
+          window: nativeWin,
+          title: win.rootViewController?.title ?? "",
+          size: SwiftUIRuntime.Size(width: w, height: h),
+          frameless: false
+        ) {
+          self.gtk4Backend = createdGTK4
+          syncAppearanceAndBackground()
+          ActiveUIHostingContext.currentHostingView = self
+          let createdNative = NativeRenderer(
+            backend: createdGTK4,
+            root: AnyView(UIHostingScopeView(host: self, content: rootView))
+          )
+          self.nativeRenderer = createdNative
+          createdGTK4.onResize = { [weak self, weak createdNative] newSize in
+            guard let self, let createdNative else { return }
+            if isWindowRootHost {
+              self.frame = CGRect(x: 0, y: 0, width: newSize.width, height: newSize.height)
+            }
+            createdNative.resize(to: newSize)
+          }
+          createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+          createdNative.mount()
+          for obs in visibilityObservers {
+            NotificationCenter.default.removeObserver(obs)
+          }
+          visibilityObservers = [
+            NotificationCenter.default.addObserver(
+              forName: UIWindow.didBecomeVisibleNotification, object: win, queue: nil
+            ) { [weak self, weak win, weak createdGTK4] _ in
+              MainActor.assumeIsolated {
+                guard let self, let win, let createdGTK4 else { return }
+                win.nativeWindow?.hide()
+                if let title = win.rootViewController?.title, !title.isEmpty {
+                  createdGTK4.setTitle(title)
+                }
+                self.syncAppearanceAndBackground()
+                createdGTK4.show()
+              }
+            },
+            NotificationCenter.default.addObserver(
+              forName: UIWindow.didBecomeHiddenNotification, object: win, queue: nil
+            ) { [weak createdGTK4] _ in
+              MainActor.assumeIsolated {
+                createdGTK4?.hide()
+              }
+            },
+          ]
+          if !win.isHidden {
+            nativeWin.hide()
+            createdGTK4.show()
+          }
+          ActiveUIHostingContext.currentHostingView = nil
+          return
+        } else if DesktopBackendSelection.requiresGTK4 {
+          fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
+        } else {
+          DesktopBackendSelection.warnFallbackOnce(
+            backend: "GTK 4",
+            fallback: "legacy GTK 3/Cairo drawing",
+            reason: GTK4Backend.lastError,
+            hint: "Set CROSS_SWIFTUI_BACKEND=legacy to silence."
+          )
+        }
+      }
       guard let createdBackend = LinuxDrawingBackend(window: nativeWin) else { return }
       self.backend = createdBackend
       let layout = LayoutEngine(textMeasurer: createdBackend.measureText)
@@ -986,6 +1050,14 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
   }
 
   private func rebuildOrUpdateRenderer(forceRemount: Bool) {
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      if let nativeRenderer {
+        ActiveUIHostingContext.currentHostingView = self
+        nativeRenderer.setRoot(AnyView(UIHostingScopeView(host: self, content: rootView)))
+        ActiveUIHostingContext.currentHostingView = nil
+        return
+      }
+    #endif
     guard renderer != nil else {
       attachIfPossible()
       return
@@ -1000,14 +1072,23 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
 
   private func teardownRenderer() {
     #if os(Windows)
-      if let obs = keyWindowObserver {
+      nativeRenderer?.unmount()
+      nativeRenderer = nil
+      winuiBackend = nil
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      for obs in visibilityObservers {
         NotificationCenter.default.removeObserver(obs)
-        keyWindowObserver = nil
       }
+      visibilityObservers.removeAll()
+      nativeRenderer?.unmount()
+      nativeRenderer = nil
+      gtk4Backend = nil
     #endif
     ActiveUIHostingContext.mountsByHost.removeValue(forKey: ObjectIdentifier(self))
     renderer = nil
-    backend = nil
+    #if !os(Windows)
+      backend = nil
+    #endif
   }
 }
 

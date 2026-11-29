@@ -1,6 +1,7 @@
 #if os(Linux)
 import CrossAppKit
-import CrossSwiftUI
+@testable import CrossSwiftUI
+import CrossUIKit
 import Foundation
 import NativeAPI
 import SwiftUIRuntime
@@ -251,6 +252,53 @@ final class GTK4BackendTests: XCTestCase {
       XCTAssertFalse(window.isVisible)
 
       window.close()
+    }
+  }
+
+  func testGTK4IsDefaultBackendForNSHostingViewAndUIHostingController() throws {
+    try MainActor.assumeIsolated {
+      guard GTK4Backend.isAvailable else {
+        throw XCTSkip("GTK 4 host not built: \(GTK4Backend.lastError)")
+      }
+      // Verify default selection (without CROSS_SWIFTUI_BACKEND override) chooses GTK 4.
+      try DesktopBackendSelection.withBackendMode(.defaultNative) {
+        XCTAssertTrue(DesktopBackendSelection.prefersGTK4)
+
+        let window = NSWindow(
+          contentRect: NSRect(x: 0, y: 0, width: 360, height: 240),
+          styleMask: [.titled, .closable],
+          backing: .buffered,
+          defer: false
+        )
+        let nsHosting = NSHostingView(
+          rootView: VStack(spacing: 8) {
+            Text("Default GTK4 AppKit")
+            Button("OK") {}
+          }.padding(12)
+        )
+        window.contentView = nsHosting
+        XCTAssertNotNil(nsHosting.gtk4Backend, "NSHostingView must attach GTK4Backend by default")
+        XCTAssertNotNil(nsHosting.nativeRenderer, "NSHostingView must attach NativeRenderer by default")
+        XCTAssertNil(nsHosting.renderer, "Legacy GTK 3 Renderer must not be instantiated when GTK 4 is available")
+        window.close()
+
+        let session = UISceneSession(role: .windowApplication)
+        let scene = UIWindowScene(session: session, connectionOptions: .init())
+        let uiWindow = UIWindow(windowScene: scene)
+        uiWindow.frame = CGRect(x: 0, y: 0, width: 360, height: 240)
+        let uiHosting = UIHostingController(
+          rootView: VStack(spacing: 8) {
+            Text("Default GTK4 UIKit")
+            Button("Done") {}
+          }.padding(12)
+        )
+        uiWindow.rootViewController = uiHosting
+        uiWindow.makeKeyAndVisible()
+        XCTAssertNotNil(uiHosting.hostingView.gtk4Backend, "_UIHostingView must attach GTK4Backend by default")
+        XCTAssertNotNil(uiHosting.hostingView.nativeRenderer, "_UIHostingView must attach NativeRenderer by default")
+        XCTAssertNil(uiHosting.hostingView.renderer, "Legacy GTK 3 Renderer must not be instantiated when GTK 4 is available")
+        uiWindow.isHidden = true
+      }
     }
   }
 }
