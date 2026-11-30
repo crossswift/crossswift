@@ -1454,8 +1454,14 @@ static LRESULT CALLBACK FramelessSubclassProc(
       return 0;
     case WM_NCACTIVATE:
       return TRUE;
+    case WM_NCHITTEST:
+      if (GetPropW(hwnd, L"CAKClickThrough")) {
+        return HTTRANSPARENT;
+      }
+      break;
     case WM_NCDESTROY:
       RemovePropW(hwnd, L"CAKFramelessApplied");
+      RemovePropW(hwnd, L"CAKClickThrough");
       RemoveWindowSubclass(hwnd, FramelessSubclassProc, subclass_id);
       break;
     default:
@@ -1506,6 +1512,21 @@ void cak_window_apply_frameless(void *hwnd_ptr, int is_frameless) {
       hwnd, nullptr, 0, 0, 0, 0,
       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
           SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_NOCOPYBITS);
+}
+
+void cak_window_set_click_through(void *hwnd_ptr, int click_through) {
+  HWND hwnd = static_cast<HWND>(hwnd_ptr);
+  if (!hwnd || !IsWindow(hwnd)) return;
+  if (click_through) {
+    SetPropW(hwnd, L"CAKClickThrough", reinterpret_cast<HANDLE>(1));
+  } else {
+    RemovePropW(hwnd, L"CAKClickThrough");
+  }
+  LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+  LONG_PTR next = click_through ? (ex | WS_EX_TRANSPARENT) : (ex & ~WS_EX_TRANSPARENT);
+  if (next != ex) {
+    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+  }
 }
 
 void cak_window_frame_insets(

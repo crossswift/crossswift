@@ -81,6 +81,7 @@ void cak_enable_per_monitor_dpi(void);
 void cak_window_set_backdrop(void *hwnd, int backdrop_kind, int is_dark);
 void cak_window_set_tool_style(void *hwnd, int hide_from_taskbar, int non_activating);
 void cak_window_apply_frameless(void *hwnd, int is_frameless);
+void cak_window_set_click_through(void *hwnd, int click_through);
 void cak_window_frame_insets(
     void *hwnd,
     uint32_t style_mask,

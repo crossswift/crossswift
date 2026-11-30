@@ -424,15 +424,18 @@ private struct PopoverView<Content: View, Panel: View>: View, _PrimitiveView {
       let savedStack = EnvironmentValues.current.lazyStackKey
       let savedLazy = EnvironmentValues.current.lazyContainerContext
       let savedLabelsHidden = EnvironmentValues.current.labelsHidden
+      let savedGroupedForm = EnvironmentValues.current.inGroupedForm
       EnvironmentValues.current.scrollViewportContext = nil
       EnvironmentValues.current.lazyStackKey = nil
       EnvironmentValues.current.lazyContainerContext = nil
       EnvironmentValues.current.labelsHidden = false
+      EnvironmentValues.current.inGroupedForm = false
       defer {
         EnvironmentValues.current.scrollViewportContext = savedScroll
         EnvironmentValues.current.lazyStackKey = savedStack
         EnvironmentValues.current.lazyContainerContext = savedLazy
         EnvironmentValues.current.labelsHidden = savedLabelsHidden
+        EnvironmentValues.current.inGroupedForm = savedGroupedForm
       }
       children.append(_render(panel, path: path.appending(index: 1)))
     }
@@ -938,6 +941,9 @@ private struct ContextMenuView<Content: View, Menu: View>: View, _PrimitiveView 
   func _makeElement(path: ViewPath) -> Element {
     var children = [_render(content, path: path.appending(index: 0))]
     if presented {
+      let savedGroupedForm = EnvironmentValues.current.inGroupedForm
+      EnvironmentValues.current.inGroupedForm = false
+      defer { EnvironmentValues.current.inGroupedForm = savedGroupedForm }
       let panel = VStack(alignment: .leading, spacing: 2) {
         menu
           ._menuItemButtonStyle()

@@ -39,11 +39,13 @@
     }
 
     public var onTap: ((NativeNodeID) -> Void)?
+    public var onDoubleTap: ((NativeNodeID) -> Void)?
     public var onLinkTap: ((NativeNodeID, Int) -> Void)?
     public var onHover: ((NativeNodeID, Bool) -> Void)?
     public var onSecondaryTap: ((NativeNodeID, SwiftUIRuntime.Point) -> Void)?
     public var onDrag: ((NativeNodeID, Int, SwiftUIRuntime.Point, SwiftUIRuntime.Point) -> Void)?
     public var onNodeSizeChanged: ((NativeNodeID, SwiftUIRuntime.Size) -> Void)?
+    public var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)?
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
     public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
@@ -61,6 +63,7 @@
       env.usesNativeVirtualization = true
       env.usesNativeScroll = true
       env.usesNativeMenuPicker = false
+      env.usesNativeDefaultButton = false
       return env
     }()
     public var environment: EnvironmentValues {
@@ -224,6 +227,23 @@
           let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
           MainActor.assumeIsolated {
             backend.onLinkTap?(NativeNodeID(rawValue: nodeID), Int(linkIndex))
+          }
+        },
+        on_double_tap: { ctx, nodeID in
+          guard let ctx else { return }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onDoubleTap?(NativeNodeID(rawValue: nodeID))
+          }
+        },
+        on_node_frame_changed: { ctx, nodeID, x, y, w, h in
+          guard let ctx else { return }
+          let backend = Unmanaged<WinUIBackend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onNodeFrameChanged?(
+              NativeNodeID(rawValue: nodeID),
+              CGRect(x: x, y: y, width: w, height: h)
+            )
           }
         }
       )
@@ -604,6 +624,7 @@
                               raw.text_strikethrough = props.strikethrough ? 1 : 0
                               raw.grid_column_alignment = props.gridColumnAlignment.map { mapHAlign($0) } ?? -1
                               raw.activates_on_press = props.activatesOnPress ? 1 : 0
+                              raw.has_double_tap_action = props.hasDoubleTapAction ? 1 : 0
 
                               if !needText || props.textRuns.isEmpty {
                                 raw.text_runs = nil

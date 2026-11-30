@@ -358,12 +358,13 @@ final class NativeTreeSession {
       cache: coalesceCache,
       usesNativeMenuPicker: source.capturedEnvironment.usesNativeMenuPicker
     )
-    let coalesced = NativeNodeCoalescer.coalesce(
+    var coalesced = NativeNodeCoalescer.coalesce(
       raw,
       siblingIndex: 0,
       colorScheme: rowScheme,
       context: rowCtx
     )
+    NativeNodeCoalescer.normalizeRelativeOpacity(&coalesced)
     stats.coalesceMs += (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
     let recStart = Date.timeIntervalSinceReferenceDate

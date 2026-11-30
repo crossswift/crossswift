@@ -154,13 +154,17 @@ func reconcileKeyedChildren<Key: Hashable, OldItem, NewItem, Output>(
 
   for (index, child) in new.enumerated() {
     let key = newKey(child)
-    if let oldChild = oldByKey[key] {
+    if let oldChild = oldByKey.removeValue(forKey: key) {
       let currentPosition = liveKeys?.firstIndex(of: key) ?? index
       let replaced = kindChanged(oldChild, child)
       if !replaced && currentPosition != index {
         moveOld(oldChild, index)
-        liveKeys?.remove(at: currentPosition)
-        liveKeys?.insert(key, at: index)
+        if let count = liveKeys?.count, currentPosition < count {
+          liveKeys?.remove(at: currentPosition)
+        }
+        if let count = liveKeys?.count {
+          liveKeys?.insert(key, at: min(index, count))
+        }
       }
       let reconciled = reconcileMatch(oldChild, child, index)
       if replaced {

@@ -583,14 +583,26 @@ extension View {
     }
     #if CROSS_SWIFTUI_HARMONY_DESKTOP
       let fill = Color { scheme in
+        let base: (r: Double, g: Double, b: Double, a: Double) =
+          glass.variant == .clear
+            ? (scheme == .dark ? (1.0, 1.0, 1.0, 0.08) : (1.0, 1.0, 1.0, 0.40))
+            : (scheme == .dark ? (0.12, 0.12, 0.15, 0.62) : (0.97, 0.97, 0.99, 0.68))
         if let tint = glass.tintColor {
-          let r = tint.resolved(in: scheme)
-          return (r.red, r.green, r.blue, max(0.20, r.opacity * 0.40))
+          let t = tint.resolved(in: scheme)
+          let srcA = max(0.0, min(1.0, t.opacity))
+          let outA = srcA + base.a * (1.0 - srcA)
+          if outA > 1e-6 {
+            let dst = base.a * (1.0 - srcA)
+            return (
+              (t.red * srcA + base.r * dst) / outA,
+              (t.green * srcA + base.g * dst) / outA,
+              (t.blue * srcA + base.b * dst) / outA,
+              outA
+            )
+          }
+          return (t.red, t.green, t.blue, srcA)
         }
-        if glass.variant == .clear {
-          return scheme == .dark ? (1.0, 1.0, 1.0, 0.08) : (1.0, 1.0, 1.0, 0.40)
-        }
-        return scheme == .dark ? (0.12, 0.12, 0.15, 0.62) : (0.97, 0.97, 0.99, 0.68)
+        return base
       }
       let border = Color { scheme in
         scheme == .dark ? (1.0, 1.0, 1.0, 0.18) : (0.0, 0.0, 0.0, 0.11)
@@ -620,14 +632,26 @@ extension View {
       )
     #else
       let fill = Color { scheme in
+        let base: (r: Double, g: Double, b: Double, a: Double) =
+          glass.variant == .clear
+            ? (scheme == .dark ? (1.0, 1.0, 1.0, 0.06) : (1.0, 1.0, 1.0, 0.42))
+            : (scheme == .dark ? (0.15, 0.15, 0.17, 0.82) : (0.935, 0.935, 0.955, 0.85))
         if let tint = glass.tintColor {
-          let r = tint.resolved(in: scheme)
-          return (r.red, r.green, r.blue, max(0.24, r.opacity * 0.45))
+          let t = tint.resolved(in: scheme)
+          let srcA = max(0.0, min(1.0, t.opacity))
+          let outA = srcA + base.a * (1.0 - srcA)
+          if outA > 1e-6 {
+            let dst = base.a * (1.0 - srcA)
+            return (
+              (t.red * srcA + base.r * dst) / outA,
+              (t.green * srcA + base.g * dst) / outA,
+              (t.blue * srcA + base.b * dst) / outA,
+              outA
+            )
+          }
+          return (t.red, t.green, t.blue, srcA)
         }
-        if glass.variant == .clear {
-          return scheme == .dark ? (1.0, 1.0, 1.0, 0.06) : (1.0, 1.0, 1.0, 0.42)
-        }
-        return scheme == .dark ? (0.15, 0.15, 0.17, 0.82) : (0.935, 0.935, 0.955, 0.85)
+        return base
       }
       let border = Color { scheme in
         scheme == .dark ? (1.0, 1.0, 1.0, 0.16) : (0.0, 0.0, 0.0, 0.18)
@@ -671,7 +695,6 @@ extension View {
               shape.fill(fill)
                 ._glassSurface()
             }
-            .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
         )
       #endif
     #endif
@@ -951,6 +974,23 @@ private struct SheetPresentation<Content: View, SheetContent: View>: View, _Prim
       }
     }
     if isPresented.wrappedValue {
+      let savedScroll = EnvironmentValues.current.scrollViewportContext
+      let savedStack = EnvironmentValues.current.lazyStackKey
+      let savedLazy = EnvironmentValues.current.lazyContainerContext
+      let savedLabelsHidden = EnvironmentValues.current.labelsHidden
+      let savedGroupedForm = EnvironmentValues.current.inGroupedForm
+      EnvironmentValues.current.scrollViewportContext = nil
+      EnvironmentValues.current.lazyStackKey = nil
+      EnvironmentValues.current.lazyContainerContext = nil
+      EnvironmentValues.current.labelsHidden = false
+      EnvironmentValues.current.inGroupedForm = false
+      defer {
+        EnvironmentValues.current.scrollViewportContext = savedScroll
+        EnvironmentValues.current.lazyStackKey = savedStack
+        EnvironmentValues.current.lazyContainerContext = savedLazy
+        EnvironmentValues.current.labelsHidden = savedLabelsHidden
+        EnvironmentValues.current.inGroupedForm = savedGroupedForm
+      }
       let wrapped = sheetContent()
         .environment(\.dismiss, dismiss)
         .background(

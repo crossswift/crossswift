@@ -233,6 +233,7 @@ public struct NativeNodeProps: Equatable {
   public var accessibilityLabel: String = ""
   public var tooltip: String = ""
   public var hasTapAction: Bool = false
+  public var hasDoubleTapAction: Bool = false
   public var hasHoverAction: Bool = false
   public var hasSecondaryAction: Bool = false
   public var hasDragAction: Bool = false
@@ -349,7 +350,8 @@ public struct NativeNodeProps: Equatable {
     if accessibilityLabel != other.accessibilityLabel || tooltip != other.tooltip {
       mask.insert(.accessibility)
     }
-    if hasTapAction != other.hasTapAction || hasHoverAction != other.hasHoverAction
+    if hasTapAction != other.hasTapAction || hasDoubleTapAction != other.hasDoubleTapAction
+      || hasHoverAction != other.hasHoverAction
       || hasSecondaryAction != other.hasSecondaryAction || hasDragAction != other.hasDragAction
       || hasTextAction != other.hasTextAction || hasBoolAction != other.hasBoolAction
       || hasDoubleAction != other.hasDoubleAction || hasIntAction != other.hasIntAction
@@ -429,11 +431,13 @@ public protocol NativeNodeBackend: AnyObject {
   func syncHostedView(id: NativeNodeID, adapter: AnyObject?)
 
   var onTap: ((NativeNodeID) -> Void)? { get set }
+  var onDoubleTap: ((NativeNodeID) -> Void)? { get set }
   var onLinkTap: ((NativeNodeID, Int) -> Void)? { get set }
   var onHover: ((NativeNodeID, Bool) -> Void)? { get set }
   var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get set }
   var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get set }
   var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get set }
+  var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)? { get set }
   var onTextChanged: ((NativeNodeID, String) -> Void)? { get set }
   var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get set }
   var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get set }
@@ -453,6 +457,10 @@ extension NativeNodeBackend {
     env.usesNativeScroll = true
     return env
   }
+  public var onDoubleTap: ((NativeNodeID) -> Void)? {
+    get { nil }
+    set {}
+  }
   public var onSecondaryTap: ((NativeNodeID, Point) -> Void)? {
     get { nil }
     set {}
@@ -466,6 +474,10 @@ extension NativeNodeBackend {
     set {}
   }
   public var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? {
+    get { nil }
+    set {}
+  }
+  public var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)? {
     get { nil }
     set {}
   }

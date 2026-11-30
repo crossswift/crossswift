@@ -20,6 +20,7 @@ struct NativeSubtreeFlags: OptionSet, Hashable {
   static let hasScrollTarget = NativeSubtreeFlags(rawValue: 1 << 3)
   static let hasHostedView = NativeSubtreeFlags(rawValue: 1 << 4)
   static let hasVirtualList = NativeSubtreeFlags(rawValue: 1 << 5)
+  static let hasSubtreeOpacity = NativeSubtreeFlags(rawValue: 1 << 6)
 }
 
 /// Intermediate coalesced node ready for structural diffing against the
@@ -48,6 +49,7 @@ struct CoalescedNativeNode {
 /// Latest live Swift closures bound to a retained native node.
 struct NativeNodeHandlers {
   var action: (() -> Void)?
+  var doubleTapAction: (() -> Void)?
   var hoverAction: ((Bool) -> Void)?
   var secondaryAction: ((Point) -> Void)?
   var dragAction: ((DragGesture.Value, Bool) -> Void)?
@@ -63,6 +65,7 @@ struct NativeNodeHandlers {
 
   mutating func mergeOuter(_ outer: NativeNodeHandlers) {
     if action == nil { action = outer.action }
+    if doubleTapAction == nil { doubleTapAction = outer.doubleTapAction }
     if hoverAction == nil { hoverAction = outer.hoverAction }
     if secondaryAction == nil { secondaryAction = outer.secondaryAction }
     if dragAction == nil {
@@ -191,6 +194,7 @@ enum NativeNodeCoalescer {
 
   final class Context {
     let measuredGeometrySizes: [AnyHashable: Size]
+    let measuredGeometryFrames: [AnyHashable: CGRect]
     let rootProposedSize: OptionalSize?
     let cache: CoalesceCache?
     let usesNativeMenuPicker: Bool
@@ -200,11 +204,13 @@ enum NativeNodeCoalescer {
 
     init(
       measuredGeometrySizes: [AnyHashable: Size] = [:],
+      measuredGeometryFrames: [AnyHashable: CGRect] = [:],
       rootProposedSize: OptionalSize? = nil,
       cache: CoalesceCache? = nil,
       usesNativeMenuPicker: Bool = true
     ) {
       self.measuredGeometrySizes = measuredGeometrySizes
+      self.measuredGeometryFrames = measuredGeometryFrames
       self.rootProposedSize = rootProposedSize
       self.cache = cache
       self.usesNativeMenuPicker = usesNativeMenuPicker
@@ -285,23 +291,66 @@ enum NativeNodeCoalescer {
     proposedSize: OptionalSize? = nil,
     colorScheme: ColorScheme = EnvironmentValues.current.colorScheme,
     measuredGeometrySizes: [AnyHashable: Size] = [:],
+    measuredGeometryFrames: [AnyHashable: CGRect] = [:],
     cache: CoalesceCache? = nil,
     usesNativeMenuPicker: Bool = true
   ) -> CoalesceResult {
     let ctx = Context(
       measuredGeometrySizes: measuredGeometrySizes,
+      measuredGeometryFrames: measuredGeometryFrames,
       rootProposedSize: proposedSize,
       cache: cache,
       usesNativeMenuPicker: usesNativeMenuPicker
     )
-    let root = coalesce(
+    var root = coalesce(
       element,
       siblingIndex: 0,
       proposedSize: proposedSize,
       colorScheme: colorScheme,
       context: ctx
     )
-    return CoalesceResult(root: root, overlays: ctx.hoistedOverlays)
+    normalizeRelativeOpacity(&root)
+    var overlays = ctx.hoistedOverlays
+    for i in overlays.indices {
+      normalizeRelativeOpacity(&overlays[i])
+    }
+    return CoalesceResult(root: root, overlays: overlays)
+  }
+
+  /// Converts cumulative opacities produced by `resolveEnvironment` (which
+  /// pre-multiplies `inheritedOpacity` for the legacy flat draw-list renderer)
+  /// into local per-node opacities for native scene graphs (WinUI 3 / GTK 4),
+  /// where parent and child `Opacity` properties composite multiplicatively.
+  @discardableResult
+  static func normalizeRelativeOpacity(
+    _ node: inout CoalescedNativeNode,
+    ancestorOpacity: Double = 1.0
+  ) -> Bool {
+    if ancestorOpacity >= 0.9999 && !node.subtreeFlags.contains(.hasSubtreeOpacity) {
+      return false
+    }
+    let cumulative = max(0.0, min(1.0, node.props.opacity))
+    let local: Double = ancestorOpacity > 1e-6
+      ? max(0.0, min(1.0, cumulative / ancestorOpacity))
+      : 1.0
+    let snapped = abs(local - 1.0) < 1e-4 ? 1.0 : local
+    var mutated = false
+    if abs(node.props.opacity - snapped) > 1e-6 {
+      node.props.opacity = snapped
+      mutated = true
+    }
+    let nextAncestor = ancestorOpacity * snapped
+    if nextAncestor < 0.9999 || node.subtreeFlags.contains(.hasSubtreeOpacity) {
+      for i in node.children.indices {
+        if normalizeRelativeOpacity(&node.children[i], ancestorOpacity: nextAncestor) {
+          mutated = true
+        }
+      }
+    }
+    if mutated {
+      node.cacheToken = 0
+    }
+    return mutated
   }
 
   @inline(__always)
@@ -346,6 +395,9 @@ enum NativeNodeCoalescer {
     }
     if node.kind == .virtualList {
       flags.insert(.hasVirtualList)
+    }
+    if node.props.opacity < 0.9999 {
+      flags.insert(.hasSubtreeOpacity)
     }
     var scheme = node.props.colorSchemeOverride
     for child in node.children {
@@ -498,6 +550,7 @@ enum NativeNodeCoalescer {
             handlers: NativeNodeHandlers(),
             virtualListSource: nil
           )
+          finalizeSubtreeMetadata(&panelNode)
         }
 
         if !isModal {
@@ -543,7 +596,7 @@ enum NativeNodeCoalescer {
         hostProps.alignment = isModal ? .center : .topLeading
         hostProps.horizontalAlignment = isModal ? .center : .leading
         hostProps.verticalAlignment = isModal ? .center : .top
-        let overlay = CoalescedNativeNode(
+        var overlay = CoalescedNativeNode(
           kind: .zStack,
           key: .explicit("overlay-root-\(anchorToken)"),
           explicitID: AnyHashable("overlay-root-\(anchorToken)"),
@@ -552,6 +605,7 @@ enum NativeNodeCoalescer {
           handlers: NativeNodeHandlers(),
           virtualListSource: nil
         )
+        finalizeSubtreeMetadata(&overlay)
         ctx.hoistedOverlays.append(overlay)
       }
       return anchor
@@ -562,12 +616,18 @@ enum NativeNodeCoalescer {
     // so WinUI's real `ActualWidth`/`ActualHeight` refines layout dynamically.
     if element.kind == .geometry, let builder = element.geometryBuilder {
       let geoKey: AnyHashable = element.explicitID ?? AnyHashable(context?.pathStack ?? [])
+      let measuredFrame = context?.measuredGeometryFrames[geoKey]
       let measured = context?.measuredGeometrySizes[geoKey]
-      let w = element.props.frameWidth ?? measured?.width ?? proposedSize?.width ?? element.props.idealWidth ?? 300
-      let h = element.props.frameHeight ?? measured?.height ?? proposedSize?.height ?? element.props.idealHeight ?? 200
-      var built = builder(CGRect(x: 0, y: 0, width: w, height: h))
+      let originX = measuredFrame.map { Double($0.minX) } ?? 0
+      let originY = measuredFrame.map { Double($0.minY) } ?? 0
+      let w = element.props.frameWidth ?? measuredFrame.map { Double($0.width) } ?? measured?.width ?? proposedSize?.width ?? element.props.idealWidth ?? 300
+      let h = element.props.frameHeight ?? measuredFrame.map { Double($0.height) } ?? measured?.height ?? proposedSize?.height ?? element.props.idealHeight ?? 200
+      var built = builder(CGRect(x: originX, y: originY, width: w, height: h))
       built = normalize(built)
       resolveEnvironment(&built, colorScheme: effectiveScheme)
+      if markHasPreferences(&built) {
+        _ = resolvePreferences(built)
+      }
       let inner = coalesceChild(
         built,
         pathSegment: 0,
@@ -586,6 +646,7 @@ enum NativeNodeCoalescer {
       wrapProps.reportsSize = true
       let handlers = extractHandlers(from: element)
       wrapProps.hasTapAction = handlers.action != nil
+      wrapProps.hasDoubleTapAction = handlers.doubleTapAction != nil
       wrapProps.hasHoverAction = handlers.hoverAction != nil
       wrapProps.hasSecondaryAction = handlers.secondaryAction != nil
       wrapProps.hasDragAction = handlers.dragAction != nil
@@ -925,6 +986,7 @@ enum NativeNodeCoalescer {
         from: element, kind: .zStack, proposedSize: proposedSize, colorScheme: effectiveScheme)
       let handlers = extractHandlers(from: element)
       props.hasTapAction = handlers.action != nil
+      props.hasDoubleTapAction = handlers.doubleTapAction != nil
       props.hasHoverAction = handlers.hoverAction != nil
       props.hasSecondaryAction = handlers.secondaryAction != nil
       props.hasDragAction = handlers.dragAction != nil
@@ -972,6 +1034,45 @@ enum NativeNodeCoalescer {
         nextExpW = nil
         nextExpH = nil
       }
+      var aspectW: Double? = nil
+      var aspectH: Double? = nil
+      if element.props.hasAspectConstraint,
+        let ratio = element.props.aspectRatio,
+        ratio.isFinite,
+        ratio > 0
+      {
+        if let w = nextW, let h = nextH, w > 0, h > 0 {
+          if element.props.aspectFit {
+            if w / h > ratio {
+              aspectH = h
+              aspectW = h * ratio
+            } else {
+              aspectW = w
+              aspectH = w / ratio
+            }
+          } else {
+            if w / h > ratio {
+              aspectW = w
+              aspectH = w / ratio
+            } else {
+              aspectH = h
+              aspectW = h * ratio
+            }
+          }
+        } else if let w = nextW, w > 0 {
+          aspectW = w
+          aspectH = w / ratio
+        } else if let h = nextH, h > 0 {
+          aspectH = h
+          aspectW = h * ratio
+        }
+        if let aw = aspectW, let ah = aspectH {
+          nextW = aw
+          nextH = ah
+          nextExpW = aw
+          nextExpH = ah
+        }
+      }
       let childProposed: OptionalSize? =
         (nextW != nil || nextH != nil || nextExpW != nil || nextExpH != nil)
         ? OptionalSize(width: nextW, height: nextH, explicitWidth: nextExpW, explicitHeight: nextExpH)
@@ -984,6 +1085,10 @@ enum NativeNodeCoalescer {
         colorScheme: effectiveScheme,
         context: context
       )
+      if let aw = aspectW, let ah = aspectH {
+        if child.props.width == nil { child.props.width = aw }
+        if child.props.height == nil { child.props.height = ah }
+      }
       if element.props.fixedWidth {
         collapseFillWidthForFixedSize(&child)
       }
@@ -991,9 +1096,14 @@ enum NativeNodeCoalescer {
         foldOuter(element, onto: &child, proposedSize: proposedSize)
         return child
       }
-      return wrapAsContainer(
+      var wrapped = wrapAsContainer(
         element, children: [child], siblingIndex: siblingIndex,
         proposedSize: proposedSize, colorScheme: effectiveScheme)
+      if let aw = aspectW, let ah = aspectH {
+        if wrapped.props.width == nil { wrapped.props.width = aw }
+        if wrapped.props.height == nil { wrapped.props.height = ah }
+      }
+      return wrapped
     }
 
     // 4. Direct mapping for concrete native controls and containers.
@@ -1090,10 +1200,11 @@ enum NativeNodeCoalescer {
         props.foreground = nil
         props.borderWidth = 0
         props.borderColor = nil
-        props.pathFillRule = 0
+        props.pathFillRule = element.props.imagePath.hasPrefix("sf://") ? 0 : 1
       }
       let handlers = extractHandlers(from: element)
       props.hasTapAction = handlers.action != nil
+      props.hasDoubleTapAction = handlers.doubleTapAction != nil
       props.hasHoverAction = handlers.hoverAction != nil
       props.hasSecondaryAction = handlers.secondaryAction != nil
       props.hasDragAction = handlers.dragAction != nil
@@ -1164,6 +1275,7 @@ enum NativeNodeCoalescer {
       from: element, kind: kind, proposedSize: proposedSize, colorScheme: effectiveScheme)
     let handlers = extractHandlers(from: element)
     props.hasTapAction = handlers.action != nil
+    props.hasDoubleTapAction = handlers.doubleTapAction != nil
     props.hasHoverAction = handlers.hoverAction != nil
     props.hasSecondaryAction = handlers.secondaryAction != nil
     props.hasDragAction = handlers.dragAction != nil
@@ -1185,16 +1297,44 @@ enum NativeNodeCoalescer {
       }
 
       // Compute per-child horizontal share for HStack when `innerW` is known
-      // (so e.g. NavigationSplitView's detail pane knows `windowW - sidebarW - 1`).
+      // (so e.g. NavigationSplitView's detail pane knows `windowW - sidebarW - 1`,
+      // and PreferenceRow gives trailing custom layouts full leftover width rather
+      // than dividing equally with spacers and short labels).
       var hStackFlexibleWidth: Double? = nil
+      var hStackChildWidths: [Int: Double] = [:]
       if kind == .hStack, let totalW = innerW {
         var nonEmptyCount = 0
         var fixedSum = 0.0
         var flexCount = 0
-        for ch in element.children where ch.kind != .empty {
+        let hasSpacer = element.children.contains { $0.kind == .spacer }
+        let hasCustomLayout = element.children.contains { containsCustomLayout($0) }
+        let measureIntrinsic = hasSpacer || hasCustomLayout
+        lazy var engine = LayoutEngine(textMeasurer: desktopProportionalTextMeasure)
+        for (idx, ch) in element.children.enumerated() where ch.kind != .empty {
           nonEmptyCount += 1
-          if let fw = knownFixedWidth(ch) {
+          if ch.kind == .spacer {
+            fixedSum += max(0, ch.props.spacerMinLength)
+          } else if let fw = knownFixedWidth(ch) {
             fixedSum += fw
+            hStackChildWidths[idx] = fw
+          } else if measureIntrinsic && !elementWantsFillWidth(ch) && !containsCustomLayout(ch) {
+            let intrinsic = min(
+              totalW,
+              Double(
+                engine.sizeThatFits(
+                  ch,
+                  proposal: ProposedViewSize(
+                    width: nil, height: innerH.map { CGFloat($0) }
+                  )
+                ).width
+              )
+            )
+            if intrinsic > 0 {
+              fixedSum += intrinsic
+              hStackChildWidths[idx] = intrinsic
+            } else {
+              flexCount += 1
+            }
           } else {
             flexCount += 1
           }
@@ -1218,7 +1358,7 @@ enum NativeNodeCoalescer {
         case .vStack:
           childProposed = innerW.map { OptionalSize(width: $0, height: nil) }
         case .hStack:
-          let cw = knownFixedWidth(child) ?? hStackFlexibleWidth
+          let cw = hStackChildWidths[origIdx] ?? knownFixedWidth(child) ?? hStackFlexibleWidth
           childProposed = (cw != nil || innerH != nil) ? OptionalSize(width: cw, height: innerH) : nil
         case .scrollView:
           let horiz = props.scrollAxes.contains(.horizontal)
@@ -1339,6 +1479,32 @@ enum NativeNodeCoalescer {
     return nil
   }
 
+  private static func elementWantsFillWidth(_ el: Element, depth: Int = 0) -> Bool {
+    if el.props.frameWidth != nil { return false }
+    if el.props.fillWidth || el.kind == .spacer || el.kind == .scroll || el.kind == .virtualList
+      || el.kind == .textField || el.kind == .geometry
+    {
+      return true
+    }
+    guard depth < 8 else { return false }
+    for child in el.children {
+      if child.kind == .spacer && (el.kind == .container(.vertical) || el.kind == .zStack) {
+        continue
+      }
+      if elementWantsFillWidth(child, depth: depth + 1) { return true }
+    }
+    return false
+  }
+
+  private static func containsCustomLayout(_ el: Element, depth: Int = 0) -> Bool {
+    if el.kind == .customLayout { return true }
+    guard depth < 8 else { return false }
+    for child in el.children {
+      if containsCustomLayout(child, depth: depth + 1) { return true }
+    }
+    return false
+  }
+
   /// Extracts a coalesced node's known fixed width, peeking through single-child wrappers
   /// and ignoring `nonSizingLayer` overlays/backgrounds.
   private static func resolvedFixedWidth(_ node: CoalescedNativeNode, depth: Int = 0) -> Double? {
@@ -1442,7 +1608,9 @@ enum NativeNodeCoalescer {
 
   private static func isPureBackgroundShape(_ el: Element) -> Bool {
     guard (el.kind == .shape || el.kind == .gradient), el.children.isEmpty else { return false }
-    guard el.action == nil, el.hoverAction == nil else { return false }
+    guard el.action == nil, el.doubleTapAction == nil, el.hoverAction == nil,
+      el.secondaryAction == nil, el.dragAction == nil
+    else { return false }
     guard el.clipPathBuilder == nil || el.props.cornerRadius > 0 else { return false }
     guard el.pathBuilder == nil || el.props.isBoxShape else { return false }
     return true
@@ -1459,6 +1627,21 @@ enum NativeNodeCoalescer {
   private static func hasVisualChrome(_ p: NativeNodeProps) -> Bool {
     p.background != nil || p.gradient != nil || p.borderWidth > 0 || p.cornerRadius > 0
       || p.shadowRadius > 0 || p.isGlassSurface
+  }
+
+  /// Native controls that paint their own border/surface chrome (e.g. non-plain
+  /// `.roundedBorder` TextField, Toggle, CheckBox, Slider, Picker, ProgressView)
+  /// must treat outer `.padding(...)` as margin outside the control chrome rather
+  /// than internal padding inside the border.
+  private static func hasBuiltInControlChrome(_ node: CoalescedNativeNode) -> Bool {
+    switch node.kind {
+    case .textField:
+      return !node.props.plainTextField
+    case .toggle, .checkbox, .slider, .picker, .progress:
+      return true
+    default:
+      return false
+    }
   }
 
   private static func applyBackgroundShape(_ shape: NodeProps, onto target: inout NativeNodeProps) {
@@ -1491,10 +1674,11 @@ enum NativeNodeCoalescer {
       && (op.cornerRadius == 0 || op.cornerRadius == cp.cornerRadius)
 
     // Background / border / cornerRadius conflict: if both outer and child draw chrome, keep separate.
+    let childDrawsChrome = hasVisualChrome(cp) || hasBuiltInControlChrome(child)
     let outerDrawsChrome =
       !outerOnlyClipsSameRadius
       && (op.background != nil || op.borderWidth > 0 || op.cornerRadius > 0 || !op.shadows.isEmpty || op.isGlassSurface)
-    if outerDrawsChrome && hasVisualChrome(cp) { return false }
+    if outerDrawsChrome && childDrawsChrome { return false }
     if outer.alphaMaskBuilder != nil && cp.alphaMaskGradient != nil { return false }
 
     // Frame width/height conflict: if both specify different explicit widths or heights,
@@ -1529,11 +1713,12 @@ enum NativeNodeCoalescer {
     // - If outer has padding AND outer draws chrome AND child already has padding, keep separate.
     let outerHasPadding = op.padding != .zero
     if outerHasPadding && (cp.width != nil || cp.height != nil) { return false }
-    if outerHasPadding && cp.margin != .zero && hasVisualChrome(cp) { return false }
+    if outerHasPadding && cp.margin != .zero && childDrawsChrome { return false }
     if outerHasPadding && outerDrawsChrome && cp.padding != .zero { return false }
 
     // Interaction conflict: if both have distinct handlers, keep separate.
     if outer.action != nil && child.handlers.action != nil { return false }
+    if outer.doubleTapAction != nil && child.handlers.doubleTapAction != nil { return false }
     if outer.hoverAction != nil && child.handlers.hoverAction != nil { return false }
     if outer.secondaryAction != nil && child.handlers.secondaryAction != nil { return false }
     if outer.dragAction != nil && child.handlers.dragAction != nil { return false }
@@ -1549,9 +1734,10 @@ enum NativeNodeCoalescer {
     child.cacheToken = 0
     let op = outer.props
 
-    // Padding outside an already-painted box becomes outer margin; otherwise inner padding.
+    // Padding outside an already-painted box or built-in control chrome becomes outer margin;
+    // otherwise inner padding.
     if op.padding != .zero {
-      if hasVisualChrome(child.props) {
+      if hasVisualChrome(child.props) || hasBuiltInControlChrome(child) {
         child.props.margin = child.props.margin + op.padding
       } else {
         child.props.padding = child.props.padding + op.padding
@@ -1660,6 +1846,7 @@ enum NativeNodeCoalescer {
     let outerHandlers = extractHandlers(from: outer)
     child.handlers.mergeOuter(outerHandlers)
     child.props.hasTapAction = child.handlers.action != nil
+    child.props.hasDoubleTapAction = child.handlers.doubleTapAction != nil
     child.props.hasHoverAction = child.handlers.hoverAction != nil
     child.props.hasSecondaryAction = child.handlers.secondaryAction != nil
     child.props.hasDragAction = child.handlers.dragAction != nil
@@ -1677,6 +1864,7 @@ enum NativeNodeCoalescer {
       from: element, kind: .container, proposedSize: proposedSize, colorScheme: colorScheme)
     let handlers = extractHandlers(from: element)
     props.hasTapAction = handlers.action != nil
+    props.hasDoubleTapAction = handlers.doubleTapAction != nil
     props.hasHoverAction = handlers.hoverAction != nil
     props.hasSecondaryAction = handlers.secondaryAction != nil
     props.hasDragAction = handlers.dragAction != nil
@@ -1869,17 +2057,33 @@ enum NativeNodeCoalescer {
         let w = ep.frameWidth ?? proposedSize?.explicitWidth ?? proposedSize?.width ?? ep.idealWidth ?? 24
         let h = ep.frameHeight ?? proposedSize?.explicitHeight ?? proposedSize?.height ?? ep.idealHeight ?? 24
         let baseRect = CGRect(x: 0, y: 0, width: w, height: h)
+        let rawPath = builder(baseRect)
         // Bounded vector Path controls (WinUI `muxs::Path`) clip strokes extending past `[0, w]×[0, h]`,
-        // so inset stroked shapes by half the stroke width so the full stroke stays crisp and aligns
-        // concentrically with `Border`-backed box shapes (e.g. `Circle().stroke` + `Circle().trim().stroke`).
-        let rect: CGRect
-        if ep.borderWidth > 0 && w > ep.borderWidth && h > ep.borderWidth {
+        // so inset stroked shapes that draw right up to the rect edge (e.g. `Circle().trim().stroke`)
+        // while leaving custom shapes that already place pixel-aligned strokes (e.g. caption glyphs) untouched.
+        if ep.borderWidth > 0 && w > ep.borderWidth && h > ep.borderWidth,
+          let rawBounds = pathCommandBounds(rawPath.commands)
+        {
           let half = ep.borderWidth * 0.5
-          rect = baseRect.insetBy(dx: half, dy: half)
+          let clipsOuterEdge =
+            rawBounds.minX < half - 0.01 || rawBounds.minY < half - 0.01
+            || rawBounds.maxX > w - half + 0.01 || rawBounds.maxY > h - half + 0.01
+          if clipsOuterEdge {
+            let insetPath = builder(baseRect.insetBy(dx: half, dy: half))
+            if let insetBounds = pathCommandBounds(insetPath.commands),
+              insetBounds.minX >= half - 0.05 && insetBounds.minY >= half - 0.05
+                && insetBounds.maxX <= w - half + 0.05 && insetBounds.maxY <= h - half + 0.05
+            {
+              p.pathCommands = insetPath.commands
+            } else {
+              p.pathCommands = rawPath.commands
+            }
+          } else {
+            p.pathCommands = rawPath.commands
+          }
         } else {
-          rect = baseRect
+          p.pathCommands = rawPath.commands
         }
-        p.pathCommands = builder(rect).commands
       }
     }
 
@@ -1897,12 +2101,48 @@ enum NativeNodeCoalescer {
     return p
   }
 
+  private static func pathCommandBounds(_ commands: [Double]) -> CGRect? {
+    var minX = Double.infinity
+    var minY = Double.infinity
+    var maxX = -Double.infinity
+    var maxY = -Double.infinity
+    var hasPoint = false
+    var i = 0
+    while i < commands.count {
+      let op = Int(commands[i])
+      if (op == 0 || op == 1) && i + 2 < commands.count {
+        let x = commands[i + 1]
+        let y = commands[i + 2]
+        minX = min(minX, x); minY = min(minY, y)
+        maxX = max(maxX, x); maxY = max(maxY, y)
+        hasPoint = true
+        i += 3
+      } else if op == 2 && i + 6 < commands.count {
+        for offset in stride(from: 1, through: 5, by: 2) {
+          let x = commands[i + offset]
+          let y = commands[i + offset + 1]
+          minX = min(minX, x); minY = min(minY, y)
+          maxX = max(maxX, x); maxY = max(maxY, y)
+          hasPoint = true
+        }
+        i += 7
+      } else if op == 3 {
+        i += 1
+      } else {
+        break
+      }
+    }
+    guard hasPoint else { return nil }
+    return CGRect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY))
+  }
+
   private static func extractHandlers(from element: Element) -> NativeNodeHandlers {
     let secAction: ((Point) -> Void)? = element.secondaryAction.map { fn in
       { pt in fn(CGPoint(x: pt.x, y: pt.y)) }
     }
     return NativeNodeHandlers(
       action: element.action,
+      doubleTapAction: element.doubleTapAction,
       hoverAction: element.hoverAction,
       secondaryAction: secAction,
       dragAction: element.dragAction,

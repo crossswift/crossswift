@@ -12,6 +12,10 @@ private enum UsesNativeMenuPickerKey: EnvironmentKey {
   static let defaultValue: Bool = true
 }
 
+private enum UsesNativeDefaultButtonKey: EnvironmentKey {
+  static let defaultValue: Bool = true
+}
+
 private enum ScrollContentBackgroundHiddenKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
@@ -44,6 +48,15 @@ extension EnvironmentValues {
   public var usesNativeMenuPicker: Bool {
     get { self[UsesNativeMenuPickerKey.self] }
     set { self[UsesNativeMenuPickerKey.self] = newValue }
+  }
+
+  /// When true, plain text `Button("Title")` without an explicit `.buttonStyle(...)`
+  /// emits a raw OS push button (`.button`, `isStyledButton == false`). When false
+  /// (e.g. WinUI 3), it routes through `DefaultButtonStyle()` (`BorderedButtonStyle`)
+  /// so default push buttons share CrossSwift's macOS-proportioned chrome and controlSize.
+  public var usesNativeDefaultButton: Bool {
+    get { self[UsesNativeDefaultButtonKey.self] }
+    set { self[UsesNativeDefaultButtonKey.self] = newValue }
   }
 
   /// When true, `.scrollContentBackground(.hidden)` requests suppressing default

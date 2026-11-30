@@ -255,6 +255,7 @@ typedef struct SuiWinUINodeProps {
   const SuiWinUITextRun *text_runs;
   int32_t text_run_count;
   int32_t activates_on_press;
+  int32_t has_double_tap_action;
 } SuiWinUINodeProps;
 
 typedef struct SuiWinUICallbacks {
@@ -288,6 +289,14 @@ typedef struct SuiWinUICallbacks {
       double cur_y);
   void (*on_node_size_changed)(void *ctx, uint32_t node_id, double width, double height);
   void (*on_link_tap)(void *ctx, uint32_t node_id, int32_t link_index);
+  void (*on_double_tap)(void *ctx, uint32_t node_id);
+  void (*on_node_frame_changed)(
+      void *ctx,
+      uint32_t node_id,
+      double x,
+      double y,
+      double width,
+      double height);
 } SuiWinUICallbacks;
 
 /* Dynamic loader & lifecycle */

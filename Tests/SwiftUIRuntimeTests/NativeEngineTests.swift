@@ -2162,4 +2162,284 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertNil(backend.liveNodes[firstScroll.key], "Old .scrollView node must be removed")
     }
   }
+
+  func testNestedOpacityDoesNotCompoundAcrossNativeDescendants() {
+    MainActor.assumeIsolated {
+      struct DisabledSectionFixture: View {
+        @State var isEnabled = false
+        var body: some View {
+          VStack(spacing: 8) {
+            Button("Toggle") { isEnabled.toggle() }
+            VStack(spacing: 6) {
+              VStack(spacing: 4) {
+                HStack(spacing: 8) {
+                  Text("Primary Label")
+                  Text("Extra Dim").opacity(0.5)
+                }
+              }
+            }
+            .disabled(!isEnabled)
+            .opacity(isEnabled ? 1.0 : 0.45)
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(DisabledSectionFixture()))
+      renderer.mount()
+
+      // Collect all ancestors from a node up to root to compute effective native composited opacity.
+      @MainActor
+      func effectiveOpacity(of targetID: NativeNodeID) -> Double {
+        var parentByChild: [NativeNodeID: NativeNodeID] = [:]
+        for (parent, kids) in backend.childrenByParent {
+          for k in kids { parentByChild[k] = parent }
+        }
+        var product = 1.0
+        var cur: NativeNodeID? = targetID
+        while let nid = cur {
+          if let node = backend.liveNodes[nid] {
+            product *= node.props.opacity
+          }
+          cur = parentByChild[nid]
+        }
+        return product
+      }
+
+      guard let primaryText = backend.liveNodes.first(where: { $0.value.props.text == "Primary Label" }),
+        let extraDimText = backend.liveNodes.first(where: { $0.value.props.text == "Extra Dim" }),
+        let toggleBtnID = backend.liveNodes.first(where: { $0.value.kind == .button })?.key
+      else {
+        return XCTFail("Expected Primary Label, Extra Dim, and Toggle button")
+      }
+
+      // Disabled section: opacity 0.45 is applied once on the outer section container,
+      // NOT compounded across intermediate VStack / HStack / Text nodes.
+      XCTAssertEqual(primaryText.value.props.opacity, 1.0, accuracy: 0.001)
+      XCTAssertEqual(effectiveOpacity(of: primaryText.key), 0.45, accuracy: 0.001)
+      XCTAssertEqual(extraDimText.value.props.opacity, 0.5, accuracy: 0.001)
+      XCTAssertEqual(effectiveOpacity(of: extraDimText.key), 0.45 * 0.5, accuracy: 0.001)
+
+      let dimmedContainers = backend.liveNodes.values.filter { abs($0.props.opacity - 0.45) < 0.001 }
+      XCTAssertEqual(dimmedContainers.count, 1, "Only the single outermost disabled container should carry opacity 0.45")
+
+      // Enabling restores effective opacity to 1.0 (and 0.5 for the explicitly dimmed child).
+      backend.simulateTap(toggleBtnID)
+      renderer.renderIfNeeded()
+      XCTAssertEqual(effectiveOpacity(of: primaryText.key), 1.0, accuracy: 0.001)
+      XCTAssertEqual(effectiveOpacity(of: extraDimText.key), 0.5, accuracy: 0.001)
+
+      // Disabling again re-applies 0.45 once without compounding.
+      backend.simulateTap(toggleBtnID)
+      renderer.renderIfNeeded()
+      XCTAssertEqual(effectiveOpacity(of: primaryText.key), 0.45, accuracy: 0.001)
+      XCTAssertEqual(effectiveOpacity(of: extraDimText.key), 0.45 * 0.5, accuracy: 0.001)
+    }
+  }
+
+  func testTintedGlassEffectPreservesBaseContrastForUpdatePill() {
+    MainActor.assumeIsolated {
+      struct UpdatePillFixture: View {
+        let scheme: ColorScheme
+        var body: some View {
+          HStack(spacing: 8) {
+            Text("v1.2.3")
+            Button(action: {}) {
+              Text("Update")
+                .padding(.horizontal, 8)
+                .frame(height: 24)
+            }
+            .buttonStyle(.plain)
+            .background(Color.blue.opacity(0.22), in: Capsule())
+          }
+          .foregroundStyle(Color.blue)
+          .padding(.leading, 12)
+          .padding(.trailing, 4)
+          .frame(height: 32)
+          .glassEffect(.regular.tint(Color.blue.opacity(0.16)).interactive(), in: Capsule())
+          .fixedSize()
+          .preferredColorScheme(scheme)
+        }
+      }
+
+      // Light mode: 16% blue tint blended over light glass produces soft pale ice-blue,
+      // never saturated Color.blue that makes blue text invisible.
+      let lightBackend = FakeNativeBackend()
+      let lightRenderer = NativeRenderer(backend: lightBackend, root: AnyView(UpdatePillFixture(scheme: .light)))
+      lightRenderer.mount()
+
+      guard let lightGlass = lightBackend.liveNodes.values.first(where: { $0.props.isGlassSurface }),
+        let lightBg = lightGlass.props.background
+      else {
+        return XCTFail("Expected light-mode tinted glass surface node")
+      }
+      XCTAssertGreaterThan(lightBg.red, 0.70, "Light tinted glass must retain pale glass base so blue text stays legible")
+      XCTAssertGreaterThan(lightBg.green, 0.80)
+      XCTAssertGreaterThan(lightBg.blue, 0.90)
+
+      let lightTitle = lightBackend.liveNodes.values.first { $0.props.text == "v1.2.3" }
+      let lightAction = lightBackend.liveNodes.values.first { $0.props.text == "Update" }
+      XCTAssertNotNil(lightTitle?.props.foreground)
+      XCTAssertNotNil(lightAction?.props.foreground)
+      XCTAssertLessThan(lightTitle?.props.foreground?.red ?? 1.0, 0.15)
+      XCTAssertLessThan(lightAction?.props.foreground?.red ?? 1.0, 0.15)
+
+      // Dark mode: 16% blue tint blended over dark glass produces deep navy,
+      // keeping bright Color.blue text clearly readable.
+      let darkBackend = FakeNativeBackend()
+      let darkRenderer = NativeRenderer(backend: darkBackend, root: AnyView(UpdatePillFixture(scheme: .dark)))
+      darkRenderer.mount()
+
+      guard let darkGlass = darkBackend.liveNodes.values.first(where: { $0.props.isGlassSurface }),
+        let darkBg = darkGlass.props.background
+      else {
+        return XCTFail("Expected dark-mode tinted glass surface node")
+      }
+      XCTAssertLessThan(darkBg.red, 0.20, "Dark tinted glass must stay dark navy so bright blue text stays legible")
+      XCTAssertLessThan(darkBg.green, 0.30)
+      XCTAssertLessThan(darkBg.blue, 0.45)
+    }
+  }
+
+  func testDefaultButtonUsesMacOSBorderedStyleWhenNativeDefaultButtonDisabled() {
+    MainActor.assumeIsolated {
+      struct ButtonsFixture: View {
+        var body: some View {
+          HStack(spacing: 8) {
+            Button("Add App…") {}
+            Button("Clear…", role: .destructive) {}
+            Button("Compact") {}.controlSize(.small)
+          }
+          .environment(\.usesNativeDefaultButton, false)
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(ButtonsFixture()))
+      renderer.mount()
+
+      let buttons = backend.liveNodes.values.filter { $0.kind == .button }
+      XCTAssertEqual(buttons.count, 3)
+      for btn in buttons {
+        XCTAssertTrue(
+          btn.props.isStyledButton,
+          "Plain Button must route through DefaultButtonStyle (flat host template) when usesNativeDefaultButton is false"
+        )
+      }
+
+      let regularBg = backend.liveNodes.values.first {
+        $0.props.minHeight == 24 && $0.props.cornerRadius == 6 && $0.props.background != nil
+      }
+      XCTAssertNotNil(regularBg, "Regular default button must emit macOS 24pt minHeight and 6pt cornerRadius chrome")
+
+      let smallBg = backend.liveNodes.values.first {
+        $0.props.minHeight == 20 && $0.props.cornerRadius == 5 && $0.props.background != nil
+      }
+      XCTAssertNotNil(smallBg, "Small controlSize default button must emit macOS 20pt minHeight and 5pt cornerRadius")
+
+      let destructiveLabel = backend.liveNodes.values.first { $0.props.text == "Clear…" }
+      XCTAssertGreaterThan(destructiveLabel?.props.foreground?.red ?? 0, 0.7)
+    }
+  }
+
+  func testAspectRatioFitResolvesSquareDimensionsForCustomShapePreviewCard() {
+    MainActor.assumeIsolated {
+      struct SquareDots: Shape {
+        func path(in rect: CGRect) -> Path {
+          var p = Path()
+          p.addEllipse(in: CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height))
+          return p
+        }
+      }
+
+      struct Fixture: View {
+        var body: some View {
+          VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 12) {
+              ForEach(0..<5, id: \.self) { _ in
+                VStack(spacing: 4) {
+                  let card = RoundedRectangle(cornerRadius: 8, style: .continuous)
+                  SquareDots()
+                    .fill(Color.gray)
+                    .background(card.fill(Color.white))
+                    .overlay(card.strokeBorder(Color.black, lineWidth: 1))
+                    .clipShape(card)
+                    .aspectRatio(1, contentMode: .fit)
+                    .frame(maxWidth: 72)
+                  Text("8")
+                }
+                .frame(maxWidth: .infinity)
+              }
+            }
+          }
+          .frame(width: 600)
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 600, height: 300))
+      renderer.mount()
+
+      let squareCards = backend.liveNodes.values.filter {
+        $0.props.clipped && $0.props.cornerRadius == 8 && $0.props.width == 72 && $0.props.height == 72
+      }
+      XCTAssertEqual(squareCards.count, 5, "All 5 aspectRatio(1, .fit).frame(maxWidth: 72) cards must resolve to 72x72 squares")
+
+      let dotPaths = backend.liveNodes.values.filter { $0.kind == .path }
+      XCTAssertEqual(dotPaths.count, 5)
+      for pathNode in dotPaths {
+        let ys = stride(from: 2, to: pathNode.props.pathCommands.count, by: 3).map { pathNode.props.pathCommands[$0] }
+        XCTAssertGreaterThan(ys.max() ?? 0, 60, "Custom Shape path(in:) must receive 72pt height, not fallback 24pt")
+      }
+    }
+  }
+
+  func testPopoverPresentedFromGroupedFormDoesNotInheritFormLabeledTextField() {
+    MainActor.assumeIsolated {
+      struct Fixture: View {
+        @State var query = ""
+        var body: some View {
+          Form {
+            Section("Apps") {
+              Button("Add App…") {}
+                .popover(isPresented: .constant(true), arrowEdge: .bottom) {
+                  VStack(spacing: 0) {
+                    TextField("Search apps…", text: $query)
+                      .textFieldStyle(.roundedBorder)
+                      .padding(8)
+                  }
+                  .frame(width: 220, height: 240)
+                }
+            }
+          }
+          .formStyle(.grouped)
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 600, height: 480))
+      renderer.mount()
+
+      let searchFields = backend.liveNodes.values.filter {
+        $0.kind == .textField && $0.props.placeholder == "Search apps…"
+      }
+      XCTAssertEqual(searchFields.count, 1, "Popover should mount a single rounded-border search TextField")
+      XCTAssertTrue(searchFields.first?.props.fillWidth == true)
+      XCTAssertEqual(
+        searchFields.first?.props.margin, EdgeInsets.all(8),
+        "Outer .padding(8) on a .roundedBorder TextField must become outer margin, not internal padding"
+      )
+      XCTAssertEqual(searchFields.first?.props.padding, .zero)
+
+      let duplicatedLabels = backend.liveNodes.values.filter {
+        $0.kind == .text && $0.props.text == "Search apps…"
+      }
+      XCTAssertTrue(
+        duplicatedLabels.isEmpty,
+        "TextField inside a Popover presented from a grouped Form must not render a duplicate leading Form label"
+      )
+    }
+  }
 }

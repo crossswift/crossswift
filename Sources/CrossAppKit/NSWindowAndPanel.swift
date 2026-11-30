@@ -591,6 +591,14 @@ open class NSWindow: NSResponder {
   }
   public var alphaValue: CGFloat = 1.0 {
     didSet {
+      #if os(Windows)
+        if usesTransparentNativeEnvelope {
+          // Never toggle WS_EX_LAYERED on a DirectComposition / DwmExtendFrameIntoClientArea
+          // transparent frameless HWND: SetLayeredWindowAttributes invalidates DWM's alpha
+          // backing surface and leaves an opaque gray rectangle behind WinUI 3 content.
+          return
+        }
+      #endif
       #if !os(macOS)
         nativeWindow?.setOpacity(Float(min(max(alphaValue, 0), 1)))
       #endif
@@ -598,6 +606,16 @@ open class NSWindow: NSResponder {
   }
   public var ignoresMouseEvents: Bool = false {
     didSet {
+      #if os(Windows)
+        if usesTransparentNativeEnvelope {
+          // nativeapi's setIgnoreMouseEvents enables WS_EX_LAYERED, which breaks DirectComposition
+          // transparency on WinUI 3 frameless panels. Toggle WS_EX_TRANSPARENT + WM_NCHITTEST instead.
+          if let hwnd = nativeWindow?.nativeObject {
+            cak_window_set_click_through(hwnd, ignoresMouseEvents ? 1 : 0)
+          }
+          return
+        }
+      #endif
       #if !os(macOS)
         _ = nativeWindow?.setIgnoreMouseEvents(ignoresMouseEvents, forward: true)
       #endif
@@ -1089,8 +1107,13 @@ open class NSWindow: NSResponder {
   public func applyWindowsBackdrop(_ kind: WindowsBackdropKind) {
     #if os(Windows)
       guard let hwnd = nativeWindow?.nativeObject else { return }
+      // Never apply a whole-HWND DWM backdrop (Mica/Acrylic) to a transparent frameless
+      // panel: it paints an opaque gray rectangle across the transparent shadow bleed and
+      // outside clipped capsule/rounded shapes. Per-view glass is drawn inside WinUI.
+      let effectiveKind: WindowsBackdropKind =
+        (usesTransparentNativeEnvelope && kind != .none) ? .none : kind
       let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      cak_window_set_backdrop(hwnd, Int32(kind.rawValue), isDark ? 1 : 0)
+      cak_window_set_backdrop(hwnd, Int32(effectiveKind.rawValue), isDark ? 1 : 0)
     #endif
   }
 

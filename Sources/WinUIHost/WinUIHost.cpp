@@ -478,6 +478,7 @@ struct NodeRecord {
   bool is_capsule_radius = false;
   bool has_capsule_size_wired = false;
   bool has_tap_wired = false;
+  bool has_double_tap_wired = false;
   bool has_hover_wired = false;
   bool has_secondary_wired = false;
   bool has_drag_wired = false;
@@ -492,6 +493,8 @@ struct NodeRecord {
   bool reports_size = false;
   bool has_size_report_wired = false;
   bool size_report_pending = false;
+  double last_reported_x = -1e9;
+  double last_reported_y = -1e9;
   double last_reported_w = -1.0;
   double last_reported_h = -1.0;
   uint32_t popup_anchor_id = 0;
@@ -501,6 +504,13 @@ struct NodeRecord {
   double popup_point_x = 0.0;
   double popup_point_y = 0.0;
   bool has_popup_size_wired = false;
+  muxc::Canvas popover_arrow_canvas{nullptr};
+  muxs::Path popover_arrow_fill{nullptr};
+  muxs::Path popover_arrow_stroke{nullptr};
+  int32_t last_arrow_edge = -1;
+  double last_arrow_tip = -1e9;
+  double last_arrow_pw = -1.0;
+  double last_arrow_ph = -1.0;
 
   // DirectComposition rounded clip
   bool is_clipped = false;
@@ -1167,6 +1177,23 @@ void EnsureChromeBorder(SuiWinUIHost *host, NodeRecord *node) {
     wrapper.VerticalAlignment(mux::VerticalAlignment::Stretch);
     ReplaceInParentVisual(host, node, inner, wrapper);
     wrapper.Child(inner);
+  }
+  if (node->has_comp_clip) {
+    if (auto vis = muxh::ElementCompositionPreview::GetElementVisual(inner)) {
+      vis.Clip(nullptr);
+    }
+    node->has_comp_clip = false;
+    node->last_clip_w = -1.0f;
+    node->last_clip_h = -1.0f;
+    node->last_clip_r = -1.0f;
+    node->has_clip_size_wired = false;
+  }
+  if (auto inner_grid = inner.try_as<muxc::Grid>()) {
+    auto old_pad = inner_grid.Padding();
+    if (old_pad.Left != 0.0 || old_pad.Top != 0.0 || old_pad.Right != 0.0 || old_pad.Bottom != 0.0) {
+      wrapper.Padding(old_pad);
+      inner_grid.Padding(mux::ThicknessHelper::FromUniformLength(0.0));
+    }
   }
   node->chrome_border = wrapper;
   SyncInnerControlAlignment(node);
@@ -2801,7 +2828,10 @@ muxm::Geometry BuildPathGeometry(SuiWinUIHost *host, const double *cmds, int32_t
 }
 
 void ScheduleNodeSizeReport(SuiWinUIHost *host, uint32_t id, NodeRecord *node) {
-  if (!host || !node || !node->reports_size || !host->callbacks.on_node_size_changed) return;
+  if (!host || !node || !node->reports_size ||
+      (!host->callbacks.on_node_size_changed && !host->callbacks.on_node_frame_changed)) {
+    return;
+  }
   if (node->size_report_pending) return;
   node->size_report_pending = true;
   auto dq = muid::DispatcherQueue::GetForCurrentThread();
@@ -2815,19 +2845,221 @@ void ScheduleNodeSizeReport(SuiWinUIHost *host, uint32_t id, NodeRecord *node) {
     auto *n = host->FindNode(id);
     if (!n) return;
     n->size_report_pending = false;
-    if (!n->reports_size || !host->callbacks.on_node_size_changed) return;
+    if (!n->reports_size ||
+        (!host->callbacks.on_node_size_changed && !host->callbacks.on_node_frame_changed)) {
+      return;
+    }
     auto fe = n->Outer().try_as<mux::FrameworkElement>();
     if (!fe) return;
     double w = fe.ActualWidth();
     double h = fe.ActualHeight();
     if (w <= 1.0 || h <= 1.0) return;
-    if (std::abs(w - n->last_reported_w) <= 1.0 && std::abs(h - n->last_reported_h) <= 1.0) {
+    double x = 0.0;
+    double y = 0.0;
+    if (host->root_container) {
+      try {
+        auto xf = fe.TransformToVisual(host->root_container);
+        auto origin = xf.TransformPoint(wf::Point{0.0f, 0.0f});
+        if (std::isfinite(origin.X) && std::isfinite(origin.Y)) {
+          x = origin.X;
+          y = origin.Y;
+        }
+      } catch (...) {
+      }
+    }
+    if (std::abs(x - n->last_reported_x) <= 1.0 && std::abs(y - n->last_reported_y) <= 1.0 &&
+        std::abs(w - n->last_reported_w) <= 1.0 && std::abs(h - n->last_reported_h) <= 1.0) {
       return;
     }
+    n->last_reported_x = x;
+    n->last_reported_y = y;
     n->last_reported_w = w;
     n->last_reported_h = h;
-    host->callbacks.on_node_size_changed(host->context, id, w, h);
+    if (host->callbacks.on_node_frame_changed) {
+      host->callbacks.on_node_frame_changed(host->context, id, x, y, w, h);
+    } else if (host->callbacks.on_node_size_changed) {
+      host->callbacks.on_node_size_changed(host->context, id, w, h);
+    }
   });
+}
+
+void UpdatePopoverArrow(
+    SuiWinUIHost *host,
+    NodeRecord *node,
+    int32_t actual_edge,
+    double pw,
+    double ph,
+    double tip_pos) {
+  if (!host || !node) return;
+  if (node->popup_style != 1 || pw <= 24.0 || ph <= 24.0 || actual_edge < 0 || actual_edge > 3) {
+    if (node->popover_arrow_canvas) {
+      node->popover_arrow_canvas.Visibility(mux::Visibility::Collapsed);
+    }
+    return;
+  }
+  if (!node->shadow_host) {
+    EnsureShadowHost(host, node);
+  }
+  if (!node->shadow_host) return;
+  try {
+    if (!node->popover_arrow_canvas) {
+      muxc::Canvas canvas;
+      canvas.IsHitTestVisible(false);
+      canvas.HorizontalAlignment(mux::HorizontalAlignment::Left);
+      canvas.VerticalAlignment(mux::VerticalAlignment::Top);
+      canvas.Width(0.0);
+      canvas.Height(0.0);
+
+      muxs::Path fill_path;
+      fill_path.IsHitTestVisible(false);
+
+      muxs::Path stroke_path;
+      stroke_path.IsHitTestVisible(false);
+      stroke_path.StrokeThickness(1.0);
+      stroke_path.StrokeLineJoin(muxm::PenLineJoin::Round);
+      stroke_path.StrokeStartLineCap(muxm::PenLineCap::Round);
+      stroke_path.StrokeEndLineCap(muxm::PenLineCap::Round);
+
+      canvas.Children().Append(fill_path);
+      canvas.Children().Append(stroke_path);
+      node->shadow_host.Children().Append(canvas);
+
+      node->popover_arrow_canvas = canvas;
+      node->popover_arrow_fill = fill_path;
+      node->popover_arrow_stroke = stroke_path;
+    }
+
+    node->popover_arrow_canvas.Visibility(mux::Visibility::Visible);
+
+    // Match the bubble's exact surface fill and hairline border brush.
+    muxm::Brush fill_brush{nullptr};
+    muxm::Brush stroke_brush{nullptr};
+    if (node->chrome_border) {
+      fill_brush = node->chrome_border.Background();
+      stroke_brush = node->chrome_border.BorderBrush();
+    }
+    if (!fill_brush) {
+      fill_brush = GetSolidBrush(host, host->is_dark ? 0xFA2A2B2Fu : 0xFCFDFDFEu);
+    }
+    if (!stroke_brush) {
+      stroke_brush = GetSolidBrush(host, host->is_dark ? 0x29FFFFFFu : 0x24000000u);
+    }
+    node->popover_arrow_fill.Fill(fill_brush);
+    node->popover_arrow_stroke.Stroke(stroke_brush);
+
+    constexpr double kArrowH = 9.0;
+    constexpr double kHalfW = 10.0;
+    constexpr double kOverlap = 1.6;
+    const double corner = std::max(12.0, node->clip_radius);
+    const bool vertical_edge = (actual_edge == 0 || actual_edge == 1);
+    const double span = vertical_edge ? pw : ph;
+    const double min_c = corner + kHalfW + 1.0;
+    const double max_c = span - min_c;
+    const double c = (min_c <= max_c)
+        ? std::max(min_c, std::min(tip_pos, max_c))
+        : (span * 0.5);
+
+    if (node->last_arrow_edge == actual_edge &&
+        std::abs(node->last_arrow_tip - c) < 0.25 &&
+        std::abs(node->last_arrow_pw - pw) < 0.25 &&
+        std::abs(node->last_arrow_ph - ph) < 0.25) {
+      return;
+    }
+    node->last_arrow_edge = actual_edge;
+    node->last_arrow_tip = c;
+    node->last_arrow_pw = pw;
+    node->last_arrow_ph = ph;
+
+    char fill_buf[512];
+    char stroke_buf[512];
+    const double shoulder = kHalfW * 0.55;
+    const double tip_ctrl = 2.2;
+    if (actual_edge == 1) {
+      // Bottom edge: arrow points DOWN toward anchor below bubble.
+      const double b = ph - 0.5;
+      const double in_y = ph - kOverlap;
+      const double tip_y = ph + kArrowH;
+      snprintf(
+          stroke_buf, sizeof(stroke_buf),
+          "M %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f",
+          c - kHalfW, b,
+          c - shoulder, b, c - tip_ctrl, tip_y, c, tip_y,
+          c + tip_ctrl, tip_y, c + shoulder, b, c + kHalfW, b);
+      snprintf(
+          fill_buf, sizeof(fill_buf),
+          "M %.2f,%.2f L %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f L %.2f,%.2f Z",
+          c - kHalfW, in_y, c - kHalfW, b,
+          c - shoulder, b, c - tip_ctrl, tip_y, c, tip_y,
+          c + tip_ctrl, tip_y, c + shoulder, b, c + kHalfW, b,
+          c + kHalfW, in_y);
+    } else if (actual_edge == 0) {
+      // Top edge: arrow points UP toward anchor above bubble.
+      const double b = 0.5;
+      const double in_y = kOverlap;
+      const double tip_y = -kArrowH;
+      snprintf(
+          stroke_buf, sizeof(stroke_buf),
+          "M %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f",
+          c - kHalfW, b,
+          c - shoulder, b, c - tip_ctrl, tip_y, c, tip_y,
+          c + tip_ctrl, tip_y, c + shoulder, b, c + kHalfW, b);
+      snprintf(
+          fill_buf, sizeof(fill_buf),
+          "M %.2f,%.2f L %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f L %.2f,%.2f Z",
+          c - kHalfW, in_y, c - kHalfW, b,
+          c - shoulder, b, c - tip_ctrl, tip_y, c, tip_y,
+          c + tip_ctrl, tip_y, c + shoulder, b, c + kHalfW, b,
+          c + kHalfW, in_y);
+    } else if (actual_edge == 2) {
+      // Leading (left) edge: arrow points LEFT toward anchor on left.
+      const double b = 0.5;
+      const double in_x = kOverlap;
+      const double tip_x = -kArrowH;
+      snprintf(
+          stroke_buf, sizeof(stroke_buf),
+          "M %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f",
+          b, c - kHalfW,
+          b, c - shoulder, tip_x, c - tip_ctrl, tip_x, c,
+          tip_x, c + tip_ctrl, b, c + shoulder, b, c + kHalfW);
+      snprintf(
+          fill_buf, sizeof(fill_buf),
+          "M %.2f,%.2f L %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f L %.2f,%.2f Z",
+          in_x, c - kHalfW, b, c - kHalfW,
+          b, c - shoulder, tip_x, c - tip_ctrl, tip_x, c,
+          tip_x, c + tip_ctrl, b, c + shoulder, b, c + kHalfW,
+          in_x, c + kHalfW);
+    } else {
+      // Trailing (right) edge: arrow points RIGHT toward anchor on right.
+      const double b = pw - 0.5;
+      const double in_x = pw - kOverlap;
+      const double tip_x = pw + kArrowH;
+      snprintf(
+          stroke_buf, sizeof(stroke_buf),
+          "M %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f",
+          b, c - kHalfW,
+          b, c - shoulder, tip_x, c - tip_ctrl, tip_x, c,
+          tip_x, c + tip_ctrl, b, c + shoulder, b, c + kHalfW);
+      snprintf(
+          fill_buf, sizeof(fill_buf),
+          "M %.2f,%.2f L %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f C %.2f,%.2f %.2f,%.2f %.2f,%.2f L %.2f,%.2f Z",
+          in_x, c - kHalfW, b, c - kHalfW,
+          b, c - shoulder, tip_x, c - tip_ctrl, tip_x, c,
+          tip_x, c + tip_ctrl, b, c + shoulder, b, c + kHalfW,
+          in_x, c + kHalfW);
+    }
+
+    auto fill_geom = muxmk::XamlBindingHelper::ConvertValue(
+        winrt::xaml_typename<muxm::Geometry>(),
+        winrt::box_value(Utf8ToHString(fill_buf)))
+        .try_as<muxm::Geometry>();
+    auto stroke_geom = muxmk::XamlBindingHelper::ConvertValue(
+        winrt::xaml_typename<muxm::Geometry>(),
+        winrt::box_value(Utf8ToHString(stroke_buf)))
+        .try_as<muxm::Geometry>();
+    if (fill_geom) node->popover_arrow_fill.Data(fill_geom);
+    if (stroke_geom) node->popover_arrow_stroke.Data(stroke_geom);
+  } catch (...) {
+  }
 }
 
 void UpdateAnchoredPopupPosition(SuiWinUIHost *host, NodeRecord *node) {
@@ -2863,6 +3095,7 @@ void UpdateAnchoredPopupPosition(SuiWinUIHost *host, NodeRecord *node) {
     const double margin = 8.0;
     double x = ax;
     double y = ay + ah + 6.0;
+    int32_t actual_edge = node->popup_edge;
     if (node->popup_style == 3 && node->has_popup_point) {
       // ContextMenu at right-click local point inside anchor
       x = ax + node->popup_point_x;
@@ -2878,36 +3111,65 @@ void UpdateAnchoredPopupPosition(SuiWinUIHost *host, NodeRecord *node) {
         y = ay - gap - ph;
       }
     } else {
-      // Anchored Popover with 4-edge placement + automatic edge flip
-      const double gap = 8.0;
+      // Anchored Popover with 4-edge placement + automatic edge flip + 10pt beak clearance
+      const double gap = (node->popup_style == 1) ? 10.0 : 8.0;
       switch (node->popup_edge) {
         case 0: // top arrow -> bubble below anchor
+          actual_edge = 0;
           x = ax + (aw - pw) * 0.5;
           y = ay + ah + gap;
-          if (y + ph + margin > rh && ay - gap - ph >= margin) y = ay - gap - ph;
+          if (y + ph + margin > rh && ay - gap - ph >= margin) {
+            y = ay - gap - ph;
+            actual_edge = 1;
+          }
           break;
         case 1: // bottom arrow -> bubble above anchor
+          actual_edge = 1;
           x = ax + (aw - pw) * 0.5;
           y = ay - gap - ph;
-          if (y < margin && ay + ah + gap + ph + margin <= rh) y = ay + ah + gap;
+          if (y < margin && ay + ah + gap + ph + margin <= rh) {
+            y = ay + ah + gap;
+            actual_edge = 0;
+          }
           break;
         case 2: // leading arrow -> bubble right of anchor
+          actual_edge = 2;
           x = ax + aw + gap;
           y = ay + (ah - ph) * 0.5;
-          if (x + pw + margin > rw && ax - gap - pw >= margin) x = ax - gap - pw;
+          if (x + pw + margin > rw && ax - gap - pw >= margin) {
+            x = ax - gap - pw;
+            actual_edge = 3;
+          }
           break;
         case 3: // trailing arrow -> bubble left of anchor
+          actual_edge = 3;
           x = ax - gap - pw;
           y = ay + (ah - ph) * 0.5;
-          if (x < margin && ax + aw + gap + pw + margin <= rw) x = ax + aw + gap;
+          if (x < margin && ax + aw + gap + pw + margin <= rw) {
+            x = ax + aw + gap;
+            actual_edge = 2;
+          }
           break;
       }
     }
-    x = std::max(margin, std::min(x, std::max(margin, rw - pw - margin)));
-    y = std::max(margin, std::min(y, std::max(margin, rh - ph - margin)));
+    const double min_x = (node->popup_style == 1 && actual_edge == 2) ? (margin + 10.0) : margin;
+    const double max_x = std::max(min_x, rw - pw - ((node->popup_style == 1 && actual_edge == 3) ? (margin + 10.0) : margin));
+    const double min_y = (node->popup_style == 1 && actual_edge == 0) ? (margin + 10.0) : margin;
+    const double max_y = std::max(min_y, rh - ph - ((node->popup_style == 1 && actual_edge == 1) ? (margin + 10.0) : margin));
+    x = std::max(min_x, std::min(x, max_x));
+    y = std::max(min_y, std::min(y, max_y));
     popup_fe.HorizontalAlignment(mux::HorizontalAlignment::Left);
     popup_fe.VerticalAlignment(mux::VerticalAlignment::Top);
     popup_fe.Margin(mux::ThicknessHelper::FromLengths(x, y, 0.0, 0.0));
+
+    if (node->popup_style == 1) {
+      const double tip_pos = (actual_edge == 0 || actual_edge == 1)
+          ? ((ax + aw * 0.5) - x)
+          : ((ay + ah * 0.5) - y);
+      UpdatePopoverArrow(host, node, actual_edge, pw, ph, tip_pos);
+    } else if (node->popover_arrow_canvas) {
+      node->popover_arrow_canvas.Visibility(mux::Visibility::Collapsed);
+    }
   } catch (...) {
   }
 }
@@ -2965,6 +3227,15 @@ void WirePointerInteractions(SuiWinUIHost *host, NodeRecord *node, const SuiWinU
       }
     });
   }
+  if (props->has_double_tap_action && !node->has_double_tap_wired) {
+    node->has_double_tap_wired = true;
+    if (target == node->control) node->control_has_adhoc_events = true;
+    target.DoubleTapped([host, alive, id](wf::IInspectable const &, muxi::DoubleTappedRoutedEventArgs const &args) {
+      if (!alive || !*alive || !host->callbacks.on_double_tap || !host->FindNode(id)) return;
+      args.Handled(true);
+      host->callbacks.on_double_tap(host->context, id);
+    });
+  }
   if (props->has_hover_action && !node->has_hover_wired) {
     node->has_hover_wired = true;
     if (target == node->control) node->control_has_adhoc_events = true;
@@ -3003,7 +3274,9 @@ void WirePointerInteractions(SuiWinUIHost *host, NodeRecord *node, const SuiWinU
       n->drag_active = true;
       n->drag_start_x = cur.Position().X;
       n->drag_start_y = cur.Position().Y;
-      args.Handled(true);
+      if (!n->has_double_tap_wired) {
+        args.Handled(true);
+      }
       host->callbacks.on_drag(
           host->context, id, 0, n->drag_start_x, n->drag_start_y, n->drag_start_x, n->drag_start_y);
     });
@@ -5207,7 +5480,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         bg_brush = BuildLinearGradientBrush(host, props);
       } else if (props->has_background) {
         if (node->kind == SUI_WINUI_NODE_SHAPE && ((props->background_argb >> 24) == 0) &&
-            !props->has_tap_action && !props->has_hover_action) {
+            !props->has_tap_action && !props->has_hover_action &&
+            !props->has_drag_action && !props->has_secondary_action &&
+            !props->has_double_tap_action) {
           bg_brush = nullptr;
         } else {
           bg_brush = GetSolidBrush(host, props->background_argb);
@@ -5432,6 +5707,12 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           safe_mar(props->margin_trailing), safe_mar(props->margin_bottom));
       if (chrome) {
         chrome.Padding(pad);
+        if (auto inner_grid = node->control.try_as<muxc::Grid>()) {
+          auto gp = inner_grid.Padding();
+          if (gp.Left != 0.0 || gp.Top != 0.0 || gp.Right != 0.0 || gp.Bottom != 0.0) {
+            inner_grid.Padding(mux::ThicknessHelper::FromUniformLength(0.0));
+          }
+        }
       } else if (auto grid = node->control.try_as<muxc::Grid>()) {
         grid.Padding(pad);
       } else if (auto ctrl = node->control.try_as<muxc::Control>()) {
@@ -5580,6 +5861,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
             if (node->Outer() == node->control) node->control_has_adhoc_events = true;
             auto alive = host->alive;
             outer_fe.SizeChanged([host, alive, id](wf::IInspectable const &, mux::SizeChangedEventArgs const &) {
+              if (!alive || !*alive) return;
+              if (auto *n = host->FindNode(id)) ScheduleNodeSizeReport(host, id, n);
+            });
+            outer_fe.LayoutUpdated([host, alive, id](wf::IInspectable const &, wf::IInspectable const &) {
               if (!alive || !*alive) return;
               if (auto *n = host->FindNode(id)) ScheduleNodeSizeReport(host, id, n);
             });

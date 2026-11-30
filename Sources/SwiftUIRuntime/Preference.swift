@@ -197,6 +197,22 @@ extension View {
   }
 
 }
+@discardableResult
+func markHasPreferences(_ node: inout Element) -> Bool {
+  var has =
+    !node.preferences.isEmpty
+    || !node.anchorPreferences.isEmpty
+    || node.preferenceAction != nil
+    || !node.preferenceTransforms.isEmpty
+  for i in node.children.indices {
+    if markHasPreferences(&node.children[i]) {
+      has = true
+    }
+  }
+  node.hasPreferences = has
+  return has
+}
+
 func resolvePreferences(_ node: Element) -> [ObjectIdentifier: PreferenceValue] {
   if !node.hasPreferences { return [:] }
   var result = node.preferences

@@ -331,7 +331,10 @@ extension Button: _PrimitiveView {
     if role == .cancel { styled.props.keyboardShortcut = .cancelAction }
     return styled
     #else
-    if !renderedLabel.hasOnlyTextContent || resolvedTitle.isEmpty {
+    if !EnvironmentValues.current.usesNativeDefaultButton
+      || !renderedLabel.hasOnlyTextContent
+      || resolvedTitle.isEmpty
+    {
       var styled = _render(
         StyledButton(button: self, style: DefaultButtonStyle()),
         path: path.appending(index: 1)

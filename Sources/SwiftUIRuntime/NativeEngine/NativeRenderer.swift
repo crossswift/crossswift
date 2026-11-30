@@ -28,6 +28,8 @@ public final class NativeRenderer {
   private var appliedColorScheme: ColorScheme?
   private var viewportSize: Size?
   private var measuredGeometrySizes: [AnyHashable: Size] = [:]
+  private var measuredGeometryFrames: [AnyHashable: CGRect] = [:]
+  private var activeDragExceeded: Set<NativeNodeID> = []
   private var previousNormalized: Element?
   private var previousResolved: Element?
   private var previousResolvedScheme: ColorScheme?
@@ -82,6 +84,9 @@ public final class NativeRenderer {
     backend.onTap = { [weak self] id in
       self?.dispatchTap(id)
     }
+    backend.onDoubleTap = { [weak self] id in
+      self?.dispatchDoubleTap(id)
+    }
     backend.onLinkTap = { [weak self] id, linkIndex in
       self?.dispatchLinkTap(id, linkIndex: linkIndex)
     }
@@ -96,6 +101,9 @@ public final class NativeRenderer {
     }
     backend.onNodeSizeChanged = { [weak self] id, size in
       self?.dispatchNodeSizeChanged(id, size: size)
+    }
+    backend.onNodeFrameChanged = { [weak self] id, frame in
+      self?.dispatchNodeFrameChanged(id, frame: frame)
     }
     backend.onTextChanged = { [weak self] id, text in
       self?.dispatchTextChanged(id, text: text)
@@ -134,11 +142,13 @@ public final class NativeRenderer {
     evaluations.onObservableChange = nil
     session.onSlotInvalidated = nil
     backend.onTap = nil
+    backend.onDoubleTap = nil
     backend.onLinkTap = nil
     backend.onHover = nil
     backend.onSecondaryTap = nil
     backend.onDrag = nil
     backend.onNodeSizeChanged = nil
+    backend.onNodeFrameChanged = nil
     backend.onTextChanged = nil
     backend.onBoolChanged = nil
     backend.onDoubleChanged = nil
@@ -155,6 +165,8 @@ public final class NativeRenderer {
       backend.apply(removals)
     }
     measuredGeometrySizes.removeAll()
+    measuredGeometryFrames.removeAll()
+    activeDragExceeded.removeAll()
     previousNormalized = nil
     previousResolved = nil
     previousResolvedScheme = nil
@@ -226,6 +238,11 @@ public final class NativeRenderer {
     }
   }
 
+  public func dispatchDoubleTap(_ id: NativeNodeID) {
+    guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
+    node.handlers.doubleTapAction?()
+  }
+
   public func dispatchLinkTap(_ id: NativeNodeID, linkIndex: Int) {
     guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
     performInteractiveAction {
@@ -247,10 +264,32 @@ public final class NativeRenderer {
 
   public func dispatchDrag(_ id: NativeNodeID, phase: Int, start: Point, current: Point) {
     guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
+    let dx = current.x - start.x
+    let dy = current.y - start.y
+    let minDistance = max(0.0, node.handlers.dragMinimumDistance)
+    if phase == 0 {
+      activeDragExceeded.remove(id)
+      if minDistance > 0 {
+        return
+      }
+      activeDragExceeded.insert(id)
+    } else if phase == 1 {
+      if !activeDragExceeded.contains(id) {
+        if hypot(dx, dy) < minDistance {
+          return
+        }
+        activeDragExceeded.insert(id)
+      }
+    } else {
+      let wasActive = activeDragExceeded.remove(id) != nil
+      if !wasActive && minDistance > 0 {
+        return
+      }
+    }
     let value = DragGesture.Value(
       location: CGPoint(x: current.x, y: current.y),
       startLocation: CGPoint(x: start.x, y: start.y),
-      translation: CGSize(width: current.x - start.x, height: current.y - start.y),
+      translation: CGSize(width: dx, height: dy),
       time: Date()
     )
     node.handlers.dragAction?(value, phase == 2)
@@ -267,6 +306,28 @@ public final class NativeRenderer {
       return
     }
     measuredGeometrySizes[geoKey] = size
+    if let existing = measuredGeometryFrames[geoKey] {
+      measuredGeometryFrames[geoKey] = CGRect(
+        x: existing.minX, y: existing.minY, width: size.width, height: size.height)
+    } else {
+      measuredGeometryFrames[geoKey] = CGRect(x: 0, y: 0, width: size.width, height: size.height)
+    }
+    scheduleRender()
+  }
+
+  public func dispatchNodeFrameChanged(_ id: NativeNodeID, frame: CGRect) {
+    guard frame.width > 1, frame.height > 1,
+      let node = session.node(for: id),
+      let geoKey = node.geometryKey
+    else { return }
+    if let prev = measuredGeometryFrames[geoKey],
+      abs(prev.minX - frame.minX) <= 1.0 && abs(prev.minY - frame.minY) <= 1.0
+        && abs(prev.width - frame.width) <= 1.0 && abs(prev.height - frame.height) <= 1.0
+    {
+      return
+    }
+    measuredGeometryFrames[geoKey] = frame
+    measuredGeometrySizes[geoKey] = Size(width: Double(frame.width), height: Double(frame.height))
     scheduleRender()
   }
 
@@ -466,11 +527,6 @@ public final class NativeRenderer {
       let savedActiveRoot = LifecycleRegistry.shared.activeRoot
       LifecycleRegistry.shared.activeRoot = ObjectIdentifier(rootPath)
       var raw = evaluations.evaluateRoot { _render(root, path: rootPath) }
-      LifecycleRegistry.shared.activeRoot = savedActiveRoot
-      StateRegistry.shared.withCommittedLiveSet(root: rootPath) {
-        LifecycleRegistry.shared.commit(root: rootPath)
-      }
-      StateRegistry.shared.end(root: rootPath)
       stats.evaluateMs = (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
       let coalesceStart = Date.timeIntervalSinceReferenceDate
@@ -480,6 +536,9 @@ public final class NativeRenderer {
       resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
       previousResolved = raw
       previousResolvedScheme = env.colorScheme
+      if markHasPreferences(&raw) {
+        _ = resolvePreferences(raw)
+      }
       let proposed = viewportSize.map {
         NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
       }
@@ -489,9 +548,15 @@ public final class NativeRenderer {
         proposedSize: proposed,
         colorScheme: rootScheme,
         measuredGeometrySizes: measuredGeometrySizes,
+        measuredGeometryFrames: measuredGeometryFrames,
         cache: coalesceCache,
         usesNativeMenuPicker: env.usesNativeMenuPicker
       )
+      LifecycleRegistry.shared.activeRoot = savedActiveRoot
+      StateRegistry.shared.withCommittedLiveSet(root: rootPath) {
+        LifecycleRegistry.shared.commit(root: rootPath)
+      }
+      StateRegistry.shared.end(root: rootPath)
       let coalesced = coalescedResult.root
       stats.coalesceMs = (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
