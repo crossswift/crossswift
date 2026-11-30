@@ -4,25 +4,29 @@ import SwiftUIRuntime
 
 private func encodeARGB(_ color: Color) -> UInt32 { color.argb }
 
-private struct EncodedVectorLayer: Encodable {
+private struct EncodedVectorLayer: Equatable, Encodable {
   let commands: [Double]
   let fill: UInt32?
   let stroke: UInt32?
   let strokeWidth: Double
 }
 
-private struct EncodedAlertAction: Encodable {
+private struct EncodedAlertAction: Equatable, Encodable {
   let title: String
   let role: String
   let enabled: Bool
 }
 
-private struct SnapshotEnvelope: Encodable {
-  let nodes: [RenderNode]
+private struct SnapshotDeltaEnvelope: Encodable {
+  let mode: SnapshotDeltaMode
+  let order: [String]?
+  let upserts: [String: RenderNode]?
+  let childOrders: [String: [String]]?
+  let removes: [String]?
   let hasActiveAnimations: Bool
 }
 
-private struct RenderNode: Encodable {
+private struct RenderNode: Equatable, Encodable {
   let id: Int
   let kind: String
   let button: Bool
@@ -66,7 +70,6 @@ private struct RenderNode: Encodable {
   let scrollOffsetY: Double
   let contentWidth: Double
   let contentHeight: Double
-  let children: [RenderNode]?
   // Gradient properties
   let gradientKind: String?
   let gradientColors: [UInt32]?
@@ -92,13 +95,101 @@ private struct RenderNode: Encodable {
   let isIndeterminate: Bool
   let alertActions: [EncodedAlertAction]?
 
+  private enum CodingKeys: String, CodingKey {
+    case id, kind, button, text, placeholder, secure, multiline, imagePath
+    case vectorBounds, vectorLayers, x, y, width, height
+    case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
+    case enabled, opacity, blurRadius, rotation, scaleX, scaleY
+    case clipCommands, shadowColor, shadowRadius, shadowX, shadowY
+    case foreground, background, borderColor, borderWidth, cornerRadius
+    case accessibilityLabel, accessibilityHidden, draggable
+    case scrollVertical, scrollHorizontal, scrollOffsetX, scrollOffsetY
+    case contentWidth, contentHeight
+    case gradientKind, gradientColors, gradientStops
+    case gradientStartX, gradientStartY, gradientEndX, gradientEndY
+    case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
+    case items, itemIcons, title, subtitle, styleName, tint
+    case canGoBack, isIndeterminate, alertActions
+  }
+
+  /// Compact encoding omits default/zero/false/empty values to shrink JNI JSON payloads.
+  func encode(to encoder: Encoder) throws {
+    var c = encoder.container(keyedBy: CodingKeys.self)
+    try c.encode(id, forKey: .id)
+    try c.encode(kind, forKey: .kind)
+    if button { try c.encode(true, forKey: .button) }
+    if !text.isEmpty { try c.encode(text, forKey: .text) }
+    try c.encodeIfPresent(placeholder, forKey: .placeholder)
+    if secure { try c.encode(true, forKey: .secure) }
+    if multiline { try c.encode(true, forKey: .multiline) }
+    try c.encodeIfPresent(imagePath, forKey: .imagePath)
+    try c.encodeIfPresent(vectorBounds, forKey: .vectorBounds)
+    try c.encodeIfPresent(vectorLayers, forKey: .vectorLayers)
+    if x != 0 { try c.encode(x, forKey: .x) }
+    if y != 0 { try c.encode(y, forKey: .y) }
+    if width != 0 { try c.encode(width, forKey: .width) }
+    if height != 0 { try c.encode(height, forKey: .height) }
+    if fontSize != 14.0 { try c.encode(fontSize, forKey: .fontSize) }
+    if fontFamily != "Segoe UI" { try c.encode(fontFamily, forKey: .fontFamily) }
+    if fontWeight != 400 { try c.encode(fontWeight, forKey: .fontWeight) }
+    if alignment != "leading" { try c.encode(alignment, forKey: .alignment) }
+    if lineSpacing != 0 { try c.encode(lineSpacing, forKey: .lineSpacing) }
+    try c.encodeIfPresent(lineLimit, forKey: .lineLimit)
+    if !enabled { try c.encode(false, forKey: .enabled) }
+    if opacity != 1 { try c.encode(opacity, forKey: .opacity) }
+    if blurRadius != 0 { try c.encode(blurRadius, forKey: .blurRadius) }
+    if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
+    if scaleX != 1 { try c.encode(scaleX, forKey: .scaleX) }
+    if scaleY != 1 { try c.encode(scaleY, forKey: .scaleY) }
+    try c.encodeIfPresent(clipCommands, forKey: .clipCommands)
+    try c.encodeIfPresent(shadowColor, forKey: .shadowColor)
+    if shadowRadius != 0 { try c.encode(shadowRadius, forKey: .shadowRadius) }
+    if shadowX != 0 { try c.encode(shadowX, forKey: .shadowX) }
+    if shadowY != 0 { try c.encode(shadowY, forKey: .shadowY) }
+    try c.encodeIfPresent(foreground, forKey: .foreground)
+    try c.encodeIfPresent(background, forKey: .background)
+    try c.encodeIfPresent(borderColor, forKey: .borderColor)
+    if borderWidth != 0 { try c.encode(borderWidth, forKey: .borderWidth) }
+    if cornerRadius != 0 { try c.encode(cornerRadius, forKey: .cornerRadius) }
+    if !accessibilityLabel.isEmpty { try c.encode(accessibilityLabel, forKey: .accessibilityLabel) }
+    if accessibilityHidden { try c.encode(true, forKey: .accessibilityHidden) }
+    if draggable { try c.encode(true, forKey: .draggable) }
+    if scrollVertical { try c.encode(true, forKey: .scrollVertical) }
+    if scrollHorizontal { try c.encode(true, forKey: .scrollHorizontal) }
+    if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
+    if scrollOffsetY != 0 { try c.encode(scrollOffsetY, forKey: .scrollOffsetY) }
+    if contentWidth != 0 { try c.encode(contentWidth, forKey: .contentWidth) }
+    if contentHeight != 0 { try c.encode(contentHeight, forKey: .contentHeight) }
+    try c.encodeIfPresent(gradientKind, forKey: .gradientKind)
+    try c.encodeIfPresent(gradientColors, forKey: .gradientColors)
+    try c.encodeIfPresent(gradientStops, forKey: .gradientStops)
+    if gradientStartX != 0 { try c.encode(gradientStartX, forKey: .gradientStartX) }
+    if gradientStartY != 0 { try c.encode(gradientStartY, forKey: .gradientStartY) }
+    if gradientEndX != 0 { try c.encode(gradientEndX, forKey: .gradientEndX) }
+    if gradientEndY != 1 { try c.encode(gradientEndY, forKey: .gradientEndY) }
+    if boolValue { try c.encode(true, forKey: .boolValue) }
+    if doubleValue != 0 { try c.encode(doubleValue, forKey: .doubleValue) }
+    if minValue != 0 { try c.encode(minValue, forKey: .minValue) }
+    if maxValue != 1 { try c.encode(maxValue, forKey: .maxValue) }
+    if stepValue != 0 { try c.encode(stepValue, forKey: .stepValue) }
+    if intValue != 0 { try c.encode(intValue, forKey: .intValue) }
+    try c.encodeIfPresent(items, forKey: .items)
+    try c.encodeIfPresent(itemIcons, forKey: .itemIcons)
+    try c.encodeIfPresent(title, forKey: .title)
+    try c.encodeIfPresent(subtitle, forKey: .subtitle)
+    try c.encodeIfPresent(styleName, forKey: .styleName)
+    try c.encodeIfPresent(tint, forKey: .tint)
+    if canGoBack { try c.encode(true, forKey: .canGoBack) }
+    if isIndeterminate { try c.encode(true, forKey: .isIndeterminate) }
+    try c.encodeIfPresent(alertActions, forKey: .alertActions)
+  }
+
   init(
     _ element: Element,
     originX: Double,
     originY: Double,
     inheritedEnabled: Bool = true,
     kindOverride: String? = nil,
-    children: [RenderNode]? = nil,
     contentWidth: Double = 0,
     contentHeight: Double = 0
   ) {
@@ -259,7 +350,6 @@ private struct RenderNode: Encodable {
     scrollOffsetY = resolvedKind == "scroll" ? props.scrollOffset.y : 0
     self.contentWidth = contentWidth
     self.contentHeight = contentHeight
-    self.children = children
 
     gradientKind = resolvedGradKind
     gradientColors = resolvedGradColors
@@ -299,7 +389,8 @@ private final class AndroidBackend: RenderBackend {
   var animationTickHandler: (() -> Bool)?
   var environment = EnvironmentValues()
   let needsRenderCommands = false
-  private(set) var nodes: [RenderNode] = []
+  private(set) var rootOrder: [String] = []
+  private(set) var items: [SnapshotTreeItem<String, RenderNode>] = []
   var isInSynchronousUpdate = false
   var pendingAsyncRender: (() -> Void)?
   var onScheduleAsyncRender: (() -> Void)?
@@ -316,8 +407,31 @@ private final class AndroidBackend: RenderBackend {
   func perform(_ commands: [RenderCommand]) {}
 
   func didRender(_ root: Element) {
-    nodes.removeAll(keepingCapacity: true)
-    collect(root, originX: 0, originY: 0, inheritedEnabled: true, into: &nodes)
+    rootOrder.removeAll(keepingCapacity: true)
+    items.removeAll(keepingCapacity: true)
+    var seenCounts: [String: Int] = [:]
+    collect(
+      root,
+      originX: 0,
+      originY: 0,
+      inheritedEnabled: true,
+      seenCounts: &seenCounts,
+      orderOut: &rootOrder
+    )
+  }
+
+  private func emitNode(
+    _ node: RenderNode,
+    childKeys: [String] = [],
+    seenCounts: inout [String: Int],
+    orderOut: inout [String]
+  ) {
+    let base = "\(node.kind):\(node.id)"
+    let dup = seenCounts[base, default: 0]
+    seenCounts[base] = dup + 1
+    let key = dup == 0 ? base : "\(base)#\(dup)"
+    orderOut.append(key)
+    items.append(SnapshotTreeItem(key: key, payload: node, childKeys: childKeys))
   }
 
   private func collect(
@@ -325,7 +439,8 @@ private final class AndroidBackend: RenderBackend {
     originX: Double,
     originY: Double,
     inheritedEnabled: Bool,
-    into out: inout [RenderNode]
+    seenCounts: inout [String: Int],
+    orderOut: inout [String]
   ) {
     guard element.props.visible else { return }
     let effectiveEnabled = inheritedEnabled && element.props.enabled && (element.props.disabledOverride.map { !$0 } ?? true)
@@ -334,25 +449,38 @@ private final class AndroidBackend: RenderBackend {
     // Semantic dual-style controls render natively in Compose (Material 3 or iOS-like)
     if let sem = element.props.semanticControl {
       if sem.kind == "sheet" || sem.kind == "navStack" || sem.kind == "listItem" {
-        var childNodes: [RenderNode] = []
+        var childKeys: [String] = []
         element.children.forEach {
-          collect($0, originX: element.frame.minX, originY: element.frame.minY, inheritedEnabled: effectiveEnabled, into: &childNodes)
+          collect(
+            $0,
+            originX: element.frame.minX,
+            originY: element.frame.minY,
+            inheritedEnabled: effectiveEnabled,
+            seenCounts: &seenCounts,
+            orderOut: &childKeys
+          )
         }
-        out.append(
+        emitNode(
           RenderNode(
             element,
             originX: originX,
             originY: originY,
             inheritedEnabled: effectiveEnabled,
-            children: childNodes,
             contentWidth: element.frame.width,
             contentHeight: element.frame.height
-          )
+          ),
+          childKeys: childKeys,
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
         )
         return
       }
       if sem.kind == "alert" || hasSize {
-        out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled))
+        emitNode(
+          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled),
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
       }
       return
     }
@@ -360,100 +488,154 @@ private final class AndroidBackend: RenderBackend {
     switch element.kind {
     case .text, .button, .image, .shape, .path, .textField, .gradient:
       if hasSize {
-        out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled))
+        emitNode(
+          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled),
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
         if element.kind != .button && element.kind != .textField && element.handlesPointerInput {
           let hitKind = element.action != nil ? "hitArea" : "dragArea"
-          out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind))
+          emitNode(
+            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
         }
       }
     case .styledButton:
-      element.children.forEach { collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out) }
+      element.children.forEach {
+        collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+      }
       if hasSize {
-        out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea"))
+        emitNode(
+          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea"),
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
       }
     case .scroll:
       guard hasSize else { return }
-      var childNodes: [RenderNode] = []
+      var childKeys: [String] = []
       var maxRight = element.frame.width
       var maxBottom = element.frame.height
       for child in element.children {
         maxRight = max(maxRight, child.frame.maxX - element.frame.minX)
         maxBottom = max(maxBottom, child.frame.maxY - element.frame.minY)
-        collect(child, originX: element.frame.minX, originY: element.frame.minY, inheritedEnabled: effectiveEnabled, into: &childNodes)
+        collect(
+          child,
+          originX: element.frame.minX,
+          originY: element.frame.minY,
+          inheritedEnabled: effectiveEnabled,
+          seenCounts: &seenCounts,
+          orderOut: &childKeys
+        )
       }
       if element.props.background != nil || element.props.borderWidth > 0 {
-        out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "shape"))
+        emitNode(
+          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "shape"),
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
       }
-      out.append(
+      emitNode(
         RenderNode(
           element,
           originX: originX,
           originY: originY,
           inheritedEnabled: effectiveEnabled,
           kindOverride: "scroll",
-          children: childNodes,
           contentWidth: maxRight,
           contentHeight: maxBottom
-        )
+        ),
+        childKeys: childKeys,
+        seenCounts: &seenCounts,
+        orderOut: &orderOut
       )
     case .layer:
       if element.children.count >= 2 {
         let base = element.children[0]
         let layer = element.children[1]
         if element.props.layerBehind {
-          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out)
-          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out)
+          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
         } else {
-          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out)
-          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out)
+          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
         }
       } else {
-        element.children.forEach { collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out) }
+        element.children.forEach {
+          collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+        }
       }
       if hasSize && element.handlesPointerInput {
         let hitKind = element.action != nil ? "hitArea" : "dragArea"
-        out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind))
+        emitNode(
+          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
       }
     case .fragment, .container, .padding, .frame, .grid, .zStack, .geometry, .customLayout:
       if hasSize && element.props.clipped {
-        var childNodes: [RenderNode] = []
+        var childKeys: [String] = []
         if element.props.background != nil || element.props.borderWidth > 0 {
-          childNodes.append(
+          emitNode(
             RenderNode(
               element,
               originX: element.frame.minX,
               originY: element.frame.minY,
               inheritedEnabled: effectiveEnabled,
               kindOverride: "shape"
-            )
+            ),
+            seenCounts: &seenCounts,
+            orderOut: &childKeys
           )
         }
         element.children.forEach {
-          collect($0, originX: element.frame.minX, originY: element.frame.minY, inheritedEnabled: effectiveEnabled, into: &childNodes)
+          collect(
+            $0,
+            originX: element.frame.minX,
+            originY: element.frame.minY,
+            inheritedEnabled: effectiveEnabled,
+            seenCounts: &seenCounts,
+            orderOut: &childKeys
+          )
         }
-        out.append(
+        emitNode(
           RenderNode(
             element,
             originX: originX,
             originY: originY,
             inheritedEnabled: effectiveEnabled,
-            kindOverride: "clip",
-            children: childNodes
-          )
+            kindOverride: "clip"
+          ),
+          childKeys: childKeys,
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
         )
       } else {
         if hasSize && (element.props.background != nil || element.props.borderWidth > 0) {
-          out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "shape"))
+          emitNode(
+            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "shape"),
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
         }
-        element.children.forEach { collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out) }
+        element.children.forEach {
+          collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+        }
       }
       if hasSize && element.handlesPointerInput {
         let hitKind = element.action != nil ? "hitArea" : "dragArea"
-        out.append(RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind))
+        emitNode(
+          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
       }
     case .presentation:
       if let base = element.children.first {
-        collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, into: &out)
+        collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
       }
     default:
       break
@@ -506,6 +688,9 @@ public final class AndroidHost {
   private let renderer: Renderer
   private let backend: AndroidBackend
   private let textMeasurer: TextMeasurer
+  private let deltaTracker = SnapshotDeltaTracker<String, RenderNode>()
+  private let jsonEncoder = JSONEncoder()
+  private var lastHasActiveAnimations = false
   private var bridge: OpaquePointer?
 
   private init(root: AnyView) {
@@ -582,8 +767,53 @@ public final class AndroidHost {
       pending()
     }
     let hasAnimations = renderer.hasActiveAnimations || (renderer.tree?.hasLayoutAnimation ?? false)
-    let envelope = SnapshotEnvelope(nodes: backend.nodes, hasActiveAnimations: hasAnimations)
-    guard let data = try? JSONEncoder().encode(envelope) else { return nil }
+    let delta = deltaTracker.diff(rootOrder: backend.rootOrder, items: backend.items)
+    if delta.mode == .noop && !hasAnimations && !lastHasActiveAnimations {
+      return nil
+    }
+    lastHasActiveAnimations = hasAnimations
+
+    let envelope: SnapshotDeltaEnvelope
+    switch delta.mode {
+    case .noop:
+      envelope = SnapshotDeltaEnvelope(
+        mode: .noop,
+        order: nil,
+        upserts: nil,
+        childOrders: nil,
+        removes: nil,
+        hasActiveAnimations: hasAnimations
+      )
+    case .full:
+      let upserts = Dictionary(uniqueKeysWithValues: delta.upserts)
+      let childOrders = delta.childOrders.isEmpty
+        ? nil
+        : Dictionary(uniqueKeysWithValues: delta.childOrders)
+      envelope = SnapshotDeltaEnvelope(
+        mode: .full,
+        order: delta.rootOrder,
+        upserts: upserts,
+        childOrders: childOrders,
+        removes: nil,
+        hasActiveAnimations: hasAnimations
+      )
+    case .delta:
+      let upserts = delta.upserts.isEmpty
+        ? nil
+        : Dictionary(uniqueKeysWithValues: delta.upserts)
+      let childOrders = delta.childOrders.isEmpty
+        ? nil
+        : Dictionary(uniqueKeysWithValues: delta.childOrders)
+      envelope = SnapshotDeltaEnvelope(
+        mode: .delta,
+        order: delta.rootOrderChanged ? delta.rootOrder : nil,
+        upserts: upserts,
+        childOrders: childOrders,
+        removes: delta.removes.isEmpty ? nil : delta.removes,
+        hasActiveAnimations: hasAnimations
+      )
+    }
+    guard let data = try? jsonEncoder.encode(envelope) else { return nil }
     return javaString(String(decoding: data, as: UTF8.self), in: env)
   }
 

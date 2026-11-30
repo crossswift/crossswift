@@ -196,6 +196,7 @@ public enum HarmonyBuilder {
           pixelsPerPoint: pixelsPerPoint,
           surfaceId: sid
         )
+        backend.usesExternalFrameDriver = true
         backend.environment.colorScheme = _harmonyIsDark ? .dark : .light
         let session = HarmonySurfaceSession(
           backend: backend,
@@ -318,6 +319,8 @@ public enum HarmonyBuilder {
           if let code = Int(payload) {
             _ = renderer.input(id: nodeID, event: 6, value: code)
           }
+        case 18:
+          _ = _harmonySessions[sid]?.backend.tickAnimation()
         default: break
         }
       }
@@ -407,6 +410,7 @@ public enum HarmonyBuilder {
         rootView = AnyView(EmptyView())
       }
       let backend = HarmonyBackend(context: context, update: update, pixelsPerPoint: pixelsPerPoint)
+      backend.usesExternalFrameDriver = true
       let renderer = Renderer(
         backend: backend,
         root: rootView,
@@ -485,6 +489,8 @@ public enum HarmonyBuilder {
         if let code = Int(payload) {
           _ = renderer.input(id: nodeID, event: 6, value: code)
         }
+      case 18:
+        _ = _harmonyAppBackend?.tickAnimation()
       default: break
       }
     }

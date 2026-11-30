@@ -33,6 +33,8 @@ final class WebBackend: RenderBackend {
   let host: JSObject
   private let measureContext: JSObject
   private let textMeasureCache = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 1024)
+  let styleDeduplicator = CSSStyleDeduplicator()
+  private var styleElement: JSObject?
   private var lastMeasureFontCSS: String?
   private var renderScheduled = false
   private var animationScheduled = false
@@ -45,17 +47,44 @@ final class WebBackend: RenderBackend {
   private var colorSchemeMediaQuery: JSObject?
   private var syncingScrollID: NodeID?
   private var isDisconnected = false
+  private var renderPass: UInt64 = 0
+  private var rootChildIDs: [NodeID] = []
 
   struct Node {
     let dom: JSObject
+    let style: JSObject
     let drawing: JSObject?
     let content: JSObject?
+    let contentStyle: JSObject?
+    var vectorSVG: JSObject?
+    var childIDs: [NodeID] = []
+    var lastSeenPass: UInt64 = 0
+    var styleClass: String = "cs-n"
     var props: NodeProps?
     var frame: Rect?
+    var origin: Point?
+    var parentOpacity: Double?
     var relativeOpacity: Double?
     var clipPath: String?
     var drawingPath: String?
     var acceptsPointer: Bool?
+    var contentSize: Size?
+    var textContent: String?
+    var inert: Bool?
+    var disabled: Bool?
+    var tabIndex: Int?
+    var ariaHidden: Bool = false
+    var ariaLabel: String = ""
+    var ariaDescription: String = ""
+    var title: String = ""
+    var role: String = ""
+    var inputType: String?
+    var placeholder: String?
+    var imageAlt: String?
+    var imageObjectFit: String?
+    var imageSrc: String?
+    var imageDisplay: String?
+    var vectorKey: String?
   }
 
   private struct EventListenerRegistration {
@@ -283,6 +312,13 @@ final class WebBackend: RenderBackend {
     animationTickHandler = nil
 
     nodes.removeAll()
+    rootChildIDs.removeAll()
+    renderPass = 0
+    styleDeduplicator.reset()
+    if let sheet = styleElement {
+      _ = sheet.remove!()
+      styleElement = nil
+    }
     pressedButton = nil
     trackingPointer = nil
     composing = nil
@@ -448,19 +484,65 @@ final class WebBackend: RenderBackend {
     return NodeID(rawValue: id)
   }
 
+  private func ensureStyleSheet() -> JSObject {
+    if let existing = styleElement { return existing }
+    let sheet = document.createElement!("style").object!
+    _ = sheet.setAttribute!("data-crossswift-styles", "1")
+    let baseCSS =
+      ".cs-n{position:absolute;box-sizing:border-box;isolation:isolate;}"
+      + ".cs-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;}"
+      + ".cs-sf{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;}"
+      + ".cs-img{display:block;width:100%;height:100%;}"
+      + ".cs-wrap{position:absolute;inset:0 auto auto 0;}"
+    _ = sheet.appendChild!(document.createTextNode!(baseCSS))
+    if let container = document.head.object ?? document.documentElement.object {
+      _ = container.appendChild!(sheet)
+    }
+    styleElement = sheet
+    return sheet
+  }
+
+  private func flushStyles() {
+    let pending = styleDeduplicator.drainPendingRules()
+    guard !pending.isEmpty else { return }
+    let sheet = ensureStyleSheet()
+    _ = sheet.appendChild!(document.createTextNode!("\n" + pending.joined(separator: "\n")))
+  }
+
+  private func markSubtreeVisited(_ id: NodeID) {
+    guard var node = nodes[id] else { return }
+    node.lastSeenPass = renderPass
+    let children = node.childIDs
+    nodes[id] = node
+    for childID in children {
+      markSubtreeVisited(childID)
+    }
+  }
+
   func didRender(_ root: Element) {
     guard !isDisconnected else { return }
-    var liveIDs: Set<NodeID> = []
-    func collect(_ element: Element) {
-      liveIDs.insert(element.id)
-      element.children.forEach(collect)
+    _ = ensureStyleSheet()
+    renderPass &+= 1
+    if renderPass == 0 { renderPass = 1 }
+
+    var focus: JSObject?
+    let expectedRoot = [root.id]
+    let rootOrderChanged = rootChildIDs != expectedRoot
+    reconcile(
+      root, parent: host, index: 0, needsMount: rootOrderChanged, origin: .zero, opacity: 1,
+      focus: &focus)
+    rootChildIDs = expectedRoot
+
+    var removedIDs: [NodeID] = []
+    for (id, node) in nodes where node.lastSeenPass != renderPass {
+      removedIDs.append(id)
     }
-    collect(root)
-    for id in nodes.keys where !liveIDs.contains(id) {
+    for id in removedIDs {
       if let node = nodes.removeValue(forKey: id) { _ = node.dom.remove!() }
     }
-    var focus: JSObject?
-    reconcile(root, parent: host, index: 0, origin: .zero, opacity: 1, focus: &focus)
+
+    flushStyles()
+
     if let focus, document.activeElement.object != focus {
       let options: JSObject = ["preventScroll": .boolean(true)]
       _ = focus.focus!(options)
@@ -481,8 +563,8 @@ final class WebBackend: RenderBackend {
   }
 
   private func reconcile(
-    _ element: Element, parent: JSObject, index: Int, origin: Point, opacity: Double,
-    focus: inout JSObject?
+    _ element: Element, parent: JSObject, index: Int, needsMount: Bool, origin: Point,
+    opacity: Double, focus: inout JSObject?
   ) {
     let id = element.id
     if element.kind == .textField, let old = nodes[id],
@@ -491,46 +573,67 @@ final class WebBackend: RenderBackend {
       _ = old.dom.remove!()
       nodes.removeValue(forKey: id)
     }
-    var node = nodes[id] ?? makeNode(element)
+    let isNew: Bool
+    var node: Node
+    if let existing = nodes[id] {
+      isNew = false
+      node = existing
+    } else {
+      isNew = true
+      node = makeNode(element)
+    }
     let dom = node.dom
-    let current = parent.children[index]
-    if current.object != dom { _ = parent.insertBefore!(dom, current.object?.jsValue ?? .null) }
+    if isNew || needsMount {
+      let current = parent.children[index]
+      if current.object != dom { _ = parent.insertBefore!(dom, current.object?.jsValue ?? .null) }
+    }
 
     let frame = Rect(
       x: element.frame.minX - origin.x, y: element.frame.minY - origin.y,
       width: element.frame.width, height: element.frame.height)
     let props = element.props
+
+    // O(1) clean subtree skip: when incremental layout reused this element verbatim
+    // and its parent coordinate/opacity context is unchanged, mark descendants live
+    // in Swift memory with zero Wasm<->JS calls.
+    if !isNew, element.reusesLayout, element.kind != .textField,
+      node.origin == origin, node.parentOpacity == opacity,
+      node.frame == frame, node.props == props
+    {
+      markSubtreeVisited(id)
+      return
+    }
+
     let relativeOpacity = opacity > 0 ? props.opacity / opacity : 0
-    let style = dom.style.object!
-    if node.frame != frame {
-      style.left = .string(px(frame.minX))
-      style.top = .string(px(frame.minY))
-      style.width = .string(px(max(0, frame.width)))
-      style.height = .string(px(max(0, frame.height)))
+    let nextClipPath: String? = element.clipPathBuilder.map { clip in
+      let rect = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+      return clip(rect).svgData
     }
-    if node.relativeOpacity != relativeOpacity { style.opacity = .string(String(relativeOpacity)) }
-    if node.props != props || node.frame?.size != frame.size {
-      updateStyle(node, for: element)
+    if node.frame != frame || node.relativeOpacity != relativeOpacity || node.clipPath != nextClipPath
+    {
+      var inlineCSS =
+        "left:\(frame.minX)px;top:\(frame.minY)px;width:\(max(0, frame.width))px;height:\(max(0, frame.height))px;"
+      if relativeOpacity != 1 {
+        inlineCSS += "opacity:\(relativeOpacity);"
+      }
+      if let clip = nextClipPath {
+        inlineCSS += "clip-path:path(\"\(clip)\");"
+      }
+      node.style.cssText = .string(inlineCSS)
+      node.clipPath = nextClipPath
     }
+
     let acceptsPointer =
       props.hitTesting
       && (element.handlesPointerInput || element.needsNativeFocus || element.kind == .textField
         || element.kind == .scroll)
-    if node.acceptsPointer != acceptsPointer {
-      style.pointerEvents = .string(acceptsPointer ? "auto" : "none")
+    if node.props != props || node.frame?.size != frame.size
+      || node.acceptsPointer != acceptsPointer
+    {
+      updateStyle(&node, for: element, acceptsPointer: acceptsPointer)
       node.acceptsPointer = acceptsPointer
     }
-    if let clip = element.clipPathBuilder {
-      let rect = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
-      let path = clip(rect).svgData
-      if node.clipPath != path {
-        style.clipPath = .string("path(\"\(path)\")")
-        node.clipPath = path
-      }
-    } else if node.clipPath != nil {
-      style.clipPath = .string("")
-      node.clipPath = nil
-    }
+
     if let drawing = node.drawing {
       let path = drawingPath(for: element)
       if node.drawingPath != path || node.props != props || node.frame?.size != frame.size {
@@ -553,12 +656,11 @@ final class WebBackend: RenderBackend {
       // the offset itself, so mount children at their unscrolled positions.
       childOrigin.x -= props.scrollOffset.x
       childOrigin.y -= props.scrollOffset.y
-      if let child = element.children.first, let contentStyle = node.content?.style.object {
-        contentStyle.width = .string(px(child.frame.width))
-        contentStyle.height = .string(px(child.frame.height))
-      } else if let contentStyle = node.content?.style.object {
-        contentStyle.width = .string("0px")
-        contentStyle.height = .string("0px")
+      let nextContentSize = element.children.first?.frame.size ?? .zero
+      if node.contentSize != nextContentSize, let contentStyle = node.contentStyle {
+        contentStyle.cssText = .string(
+          "width:\(nextContentSize.width)px;height:\(nextContentSize.height)px;")
+        node.contentSize = nextContentSize
       }
       if node.props?.scrollOffset != props.scrollOffset {
         let currentX = dom.scrollLeft.number ?? 0
@@ -577,14 +679,25 @@ final class WebBackend: RenderBackend {
     if children.contains(where: { $0.props.zIndex != 0 }) {
       children.sort { $0.props.zIndex < $1.props.zIndex }
     }
-    for (childIndex, child) in children.enumerated() {
-      reconcile(
-        child, parent: node.content ?? dom, index: childIndex, origin: childOrigin,
-        opacity: props.opacity, focus: &focus)
-    }
+    var expectedChildIDs: [NodeID] = []
+    expectedChildIDs.reserveCapacity(children.count)
+    for child in children { expectedChildIDs.append(child.id) }
+    let childOrderChanged = isNew || node.childIDs != expectedChildIDs
+    let childParent = node.content ?? dom
+
+    node.lastSeenPass = renderPass
+    node.childIDs = expectedChildIDs
     node.props = props
     node.frame = frame
+    node.origin = origin
+    node.parentOpacity = opacity
     node.relativeOpacity = relativeOpacity
     nodes[id] = node
+
+    for (childIndex, child) in children.enumerated() {
+      reconcile(
+        child, parent: childParent, index: childIndex, needsMount: childOrderChanged,
+        origin: childOrigin, opacity: props.opacity, focus: &focus)
+    }
   }
 }

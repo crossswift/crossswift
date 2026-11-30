@@ -1042,7 +1042,9 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(generated.contains("swift_configure_resources"))
     XCTAssertTrue(generated.contains("HarmonyHost.configureResources"))
     XCTAssertTrue(generated.contains("swift_set_color_scheme"))
+    XCTAssertTrue(generated.contains("usesExternalFrameDriver = true"))
     XCTAssertTrue(generated.contains("case 16:"))
+    XCTAssertTrue(generated.contains("case 18:"))
   }
 
   func testHarmonyStageProjectUsesFormalArkTSTemplateAndConfigurableSettings() throws {
@@ -1140,6 +1142,9 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(indexEts.contains("libsampleapp.so"))
     XCTAssertTrue(indexEts.contains("uiStyle: string = 'harmony'"))
     XCTAssertTrue(indexEts.contains("nativeApp.setColorScheme"))
+    XCTAssertTrue(indexEts.contains("displaySync"))
+    XCTAssertTrue(indexEts.contains("applyEnvelope"))
+    XCTAssertTrue(indexEts.contains("hydrateGalleryNode"))
     XCTAssertFalse(indexEts.contains("{{NATIVE_LIB_NAME}}"))
 
     let abilityEts = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/ets/entryability/EntryAbility.ets"), encoding: .utf8)

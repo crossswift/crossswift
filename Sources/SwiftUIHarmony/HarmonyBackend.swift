@@ -151,13 +151,46 @@ public final class HarmonyBackend: RenderBackend {
   public var needsRenderCommands: Bool { false }
 
   public let surfaceId: Int
+  /// When `true`, the HarmonyOS ArkTS host drives animation frames via display VSync
+  /// (`event == 18` -> `tickAnimation()`), so `HarmonyBackend` skips its fallback timer.
+  public var usesExternalFrameDriver: Bool = false
   private let context: UnsafeMutableRawPointer
   private let update: HarmonyUpdate
   private let pixelsPerPoint: Double
   private var renderScheduled = false
   private var animationTimer: DispatchSourceTimer?
 
+  private struct VectorPathCacheKey: Hashable {
+    let path: String
+    let width: Int
+    let height: Int
+    let foreground: UInt32?
+    let isTemplate: Bool
+  }
+
+  private struct VectorPathCacheValue {
+    let svgPath: String
+    let isStroked: Bool
+    let strokeWidth: Double
+    let color: UInt32?
+  }
+
+  private struct WindowMeta: Equatable {
+    let isDark: Bool
+    let transparent: Bool
+    let bleed: Double?
+    let cornerRadius: Double?
+    let contentWidth: Double
+    let contentHeight: Double
+  }
+
   private let textSizes = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
+  private let vectorPaths = TwoGenerationCache<VectorPathCacheKey, VectorPathCacheValue>(generationLimit: 512)
+  private let deltaTracker = SnapshotDeltaTracker<Int, Node>()
+  private let jsonEncoder = JSONEncoder()
+  private var lastRootId: Int = 0
+  private var lastHasActiveAnimations = false
+  private var lastWindowMeta: WindowMeta?
 
   public init(
     context: UnsafeMutableRawPointer,
@@ -187,8 +220,36 @@ public final class HarmonyBackend: RenderBackend {
     return true
   }
 
+  /// Advances one animation frame from an external VSync driver (ArkTS `displaySync`).
+  @discardableResult
+  public func tickAnimation() -> Bool {
+    let keepRunning = animationTickHandler?() ?? false
+    if !keepRunning && lastHasActiveAnimations {
+      lastHasActiveAnimations = false
+      let meta = lastWindowMeta
+      let envelope = FrameEnvelope(
+        mode: .noop,
+        rootId: lastRootId,
+        isDark: meta?.isDark ?? (environment.colorScheme == .dark),
+        windowTransparent: (meta?.transparent ?? false) ? true : nil,
+        windowBleed: meta?.bleed,
+        windowCornerRadius: meta?.cornerRadius,
+        contentWidth: meta?.contentWidth ?? 0,
+        contentHeight: meta?.contentHeight ?? 0,
+        hasActiveAnimations: false,
+        upserts: nil,
+        childOrders: nil,
+        removes: nil
+      )
+      if let data = try? jsonEncoder.encode(envelope) {
+        String(decoding: data, as: UTF8.self).withCString { update(context, $0) }
+      }
+    }
+    return keepRunning
+  }
+
   private func ensureAnimationTimer() {
-    guard animationTimer == nil else { return }
+    guard !usesExternalFrameDriver, animationTimer == nil else { return }
     let timer = DispatchSource.makeTimerSource(queue: .main)
     timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16))
     timer.setEventHandler { [weak self] in
@@ -248,36 +309,140 @@ public final class HarmonyBackend: RenderBackend {
   }
 
   public func didRender(_ root: Element) {
-    var tree = snapshot(root)
-    tree.isDark = environment.colorScheme == .dark
+    var items: [SnapshotTreeItem<Int, Node>] = []
+    let rootID = collectSnapshot(root, into: &items)
+
+    let isDark = environment.colorScheme == .dark
     let cfg = MainActor.assumeIsolated { HarmonyHost.surfaceConfig(for: surfaceId) }
+    var windowTransparent = false
+    var windowBleed: Double? = nil
+    var windowCornerRadius: Double? = nil
     if cfg.isTransparent {
-      tree.windowTransparent = true
-      if cfg.shadowBleed > 0 { tree.windowBleed = cfg.shadowBleed }
+      windowTransparent = true
+      if cfg.shadowBleed > 0 { windowBleed = cfg.shadowBleed }
       let maxR = min(root.frame.width, root.frame.height) / 2
       let corner = root.shadowCornerRadius
       if root.frame.height >= 72, corner > 0, maxR > 0 {
-        tree.windowCornerRadius = min(corner, maxR)
+        windowCornerRadius = min(corner, maxR)
       } else if root.frame.height >= 72, maxR > 0, hasClipPathDescendant(root) {
-        tree.windowCornerRadius = min(14, maxR)
+        windowCornerRadius = min(14, maxR)
       }
     }
-    guard let data = try? JSONEncoder().encode(tree) else { return }
+
+    let contentWidth = root.frame.width.isFinite ? root.frame.width : 0
+    let contentHeight = root.frame.height.isFinite ? root.frame.height : 0
+    let windowMeta = WindowMeta(
+      isDark: isDark,
+      transparent: windowTransparent,
+      bleed: windowBleed,
+      cornerRadius: windowCornerRadius,
+      contentWidth: contentWidth,
+      contentHeight: contentHeight
+    )
+    let hasAnimations = root.hasLayoutAnimation
+    let delta = deltaTracker.diff(rootOrder: [rootID], items: items)
+    let metaChanged = windowMeta != lastWindowMeta
+    let animChanged = hasAnimations != lastHasActiveAnimations
+    lastRootId = rootID
+    lastWindowMeta = windowMeta
+    lastHasActiveAnimations = hasAnimations
+
+    if delta.mode == .noop && !metaChanged && !animChanged {
+      if hasAnimations {
+        ensureAnimationTimer()
+      } else {
+        stopAnimationTimer()
+      }
+      return
+    }
+
+    let envelope: FrameEnvelope
+    switch delta.mode {
+    case .noop:
+      envelope = FrameEnvelope(
+        mode: .noop,
+        rootId: rootID,
+        isDark: isDark,
+        windowTransparent: windowTransparent ? true : nil,
+        windowBleed: windowBleed,
+        windowCornerRadius: windowCornerRadius,
+        contentWidth: contentWidth,
+        contentHeight: contentHeight,
+        hasActiveAnimations: hasAnimations,
+        upserts: nil,
+        childOrders: nil,
+        removes: nil
+      )
+    case .full:
+      let orders = delta.childOrders.map { ChildOrderPatch(id: $0.key, children: $0.children) }
+      envelope = FrameEnvelope(
+        mode: .full,
+        rootId: rootID,
+        isDark: isDark,
+        windowTransparent: windowTransparent ? true : nil,
+        windowBleed: windowBleed,
+        windowCornerRadius: windowCornerRadius,
+        contentWidth: contentWidth,
+        contentHeight: contentHeight,
+        hasActiveAnimations: hasAnimations,
+        upserts: delta.upserts.map(\.payload),
+        childOrders: orders.isEmpty ? nil : orders,
+        removes: nil
+      )
+    case .delta:
+      let orders = delta.childOrders.map { ChildOrderPatch(id: $0.key, children: $0.children) }
+      envelope = FrameEnvelope(
+        mode: .delta,
+        rootId: rootID,
+        isDark: isDark,
+        windowTransparent: windowTransparent ? true : nil,
+        windowBleed: windowBleed,
+        windowCornerRadius: windowCornerRadius,
+        contentWidth: contentWidth,
+        contentHeight: contentHeight,
+        hasActiveAnimations: hasAnimations,
+        upserts: delta.upserts.isEmpty ? nil : delta.upserts.map(\.payload),
+        childOrders: orders.isEmpty ? nil : orders,
+        removes: delta.removes.isEmpty ? nil : delta.removes
+      )
+    }
+
+    guard let data = try? jsonEncoder.encode(envelope) else { return }
     String(decoding: data, as: UTF8.self).withCString { update(context, $0) }
-    if root.hasLayoutAnimation {
+    if hasAnimations {
       ensureAnimationTimer()
     } else {
       stopAnimationTimer()
     }
   }
 
-  private struct AlertActionNode: Encodable {
+  private struct ChildOrderPatch: Encodable {
+    let id: Int
+    let children: [Int]
+  }
+
+  private struct FrameEnvelope: Encodable {
+    let mode: SnapshotDeltaMode
+    let rootId: Int
+    let isDark: Bool
+    let windowTransparent: Bool?
+    let windowBleed: Double?
+    let windowCornerRadius: Double?
+    let contentWidth: Double
+    let contentHeight: Double
+    let hasActiveAnimations: Bool
+    let upserts: [Node]?
+    let childOrders: [ChildOrderPatch]?
+    let removes: [Int]?
+  }
+
+  private struct AlertActionNode: Equatable, Encodable {
     var title: String
     var role: String
     var enabled: Bool
   }
 
-  private struct Node: Encodable {
+  private struct Node: Equatable, Encodable {
     var id: Int
     var kind: String
     var x, y, width, height: Double
@@ -310,14 +475,10 @@ public final class HarmonyBackend: RenderBackend {
     var blurRadius: Double
     var backdropBlurRadius: Double?
     var grayscale: Double?
-    var isDark: Bool?
     var shadowColor: UInt32?
     var shadowRadius: Double?
     var shadowX: Double?
     var shadowY: Double?
-    var windowTransparent: Bool?
-    var windowBleed: Double?
-    var windowCornerRadius: Double?
     var clip: Bool
     var scrollIndicators: Bool
     var scrollDirection: String
@@ -342,20 +503,115 @@ public final class HarmonyBackend: RenderBackend {
     var canGoBack: Bool
     var tint: UInt32?
     var alertActions: [AlertActionNode]?
-    var children: [Node]
+
+    private enum CodingKeys: String, CodingKey {
+      case id, kind, x, y, width, height, text, label, placeholder
+      case secure, multiline, plainTextField, image, imageTemplate
+      case fontSize, fontWeight, fontFamily, textAlignment, lineSpacing, tracking, underline, lineLimit
+      case path, clipPath, rotation, scaleX, scaleY, dash
+      case foreground, background, border, borderWidth, radius, opacity
+      case blurRadius, backdropBlurRadius, grayscale
+      case shadowColor, shadowRadius, shadowX, shadowY
+      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY
+      case selected, enabled, hitTesting
+      case gradientKind, gradientAngle, gradientColors
+      case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
+      case items, title, subtitle, styleName, canGoBack, tint, alertActions
+    }
+
+    /// Compact encoding omits default/zero/false/empty values to minimize N-API JSON payloads.
+    func encode(to encoder: Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(id, forKey: .id)
+      try c.encode(kind, forKey: .kind)
+      if x != 0 { try c.encode(x, forKey: .x) }
+      if y != 0 { try c.encode(y, forKey: .y) }
+      if width != 0 { try c.encode(width, forKey: .width) }
+      if height != 0 { try c.encode(height, forKey: .height) }
+      if !text.isEmpty { try c.encode(text, forKey: .text) }
+      if !label.isEmpty { try c.encode(label, forKey: .label) }
+      if !placeholder.isEmpty { try c.encode(placeholder, forKey: .placeholder) }
+      if secure { try c.encode(true, forKey: .secure) }
+      if multiline { try c.encode(true, forKey: .multiline) }
+      try c.encodeIfPresent(plainTextField, forKey: .plainTextField)
+      if !image.isEmpty { try c.encode(image, forKey: .image) }
+      try c.encodeIfPresent(imageTemplate, forKey: .imageTemplate)
+      if fontSize != 14 { try c.encode(fontSize, forKey: .fontSize) }
+      if fontWeight != 400 { try c.encode(fontWeight, forKey: .fontWeight) }
+      if !fontFamily.isEmpty { try c.encode(fontFamily, forKey: .fontFamily) }
+      if textAlignment != "start" { try c.encode(textAlignment, forKey: .textAlignment) }
+      if lineSpacing != 0 { try c.encode(lineSpacing, forKey: .lineSpacing) }
+      if tracking != 0 { try c.encode(tracking, forKey: .tracking) }
+      if underline { try c.encode(true, forKey: .underline) }
+      if lineLimit != 0 { try c.encode(lineLimit, forKey: .lineLimit) }
+      if !path.isEmpty { try c.encode(path, forKey: .path) }
+      try c.encodeIfPresent(clipPath, forKey: .clipPath)
+      if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
+      if scaleX != 1 { try c.encode(scaleX, forKey: .scaleX) }
+      if scaleY != 1 { try c.encode(scaleY, forKey: .scaleY) }
+      if !dash.isEmpty { try c.encode(dash, forKey: .dash) }
+      try c.encodeIfPresent(foreground, forKey: .foreground)
+      try c.encodeIfPresent(background, forKey: .background)
+      try c.encodeIfPresent(border, forKey: .border)
+      if borderWidth != 0 { try c.encode(borderWidth, forKey: .borderWidth) }
+      if radius != 0 { try c.encode(radius, forKey: .radius) }
+      if opacity != 1 { try c.encode(opacity, forKey: .opacity) }
+      if blurRadius != 0 { try c.encode(blurRadius, forKey: .blurRadius) }
+      try c.encodeIfPresent(backdropBlurRadius, forKey: .backdropBlurRadius)
+      try c.encodeIfPresent(grayscale, forKey: .grayscale)
+      try c.encodeIfPresent(shadowColor, forKey: .shadowColor)
+      try c.encodeIfPresent(shadowRadius, forKey: .shadowRadius)
+      try c.encodeIfPresent(shadowX, forKey: .shadowX)
+      try c.encodeIfPresent(shadowY, forKey: .shadowY)
+      if clip { try c.encode(true, forKey: .clip) }
+      if !scrollIndicators { try c.encode(false, forKey: .scrollIndicators) }
+      if scrollDirection != "vertical" { try c.encode(scrollDirection, forKey: .scrollDirection) }
+      if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
+      if scrollOffsetY != 0 { try c.encode(scrollOffsetY, forKey: .scrollOffsetY) }
+      if selected { try c.encode(true, forKey: .selected) }
+      if !enabled { try c.encode(false, forKey: .enabled) }
+      if !hitTesting { try c.encode(false, forKey: .hitTesting) }
+      try c.encodeIfPresent(gradientKind, forKey: .gradientKind)
+      try c.encodeIfPresent(gradientAngle, forKey: .gradientAngle)
+      try c.encodeIfPresent(gradientColors, forKey: .gradientColors)
+      if boolValue { try c.encode(true, forKey: .boolValue) }
+      if doubleValue != 0 { try c.encode(doubleValue, forKey: .doubleValue) }
+      if minValue != 0 { try c.encode(minValue, forKey: .minValue) }
+      if maxValue != 1 { try c.encode(maxValue, forKey: .maxValue) }
+      if stepValue != 0 { try c.encode(stepValue, forKey: .stepValue) }
+      if intValue != 0 { try c.encode(intValue, forKey: .intValue) }
+      try c.encodeIfPresent(items, forKey: .items)
+      try c.encodeIfPresent(title, forKey: .title)
+      try c.encodeIfPresent(subtitle, forKey: .subtitle)
+      try c.encodeIfPresent(styleName, forKey: .styleName)
+      if canGoBack { try c.encode(true, forKey: .canGoBack) }
+      try c.encodeIfPresent(tint, forKey: .tint)
+      try c.encodeIfPresent(alertActions, forKey: .alertActions)
+    }
   }
 
-  private func snapshot(_ element: Element) -> Node {
+  private func collectSnapshot(
+    _ element: Element,
+    into out: inout [SnapshotTreeItem<Int, Node>]
+  ) -> Int {
     let props = element.props
     let font = props.font ?? .body
     let frame = element.frame
     let localFrame = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
-    let children = element.children.enumerated().sorted {
-      if $0.element.props.zIndex != $1.element.props.zIndex {
-        return $0.element.props.zIndex < $1.element.props.zIndex
-      }
-      return props.layerBehind ? $0.offset > $1.offset : $0.offset < $1.offset
-    }.map(\.element)
+    let hasCustomZ = element.children.contains(where: { $0.props.zIndex != 0 })
+    let orderedChildren: [Element]
+    if hasCustomZ {
+      orderedChildren = element.children.enumerated().sorted {
+        if $0.element.props.zIndex != $1.element.props.zIndex {
+          return $0.element.props.zIndex < $1.element.props.zIndex
+        }
+        return props.layerBehind ? $0.offset > $1.offset : $0.offset < $1.offset
+      }.map(\.element)
+    } else if props.layerBehind {
+      orderedChildren = Array(element.children.reversed())
+    } else {
+      orderedChildren = element.children
+    }
     func number(_ value: Double) -> Double { value.isFinite ? value : 0 }
     func color(_ value: Color?) -> UInt32? {
       value.map { color in
@@ -419,26 +675,61 @@ public final class HarmonyBackend: RenderBackend {
           rawPath.hasPrefix("sf://")
           || rawPath.lowercased().hasSuffix(".svg")
           || rawPath.lowercased().hasSuffix(".pdf")
-        if isVector, let vec = VectorImage.load(rawPath), !vec.layers.isEmpty {
-          let vbW = max(0.001, vec.bounds.width)
-          let vbH = max(0.001, vec.bounds.height)
-          let scale = min(frame.width / vbW, frame.height / vbH)
-          let tx = (frame.width - vbW * scale) / 2 - vec.bounds.minX * scale
-          let ty = (frame.height - vbH * scale) / 2 - vec.bounds.minY * scale
-          path = vec.layers.map { scaledCommands($0.path, scale: scale, tx: tx, ty: ty) }.joined(separator: " ")
+        if isVector {
           let isTemplate = rawPath.hasPrefix("sf://") || props.imageTemplate
-          let tintCol = color(props.foreground) ?? 0xFF000000
-          if let firstStroke = vec.layers.first?.stroke {
-            resolvedBorder = isTemplate ? tintCol : (color(firstStroke) ?? tintCol)
-            resolvedBorderWidth = max(1.0, (vec.layers.first?.strokeWidth ?? 2.0) * scale)
-            resolvedBg = nil
+          let fgEncoded = color(props.foreground)
+          let cacheKey = VectorPathCacheKey(
+            path: rawPath,
+            width: Int((number(frame.width) * 4).rounded()),
+            height: Int((number(frame.height) * 4).rounded()),
+            foreground: isTemplate ? fgEncoded : nil,
+            isTemplate: isTemplate
+          )
+          if let cached = vectorPaths.value(forKey: cacheKey) {
+            path = cached.svgPath
+            if cached.isStroked {
+              resolvedBorder = cached.color
+              resolvedBorderWidth = cached.strokeWidth
+              resolvedBg = nil
+            } else if !cached.svgPath.isEmpty {
+              resolvedBg = cached.color
+              resolvedBorder = nil
+              resolvedBorderWidth = 0
+            }
+            kind = path.isEmpty ? "image" : "path"
+          } else if let vec = VectorImage.load(rawPath), !vec.layers.isEmpty {
+            let vbW = max(0.001, vec.bounds.width)
+            let vbH = max(0.001, vec.bounds.height)
+            let scale = min(frame.width / vbW, frame.height / vbH)
+            let tx = (frame.width - vbW * scale) / 2 - vec.bounds.minX * scale
+            let ty = (frame.height - vbH * scale) / 2 - vec.bounds.minY * scale
+            path = vec.layers.map { scaledCommands($0.path, scale: scale, tx: tx, ty: ty) }.joined(separator: " ")
+            let tintCol = fgEncoded ?? 0xFF000000
+            if let firstStroke = vec.layers.first?.stroke {
+              let strokeCol = isTemplate ? tintCol : (color(firstStroke) ?? tintCol)
+              let strokeW = max(1.0, (vec.layers.first?.strokeWidth ?? 2.0) * scale)
+              resolvedBorder = strokeCol
+              resolvedBorderWidth = strokeW
+              resolvedBg = nil
+              vectorPaths.setValue(
+                VectorPathCacheValue(svgPath: path, isStroked: true, strokeWidth: strokeW, color: strokeCol),
+                forKey: cacheKey
+              )
+            } else {
+              let firstFill = vec.layers.first?.fill
+              let fillCol = isTemplate ? tintCol : (color(firstFill) ?? tintCol)
+              resolvedBg = fillCol
+              resolvedBorder = nil
+              resolvedBorderWidth = 0
+              vectorPaths.setValue(
+                VectorPathCacheValue(svgPath: path, isStroked: false, strokeWidth: 0, color: fillCol),
+                forKey: cacheKey
+              )
+            }
+            kind = path.isEmpty ? "image" : "path"
           } else {
-            let firstFill = vec.layers.first?.fill
-            resolvedBg = isTemplate ? tintCol : (color(firstFill) ?? tintCol)
-            resolvedBorder = nil
-            resolvedBorderWidth = 0
+            kind = "image"
           }
-          kind = path.isEmpty ? "image" : "path"
         } else {
           kind = "image"
         }
@@ -456,8 +747,16 @@ public final class HarmonyBackend: RenderBackend {
     }
     let effectiveCorner =
       props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)
-    return Node(
-      id: element.id.rawValue, kind: kind,
+    let nodeID = element.id.rawValue
+    var childIDs: [Int] = []
+    if includeChildren {
+      childIDs.reserveCapacity(orderedChildren.count)
+      for child in orderedChildren where child.props.visible {
+        childIDs.append(collectSnapshot(child, into: &out))
+      }
+    }
+    let node = Node(
+      id: nodeID, kind: kind,
       x: number(frame.minX), y: number(frame.minY), width: number(frame.width), height: number(frame.height),
       text: props.renderedText ?? props.text,
       label: kind == "button" ? buttonLabel(element) : props.accessibilityLabel,
@@ -481,14 +780,10 @@ public final class HarmonyBackend: RenderBackend {
       opacity: number(props.opacity), blurRadius: number(props.blurRadius),
       backdropBlurRadius: props.backdropBlurRadius > 0 ? number(props.backdropBlurRadius) : nil,
       grayscale: props.saturation < 0.99 ? number(max(0, min(1, 1.0 - props.saturation))) : nil,
-      isDark: nil,
       shadowColor: props.shadows.first.flatMap { $0.radius > 0 ? color($0.color) : nil },
       shadowRadius: props.shadows.first.flatMap { $0.radius > 0 ? number($0.radius * pixelsPerPoint) : nil },
       shadowX: props.shadows.first.flatMap { $0.radius > 0 ? number($0.x * pixelsPerPoint) : nil },
       shadowY: props.shadows.first.flatMap { $0.radius > 0 ? number($0.y * pixelsPerPoint) : nil },
-      windowTransparent: nil,
-      windowBleed: nil,
-      windowCornerRadius: nil,
       clip: props.clipped,
       scrollIndicators: props.showsScrollIndicators,
       scrollDirection: props.scrollAxes.contains(.horizontal)
@@ -519,8 +814,9 @@ public final class HarmonyBackend: RenderBackend {
         s.alertActions.isEmpty
           ? nil
           : s.alertActions.map { AlertActionNode(title: $0.title, role: $0.role, enabled: $0.enabled) }
-      },
-      children: includeChildren ? children.filter { $0.props.visible }.map(snapshot) : [])
+      })
+    out.append(SnapshotTreeItem(key: nodeID, payload: node, childKeys: childIDs))
+    return nodeID
   }
 
   private func scaledCommands(_ path: Path, scale: Double, tx: Double, ty: Double) -> String {

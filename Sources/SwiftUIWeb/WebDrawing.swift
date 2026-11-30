@@ -13,23 +13,14 @@ extension WebBackend {
     _ = dom.setAttribute!("data-node", String(element.id.rawValue))
     _ = dom.setAttribute!("data-kind", element.kind.description)
     if tag == "button" { dom.type = .string("button") }
+    dom.className = .string("cs-n")
     let style = dom.style.object!
-    style.position = .string("absolute")
-    style.boxSizing = .string("border-box")
-    // Keep each sibling subtree in a single stacking context.
-    style.isolation = .string("isolate")
 
     var drawing: JSObject?
     if element.kind == .shape || element.kind == .path || element.kind == .gradient {
       let svg = svgElement("svg")
       _ = svg.setAttribute!("aria-hidden", "true")
-      let css = svg.style.object!
-      css.position = .string("absolute")
-      css.inset = .string("0")
-      css.width = .string("100%")
-      css.height = .string("100%")
-      css.overflow = .string("visible")
-      css.pointerEvents = .string("none")
+      _ = svg.setAttribute!("class", "cs-svg")
       _ = dom.appendChild!(svg)
       drawing = svg
     }
@@ -37,45 +28,62 @@ extension WebBackend {
     // Put layout children in their own DOM container when the node also
     // contains a drawing, or needs a browser-managed scrollable extent.
     var content: JSObject?
+    var contentStyle: JSObject?
     if element.kind == .image {
       let image = document.createElement!("img").object!
       image.draggable = .boolean(false)
-      image.style.display = .string("block")
-      image.style.width = .string("100%")
-      image.style.height = .string("100%")
+      image.className = .string("cs-img")
       _ = dom.appendChild!(image)
       content = image
+      contentStyle = image.style.object!
     } else if drawing != nil || element.kind == .scroll {
       let wrapper = document.createElement!("div").object!
-      wrapper.style.position = .string("absolute")
-      wrapper.style.inset = .string("0 auto auto 0")
+      wrapper.className = .string("cs-wrap")
       _ = dom.appendChild!(wrapper)
       content = wrapper
+      contentStyle = wrapper.style.object!
     }
     if element.kind == .scroll {
       _ = dom.setAttribute!("data-scroll", "")
     }
-    return Node(dom: dom, drawing: drawing, content: content)
+    return Node(
+      dom: dom, style: style, drawing: drawing, content: content, contentStyle: contentStyle)
   }
 
-  func updateStyle(_ node: Node, for element: Element) {
+  func updateStyle(_ node: inout Node, for element: Element, acceptsPointer: Bool) {
     let props = element.props
     let dom = node.dom
-    let style = dom.style.object!
     let kind = element.kind
     let isButton = kind == .button || kind == .styledButton
     let isControl = isButton || kind == .textField
     let interactive = props.enabled && props.hitTesting && props.visible
-    style.visibility = .string(props.visible ? "visible" : "hidden")
-    dom.inert = .boolean(!props.hitTesting || !props.visible)
-    style.transform = .string(
-      props.rotation == 0 && props.scaleX == 1 && props.scaleY == 1
-        ? "" : "rotate(\(props.rotation)deg) scale(\(props.scaleX), \(props.scaleY))")
+
+    var decl = ""
+    if !props.visible { decl += "visibility:hidden;" }
+    decl += acceptsPointer ? "pointer-events:auto;" : "pointer-events:none;"
+
+    let nextInert = !props.hitTesting || !props.visible
+    if node.inert != nextInert {
+      dom.inert = .boolean(nextInert)
+      node.inert = nextInert
+    }
+
+    if props.rotation != 0 || props.scaleX != 1 || props.scaleY != 1 {
+      decl += "transform:rotate(\(props.rotation)deg) scale(\(props.scaleX), \(props.scaleY));"
+    }
+
     var filters: [String] = []
     if props.blurRadius > 0.01 { filters.append("blur(\(px(props.blurRadius)))") }
-    if abs(props.brightness) > 0.001 { filters.append("brightness(\(max(0.0, 1.0 + props.brightness)))") }
-    if abs(props.contrast - 1.0) > 0.001 { filters.append("contrast(\(max(0.0, props.contrast)))") }
-    style.filter = .string(filters.joined(separator: " "))
+    if abs(props.brightness) > 0.001 {
+      filters.append("brightness(\(max(0.0, 1.0 + props.brightness)))")
+    }
+    if abs(props.contrast - 1.0) > 0.001 {
+      filters.append("contrast(\(max(0.0, props.contrast)))")
+    }
+    if !filters.isEmpty {
+      decl += "filter:\(filters.joined(separator: " "));"
+    }
+
     if props.gradient?.kind == .angular, let gradient = props.gradient, gradient.colors.count >= 2 {
       let cx = gradient.start.x * 100
       let cy = gradient.start.y * 100
@@ -87,87 +95,138 @@ extension WebBackend {
         let deg = loc * span
         return "\(color.css) \(deg)deg"
       }.joined(separator: ", ")
-      style.backgroundImage = .string(
-        "conic-gradient(from \(gradient.startAngle + 90)deg at \(cx)% \(cy)%, \(stops))")
-    } else if !props.imageTemplate {
-      style.backgroundImage = .string("")
+      decl +=
+        "background-image:conic-gradient(from \(gradient.startAngle + 90)deg at \(cx)% \(cy)%, \(stops));"
     }
-    style.color = .string(props.foreground?.css ?? "")
+
+    if let fg = props.foreground {
+      decl += "color:\(fg.css);"
+    }
     let effectiveCorner =
       props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)
     let radius = max(0, min(effectiveCorner, min(element.frame.width, element.frame.height) / 2))
-    style.borderRadius = .string(radius > 0 || props.clipped ? px(radius) : "")
-    style.backgroundColor = .string(node.drawing == nil ? props.background?.css ?? "" : "")
-    style.boxShadow = .string(
-      props.shadows.map { shadow in
-        "\(px(shadow.x)) \(px(shadow.y)) \(px(max(0, shadow.radius))) \(shadow.color.css)"
-      }.joined(separator: ", "))
-    style.overflow = .string(props.clipped ? "clip" : "")
-    if props.borderWidth > 0, node.drawing == nil {
-      // An inset shadow preserves the content box and the runtime's child coordinates.
-      let border = "inset 0 0 0 \(px(props.borderWidth)) \(props.borderColor.css)"
-      let shadows = style.boxShadow.string ?? ""
-      style.boxShadow = .string(shadows.isEmpty ? border : "\(border), \(shadows)")
+    if radius > 0 || props.clipped {
+      decl += "border-radius:\(px(radius));"
     }
 
-    if isControl { dom.disabled = .boolean(!interactive) }
-    if !isControl && element.needsNativeFocus {
-      dom.tabIndex = .number(interactive ? 0 : -1)
-    } else {
-      _ = dom.removeAttribute!("tabindex")
+    var bgColor: String? = node.drawing == nil ? props.background?.css : nil
+
+    var shadowParts: [String] = []
+    if props.borderWidth > 0, node.drawing == nil {
+      // An inset shadow preserves the content box and the runtime's child coordinates.
+      shadowParts.append("inset 0 0 0 \(px(props.borderWidth)) \(props.borderColor.css)")
     }
-    if props.accessibilityHidden {
-      _ = dom.setAttribute!("aria-hidden", "true")
-    } else {
-      _ = dom.removeAttribute!("aria-hidden")
+    if !props.shadows.isEmpty {
+      for shadow in props.shadows {
+        shadowParts.append(
+          "\(px(shadow.x)) \(px(shadow.y)) \(px(max(0, shadow.radius))) \(shadow.color.css)")
+      }
+    }
+    if !shadowParts.isEmpty {
+      decl += "box-shadow:\(shadowParts.joined(separator: ", "));"
+    }
+    if props.clipped {
+      decl += "overflow:clip;"
+    }
+
+    if isControl {
+      let nextDisabled = !interactive
+      if node.disabled != nextDisabled {
+        dom.disabled = .boolean(nextDisabled)
+        node.disabled = nextDisabled
+      }
+    }
+    let nextTabIndex: Int? = (!isControl && element.needsNativeFocus) ? (interactive ? 0 : -1) : nil
+    if node.tabIndex != nextTabIndex {
+      if let tabIndex = nextTabIndex {
+        dom.tabIndex = .number(Double(tabIndex))
+      } else {
+        _ = dom.removeAttribute!("tabindex")
+      }
+      node.tabIndex = nextTabIndex
+    }
+    if node.ariaHidden != props.accessibilityHidden {
+      if props.accessibilityHidden {
+        _ = dom.setAttribute!("aria-hidden", "true")
+      } else {
+        _ = dom.removeAttribute!("aria-hidden")
+      }
+      node.ariaHidden = props.accessibilityHidden
     }
     let label =
       props.accessibilityLabel.isEmpty && kind == .textField
       ? props.placeholder : props.accessibilityLabel
-    setAttribute("aria-label", label, on: dom)
-    setAttribute("aria-description", props.accessibilityValue, on: dom)
-    setAttribute("title", props.help, on: dom)
+    if node.ariaLabel != label {
+      setAttribute("aria-label", label, on: dom)
+      node.ariaLabel = label
+    }
+    if node.ariaDescription != props.accessibilityValue {
+      setAttribute("aria-description", props.accessibilityValue, on: dom)
+      node.ariaDescription = props.accessibilityValue
+    }
+    if node.title != props.help {
+      setAttribute("title", props.help, on: dom)
+      node.title = props.help
+    }
 
     if kind == .text || kind == .button || kind == .textField {
       let font = props.font ?? .body
-      style.font = .string(font.css)
-      style.lineHeight = .string(px(font.lineHeight + props.lineSpacing))
-      style.letterSpacing = .string(px(props.tracking))
-      style.textDecoration = .string(props.underline ? "underline" : "")
-      style.textAlign = .string(
+      decl += "font:\(font.css);line-height:\(px(font.lineHeight + props.lineSpacing));"
+      if props.tracking != 0 { decl += "letter-spacing:\(px(props.tracking));" }
+      if props.underline { decl += "text-decoration:underline;" }
+      let align =
         props.textAlignment == .center
-          ? "center"
-          : props.textAlignment == .trailing ? "end" : kind == .button ? "center" : "start")
+        ? "center"
+        : props.textAlignment == .trailing ? "end" : kind == .button ? "center" : "start"
+      decl += "text-align:\(align);"
     }
 
     switch kind {
     case .text:
       let text = props.renderedText ?? props.text
-      if dom.textContent.string != text { dom.textContent = .string(text) }
-      style.whiteSpace = .string("pre")
-    case .button:
-      if dom.textContent.string != props.text { dom.textContent = .string(props.text) }
-      style.padding = .string("0")
-      style.whiteSpace = .string("pre")
-    case .styledButton:
-      style.padding = .string("0")
-      style.border = .string("0")
-      if props.background == nil { style.backgroundColor = .string("transparent") }
-    case .textField:
-      if !props.multiline { dom.type = .string(props.secure ? "password" : "text") }
-      dom.placeholder = .string(props.placeholder)
-      style.padding = .string(props.plainTextField ? "0" : "0 3px")
-      style.border = .string(props.plainTextField ? "0" : "")
-      style.outline = .string(props.plainTextField ? "none" : "")
-      if props.plainTextField && props.background == nil {
-        style.backgroundColor = .string("transparent")
+      if node.textContent != text {
+        dom.textContent = .string(text)
+        node.textContent = text
       }
-      if props.plainTextField { style.caretColor = .string("currentColor") }
-      style.resize = .string("none")
+      decl += "white-space:pre;"
+    case .button:
+      if node.textContent != props.text {
+        dom.textContent = .string(props.text)
+        node.textContent = props.text
+      }
+      decl += "padding:0;white-space:pre;"
+    case .styledButton:
+      decl += "padding:0;border:0;"
+      if props.background == nil { bgColor = "transparent" }
+    case .textField:
+      if !props.multiline {
+        let nextType = props.secure ? "password" : "text"
+        if node.inputType != nextType {
+          dom.type = .string(nextType)
+          node.inputType = nextType
+        }
+      }
+      if node.placeholder != props.placeholder {
+        dom.placeholder = .string(props.placeholder)
+        node.placeholder = props.placeholder
+      }
+      if props.plainTextField {
+        decl += "padding:0;border:0;outline:none;caret-color:currentColor;resize:none;"
+        if props.background == nil { bgColor = "transparent" }
+      } else {
+        decl += "padding:0 3px;resize:none;"
+      }
     case .image:
-      if let image = node.content {
-        image.alt = .string(props.accessibilityLabel)
-        image.style.objectFit = .string(props.aspectFit ? "contain" : "fill")
+      if let image = node.content, let imageStyle = node.contentStyle {
+        if node.imageAlt != props.accessibilityLabel {
+          image.alt = .string(props.accessibilityLabel)
+          node.imageAlt = props.accessibilityLabel
+        }
+        let nextFit = props.aspectFit ? "contain" : "fill"
+        if node.imageObjectFit != nextFit {
+          imageStyle.objectFit = .string(nextFit)
+          node.imageObjectFit = nextFit
+        }
         let isVector =
           props.imagePath.hasPrefix("sf://")
           || props.imagePath.lowercased().hasSuffix(".svg")
@@ -176,87 +235,121 @@ extension WebBackend {
            let vector = VectorImage.load(props.imagePath),
            !vector.layers.isEmpty
         {
-          image.style.display = .string("none")
-          _ = image.removeAttribute!("src")
-          style.maskImage = .string("")
-          style.webkitMaskImage = .string("")
-          let svg: JSObject
-          if let existing = dom.querySelector!("svg[data-sf]").object {
-            svg = existing
-          } else {
-            let created = svgElement("svg")
-            _ = created.setAttribute!("data-sf", "1")
-            _ = created.setAttribute!("aria-hidden", "true")
-            let css = created.style.object!
-            css.position = .string("absolute")
-            css.inset = .string("0")
-            css.width = .string("100%")
-            css.height = .string("100%")
-            css.display = .string("block")
-            css.pointerEvents = .string("none")
-            _ = dom.appendChild!(created)
-            svg = created
+          if node.imageDisplay != "none" {
+            imageStyle.display = .string("none")
+            node.imageDisplay = "none"
           }
-          let b = vector.bounds
-          _ = svg.setAttribute!("viewBox", "\(b.minX) \(b.minY) \(b.width) \(b.height)")
-          _ = svg.setAttribute!("preserveAspectRatio", props.aspectFit ? "xMidYMid meet" : "none")
-          _ = svg.replaceChildren!()
-          let isTemplate = props.imagePath.hasPrefix("sf://") || props.imageTemplate
-          for layer in vector.layers {
-            let d = layer.path.svgData
-            guard !d.isEmpty else { continue }
-            let pathEl = svgElement("path")
-            _ = pathEl.setAttribute!("d", d)
-            if let fill = layer.fill {
-              _ = pathEl.setAttribute!("fill", isTemplate ? "currentColor" : fill.css)
-              _ = pathEl.setAttribute!("fill-rule", "evenodd")
+          if node.imageSrc != nil {
+            _ = image.removeAttribute!("src")
+            node.imageSrc = nil
+          }
+          let key = "\(props.imagePath)|\(props.aspectFit ? 1 : 0)|\(props.imageTemplate ? 1 : 0)"
+          if node.vectorKey != key || node.vectorSVG == nil {
+            let svg: JSObject
+            if let existing = node.vectorSVG {
+              svg = existing
             } else {
-              _ = pathEl.setAttribute!("fill", "none")
+              let created = svgElement("svg")
+              _ = created.setAttribute!("data-sf", "1")
+              _ = created.setAttribute!("aria-hidden", "true")
+              _ = created.setAttribute!("class", "cs-sf")
+              _ = dom.appendChild!(created)
+              node.vectorSVG = created
+              svg = created
             }
-            if let stroke = layer.stroke, layer.strokeWidth > 0 {
-              _ = pathEl.setAttribute!("stroke", isTemplate ? "currentColor" : stroke.css)
-              _ = pathEl.setAttribute!("stroke-width", layer.strokeWidth)
-              _ = pathEl.setAttribute!("stroke-linecap", "round")
-              _ = pathEl.setAttribute!("stroke-linejoin", "round")
+            let b = vector.bounds
+            _ = svg.setAttribute!("viewBox", "\(b.minX) \(b.minY) \(b.width) \(b.height)")
+            _ = svg.setAttribute!("preserveAspectRatio", props.aspectFit ? "xMidYMid meet" : "none")
+            _ = svg.replaceChildren!()
+            let isTemplate = props.imagePath.hasPrefix("sf://") || props.imageTemplate
+            for layer in vector.layers {
+              let d = layer.path.svgData
+              guard !d.isEmpty else { continue }
+              let pathEl = svgElement("path")
+              _ = pathEl.setAttribute!("d", d)
+              if let fill = layer.fill {
+                _ = pathEl.setAttribute!("fill", isTemplate ? "currentColor" : fill.css)
+                _ = pathEl.setAttribute!("fill-rule", "evenodd")
+              } else {
+                _ = pathEl.setAttribute!("fill", "none")
+              }
+              if let stroke = layer.stroke, layer.strokeWidth > 0 {
+                _ = pathEl.setAttribute!("stroke", isTemplate ? "currentColor" : stroke.css)
+                _ = pathEl.setAttribute!("stroke-width", layer.strokeWidth)
+                _ = pathEl.setAttribute!("stroke-linecap", "round")
+                _ = pathEl.setAttribute!("stroke-linejoin", "round")
+              }
+              _ = svg.appendChild!(pathEl)
             }
-            _ = svg.appendChild!(pathEl)
+            node.vectorKey = key
           }
-          if !props.accessibilityHidden { _ = dom.setAttribute!("role", "img") }
+          let nextRole = props.accessibilityHidden ? "" : "img"
+          if node.role != nextRole {
+            setAttribute("role", nextRole, on: dom)
+            node.role = nextRole
+          }
         } else {
-          if let existingSF = dom.querySelector!("svg[data-sf]").object {
+          if let existingSF = node.vectorSVG {
             _ = existingSF.remove!()
+            node.vectorSVG = nil
+            node.vectorKey = nil
           }
           if props.imageTemplate {
-            image.style.display = .string("none")
-            _ = image.removeAttribute!("src")
+            if node.imageDisplay != "none" {
+              imageStyle.display = .string("none")
+              node.imageDisplay = "none"
+            }
+            if node.imageSrc != nil {
+              _ = image.removeAttribute!("src")
+              node.imageSrc = nil
+            }
             let encoded = JSObject.global.JSON.stringify(props.imagePath).string ?? "\"\""
             let maskURL = "url(\(encoded))"
             let maskSize = props.aspectFit ? "contain" : "100% 100%"
-            style.maskImage = .string(maskURL)
-            style.webkitMaskImage = .string(maskURL)
-            style.maskSize = .string(maskSize)
-            style.webkitMaskSize = .string(maskSize)
-            style.maskPosition = .string("center")
-            style.webkitMaskPosition = .string("center")
-            style.maskRepeat = .string("no-repeat")
-            style.webkitMaskRepeat = .string("no-repeat")
-            style.backgroundColor = .string("currentColor")
-            if !props.accessibilityHidden { _ = dom.setAttribute!("role", "img") }
+            decl +=
+              "mask-image:\(maskURL);-webkit-mask-image:\(maskURL);"
+              + "mask-size:\(maskSize);-webkit-mask-size:\(maskSize);"
+              + "mask-position:center;-webkit-mask-position:center;"
+              + "mask-repeat:no-repeat;-webkit-mask-repeat:no-repeat;"
+            bgColor = "currentColor"
+            let nextRole = props.accessibilityHidden ? "" : "img"
+            if node.role != nextRole {
+              setAttribute("role", nextRole, on: dom)
+              node.role = nextRole
+            }
           } else {
-            style.maskImage = .string("")
-            style.webkitMaskImage = .string("")
-            image.style.display = .string("block")
-            image.style.visibility = .string("")
-            setAttribute("src", props.imagePath, on: image)
-            _ = dom.removeAttribute!("role")
+            if node.imageDisplay != "block" {
+              imageStyle.display = .string("")
+              node.imageDisplay = "block"
+            }
+            if node.imageSrc != props.imagePath {
+              setAttribute("src", props.imagePath, on: image)
+              node.imageSrc = props.imagePath
+            }
+            if !node.role.isEmpty {
+              _ = dom.removeAttribute!("role")
+              node.role = ""
+            }
           }
         }
       }
     case .scroll:
-      style.overflowX = .string(props.scrollAxes.contains(.horizontal) ? "auto" : "hidden")
-      style.overflowY = .string(props.scrollAxes.contains(.vertical) ? "auto" : "hidden")
-      style.scrollbarWidth = .string(props.showsScrollIndicators ? "thin" : "none")
+      decl +=
+        "overflow-x:\(props.scrollAxes.contains(.horizontal) ? "auto" : "hidden");"
+        + "overflow-y:\(props.scrollAxes.contains(.vertical) ? "auto" : "hidden");"
+        + "scrollbar-width:\(props.showsScrollIndicators ? "thin" : "none");"
     default: break
+    }
+
+    if let bgColor {
+      decl += "background-color:\(bgColor);"
+    }
+
+    let cls = styleDeduplicator.className(for: decl)
+    let nextClass = cls.isEmpty ? "cs-n" : "cs-n \(cls)"
+    if node.styleClass != nextClass {
+      dom.className = .string(nextClass)
+      node.styleClass = nextClass
     }
   }
 

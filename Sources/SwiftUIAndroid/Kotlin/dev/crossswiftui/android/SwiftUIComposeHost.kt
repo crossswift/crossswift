@@ -99,6 +99,10 @@ class SwiftUIComposeHost(
     private val onOpenURL: ((String) -> Unit)? = null,
 ) : AutoCloseable {
     private var controls by mutableStateOf(emptyList<Control>())
+    private val nodeCache = HashMap<String, Control>()
+    private val childOrderCache = HashMap<String, List<String>>()
+    private val assembledCache = HashMap<String, Control>()
+    private var rootOrder: List<String> = emptyList()
     var uiStyle by mutableStateOf(initialStyle)
         private set
     private var bottomSystemBarInsetDp by mutableStateOf(0.dp)
@@ -982,6 +986,53 @@ class SwiftUIComposeHost(
         return path
     }
 
+    private fun parseStringList(arr: JSONArray): List<String> =
+        List(arr.length()) { arr.getString(it) }
+
+    private fun assembleControl(key: String): Control? {
+        assembledCache[key]?.let { return it }
+        val base = nodeCache[key] ?: return null
+        val childKeys = childOrderCache[key]
+        val assembled = if (childKeys.isNullOrEmpty()) {
+            base
+        } else {
+            val resolvedChildren = ArrayList<Control>(childKeys.size)
+            for (childKey in childKeys) {
+                assembleControl(childKey)?.let { resolvedChildren.add(it) }
+            }
+            base.copy(children = resolvedChildren)
+        }
+        assembledCache[key] = assembled
+        return assembled
+    }
+
+    private fun assembleList(order: List<String>): List<Control> {
+        val out = ArrayList<Control>(order.size)
+        for (key in order) {
+            assembleControl(key)?.let { out.add(it) }
+        }
+        return out
+    }
+
+    private fun invalidateAncestors(dirtyKeys: MutableSet<String>) {
+        if (dirtyKeys.isEmpty() || childOrderCache.isEmpty()) return
+        var grew = true
+        while (grew) {
+            grew = false
+            for ((parentKey, childKeys) in childOrderCache) {
+                if (dirtyKeys.contains(parentKey)) continue
+                for (childKey in childKeys) {
+                    if (dirtyKeys.contains(childKey)) {
+                        dirtyKeys.add(parentKey)
+                        assembledCache.remove(parentKey)
+                        grew = true
+                        break
+                    }
+                }
+            }
+        }
+    }
+
     private fun update(snapshot: String?) {
         if (snapshot.isNullOrEmpty()) return
         val trimmed = snapshot.trimStart()
@@ -993,9 +1044,82 @@ class SwiftUIComposeHost(
                     "android", "material", "material3", "native" -> uiStyle = AndroidUIStyle.ANDROID_NATIVE
                 }
             }
+            val hasAnimations = env.optBoolean("hasActiveAnimations", false)
+            when (env.optString("mode", "")) {
+                "noop" -> {
+                    scheduleAnimationFrameIfNeeded(hasAnimations)
+                    return
+                }
+                "full" -> {
+                    nodeCache.clear()
+                    childOrderCache.clear()
+                    assembledCache.clear()
+                    env.optJSONObject("upserts")?.let { upserts ->
+                        val keys = upserts.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            nodeCache[key] = Control(upserts.getJSONObject(key))
+                        }
+                    }
+                    env.optJSONObject("childOrders")?.let { orders ->
+                        val keys = orders.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val arr = orders.optJSONArray(key)
+                            if (arr != null && arr.length() > 0) {
+                                childOrderCache[key] = parseStringList(arr)
+                            }
+                        }
+                    }
+                    rootOrder = env.optJSONArray("order")?.let { parseStringList(it) } ?: emptyList()
+                    controls = assembleList(rootOrder)
+                    scheduleAnimationFrameIfNeeded(hasAnimations)
+                    return
+                }
+                "delta" -> {
+                    val dirtyKeys = HashSet<String>()
+                    env.optJSONArray("removes")?.let { removes ->
+                        for (i in 0 until removes.length()) {
+                            val key = removes.getString(i)
+                            nodeCache.remove(key)
+                            childOrderCache.remove(key)
+                            assembledCache.remove(key)
+                            dirtyKeys.add(key)
+                        }
+                    }
+                    env.optJSONObject("upserts")?.let { upserts ->
+                        val keys = upserts.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            nodeCache[key] = Control(upserts.getJSONObject(key))
+                            assembledCache.remove(key)
+                            dirtyKeys.add(key)
+                        }
+                    }
+                    env.optJSONObject("childOrders")?.let { orders ->
+                        val keys = orders.keys()
+                        while (keys.hasNext()) {
+                            val key = keys.next()
+                            val arr = orders.optJSONArray(key)
+                            if (arr == null || arr.length() == 0) {
+                                childOrderCache.remove(key)
+                            } else {
+                                childOrderCache[key] = parseStringList(arr)
+                            }
+                            assembledCache.remove(key)
+                            dirtyKeys.add(key)
+                        }
+                    }
+                    invalidateAncestors(dirtyKeys)
+                    env.optJSONArray("order")?.let { rootOrder = parseStringList(it) }
+                    controls = assembleList(rootOrder)
+                    scheduleAnimationFrameIfNeeded(hasAnimations)
+                    return
+                }
+            }
             val nodes = env.optJSONArray("nodes") ?: JSONArray()
             controls = List(nodes.length()) { Control(nodes.getJSONObject(it)) }
-            scheduleAnimationFrameIfNeeded(env.optBoolean("hasActiveAnimations", false))
+            scheduleAnimationFrameIfNeeded(hasAnimations)
         } else {
             val nodes = JSONArray(trimmed)
             controls = List(nodes.length()) { Control(nodes.getJSONObject(it)) }
@@ -1026,6 +1150,10 @@ class SwiftUIComposeHost(
         hostContext = null
         textMetrics = null
         nativeDestroy(oldHandle)
+        nodeCache.clear()
+        childOrderCache.clear()
+        assembledCache.clear()
+        rootOrder = emptyList()
         controls = emptyList()
     }
 
@@ -1132,7 +1260,7 @@ class SwiftUIComposeHost(
         constructor(node: JSONObject) : this(
             id = node.getLong("id"),
             kind = if (node.has("kind")) node.getString("kind") else if (node.getBoolean("button")) "button" else "text",
-            button = node.optBoolean("button", false),
+            button = node.optBoolean("button", node.optString("kind", "") == "button"),
             text = node.optString("text", ""),
             placeholder = if (node.has("placeholder") && !node.isNull("placeholder")) node.getString("placeholder") else null,
             secure = node.optBoolean("secure", false),
@@ -1153,11 +1281,15 @@ class SwiftUIComposeHost(
                     )
                 }
             },
-            x = node.getDouble("x"),
-            y = node.getDouble("y"),
-            width = node.getDouble("width"),
-            height = node.getDouble("height"),
-            font = ControlFont(node.getDouble("fontSize"), node.getString("fontFamily"), node.getInt("fontWeight")),
+            x = node.optDouble("x", 0.0),
+            y = node.optDouble("y", 0.0),
+            width = node.optDouble("width", 0.0),
+            height = node.optDouble("height", 0.0),
+            font = ControlFont(
+                node.optDouble("fontSize", 14.0),
+                node.optString("fontFamily", "Segoe UI"),
+                node.optInt("fontWeight", 400),
+            ),
             alignment = when (node.optString("alignment", "leading")) {
                 "center" -> TextAlign.Center
                 "trailing" -> TextAlign.End

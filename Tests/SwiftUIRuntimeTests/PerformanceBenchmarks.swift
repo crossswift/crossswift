@@ -455,4 +455,195 @@ final class PerformanceBenchmarks: XCTestCase {
       "GeometryReader must re-coalesce when measured geometry size updates"
     )
   }
+
+  private struct MockWireNode: Equatable, Encodable {
+    let id: Int
+    let kind: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let text: String
+    let color: UInt32
+  }
+
+  private struct MockDeltaEnvelope: Encodable {
+    let mode: SnapshotDeltaMode
+    let upserts: [MockWireNode]
+    let childOrders: [Int: [Int]]
+    let removes: [Int]
+  }
+
+  func testSnapshotDeltaTrackerEmitsFullDeltaNoopAndFallbackOnHighChurn() throws {
+    let tracker = SnapshotDeltaTracker<Int, MockWireNode>(fullRebuildRatio: 0.7)
+    let encoder = JSONEncoder()
+
+    func buildItems(nodeCount: Int, mutatedIndex: Int?, textSuffix: String, dropLast: Bool = false) -> [SnapshotTreeItem<Int, MockWireNode>] {
+      let actualCount = dropLast ? max(0, nodeCount - 1) : nodeCount
+      let childIDs = Array(1...actualCount)
+      var items: [SnapshotTreeItem<Int, MockWireNode>] = []
+      items.reserveCapacity(actualCount + 1)
+      items.append(
+        SnapshotTreeItem(
+          key: 0,
+          payload: MockWireNode(id: 0, kind: "container", x: 0, y: 0, width: 400, height: 800, text: "", color: 0),
+          childKeys: childIDs
+        )
+      )
+      for i in 1...actualCount {
+        let label = i == mutatedIndex ? "Row \(i) \(textSuffix)" : "Row \(i)"
+        items.append(
+          SnapshotTreeItem(
+            key: i,
+            payload: MockWireNode(
+              id: i, kind: "text", x: 12, y: Double(i * 28), width: 320, height: 24,
+              text: label, color: 0xFF112233
+            ),
+            childKeys: []
+          )
+        )
+      }
+      return items
+    }
+
+    // 1. Initial frame -> full
+    let baseItems = buildItems(nodeCount: 150, mutatedIndex: nil, textSuffix: "")
+    let first = tracker.diff(rootOrder: [0], items: baseItems)
+    XCTAssertEqual(first.mode, .full)
+    XCTAssertEqual(first.upserts.count, 151)
+    XCTAssertEqual(first.childOrders.count, 1)
+    XCTAssertTrue(first.removes.isEmpty)
+
+    // 2. Identical frame -> noop
+    let second = tracker.diff(rootOrder: [0], items: baseItems)
+    XCTAssertEqual(second.mode, .noop)
+    XCTAssertTrue(second.upserts.isEmpty)
+    XCTAssertTrue(second.childOrders.isEmpty)
+    XCTAssertTrue(second.removes.isEmpty)
+
+    // 3. Single mutated row -> delta with 1 upsert
+    let mutatedItems = buildItems(nodeCount: 150, mutatedIndex: 42, textSuffix: "updated")
+    let third = tracker.diff(rootOrder: [0], items: mutatedItems)
+    XCTAssertEqual(third.mode, .delta)
+    XCTAssertEqual(third.upserts.map(\.key), [42])
+    XCTAssertTrue(third.childOrders.isEmpty)
+    XCTAssertTrue(third.removes.isEmpty)
+
+    // Measure JSON payload size & encode cost: full vs single-row delta
+    let fullStart = Date.timeIntervalSinceReferenceDate
+    let fullData = try encoder.encode(
+      MockDeltaEnvelope(
+        mode: first.mode,
+        upserts: first.upserts.map(\.payload),
+        childOrders: Dictionary(uniqueKeysWithValues: first.childOrders.map { ($0.key, $0.children) }),
+        removes: first.removes
+      )
+    )
+    let fullMs = (Date.timeIntervalSinceReferenceDate - fullStart) * 1000
+
+    let deltaStart = Date.timeIntervalSinceReferenceDate
+    let deltaData = try encoder.encode(
+      MockDeltaEnvelope(
+        mode: third.mode,
+        upserts: third.upserts.map(\.payload),
+        childOrders: Dictionary(uniqueKeysWithValues: third.childOrders.map { ($0.key, $0.children) }),
+        removes: third.removes
+      )
+    )
+    let deltaMs = (Date.timeIntervalSinceReferenceDate - deltaStart) * 1000
+    print(
+      String(
+        format:
+          "[PERF] BridgeDelta(150 nodes): full=%dB (%.3fms) vs 1-node delta=%dB (%.3fms) -> %.1fx smaller",
+        fullData.count, fullMs, deltaData.count, deltaMs,
+        Double(fullData.count) / Double(max(1, deltaData.count))
+      )
+    )
+    XCTAssertLessThan(deltaData.count * 20, fullData.count, "Single-node delta must be >20x smaller than full snapshot")
+
+    // 4. Child removal -> delta with childOrders patch + removes
+    let prunedItems = buildItems(nodeCount: 150, mutatedIndex: 42, textSuffix: "updated", dropLast: true)
+    let fourth = tracker.diff(rootOrder: [0], items: prunedItems)
+    XCTAssertEqual(fourth.mode, .delta)
+    XCTAssertTrue(fourth.upserts.isEmpty)
+    XCTAssertEqual(fourth.childOrders.count, 1)
+    XCTAssertEqual(fourth.childOrders[0].key, 0)
+    XCTAssertEqual(fourth.childOrders[0].children.count, 149)
+    XCTAssertEqual(fourth.removes, [150])
+
+    // 5. High churn (>70% nodes changed) -> falls back to .full
+    var churnItems: [SnapshotTreeItem<Int, MockWireNode>] = [
+      SnapshotTreeItem(
+        key: 0,
+        payload: MockWireNode(id: 0, kind: "container", x: 0, y: 0, width: 400, height: 800, text: "", color: 1),
+        childKeys: Array(1...149)
+      )
+    ]
+    for i in 1...149 {
+      churnItems.append(
+        SnapshotTreeItem(
+          key: i,
+          payload: MockWireNode(
+            id: i, kind: "text", x: 12, y: Double(i * 28), width: 320, height: 24,
+            text: "ThemeSwitched \(i)", color: 0xFFFFFFFF
+          ),
+          childKeys: []
+        )
+      )
+    }
+    let fifth = tracker.diff(rootOrder: [0], items: churnItems)
+    XCTAssertEqual(fifth.mode, .full)
+    XCTAssertEqual(fifth.upserts.count, 150)
+
+    // 6. Emptying a container emits explicit empty child order
+    let emptyContainer = [
+      SnapshotTreeItem(
+        key: 0,
+        payload: MockWireNode(id: 0, kind: "container", x: 0, y: 0, width: 400, height: 800, text: "", color: 1),
+        childKeys: []
+      )
+    ]
+    let sixth = tracker.diff(rootOrder: [0], items: emptyContainer)
+    XCTAssertEqual(sixth.mode, .delta)
+    XCTAssertEqual(sixth.childOrders.count, 1)
+    XCTAssertEqual(sixth.childOrders[0].key, 0)
+    XCTAssertTrue(sixth.childOrders[0].children.isEmpty)
+    XCTAssertEqual(sixth.removes.count, 149)
+  }
+
+  func testCSSStyleDeduplicatorReusesClassesAndDrainsBatches() {
+    let dedup = CSSStyleDeduplicator()
+    XCTAssertEqual(dedup.className(for: ""), "")
+    XCTAssertTrue(dedup.drainPendingRules().isEmpty)
+
+    let styles = [
+      "color:rgba(0,0,0,1);font:400 14px system-ui;",
+      "color:rgba(255,255,255,1);background-color:rgba(0,122,255,1);border-radius:8px;",
+      "pointer-events:none;overflow:clip;",
+      "pointer-events:auto;padding:0;border:0;",
+      "color:rgba(128,128,128,1);font:600 12px system-ui;",
+    ]
+    var assigned: [String] = []
+    for i in 0..<200 {
+      assigned.append(dedup.className(for: styles[i % styles.count]))
+    }
+
+    XCTAssertEqual(dedup.ruleCount, 5)
+    XCTAssertEqual(assigned[0], "cs-0")
+    XCTAssertEqual(assigned[5], "cs-0")
+    XCTAssertEqual(assigned[1], "cs-1")
+
+    let firstBatch = dedup.drainPendingRules()
+    XCTAssertEqual(firstBatch.count, 5)
+    XCTAssertTrue(firstBatch[0].hasPrefix(".cs-0{"))
+    XCTAssertTrue(dedup.drainPendingRules().isEmpty)
+
+    let extra = dedup.className(for: "visibility:hidden;")
+    XCTAssertEqual(extra, "cs-5")
+    XCTAssertEqual(dedup.drainPendingRules(), [".cs-5{visibility:hidden;}"])
+
+    dedup.reset()
+    XCTAssertEqual(dedup.ruleCount, 0)
+    XCTAssertEqual(dedup.className(for: styles[0]), "cs-0")
+  }
 }

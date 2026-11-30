@@ -1,3 +1,4 @@
+import { displaySync } from '@kit.ArkGraphics2D';
 import { LengthMetrics, PathShape } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import nativeApp from 'lib{{NATIVE_LIB_NAME}}.so';
@@ -57,6 +58,8 @@ interface GalleryNode {
   clip: boolean;
   scrollIndicators: boolean;
   scrollDirection: string;
+  scrollOffsetX?: number;
+  scrollOffsetY?: number;
   selected: boolean;
   enabled: boolean;
   hitTesting: boolean;
@@ -79,14 +82,194 @@ interface GalleryNode {
   children: GalleryNode[];
 }
 
+interface RawGalleryNode {
+  id: number;
+  kind: string;
+  x?: number;
+  y?: number;
+  width?: number;
+  height?: number;
+  text?: string;
+  label?: string;
+  placeholder?: string;
+  secure?: boolean;
+  multiline?: boolean;
+  plainTextField?: boolean;
+  image?: string;
+  imageTemplate?: boolean;
+  fontSize?: number;
+  fontWeight?: number;
+  fontFamily?: string;
+  textAlignment?: string;
+  lineSpacing?: number;
+  tracking?: number;
+  underline?: boolean;
+  lineLimit?: number;
+  path?: string;
+  clipPath?: string;
+  rotation?: number;
+  scaleX?: number;
+  scaleY?: number;
+  dash?: number[];
+  foreground?: number;
+  background?: number;
+  border?: number;
+  borderWidth?: number;
+  radius?: number;
+  opacity?: number;
+  blurRadius?: number;
+  backdropBlurRadius?: number;
+  grayscale?: number;
+  isDark?: boolean;
+  shadowColor?: number;
+  shadowRadius?: number;
+  shadowX?: number;
+  shadowY?: number;
+  windowTransparent?: boolean;
+  windowBleed?: number;
+  windowCornerRadius?: number;
+  clip?: boolean;
+  scrollIndicators?: boolean;
+  scrollDirection?: string;
+  scrollOffsetX?: number;
+  scrollOffsetY?: number;
+  selected?: boolean;
+  enabled?: boolean;
+  hitTesting?: boolean;
+  gradientKind?: string;
+  gradientAngle?: number;
+  gradientColors?: number[];
+  boolValue?: boolean;
+  doubleValue?: number;
+  minValue?: number;
+  maxValue?: number;
+  stepValue?: number;
+  intValue?: number;
+  items?: string[];
+  title?: string;
+  subtitle?: string;
+  styleName?: string;
+  canGoBack?: boolean;
+  tint?: number;
+  alertActions?: AlertActionNode[];
+  children?: RawGalleryNode[];
+}
+
+interface ChildOrderPatch {
+  id: number;
+  children: number[];
+}
+
+interface HarmonyFrameEnvelope {
+  mode?: string;
+  rootId?: number;
+  isDark?: boolean;
+  windowTransparent?: boolean;
+  windowBleed?: number;
+  windowCornerRadius?: number;
+  contentWidth?: number;
+  contentHeight?: number;
+  hasActiveAnimations?: boolean;
+  upserts?: RawGalleryNode[];
+  childOrders?: ChildOrderPatch[];
+  removes?: number[];
+}
+
+function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
+  const rawChildren = raw.children ?? [];
+  return {
+    id: raw.id,
+    kind: raw.kind,
+    x: raw.x ?? 0,
+    y: raw.y ?? 0,
+    width: raw.width ?? 0,
+    height: raw.height ?? 0,
+    text: raw.text ?? '',
+    label: raw.label ?? '',
+    placeholder: raw.placeholder ?? '',
+    secure: raw.secure ?? false,
+    multiline: raw.multiline ?? false,
+    plainTextField: raw.plainTextField,
+    image: raw.image ?? '',
+    imageTemplate: raw.imageTemplate,
+    fontSize: raw.fontSize ?? 14,
+    fontWeight: raw.fontWeight ?? 400,
+    fontFamily: raw.fontFamily ?? '',
+    textAlignment: raw.textAlignment ?? 'start',
+    lineSpacing: raw.lineSpacing ?? 0,
+    tracking: raw.tracking ?? 0,
+    underline: raw.underline ?? false,
+    lineLimit: raw.lineLimit ?? 0,
+    path: raw.path ?? '',
+    clipPath: raw.clipPath,
+    rotation: raw.rotation ?? 0,
+    scaleX: raw.scaleX ?? 1,
+    scaleY: raw.scaleY ?? 1,
+    dash: raw.dash ?? [],
+    foreground: raw.foreground,
+    background: raw.background,
+    border: raw.border,
+    borderWidth: raw.borderWidth ?? 0,
+    radius: raw.radius ?? 0,
+    opacity: raw.opacity ?? 1,
+    blurRadius: raw.blurRadius ?? 0,
+    backdropBlurRadius: raw.backdropBlurRadius,
+    grayscale: raw.grayscale,
+    isDark: raw.isDark,
+    shadowColor: raw.shadowColor,
+    shadowRadius: raw.shadowRadius,
+    shadowX: raw.shadowX,
+    shadowY: raw.shadowY,
+    windowTransparent: raw.windowTransparent,
+    windowBleed: raw.windowBleed,
+    windowCornerRadius: raw.windowCornerRadius,
+    clip: raw.clip ?? false,
+    scrollIndicators: raw.scrollIndicators ?? true,
+    scrollDirection: raw.scrollDirection ?? 'vertical',
+    scrollOffsetX: raw.scrollOffsetX ?? 0,
+    scrollOffsetY: raw.scrollOffsetY ?? 0,
+    selected: raw.selected ?? false,
+    enabled: raw.enabled ?? true,
+    hitTesting: raw.hitTesting ?? true,
+    gradientKind: raw.gradientKind,
+    gradientAngle: raw.gradientAngle,
+    gradientColors: raw.gradientColors,
+    boolValue: raw.boolValue ?? false,
+    doubleValue: raw.doubleValue ?? 0,
+    minValue: raw.minValue ?? 0,
+    maxValue: raw.maxValue ?? 1,
+    stepValue: raw.stepValue ?? 0,
+    intValue: raw.intValue ?? 0,
+    items: raw.items,
+    title: raw.title,
+    subtitle: raw.subtitle,
+    styleName: raw.styleName,
+    canGoBack: raw.canGoBack ?? false,
+    tint: raw.tint,
+    alertActions: raw.alertActions,
+    children: rawChildren.map((child: RawGalleryNode) => hydrateGalleryNode(child))
+  };
+}
+
 @Observed
 class GalleryModel {
   snapshot: GalleryNode;
   children: GalleryModel[];
 
-  constructor(snapshot: GalleryNode) {
+  constructor(snapshot: GalleryNode, children?: GalleryModel[]) {
     this.snapshot = snapshot;
-    this.children = snapshot.children.map((child: GalleryNode) => new GalleryModel(child));
+    if (children !== undefined) {
+      this.children = children;
+    } else {
+      this.children = snapshot.children.map((child: GalleryNode) => new GalleryModel(child));
+    }
+  }
+
+  setChildrenIfChanged(next: GalleryModel[]): void {
+    if (next.length !== this.children.length ||
+      next.some((child: GalleryModel, index: number) => child !== this.children[index])) {
+      this.children = next;
+    }
   }
 
   update(snapshot: GalleryNode): void {
@@ -99,10 +282,7 @@ class GalleryModel {
       retained.update(child);
       return retained;
     });
-    if (next.length !== this.children.length ||
-      next.some((child: GalleryModel, index: number) => child !== this.children[index])) {
-      this.children = next;
-    }
+    this.setChildrenIfChanged(next);
   }
 }
 
@@ -801,8 +981,8 @@ struct GalleryElement {
         Stack({ alignContent: Alignment.TopStart }) {
           this.children()
         }
-        .width(this.model.snapshot.children[0]?.width ?? this.model.snapshot.width)
-        .height(this.model.snapshot.children[0]?.height ?? this.model.snapshot.height)
+        .width(this.model.children.length > 0 ? this.model.children[0].snapshot.width : this.model.snapshot.width)
+        .height(this.model.children.length > 0 ? this.model.children[0].snapshot.height : this.model.snapshot.height)
       }
       .align(Alignment.TopStart)
       .width('100%')
@@ -810,7 +990,7 @@ struct GalleryElement {
       .scrollable(this.model.snapshot.scrollDirection === 'both' ? ScrollDirection.FREE :
         this.model.snapshot.scrollDirection === 'horizontal' ? ScrollDirection.Horizontal : ScrollDirection.Vertical)
       .scrollBar(this.model.snapshot.scrollIndicators ? BarState.Auto : BarState.Off)
-    } else if (this.model.snapshot.kind === 'button' && this.model.snapshot.children.length === 0) {
+    } else if (this.model.snapshot.kind === 'button' && this.model.children.length === 0) {
       Text(this.model.snapshot.text)
         .fontSize(this.model.snapshot.fontSize + 'vp')
         .fontWeight(this.model.snapshot.fontWeight)
@@ -919,15 +1099,18 @@ struct NavStackHost {
     const snap = this.model.snapshot;
     const pageKey = snap.subtitle ?? '0';
     const depth = snap.intValue ?? 0;
-    const pageNode = snap.children.length > 0 ? snap.children[0] : undefined;
-    if (!pageNode) return;
+    const pageModel = this.model.children.length > 0 ? this.model.children[0] : undefined;
+    if (!pageModel) return;
 
     const existing = this.pageCache.get(pageKey);
-    if (existing) {
-      existing.update(pageNode);
-    } else {
-      this.pageCache.set(pageKey, new GalleryModel(pageNode));
+    if (existing && existing !== pageModel) {
+      const mountedNames = this.pageInfos.getAllPathName();
+      if (pageKey === '0' || mountedNames.includes(pageKey)) {
+        existing.snapshot = pageModel.snapshot;
+        existing.setChildrenIfChanged(pageModel.children);
+      }
     }
+    this.pageCache.set(pageKey, pageModel);
 
     if (depth === 0 || pageKey === '0') {
       this.rootModel = this.pageCache.get('0') ?? this.pageCache.get(pageKey);
@@ -1029,6 +1212,14 @@ struct Index {
   @Provide('effectiveDark') effectiveDark: boolean = false;
   @StorageProp('crossSwiftIsDark') @Watch('onColorModeChange') isDark: boolean = false;
   private mounted: boolean = false;
+  private modelById: Map<number, GalleryModel> = new Map<number, GalleryModel>();
+  private frameSync: displaySync.DisplaySync | undefined = undefined;
+  private frameSyncRunning: boolean = false;
+  private onFrameSync: (info: displaySync.IntervalInfo) => void = (_info: displaySync.IntervalInfo): void => {
+    if (this.mounted && this.frameSyncRunning) {
+      this.emitEvent(0, 18, '');
+    }
+  };
 
   aboutToAppear(): void {
     const storage = this.getUIContext().getSharedLocalStorage();
@@ -1042,6 +1233,145 @@ struct Index {
       nativeApp.appEvent(id, event, text);
     } else {
       nativeApp.surfaceEvent(this.surfaceId, id, event, text);
+    }
+  }
+
+  private syncAnimationDriver(active: boolean): void {
+    if (active === this.frameSyncRunning) return;
+    if (active) {
+      if (!this.frameSync) {
+        try {
+          const sync = displaySync.create();
+          sync.setExpectedFrameRateRange({ expected: 120, min: 0, max: 120 });
+          sync.on('frame', this.onFrameSync);
+          this.frameSync = sync;
+        } catch (_err) {
+          return;
+        }
+      }
+      const sync = this.frameSync;
+      if (!sync) return;
+      this.frameSyncRunning = true;
+      try {
+        sync.start();
+      } catch (_err) {
+        this.frameSyncRunning = false;
+      }
+    } else {
+      this.frameSyncRunning = false;
+      const sync = this.frameSync;
+      if (sync) {
+        try {
+          sync.stop();
+        } catch (_err) {
+        }
+      }
+    }
+  }
+
+  private stopAnimationDriver(): void {
+    this.frameSyncRunning = false;
+    const sync = this.frameSync;
+    if (sync) {
+      try {
+        sync.stop();
+        sync.off('frame', this.onFrameSync);
+      } catch (_err) {
+      }
+      this.frameSync = undefined;
+    }
+  }
+
+  private resolveChildModels(ids: number[], lookup: Map<number, GalleryModel>): GalleryModel[] {
+    const resolved: GalleryModel[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const child = lookup.get(ids[i]);
+      if (child) resolved.push(child);
+    }
+    return resolved;
+  }
+
+  private applyEnvelope(envelope: HarmonyFrameEnvelope): void {
+    this.windowTransparent = Boolean(envelope.windowTransparent);
+    this.windowBleed = envelope.windowBleed ?? 0;
+    const contentH = envelope.contentHeight ?? 0;
+    this.windowCornerRadius = envelope.windowCornerRadius ?? (contentH >= 120 ? 26 : 0);
+    if (typeof envelope.isDark === 'boolean') {
+      this.effectiveDark = envelope.isDark;
+    }
+    this.contentWidth = envelope.contentWidth ?? 0;
+    this.contentHeight = contentH;
+    this.syncAnimationDriver(Boolean(envelope.hasActiveAnimations));
+
+    if (envelope.mode === 'noop') {
+      return;
+    }
+
+    if (envelope.mode === 'full') {
+      const nextModels = new Map<number, GalleryModel>();
+      const upserts = envelope.upserts ?? [];
+      for (let i = 0; i < upserts.length; i++) {
+        const snap = hydrateGalleryNode(upserts[i]);
+        const retained = this.modelById.get(snap.id);
+        if (retained) {
+          retained.snapshot = snap;
+          nextModels.set(snap.id, retained);
+        } else {
+          nextModels.set(snap.id, new GalleryModel(snap, []));
+        }
+      }
+      const orderMap = new Map<number, number[]>();
+      const childOrders = envelope.childOrders ?? [];
+      for (let i = 0; i < childOrders.length; i++) {
+        orderMap.set(childOrders[i].id, childOrders[i].children);
+      }
+      nextModels.forEach((model: GalleryModel, id: number) => {
+        const childIds = orderMap.get(id);
+        if (childIds && childIds.length > 0) {
+          model.setChildrenIfChanged(this.resolveChildModels(childIds, nextModels));
+        } else {
+          model.setChildrenIfChanged([]);
+        }
+      });
+      this.modelById = nextModels;
+      const root = envelope.rootId !== undefined ? this.modelById.get(envelope.rootId) : undefined;
+      if (root && this.tree !== root) {
+        const firstMount = this.tree === undefined;
+        this.tree = root;
+        if (firstMount) {
+          hilog.info(0x0000, 'CrossSwiftUI', 'CROSSSWIFT_HARMONY mounted surface=%{public}d', this.surfaceId);
+        }
+      }
+      return;
+    }
+
+    if (envelope.mode === 'delta') {
+      const removes = envelope.removes ?? [];
+      for (let i = 0; i < removes.length; i++) {
+        this.modelById.delete(removes[i]);
+      }
+      const upserts = envelope.upserts ?? [];
+      for (let i = 0; i < upserts.length; i++) {
+        const snap = hydrateGalleryNode(upserts[i]);
+        const retained = this.modelById.get(snap.id);
+        if (retained) {
+          retained.snapshot = snap;
+        } else {
+          this.modelById.set(snap.id, new GalleryModel(snap, []));
+        }
+      }
+      const childOrders = envelope.childOrders ?? [];
+      for (let i = 0; i < childOrders.length; i++) {
+        const patch = childOrders[i];
+        const parent = this.modelById.get(patch.id);
+        if (parent) {
+          parent.setChildrenIfChanged(this.resolveChildModels(patch.children, this.modelById));
+        }
+      }
+      const root = envelope.rootId !== undefined ? this.modelById.get(envelope.rootId) : undefined;
+      if (root && this.tree !== root) {
+        this.tree = root;
+      }
     }
   }
 
@@ -1066,6 +1396,8 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.stopAnimationDriver();
+    this.modelById.clear();
     if (this.mounted) {
       if (this.surfaceId === 0) {
         nativeApp.unmountApp();
@@ -1131,7 +1463,12 @@ struct Index {
       } else {
         this.mounted = true;
         const onTree = (json: string): void => {
-          const snapshot = JSON.parse(json) as GalleryNode;
+          const envelope = JSON.parse(json) as HarmonyFrameEnvelope;
+          if (envelope.mode === 'noop' || envelope.mode === 'full' || envelope.mode === 'delta') {
+            this.applyEnvelope(envelope);
+            return;
+          }
+          const snapshot = hydrateGalleryNode(JSON.parse(json) as RawGalleryNode);
           this.windowTransparent = Boolean(snapshot.windowTransparent);
           this.windowBleed = snapshot.windowBleed ?? 0;
           this.windowCornerRadius = snapshot.windowCornerRadius ?? (snapshot.height >= 120 ? 26 : 0);
