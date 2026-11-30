@@ -1841,6 +1841,70 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertEqual(closeIdx, expr.utf16.count - 1)
   }
 
+  func testPrunedLargeAssetCatalogRestagesWhenAdaptedImagesetIsEmptied() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-pruned-intact-\(UUID().uuidString)")
+    defer { try? fm.removeItem(at: tmp) }
+
+    let upstream = tmp.appendingPathComponent("LargeIcons")
+    let classesDir = upstream.appendingPathComponent("Sources/LargeIcons")
+    let catalogDir = classesDir.appendingPathComponent("IconAssets.xcassets")
+    try fm.createDirectory(at: catalogDir, withIntermediateDirectories: true)
+
+    try """
+    // swift-tools-version: 5.9
+    import PackageDescription
+    let package = Package(
+      name: "LargeIcons",
+      products: [.library(name: "LargeIcons", targets: ["LargeIcons"])],
+      targets: [.target(name: "LargeIcons")]
+    )
+    """.write(to: upstream.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
+
+    try """
+    import SwiftUI
+    public enum LargeIcon: String {
+      case search = "ic_search_16"
+    }
+    """.write(to: classesDir.appendingPathComponent("LargeIcon.swift"), atomically: true, encoding: .utf8)
+
+    // Populate > 200 imagesets so `inspect` classifies the catalog as large.
+    for idx in 0..<205 {
+      let name = idx == 0 ? "ic_search_16" : "ic_unused_\(idx)"
+      let setDir = catalogDir.appendingPathComponent("\(name).imageset")
+      try fm.createDirectory(at: setDir, withIntermediateDirectories: true)
+      if idx == 0 {
+        try "<svg/>".write(to: setDir.appendingPathComponent("\(name).svg"), atomically: true, encoding: .utf8)
+      }
+    }
+
+    let refs = PackageDependencyAdapter.ConsumerReferences(memberIdentifiers: ["search"])
+    let adaptedDir = tmp.appendingPathComponent("adapted")
+    let firstURL = try XCTUnwrap(
+      PackageDependencyAdapter.adaptCheckoutIfNeeded(
+        sourceRoot: upstream,
+        outputDirectory: adaptedDir,
+        crossSwiftRoot: repositoryRoot,
+        consumerReferences: refs
+      )
+    )
+    let stagedSVG = firstURL
+      .appendingPathComponent("Sources/LargeIcons/IconAssets.xcassets/ic_search_16.imageset/ic_search_16.svg")
+    XCTAssertTrue(fm.fileExists(atPath: stagedSVG.path))
+
+    // Simulate OS temp cleanup emptying the staged .imageset while leaving the stamp intact.
+    try fm.removeItem(at: stagedSVG)
+    XCTAssertFalse(fm.fileExists(atPath: stagedSVG.path))
+
+    _ = try PackageDependencyAdapter.adaptCheckoutIfNeeded(
+      sourceRoot: upstream,
+      outputDirectory: adaptedDir,
+      crossSwiftRoot: repositoryRoot,
+      consumerReferences: refs
+    )
+    XCTAssertTrue(fm.fileExists(atPath: stagedSVG.path))
+  }
+
   private func makeMinimalPNG(width: Int, height: Int) -> Data {
     var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     data.append(contentsOf: [0, 0, 0, 13]) // IHDR length

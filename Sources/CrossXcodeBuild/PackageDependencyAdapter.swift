@@ -504,7 +504,10 @@ public enum PackageDependencyAdapter {
         for relCatalog in target.largeAssetCatalogs {
           let srcCatalog = srcTarget.appendingPathComponent(relCatalog)
           let matched = candidateNames.filter { name in
-            fm.fileExists(atPath: srcCatalog.appendingPathComponent("\(name).imageset").path)
+            let imagesetURL = srcCatalog.appendingPathComponent("\(name).imageset")
+            guard fm.fileExists(atPath: imagesetURL.path) else { return false }
+            let entries = (try? fm.contentsOfDirectory(atPath: imagesetURL.path)) ?? []
+            return !entries.isEmpty
           }.sorted()
           if !matched.isEmpty {
             let key = "\(target.name)|\(relCatalog)"
@@ -535,12 +538,17 @@ public enum PackageDependencyAdapter {
     let localSources = resolveRelativePaths
       ? try swiftSourceStamp(in: sourceRoot, targets: inspection.targets)
       : ""
-    let stampText = patchedManifest + "\n// PRUNED-V14:\n" + stampSummary + "\n" + localSources
+    let stampText = patchedManifest + "\n// PRUNED-V15:\n" + stampSummary + "\n" + localSources
     let stampURL = outputDirectory.appendingPathComponent(".crossswift-adapt-stamp")
     let dstManifestURL = outputDirectory.appendingPathComponent("Package.swift")
     if let existingStamp = try? String(contentsOf: stampURL, encoding: .utf8),
        existingStamp == stampText,
-       fm.fileExists(atPath: dstManifestURL.path)
+       fm.fileExists(atPath: dstManifestURL.path),
+       prunedCatalogsAreIntact(
+         in: outputDirectory,
+         targets: inspection.targets,
+         prunedImagesetsByCatalogKey: prunedImagesetsByCatalogKey
+       )
     {
       return outputDirectory
     }
@@ -1100,19 +1108,40 @@ public enum PackageDependencyAdapter {
     if fm.fileExists(atPath: checkoutDir.appendingPathComponent("Package.swift").path) {
       // The cache lives under the temporary directory on Windows, where
       // cleanup can delete old files and keep their directories. Reuse a
-      // checkout only while git still finds every tracked file intact.
+      // checkout only while git confirms origin, expected commit, and every
+      // tracked file are intact.
       guard let gitExe else { return checkoutDir }
-      if let status = try? ProcessRunner.run(
-        executable: gitExe,
-        arguments: ["status", "--porcelain", "--untracked-files=no"],
-        workingDirectory: checkoutDir
-      ), status.exitCode == 0,
-        status.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-      {
+      let statusClean: Bool = {
+        guard let status = try? ProcessRunner.run(
+          executable: gitExe,
+          arguments: ["status", "--porcelain", "--untracked-files=no"],
+          workingDirectory: checkoutDir
+        ), status.exitCode == 0 else { return false }
+        return status.stdout.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+      }()
+      let originMatches: Bool = {
+        guard let origin = try? ProcessRunner.run(
+          executable: gitExe,
+          arguments: ["remote", "get-url", "origin"],
+          workingDirectory: checkoutDir
+        ), origin.exitCode == 0 else { return false }
+        return origin.stdout.trimmingCharacters(in: .whitespacesAndNewlines) == remote.repositoryURL
+      }()
+      let revisionMatches: Bool = {
+        guard let ref = targetRef, isHexRevision(ref) else { return true }
+        guard let head = try? ProcessRunner.run(
+          executable: gitExe,
+          arguments: ["rev-parse", "HEAD"],
+          workingDirectory: checkoutDir
+        ), head.exitCode == 0 else { return false }
+        let headSHA = head.stdout.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return headSHA.hasPrefix(ref.lowercased())
+      }()
+      if statusClean && originMatches && revisionMatches {
         return checkoutDir
       }
       ProcessRunner.writeStderr(
-        "warning: cached checkout of \(remote.packageName) is incomplete; fetching it again\n"
+        "warning: cached checkout of \(remote.packageName) is incomplete or mismatched; fetching it again\n"
       )
     }
 
@@ -1130,7 +1159,7 @@ public enum PackageDependencyAdapter {
 
     try fm.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
     if fm.fileExists(atPath: checkoutDir.path) {
-      try? fm.removeItem(at: checkoutDir)
+      try? removeDirectoryPreservingLinkTargets(checkoutDir)
     }
 
     if let targetRef {
@@ -1174,6 +1203,41 @@ public enum PackageDependencyAdapter {
   }
 
   // MARK: - Helpers
+
+  private static func prunedCatalogsAreIntact(
+    in outputDirectory: URL,
+    targets: [TargetInspection],
+    prunedImagesetsByCatalogKey: [String: [String]]
+  ) -> Bool {
+    guard !prunedImagesetsByCatalogKey.isEmpty else { return true }
+    let fm = FileManager.default
+    for target in targets {
+      let dstTarget = outputDirectory.appendingPathComponent(target.relativePath)
+      for relCatalog in target.largeAssetCatalogs {
+        let key = "\(target.name)|\(relCatalog)"
+        guard let expectedSets = prunedImagesetsByCatalogKey[key], !expectedSets.isEmpty else {
+          continue
+        }
+        let dstCatalog = dstTarget.appendingPathComponent(relCatalog)
+        for name in expectedSets {
+          let imagesetURL = dstCatalog.appendingPathComponent("\(name).imageset")
+          guard let entries = try? fm.contentsOfDirectory(atPath: imagesetURL.path),
+                !entries.isEmpty
+          else {
+            return false
+          }
+        }
+      }
+    }
+    return true
+  }
+
+  private static func isHexRevision(_ ref: String) -> Bool {
+    guard (7...40).contains(ref.count) else { return false }
+    return ref.allSatisfy { ch in
+      ("0"..."9").contains(ch) || ("a"..."f").contains(ch) || ("A"..."F").contains(ch)
+    }
+  }
 
   private struct RawTargetDecl {
     let name: String
