@@ -955,9 +955,10 @@ public struct ShareLink<Label: View>: View {
 
 // MARK: - File Importer / File Exporter Environment Hook
 
-public struct _FileDialogService: Sendable {
+public struct _FileDialogService: Equatable, Sendable {
   public let presentOpen: (@MainActor @Sendable ([String], Bool, @escaping (Result<[URL], any Error>) -> Void) -> Void)?
   public let presentSave: (@MainActor @Sendable (String?, Data?, @escaping (Result<URL, any Error>) -> Void) -> Void)?
+  private let token = _EnvActionToken()
 
   public init(
     presentOpen: (@MainActor @Sendable ([String], Bool, @escaping (Result<[URL], any Error>) -> Void) -> Void)? = nil,
@@ -965,6 +966,10 @@ public struct _FileDialogService: Sendable {
   ) {
     self.presentOpen = presentOpen
     self.presentSave = presentSave
+  }
+
+  public static func == (lhs: _FileDialogService, rhs: _FileDialogService) -> Bool {
+    lhs.token == rhs.token
   }
 }
 
@@ -1117,11 +1122,16 @@ extension EnvironmentValues {
   }
 }
 
-public struct RefreshAction: Sendable {
+public struct RefreshAction: Equatable, Sendable {
   let action: @MainActor @Sendable () async -> Void
+  private let token = _EnvActionToken()
 
   public init(action: @escaping @MainActor @Sendable () async -> Void) {
     self.action = action
+  }
+
+  public static func == (lhs: RefreshAction, rhs: RefreshAction) -> Bool {
+    lhs.token == rhs.token
   }
 
   @MainActor

@@ -76,6 +76,10 @@ public struct EnvironmentValues {
   public var accessibilityReduceMotion = false
 
   package weak var hoverPaintHost: (any HoverPaintHost)?
+  /// Internal plumbing from `List(selection:)` to `ForEach` virtual rows; tracked
+  /// lazily via `EvaluationGraph.recordVirtualRowDecoratorRead()` rather than
+  /// invalidating every `Equatable` row inside a static `List`.
+  var nativeVirtualRowDecorator: NativeVirtualRowDecoratorBox? = nil
   public init(foregroundColor: Color? = nil, isEnabled: Bool = true) {
     self.foregroundColor = foregroundColor
     self.isEnabled = isEnabled
@@ -259,11 +263,22 @@ extension View {
   }
 }
 
-public struct OpenURLAction {
+/// Stable reference identity for closure-backed environment actions so cached
+/// `EnvironmentValues` snapshots preserve `isEquivalent(to:)` across renders.
+final class _EnvActionToken: Equatable, @unchecked Sendable {
+  static func == (lhs: _EnvActionToken, rhs: _EnvActionToken) -> Bool { lhs === rhs }
+}
+
+public struct OpenURLAction: Equatable {
   public enum Result { case handled, discarded, systemAction }
   let action: (URL) -> Result
+  private let token = _EnvActionToken()
 
   public init(handler: @escaping (URL) -> Result) { action = handler }
+
+  public static func == (lhs: OpenURLAction, rhs: OpenURLAction) -> Bool {
+    lhs.token == rhs.token
+  }
 
   @discardableResult public func callAsFunction(_ url: URL) -> Result { action(url) }
 }

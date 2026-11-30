@@ -47,6 +47,7 @@ public final class NativeRenderer {
   public init(backend: any NativeNodeBackend, root: AnyView) {
     self.backend = backend
     self.root = root
+    self.session.coalesceCache = coalesceCache
     attach()
   }
 
@@ -466,7 +467,9 @@ public final class NativeRenderer {
       LifecycleRegistry.shared.activeRoot = ObjectIdentifier(rootPath)
       var raw = evaluations.evaluateRoot { _render(root, path: rootPath) }
       LifecycleRegistry.shared.activeRoot = savedActiveRoot
-      LifecycleRegistry.shared.commit(root: rootPath)
+      StateRegistry.shared.withCommittedLiveSet(root: rootPath) {
+        LifecycleRegistry.shared.commit(root: rootPath)
+      }
       StateRegistry.shared.end(root: rootPath)
       stats.evaluateMs = (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 

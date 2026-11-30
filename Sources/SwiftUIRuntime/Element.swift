@@ -1173,11 +1173,13 @@ extension Element {
 }
 
 func normalize(_ element: Element, previous: Element? = nil) -> Element {
-  if let previous, !element.evaluationTransformed, element.scrollTarget == nil,
+  if let previous, !element.evaluationTransformed, !previous.evaluationTransformed,
+    element.scrollTarget == nil,
     element.evaluationID != 0,
     element.evaluationID == previous.evaluationID,
     element.evaluationRevision == previous.evaluationRevision,
     element.explicitID == previous.explicitID,
+    element.tagValue == previous.tagValue,
     element.kind == previous.kind
   {
     return previous
@@ -1362,11 +1364,13 @@ func resolveEnvironment(
 
   element.resolvedColorScheme = effectiveScheme
 
-  if let previous, !element.evaluationTransformed, element.scrollTarget == nil,
+  if let previous, !element.evaluationTransformed, !previous.evaluationTransformed,
+    element.scrollTarget == nil,
     element.evaluationID != 0,
     element.evaluationID == previous.evaluationID,
     element.evaluationRevision == previous.evaluationRevision,
     element.explicitID == previous.explicitID,
+    element.tagValue == previous.tagValue,
     previous.resolvedColorScheme == effectiveScheme,
     !previous.hasPresentation, !previous.hasLayoutAnimation, !previous.hasScopedAnimation
   {

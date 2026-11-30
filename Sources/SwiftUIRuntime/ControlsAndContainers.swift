@@ -2423,37 +2423,62 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
   }
 
   public var body: some View {
-    let resolvedTint = EnvironmentValues.current.tint
+    let env = EnvironmentValues.current
+    let resolvedTint = env.tint
+    let nativeVirtual = env.usesNativeVirtualization
     if let fraction, style.kind != .circular {
       VStack(alignment: .leading, spacing: 4) {
         if Label.self != EmptyView.self { label }
-        SemanticControlWrapper(
-          semantic: SemanticControl(
-            kind: "progressLinear",
-            doubleValue: fraction,
-            tint: EnvironmentValues.current.tint,
-            isIndeterminate: false
-          ),
-          content: GeometryReader { geo in
-            ZStack(alignment: .leading) {
-              Capsule().fill(Color.primary.opacity(0.14)).frame(height: 6)
-              Capsule().fill(resolvedTint).frame(width: geo.size.width * CGFloat(fraction), height: 6)
+        if nativeVirtual {
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "progressLinear",
+              doubleValue: fraction,
+              tint: resolvedTint,
+              isIndeterminate: false
+            ),
+            content: Color.clear.frame(height: 6)
+          )
+        } else {
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "progressLinear",
+              doubleValue: fraction,
+              tint: resolvedTint,
+              isIndeterminate: false
+            ),
+            content: GeometryReader { geo in
+              ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.14)).frame(height: 6)
+                Capsule().fill(resolvedTint).frame(width: geo.size.width * CGFloat(fraction), height: 6)
+              }
             }
-          }
-          .frame(height: 6)
-        )
+            .frame(height: 6)
+          )
+        }
         if CurrentValueLabel.self != EmptyView.self { currentValueLabel }
       }
     } else {
       HStack(spacing: 8) {
-        SemanticControlWrapper(
-          semantic: SemanticControl(
-            kind: "progressCircular",
-            tint: EnvironmentValues.current.tint,
-            isIndeterminate: true
-          ),
-          content: SpinningProgressIndicator(tint: resolvedTint)
-        )
+        if nativeVirtual {
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "progressCircular",
+              tint: resolvedTint,
+              isIndeterminate: true
+            ),
+            content: Color.clear.frame(width: 18, height: 18)
+          )
+        } else {
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "progressCircular",
+              tint: resolvedTint,
+              isIndeterminate: true
+            ),
+            content: SpinningProgressIndicator(tint: resolvedTint)
+          )
+        }
         if Label.self != EmptyView.self { label }
       }
     }

@@ -70,6 +70,8 @@ final class NativeTreeSession {
 
   /// Called when an `@Observable` read inside an active virtual row slot mutates.
   var onSlotInvalidated: ((NativeNodeID, UInt64) -> Void)?
+  /// Shared coalesce / scaled-vector cache wired by `NativeRenderer`.
+  weak var coalesceCache: NativeNodeCoalescer.CoalesceCache?
   /// Pending hosted-view updates flushed right after backend mutations commit.
   private var pendingHostedSyncs: [(NativeNodeID, AnyObject?)] = []
 
@@ -350,8 +352,18 @@ final class NativeTreeSession {
 
     let coalesceStart = Date.timeIntervalSinceReferenceDate
     raw = normalize(raw)
-    resolveEnvironment(&raw)
-    let coalesced = NativeNodeCoalescer.coalesce(raw, siblingIndex: 0)
+    let rowScheme = source.capturedEnvironment.colorScheme
+    resolveEnvironment(&raw, colorScheme: rowScheme)
+    let rowCtx = NativeNodeCoalescer.Context(
+      cache: coalesceCache,
+      usesNativeMenuPicker: source.capturedEnvironment.usesNativeMenuPicker
+    )
+    let coalesced = NativeNodeCoalescer.coalesce(
+      raw,
+      siblingIndex: 0,
+      colorScheme: rowScheme,
+      context: rowCtx
+    )
     stats.coalesceMs += (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
     let recStart = Date.timeIntervalSinceReferenceDate
@@ -548,6 +560,15 @@ final class NativeTreeSession {
     }
   }
 
+  @inline(__always)
+  private func isStructurallyCompatible(old: MountedNode, new: CoalescedNativeNode) -> Bool {
+    guard old.kind == new.kind else { return false }
+    if old.kind == .scrollView && old.props.scrollAxes != new.props.scrollAxes {
+      return false
+    }
+    return true
+  }
+
   private func reconcileNode(
     oldID: NativeNodeID?,
     new: CoalescedNativeNode,
@@ -562,7 +583,7 @@ final class NativeTreeSession {
     }
 
     let canReuse =
-      old.kind == new.kind
+      isStructurallyCompatible(old: old, new: new)
       && (reuseRootByKind || old.key == new.key)
     guard canReuse else {
       removeSubtree(oldID, emitRemove: true, into: &mutations, stats: &stats)
@@ -633,7 +654,7 @@ final class NativeTreeSession {
           break
         }
         let matches =
-          oldChild.kind == newChildren[i].kind
+          isStructurallyCompatible(old: oldChild, new: newChildren[i])
           && (reuseByPosition || oldChild.key == newChildren[i].key)
         if !matches {
           fastMatch = false
@@ -667,7 +688,8 @@ final class NativeTreeSession {
         removeSubtree(id, emitRemove: true, into: &mutations, stats: &stats)
       },
       kindChanged: { oldID, newChild in
-        nodes[oldID]?.kind != newChild.kind
+        guard let old = nodes[oldID] else { return true }
+        return !isStructurallyCompatible(old: old, new: newChild)
       },
       moveOld: { oldID, index in
         mutations.append(.move(id: oldID, parent: parentID, index: index))

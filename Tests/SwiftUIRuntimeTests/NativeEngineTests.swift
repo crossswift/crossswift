@@ -1783,4 +1783,383 @@ final class NativeEngineTests: XCTestCase {
       }
     }
   }
+
+  func testEquatableTaggedSidebarRowsSkipUnselectedReevaluationWithCachedEnvironmentActions() {
+    MainActor.assumeIsolated {
+      final class CachedEnvBackend: NativeNodeBackend {
+        let inner = FakeNativeBackend()
+        let cachedEnv: EnvironmentValues
+        init() {
+          var env = EnvironmentValues()
+          env.usesNativeVirtualization = true
+          env.usesNativeScroll = true
+          env.openURL = OpenURLAction { _ in .handled }
+          env.openWindow = OpenWindowAction { _, _ in }
+          env.dismissWindow = DismissWindowAction { _ in }
+          env._fileDialogService = _FileDialogService()
+          env.dismiss = DismissAction {}
+          env.refresh = RefreshAction {}
+          self.cachedEnv = env
+        }
+        var onTap: ((NativeNodeID) -> Void)? { get { inner.onTap } set { inner.onTap = newValue } }
+        var onLinkTap: ((NativeNodeID, Int) -> Void)? { get { inner.onLinkTap } set { inner.onLinkTap = newValue } }
+        var onHover: ((NativeNodeID, Bool) -> Void)? { get { inner.onHover } set { inner.onHover = newValue } }
+        var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get { inner.onSecondaryTap } set { inner.onSecondaryTap = newValue } }
+        var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get { inner.onDrag } set { inner.onDrag = newValue } }
+        var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get { inner.onNodeSizeChanged } set { inner.onNodeSizeChanged = newValue } }
+        var onTextChanged: ((NativeNodeID, String) -> Void)? { get { inner.onTextChanged } set { inner.onTextChanged = newValue } }
+        var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get { inner.onBoolChanged } set { inner.onBoolChanged = newValue } }
+        var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get { inner.onDoubleChanged } set { inner.onDoubleChanged = newValue } }
+        var onIntChanged: ((NativeNodeID, Int) -> Void)? { get { inner.onIntChanged } set { inner.onIntChanged = newValue } }
+        var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get { inner.onScrollGeometryChanged } set { inner.onScrollGeometryChanged = newValue } }
+        var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get { inner.onBindVirtualRow } set { inner.onBindVirtualRow = newValue } }
+        var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onRecycleVirtualRow } set { inner.onRecycleVirtualRow = newValue } }
+        var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
+        var environment: EnvironmentValues { cachedEnv }
+        func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+      }
+
+      let backend = CachedEnvBackend()
+      var copyEnv = backend.cachedEnv
+      XCTAssertTrue(
+        backend.cachedEnv.isEquivalent(to: copyEnv),
+        "Cached hosting action tokens must preserve EnvironmentValues.isEquivalent(to:)"
+      )
+      copyEnv.openURL = OpenURLAction { _ in .handled }
+      XCTAssertFalse(
+        backend.cachedEnv.isEquivalent(to: copyEnv),
+        "A fresh OpenURLAction token must break EnvironmentValues.isEquivalent(to:)"
+      )
+
+      final class EvalCounter {
+        var counts: [String: Int] = [:]
+      }
+      let counter = EvalCounter()
+
+      struct TrackedSidebarRow: View, Equatable {
+        let title: String
+        let counter: EvalCounter
+        static func == (lhs: Self, rhs: Self) -> Bool {
+          lhs.title == rhs.title && lhs.counter === rhs.counter
+        }
+        var body: some View {
+          let _ = { counter.counts[title, default: 0] += 1 }()
+          HStack(spacing: 8) {
+            Text(title)
+          }
+        }
+      }
+
+      struct SidebarApp: View {
+        @State private var selection: Int? = 0
+        let counter: EvalCounter
+        var body: some View {
+          NavigationSplitView {
+            List(selection: $selection) {
+              Section("Items") {
+                TrackedSidebarRow(title: "Alpha", counter: counter).equatable().tag(0)
+                TrackedSidebarRow(title: "Beta", counter: counter).equatable().tag(1)
+                TrackedSidebarRow(title: "Gamma", counter: counter).equatable().tag(2)
+              }
+            }
+            .listStyle(.sidebar)
+          } detail: {
+            Text("Detail \(selection ?? -1)")
+          }
+        }
+      }
+
+      let renderer = NativeRenderer(backend: backend, root: AnyView(SidebarApp(counter: counter)))
+      renderer.resize(to: Size(width: 900, height: 600))
+      renderer.mount()
+
+      XCTAssertEqual(counter.counts["Alpha"], 1)
+      XCTAssertEqual(counter.counts["Beta"], 1)
+      XCTAssertEqual(counter.counts["Gamma"], 1)
+
+      @MainActor
+      func subtreeIDs(from root: NativeNodeID) -> [NativeNodeID] {
+        var out: [NativeNodeID] = []
+        var stack = [root]
+        while let cur = stack.popLast() {
+          out.append(cur)
+          if let kids = backend.inner.childrenByParent[cur] { stack.append(contentsOf: kids) }
+        }
+        return out
+      }
+
+      @MainActor
+      func buttonID(titled title: String) -> NativeNodeID? {
+        backend.inner.liveNodes.first { id, entry in
+          entry.kind == .button
+            && subtreeIDs(from: id).contains { backend.inner.liveNodes[$0]?.props.text == title }
+        }?.key
+      }
+
+      guard let alphaBtn = buttonID(titled: "Alpha"),
+        let betaBtn = buttonID(titled: "Beta")
+      else {
+        return XCTFail("Expected sidebar buttons for Alpha and Beta")
+      }
+
+      // Switch Alpha -> Beta: all .equatable().tag(...) rows skip body re-evaluation while
+      // resolveEnvironment still updates foreground colors on deselected Alpha and selected Beta,
+      // and leaves untouched row Gamma with zero mutations.
+      guard let gammaBtn = buttonID(titled: "Gamma") else {
+        return XCTFail("Expected sidebar button for Gamma")
+      }
+      let gammaSubtree = Set(subtreeIDs(from: gammaBtn))
+      backend.inner.resetHistory()
+      backend.inner.simulateTap(betaBtn)
+      XCTAssertEqual(counter.counts["Alpha"], 1, "Equatable row Alpha skips body re-eval on selection change")
+      XCTAssertEqual(counter.counts["Beta"], 1, "Equatable row Beta skips body re-eval on selection change")
+      XCTAssertEqual(counter.counts["Gamma"], 1, "Unselected .equatable().tag(...) row must skip re-evaluation")
+
+      let alphaText = subtreeIDs(from: alphaBtn)
+        .compactMap { backend.inner.liveNodes[$0] }
+        .first { $0.kind == .text && $0.props.text == "Alpha" }
+      let betaText = subtreeIDs(from: betaBtn)
+        .compactMap { backend.inner.liveNodes[$0] }
+        .first { $0.kind == .text && $0.props.text == "Beta" }
+      XCTAssertNotEqual(alphaText?.props.foreground, Color.white, "Deselected row must clear white selection foreground")
+      XCTAssertEqual(betaText?.props.foreground, Color.white, "Selected row must receive white selection foreground")
+      let gammaMutated = backend.inner.allMutations.contains { mutation in
+        switch mutation {
+        case .updateProps(let id, _, _), .remove(let id):
+          return gammaSubtree.contains(id)
+        default:
+          return false
+        }
+      }
+      XCTAssertFalse(gammaMutated, "Untouched unselected sidebar row Gamma must emit zero native mutations")
+
+      // Switch Beta -> Alpha: Gamma still must not re-evaluate.
+      backend.inner.simulateTap(alphaBtn)
+      XCTAssertEqual(counter.counts["Gamma"], 1, "Gamma must remain skipped across subsequent selection switches")
+
+      // Dynamic ForEach inside List(selection:) must still update its row decoration on selection change.
+      struct DynamicListApp: View {
+        @State private var selection: Int? = 0
+        var body: some View {
+          VStack {
+            List(selection: $selection) {
+              ForEach([0, 1], id: \.self) { idx in
+                Text("Row \(idx)").tag(idx)
+              }
+            }
+            Button("Select 1") { selection = 1 }
+          }
+        }
+      }
+      let dynBackend = FakeNativeBackend()
+      let dynRenderer = NativeRenderer(backend: dynBackend, root: AnyView(DynamicListApp()))
+      dynRenderer.mount()
+      guard let vlID = dynBackend.liveNodes.first(where: { $0.value.kind == .virtualList })?.key,
+        let selectBtnID = dynBackend.liveNodes.first(where: {
+          $0.value.kind == .button && $0.value.props.text == "Select 1"
+        })?.key
+      else {
+        return XCTFail("Expected virtual list and Select 1 button")
+      }
+      guard let row1Before = dynBackend.onBindVirtualRow?(vlID, 101, 1) else {
+        return XCTFail("Expected bound virtual row 1")
+      }
+      XCTAssertNotEqual(dynBackend.liveNodes[row1Before]?.props.background, Color.accentColor)
+      dynBackend.simulateTap(selectBtnID)
+      guard let row1After = dynBackend.onBindVirtualRow?(vlID, 101, 1) else {
+        return XCTFail("Expected rebound virtual row 1")
+      }
+      XCTAssertEqual(
+        dynBackend.liveNodes[row1After]?.props.background,
+        Color.accentColor,
+        "ForEach virtual row must update selection decoration when List(selection:) changes"
+      )
+    }
+  }
+
+  func testOnDisappearMutatingUnmountedStateDoesNotTriggerRedundantRender() {
+    MainActor.assumeIsolated {
+      final class RenderCounter {
+        var rootEvals = 0
+      }
+
+      struct DeadStateDetail: View {
+        @State private var localActive = true
+        var body: some View {
+          Text("Dead Detail \(localActive)")
+            .onDisappear { localActive = false }
+        }
+      }
+
+      struct DeadStateRoot: View {
+        @State private var showDetail = true
+        let counter: RenderCounter
+        var body: some View {
+          let _ = { counter.rootEvals += 1 }()
+          VStack {
+            Button("Toggle") { showDetail.toggle() }
+            if showDetail {
+              DeadStateDetail()
+            } else {
+              Text("Replacement")
+            }
+          }
+        }
+      }
+
+      let deadCounter = RenderCounter()
+      let deadBackend = FakeNativeBackend()
+      let deadRenderer = NativeRenderer(
+        backend: deadBackend,
+        root: AnyView(DeadStateRoot(counter: deadCounter))
+      )
+      deadRenderer.mount()
+      XCTAssertEqual(deadCounter.rootEvals, 1)
+
+      guard let toggleID = deadBackend.liveNodes.first(where: { $0.value.kind == .button })?.key else {
+        return XCTFail("Expected Toggle button")
+      }
+      deadBackend.resetHistory()
+      deadBackend.simulateTap(toggleID)
+      XCTAssertEqual(
+        deadCounter.rootEvals, 2,
+        "Unmounted view's onDisappear writing its own dead @State must not schedule a redundant render pass"
+      )
+      XCTAssertEqual(deadBackend.batches.count, 1)
+
+      // Conversely, onDisappear mutating a live ancestor's @State must invalidate and render.
+      struct LiveStateDetail: View {
+        @Binding var disappearCount: Int
+        var body: some View {
+          Text("Live Detail")
+            .onDisappear { disappearCount += 1 }
+        }
+      }
+
+      struct LiveStateRoot: View {
+        @State private var showDetail = true
+        @State private var disappearCount = 0
+        var body: some View {
+          VStack {
+            Text("Disappeared: \(disappearCount)")
+            Button("Hide") { showDetail = false }
+            if showDetail {
+              LiveStateDetail(disappearCount: $disappearCount)
+            }
+          }
+        }
+      }
+
+      let liveBackend = FakeNativeBackend()
+      let liveRenderer = NativeRenderer(backend: liveBackend, root: AnyView(LiveStateRoot()))
+      liveRenderer.mount()
+      guard let hideID = liveBackend.liveNodes.first(where: { $0.value.kind == .button })?.key else {
+        return XCTFail("Expected Hide button")
+      }
+      liveBackend.simulateTap(hideID)
+      liveRenderer.renderIfNeeded()
+      XCTAssertTrue(
+        liveBackend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "Disappeared: 1" },
+        "onDisappear mutating a live ancestor's @State must still update the rendered tree"
+      )
+    }
+  }
+
+  func testNativeProgressViewMountsDirectlyWithoutFallbackSpinnerOrTimers() {
+    MainActor.assumeIsolated {
+      final class TrackingBackend: NativeNodeBackend {
+        let inner = FakeNativeBackend()
+        var requestRenderCalls = 0
+        var onTap: ((NativeNodeID) -> Void)? { get { inner.onTap } set { inner.onTap = newValue } }
+        var onLinkTap: ((NativeNodeID, Int) -> Void)? { get { inner.onLinkTap } set { inner.onLinkTap = newValue } }
+        var onHover: ((NativeNodeID, Bool) -> Void)? { get { inner.onHover } set { inner.onHover = newValue } }
+        var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get { inner.onSecondaryTap } set { inner.onSecondaryTap = newValue } }
+        var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get { inner.onDrag } set { inner.onDrag = newValue } }
+        var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get { inner.onNodeSizeChanged } set { inner.onNodeSizeChanged = newValue } }
+        var onTextChanged: ((NativeNodeID, String) -> Void)? { get { inner.onTextChanged } set { inner.onTextChanged = newValue } }
+        var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get { inner.onBoolChanged } set { inner.onBoolChanged = newValue } }
+        var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get { inner.onDoubleChanged } set { inner.onDoubleChanged = newValue } }
+        var onIntChanged: ((NativeNodeID, Int) -> Void)? { get { inner.onIntChanged } set { inner.onIntChanged = newValue } }
+        var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get { inner.onScrollGeometryChanged } set { inner.onScrollGeometryChanged = newValue } }
+        var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get { inner.onBindVirtualRow } set { inner.onBindVirtualRow = newValue } }
+        var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onRecycleVirtualRow } set { inner.onRecycleVirtualRow = newValue } }
+        var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
+        var environment: EnvironmentValues { inner.environment }
+        func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+        func requestRender(_ render: @escaping () -> Void) -> Bool {
+          requestRenderCalls += 1
+          return true
+        }
+      }
+
+      struct ProgressDemo: View {
+        var body: some View {
+          VStack(spacing: 8) {
+            ProgressView()
+            ProgressView(value: 0.4)
+          }
+        }
+      }
+
+      let backend = TrackingBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(ProgressDemo()))
+      renderer.mount()
+
+      let progressNodes = backend.inner.liveNodes.values.filter { $0.kind == .progress }
+      XCTAssertEqual(progressNodes.count, 2, "Both indeterminate and determinate ProgressViews must mount as .progress")
+      XCTAssertTrue(progressNodes.contains { $0.props.isIndeterminate })
+      XCTAssertTrue(progressNodes.contains { !$0.props.isIndeterminate && abs($0.props.doubleValue - 0.4) < 0.001 })
+      XCTAssertFalse(
+        backend.inner.liveNodes.values.contains { $0.kind == .shape },
+        "Native ProgressView must not evaluate fallback spinner/GeometryReader shapes"
+      )
+      XCTAssertEqual(
+        backend.inner.liveNodes.count, 5,
+        "Expected only outer VStack + 2 ProgressView container wrappers + 2 native .progress nodes"
+      )
+      XCTAssertEqual(
+        backend.requestRenderCalls, 0,
+        "Native indeterminate ProgressView must not trigger fallback repeatForever animation renders on mount"
+      )
+    }
+  }
+
+  func testScrollViewAxisChangeReplacesNodeInsteadOfMutatingInPlace() {
+    MainActor.assumeIsolated {
+      struct AxisToggleView: View {
+        @State private var horizontal = true
+        var body: some View {
+          VStack {
+            Button("Flip") { horizontal.toggle() }
+            ScrollView(horizontal ? .horizontal : .vertical) {
+              Text(horizontal ? "Horizontal Content" : "Vertical Content")
+            }
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(AxisToggleView()))
+      renderer.mount()
+
+      guard let firstScroll = backend.liveNodes.first(where: { $0.value.kind == .scrollView }),
+        let flipButtonID = backend.liveNodes.first(where: { $0.value.kind == .button })?.key
+      else {
+        return XCTFail("Expected initial .scrollView and Flip button")
+      }
+      XCTAssertEqual(firstScroll.value.props.scrollAxes, .horizontal)
+
+      backend.simulateTap(flipButtonID)
+
+      guard let secondScroll = backend.liveNodes.first(where: { $0.value.kind == .scrollView }) else {
+        return XCTFail("Expected .scrollView after axis flip")
+      }
+      XCTAssertEqual(secondScroll.value.props.scrollAxes, .vertical)
+      XCTAssertNotEqual(
+        secondScroll.key, firstScroll.key,
+        "Changing scrollAxes must replace the mounted .scrollView node instead of mutating live axis orientation in place"
+      )
+      XCTAssertNil(backend.liveNodes[firstScroll.key], "Old .scrollView node must be removed")
+    }
+  }
 }

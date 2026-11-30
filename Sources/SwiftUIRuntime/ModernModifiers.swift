@@ -2157,9 +2157,22 @@ extension View {
   public func accessibilityRepresentation<V: View>(@ViewBuilder representation: () -> V) -> some View { self }
 
   public func tag<V: Hashable>(_ tag: V) -> some View {
-    TransformView(content: self) { el in
-      el.tagValue = AnyHashable(tag)
-    }
+    _TagView(content: self, tag: AnyHashable(tag))
+  }
+}
+
+/// Attaches a selection/picker tag without invalidating `EquatableView`
+/// normalization, environment resolution, or `CoalesceCache` reuse on the
+/// wrapped subtree; `tagValue` is metadata checked separately during reuse.
+private struct _TagView<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+  let tag: AnyHashable
+  var body: Never { fatalError("_TagView is primitive") }
+  func _makeElement(path: ViewPath) -> Element {
+    var result = _render(content, path: path)
+    result.tagValue = tag
+    return result
   }
 }
 
@@ -2179,12 +2192,17 @@ extension View {
 
 // MARK: - Additional Environment Values (DismissAction, ControlActiveState, DisplayScale, etc.)
 
-public struct DismissAction: Sendable {
+public struct DismissAction: Equatable, Sendable {
   private let handler: @Sendable () -> Void
+  private let token = _EnvActionToken()
 
   public init(_ handler: @escaping () -> Void = {}) {
     nonisolated(unsafe) let fn = handler
     self.handler = { fn() }
+  }
+
+  public static func == (lhs: DismissAction, rhs: DismissAction) -> Bool {
+    lhs.token == rhs.token
   }
 
   public func callAsFunction() {

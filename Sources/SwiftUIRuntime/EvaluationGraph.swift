@@ -26,6 +26,8 @@ final class EvaluationGraph {
     var dirty = true, descendantDirty = true, forceChildren = true
     var readsScrollViewport = false
     var lastScrollViewport: ScrollViewportContext?
+    var readsVirtualRowDecorator = false
+    var lastVirtualRowDecorator: NativeVirtualRowDecoratorBox?
     var inputChanged = true
     var result: Element?
     var lastEquatableView: (any Equatable)?
@@ -164,6 +166,14 @@ final class EvaluationGraph {
       item = node.parent
     }
   }
+  func recordVirtualRowDecoratorRead() {
+    var item = current
+    while let node = item {
+      if node.readsVirtualRowDecorator { break }
+      node.readsVirtualRowDecorator = true
+      item = node.parent
+    }
+  }
   /// A primitive's stored content is unchanged by its own internal state (for
   /// example a ScrollView offset). An ancestor supplying new input still wins.
   func withStoredContent(_ body: () -> Element) -> Element {
@@ -261,12 +271,16 @@ final class EvaluationGraph {
       node = Node(type: type, path: path, parent: nil, graph: self)
       root = node
     }
-    // Only nodes that read the viewport compare it; most rows skip the lookup.
+    // Only nodes that read the viewport or virtual row decorator compare them;
+    // static rows inside a List skip the lookup.
     let viewportChanged =
       node.readsScrollViewport
       && node.lastScrollViewport != EnvironmentValues.current.scrollViewportContext
+    let decoratorChanged =
+      node.readsVirtualRowDecorator
+      && (node.lastVirtualRowDecorator !== EnvironmentValues.current.nativeVirtualRowDecorator)
     var forced = parent?.forceChildren ?? false
-    if forced, !viewportChanged, let eqView = equatableView, !node.dirty, node.result != nil,
+    if forced, !viewportChanged, !decoratorChanged, let eqView = equatableView, !node.dirty, node.result != nil,
       node.lastGlobalInvalidationEpoch == globalInvalidationEpoch,
       let prevEnv = node.lastEnvironment,
       prevEnv.isEquivalent(to: EnvironmentValues.current),
@@ -274,7 +288,7 @@ final class EvaluationGraph {
     {
       forced = false
     }
-    if !forced && !node.descendantDirty && !viewportChanged, let result = node.result {
+    if !forced && !node.descendantDirty && !viewportChanged && !decoratorChanged, let result = node.result {
       node.retain()
       return result
     }
@@ -311,6 +325,8 @@ final class EvaluationGraph {
     // Modifiers restore the environment, so this is the value seen on entry.
     node.lastScrollViewport =
       node.readsScrollViewport ? EnvironmentValues.current.scrollViewportContext : nil
+    node.lastVirtualRowDecorator =
+      node.readsVirtualRowDecorator ? EnvironmentValues.current.nativeVirtualRowDecorator : nil
     if let eqView = equatableView {
       node.lastEquatableView = eqView
       node.lastEnvironment = EnvironmentValues.current

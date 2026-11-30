@@ -399,6 +399,9 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
         gridLanes = max(1, rows)
       }
       let rowDecorator = env.nativeVirtualRowDecorator
+      if rowDecorator != nil {
+        EvaluationGraph.active?.recordVirtualRowDecoratorRead()
+      }
       var capturedEnv = env
       capturedEnv.lazyContainerContext = nil
       capturedEnv.lazyStackKey = nil

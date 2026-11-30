@@ -44,10 +44,14 @@
     public var onClose: (() -> Void)?
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
-    public var environment: EnvironmentValues {
+    private lazy var baseHostingEnvironment: EnvironmentValues = {
       var env = window.map { EnvironmentValues.hosting($0) } ?? EnvironmentValues()
       env.usesNativeVirtualization = true
       env.usesNativeScroll = true
+      return env
+    }()
+    public var environment: EnvironmentValues {
+      var env = baseHostingEnvironment
       environmentTransform?(&env)
       return env
     }

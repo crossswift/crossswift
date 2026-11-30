@@ -270,11 +270,16 @@ public struct Settings<Content: View>: Scene, _WindowScene {
 
 // MARK: - OpenWindowAction & DismissWindowAction
 
-public struct OpenWindowAction: Sendable {
+public struct OpenWindowAction: Equatable, Sendable {
   let handler: @MainActor @Sendable (String?, Any?) -> Void
+  private let token = _EnvActionToken()
 
   public init(handler: @escaping @MainActor @Sendable (String?, Any?) -> Void) {
     self.handler = handler
+  }
+
+  public static func == (lhs: OpenWindowAction, rhs: OpenWindowAction) -> Bool {
+    lhs.token == rhs.token
   }
 
   @MainActor
@@ -293,11 +298,16 @@ public struct OpenWindowAction: Sendable {
   }
 }
 
-public struct DismissWindowAction: Sendable {
+public struct DismissWindowAction: Equatable, Sendable {
   let handler: @MainActor @Sendable (String?) -> Void
+  private let token = _EnvActionToken()
 
   public init(handler: @escaping @MainActor @Sendable (String?) -> Void) {
     self.handler = handler
+  }
+
+  public static func == (lhs: DismissWindowAction, rhs: DismissWindowAction) -> Bool {
+    lhs.token == rhs.token
   }
 
   @MainActor

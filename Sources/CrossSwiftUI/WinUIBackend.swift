@@ -56,11 +56,15 @@
     public var onResize: ((SwiftUIRuntime.Size) -> Void)?
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
-    public var environment: EnvironmentValues {
+    private lazy var baseHostingEnvironment: EnvironmentValues = {
       var env = EnvironmentValues.hosting(window)
       env.usesNativeVirtualization = true
       env.usesNativeScroll = true
       env.usesNativeMenuPicker = false
+      return env
+    }()
+    public var environment: EnvironmentValues {
+      var env = baseHostingEnvironment
       environmentTransform?(&env)
       return env
     }
@@ -355,6 +359,8 @@
           switch kind {
           case .textField:
             initialMask.insert(.textFieldFlags)
+          case .scrollView:
+            initialMask.insert(.scroll)
           case .slider, .progress:
             initialMask.insert(.controlValue)
           case .virtualList:

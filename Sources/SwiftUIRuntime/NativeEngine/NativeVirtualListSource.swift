@@ -23,10 +23,6 @@ final class NativeVirtualRowDecoratorBox {
   }
 }
 
-private enum NativeVirtualRowDecoratorKey: EnvironmentKey {
-  static let defaultValue: NativeVirtualRowDecoratorBox? = nil
-}
-
 extension EnvironmentValues {
   /// When true, `ForEach` inside `LazyVStack`/`LazyHStack`/`LazyVGrid`/`LazyHGrid`
   /// emits a pull-based `.virtualList` data source instead of slicing rows in Swift.
@@ -55,11 +51,6 @@ extension EnvironmentValues {
   var scrollContentBackgroundHidden: Bool {
     get { self[ScrollContentBackgroundHiddenKey.self] }
     set { self[ScrollContentBackgroundHiddenKey.self] = newValue }
-  }
-
-  var nativeVirtualRowDecorator: NativeVirtualRowDecoratorBox? {
-    get { self[NativeVirtualRowDecoratorKey.self] }
-    set { self[NativeVirtualRowDecoratorKey.self] = newValue }
   }
 }
 

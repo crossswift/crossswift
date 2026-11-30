@@ -74,6 +74,7 @@ public final class StateRegistry {
   public static let shared = StateRegistry()
   var values: [StateKey: Any] = [:]
   private var liveByRoot: [ObjectIdentifier: Set<StateKey>] = [:]
+  private var committingRoots: Set<ObjectIdentifier> = []
   var ownerTypeNames: [ObjectIdentifier: String] = [:]
   var propertyLabels: [ObjectIdentifier: [Int: String]] = [:]
   var pendingHotReload: HotReloadRestoreBuffer?
@@ -172,10 +173,25 @@ public final class StateRegistry {
     EvaluationGraph.active?.read(key)
     return values[key] as? Value ?? initial
   }
+  func withCommittedLiveSet(root: ViewPath, _ body: () -> Void) {
+    let rootID = ObjectIdentifier(root)
+    let inserted = committingRoots.insert(rootID).inserted
+    defer {
+      if inserted { committingRoots.remove(rootID) }
+    }
+    body()
+  }
   func set<Value>(_ key: StateKey, value: Value) {
+    let rootID = ObjectIdentifier(key.path.root)
+    if committingRoots.contains(rootID), liveByRoot[rootID]?.contains(key) == false {
+      // Unmounted view's `onDisappear` writing to its own dead `@State` slot
+      // that `end(root:)` is about to purge: ignore so it cannot trigger a
+      // spurious `invalidateAll()` full re-render pass.
+      return
+    }
     if let old = values[key], existentialEquals(old, value) { return }
     values[key] = value
-    if let observer = observers[ObjectIdentifier(key.path.root)] {
+    if let observer = observers[rootID] {
       observer.stateChange(key)
     } else if let onStateChange {
       onStateChange(key)
