@@ -219,6 +219,8 @@ struct SuiWinUIHost {
   int in_element_prepared = 0;
   bool root_layout_dirty = true;
   muxc::ControlTemplate flat_button_template{nullptr};
+  muxc::ControlTemplate flat_toggle_button_template{nullptr};
+  muxc::ControlTemplate mac_slider_template{nullptr};
   muxc::ControlTemplate plain_textbox_template{nullptr};
   muxc::ControlTemplate plain_multiline_textbox_template{nullptr};
   muxc::ControlTemplate plain_passwordbox_template{nullptr};
@@ -420,6 +422,15 @@ struct NodeRecord {
   muic::CompositionMaskBrush alpha_mask_brush{nullptr};
   muic::CompositionLinearGradientBrush alpha_mask_grad{nullptr};
 
+  // Custom macOS Switch / CheckBox / Slider visual state
+  muxc::Border toggle_track{nullptr};
+  muxc::Border toggle_thumb{nullptr};
+  muxs::Path checkbox_mark{nullptr};
+  bool toggle_is_on = false;
+  bool toggle_is_enabled = true;
+  bool toggle_has_tint = false;
+  uint32_t toggle_tint_argb = 0xFF007AFFu;
+
   // Progress bar / ring state (determinate capsule track+fill; indeterminate Viewbox+ProgressRing)
   muxc::Border progress_track{nullptr};
   muxc::Border progress_fill{nullptr};
@@ -595,7 +606,7 @@ void SyncTextBlockHeight(NodeRecord *node) {
   auto outer_fe = node->Outer().try_as<mux::FrameworkElement>();
   if (!outer_fe) return;
   if (node->requested_height >= 0.0 && !node->is_clipped) {
-    const double fs = (node->font_size > 0.5) ? node->font_size : 14.0;
+    const double fs = (node->font_size > 0.5) ? node->font_size : 13.0;
     const double min_line_h = std::ceil(fs * (node->text_has_wide_script ? 1.52 : 1.36));
     if (node->requested_height - node->pad_v < min_line_h) {
       outer_fe.Height(std::numeric_limits<double>::quiet_NaN());
@@ -1089,8 +1100,9 @@ void UpdateCompositionShadow(NodeRecord *node, double w, double h) {
       node->drop_shadow = compositor.CreateDropShadow();
     }
     node->drop_shadow.Color(ArgbToColor(node->shadow_argb));
+    node->drop_shadow.Opacity(0.72f);
     node->drop_shadow.BlurRadius(
-        static_cast<float>(std::min(72.0, std::max(1.0, node->shadow_radius * 1.6))));
+        static_cast<float>(std::min(72.0, std::max(1.0, node->shadow_radius * 2.25))));
     node->drop_shadow.Offset(wfn::float3{
         static_cast<float>(node->shadow_offset_x),
         static_cast<float>(node->shadow_offset_y),
@@ -1350,9 +1362,9 @@ void UpdateCustomTextFieldChrome(SuiWinUIHost *host, NodeRecord *node) {
       if (!node->tf_has_explicit_bg) {
         uint32_t bg_argb = 0;
         if (!node->tf_is_enabled) {
-          bg_argb = host->is_dark ? 0x0AFFFFFFu : 0xFFF5F5F7u;
+          bg_argb = host->is_dark ? 0x08FFFFFFu : 0xFFF5F5F7u;
         } else if (host->is_dark) {
-          bg_argb = (node->tf_is_focused || node->tf_is_hovered) ? 0x18FFFFFFu : 0x12FFFFFFu;
+          bg_argb = (node->tf_is_focused || node->tf_is_hovered) ? 0x15FFFFFFu : 0x0FFFFFFFu;
         } else {
           bg_argb = 0xFFFFFFFFu;
         }
@@ -1368,25 +1380,26 @@ void UpdateCustomTextFieldChrome(SuiWinUIHost *host, NodeRecord *node) {
       if (!node->tf_has_explicit_border) {
         uint32_t border_argb = 0;
         if (!node->tf_is_enabled) {
-          border_argb = host->is_dark ? 0x16FFFFFFu : 0x18000000u;
+          border_argb = host->is_dark ? 0x14FFFFFFu : 0x14000000u;
         } else if (node->tf_is_focused) {
           border_argb = host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu;
         } else if (node->tf_is_hovered) {
-          border_argb = host->is_dark ? 0x42FFFFFFu : 0x42000000u;
+          border_argb = host->is_dark ? 0x38FFFFFFu : 0x36000000u;
         } else {
-          border_argb = host->is_dark ? 0x26FFFFFFu : 0x29000000u;
+          border_argb = host->is_dark ? 0x22FFFFFFu : 0x22000000u;
         }
         border.BorderBrush(ArgbToBrush(border_argb));
         border.BorderThickness(mux::ThicknessHelper::FromUniformLength(1.0));
       }
 
       if (!node->tf_has_explicit_padding) {
-        const double v_pad = node->tf_is_multiline ? 6.0 : 4.0;
-        border.Padding(mux::ThicknessHelper::FromLengths(8.0, v_pad, 8.0, v_pad));
+        const double h_pad = node->tf_is_multiline ? 8.0 : 7.0;
+        const double v_pad = node->tf_is_multiline ? 5.0 : 2.0;
+        border.Padding(mux::ThicknessHelper::FromLengths(h_pad, v_pad, h_pad, v_pad));
       }
 
       if (!node->tf_has_explicit_min_height) {
-        border.MinHeight(node->tf_is_multiline ? 0.0 : 28.0);
+        border.MinHeight(node->tf_is_multiline ? 0.0 : 24.0);
       }
     } else if (node->chrome_border) {
       auto border = node->chrome_border;
@@ -1616,6 +1629,244 @@ void ApplyFlatButtonStyle(SuiWinUIHost *host, muxc::Button const &btn) {
   }
 }
 
+void ApplyFlatToggleButtonStyle(SuiWinUIHost *host, muxc::Primitives::ToggleButton const &btn) {
+  btn.Background(GetTransparentBrush(host));
+  btn.BorderThickness(mux::ThicknessHelper::FromUniformLength(0));
+  btn.Padding(mux::ThicknessHelper::FromUniformLength(0));
+  btn.MinWidth(0);
+  btn.MinHeight(0);
+  btn.AllowFocusOnInteraction(false);
+  btn.HorizontalContentAlignment(mux::HorizontalAlignment::Center);
+  btn.VerticalContentAlignment(mux::VerticalAlignment::Center);
+  try {
+    if (host && !host->flat_toggle_button_template) {
+      static const wchar_t *kFlatToggleTemplate =
+          L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' TargetType='ToggleButton'>"
+          L"<Border Background='Transparent'>"
+          L"<ContentPresenter Content='{TemplateBinding Content}' "
+          L"HorizontalAlignment='{TemplateBinding HorizontalContentAlignment}' "
+          L"VerticalAlignment='{TemplateBinding VerticalContentAlignment}'/>"
+          L"</Border>"
+          L"</ControlTemplate>";
+      host->flat_toggle_button_template =
+          muxmk::XamlReader::Load(kFlatToggleTemplate).try_as<muxc::ControlTemplate>();
+    }
+    if (host && host->flat_toggle_button_template) {
+      btn.Template(host->flat_toggle_button_template);
+    }
+  } catch (...) {
+  }
+}
+
+void UpdateMacSwitchVisual(SuiWinUIHost *host, NodeRecord *node) {
+  if (!host || !node || !node->toggle_track || !node->toggle_thumb) return;
+  const uint32_t on_argb = node->toggle_has_tint
+      ? node->toggle_tint_argb
+      : (host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu);
+  const uint32_t off_argb = host->is_dark ? 0x2EFFFFFFu : 0x24000000u;
+  node->toggle_track.Background(ArgbToBrush(node->toggle_is_on ? on_argb : off_argb));
+  node->toggle_track.Opacity(node->toggle_is_enabled ? 1.0 : 0.45);
+  node->toggle_thumb.Margin(
+      mux::ThicknessHelper::FromLengths(node->toggle_is_on ? 18.0 : 2.0, 0.0, 0.0, 0.0));
+  node->toggle_thumb.BorderBrush(ArgbToBrush(host->is_dark ? 0x26000000u : 0x22000000u));
+}
+
+muxc::Primitives::ToggleButton CreateMacSwitch(SuiWinUIHost *host, NodeRecord *rec, uint32_t id) {
+  muxc::Primitives::ToggleButton btn;
+  ApplyFlatToggleButtonStyle(host, btn);
+
+  muxc::Border track;
+  track.Width(38.0);
+  track.Height(22.0);
+  track.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(11.0));
+  track.BorderThickness(mux::ThicknessHelper::FromUniformLength(0.0));
+
+  muxc::Border thumb;
+  thumb.Width(18.0);
+  thumb.Height(18.0);
+  thumb.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(9.0));
+  thumb.Background(ArgbToBrush(0xFFFFFFFFu));
+  thumb.BorderThickness(mux::ThicknessHelper::FromUniformLength(1.0));
+  thumb.HorizontalAlignment(mux::HorizontalAlignment::Left);
+  thumb.VerticalAlignment(mux::VerticalAlignment::Center);
+
+  track.Child(thumb);
+  btn.Content(track);
+
+  rec->toggle_track = track;
+  rec->toggle_thumb = thumb;
+  rec->toggle_is_on = false;
+  rec->toggle_is_enabled = true;
+  UpdateMacSwitchVisual(host, rec);
+
+  auto alive = host->alive;
+  btn.Checked([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+    if (!alive || !*alive) return;
+    auto *n = host->FindNode(id);
+    if (!n) return;
+    n->toggle_is_on = true;
+    UpdateMacSwitchVisual(host, n);
+    if (!n->updating_from_swift && host->callbacks.on_bool_changed) {
+      host->callbacks.on_bool_changed(host->context, id, 1);
+    }
+  });
+  btn.Unchecked([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+    if (!alive || !*alive) return;
+    auto *n = host->FindNode(id);
+    if (!n) return;
+    n->toggle_is_on = false;
+    UpdateMacSwitchVisual(host, n);
+    if (!n->updating_from_swift && host->callbacks.on_bool_changed) {
+      host->callbacks.on_bool_changed(host->context, id, 0);
+    }
+  });
+  return btn;
+}
+
+void UpdateMacCheckBoxVisual(SuiWinUIHost *host, NodeRecord *node) {
+  if (!host || !node || !node->toggle_track || !node->checkbox_mark) return;
+  const uint32_t on_argb = node->toggle_has_tint
+      ? node->toggle_tint_argb
+      : (host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu);
+  if (node->toggle_is_on) {
+    node->toggle_track.Background(ArgbToBrush(on_argb));
+    node->toggle_track.BorderBrush(nullptr);
+    node->toggle_track.BorderThickness(mux::ThicknessHelper::FromUniformLength(0.0));
+    node->checkbox_mark.Visibility(mux::Visibility::Visible);
+  } else {
+    node->toggle_track.Background(ArgbToBrush(host->is_dark ? 0x1AFFFFFFu : 0x12000000u));
+    node->toggle_track.BorderBrush(ArgbToBrush(host->is_dark ? 0x26FFFFFFu : 0x1E000000u));
+    node->toggle_track.BorderThickness(mux::ThicknessHelper::FromUniformLength(1.0));
+    node->checkbox_mark.Visibility(mux::Visibility::Collapsed);
+  }
+  node->toggle_track.Opacity(node->toggle_is_enabled ? 1.0 : 0.42);
+}
+
+muxc::Primitives::ToggleButton CreateMacCheckBox(SuiWinUIHost *host, NodeRecord *rec, uint32_t id) {
+  muxc::Primitives::ToggleButton btn;
+  ApplyFlatToggleButtonStyle(host, btn);
+
+  muxc::Border box;
+  box.Width(15.0);
+  box.Height(15.0);
+  box.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(4.0));
+
+  muxs::Path mark;
+  mark.Width(13.0);
+  mark.Height(13.0);
+  mark.HorizontalAlignment(mux::HorizontalAlignment::Center);
+  mark.VerticalAlignment(mux::VerticalAlignment::Center);
+  mark.Stroke(ArgbToBrush(0xFFFFFFFFu));
+  mark.StrokeThickness(1.8);
+  mark.StrokeStartLineCap(muxm::PenLineCap::Round);
+  mark.StrokeEndLineCap(muxm::PenLineCap::Round);
+  mark.StrokeLineJoin(muxm::PenLineJoin::Round);
+  try {
+    auto geom = muxmk::XamlBindingHelper::ConvertValue(
+        winrt::xaml_typename<muxm::Geometry>(),
+        winrt::box_value(L"M 2.3,6.8 L 5.2,9.7 L 10.6,3.4"))
+        .try_as<muxm::Geometry>();
+    if (geom) mark.Data(geom);
+  } catch (...) {
+  }
+
+  box.Child(mark);
+  btn.Content(box);
+
+  rec->toggle_track = box;
+  rec->checkbox_mark = mark;
+  rec->toggle_is_on = false;
+  rec->toggle_is_enabled = true;
+  UpdateMacCheckBoxVisual(host, rec);
+
+  auto alive = host->alive;
+  btn.Checked([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+    if (!alive || !*alive) return;
+    auto *n = host->FindNode(id);
+    if (!n) return;
+    n->toggle_is_on = true;
+    UpdateMacCheckBoxVisual(host, n);
+    if (!n->updating_from_swift && host->callbacks.on_bool_changed) {
+      host->callbacks.on_bool_changed(host->context, id, 1);
+    }
+  });
+  btn.Unchecked([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
+    if (!alive || !*alive) return;
+    auto *n = host->FindNode(id);
+    if (!n) return;
+    n->toggle_is_on = false;
+    UpdateMacCheckBoxVisual(host, n);
+    if (!n->updating_from_swift && host->callbacks.on_bool_changed) {
+      host->callbacks.on_bool_changed(host->context, id, 0);
+    }
+  });
+  return btn;
+}
+
+void UpdateMacSliderVisual(SuiWinUIHost *host, NodeRecord *node) {
+  if (!host || !node) return;
+  auto sl = node->control.try_as<muxc::Slider>();
+  if (!sl) return;
+  const uint32_t track_argb = host->is_dark ? 0x2CFFFFFFu : 0x1E000000u;
+  const uint32_t fill_argb = node->toggle_is_enabled
+      ? (node->toggle_has_tint ? node->toggle_tint_argb : (host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu))
+      : (host->is_dark ? 0x38FFFFFFu : 0x38000000u);
+  sl.Background(ArgbToBrush(track_argb));
+  sl.Foreground(ArgbToBrush(fill_argb));
+  sl.Opacity(node->toggle_is_enabled ? 1.0 : 0.55);
+}
+
+void ApplyMacSliderStyle(SuiWinUIHost *host, NodeRecord *rec, muxc::Slider const &sl) {
+  sl.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
+  sl.VerticalAlignment(mux::VerticalAlignment::Center);
+  sl.MinHeight(18.0);
+  sl.Height(20.0);
+  sl.Padding(mux::ThicknessHelper::FromUniformLength(0.0));
+  sl.IsThumbToolTipEnabled(false);
+  try {
+    if (host && !host->mac_slider_template) {
+      static const wchar_t *kMacSliderTemplate =
+          L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
+          L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='Slider'>"
+          L"<Grid x:Name='SliderContainer' Background='Transparent' Control.IsTemplateFocusTarget='True'>"
+          L"<Grid x:Name='HorizontalTemplate' MinHeight='20' VerticalAlignment='Center'>"
+          L"<Grid.RowDefinitions>"
+          L"<RowDefinition Height='*'/>"
+          L"<RowDefinition Height='Auto'/>"
+          L"<RowDefinition Height='*'/>"
+          L"</Grid.RowDefinitions>"
+          L"<Grid.ColumnDefinitions>"
+          L"<ColumnDefinition Width='Auto'/>"
+          L"<ColumnDefinition Width='Auto'/>"
+          L"<ColumnDefinition Width='*'/>"
+          L"</Grid.ColumnDefinitions>"
+          L"<Rectangle x:Name='HorizontalTrackRect' Grid.Row='1' Grid.ColumnSpan='3' Height='4' RadiusX='2' RadiusY='2' Fill='{TemplateBinding Background}'/>"
+          L"<Rectangle x:Name='HorizontalDecreaseRect' Grid.Row='1' Grid.Column='0' Height='4' RadiusX='2' RadiusY='2' Fill='{TemplateBinding Foreground}'/>"
+          L"<Thumb x:Name='HorizontalThumb' Grid.Row='0' Grid.RowSpan='3' Grid.Column='1' Width='16' Height='16' VerticalAlignment='Center' FocusVisualMargin='-2' AutomationProperties.AccessibilityView='Raw'>"
+          L"<Thumb.Template>"
+          L"<ControlTemplate TargetType='Thumb'>"
+          L"<Border Width='16' Height='16' CornerRadius='8' Background='White' BorderBrush='#2C000000' BorderThickness='1'/>"
+          L"</ControlTemplate>"
+          L"</Thumb.Template>"
+          L"</Thumb>"
+          L"</Grid>"
+          L"</Grid>"
+          L"</ControlTemplate>";
+      host->mac_slider_template =
+          muxmk::XamlReader::Load(kMacSliderTemplate).try_as<muxc::ControlTemplate>();
+    }
+    if (host && host->mac_slider_template) {
+      sl.Template(host->mac_slider_template);
+    }
+  } catch (...) {
+  }
+  if (rec) {
+    rec->toggle_is_enabled = true;
+    rec->toggle_has_tint = false;
+    UpdateMacSliderVisual(host, rec);
+  }
+}
+
 wui::Color SampleGradientStops(
     const uint32_t *colors,
     const double *locs,
@@ -1757,8 +2008,8 @@ void UpdateDeterminateProgressBar(SuiWinUIHost *host, NodeRecord *node, double a
   const double frac = (span > 1e-9)
       ? std::max(0.0, std::min(1.0, (node->progress_val - node->progress_min) / span))
       : 0.0;
-  node->progress_track.Background(ArgbToBrush(host->is_dark ? 0x2EFFFFFFu : 0x24000000u));
-  double h = (avail_h > 0.5) ? avail_h : 6.0;
+  node->progress_track.Background(ArgbToBrush(host->is_dark ? 0x24FFFFFFu : 0x1A000000u));
+  double h = (avail_h > 0.5) ? avail_h : 5.0;
   double r = std::max(2.0, h * 0.5);
   auto cr = mux::CornerRadiusHelper::FromUniformRadius(r);
   node->progress_track.CornerRadius(cr);
@@ -1770,20 +2021,20 @@ void UpdateDeterminateProgressBar(SuiWinUIHost *host, NodeRecord *node, double a
 
 muxc::Grid CreateDeterminateProgressBar(SuiWinUIHost *host, NodeRecord *rec, uint32_t id) {
   muxc::Grid bar;
-  bar.MinHeight(6.0);
-  bar.Height(6.0);
+  bar.MinHeight(5.0);
+  bar.Height(5.0);
   bar.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
 
   muxc::Border track;
   track.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
   track.VerticalAlignment(mux::VerticalAlignment::Stretch);
-  track.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(3.0));
-  track.Background(ArgbToBrush(host && host->is_dark ? 0x2EFFFFFFu : 0x24000000u));
+  track.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(2.5));
+  track.Background(ArgbToBrush(host && host->is_dark ? 0x24FFFFFFu : 0x1A000000u));
 
   muxc::Border fill;
   fill.HorizontalAlignment(mux::HorizontalAlignment::Left);
   fill.VerticalAlignment(mux::VerticalAlignment::Stretch);
-  fill.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(3.0));
+  fill.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(2.5));
   fill.Width(0.0);
   fill.Background(ArgbToBrush(0xFF007AFFu));
 
@@ -1803,12 +2054,15 @@ muxc::Grid CreateDeterminateProgressBar(SuiWinUIHost *host, NodeRecord *rec, uin
   return bar;
 }
 
-muxc::Viewbox CreateIndeterminateProgressRing(NodeRecord *rec) {
+muxc::Viewbox CreateIndeterminateProgressRing(SuiWinUIHost *host, NodeRecord *rec) {
   muxc::Viewbox vb;
   vb.Stretch(muxm::Stretch::Uniform);
+  vb.Width(18.0);
+  vb.Height(18.0);
   muxc::ProgressRing ring;
-  ring.Width(32.0);
-  ring.Height(32.0);
+  ring.Width(20.0);
+  ring.Height(20.0);
+  ring.Foreground(ArgbToBrush(host && host->is_dark ? 0x88FFFFFFu : 0x7A000000u));
   ring.IsActive(true);
   vb.Child(ring);
   rec->progress_ring = ring;
@@ -2697,6 +2951,8 @@ WINUI_EXPORT void winui_impl_host_destroy(SuiWinUIHost *host) {
     host->image_cache.clear();
     host->image_cache_order.clear();
     host->flat_button_template = nullptr;
+    host->flat_toggle_button_template = nullptr;
+    host->mac_slider_template = nullptr;
     host->plain_textbox_template = nullptr;
     host->plain_multiline_textbox_template = nullptr;
     host->plain_passwordbox_template = nullptr;
@@ -2830,12 +3086,23 @@ WINUI_EXPORT void winui_impl_host_set_theme(SuiWinUIHost *host, int32_t is_dark)
       SyncTransparentRootWindowChrome(host, root_node);
     }
     for (auto &kv : host->nodes) {
-      if (kv.second->kind == SUI_WINUI_NODE_PROGRESS && kv.second->progress_track) {
-        auto fe = kv.second->control.try_as<mux::FrameworkElement>();
-        UpdateDeterminateProgressBar(
-            host, kv.second.get(), fe ? fe.ActualWidth() : 0.0, fe ? fe.ActualHeight() : 6.0);
+      if (kv.second->kind == SUI_WINUI_NODE_PROGRESS) {
+        if (kv.second->progress_track) {
+          auto fe = kv.second->control.try_as<mux::FrameworkElement>();
+          UpdateDeterminateProgressBar(
+              host, kv.second.get(), fe ? fe.ActualWidth() : 0.0, fe ? fe.ActualHeight() : 5.0);
+        } else if (kv.second->progress_ring && !kv.second->toggle_has_tint) {
+          kv.second->progress_ring.Foreground(
+              ArgbToBrush(host->is_dark ? 0x88FFFFFFu : 0x7A000000u));
+        }
       } else if (kv.second->kind == SUI_WINUI_NODE_TEXT_FIELD) {
         UpdateCustomTextFieldChrome(host, kv.second.get());
+      } else if (kv.second->kind == SUI_WINUI_NODE_TOGGLE) {
+        UpdateMacSwitchVisual(host, kv.second.get());
+      } else if (kv.second->kind == SUI_WINUI_NODE_CHECKBOX) {
+        UpdateMacCheckBoxVisual(host, kv.second.get());
+      } else if (kv.second->kind == SUI_WINUI_NODE_SLIDER) {
+        UpdateMacSliderVisual(host, kv.second.get());
       }
     }
   } catch (...) {
@@ -3020,6 +3287,7 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
       }
       case SUI_WINUI_NODE_TEXT: {
         muxc::TextBlock tb;
+        tb.FontSize(13.0);
         tb.TextWrapping(mux::TextWrapping::Wrap);
         rec->control = tb;
         break;
@@ -3037,6 +3305,7 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
       }
       case SUI_WINUI_NODE_TEXT_FIELD: {
         muxc::TextBox tb;
+        tb.FontSize(13.0);
         tb.VerticalContentAlignment(mux::VerticalAlignment::Center);
         auto alive = host->alive;
         tb.TextChanged([host, alive, id](wf::IInspectable const &sender, muxc::TextChangedEventArgs const &) {
@@ -3053,27 +3322,11 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
         break;
       }
       case SUI_WINUI_NODE_TOGGLE: {
-        muxc::ToggleSwitch ts;
-        ts.OnContent(winrt::box_value(L""));
-        ts.OffContent(winrt::box_value(L""));
-        ts.MinWidth(0);
-        ts.MinHeight(0);
-        ts.Padding(mux::ThicknessHelper::FromUniformLength(0));
-        auto alive = host->alive;
-        ts.Toggled([host, alive, id](wf::IInspectable const &sender, mux::RoutedEventArgs const &) {
-          if (!alive || !*alive || !host->callbacks.on_bool_changed) return;
-          auto *n = host->FindNode(id);
-          if (!n || n->updating_from_swift) return;
-          if (auto sw = sender.try_as<muxc::ToggleSwitch>()) {
-            host->callbacks.on_bool_changed(host->context, id, sw.IsOn() ? 1 : 0);
-          }
-        });
-        rec->control = ts;
+        rec->control = CreateMacSwitch(host, rec.get(), id);
         break;
       }
       case SUI_WINUI_NODE_SLIDER: {
         muxc::Slider slider;
-        slider.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
         auto alive = host->alive;
         slider.ValueChanged([host, alive, id](
             wf::IInspectable const &,
@@ -3084,6 +3337,7 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
           host->callbacks.on_double_changed(host->context, id, args.NewValue());
         });
         rec->control = slider;
+        ApplyMacSliderStyle(host, rec.get(), slider);
         break;
       }
       case SUI_WINUI_NODE_PROGRESS: {
@@ -3096,24 +3350,7 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
         break;
       }
       case SUI_WINUI_NODE_CHECKBOX: {
-        muxc::CheckBox cb;
-        cb.MinWidth(0.0);
-        cb.MinHeight(0.0);
-        cb.Padding(mux::ThicknessHelper::FromUniformLength(0.0));
-        auto alive = host->alive;
-        cb.Checked([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
-          if (!alive || !*alive || !host->callbacks.on_bool_changed) return;
-          auto *n = host->FindNode(id);
-          if (!n || n->updating_from_swift) return;
-          host->callbacks.on_bool_changed(host->context, id, 1);
-        });
-        cb.Unchecked([host, alive, id](wf::IInspectable const &, mux::RoutedEventArgs const &) {
-          if (!alive || !*alive || !host->callbacks.on_bool_changed) return;
-          auto *n = host->FindNode(id);
-          if (!n || n->updating_from_swift) return;
-          host->callbacks.on_bool_changed(host->context, id, 0);
-        });
-        rec->control = cb;
+        rec->control = CreateMacCheckBox(host, rec.get(), id);
         break;
       }
       case SUI_WINUI_NODE_PICKER: {
@@ -3264,17 +3501,19 @@ static void RemoveNodeSubtreeInternal(SuiWinUIHost *host, uint32_t id, bool deta
         }
         break;
       case SUI_WINUI_NODE_TOGGLE:
-        if (auto ts = rec->control.try_as<muxc::ToggleSwitch>()) {
-          ts.Header(nullptr);
-          ts.OnContent(nullptr);
-          ts.OffContent(nullptr);
-          ts.Resources().Clear();
-        }
-        break;
       case SUI_WINUI_NODE_CHECKBOX:
-        if (auto cb = rec->control.try_as<muxc::CheckBox>()) {
-          cb.Content(nullptr);
-          cb.Resources().Clear();
+        if (rec->toggle_track) {
+          rec->toggle_track.Child(nullptr);
+          rec->toggle_track = nullptr;
+        }
+        rec->toggle_thumb = nullptr;
+        if (rec->checkbox_mark) {
+          rec->checkbox_mark.Data(nullptr);
+          rec->checkbox_mark = nullptr;
+        }
+        if (auto tb = rec->control.try_as<muxc::Primitives::ToggleButton>()) {
+          tb.Content(nullptr);
+          tb.Resources().Clear();
         }
         break;
       case SUI_WINUI_NODE_SLIDER:
@@ -3488,6 +3727,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       stage = "upgrade_text_field";
       if (props->secure != 0 && !node->control.try_as<muxc::PasswordBox>()) {
         muxc::PasswordBox pb;
+        pb.FontSize(13.0);
         auto alive = host->alive;
         pb.PasswordChanged([host, alive, id](wf::IInspectable const &sender, mux::RoutedEventArgs const &) {
           if (!alive || !*alive || !host->callbacks.on_text_changed) return;
@@ -3506,6 +3746,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
                 SUI_WINUI_PROP_FONT | SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED | SUI_WINUI_PROP_SIZE;
       } else if (props->secure == 0 && node->control.try_as<muxc::PasswordBox>()) {
         muxc::TextBox tb;
+        tb.FontSize(13.0);
         tb.VerticalContentAlignment(mux::VerticalAlignment::Center);
         auto alive = host->alive;
         tb.TextChanged([host, alive, id](wf::IInspectable const &sender, muxc::TextChangedEventArgs const &) {
@@ -3528,7 +3769,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     if (node->kind == SUI_WINUI_NODE_PROGRESS && (mask & SUI_WINUI_PROP_CONTROL_VALUE)) {
       stage = "upgrade_progress";
       if (props->is_indeterminate != 0 && !node->progress_ring) {
-        auto vb = CreateIndeterminateProgressRing(node);
+        auto vb = CreateIndeterminateProgressRing(host, node);
         SwapNodeControl(host, node, vb);
         mask |= SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED | SUI_WINUI_PROP_SIZE | SUI_WINUI_PROP_CONTROL_VALUE;
       } else if (props->is_indeterminate == 0 && !node->progress_track) {
@@ -3587,9 +3828,8 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     bool text_height_dirty = false;
     if (mask & SUI_WINUI_PROP_FONT) {
       stage = "font";
-      if (props->font_size > 0) {
-        node->font_size = props->font_size;
-      }
+      const double resolved_fs = (props->font_size > 0) ? props->font_size : 13.0;
+      node->font_size = resolved_fs;
       if (node->kind == SUI_WINUI_NODE_TEXT && node->requested_height >= 0.0) {
         text_height_dirty = true;
       }
@@ -3599,7 +3839,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           ? wui::Text::FontStyle::Italic
           : wui::Text::FontStyle::Normal;
       if (auto tb = node->control.try_as<muxc::TextBlock>()) {
-        if (props->font_size > 0) tb.FontSize(props->font_size);
+        tb.FontSize(resolved_fs);
         tb.FontWeight(weight);
         tb.FontStyle(font_style);
         if (props->font_family && *props->font_family) {
@@ -3609,7 +3849,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           mask |= SUI_WINUI_PROP_TEXT;
         }
       } else if (auto ctrl = node->control.try_as<muxc::Control>()) {
-        if (props->font_size > 0) ctrl.FontSize(props->font_size);
+        if (props->font_size > 0 || node->kind == SUI_WINUI_NODE_TEXT_FIELD) {
+          ctrl.FontSize(resolved_fs);
+        }
         ctrl.FontWeight(weight);
         ctrl.FontStyle(font_style);
         if (props->font_family && *props->font_family) {
@@ -3629,7 +3871,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           if (st) d = d | wui::Text::TextDecorations::Strikethrough;
           return d;
         };
-        const double fs = (node->font_size > 0.5) ? node->font_size : 14.0;
+        const double fs = (node->font_size > 0.5) ? node->font_size : 13.0;
         tb.TextHighlighters().Clear();
         if (props->text_run_count > 0 && props->text_runs) {
           tb.Inlines().Clear();
@@ -3760,10 +4002,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           pb.Password(hs);
           node->updating_from_swift = false;
         }
-      } else if (auto sw = node->control.try_as<muxc::ToggleSwitch>()) {
-        sw.Header(winrt::box_value(hs));
-      } else if (auto cb = node->control.try_as<muxc::CheckBox>()) {
-        cb.Content(winrt::box_value(hs));
+      } else if (node->kind == SUI_WINUI_NODE_TOGGLE || node->kind == SUI_WINUI_NODE_CHECKBOX) {
+        if (props->text && *props->text) {
+          muxa::AutomationProperties::SetName(node->control, hs);
+        }
       }
     }
 
@@ -3823,27 +4065,24 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       }
     }
 
-    // Foreground & Tint (also re-evaluated on Enabled changes for Slider/ToggleSwitch)
+    // Foreground & Tint (also re-evaluated on Enabled changes for Slider/Toggle/CheckBox)
     if (mask & (SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED)) {
       stage = "foreground";
-      auto set_res_brush = [](mux::ResourceDictionary const &res, wchar_t const *key, muxm::Brush const &b) {
-        auto k = winrt::box_value(key);
-        if (b) {
-          res.Insert(k, b);
-        } else if (res.HasKey(k)) {
-          res.Remove(k);
-        }
-      };
       if (node->kind == SUI_WINUI_NODE_PROGRESS) {
+        if (mask & SUI_WINUI_PROP_FOREGROUND) {
+          node->toggle_has_tint = (props->has_foreground != 0);
+          if (props->has_foreground) node->toggle_tint_argb = props->foreground_argb;
+        }
         if (node->progress_ring) {
-          if (props->has_foreground) {
-            node->progress_ring.Foreground(ArgbToBrush(props->foreground_argb));
+          if (node->toggle_has_tint) {
+            node->progress_ring.Foreground(ArgbToBrush(node->toggle_tint_argb));
           } else {
-            node->progress_ring.ClearValue(muxc::Control::ForegroundProperty());
+            node->progress_ring.Foreground(
+                ArgbToBrush(host->is_dark ? 0x88FFFFFFu : 0x7A000000u));
           }
         } else if (node->progress_fill) {
           node->progress_fill.Background(
-              props->has_foreground ? ArgbToBrush(props->foreground_argb) : ArgbToBrush(0xFF007AFFu));
+              node->toggle_has_tint ? ArgbToBrush(node->toggle_tint_argb) : ArgbToBrush(0xFF007AFFu));
         }
       } else if (auto tb = node->control.try_as<muxc::TextBlock>()) {
         if (props->has_foreground) {
@@ -3851,43 +4090,27 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         } else {
           tb.ClearValue(muxc::TextBlock::ForegroundProperty());
         }
-      } else if (auto sw = node->control.try_as<muxc::ToggleSwitch>()) {
-        muxm::Brush tint_brush = (props->enabled != 0 && props->has_foreground)
-            ? ArgbToBrush(props->foreground_argb).as<muxm::Brush>()
-            : muxm::Brush{nullptr};
-        auto res = sw.Resources();
-        set_res_brush(res, L"ToggleSwitchFillOn", tint_brush);
-        set_res_brush(res, L"ToggleSwitchFillOnPointerOver", tint_brush);
-        set_res_brush(res, L"ToggleSwitchFillOnPressed", tint_brush);
-      } else if (auto cb = node->control.try_as<muxc::CheckBox>()) {
-        muxm::Brush tint_brush = (props->enabled != 0 && props->has_foreground)
-            ? ArgbToBrush(props->foreground_argb).as<muxm::Brush>()
-            : muxm::Brush{nullptr};
-        auto res = cb.Resources();
-        set_res_brush(res, L"CheckBoxCheckBackgroundFillChecked", tint_brush);
-        set_res_brush(res, L"CheckBoxCheckBackgroundFillCheckedPointerOver", tint_brush);
-        set_res_brush(res, L"CheckBoxCheckBackgroundFillCheckedPressed", tint_brush);
-        set_res_brush(res, L"CheckBoxCheckBackgroundStrokeChecked", tint_brush);
-      } else if (auto sl = node->control.try_as<muxc::Slider>()) {
-        auto res = sl.Resources();
-        if (props->enabled != 0 && props->has_foreground) {
-          auto brush = ArgbToBrush(props->foreground_argb);
-          sl.Foreground(brush);
-          set_res_brush(res, L"SliderTrackValueFill", brush);
-          set_res_brush(res, L"SliderTrackValueFillPointerOver", brush);
-          set_res_brush(res, L"SliderTrackValueFillPressed", brush);
-          set_res_brush(res, L"SliderThumbBackground", brush);
-          set_res_brush(res, L"SliderThumbBackgroundPointerOver", brush);
-          set_res_brush(res, L"SliderThumbBackgroundPressed", brush);
-        } else {
-          sl.ClearValue(muxc::Control::ForegroundProperty());
-          set_res_brush(res, L"SliderTrackValueFill", nullptr);
-          set_res_brush(res, L"SliderTrackValueFillPointerOver", nullptr);
-          set_res_brush(res, L"SliderTrackValueFillPressed", nullptr);
-          set_res_brush(res, L"SliderThumbBackground", nullptr);
-          set_res_brush(res, L"SliderThumbBackgroundPointerOver", nullptr);
-          set_res_brush(res, L"SliderThumbBackgroundPressed", nullptr);
+      } else if (node->kind == SUI_WINUI_NODE_TOGGLE) {
+        if (mask & SUI_WINUI_PROP_ENABLED) node->toggle_is_enabled = (props->enabled != 0);
+        if (mask & SUI_WINUI_PROP_FOREGROUND) {
+          node->toggle_has_tint = (props->has_foreground != 0);
+          if (props->has_foreground) node->toggle_tint_argb = props->foreground_argb;
         }
+        UpdateMacSwitchVisual(host, node);
+      } else if (node->kind == SUI_WINUI_NODE_CHECKBOX) {
+        if (mask & SUI_WINUI_PROP_ENABLED) node->toggle_is_enabled = (props->enabled != 0);
+        if (mask & SUI_WINUI_PROP_FOREGROUND) {
+          node->toggle_has_tint = (props->has_foreground != 0);
+          if (props->has_foreground) node->toggle_tint_argb = props->foreground_argb;
+        }
+        UpdateMacCheckBoxVisual(host, node);
+      } else if (node->kind == SUI_WINUI_NODE_SLIDER) {
+        if (mask & SUI_WINUI_PROP_ENABLED) node->toggle_is_enabled = (props->enabled != 0);
+        if (mask & SUI_WINUI_PROP_FOREGROUND) {
+          node->toggle_has_tint = (props->has_foreground != 0);
+          if (props->has_foreground) node->toggle_tint_argb = props->foreground_argb;
+        }
+        UpdateMacSliderVisual(host, node);
       } else if (auto ctrl = node->control.try_as<muxc::Control>()) {
         if (props->has_foreground) {
           ctrl.Foreground(ArgbToBrush(props->foreground_argb));
@@ -4167,13 +4390,19 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       node->requested_min_height =
           (props->min_height >= 0 && std::isfinite(props->min_height)) ? props->min_height : 0.0;
       if (outer_fe) {
-        const double w = has_w ? props->width : std::numeric_limits<double>::quiet_NaN();
+        double w = has_w ? props->width : std::numeric_limits<double>::quiet_NaN();
         double h = has_h ? props->height : std::numeric_limits<double>::quiet_NaN();
         double max_h = has_max_h ? props->max_height : std::numeric_limits<double>::infinity();
-        // WinUI 3 Slider's native thumb requires >= 32dip height; never clip it to 20dip.
         if (node->kind == SUI_WINUI_NODE_SLIDER) {
-          if (std::isfinite(h) && h < 32.0) h = std::numeric_limits<double>::quiet_NaN();
-          if (std::isfinite(max_h) && max_h < 32.0) max_h = std::numeric_limits<double>::infinity();
+          if (std::isfinite(h) && h < 18.0) h = 20.0;
+          if (std::isfinite(max_h) && max_h < 18.0) max_h = 20.0;
+        } else if (node->kind == SUI_WINUI_NODE_PROGRESS) {
+          if (node->progress_ring) {
+            if (!has_w) w = 18.0;
+            if (!has_h) h = 18.0;
+          } else if (node->progress_track && !has_h) {
+            h = 5.0;
+          }
         }
         outer_fe.Width(w);
         outer_fe.Height(h);
@@ -4341,19 +4570,21 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     // Semantic control values (Toggle, CheckBox, Slider, Progress)
     if (mask & SUI_WINUI_PROP_CONTROL_VALUE) {
       stage = "control_value";
-      if (auto sw = node->control.try_as<muxc::ToggleSwitch>()) {
-        if (sw.IsOn() != (props->bool_value != 0)) {
-          node->updating_from_swift = true;
-          sw.IsOn(props->bool_value != 0);
-          node->updating_from_swift = false;
-        }
-      } else if (auto cb = node->control.try_as<muxc::CheckBox>()) {
+      if (node->kind == SUI_WINUI_NODE_TOGGLE || node->kind == SUI_WINUI_NODE_CHECKBOX) {
         const bool want = props->bool_value != 0;
-        auto cur = cb.IsChecked();
-        if (!cur || cur.Value() != want) {
-          node->updating_from_swift = true;
-          cb.IsChecked(want);
-          node->updating_from_swift = false;
+        node->toggle_is_on = want;
+        if (auto tb = node->control.try_as<muxc::Primitives::ToggleButton>()) {
+          auto cur = tb.IsChecked();
+          if (!cur || cur.Value() != want) {
+            node->updating_from_swift = true;
+            tb.IsChecked(want);
+            node->updating_from_swift = false;
+          }
+        }
+        if (node->kind == SUI_WINUI_NODE_TOGGLE) {
+          UpdateMacSwitchVisual(host, node);
+        } else {
+          UpdateMacCheckBoxVisual(host, node);
         }
       } else if (auto sl = node->control.try_as<muxc::Slider>()) {
         node->updating_from_swift = true;

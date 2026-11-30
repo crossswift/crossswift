@@ -160,21 +160,23 @@ public struct BorderedButtonStyle: ButtonStyle {
       let hPad: CGFloat = 18
       let vPad: CGFloat = 10
       let minHeight: CGFloat = 38
+      let cornerRadius: CGFloat = 6
       let labelFont: Font = .body.weight(.medium)
       #else
       let hPad: CGFloat
       let vPad: CGFloat
       let minHeight: CGFloat
+      let cornerRadius: CGFloat
       let labelFont: Font
       switch controlSize {
       case .mini:
-        hPad = 7; vPad = 2; minHeight = 18; labelFont = .caption
+        hPad = 6; vPad = 1; minHeight = 16; cornerRadius = 4; labelFont = .system(size: 10)
       case .small:
-        hPad = 8; vPad = 3; minHeight = 20; labelFont = .callout
+        hPad = 8; vPad = 2; minHeight = 20; cornerRadius = 5; labelFont = .system(size: 11)
       case .large, .extraLarge:
-        hPad = 14; vPad = 6; minHeight = 28; labelFont = .body.weight(.medium)
+        hPad = 14; vPad = 4; minHeight = 28; cornerRadius = 14; labelFont = .body.weight(.medium)
       default:
-        hPad = 11; vPad = 4; minHeight = 24; labelFont = .callout
+        hPad = 11; vPad = 2; minHeight = 24; cornerRadius = 6; labelFont = .callout
       }
       #endif
       let destructiveInk = Color { scheme in
@@ -189,27 +191,27 @@ public struct BorderedButtonStyle: ButtonStyle {
         .background(
           Color { scheme in
             if !enabled {
-              return scheme == .dark ? (1, 1, 1, 0.04) : (0, 0, 0, 0.03)
+              return scheme == .dark ? (1, 1, 1, 0.05) : (0, 0, 0, 0.04)
             }
             if isPressed {
-              return scheme == .dark ? (1, 1, 1, 0.20) : (0, 0, 0, 0.12)
+              return scheme == .dark ? (1, 1, 1, 0.23) : (0, 0, 0, 0.16)
             }
             if isHovered {
-              return scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.07)
+              return scheme == .dark ? (1, 1, 1, 0.17) : (0, 0, 0, 0.11)
             }
             #if CROSS_SWIFTUI_HARMONY_DESKTOP
             return scheme == .dark ? (1, 1, 1, 0.11) : (1, 1, 1, 0.96)
             #else
-            return scheme == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055)
+            return scheme == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075)
             #endif
           },
-          in: RoundedRectangle(cornerRadius: 6)
+          in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
         )
         .overlay {
-          RoundedRectangle(cornerRadius: 6)
+          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .strokeBorder(
               Color { scheme in
-                let alpha = !enabled ? 0.07 : (scheme == .dark ? 0.15 : 0.13)
+                let alpha = !enabled ? 0.04 : (scheme == .dark ? 0.09 : 0.06)
                 return scheme == .dark ? (1, 1, 1, alpha) : (0, 0, 0, alpha)
               },
               lineWidth: 1
@@ -236,20 +238,24 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     let hPad: CGFloat = 20
     let vPad: CGFloat = 10
+    let minHeight: CGFloat = 38
+    let cornerRadius: CGFloat = 6
     let labelFont: Font = .body.weight(.semibold)
     #else
     let hPad: CGFloat
     let vPad: CGFloat
+    let minHeight: CGFloat
+    let cornerRadius: CGFloat
     let labelFont: Font
     switch controlSize {
     case .mini:
-      hPad = 8; vPad = 2; labelFont = .caption.weight(.medium)
+      hPad = 6; vPad = 1; minHeight = 16; cornerRadius = 4; labelFont = .system(size: 10, weight: .medium)
     case .small:
-      hPad = 10; vPad = 3; labelFont = .callout.weight(.medium)
+      hPad = 8; vPad = 2; minHeight = 20; cornerRadius = 5; labelFont = .system(size: 11, weight: .medium)
     case .large, .extraLarge:
-      hPad = 16; vPad = 6; labelFont = .body.weight(.semibold)
+      hPad = 14; vPad = 4; minHeight = 28; cornerRadius = 14; labelFont = .body.weight(.semibold)
     default:
-      hPad = 12; vPad = 4; labelFont = .callout.weight(.medium)
+      hPad = 11; vPad = 2; minHeight = 24; cornerRadius = 6; labelFont = .callout.weight(.medium)
     }
     #endif
     let activeBg: Color = configuration.role == .destructive
@@ -264,11 +270,12 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
       )
       .padding(.horizontal, hPad)
       .padding(.vertical, vPad)
+      .frame(minHeight: minHeight)
       .background(
         isEnabled
           ? activeBg.opacity(isPressed ? 0.80 : 1.0)
           : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
-        in: RoundedRectangle(cornerRadius: 6)
+        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
       )
   }
 }

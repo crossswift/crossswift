@@ -441,19 +441,20 @@ public struct ButtonToggleStyle: ToggleStyle {
         .font(.callout.weight(configuration.isOn ? .medium : .regular))
         .foregroundStyle(configuration.isOn ? Color.white : Color.primary)
         .padding(.horizontal, 10)
-        .padding(.vertical, 5)
+        .padding(.vertical, 2)
+        .frame(minHeight: 24)
         .background(
           configuration.isOn
             ? Color.accentColor
-            : Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) },
-          in: RoundedRectangle(cornerRadius: 6)
+            : Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
+          in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .overlay {
-          RoundedRectangle(cornerRadius: 6)
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
             .strokeBorder(
               configuration.isOn
                 ? Color.clear
-                : Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) },
+                : Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) },
               lineWidth: 1
             )
         }
@@ -643,15 +644,20 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
         let segMinHeight: CGFloat =
           switch ctrlSize {
           case .large, .extraLarge: 28
-          case .small, .mini: 20
+          case .small: 20
+          case .mini: 18
           case .regular: 24
           }
-        let segHPad: CGFloat = (ctrlSize == .small || ctrlSize == .mini) ? 8 : 12
+        let segHPad: CGFloat =
+          switch ctrlSize {
+          case .large, .extraLarge: 12
+          case .small, .mini: 8
+          case .regular: 10
+          }
         let segVPad: CGFloat =
           switch ctrlSize {
-          case .large, .extraLarge: 5
-          case .small, .mini: 2
-          case .regular: 3
+          case .large, .extraLarge: 3
+          case .small, .mini, .regular: 1
           }
         #endif
         SemanticControlWrapper(
@@ -700,9 +706,15 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
                 .frame(minHeight: segMinHeight - 4)
                 .background(
                   isSelected
-                    ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.96) }
+                    ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.98) }
                     : Color.clear,
-                  in: RoundedRectangle(cornerRadius: 5.5, style: .continuous)
+                  in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+                .shadow(
+                  color: isSelected ? Color.black.opacity(0.09) : Color.clear,
+                  radius: isSelected ? 1.5 : 0,
+                  x: 0,
+                  y: isSelected ? 0.5 : 0
                 )
                 #endif
               }
@@ -712,13 +724,13 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
           .padding(2)
           .frame(minHeight: segMinHeight)
           .background(
-            Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.06) },
-            in: RoundedRectangle(cornerRadius: 7, style: .continuous)
+            Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.065) },
+            in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
           )
           .overlay {
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
               .strokeBorder(
-                Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.08) },
+                Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.05) },
                 lineWidth: 1
               )
           },
@@ -1015,10 +1027,6 @@ public struct Stepper<Label: View>: View {
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     let stepW: CGFloat = 100
     let stepH: CGFloat = 36
-    #else
-    let stepW: CGFloat = 48
-    let stepH: CGFloat = 24
-    #endif
     let buttons = SemanticControlWrapper(
       semantic: SemanticControl(
         kind: "stepper",
@@ -1042,6 +1050,55 @@ public struct Stepper<Label: View>: View {
       incrementAction: onIncrement,
       decrementAction: onDecrement
     )
+    #else
+    let buttons = SemanticControlWrapper(
+      semantic: SemanticControl(
+        kind: "stepper",
+        tint: EnvironmentValues.current.tint
+      ),
+      content: HStack(spacing: 0) {
+        Button { onDecrement?() } label: {
+          ZStack {
+            Image(systemName: "minus")
+              .font(.system(size: 10, weight: .medium))
+              .frame(width: 11, height: 11)
+          }
+          .frame(width: 24, height: 24)
+        }
+        .buttonStyle(_ControlGroupSegmentButtonStyle(horizontalPadding: 0))
+        .accessibilityLabel("Decrement")
+        Rectangle()
+          .fill(Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) })
+          .frame(width: 1, height: 12)
+          .allowsHitTesting(false)
+        Button { onIncrement?() } label: {
+          ZStack {
+            Image(systemName: "plus")
+              .font(.system(size: 10, weight: .medium))
+              .frame(width: 11, height: 11)
+          }
+          .frame(width: 24, height: 24)
+        }
+        .buttonStyle(_ControlGroupSegmentButtonStyle(horizontalPadding: 0))
+        .accessibilityLabel("Increment")
+      }
+      .frame(minWidth: 49, minHeight: 24)
+      .background(
+        Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
+        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+      )
+      .overlay {
+        RoundedRectangle(cornerRadius: 6, style: .continuous)
+          .strokeBorder(
+            Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) },
+            lineWidth: 1
+          )
+          .allowsHitTesting(false)
+      },
+      incrementAction: onIncrement,
+      decrementAction: onDecrement
+    )
+    #endif
 
     if labelsHidden {
       buttons
@@ -1100,29 +1157,29 @@ struct _MenuPickerButtonStyle: ButtonStyle {
       let minHeight: CGFloat = 38
       let hPad: CGFloat = 12
       let vPad: CGFloat = 6
+      let radius: CGFloat = 6
       #else
-      let minHeight: CGFloat =
+      let (minHeight, hPad, vPad, radius): (CGFloat, CGFloat, CGFloat, CGFloat) =
         switch env.controlSize {
-        case .large, .extraLarge: 30
-        case .small, .mini: 22
-        case .regular: 26
+        case .mini: (16, 6, 1, 4)
+        case .small: (20, 8, 1, 5)
+        case .large, .extraLarge: (28, 12, 4, 14)
+        case .regular: (24, 10, 2, 6)
         }
-      let hPad: CGFloat = (env.controlSize == .small || env.controlSize == .mini) ? 8 : 10
-      let vPad: CGFloat = (env.controlSize == .small || env.controlSize == .mini) ? 2 : 4
       #endif
       let fill = Color { s in
         if borderless {
-          if isActive { return s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.09) }
-          if isHovered { return s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.05) }
+          if isActive { return s == .dark ? (1, 1, 1, 0.15) : (0, 0, 0, 0.10) }
+          if isHovered { return s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) }
           return (0, 0, 0, 0)
         }
         if isActive {
-          return s == .dark ? (1, 1, 1, 0.17) : (0.94, 0.94, 0.96, 1.0)
+          return s == .dark ? (1, 1, 1, 0.20) : (0, 0, 0, 0.13)
         }
         if isHovered {
-          return s == .dark ? (1, 1, 1, 0.14) : (0.97, 0.97, 0.985, 1.0)
+          return s == .dark ? (1, 1, 1, 0.16) : (0, 0, 0, 0.10)
         }
-        return s == .dark ? (1, 1, 1, 0.10) : (1, 1, 1, 0.98)
+        return s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.07)
       }
       let stroke = Color { s in
         if borderless { return (0, 0, 0, 0) }
@@ -1130,20 +1187,20 @@ struct _MenuPickerButtonStyle: ButtonStyle {
           return s == .dark ? (0.04, 0.52, 1.0, 0.85) : (0.0, 0.48, 1.0, 0.85)
         }
         if isHovered {
-          return s == .dark ? (1, 1, 1, 0.24) : (0, 0, 0, 0.22)
+          return s == .dark ? (1, 1, 1, 0.18) : (0, 0, 0, 0.14)
         }
-        return s == .dark ? (1, 1, 1, 0.16) : (0, 0, 0, 0.15)
+        return s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.075)
       }
       configuration.label
         .foregroundStyle(Color.primary)
         .padding(.horizontal, hPad)
         .padding(.vertical, vPad)
         .frame(minHeight: minHeight)
-        .background(fill, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay {
           if !borderless {
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-              .strokeBorder(stroke, lineWidth: isExpanded && isEnabled ? 1.5 : 1)
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+              .strokeBorder(stroke, lineWidth: 1)
           }
         }
         .opacity(isEnabled ? 1.0 : 0.45)
@@ -1376,6 +1433,84 @@ private struct _NavigationToolbarButtonStyle: ButtonStyle {
   }
 }
 
+private struct _ControlGroupSegmentButtonStyle: ButtonStyle {
+  var horizontalPadding: CGFloat = 10
+
+  func makeBody(configuration: Configuration) -> some View {
+    BodyView(configuration: configuration, horizontalPadding: horizontalPadding)
+  }
+
+  private struct BodyView: View {
+    let configuration: ButtonStyleConfiguration
+    let horizontalPadding: CGFloat
+    @State private var hovered = false
+
+    var body: some View {
+      let env = EnvironmentValues.current
+      let enabled = env.isEnabled
+      let isPressed = enabled && configuration.isPressed
+      let isHovered = enabled && hovered
+      let minHeight: CGFloat =
+        switch env.controlSize {
+        case .mini: 16
+        case .small: 20
+        case .large, .extraLarge: 28
+        case .regular: 24
+        }
+      let fill = Color { s in
+        if !enabled { return (0, 0, 0, 0) }
+        if isPressed { return s == .dark ? (1, 1, 1, 0.16) : (0, 0, 0, 0.11) }
+        if isHovered { return s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) }
+        return (0, 0, 0, 0)
+      }
+      configuration.label
+        .font(.callout)
+        .foregroundStyle(Color.primary)
+        .padding(.horizontal, horizontalPadding)
+        .frame(minHeight: minHeight)
+        .background(fill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+        .opacity(enabled ? 1.0 : 0.45)
+        .onHover { hovered = $0 }
+    }
+  }
+}
+
+private struct _ControlGroupRow<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+  var body: Never { fatalError() }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let prev = EnvironmentValues.current.inheritedButtonStyle
+    EnvironmentValues.current.inheritedButtonStyle = { label, role, childPath, action in
+      let btn = Button(role: role, action: action) { label }
+      return _render(StyledButton(button: btn, style: _ControlGroupSegmentButtonStyle()), path: childPath)
+    }
+    let raw = flattenChildren(_render(content, path: path))
+    EnvironmentValues.current.inheritedButtonStyle = prev
+    guard !raw.isEmpty else { return Element(kind: .empty) }
+    let sepColor = Color { s in
+      s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.11)
+    }._resolvePrimaryColor(in: EnvironmentValues.current)
+    var children: [Element] = []
+    for (idx, item) in raw.enumerated() {
+      if idx > 0 {
+        var sp = NodeProps()
+        sp.background = sepColor
+        sp.frameWidth = 1
+        sp.frameHeight = 12
+        sp.hitTesting = false
+        children.append(Element(kind: .shape, props: sp))
+      }
+      children.append(item)
+    }
+    var hp = NodeProps()
+    hp.spacing = 0
+    hp.verticalAlignment = .center
+    return Element(kind: .container(.horizontal), props: hp, children: children)
+  }
+}
+
 public struct ControlGroup<Content: View>: View {
   let content: Content
   @Environment(\.controlGroupStyle) private var style
@@ -1412,9 +1547,19 @@ public struct ControlGroup<Content: View>: View {
           .allowsHitTesting(false)
       }
     } else {
-      HStack(spacing: 4) {
-        content
-      }
+      _ControlGroupRow(content: content)
+        .background(
+          Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
+          in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+        .overlay {
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .strokeBorder(
+              Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) },
+              lineWidth: 1
+            )
+            .allowsHitTesting(false)
+        }
     }
   }
 }
@@ -1498,7 +1643,7 @@ private struct GroupedSectionRows<Content: View>: View, _PrimitiveView {
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     let rowInsets = EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
     #else
-    let rowInsets = EdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14)
+    let rowInsets = EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
     #endif
     for (idx, item) in raw.enumerated() {
       if idx > 0 {
@@ -1590,7 +1735,7 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
           .overlay {
             RoundedRectangle(cornerRadius: 10)
               .strokeBorder(
-                Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.07) },
+                Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) },
                 lineWidth: 1
               )
               .allowsHitTesting(false)
@@ -2529,6 +2674,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
       return min(max(0, fallbackIndex), max(0, tabs.count - 1))
     }()
 
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     VStack(spacing: 0) {
       Group {
         if !tabs.isEmpty {
@@ -2540,9 +2686,6 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       if !tabs.isEmpty {
-        #if !(os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP))
-        Divider()
-        #endif
         SemanticControlWrapper(
           semantic: SemanticControl(
             kind: "tabBar",
@@ -2593,5 +2736,99 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    #else
+    VStack(spacing: 8) {
+      if !tabs.isEmpty {
+        HStack {
+          Spacer(minLength: 0)
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "tabBar",
+              intValue: activeIndex,
+              items: tabs.map(\.title),
+              itemIcons: tabs.map(\.systemImage),
+              tint: EnvironmentValues.current.tint
+            ),
+            content: HStack(spacing: 2) {
+              ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
+                let isSelected = idx == activeIndex
+                Button {
+                  if let selection, let tag = tab.tag?.base as? SelectionValue {
+                    selection.wrappedValue = tag
+                  } else if let selection, let intTag = idx as? SelectionValue {
+                    selection.wrappedValue = intTag
+                  } else {
+                    fallbackIndex = idx
+                  }
+                } label: {
+                  ZStack {
+                    Text(verbatim: tab.title)
+                      .font(.callout.weight(.medium))
+                      .lineLimit(1)
+                      .opacity(0)
+                      .accessibilityHidden(true)
+                    Text(verbatim: tab.title)
+                      .font(.callout.weight(isSelected ? .medium : .regular))
+                      .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                      .lineLimit(1)
+                  }
+                  .padding(.horizontal, 12)
+                  .padding(.vertical, 1)
+                  .frame(minHeight: 20)
+                  .background(
+                    isSelected
+                      ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.98) }
+                      : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                  )
+                  .shadow(
+                    color: isSelected ? Color.black.opacity(0.08) : Color.clear,
+                    radius: isSelected ? 1.5 : 0,
+                    x: 0,
+                    y: isSelected ? 0.5 : 0
+                  )
+                }
+                .buttonStyle(.plain)
+              }
+            }
+            .padding(2)
+            .frame(minHeight: 24)
+            .background(
+              Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.065) },
+              in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+            )
+            .overlay {
+              RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                .strokeBorder(
+                  Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.05) },
+                  lineWidth: 1
+                )
+            },
+            intAction: { idx in
+              guard idx >= 0, idx < tabs.count else { return }
+              if let selection, let tag = tabs[idx].tag?.base as? SelectionValue {
+                selection.wrappedValue = tag
+              } else if let selection, let intTag = idx as? SelectionValue {
+                selection.wrappedValue = intTag
+              } else {
+                fallbackIndex = idx
+              }
+            }
+          )
+          Spacer(minLength: 0)
+        }
+      }
+
+      Group {
+        if !tabs.isEmpty {
+          tabs[activeIndex].content
+        } else {
+          content
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    #endif
   }
 }

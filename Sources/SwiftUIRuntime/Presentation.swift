@@ -586,7 +586,7 @@ package func makePopoverBubbleElement(
   let surfaceFill = isDark
     ? Color(red: 0.165, green: 0.168, blue: 0.185, opacity: 0.98)
     : Color(red: 0.992, green: 0.992, blue: 0.996, opacity: 0.98)
-  let borderStroke = isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.14)
+  let borderStroke = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
   // Inset by half the stroke width so the centered 1pt border and arrow beak tip
   // remain fully inside the popup window bounds without edge clipping.
   let strokeInset = 0.5
@@ -805,7 +805,7 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
       let surfaceFill = isDark
         ? Color(red: 0.165, green: 0.168, blue: 0.185, opacity: 0.98)
         : Color(red: 0.992, green: 0.992, blue: 0.996, opacity: 0.98)
-      let borderStroke = isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.14)
+      let borderStroke = isDark ? Color.white.opacity(0.14) : Color.black.opacity(0.10)
 
       var shadowProps = NodeProps()
       shadowProps.cornerRadius = cornerRadius
@@ -921,7 +921,7 @@ extension View {
       .overlay {
         RoundedRectangle(cornerRadius: 8, style: .continuous)
           .strokeBorder(
-            Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) },
+            Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.09) },
             lineWidth: 1
           )
       }

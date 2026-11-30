@@ -567,7 +567,7 @@ public struct NavigationStack<Data, Root: View>: View {
               }
           }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .environment(\._navigationActions, actions)
         .environment(\._navigationDestinations, registry)
       }
@@ -679,24 +679,37 @@ public struct NavigationLink<Label: View, Destination: View>: View {
   }
 
   public var body: some View {
-    Button {
-      if let valuePush {
-        valuePush(navActions)
-      } else if let destinationBuilder {
-        navActions.push?(fallbackTitle, destinationBuilder())
+    if EnvironmentValues.current.inGroupedForm {
+      Button {
+        if let valuePush {
+          valuePush(navActions)
+        } else if let destinationBuilder {
+          navActions.push?(fallbackTitle, destinationBuilder())
+        }
+      } label: {
+        HStack(spacing: 8) {
+          label
+          Spacer(minLength: 8)
+          Image(systemName: "chevron.right")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
       }
-    } label: {
-      HStack(spacing: 8) {
+      .buttonStyle(.plain)
+    } else {
+      Button {
+        if let valuePush {
+          valuePush(navActions)
+        } else if let destinationBuilder {
+          navActions.push?(fallbackTitle, destinationBuilder())
+        }
+      } label: {
         label
-        Spacer(minLength: 8)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 12, weight: .semibold))
-          .foregroundStyle(.secondary)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .contentShape(Rectangle())
+      .buttonStyle(.bordered)
     }
-    .buttonStyle(.plain)
   }
 }
 
