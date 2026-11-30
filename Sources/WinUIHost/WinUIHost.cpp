@@ -1363,31 +1363,26 @@ void UpdateCustomTextFieldChrome(SuiWinUIHost *host, NodeRecord *node) {
         border.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(6.0));
       }
 
-      double default_border_w = 1.0;
+      // Keep BorderThickness and Padding layout-invariant across hover/focus states so
+      // WinUI UseLayoutRounding never shifts input height or text position at any DPI.
       if (!node->tf_has_explicit_border) {
         uint32_t border_argb = 0;
         if (!node->tf_is_enabled) {
           border_argb = host->is_dark ? 0x16FFFFFFu : 0x18000000u;
-          default_border_w = 1.0;
         } else if (node->tf_is_focused) {
           border_argb = host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu;
-          default_border_w = 1.5;
         } else if (node->tf_is_hovered) {
           border_argb = host->is_dark ? 0x42FFFFFFu : 0x42000000u;
-          default_border_w = 1.0;
         } else {
           border_argb = host->is_dark ? 0x26FFFFFFu : 0x29000000u;
-          default_border_w = 1.0;
         }
         border.BorderBrush(ArgbToBrush(border_argb));
-        border.BorderThickness(mux::ThicknessHelper::FromUniformLength(default_border_w));
+        border.BorderThickness(mux::ThicknessHelper::FromUniformLength(1.0));
       }
 
       if (!node->tf_has_explicit_padding) {
-        const double comp = (!node->tf_has_explicit_border) ? (default_border_w - 1.0) : 0.0;
-        const double h_pad = std::max(0.0, 8.0 - comp);
-        const double v_pad = std::max(0.0, (node->tf_is_multiline ? 6.0 : 4.0) - comp);
-        border.Padding(mux::ThicknessHelper::FromLengths(h_pad, v_pad, h_pad, v_pad));
+        const double v_pad = node->tf_is_multiline ? 6.0 : 4.0;
+        border.Padding(mux::ThicknessHelper::FromLengths(8.0, v_pad, 8.0, v_pad));
       }
 
       if (!node->tf_has_explicit_min_height) {
@@ -1465,7 +1460,7 @@ void ApplyHeadlessTextFieldStyle(
                 L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
                 L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='TextBox'>"
                 L"<Grid Background='Transparent'>"
-                L"<ScrollViewer x:Name='ContentElement' "
+                L"<ScrollViewer x:Name='ContentElement' IsTabStop='False' "
                 L"HorizontalScrollMode='{TemplateBinding ScrollViewer.HorizontalScrollMode}' "
                 L"HorizontalScrollBarVisibility='{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}' "
                 L"VerticalScrollMode='{TemplateBinding ScrollViewer.VerticalScrollMode}' "
@@ -1494,7 +1489,7 @@ void ApplyHeadlessTextFieldStyle(
                 L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
                 L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='TextBox'>"
                 L"<Grid Background='Transparent'>"
-                L"<ScrollViewer x:Name='ContentElement' "
+                L"<ScrollViewer x:Name='ContentElement' IsTabStop='False' "
                 L"HorizontalScrollMode='{TemplateBinding ScrollViewer.HorizontalScrollMode}' "
                 L"HorizontalScrollBarVisibility='{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}' "
                 L"VerticalScrollMode='{TemplateBinding ScrollViewer.VerticalScrollMode}' "
@@ -1527,7 +1522,7 @@ void ApplyHeadlessTextFieldStyle(
               L"<ControlTemplate xmlns='http://schemas.microsoft.com/winfx/2006/xaml/presentation' "
               L"xmlns:x='http://schemas.microsoft.com/winfx/2006/xaml' TargetType='PasswordBox'>"
               L"<Grid Background='Transparent'>"
-              L"<ScrollViewer x:Name='ContentElement' "
+              L"<ScrollViewer x:Name='ContentElement' IsTabStop='False' "
               L"HorizontalScrollMode='{TemplateBinding ScrollViewer.HorizontalScrollMode}' "
               L"HorizontalScrollBarVisibility='{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}' "
               L"VerticalScrollMode='{TemplateBinding ScrollViewer.VerticalScrollMode}' "
