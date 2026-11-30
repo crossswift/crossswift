@@ -254,6 +254,7 @@ typedef struct SuiWinUINodeProps {
   int32_t grid_column_alignment;   /* -1=inherit, 0=leading, 1=center, 2=trailing */
   const SuiWinUITextRun *text_runs;
   int32_t text_run_count;
+  int32_t activates_on_press;
 } SuiWinUINodeProps;
 
 typedef struct SuiWinUICallbacks {

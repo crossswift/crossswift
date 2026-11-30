@@ -22,6 +22,7 @@ public final class NativeRenderer {
   private var isRendering = false
   public var isRenderingNow: Bool { isRendering }
   private var needsRender = false
+  private var interactiveDepth = 0
   private var observableWakeupScheduled = false
   private var dirtySlots: [(listID: NativeNodeID, slotID: UInt64)] = []
   private var appliedColorScheme: ColorScheme?
@@ -203,14 +204,32 @@ public final class NativeRenderer {
 
   // MARK: - Event dispatch
 
+  /// Coalesces state/observable writes triggered by a discrete user interaction
+  /// (tap, selection, toggle, picker, key press) and flushes the render pass
+  /// synchronously before returning to the host toolkit, avoiding frame-timer
+  /// scheduling lag.
+  private func performInteractiveAction<T>(_ body: () -> T) -> T {
+    interactiveDepth += 1
+    let result = body()
+    interactiveDepth -= 1
+    if interactiveDepth == 0 && isAttached && needsRender && !isRendering {
+      renderIfNeeded()
+    }
+    return result
+  }
+
   public func dispatchTap(_ id: NativeNodeID) {
     guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
-    node.handlers.action?()
+    performInteractiveAction {
+      node.handlers.action?()
+    }
   }
 
   public func dispatchLinkTap(_ id: NativeNodeID, linkIndex: Int) {
     guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
-    node.handlers.linkActions[linkIndex]?()
+    performInteractiveAction {
+      node.handlers.linkActions[linkIndex]?()
+    }
   }
 
   public func dispatchHover(_ id: NativeNodeID, hovered: Bool) {
@@ -220,7 +239,9 @@ public final class NativeRenderer {
 
   public func dispatchSecondaryTap(_ id: NativeNodeID, at point: Point) {
     guard let node = session.node(for: id), node.props.enabled, node.props.visible else { return }
-    node.handlers.secondaryAction?(point)
+    performInteractiveAction {
+      node.handlers.secondaryAction?(point)
+    }
   }
 
   public func dispatchDrag(_ id: NativeNodeID, phase: Int, start: Point, current: Point) {
@@ -250,12 +271,16 @@ public final class NativeRenderer {
 
   public func dispatchTextChanged(_ id: NativeNodeID, text: String) {
     guard let node = session.node(for: id), node.props.enabled else { return }
-    node.handlers.textAction?(text)
+    performInteractiveAction {
+      node.handlers.textAction?(text)
+    }
   }
 
   public func dispatchBoolChanged(_ id: NativeNodeID, value: Bool) {
     guard let node = session.node(for: id), node.props.enabled else { return }
-    node.handlers.boolAction?(value)
+    performInteractiveAction {
+      node.handlers.boolAction?(value)
+    }
   }
 
   public func dispatchDoubleChanged(_ id: NativeNodeID, value: Double, ended: Bool = true) {
@@ -265,7 +290,9 @@ public final class NativeRenderer {
 
   public func dispatchIntChanged(_ id: NativeNodeID, value: Int) {
     guard let node = session.node(for: id), node.props.enabled else { return }
-    node.handlers.intAction?(value)
+    performInteractiveAction {
+      node.handlers.intAction?(value)
+    }
   }
 
   public func dispatchScrollGeometry(
@@ -295,7 +322,9 @@ public final class NativeRenderer {
   }
 
   public func dispatchKeyPress(_ press: KeyPress) -> Bool {
-    session.dispatchKeyPress(press)
+    performInteractiveAction {
+      session.dispatchKeyPress(press)
+    }
   }
 
   // MARK: - Pull-based virtual list lifecycle
@@ -344,7 +373,7 @@ public final class NativeRenderer {
   private func scheduleRender() {
     guard isAttached else { return }
     needsRender = true
-    if isRendering { return }
+    if isRendering || interactiveDepth > 0 { return }
     if !backend.requestRender({ [weak self] in
       self?.renderIfNeeded()
     }) {
@@ -355,7 +384,7 @@ public final class NativeRenderer {
   private func scheduleObservableRender() {
     guard isAttached else { return }
     needsRender = true
-    if isRendering || observableWakeupScheduled { return }
+    if isRendering || interactiveDepth > 0 || observableWakeupScheduled { return }
     observableWakeupScheduled = true
     Task { @MainActor [weak self] in
       guard let self else { return }

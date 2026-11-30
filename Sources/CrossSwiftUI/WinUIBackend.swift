@@ -597,6 +597,7 @@
 
                               raw.text_strikethrough = props.strikethrough ? 1 : 0
                               raw.grid_column_alignment = props.gridColumnAlignment.map { mapHAlign($0) } ?? -1
+                              raw.activates_on_press = props.activatesOnPress ? 1 : 0
 
                               if !needText || props.textRuns.isEmpty {
                                 raw.text_runs = nil

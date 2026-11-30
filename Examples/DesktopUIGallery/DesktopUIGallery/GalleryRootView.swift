@@ -259,19 +259,9 @@ struct GalleryRootView: View {
   }
 
   private func sidebarRow(_ item: GalleryItem) -> some View {
-    HStack(spacing: 10) {
-      ZStack {
-        RoundedRectangle(cornerRadius: 6)
-          .fill(item.accent.opacity(0.16))
-          .frame(width: 24, height: 24)
-        Image(systemName: item.icon)
-          .foregroundStyle(item.accent)
-          .frame(width: 14, height: 14)
-      }
-      Text(item.sidebarTitle)
-        .font(.system(size: 13, weight: .medium))
-    }
-    .tag(item)
+    GallerySidebarRow(item: item)
+      .equatable()
+      .tag(item)
   }
 
   private func detailHeader(for item: GalleryItem) -> some View {
@@ -328,6 +318,25 @@ struct GalleryRootView: View {
     case .stateAndStorage: StateAndStorageGalleryView()
     case .lifecycleAndTask: LifecycleAndTaskGalleryView()
     case .richTextAndLinks: RichTextAndLinksGalleryView()
+    }
+  }
+}
+
+struct GallerySidebarRow: View, Equatable {
+  let item: GalleryItem
+
+  var body: some View {
+    HStack(spacing: 10) {
+      ZStack {
+        RoundedRectangle(cornerRadius: 6)
+          .fill(item.accent.opacity(0.16))
+          .frame(width: 24, height: 24)
+        Image(systemName: item.icon)
+          .foregroundStyle(item.accent)
+          .frame(width: 14, height: 14)
+      }
+      Text(item.sidebarTitle)
+        .font(.system(size: 13, weight: .medium))
     }
   }
 }

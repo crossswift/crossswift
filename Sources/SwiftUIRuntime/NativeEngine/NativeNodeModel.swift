@@ -240,6 +240,7 @@ public struct NativeNodeProps: Equatable {
   public var hasBoolAction: Bool = false
   public var hasDoubleAction: Bool = false
   public var hasIntAction: Bool = false
+  public var activatesOnPress: Bool = false
 
   public init() {}
 
@@ -352,7 +353,7 @@ public struct NativeNodeProps: Equatable {
       || hasSecondaryAction != other.hasSecondaryAction || hasDragAction != other.hasDragAction
       || hasTextAction != other.hasTextAction || hasBoolAction != other.hasBoolAction
       || hasDoubleAction != other.hasDoubleAction || hasIntAction != other.hasIntAction
-      || focusable != other.focusable
+      || focusable != other.focusable || activatesOnPress != other.activatesOnPress
     {
       mask.insert(.interaction)
     }

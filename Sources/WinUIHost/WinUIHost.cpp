@@ -1,6 +1,7 @@
 #include "pch.h"
 #include "SwiftUIWinUI.h"
 #include <charconv>
+#include <cstring>
 #include <commctrl.h>
 #include <dwmapi.h>
 #include <shcore.h>
@@ -225,6 +226,16 @@ struct SuiWinUIHost {
   muxc::ControlTemplate plain_multiline_textbox_template{nullptr};
   muxc::ControlTemplate plain_passwordbox_template{nullptr};
   muxm::SolidColorBrush transparent_brush{nullptr};
+  std::unordered_map<uint32_t, muxm::SolidColorBrush> brush_cache;
+  std::unordered_map<std::string, muxm::FontFamily> font_family_cache;
+  std::unordered_map<std::string, muxmi::WriteableBitmap> gradient_bitmap_cache;
+  struct PathMiniCacheEntry {
+    int32_t fill_rule = 0;
+    std::vector<double> cmds;
+    winrt::hstring mini;
+  };
+  std::unordered_map<uint64_t, PathMiniCacheEntry> path_mini_cache;
+  bool site_bridge_raised = false;
   struct CachedBitmap {
     muxmi::BitmapImage image{nullptr};
     uint64_t file_size = 0;
@@ -316,6 +327,16 @@ struct NodeRecord {
   std::vector<uint32_t> children;
   uint32_t parent_id = 0;
   uint32_t virtual_list_id = 0;
+  bool has_applied_props = false;
+  bool is_attached_visual = false;
+  bool activates_on_press = false;
+  bool tb_has_runs = false;
+  bool tb_has_highlighters = false;
+  bool tb_has_line_height = false;
+  int32_t tb_alignment = 0;
+  int32_t tb_char_spacing = 0;
+  uint32_t tb_decorations = 0;
+  int32_t tb_wrap_mode = 1; // 0=NoWrap/None, 1=Wrap/None, 2=NoWrap/Ellipsis/1, 3=Wrap/Ellipsis/N
   bool layout_dirty = false;
   uint64_t layout_prop_gen = 0;
   uint64_t fill_w_gen = 0;
@@ -855,6 +876,9 @@ void SyncParentLayout(SuiWinUIHost *host, NodeRecord *parent) {
 
 void MarkLayoutDirty(SuiWinUIHost *host, NodeRecord *start, bool include_ancestors = true) {
   if (!host || !start) return;
+  if (!start->parent_id && !IsLayoutContainerKind(start->kind) && start->virtual_list_id == 0) {
+    return;
+  }
   NodeRecord *cur = start;
   const int max_steps = include_ancestors ? 17 : 1;
   const uint64_t gen = host->layout_batch_gen;
@@ -1030,9 +1054,15 @@ void EnsureChromeBorder(SuiWinUIHost *host, NodeRecord *node) {
   const bool was_outer = (!node->shadow_host && !node->alpha_mask_host);
 
   if (was_outer) {
-    TransferOuterLayoutProps(inner, wrapper);
-    ReplaceInParentVisual(host, node, inner, wrapper);
-    wrapper.Child(inner);
+    if (!node->has_applied_props && !node->is_attached_visual && node->parent_id == 0) {
+      // Fresh unmounted control has default layout props and no parent visual;
+      // skip 20+ redundant WinRT property transfers and parent lookups.
+      wrapper.Child(inner);
+    } else {
+      TransferOuterLayoutProps(inner, wrapper);
+      ReplaceInParentVisual(host, node, inner, wrapper);
+      wrapper.Child(inner);
+    }
   } else {
     wrapper.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
     wrapper.VerticalAlignment(mux::VerticalAlignment::Stretch);
@@ -1344,14 +1374,48 @@ muxm::SolidColorBrush GetTransparentBrush(SuiWinUIHost *host) {
   return muxm::SolidColorBrush(wui::Colors::Transparent());
 }
 
+muxm::SolidColorBrush GetSolidBrush(SuiWinUIHost *host, uint32_t argb) {
+  if ((argb >> 24) == 0) return GetTransparentBrush(host);
+  if (host) {
+    auto it = host->brush_cache.find(argb);
+    if (it != host->brush_cache.end() && it->second) {
+      return it->second;
+    }
+    if (host->brush_cache.size() >= 256) {
+      host->brush_cache.clear();
+    }
+    auto brush = muxm::SolidColorBrush(ArgbToColor(argb));
+    host->brush_cache.emplace(argb, brush);
+    return brush;
+  }
+  return ArgbToBrush(argb);
+}
+
+muxm::FontFamily GetFontFamily(SuiWinUIHost *host, const char *family) {
+  if (host && family && *family) {
+    std::string key(family);
+    auto it = host->font_family_cache.find(key);
+    if (it != host->font_family_cache.end() && it->second) {
+      return it->second;
+    }
+    if (host->font_family_cache.size() >= 32) {
+      host->font_family_cache.clear();
+    }
+    muxm::FontFamily ff(Utf8ToHString(family));
+    host->font_family_cache.emplace(std::move(key), ff);
+    return ff;
+  }
+  return muxm::FontFamily(Utf8ToHString(family));
+}
+
 void UpdateCustomTextFieldChrome(SuiWinUIHost *host, NodeRecord *node) {
   if (!host || !node || node->kind != SUI_WINUI_NODE_TEXT_FIELD) return;
   try {
     const uint32_t sel_argb = host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu;
     if (auto tb = node->control.try_as<muxc::TextBox>()) {
-      tb.SelectionHighlightColor(ArgbToBrush(sel_argb));
+      tb.SelectionHighlightColor(GetSolidBrush(host, sel_argb));
     } else if (auto pb = node->control.try_as<muxc::PasswordBox>()) {
-      pb.SelectionHighlightColor(ArgbToBrush(sel_argb));
+      pb.SelectionHighlightColor(GetSolidBrush(host, sel_argb));
     }
 
     if (!node->is_plain_text_field) {
@@ -1368,7 +1432,7 @@ void UpdateCustomTextFieldChrome(SuiWinUIHost *host, NodeRecord *node) {
         } else {
           bg_argb = 0xFFFFFFFFu;
         }
-        border.Background(ArgbToBrush(bg_argb));
+        border.Background(GetSolidBrush(host, bg_argb));
       }
 
       if (!node->tf_has_explicit_radius) {
@@ -1388,7 +1452,7 @@ void UpdateCustomTextFieldChrome(SuiWinUIHost *host, NodeRecord *node) {
         } else {
           border_argb = host->is_dark ? 0x22FFFFFFu : 0x22000000u;
         }
-        border.BorderBrush(ArgbToBrush(border_argb));
+        border.BorderBrush(GetSolidBrush(host, border_argb));
         border.BorderThickness(mux::ThicknessHelper::FromUniformLength(1.0));
       }
 
@@ -1664,11 +1728,11 @@ void UpdateMacSwitchVisual(SuiWinUIHost *host, NodeRecord *node) {
       ? node->toggle_tint_argb
       : (host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu);
   const uint32_t off_argb = host->is_dark ? 0x2EFFFFFFu : 0x24000000u;
-  node->toggle_track.Background(ArgbToBrush(node->toggle_is_on ? on_argb : off_argb));
+  node->toggle_track.Background(GetSolidBrush(host, node->toggle_is_on ? on_argb : off_argb));
   node->toggle_track.Opacity(node->toggle_is_enabled ? 1.0 : 0.45);
   node->toggle_thumb.Margin(
       mux::ThicknessHelper::FromLengths(node->toggle_is_on ? 18.0 : 2.0, 0.0, 0.0, 0.0));
-  node->toggle_thumb.BorderBrush(ArgbToBrush(host->is_dark ? 0x26000000u : 0x22000000u));
+  node->toggle_thumb.BorderBrush(GetSolidBrush(host, host->is_dark ? 0x26000000u : 0x22000000u));
 }
 
 muxc::Primitives::ToggleButton CreateMacSwitch(SuiWinUIHost *host, NodeRecord *rec, uint32_t id) {
@@ -1729,13 +1793,13 @@ void UpdateMacCheckBoxVisual(SuiWinUIHost *host, NodeRecord *node) {
       ? node->toggle_tint_argb
       : (host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu);
   if (node->toggle_is_on) {
-    node->toggle_track.Background(ArgbToBrush(on_argb));
+    node->toggle_track.Background(GetSolidBrush(host, on_argb));
     node->toggle_track.BorderBrush(nullptr);
     node->toggle_track.BorderThickness(mux::ThicknessHelper::FromUniformLength(0.0));
     node->checkbox_mark.Visibility(mux::Visibility::Visible);
   } else {
-    node->toggle_track.Background(ArgbToBrush(host->is_dark ? 0x1AFFFFFFu : 0x12000000u));
-    node->toggle_track.BorderBrush(ArgbToBrush(host->is_dark ? 0x26FFFFFFu : 0x1E000000u));
+    node->toggle_track.Background(GetSolidBrush(host, host->is_dark ? 0x1AFFFFFFu : 0x12000000u));
+    node->toggle_track.BorderBrush(GetSolidBrush(host, host->is_dark ? 0x26FFFFFFu : 0x1E000000u));
     node->toggle_track.BorderThickness(mux::ThicknessHelper::FromUniformLength(1.0));
     node->checkbox_mark.Visibility(mux::Visibility::Collapsed);
   }
@@ -1811,8 +1875,8 @@ void UpdateMacSliderVisual(SuiWinUIHost *host, NodeRecord *node) {
   const uint32_t fill_argb = node->toggle_is_enabled
       ? (node->toggle_has_tint ? node->toggle_tint_argb : (host->is_dark ? 0xFF0A84FFu : 0xFF007AFFu))
       : (host->is_dark ? 0x38FFFFFFu : 0x38000000u);
-  sl.Background(ArgbToBrush(track_argb));
-  sl.Foreground(ArgbToBrush(fill_argb));
+  sl.Background(GetSolidBrush(host, track_argb));
+  sl.Foreground(GetSolidBrush(host, fill_argb));
   sl.Opacity(node->toggle_is_enabled ? 1.0 : 0.55);
 }
 
@@ -1903,22 +1967,47 @@ wui::Color SampleGradientStops(
   return ArgbToColor(colors[count - 1]);
 }
 
-muxm::Brush BuildRadialOrAngularGradientBrush(const SuiWinUINodeProps *props) {
+muxm::Brush BuildRadialOrAngularGradientBrush(SuiWinUIHost *host, const SuiWinUINodeProps *props) {
+  const double ref_h = (props->height > 1.0 && std::isfinite(props->height)) ? props->height : 84.0;
+  const double ref_w = (props->width > 1.0 && std::isfinite(props->width))
+      ? props->width
+      : std::max(ref_h * 2.2, 200.0);
+
+  std::string cache_key;
+  if (host) {
+    char hdr[192];
+    snprintf(
+        hdr, sizeof(hdr), "%d|%.2f,%.2f|%.1f,%.1f|%.1f,%.1f|%.1f,%.1f|%d:",
+        props->grad_kind, props->grad_start_x, props->grad_start_y,
+        ref_w, ref_h, props->grad_start_radius, props->grad_end_radius,
+        props->grad_start_angle, props->grad_end_angle, props->grad_stop_count);
+    cache_key.assign(hdr);
+    for (int32_t i = 0; i < props->grad_stop_count; ++i) {
+      char stop_buf[32];
+      double loc = props->grad_locations ? props->grad_locations[i] : -1.0;
+      snprintf(stop_buf, sizeof(stop_buf), "%08x@%.3f;", props->grad_colors_argb[i], loc);
+      cache_key.append(stop_buf);
+    }
+    auto cit = host->gradient_bitmap_cache.find(cache_key);
+    if (cit != host->gradient_bitmap_cache.end() && cit->second) {
+      muxm::ImageBrush img_brush;
+      img_brush.ImageSource(cit->second);
+      img_brush.Stretch(muxm::Stretch::Fill);
+      return img_brush;
+    }
+  }
+
   const int32_t bw = 256;
   const int32_t bh = 160;
   muxmi::WriteableBitmap wb(bw, bh);
   uint8_t *px = wb.PixelBuffer().data();
-  if (!px) return ArgbToBrush(props->grad_colors_argb[0]);
+  if (!px) return GetSolidBrush(host, props->grad_colors_argb[0]);
 
   const double cx = props->grad_start_x * bw;
   const double cy = props->grad_start_y * bh;
   const bool is_angular = (props->grad_kind == 2);
 
   // Normalize SwiftUI point radii against an approximate reference tile size when exact size is unknown.
-  const double ref_h = (props->height > 1.0 && std::isfinite(props->height)) ? props->height : 84.0;
-  const double ref_w = (props->width > 1.0 && std::isfinite(props->width))
-      ? props->width
-      : std::max(ref_h * 2.2, 200.0);
   const double sx = static_cast<double>(bw) / std::max(1.0, ref_w);
   const double sy = static_cast<double>(bh) / std::max(1.0, ref_h);
   const double start_r = std::max(0.0, props->grad_start_radius);
@@ -1956,16 +2045,22 @@ muxm::Brush BuildRadialOrAngularGradientBrush(const SuiWinUINodeProps *props) {
     }
   }
   wb.Invalidate();
+  if (host && !cache_key.empty()) {
+    if (host->gradient_bitmap_cache.size() >= 32) {
+      host->gradient_bitmap_cache.clear();
+    }
+    host->gradient_bitmap_cache.emplace(std::move(cache_key), wb);
+  }
   muxm::ImageBrush img_brush;
   img_brush.ImageSource(wb);
   img_brush.Stretch(muxm::Stretch::Fill);
   return img_brush;
 }
 
-muxm::Brush BuildLinearGradientBrush(const SuiWinUINodeProps *props) {
+muxm::Brush BuildLinearGradientBrush(SuiWinUIHost *host, const SuiWinUINodeProps *props) {
   if (props->grad_kind == 1 || props->grad_kind == 2) {
     try {
-      return BuildRadialOrAngularGradientBrush(props);
+      return BuildRadialOrAngularGradientBrush(host, props);
     } catch (...) {
     }
   }
@@ -2071,11 +2166,36 @@ muxc::Viewbox CreateIndeterminateProgressRing(SuiWinUIHost *host, NodeRecord *re
   return vb;
 }
 
-muxm::Geometry BuildPathGeometry(const double *cmds, int32_t count, int32_t fill_rule) {
+muxm::Geometry BuildPathGeometry(SuiWinUIHost *host, const double *cmds, int32_t count, int32_t fill_rule) {
   if (!cmds || count <= 0) {
     muxm::PathGeometry empty;
     empty.FillRule(fill_rule == 1 ? muxm::FillRule::Nonzero : muxm::FillRule::EvenOdd);
     return empty;
+  }
+
+  uint64_t path_hash = 14695981039346656037ULL ^ static_cast<uint64_t>(fill_rule);
+  if (host) {
+    const auto *bytes = reinterpret_cast<const uint8_t *>(cmds);
+    const size_t nbytes = static_cast<size_t>(count) * sizeof(double);
+    for (size_t bi = 0; bi < nbytes; ++bi) {
+      path_hash ^= bytes[bi];
+      path_hash *= 1099511628211ULL;
+    }
+    auto pit = host->path_mini_cache.find(path_hash);
+    if (pit != host->path_mini_cache.end() &&
+        pit->second.fill_rule == fill_rule &&
+        pit->second.cmds.size() == static_cast<size_t>(count) &&
+        std::memcmp(pit->second.cmds.data(), cmds, nbytes) == 0) {
+      try {
+        auto converted = muxmk::XamlBindingHelper::ConvertValue(
+            winrt::xaml_typename<muxm::Geometry>(),
+            winrt::box_value(pit->second.mini));
+        if (auto g = converted.try_as<muxm::Geometry>()) {
+          return g;
+        }
+      } catch (...) {
+      }
+    }
   }
 
   // Fast path: emit WinUI SVG path mini-language and parse into a compact native StreamGeometry
@@ -2163,10 +2283,21 @@ muxm::Geometry BuildPathGeometry(const double *cmds, int32_t count, int32_t fill
   if (mini_ok && has_figure) {
     try {
       std::wstring wide(mini.begin(), mini.end());
+      winrt::hstring mini_hs(wide);
       auto converted = muxmk::XamlBindingHelper::ConvertValue(
           winrt::xaml_typename<muxm::Geometry>(),
-          winrt::box_value(winrt::hstring(wide)));
+          winrt::box_value(mini_hs));
       if (auto g = converted.try_as<muxm::Geometry>()) {
+        if (host) {
+          if (host->path_mini_cache.size() >= 256) {
+            host->path_mini_cache.clear();
+          }
+          SuiWinUIHost::PathMiniCacheEntry entry;
+          entry.fill_rule = fill_rule;
+          entry.cmds.assign(cmds, cmds + count);
+          entry.mini = std::move(mini_hs);
+          host->path_mini_cache[path_hash] = std::move(entry);
+        }
         return g;
       }
     } catch (...) {
@@ -2814,7 +2945,7 @@ void SyncTransparentRootWindowChrome(SuiWinUIHost *host, NodeRecord *node) {
 }
 
 void RaiseSiteBridgeToTop(SuiWinUIHost *host) {
-  if (!host || !host->xaml_source) return;
+  if (!host || !host->xaml_source || host->site_bridge_raised) return;
   try {
     auto bridge = host->xaml_source.SiteBridge();
     if (!bridge) return;
@@ -2822,10 +2953,14 @@ void RaiseSiteBridgeToTop(SuiWinUIHost *host) {
     if (bridge_hwnd && IsWindow(bridge_hwnd)) {
       const bool visible = IsWindowVisible(bridge_hwnd) != FALSE;
       const bool on_top = (!host->hwnd || GetTopWindow(host->hwnd) == bridge_hwnd);
-      if (visible && on_top) return;
+      if (visible && on_top) {
+        host->site_bridge_raised = true;
+        return;
+      }
       bridge.Show();
       SetWindowPos(bridge_hwnd, HWND_TOP, 0, 0, 0, 0,
                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+      host->site_bridge_raised = true;
     } else {
       bridge.Show();
     }
@@ -2950,6 +3085,10 @@ WINUI_EXPORT void winui_impl_host_destroy(SuiWinUIHost *host) {
     host->nodes.clear();
     host->image_cache.clear();
     host->image_cache_order.clear();
+    host->brush_cache.clear();
+    host->font_family_cache.clear();
+    host->gradient_bitmap_cache.clear();
+    host->path_mini_cache.clear();
     host->flat_button_template = nullptr;
     host->flat_toggle_button_template = nullptr;
     host->mac_slider_template = nullptr;
@@ -2983,6 +3122,7 @@ WINUI_EXPORT void winui_impl_host_resize(SuiWinUIHost *host, int32_t width_px, i
         0, 0, std::max<int32_t>(1, w), std::max<int32_t>(1, h)};
     host->xaml_source.SiteBridge().MoveAndResize(rect);
     EnsureDirectCompositionHwnd(host->hwnd, host->is_transparent, host->is_dark, host);
+    host->site_bridge_raised = false;
     RaiseSiteBridgeToTop(host);
     FlushDirtyLayouts(host);
     ApplyRootContentLayout(host);
@@ -3035,6 +3175,7 @@ WINUI_EXPORT void winui_impl_host_set_root(SuiWinUIHost *host, uint32_t root_nod
       }
     }
     host->root_node_id = root_node_id;
+    host->site_bridge_raised = false;
     if (auto el = host->OuterElement(root_node_id)) {
       uint32_t existing_idx = 0;
       if (!host->root_container.Children().IndexOf(el, existing_idx)) {
@@ -3046,6 +3187,7 @@ WINUI_EXPORT void winui_impl_host_set_root(SuiWinUIHost *host, uint32_t root_nod
         host->root_container.Children().InsertAt(insert_at, el);
       }
       if (auto *root_node = host->FindNode(root_node_id)) {
+        root_node->is_attached_visual = true;
         SyncTransparentRootWindowChrome(host, root_node);
       }
       ApplyRootContentLayout(host);
@@ -3318,7 +3460,6 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
           }
         });
         rec->control = tb;
-        ApplyHeadlessTextFieldStyle(host, rec.get(), tb, false);
         break;
       }
       case SUI_WINUI_NODE_TOGGLE: {
@@ -3341,7 +3482,8 @@ WINUI_EXPORT void winui_impl_node_create(SuiWinUIHost *host, uint32_t id, uint8_
         break;
       }
       case SUI_WINUI_NODE_PROGRESS: {
-        rec->control = CreateDeterminateProgressBar(host, rec.get(), id);
+        // Variant (determinate bar vs indeterminate ring) is created lazily in
+        // `winui_impl_node_apply_props` once `is_indeterminate` is known.
         break;
       }
       case SUI_WINUI_NODE_IMAGE: {
@@ -3492,7 +3634,6 @@ static void RemoveNodeSubtreeInternal(SuiWinUIHost *host, uint32_t id, bool deta
       case SUI_WINUI_NODE_BUTTON:
         if (auto cc = rec->control.try_as<muxc::ContentControl>()) {
           cc.Content(nullptr);
-          cc.Resources().Clear();
         }
         break;
       case SUI_WINUI_NODE_TEXT_FIELD:
@@ -3513,13 +3654,9 @@ static void RemoveNodeSubtreeInternal(SuiWinUIHost *host, uint32_t id, bool deta
         }
         if (auto tb = rec->control.try_as<muxc::Primitives::ToggleButton>()) {
           tb.Content(nullptr);
-          tb.Resources().Clear();
         }
         break;
       case SUI_WINUI_NODE_SLIDER:
-        if (auto sl = rec->control.try_as<muxc::Slider>()) {
-          sl.Resources().Clear();
-        }
         break;
       case SUI_WINUI_NODE_PROGRESS:
         if (rec->progress_ring) {
@@ -3537,7 +3674,6 @@ static void RemoveNodeSubtreeInternal(SuiWinUIHost *host, uint32_t id, bool deta
       case SUI_WINUI_NODE_PICKER:
         if (auto combo = rec->control.try_as<muxc::ComboBox>()) {
           combo.Items().Clear();
-          combo.Resources().Clear();
         }
         break;
       case SUI_WINUI_NODE_IMAGE:
@@ -3551,9 +3687,11 @@ static void RemoveNodeSubtreeInternal(SuiWinUIHost *host, uint32_t id, bool deta
         }
         break;
       case SUI_WINUI_NODE_TEXT:
-        if (auto tb = rec->control.try_as<muxc::TextBlock>()) {
-          tb.TextHighlighters().Clear();
-          tb.Inlines().Clear();
+        if (rec->tb_has_highlighters || rec->tb_has_runs) {
+          if (auto tb = rec->control.try_as<muxc::TextBlock>()) {
+            if (rec->tb_has_highlighters) tb.TextHighlighters().Clear();
+            if (rec->tb_has_runs) tb.Inlines().Clear();
+          }
         }
         break;
       default:
@@ -3595,7 +3733,9 @@ WINUI_EXPORT void winui_impl_node_insert(
     if (parent_id == 0) {
       if (!host->root_container) return;
       auto child_el = child->Outer();
-      DetachFromParentVisual(child_el);
+      if (child->is_attached_visual || child->parent_id != 0) {
+        DetachFromParentVisual(child_el);
+      }
       if (auto fe = child_el.try_as<mux::FrameworkElement>()) {
         fe.HorizontalAlignment(mux::HorizontalAlignment::Stretch);
         fe.VerticalAlignment(mux::VerticalAlignment::Stretch);
@@ -3606,6 +3746,8 @@ WINUI_EXPORT void winui_impl_node_insert(
           0, std::min<int32_t>(index, static_cast<int32_t>(ov.size())));
       ov.insert(ov.begin() + clamped, child_id);
       child->parent_id = 0;
+      child->is_attached_visual = true;
+      host->site_bridge_raised = false;
 
       uint32_t base_offset = host->focus_sink ? 1u : 0u;
       if (host->root_node_id != 0) {
@@ -3628,12 +3770,15 @@ WINUI_EXPORT void winui_impl_node_insert(
     if (!parent) return;
 
     auto child_el = child->Outer();
-    DetachFromParentVisual(child_el);
+    if (child->is_attached_visual || child->parent_id != 0) {
+      DetachFromParentVisual(child_el);
+    }
 
     int32_t clamped = std::max<int32_t>(
         0, std::min<int32_t>(index, static_cast<int32_t>(parent->children.size())));
     parent->children.insert(parent->children.begin() + clamped, child_id);
     child->parent_id = parent_id;
+    child->is_attached_visual = true;
 
     if (auto panel = parent->control.try_as<muxc::Panel>()) {
       panel.Children().InsertAt(static_cast<uint32_t>(clamped), child_el);
@@ -3766,15 +3911,24 @@ WINUI_EXPORT void winui_impl_node_apply_props(
                 SUI_WINUI_PROP_FONT | SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED | SUI_WINUI_PROP_SIZE;
       }
     }
-    if (node->kind == SUI_WINUI_NODE_PROGRESS && (mask & SUI_WINUI_PROP_CONTROL_VALUE)) {
+    if (node->kind == SUI_WINUI_NODE_PROGRESS && ((mask & SUI_WINUI_PROP_CONTROL_VALUE) || !node->control)) {
       stage = "upgrade_progress";
-      if (props->is_indeterminate != 0 && !node->progress_ring) {
+      const bool want_ring = (mask & SUI_WINUI_PROP_CONTROL_VALUE) ? (props->is_indeterminate != 0) : false;
+      if (want_ring && !node->progress_ring) {
         auto vb = CreateIndeterminateProgressRing(host, node);
-        SwapNodeControl(host, node, vb);
+        if (node->control) {
+          SwapNodeControl(host, node, vb);
+        } else {
+          node->control = vb;
+        }
         mask |= SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED | SUI_WINUI_PROP_SIZE | SUI_WINUI_PROP_CONTROL_VALUE;
-      } else if (props->is_indeterminate == 0 && !node->progress_track) {
+      } else if (!want_ring && !node->progress_track) {
         auto bar = CreateDeterminateProgressBar(host, node, id);
-        SwapNodeControl(host, node, bar);
+        if (node->control) {
+          SwapNodeControl(host, node, bar);
+        } else {
+          node->control = bar;
+        }
         mask |= SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED | SUI_WINUI_PROP_SIZE | SUI_WINUI_PROP_CONTROL_VALUE;
       }
     }
@@ -3843,7 +3997,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         tb.FontWeight(weight);
         tb.FontStyle(font_style);
         if (props->font_family && *props->font_family) {
-          tb.FontFamily(muxm::FontFamily(Utf8ToHString(props->font_family)));
+          tb.FontFamily(GetFontFamily(host, props->font_family));
         }
         if (props->text_tracking != 0.0 || props->line_spacing > 0.0 || props->text_run_count > 0) {
           mask |= SUI_WINUI_PROP_TEXT;
@@ -3855,7 +4009,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         ctrl.FontWeight(weight);
         ctrl.FontStyle(font_style);
         if (props->font_family && *props->font_family) {
-          ctrl.FontFamily(muxm::FontFamily(Utf8ToHString(props->font_family)));
+          ctrl.FontFamily(GetFontFamily(host, props->font_family));
         }
       }
     }
@@ -3872,9 +4026,13 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           return d;
         };
         const double fs = (node->font_size > 0.5) ? node->font_size : 13.0;
-        tb.TextHighlighters().Clear();
+        if (node->tb_has_highlighters) {
+          tb.TextHighlighters().Clear();
+          node->tb_has_highlighters = false;
+        }
         if (props->text_run_count > 0 && props->text_runs) {
           tb.Inlines().Clear();
+          node->tb_has_runs = true;
           int32_t utf16_offset = 0;
           for (int32_t ri = 0; ri < props->text_run_count; ++ri) {
             const auto &r = props->text_runs[ri];
@@ -3893,10 +4051,10 @@ WINUI_EXPORT void winui_impl_node_apply_props(
               run.FontStyle(wui::Text::FontStyle::Italic);
             }
             if (r.font_family && *r.font_family) {
-              run.FontFamily(muxm::FontFamily(Utf8ToHString(r.font_family)));
+              run.FontFamily(GetFontFamily(host, r.font_family));
             }
             if (r.has_foreground) {
-              run.Foreground(ArgbToBrush(r.foreground_argb));
+              run.Foreground(GetSolidBrush(host, r.foreground_argb));
             }
             const bool run_ul = (r.underline != 0) || (props->text_underline != 0);
             const bool run_st = (r.strikethrough != 0) || (props->text_strikethrough != 0);
@@ -3910,7 +4068,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
               muxd::Hyperlink hl;
               hl.UnderlineStyle(run_ul ? muxd::UnderlineStyle::Single : muxd::UnderlineStyle::None);
               if (r.has_foreground) {
-                hl.Foreground(ArgbToBrush(r.foreground_argb));
+                hl.Foreground(GetSolidBrush(host, r.foreground_argb));
               }
               hl.Inlines().Append(run);
               int32_t lidx = r.link_index;
@@ -3928,28 +4086,46 @@ WINUI_EXPORT void winui_impl_node_apply_props(
             if (r.has_background && ((r.background_argb >> 24) > 0)) {
               try {
                 muxd::TextHighlighter th;
-                th.Background(ArgbToBrush(r.background_argb));
+                th.Background(GetSolidBrush(host, r.background_argb));
                 if (r.has_foreground) {
-                  th.Foreground(ArgbToBrush(r.foreground_argb));
+                  th.Foreground(GetSolidBrush(host, r.foreground_argb));
                 }
                 th.Ranges().Append(muxd::TextRange{utf16_offset, rlen});
                 tb.TextHighlighters().Append(th);
+                node->tb_has_highlighters = true;
               } catch (...) {
               }
             }
             utf16_offset += rlen;
           }
-          tb.TextDecorations(wui::Text::TextDecorations::None);
+          if (node->tb_decorations != 0) {
+            tb.TextDecorations(wui::Text::TextDecorations::None);
+            node->tb_decorations = 0;
+          }
         } else {
-          tb.Inlines().Clear();
+          if (node->tb_has_runs) {
+            tb.Inlines().Clear();
+            node->tb_has_runs = false;
+          }
           tb.Text(hs);
-          tb.TextDecorations(make_decorations(props->text_underline != 0, props->text_strikethrough != 0));
+          const uint32_t want_dec =
+              (props->text_underline != 0 ? 1u : 0u) | (props->text_strikethrough != 0 ? 2u : 0u);
+          if (node->tb_decorations != want_dec) {
+            tb.TextDecorations(make_decorations(props->text_underline != 0, props->text_strikethrough != 0));
+            node->tb_decorations = want_dec;
+          }
         }
-        tb.TextAlignment(MapTextAlign(props->text_alignment));
+        if (node->tb_alignment != props->text_alignment) {
+          tb.TextAlignment(MapTextAlign(props->text_alignment));
+          node->tb_alignment = props->text_alignment;
+        }
         const int32_t char_spacing = (std::isfinite(props->text_tracking) && props->text_tracking != 0.0)
             ? static_cast<int32_t>(std::lround((props->text_tracking / fs) * 1000.0))
             : 0;
-        tb.CharacterSpacing(char_spacing);
+        if (node->tb_char_spacing != char_spacing) {
+          tb.CharacterSpacing(char_spacing);
+          node->tb_char_spacing = char_spacing;
+        }
         bool has_wide = HasWideScript(props->text);
         if (!has_wide && props->text_run_count > 0 && props->text_runs) {
           for (int32_t ri = 0; ri < props->text_run_count; ++ri) {
@@ -3964,27 +4140,35 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           const double line_mult = node->text_has_wide_script ? 1.52 : 1.35;
           tb.LineHeight(fs * line_mult + props->line_spacing);
           tb.LineStackingStrategy(mux::LineStackingStrategy::MaxHeight);
-        } else {
+          node->tb_has_line_height = true;
+        } else if (node->tb_has_line_height) {
           tb.ClearValue(muxc::TextBlock::LineHeightProperty());
           tb.ClearValue(muxc::TextBlock::LineStackingStrategyProperty());
+          node->tb_has_line_height = false;
         }
         if (node->requested_height >= 0.0) {
           text_height_dirty = true;
         }
+        const int32_t prev_limit = node->text_line_limit;
         node->text_line_limit = props->line_limit;
         node->text_fixed_width = (props->fixed_width != 0);
-        if (props->line_limit == 1) {
-          tb.TextWrapping(mux::TextWrapping::NoWrap);
-          tb.TextTrimming(mux::TextTrimming::CharacterEllipsis);
-          tb.MaxLines(1);
-        } else if (props->line_limit > 1) {
-          tb.TextWrapping(mux::TextWrapping::Wrap);
-          tb.TextTrimming(mux::TextTrimming::CharacterEllipsis);
-          tb.MaxLines(props->line_limit);
-        } else {
-          tb.TextWrapping(props->fixed_width ? mux::TextWrapping::NoWrap : mux::TextWrapping::Wrap);
-          tb.TextTrimming(mux::TextTrimming::None);
-          tb.MaxLines(0);
+        const int32_t want_wrap_mode =
+            (props->line_limit == 1) ? 2 : (props->line_limit > 1) ? 3 : (props->fixed_width ? 0 : 1);
+        if (node->tb_wrap_mode != want_wrap_mode || (want_wrap_mode == 3 && prev_limit != props->line_limit)) {
+          node->tb_wrap_mode = want_wrap_mode;
+          if (want_wrap_mode == 2) {
+            tb.TextWrapping(mux::TextWrapping::NoWrap);
+            tb.TextTrimming(mux::TextTrimming::CharacterEllipsis);
+            tb.MaxLines(1);
+          } else if (want_wrap_mode == 3) {
+            tb.TextWrapping(mux::TextWrapping::Wrap);
+            tb.TextTrimming(mux::TextTrimming::CharacterEllipsis);
+            tb.MaxLines(props->line_limit);
+          } else {
+            tb.TextWrapping(want_wrap_mode == 0 ? mux::TextWrapping::NoWrap : mux::TextWrapping::Wrap);
+            tb.TextTrimming(mux::TextTrimming::None);
+            tb.MaxLines(0);
+          }
         }
       } else if (auto btn = node->control.try_as<muxc::Button>()) {
         if (node->children.empty() && !props->is_styled_button) {
@@ -4066,6 +4250,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     }
 
     // Foreground & Tint (also re-evaluated on Enabled changes for Slider/Toggle/CheckBox)
+    bool mac_control_visual_dirty = false;
     if (mask & (SUI_WINUI_PROP_FOREGROUND | SUI_WINUI_PROP_ENABLED)) {
       stage = "foreground";
       if (node->kind == SUI_WINUI_NODE_PROGRESS) {
@@ -4075,45 +4260,32 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         }
         if (node->progress_ring) {
           if (node->toggle_has_tint) {
-            node->progress_ring.Foreground(ArgbToBrush(node->toggle_tint_argb));
+            node->progress_ring.Foreground(GetSolidBrush(host, node->toggle_tint_argb));
           } else {
             node->progress_ring.Foreground(
-                ArgbToBrush(host->is_dark ? 0x88FFFFFFu : 0x7A000000u));
+                GetSolidBrush(host, host->is_dark ? 0x88FFFFFFu : 0x7A000000u));
           }
         } else if (node->progress_fill) {
           node->progress_fill.Background(
-              node->toggle_has_tint ? ArgbToBrush(node->toggle_tint_argb) : ArgbToBrush(0xFF007AFFu));
+              node->toggle_has_tint ? GetSolidBrush(host, node->toggle_tint_argb) : GetSolidBrush(host, 0xFF007AFFu));
         }
       } else if (auto tb = node->control.try_as<muxc::TextBlock>()) {
         if (props->has_foreground) {
-          tb.Foreground(ArgbToBrush(props->foreground_argb));
+          tb.Foreground(GetSolidBrush(host, props->foreground_argb));
         } else {
           tb.ClearValue(muxc::TextBlock::ForegroundProperty());
         }
-      } else if (node->kind == SUI_WINUI_NODE_TOGGLE) {
+      } else if (node->kind == SUI_WINUI_NODE_TOGGLE || node->kind == SUI_WINUI_NODE_CHECKBOX ||
+                 node->kind == SUI_WINUI_NODE_SLIDER) {
         if (mask & SUI_WINUI_PROP_ENABLED) node->toggle_is_enabled = (props->enabled != 0);
         if (mask & SUI_WINUI_PROP_FOREGROUND) {
           node->toggle_has_tint = (props->has_foreground != 0);
           if (props->has_foreground) node->toggle_tint_argb = props->foreground_argb;
         }
-        UpdateMacSwitchVisual(host, node);
-      } else if (node->kind == SUI_WINUI_NODE_CHECKBOX) {
-        if (mask & SUI_WINUI_PROP_ENABLED) node->toggle_is_enabled = (props->enabled != 0);
-        if (mask & SUI_WINUI_PROP_FOREGROUND) {
-          node->toggle_has_tint = (props->has_foreground != 0);
-          if (props->has_foreground) node->toggle_tint_argb = props->foreground_argb;
-        }
-        UpdateMacCheckBoxVisual(host, node);
-      } else if (node->kind == SUI_WINUI_NODE_SLIDER) {
-        if (mask & SUI_WINUI_PROP_ENABLED) node->toggle_is_enabled = (props->enabled != 0);
-        if (mask & SUI_WINUI_PROP_FOREGROUND) {
-          node->toggle_has_tint = (props->has_foreground != 0);
-          if (props->has_foreground) node->toggle_tint_argb = props->foreground_argb;
-        }
-        UpdateMacSliderVisual(host, node);
+        mac_control_visual_dirty = true;
       } else if (auto ctrl = node->control.try_as<muxc::Control>()) {
         if (props->has_foreground) {
-          ctrl.Foreground(ArgbToBrush(props->foreground_argb));
+          ctrl.Foreground(GetSolidBrush(host, props->foreground_argb));
         } else {
           ctrl.ClearValue(muxc::Control::ForegroundProperty());
         }
@@ -4136,18 +4308,18 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       if (props->is_glass_surface != 0) {
         bg_brush = BuildAcrylicBrush(host, props->has_background != 0, props->background_argb);
       } else if (!gradient_is_border && props->has_gradient && props->grad_stop_count > 0 && props->grad_colors_argb) {
-        bg_brush = BuildLinearGradientBrush(props);
+        bg_brush = BuildLinearGradientBrush(host, props);
       } else if (props->has_background) {
         if (node->kind == SUI_WINUI_NODE_SHAPE && ((props->background_argb >> 24) == 0) &&
             !props->has_tap_action && !props->has_hover_action) {
           bg_brush = nullptr;
         } else {
-          bg_brush = ArgbToBrush(props->background_argb);
+          bg_brush = GetSolidBrush(host, props->background_argb);
         }
       }
       if (auto path_shape = node->control.try_as<muxs::Path>()) {
         if (props->has_background) {
-          path_shape.Fill(ArgbToBrush(props->background_argb));
+          path_shape.Fill(GetSolidBrush(host, props->background_argb));
         } else if (!gradient_is_border && bg_brush && !(props->has_border && props->border_width > 0)) {
           path_shape.Fill(bg_brush);
         } else {
@@ -4200,9 +4372,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       if (chrome) {
         if (props->has_border && safe_border_w > 0) {
           if (gradient_is_border && props->grad_stop_count > 0 && props->grad_colors_argb) {
-            chrome.BorderBrush(BuildLinearGradientBrush(props));
+            chrome.BorderBrush(BuildLinearGradientBrush(host, props));
           } else {
-            chrome.BorderBrush(ArgbToBrush(props->border_argb));
+            chrome.BorderBrush(GetSolidBrush(host, props->border_argb));
           }
           chrome.BorderThickness(mux::ThicknessHelper::FromUniformLength(safe_border_w));
         } else {
@@ -4581,11 +4753,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
             node->updating_from_swift = false;
           }
         }
-        if (node->kind == SUI_WINUI_NODE_TOGGLE) {
-          UpdateMacSwitchVisual(host, node);
-        } else {
-          UpdateMacCheckBoxVisual(host, node);
-        }
+        mac_control_visual_dirty = true;
       } else if (auto sl = node->control.try_as<muxc::Slider>()) {
         node->updating_from_swift = true;
         sl.Minimum(props->min_value);
@@ -4604,6 +4772,15 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           UpdateDeterminateProgressBar(
               host, node, fe ? fe.ActualWidth() : 0.0, fe ? fe.ActualHeight() : 6.0);
         }
+      }
+    }
+    if (mac_control_visual_dirty) {
+      if (node->kind == SUI_WINUI_NODE_TOGGLE) {
+        UpdateMacSwitchVisual(host, node);
+      } else if (node->kind == SUI_WINUI_NODE_CHECKBOX) {
+        UpdateMacCheckBoxVisual(host, node);
+      } else if (node->kind == SUI_WINUI_NODE_SLIDER) {
+        UpdateMacSliderVisual(host, node);
       }
     }
 
@@ -4642,7 +4819,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       if (auto path_shape = node->control.try_as<muxs::Path>()) {
         if (mask & SUI_WINUI_PROP_PATH) {
           path_shape.Data(
-              BuildPathGeometry(props->path_commands, props->path_command_count, props->path_fill_rule));
+              BuildPathGeometry(host, props->path_commands, props->path_command_count, props->path_fill_rule));
           path_shape.StrokeStartLineCap(muxm::PenLineCap::Round);
           path_shape.StrokeEndLineCap(muxm::PenLineCap::Round);
           path_shape.StrokeDashCap(muxm::PenLineCap::Round);
@@ -4651,9 +4828,9 @@ WINUI_EXPORT void winui_impl_node_apply_props(
         const bool is_stroked = (props->has_border != 0 && props->border_width > 0.0);
         if (is_stroked) {
           if (gradient_is_border && props->grad_stop_count > 0 && props->grad_colors_argb) {
-            path_shape.Stroke(BuildLinearGradientBrush(props));
+            path_shape.Stroke(BuildLinearGradientBrush(host, props));
           } else {
-            path_shape.Stroke(ArgbToBrush(props->border_argb));
+            path_shape.Stroke(GetSolidBrush(host, props->border_argb));
           }
           path_shape.StrokeThickness(props->border_width);
         } else {
@@ -4661,11 +4838,11 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           path_shape.StrokeThickness(0.0);
         }
         if (props->has_background && ((props->background_argb >> 24) > 0)) {
-          path_shape.Fill(ArgbToBrush(props->background_argb));
+          path_shape.Fill(GetSolidBrush(host, props->background_argb));
         } else if (!is_stroked && props->has_gradient && props->grad_stop_count > 0 && props->grad_colors_argb) {
-          path_shape.Fill(BuildLinearGradientBrush(props));
+          path_shape.Fill(BuildLinearGradientBrush(host, props));
         } else if (!is_stroked && props->has_foreground) {
-          path_shape.Fill(ArgbToBrush(props->foreground_argb));
+          path_shape.Fill(GetSolidBrush(host, props->foreground_argb));
         } else {
           path_shape.Fill(nullptr);
         }
@@ -4819,8 +4996,18 @@ WINUI_EXPORT void winui_impl_node_apply_props(
     // Interactions
     if (mask & SUI_WINUI_PROP_INTERACTION) {
       stage = "interaction";
+      if (node->kind == SUI_WINUI_NODE_BUTTON) {
+        const bool press_mode = (props->activates_on_press != 0);
+        if (node->activates_on_press != press_mode) {
+          node->activates_on_press = press_mode;
+          if (auto btn = node->control.try_as<muxc::Button>()) {
+            btn.ClickMode(press_mode ? muxc::ClickMode::Press : muxc::ClickMode::Release);
+          }
+        }
+      }
       WirePointerInteractions(host, node, props);
     }
+    node->has_applied_props = true;
   } catch (winrt::hresult_error const &e) {
     char prefix[96];
     snprintf(prefix, sizeof(prefix), "node_apply_props(id=%u kind=%u stage=%s) failed: ",

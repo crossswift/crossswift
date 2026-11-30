@@ -239,6 +239,7 @@ public struct NodeProps: Equatable {
   public var keyboardShortcut: KeyboardShortcut? = nil
   public var coordinateSpace: AnyHashable? = nil
   public var focusable = false
+  public var activatesOnPress = false
   public var accessibilityTraits = 0
   public var accessibilityIdentifier = ""
 

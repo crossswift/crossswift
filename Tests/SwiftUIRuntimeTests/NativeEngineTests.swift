@@ -1642,4 +1642,145 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertEqual(borderedEditor?.props.plainTextField, false)
     }
   }
+
+  func testSidebarSelectionActivatesOnPressFlushesSynchronouslyAndMountsBottomUp() {
+    MainActor.assumeIsolated {
+      final class CountingAsyncBackend: NativeNodeBackend {
+        let inner = FakeNativeBackend()
+        var requestRenderCalls = 0
+        var onTap: ((NativeNodeID) -> Void)? { get { inner.onTap } set { inner.onTap = newValue } }
+        var onLinkTap: ((NativeNodeID, Int) -> Void)? { get { inner.onLinkTap } set { inner.onLinkTap = newValue } }
+        var onHover: ((NativeNodeID, Bool) -> Void)? { get { inner.onHover } set { inner.onHover = newValue } }
+        var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get { inner.onSecondaryTap } set { inner.onSecondaryTap = newValue } }
+        var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get { inner.onDrag } set { inner.onDrag = newValue } }
+        var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get { inner.onNodeSizeChanged } set { inner.onNodeSizeChanged = newValue } }
+        var onTextChanged: ((NativeNodeID, String) -> Void)? { get { inner.onTextChanged } set { inner.onTextChanged = newValue } }
+        var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get { inner.onBoolChanged } set { inner.onBoolChanged = newValue } }
+        var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get { inner.onDoubleChanged } set { inner.onDoubleChanged = newValue } }
+        var onIntChanged: ((NativeNodeID, Int) -> Void)? { get { inner.onIntChanged } set { inner.onIntChanged = newValue } }
+        var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get { inner.onScrollGeometryChanged } set { inner.onScrollGeometryChanged = newValue } }
+        var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get { inner.onBindVirtualRow } set { inner.onBindVirtualRow = newValue } }
+        var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onRecycleVirtualRow } set { inner.onRecycleVirtualRow = newValue } }
+        var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
+        var environment: EnvironmentValues { inner.environment }
+        func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+        func requestRender(_ render: @escaping () -> Void) -> Bool {
+          requestRenderCalls += 1
+          return true // simulates deferred frame timer
+        }
+      }
+
+      struct EquatableSidebarRow: View, Equatable {
+        let title: String
+        var body: some View {
+          HStack(spacing: 8) {
+            Image(systemName: "gear")
+              .foregroundStyle(Color.blue)
+              .frame(width: 14, height: 14)
+            Text(title)
+          }
+        }
+      }
+
+      struct SidebarApp: View {
+        @State private var selection: Int? = 0
+        var body: some View {
+          NavigationSplitView {
+            List(selection: $selection) {
+              Section("Items") {
+                EquatableSidebarRow(title: "Alpha").equatable().tag(0)
+                EquatableSidebarRow(title: "Beta").equatable().tag(1)
+              }
+            }
+            .listStyle(.sidebar)
+          } detail: {
+            if selection == 0 {
+              VStack(spacing: 8) {
+                Text("Detail Alpha")
+                Text("Body Alpha")
+              }
+            } else {
+              VStack(spacing: 8) {
+                Text("Detail Beta")
+                HStack(spacing: 4) {
+                  Text("Nested Beta 1")
+                  Text("Nested Beta 2")
+                }
+              }
+            }
+          }
+        }
+      }
+
+      let backend = CountingAsyncBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(SidebarApp()))
+      renderer.resize(to: Size(width: 900, height: 600))
+      renderer.mount()
+
+      // All sidebar selection buttons must set activatesOnPress = true.
+      let sidebarButtons = backend.inner.liveNodes.filter { $0.value.kind == .button }
+      XCTAssertEqual(sidebarButtons.count, 2)
+      for (_, btn) in sidebarButtons {
+        XCTAssertTrue(btn.props.activatesOnPress, "Sidebar rows must activate on pointer press")
+      }
+
+      // Find the unselected "Beta" button and tap it.
+      guard let betaBtnID = sidebarButtons.first(where: { $0.value.props.background != Color.accentColor })?.key,
+        let alphaBtnID = sidebarButtons.first(where: { $0.value.props.background == Color.accentColor })?.key
+      else {
+        return XCTFail("Expected one selected and one unselected sidebar row")
+      }
+
+      backend.inner.resetHistory()
+      backend.requestRenderCalls = 0
+
+      // Tap must flush synchronously without bouncing through backend.requestRender().
+      backend.inner.simulateTap(betaBtnID)
+      XCTAssertEqual(backend.requestRenderCalls, 0, "Discrete tap must flush synchronously without deferred timer")
+      XCTAssertTrue(
+        backend.inner.liveNodes.values.contains { $0.kind == .text && $0.props.text == "Nested Beta 2" },
+        "Detail pane must switch immediately inside tap"
+      )
+
+      // Verify deselected Equatable row cleared its white selection tint cleanly.
+      @MainActor
+      func subtreeIDs(from root: NativeNodeID) -> [NativeNodeID] {
+        var out: [NativeNodeID] = []
+        var stack = [root]
+        while let cur = stack.popLast() {
+          out.append(cur)
+          if let kids = backend.inner.childrenByParent[cur] { stack.append(contentsOf: kids) }
+        }
+        return out
+      }
+      let alphaText = subtreeIDs(from: alphaBtnID)
+        .compactMap { backend.inner.liveNodes[$0] }
+        .first { $0.kind == .text && $0.props.text == "Alpha" }
+      XCTAssertNotEqual(
+        alphaText?.props.foreground,
+        Color.white,
+        "Deselected Equatable sidebar row must restore untinted foreground instead of reusing stale white cache"
+      )
+
+      // Verify bottom-up detached mounting: newly created descendants are inserted
+      // into their new parent BEFORE the new subtree root is inserted into its live parent.
+      var createdIDs = Set<NativeNodeID>()
+      var insertsByChild: [NativeNodeID: (order: Int, parent: NativeNodeID?)] = [:]
+      for (idx, m) in backend.inner.allMutations.enumerated() {
+        switch m {
+        case .create(let id, _, _): createdIDs.insert(id)
+        case .insert(let id, let parent, _): insertsByChild[id] = (idx, parent)
+        default: break
+        }
+      }
+      for (_, info) in insertsByChild {
+        if let parentID = info.parent, createdIDs.contains(parentID), let parentInsert = insertsByChild[parentID] {
+          XCTAssertLessThan(
+            info.order, parentInsert.order,
+            "Child node must be inserted into detached parent before parent is attached to live tree"
+          )
+        }
+      }
+    }
+  }
 }

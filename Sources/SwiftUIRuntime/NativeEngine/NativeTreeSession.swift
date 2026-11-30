@@ -497,11 +497,10 @@ final class NativeTreeSession {
     if node.kind == .hostedView, let adapter = node.hostedAdapter {
       pendingHostedSyncs.append((id, adapter))
     }
-    if let parent {
-      mutations.append(.insert(id: id, parent: parent, index: index))
-    }
     stats.createdCount += 1
 
+    // Assemble the new subtree while detached, then attach its root into the
+    // live parent once at the end to avoid N live-tree enter/layout passes.
     if !node.children.isEmpty {
       mounted.children.reserveCapacity(node.children.count)
       for (childIndex, child) in node.children.enumerated() {
@@ -514,6 +513,9 @@ final class NativeTreeSession {
         )
         mounted.children.append(childID)
       }
+    }
+    if let parent {
+      mutations.append(.insert(id: id, parent: parent, index: index))
     }
     return id
   }

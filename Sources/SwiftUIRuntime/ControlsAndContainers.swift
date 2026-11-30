@@ -1858,6 +1858,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
         func tintSelectedTexts(_ el: inout Element) {
+          el.evaluationTransformed = true
           if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
             el.props.foreground = .white
           } else if el.kind == .image {
@@ -1879,6 +1880,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
               btnProps.cornerRadius = 7
               btnProps.fillWidth = true
               btnProps.alignment = .leading
+              btnProps.activatesOnPress = true
               btnProps.background = isSel ? Color.accentColor : .clear
               if isSel {
                 btnProps.foreground = .white
@@ -1916,6 +1918,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
         func tintSelectedStaticTexts(_ el: inout Element) {
+          el.evaluationTransformed = true
           if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
             el.props.foreground = .white
           } else if el.kind == .image {
@@ -1934,6 +1937,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
             btnProps.cornerRadius = 7
             btnProps.fillWidth = true
             btnProps.alignment = .leading
+            btnProps.activatesOnPress = true
             btnProps.background = isSel ? Color.accentColor : .clear
             if isSel {
               btnProps.foreground = .white

@@ -124,8 +124,47 @@ enum NativeNodeCoalescer {
       let node: CoalescedNativeNode
     }
 
+    struct VectorKey: Hashable {
+      let path: String
+      let widthMilli: Int
+      let heightMilli: Int
+      let weightMilli: Int
+    }
+
+    struct ScaledVector {
+      let commands: [Double]
+      let strokeWidth: Double
+    }
+
     private let store = TwoGenerationCache<Int, Entry>(generationLimit: 2048)
+    private let vectorStore = TwoGenerationCache<VectorKey, ScaledVector>(generationLimit: 512)
     private var nextTokenValue: UInt64 = 1
+
+    func lookupVector(path: String, width: Double, height: Double, weightScale: Double) -> ScaledVector? {
+      let key = VectorKey(
+        path: path,
+        widthMilli: Int((width * 1000).rounded()),
+        heightMilli: Int((height * 1000).rounded()),
+        weightMilli: Int((weightScale * 1000).rounded())
+      )
+      return vectorStore.value(forKey: key)
+    }
+
+    func insertVector(
+      _ value: ScaledVector,
+      path: String,
+      width: Double,
+      height: Double,
+      weightScale: Double
+    ) {
+      let key = VectorKey(
+        path: path,
+        widthMilli: Int((width * 1000).rounded()),
+        heightMilli: Int((height * 1000).rounded()),
+        weightMilli: Int((weightScale * 1000).rounded())
+      )
+      vectorStore.setValue(value, forKey: key)
+    }
 
     func allocateToken() -> UInt64 {
       let token = nextTokenValue
@@ -982,9 +1021,6 @@ enum NativeNodeCoalescer {
         targetW = explicitW ?? fallback
         targetH = explicitH ?? fallback
       }
-      let bw = max(1.0, Double(vec.bounds.width))
-      let bh = max(1.0, Double(vec.bounds.height))
-      let rawStrokeBase = vec.layers.reduce(0.0) { max($0, $1.strokeWidth) }
       let weightScale: Double = {
         guard let w = element.props.font?.weight.value else { return 1.0 }
         switch w {
@@ -999,21 +1035,45 @@ enum NativeNodeCoalescer {
         default: return 1.75
         }
       }()
-      let approxScale = min(targetW / bw, targetH / bh)
-      let estStrokeW = rawStrokeBase > 0 ? max(1.0, rawStrokeBase * approxScale * weightScale) : 0.0
-      let insetW = max(1.0, targetW - estStrokeW)
-      let insetH = max(1.0, targetH - estStrokeW)
-      let scale = min(insetW / bw, insetH / bh)
-      let tx = (targetW - bw * scale) * 0.5 - Double(vec.bounds.minX) * scale
-      let ty = (targetH - bh * scale) * 0.5 - Double(vec.bounds.minY) * scale
-      var combined: [Double] = []
-      var strokeW = 0.0
-      for layer in vec.layers {
-        let scaled = layer.path.transformed(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty)
-        combined.append(contentsOf: scaled.commands)
-        if layer.strokeWidth > 0 {
-          strokeW = max(strokeW, max(1.0, layer.strokeWidth * scale * weightScale))
+      let combined: [Double]
+      let strokeW: Double
+      if let cachedVec = context?.cache?.lookupVector(
+        path: element.props.imagePath,
+        width: targetW,
+        height: targetH,
+        weightScale: weightScale
+      ) {
+        combined = cachedVec.commands
+        strokeW = cachedVec.strokeWidth
+      } else {
+        let bw = max(1.0, Double(vec.bounds.width))
+        let bh = max(1.0, Double(vec.bounds.height))
+        let rawStrokeBase = vec.layers.reduce(0.0) { max($0, $1.strokeWidth) }
+        let approxScale = min(targetW / bw, targetH / bh)
+        let estStrokeW = rawStrokeBase > 0 ? max(1.0, rawStrokeBase * approxScale * weightScale) : 0.0
+        let insetW = max(1.0, targetW - estStrokeW)
+        let insetH = max(1.0, targetH - estStrokeW)
+        let scale = min(insetW / bw, insetH / bh)
+        let tx = (targetW - bw * scale) * 0.5 - Double(vec.bounds.minX) * scale
+        let ty = (targetH - bh * scale) * 0.5 - Double(vec.bounds.minY) * scale
+        var built: [Double] = []
+        var maxStroke = 0.0
+        for layer in vec.layers {
+          let scaled = layer.path.transformed(a: scale, b: 0, c: 0, d: scale, tx: tx, ty: ty)
+          built.append(contentsOf: scaled.commands)
+          if layer.strokeWidth > 0 {
+            maxStroke = max(maxStroke, max(1.0, layer.strokeWidth * scale * weightScale))
+          }
         }
+        combined = built
+        strokeW = maxStroke
+        context?.cache?.insertVector(
+          CoalesceCache.ScaledVector(commands: combined, strokeWidth: strokeW),
+          path: element.props.imagePath,
+          width: targetW,
+          height: targetH,
+          weightScale: weightScale
+        )
       }
       let tint = (props.foreground ?? .primary).resolved(in: effectiveScheme)
       props.pathCommands = combined
@@ -1722,6 +1782,7 @@ enum NativeNodeCoalescer {
     p.plainTextField = ep.plainTextField
     p.focusRequested = ep.focusRequested
     p.focusable = ep.focusable
+    p.activatesOnPress = ep.activatesOnPress
     p.isStyledButton = (element.kind == .styledButton)
     p.keyboardShortcut = ep.keyboardShortcut
 
