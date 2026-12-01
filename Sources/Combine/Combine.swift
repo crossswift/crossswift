@@ -1,4 +1,6 @@
-import Dispatch
+#if canImport(Dispatch)
+  import Dispatch
+#endif
 import Foundation
 
 // MARK: - Cancellable
@@ -103,32 +105,34 @@ public struct DispatchQueueSchedulerInterval: SchedulerTimeIntervalConvertible, 
   public static func < (lhs: Self, rhs: Self) -> Bool { lhs.seconds < rhs.seconds }
 }
 
-private final class _UncheckedActionBox: @unchecked Sendable {
-  let run: () -> Void
-  init(_ run: @escaping () -> Void) { self.run = run }
-}
-
-extension DispatchQueue: Scheduler {
-  public typealias SchedulerTimeType = DispatchQueueSchedulerInterval
-  public struct SchedulerOptions: Sendable {
-    public init() {}
+#if canImport(Dispatch)
+  private final class _UncheckedActionBox: @unchecked Sendable {
+    let run: () -> Void
+    init(_ run: @escaping () -> Void) { self.run = run }
   }
 
-  public func schedule(options: SchedulerOptions? = nil, _ action: @escaping () -> Void) {
-    let box = _UncheckedActionBox(action)
-    async { box.run() }
-  }
+  extension DispatchQueue: Scheduler {
+    public typealias SchedulerTimeType = DispatchQueueSchedulerInterval
+    public struct SchedulerOptions: Sendable {
+      public init() {}
+    }
 
-  public func schedule(
-    after delay: SchedulerTimeType,
-    tolerance: SchedulerTimeType? = nil,
-    options: SchedulerOptions? = nil,
-    _ action: @escaping () -> Void
-  ) {
-    let box = _UncheckedActionBox(action)
-    asyncAfter(deadline: .now() + max(0, delay.seconds)) { box.run() }
+    public func schedule(options: SchedulerOptions? = nil, _ action: @escaping () -> Void) {
+      let box = _UncheckedActionBox(action)
+      async { box.run() }
+    }
+
+    public func schedule(
+      after delay: SchedulerTimeType,
+      tolerance: SchedulerTimeType? = nil,
+      options: SchedulerOptions? = nil,
+      _ action: @escaping () -> Void
+    ) {
+      let box = _UncheckedActionBox(action)
+      asyncAfter(deadline: .now() + max(0, delay.seconds)) { box.run() }
+    }
   }
-}
+#endif
 
 extension RunLoop {
   public struct SchedulerOptions: Sendable {
@@ -140,12 +144,14 @@ extension RunLoop: Scheduler {
   public typealias SchedulerTimeType = DispatchQueueSchedulerInterval
 
   public func schedule(options: SchedulerOptions? = nil, _ action: @escaping () -> Void) {
-    if self === RunLoop.main {
-      DispatchQueue.main.async(execute: action)
-    } else {
-      let timer = Timer(timeInterval: 0, repeats: false) { _ in action() }
-      add(timer, forMode: .common)
-    }
+    #if canImport(Dispatch)
+      if self === RunLoop.main {
+        DispatchQueue.main.async(execute: action)
+        return
+      }
+    #endif
+    let timer = Timer(timeInterval: 0, repeats: false) { _ in action() }
+    add(timer, forMode: .common)
   }
 
   public func schedule(
@@ -155,12 +161,14 @@ extension RunLoop: Scheduler {
     _ action: @escaping () -> Void
   ) {
     let interval = max(0, delay.seconds)
-    if self === RunLoop.main {
-      DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: action)
-    } else {
-      let timer = Timer(timeInterval: interval, repeats: false) { _ in action() }
-      add(timer, forMode: .common)
-    }
+    #if canImport(Dispatch)
+      if self === RunLoop.main {
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: action)
+        return
+      }
+    #endif
+    let timer = Timer(timeInterval: interval, repeats: false) { _ in action() }
+    add(timer, forMode: .common)
   }
 }
 

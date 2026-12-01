@@ -192,20 +192,23 @@ let drawingDependencies: [Target.Dependency] = []
 var counterDependencies: [Target.Dependency] = []
 if buildForAndroid {
   targets += [
+    .target(name: "Combine"),
     .target(name: "CSwiftUIAndroid"),
     .target(name: "SwiftUIAndroid", dependencies: ["SwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin"]),
-    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIAndroid"]),
+    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIAndroid", "Combine"]),
     .target(
       name: "AndroidCounter", dependencies: ["SwiftUI", "CSwiftUIAndroid"],
       path: "Examples/Counter", exclude: ["CounterApp.swift"])
   ]
   products += [
+    .library(name: "Combine", targets: ["Combine"]),
     .library(name: "SwiftUI", targets: ["SwiftUI"]),
     .library(name: "AndroidCounter", type: .dynamic, targets: ["AndroidCounter"]),
   ]
 }
 if buildForHarmony {
   targets += [
+    .target(name: "Combine"),
     .target(
       name: "SwiftUIHarmony",
       dependencies: ["SwiftUIRuntime"],
@@ -214,17 +217,19 @@ if buildForHarmony {
     ),
     .target(
       name: "SwiftUI",
-      dependencies: ["SwiftUIRuntime", "SwiftUIHarmony"],
+      dependencies: ["SwiftUIRuntime", "SwiftUIHarmony", "Combine"],
       swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")]
     ),
   ]
   products += [
+    .library(name: "Combine", targets: ["Combine"]),
     .library(name: "SwiftUIHarmony", targets: ["SwiftUIHarmony"]),
     .library(name: "SwiftUI", targets: ["SwiftUI"]),
   ]
 }
 if buildForWeb {
   targets += [
+    .target(name: "Combine"),
     .target(name: "OSLog"),
     .target(name: "os", dependencies: ["OSLog"]),
     .target(name: "AppKit", path: "Sources/WebShims/AppKit"),
@@ -238,9 +243,10 @@ if buildForWeb {
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
       ]
     ),
-    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIWeb"]),
+    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIWeb", "Combine"]),
   ]
   products += [
+    .library(name: "Combine", targets: ["Combine"]),
     .library(name: "OSLog", targets: ["OSLog"]),
     .library(name: "os", targets: ["os"]),
     .library(name: "AppKit", targets: ["AppKit"]),
