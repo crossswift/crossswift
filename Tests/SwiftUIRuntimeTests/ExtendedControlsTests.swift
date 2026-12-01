@@ -216,7 +216,12 @@ final class ExtendedControlsTests: XCTestCase {
     renderer.performTap(linkID)
     XCTAssertTrue(texts(in: renderer.tree!).contains("Detail-42"))
 
-    let backID = try XCTUnwrap(styledButtonContaining("Back", in: renderer.tree!))
+    let backID = try XCTUnwrap(
+      findElement(in: renderer.tree!) {
+        ($0.kind == .styledButton || $0.kind == .button)
+          && ($0.props.accessibilityLabel == "Back" || texts(in: $0).contains("Back"))
+      }?.id
+    )
     renderer.performTap(backID)
     XCTAssertTrue(texts(in: renderer.tree!).contains("RootPage"))
   }

@@ -217,12 +217,43 @@ struct _ToolbarContentBox {
   let view: AnyView
 }
 
+struct _ExternalSplitDetailBox {
+  let depth: @MainActor () -> Int
+  let topView: @MainActor () -> AnyView?
+  let pageKey: @MainActor () -> String
+  let pop: @MainActor () -> Void
+  let popToRoot: @MainActor () -> Void
+}
+
+final class _SplitSidebarSelectionHandler: @unchecked Sendable {
+  var handler: (@MainActor () -> Void)? = nil
+
+  @MainActor func invoke() {
+    handler?()
+  }
+}
+
+final class _SplitDetailNavigationHost: @unchecked Sendable {
+  var push: (@MainActor (String, AnyView) -> Void)? = nil
+  var pop: (@MainActor () -> Void)? = nil
+  var popToRoot: (@MainActor () -> Void)? = nil
+  var activateExternal: (@MainActor (_ExternalSplitDetailBox) -> Void)? = nil
+}
+
 private enum _NavigationTitleOverrideKey: EnvironmentKey {
   static let defaultValue: String? = nil
 }
 
 private enum _NavigationToolbarContentKey: EnvironmentKey {
   static let defaultValue: _ToolbarContentBox? = nil
+}
+
+private enum _SplitDetailNavigationHostKey: EnvironmentKey {
+  static let defaultValue: _SplitDetailNavigationHost? = nil
+}
+
+private enum _SplitSidebarDidSelectKey: EnvironmentKey {
+  static let defaultValue: _SplitSidebarSelectionHandler? = nil
 }
 
 extension EnvironmentValues {
@@ -234,6 +265,284 @@ extension EnvironmentValues {
   var _navigationToolbarContent: _ToolbarContentBox? {
     get { self[_NavigationToolbarContentKey.self] }
     set { self[_NavigationToolbarContentKey.self] = newValue }
+  }
+
+  var _splitDetailNavigationHost: _SplitDetailNavigationHost? {
+    get { self[_SplitDetailNavigationHostKey.self] }
+    set { self[_SplitDetailNavigationHostKey.self] = newValue }
+  }
+
+  var _splitSidebarDidSelect: _SplitSidebarSelectionHandler? {
+    get { self[_SplitSidebarDidSelectKey.self] }
+    set { self[_SplitSidebarDidSelectKey.self] = newValue }
+  }
+}
+
+private struct _MacOSBackButton: View {
+  let action: () -> Void
+  @State private var hovered = false
+
+  var body: some View {
+    let isHovered = hovered
+    Button(action: action) {
+      ZStack {
+        Image(systemName: "chevron.left")
+          .font(.system(size: 12, weight: .semibold))
+          .foregroundStyle(Color.primary.opacity(0.85))
+          .frame(width: 11, height: 11)
+      }
+      .frame(width: 28, height: 28)
+      .background(
+        isHovered
+          ? Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.06) }
+          : Color { s in s == .dark ? (1, 1, 1, 0.07) : (1, 1, 1, 0.92) },
+        in: Circle()
+      )
+      .overlay {
+        Circle()
+          .strokeBorder(
+            Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.12) },
+            lineWidth: 1
+          )
+          .allowsHitTesting(false)
+      }
+      .shadow(
+        color: Color { s in s == .dark ? (0, 0, 0, 0.25) : (0, 0, 0, 0.06) },
+        radius: 1.5,
+        x: 0,
+        y: 0.5
+      )
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("Back")
+    .accessibilityIdentifier("SwiftUI.NavigationBackButton")
+    .onHover { hovered = $0 }
+  }
+}
+
+private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail: View>: View {
+  let sidebar: Sidebar
+  let content: Content
+  let detail: Detail
+  @Binding var sidebarWidth: CGFloat
+  @Binding var detailPrefTitle: String?
+  let envTitle: String?
+  let envToolbar: _ToolbarContentBox?
+
+  @State private var detailEntries: [_NavigationEntry] = []
+  @State private var detailNextID: Int = 1
+  @State private var detailTitlesByID: [Int: String] = [:]
+  @State private var externalBox: _ExternalSplitDetailBox? = nil
+  @State private var externalTitle: String = ""
+  @State private var splitDestinationRegistry = _NavigationDestinationRegistry()
+  @State private var splitHost = _SplitDetailNavigationHost()
+  @State private var sidebarSelectionHandler = _SplitSidebarSelectionHandler()
+  @State private var actionsToken = _EnvActionToken()
+
+  var body: some View {
+    let registry = splitDestinationRegistry
+    let host = splitHost
+    let sidebarHandler = sidebarSelectionHandler
+    let externalDepth = externalBox?.depth() ?? 0
+    let hasExternal = externalDepth > 0
+    let totalDepth = hasExternal ? externalDepth : detailEntries.count
+    let isPushed = totalDepth > 0
+
+    let popDetail: @MainActor @Sendable () -> Void = {
+      if let ext = externalBox, ext.depth() > 0 {
+        ext.pop()
+        externalTitle = ""
+        if ext.depth() == 0 {
+          externalBox = nil
+        }
+      } else if !detailEntries.isEmpty {
+        let removed = detailEntries.removeLast()
+        detailTitlesByID.removeValue(forKey: removed.id)
+      }
+    }
+
+    let popDetailToRoot: @MainActor @Sendable () -> Void = {
+      if let ext = externalBox, ext.depth() > 0 {
+        ext.popToRoot()
+      }
+      externalBox = nil
+      externalTitle = ""
+      if !detailEntries.isEmpty {
+        detailEntries.removeAll()
+        detailTitlesByID.removeAll()
+      }
+    }
+
+    let pushDetail: @MainActor @Sendable (String, AnyView) -> Void = { title, dest in
+      let id = detailNextID
+      detailNextID += 1
+      detailTitlesByID[id] = ""
+      detailEntries.append(_NavigationEntry(id: id, title: title, view: dest))
+    }
+
+    host.push = pushDetail
+    host.pop = popDetail
+    host.popToRoot = popDetailToRoot
+    host.activateExternal = { box in
+      externalBox = box
+      externalTitle = ""
+    }
+    sidebarHandler.handler = {
+      popDetailToRoot()
+      if detailPrefTitle != nil {
+        detailPrefTitle = nil
+      }
+    }
+
+    let splitActions = _NavigationActions(
+      token: actionsToken,
+      push: pushDetail,
+      pushValue: { typeID, _, raw, label in
+        if let view = registry.resolve(typeID: typeID, value: raw) {
+          pushDetail(label, view)
+        }
+      },
+      pop: popDetail,
+      popToRoot: popDetailToRoot
+    )
+
+    let rootTitle = (detailPrefTitle?.isEmpty == false ? detailPrefTitle : nil) ?? envTitle ?? ""
+    let activeTitle: String = {
+      if hasExternal {
+        return externalTitle
+      }
+      if let top = detailEntries.last {
+        return detailTitlesByID[top.id] ?? ""
+      }
+      return rootTitle
+    }()
+    let backTitle: String = {
+      if totalDepth <= 1 {
+        return rootTitle.isEmpty ? "Back" : rootTitle
+      }
+      if detailEntries.count >= 2 {
+        let prev = detailEntries[detailEntries.count - 2]
+        let prevTitle = detailTitlesByID[prev.id] ?? ""
+        return prevTitle.isEmpty ? "Back" : prevTitle
+      }
+      return "Back"
+    }()
+    let pageKey: String = {
+      if hasExternal, let ext = externalBox {
+        return ext.pageKey()
+      }
+      return detailEntries.last.map { String($0.id) } ?? "0"
+    }()
+    let hasHeaderBar = isPushed || envToolbar != nil || !activeTitle.isEmpty
+
+    return HStack(spacing: 0) {
+      sidebar
+        .environment(\._navigationToolbarContent, nil)
+        .environment(\._navigationTitleOverride, nil)
+        .environment(\._splitSidebarDidSelect, sidebarHandler)
+        .frame(width: sidebarWidth)
+        .frame(maxHeight: .infinity)
+        .background(Color { s in s == .dark ? (0.13, 0.13, 0.145, 1.0) : (0.945, 0.945, 0.96, 1.0) })
+        .onPreferenceChange(SidebarColumnWidthPreferenceKey.self) { w in
+          if let w, w > 0 { sidebarWidth = w }
+        }
+      Divider()
+      if Content.self != EmptyView.self {
+        content
+          .environment(\._navigationToolbarContent, nil)
+          .environment(\._navigationTitleOverride, nil)
+          .environment(\._splitSidebarDidSelect, sidebarHandler)
+          .frame(maxHeight: .infinity)
+          .background(Color { s in s == .dark ? (0.105, 0.105, 0.12, 1.0) : (0.965, 0.965, 0.973, 1.0) })
+        Divider()
+      }
+      SemanticControlWrapper(
+        semantic: SemanticControl(
+          kind: "navStack",
+          intValue: totalDepth,
+          subtitle: pageKey,
+          canGoBack: isPushed
+        ),
+        content: VStack(spacing: 0) {
+          if hasHeaderBar {
+            SemanticControlWrapper(
+              semantic: SemanticControl(
+                kind: "navBar",
+                title: activeTitle,
+                subtitle: backTitle,
+                canGoBack: isPushed
+              ),
+              content: HStack(spacing: 10) {
+                if isPushed {
+                  _MacOSBackButton {
+                    popDetail()
+                  }
+                }
+                if let toolbar = envToolbar {
+                  toolbar.view
+                }
+                if !activeTitle.isEmpty {
+                  Text(verbatim: activeTitle)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                }
+                Spacer()
+              }
+              .padding(.horizontal, 16)
+              .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+              .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) }),
+              backAction: { popDetail() }
+            )
+            Divider()
+          }
+          Group {
+            if hasExternal, let extView = externalBox?.topView() {
+              extView
+                .id(pageKey)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .environment(\.dismiss, DismissAction { popDetail() })
+                .environment(\._navigationActions, splitActions)
+                .environment(\._splitDetailNavigationHost, host)
+                .environment(\._navigationDestinations, registry)
+                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                  externalTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+                }
+            } else if let top = detailEntries.last {
+              let topID = top.id
+              top.view
+                .id(topID)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .environment(\.dismiss, DismissAction { popDetail() })
+                .environment(\._navigationActions, splitActions)
+                .environment(\._splitDetailNavigationHost, host)
+                .environment(\._navigationDestinations, registry)
+                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                  detailTitlesByID[topID] = (title?.isEmpty == false) ? (title ?? "") : ""
+                }
+            } else {
+              detail
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .environment(\._navigationActions, splitActions)
+                .environment(\._splitDetailNavigationHost, host)
+                .environment(\._navigationDestinations, registry)
+                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                  let normalized = (title?.isEmpty == false) ? title : nil
+                  if detailPrefTitle != normalized {
+                    detailPrefTitle = normalized
+                  }
+                }
+            }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .environment(\._navigationToolbarContent, nil)
+        .environment(\._navigationTitleOverride, nil)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color { s in s == .dark ? (0.105, 0.105, 0.12, 1.0) : (0.965, 0.965, 0.973, 1.0) }),
+        backAction: { popDetail() }
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
   }
 }
 
@@ -268,56 +577,15 @@ public struct NavigationSplitView<Sidebar: View, Content: View, Detail: View>: V
   }
 
   public var body: some View {
-    let activeTitle = (detailPrefTitle?.isEmpty == false ? detailPrefTitle : nil) ?? envTitle
-    let hasHeaderBar = envToolbar != nil || (activeTitle != nil && !(activeTitle ?? "").isEmpty)
-    return HStack(spacing: 0) {
-      sidebar
-        .environment(\._navigationToolbarContent, nil)
-        .environment(\._navigationTitleOverride, nil)
-        .frame(width: sidebarWidth)
-        .frame(maxHeight: .infinity)
-        .background(Color { s in s == .dark ? (0.13, 0.13, 0.145, 1.0) : (0.945, 0.945, 0.96, 1.0) })
-        .onPreferenceChange(SidebarColumnWidthPreferenceKey.self) { w in
-          if let w, w > 0 { sidebarWidth = w }
-        }
-      Divider()
-      if Content.self != EmptyView.self {
-        content
-          .environment(\._navigationToolbarContent, nil)
-          .environment(\._navigationTitleOverride, nil)
-          .frame(maxHeight: .infinity)
-          .background(Color { s in s == .dark ? (0.105, 0.105, 0.12, 1.0) : (0.965, 0.965, 0.973, 1.0) })
-        Divider()
-      }
-      VStack(spacing: 0) {
-        if hasHeaderBar {
-          HStack(spacing: 10) {
-            if let toolbar = envToolbar {
-              toolbar.view
-            }
-            if let title = activeTitle, !title.isEmpty {
-              Text(verbatim: title)
-                .font(.system(size: 15, weight: .semibold))
-                .lineLimit(1)
-            }
-            Spacer()
-          }
-          .padding(.horizontal, 16)
-          .frame(height: 44)
-          .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) })
-          Divider()
-        }
-        detail
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-            if let title, !title.isEmpty { detailPrefTitle = title }
-          }
-      }
-      .environment(\._navigationToolbarContent, nil)
-      .environment(\._navigationTitleOverride, nil)
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(Color { s in s == .dark ? (0.105, 0.105, 0.12, 1.0) : (0.965, 0.965, 0.973, 1.0) })
-    }
+    _NavigationSplitViewContent(
+      sidebar: sidebar,
+      content: content,
+      detail: detail,
+      sidebarWidth: $sidebarWidth,
+      detailPrefTitle: $detailPrefTitle,
+      envTitle: envTitle,
+      envToolbar: envToolbar
+    )
   }
 }
 
@@ -327,11 +595,30 @@ private struct _NavigationEntry: Identifiable {
   let view: AnyView
 }
 
-struct _NavigationActions: Sendable {
+struct _NavigationActions: Equatable, Sendable {
+  let token: _EnvActionToken
   let push: (@MainActor @Sendable (String, AnyView) -> Void)?
   let pushValue: (@MainActor @Sendable (ObjectIdentifier, AnyHashable, Any, String) -> Void)?
   let pop: (@MainActor @Sendable () -> Void)?
   let popToRoot: (@MainActor @Sendable () -> Void)?
+
+  init(
+    token: _EnvActionToken = _EnvActionToken(),
+    push: (@MainActor @Sendable (String, AnyView) -> Void)?,
+    pushValue: (@MainActor @Sendable (ObjectIdentifier, AnyHashable, Any, String) -> Void)?,
+    pop: (@MainActor @Sendable () -> Void)?,
+    popToRoot: (@MainActor @Sendable () -> Void)?
+  ) {
+    self.token = token
+    self.push = push
+    self.pushValue = pushValue
+    self.pop = pop
+    self.popToRoot = popToRoot
+  }
+
+  static func == (lhs: _NavigationActions, rhs: _NavigationActions) -> Bool {
+    lhs.token == rhs.token
+  }
 }
 
 private enum _NavigationActionsKey: EnvironmentKey {
@@ -415,11 +702,86 @@ public struct NavigationStack<Data, Root: View>: View {
 
   public var body: some View {
     let registry = destinationRegistry
+    let splitHost = EnvironmentValues.current._splitDetailNavigationHost
+    let parentRegistry = EnvironmentValues.current._navigationDestinations
+    let hasExternalPath = pathBinding != nil || arrayPathPush != nil
+
+    let resolveExternalBox: (NavigationPath.Box) -> AnyView? = { box in
+      let resolved: AnyView?
+      if let deferred = box.raw as? _DeferredCodableNavigationPayload {
+        resolved = registry.resolveDeferred(typeName: deferred.typeName, payload: deferred.payload)
+      } else if let payload = box.raw as? _RawBoxPayload {
+        resolved = registry.resolve(typeID: payload.typeID, value: payload.raw)
+          ?? parentRegistry?.resolve(typeID: payload.typeID, value: payload.raw)
+      } else {
+        resolved = registry.resolve(typeID: box.typeID, value: box.raw)
+          ?? parentRegistry?.resolve(typeID: box.typeID, value: box.raw)
+      }
+      if resolved == nil {
+        registry.markNeedsResolution()
+      }
+      return resolved
+    }
+
+    let makeExternalSplitBox: () -> _ExternalSplitDetailBox = {
+      let pb = pathBinding
+      let aCount = arrayPathCount
+      let aLast = arrayPathLast
+      let aPop = arrayPathPop
+      return _ExternalSplitDetailBox(
+        depth: {
+          if let pb { return pb.wrappedValue.count }
+          if let aCount { return aCount() }
+          return 0
+        },
+        topView: {
+          let box: NavigationPath.Box? = {
+            if let pb { return pb.wrappedValue.boxes.last }
+            if let aLast { return aLast() }
+            return nil
+          }()
+          return box.flatMap(resolveExternalBox)
+        },
+        pageKey: {
+          let d: Int = {
+            if let pb { return pb.wrappedValue.count }
+            if let aCount { return aCount() }
+            return 0
+          }()
+          let box: NavigationPath.Box? = {
+            if let pb { return pb.wrappedValue.boxes.last }
+            if let aLast { return aLast() }
+            return nil
+          }()
+          if let box { return "path-\(d)-\(box.label)" }
+          return "0"
+        },
+        pop: {
+          if let pb, !pb.wrappedValue.isEmpty {
+            pb.wrappedValue.removeLast()
+          } else if let aPop, (aCount?() ?? 0) > 0 {
+            aPop()
+          }
+        },
+        popToRoot: {
+          if let pb {
+            pb.wrappedValue.removeLast(pb.wrappedValue.count)
+          } else if let aPop, let c = aCount?(), c > 0 {
+            for _ in 0..<c { aPop() }
+          }
+        }
+      )
+    }
+
     let actions = _NavigationActions(
       push: { title, dest in
+        if let splitHost {
+          splitHost.push?(title, dest)
+          return
+        }
         let id = nextID
         nextID += 1
-        detailTitle = title
+        detailTitle = ""
         entries.append(_NavigationEntry(id: id, title: title, view: dest))
       },
       pushValue: { typeID, hashable, raw, label in
@@ -430,16 +792,32 @@ public struct NavigationStack<Data, Root: View>: View {
           pathBinding.wrappedValue.boxes[idx] = NavigationPath.Box(
             _RawBoxPayload(typeID: typeID, hashable: hashable, raw: raw, label: label)
           )
+          if let splitHost {
+            splitHost.activateExternal?(makeExternalSplitBox())
+          }
         } else if let arrayPathPush {
           arrayPathPush(raw)
-        } else if let view = registry.resolve(typeID: typeID, value: raw) {
-          let id = nextID
-          nextID += 1
-          detailTitle = label
-          entries.append(_NavigationEntry(id: id, title: label, view: view))
+          if let splitHost {
+            splitHost.activateExternal?(makeExternalSplitBox())
+          }
+        } else if let view = registry.resolve(typeID: typeID, value: raw)
+          ?? parentRegistry?.resolve(typeID: typeID, value: raw)
+        {
+          if let splitHost {
+            splitHost.push?(label, view)
+          } else {
+            let id = nextID
+            nextID += 1
+            detailTitle = ""
+            entries.append(_NavigationEntry(id: id, title: label, view: view))
+          }
         }
       },
       pop: {
+        if let splitHost, !hasExternalPath {
+          splitHost.pop?()
+          return
+        }
         if let pathBinding, !pathBinding.wrappedValue.isEmpty {
           pathBinding.wrappedValue.removeLast()
           detailTitle = ""
@@ -448,10 +826,14 @@ public struct NavigationStack<Data, Root: View>: View {
           detailTitle = ""
         } else if !entries.isEmpty {
           entries.removeLast()
-          detailTitle = entries.last?.title ?? ""
+          detailTitle = ""
         }
       },
       popToRoot: {
+        if let splitHost, !hasExternalPath {
+          splitHost.popToRoot?()
+          return
+        }
         if let pathBinding {
           pathBinding.wrappedValue.removeLast(pathBinding.wrappedValue.count)
         } else if let arrayPathPop, let count = arrayPathCount?(), count > 0 {
@@ -467,30 +849,40 @@ public struct NavigationStack<Data, Root: View>: View {
       if let arrayPathCount { return arrayPathCount() }
       return 0
     }()
+
+    if let splitHost {
+      if hasExternalPath && externalDepth > 0 {
+        let extBox = makeExternalSplitBox()
+        LifecycleRegistry.shared.enqueue {
+          splitHost.activateExternal?(extBox)
+        }
+      }
+      return AnyView(
+        root
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .environment(\._navigationActions, actions)
+          .environment(\._navigationDestinations, registry)
+      )
+    }
+
     let totalDepth = externalDepth > 0 ? externalDepth : entries.count
     let topExternalBox: NavigationPath.Box? = {
       if let pathBinding { return pathBinding.wrappedValue.boxes.last }
       if let arrayPathLast { return arrayPathLast() }
       return nil
     }()
-    let topExternalView: AnyView? = topExternalBox.flatMap { box in
-      let resolved: AnyView?
-      if let deferred = box.raw as? _DeferredCodableNavigationPayload {
-        resolved = registry.resolveDeferred(typeName: deferred.typeName, payload: deferred.payload)
-      } else if let payload = box.raw as? _RawBoxPayload {
-        resolved = registry.resolve(typeID: payload.typeID, value: payload.raw)
-      } else {
-        resolved = registry.resolve(typeID: box.typeID, value: box.raw)
-      }
-      if resolved == nil {
-        registry.markNeedsResolution()
-      }
-      return resolved
-    }
+    let topExternalView: AnyView? = topExternalBox.flatMap(resolveExternalBox)
 
-    let activeTitle = totalDepth == 0
-      ? rootTitle
-      : (detailTitle.isEmpty ? (entries.last?.title ?? topExternalBox?.label ?? "") : detailTitle)
+    let activeTitle: String = {
+      if totalDepth == 0 {
+        return rootTitle
+      }
+      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+      return detailTitle.isEmpty ? (entries.last?.title ?? topExternalBox?.label ?? "") : detailTitle
+      #else
+      return detailTitle
+      #endif
+    }()
     let backTitle = totalDepth <= 1
       ? (rootTitle.isEmpty ? "Back" : rootTitle)
       : (entries.count >= 2 ? entries[entries.count - 2].title : "Back")
@@ -502,79 +894,111 @@ public struct NavigationStack<Data, Root: View>: View {
       return entries.last.map { String($0.id) } ?? "0"
     }()
 
-    SemanticControlWrapper(
-      semantic: SemanticControl(
-        kind: "navStack",
-        intValue: totalDepth,
-        subtitle: pageKey,
-        canGoBack: totalDepth > 0
-      ),
-      content: VStack(spacing: 0) {
-        if !activeTitle.isEmpty || totalDepth > 0 {
-          SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "navBar",
-              title: activeTitle,
-              subtitle: backTitle,
-              canGoBack: totalDepth > 0
-            ),
-            content: HStack(spacing: 8) {
-              if totalDepth > 0 {
-                Button {
-                  actions.pop?()
-                } label: {
-                  HStack(spacing: 4) {
-                    Image(systemName: "chevron.left")
-                    Text(verbatim: backTitle)
+    return AnyView(
+      SemanticControlWrapper(
+        semantic: SemanticControl(
+          kind: "navStack",
+          intValue: totalDepth,
+          subtitle: pageKey,
+          canGoBack: totalDepth > 0
+        ),
+        content: VStack(spacing: 0) {
+          if !activeTitle.isEmpty || totalDepth > 0 {
+            #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+            SemanticControlWrapper(
+              semantic: SemanticControl(
+                kind: "navBar",
+                title: activeTitle,
+                subtitle: backTitle,
+                canGoBack: totalDepth > 0
+              ),
+              content: HStack(spacing: 8) {
+                if totalDepth > 0 {
+                  Button {
+                    actions.pop?()
+                  } label: {
+                    HStack(spacing: 4) {
+                      Image(systemName: "chevron.left")
+                      Text(verbatim: backTitle)
+                    }
+                    .foregroundStyle(Color.accentColor)
                   }
-                  .foregroundStyle(Color.accentColor)
+                  .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
+                Spacer()
+                Text(verbatim: activeTitle)
+                  .font(.headline)
+                Spacer()
+                if totalDepth > 0 {
+                  Color.clear.frame(width: 44, height: 1)
+                }
               }
-              Spacer()
-              Text(verbatim: activeTitle)
-                .font(.headline)
-              Spacer()
-              if totalDepth > 0 {
-                Color.clear.frame(width: 44, height: 1)
+              .padding(.horizontal, 16)
+              .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
+              .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }),
+              backAction: { actions.pop?() }
+            )
+            #else
+            SemanticControlWrapper(
+              semantic: SemanticControl(
+                kind: "navBar",
+                title: activeTitle,
+                subtitle: backTitle,
+                canGoBack: totalDepth > 0
+              ),
+              content: HStack(spacing: 10) {
+                if totalDepth > 0 {
+                  _MacOSBackButton {
+                    actions.pop?()
+                  }
+                }
+                if !activeTitle.isEmpty {
+                  Text(verbatim: activeTitle)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                }
+                Spacer()
               }
-            }
-            .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
-            .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }),
-            backAction: { actions.pop?() }
-          )
-          #if !(os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP))
-          Divider()
-          #endif
-        }
-
-        Group {
-          if let topExternalView {
-            topExternalView
-              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                if let title, !title.isEmpty { detailTitle = title }
-              }
-          } else if let top = entries.last {
-            top.view
-              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                if let title, !title.isEmpty { detailTitle = title }
-              }
-          } else {
-            root
-              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                if let title, !title.isEmpty { rootTitle = title }
-              }
+              .padding(.horizontal, 16)
+              .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+              .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) }),
+              backAction: { actions.pop?() }
+            )
+            Divider()
+            #endif
           }
+
+          Group {
+            if let topExternalView {
+              topExternalView
+                .id(pageKey)
+                .environment(\.dismiss, DismissAction { actions.pop?() })
+                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                  detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+                }
+            } else if let top = entries.last {
+              top.view
+                .id(top.id)
+                .environment(\.dismiss, DismissAction { actions.pop?() })
+                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                  detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+                }
+            } else {
+              root
+                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                  rootTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+                }
+            }
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .environment(\._navigationActions, actions)
+          .environment(\._navigationDestinations, registry)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .environment(\._navigationActions, actions)
-        .environment(\._navigationDestinations, registry)
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity),
-      backAction: { actions.pop?() }
+        .frame(maxWidth: .infinity, maxHeight: .infinity),
+        backAction: { actions.pop?() }
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
     )
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
 
@@ -679,6 +1103,7 @@ public struct NavigationLink<Label: View, Destination: View>: View {
   }
 
   public var body: some View {
+    let isDisabled = valuePush == nil && destinationBuilder == nil
     if EnvironmentValues.current.inGroupedForm {
       Button {
         if let valuePush {
@@ -698,6 +1123,18 @@ public struct NavigationLink<Label: View, Destination: View>: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
+      .disabled(isDisabled)
+    } else if EnvironmentValues.current.inheritedButtonStyle != nil {
+      Button {
+        if let valuePush {
+          valuePush(navActions)
+        } else if let destinationBuilder {
+          navActions.push?(fallbackTitle, destinationBuilder())
+        }
+      } label: {
+        label
+      }
+      .disabled(isDisabled)
     } else {
       Button {
         if let valuePush {
@@ -709,6 +1146,7 @@ public struct NavigationLink<Label: View, Destination: View>: View {
         label
       }
       .buttonStyle(.bordered)
+      .disabled(isDisabled)
     }
   }
 }

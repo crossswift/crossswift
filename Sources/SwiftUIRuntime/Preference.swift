@@ -76,12 +76,16 @@ struct PreferenceValue {
   var value: Any
   let reduce: (Any, Any) -> Any
 }
+private struct _PreferenceStateBox<Value: Equatable>: Equatable {
+  let value: Value
+}
+
 struct PreferenceReader<Content: View, Key: PreferenceKey>: View, _PrimitiveView
 where Key.Value: Equatable {
   typealias Body = Never
   let content: Content
   let action: (Key.Value) -> Void
-  @State private var previous: Key.Value?
+  @State private var previous = _PreferenceStateBox(value: Key.defaultValue)
   var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
     var element = _render(content, path: path)
@@ -89,11 +93,13 @@ where Key.Value: Equatable {
     element.preferenceAction = { values in
       old?(values)
       let next = values[ObjectIdentifier(Key.self)]?.value as? Key.Value ?? Key.defaultValue
-      if previous != next {
-        previous = next
+      let boxed = _PreferenceStateBox(value: next)
+      if previous != boxed {
+        previous = boxed
         action(next)
       }
     }
+    element.markExternallyTransformedIfEvaluated()
     return element
   }
 }
@@ -285,6 +291,7 @@ private struct AnyPreferenceReader<Content: View, Key: PreferenceKey>: View, _Pr
       previous = next
       action(next)
     }
+    element.markExternallyTransformedIfEvaluated()
     return element
   }
 }

@@ -2442,4 +2442,181 @@ final class NativeEngineTests: XCTestCase {
       )
     }
   }
+
+  func testNavigationSplitViewEmbeddedNavigationStackBehavior() {
+    MainActor.assumeIsolated {
+      struct DismissableDetail: View {
+        @Environment(\.dismiss) private var dismiss
+        var body: some View {
+          VStack(alignment: .leading, spacing: 10) {
+            Text("Pushed Detail Destination")
+            Button("Close via Dismiss") {
+              dismiss()
+            }
+          }
+          .padding(16)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .navigationTitle("Inspector Detail")
+        }
+      }
+
+      struct Fixture: View {
+        @State var sel: String? = "buttons"
+        @State var tab = 0
+        var body: some View {
+          NavigationSplitView {
+            List(selection: $sel) {
+              Text("Buttons").tag("buttons")
+              Text("NavTabs").tag("nav")
+            }
+          } detail: {
+            VStack(alignment: .leading, spacing: 0) {
+              Text("Detail Header")
+              ScrollView(.vertical) {
+                if sel == "nav" {
+                  VStack(alignment: .leading, spacing: 20) {
+                    TabView(selection: $tab) {
+                      Text("Tab0").tabItem { Label("Overview", systemImage: "house") }.tag(0)
+                      Text("Tab1").tabItem { Label("Search", systemImage: "magnifyingglass") }.tag(1)
+                    }
+                    .frame(height: 190)
+
+                    VStack(alignment: .leading, spacing: 12) {
+                      NavigationStack {
+                        VStack(alignment: .leading, spacing: 12) {
+                          Text("Root View inside NavigationStack")
+                          NavigationLink("Open Inspector Detail →") {
+                            DismissableDetail()
+                          }
+                          .buttonStyle(.borderedProminent)
+                        }
+                        .padding(16)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .navigationTitle("Root")
+                      }
+                      .frame(height: 170)
+                      .overlay {
+                        RoundedRectangle(cornerRadius: 8)
+                          .strokeBorder(Color.gray.opacity(0.25), lineWidth: 1)
+                      }
+                    }
+                    .padding(16)
+                    .background(Color.gray.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay {
+                      RoundedRectangle(cornerRadius: 12)
+                        .strokeBorder(Color.gray.opacity(0.22), lineWidth: 1)
+                    }
+                  }
+                } else {
+                  Text("Buttons Page")
+                }
+              }
+            }
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 900, height: 600))
+      renderer.mount()
+
+      @MainActor func allTexts() -> [String] {
+        backend.liveNodes.values.compactMap { $0.kind == .text ? $0.props.text : nil }
+      }
+      @MainActor func findButton(containing label: String) -> NativeNodeID? {
+        let nodes = backend.liveNodes
+        let children = backend.childrenByParent
+        func has(_ n: NativeNodeID) -> Bool {
+          if nodes[n]?.props.text == label { return true }
+          return (children[n] ?? []).contains { has($0) }
+        }
+        return nodes.first { id, node in node.kind == .button && has(id) }?.key
+      }
+
+      // 1. Buttons page has no navigation title and no leftover header bar.
+      XCTAssertTrue(allTexts().contains("Buttons Page"))
+      XCTAssertFalse(allTexts().contains("Root"))
+
+      // 2. Switch sidebar to NavTabs: "Root" appears once in NavigationSplitView header, not duplicated inside card.
+      let navRow = findButton(containing: "NavTabs")
+      XCTAssertNotNil(navRow)
+      backend.simulateTap(navRow!)
+
+      let rootTexts = allTexts()
+      XCTAssertEqual(rootTexts.filter { $0 == "Root" }.count, 1)
+      XCTAssertTrue(rootTexts.contains("Detail Header"))
+      XCTAssertTrue(rootTexts.contains("Root View inside NavigationStack"))
+      XCTAssertTrue(rootTexts.contains("Tab0"))
+
+      // Desktop TabView renders macOS NSTabView enclosing box (cornerRadius 6, border 1) straddling top tab strip.
+      let hasTabBox = backend.liveNodes.values.contains { entry in
+        entry.props.cornerRadius == 6 && entry.props.borderWidth == 1 && entry.props.margin.top == 12
+      }
+      XCTAssertTrue(hasTabBox, "Desktop TabView should render a bordered macOS box offset by half the tab strip height")
+
+      // NavigationLink honors .buttonStyle(.borderedProminent) (white label text, not overridden by .bordered).
+      var linkForeground: Color? = nil
+      for entry in backend.liveNodes.values where entry.kind == .text && entry.props.text == "Open Inspector Detail →" {
+        linkForeground = entry.props.foreground
+        break
+      }
+      XCTAssertEqual(linkForeground?.red ?? 0, 1.0, accuracy: 0.01)
+      XCTAssertEqual(linkForeground?.green ?? 0, 1.0, accuracy: 0.01)
+      XCTAssertEqual(linkForeground?.blue ?? 0, 1.0, accuracy: 0.01)
+
+      // Outer .frame(height: 170) (default .center) must not clobber inner .topLeading container alignment.
+      let hasTopLeadingContainer = backend.liveNodes.values.contains { entry in
+        entry.kind == .container && entry.props.alignment == .topLeading && entry.props.fillWidth && entry.props.fillHeight
+      }
+      XCTAssertTrue(hasTopLeadingContainer, "Inner .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading) must preserve topLeading inside .frame(height: 170)")
+
+      // 3. Tap NavigationLink -> replaces NavigationSplitView detail column with pushed destination and header "< Inspector Detail".
+      let linkBtn = findButton(containing: "Open Inspector Detail →")
+      XCTAssertNotNil(linkBtn)
+      backend.simulateTap(linkBtn!)
+
+      let pushedTexts = allTexts()
+      XCTAssertEqual(pushedTexts.filter { $0 == "Inspector Detail" }.count, 1)
+      XCTAssertTrue(pushedTexts.contains("Pushed Detail Destination"))
+      XCTAssertFalse(pushedTexts.contains("Detail Header"))
+      XCTAssertFalse(pushedTexts.contains("Tab0"))
+      XCTAssertTrue(pushedTexts.contains("Buttons"))
+
+      // 4. Tap macOS Back button -> pops back to root detail pane.
+      var backBtn: NativeNodeID? = nil
+      for (id, entry) in backend.liveNodes
+      where entry.kind == .button && entry.props.accessibilityLabel == "Back" {
+        backBtn = id
+        break
+      }
+      XCTAssertNotNil(backBtn)
+      backend.simulateTap(backBtn!)
+
+      XCTAssertTrue(allTexts().contains("Detail Header"))
+      XCTAssertTrue(allTexts().contains("Root View inside NavigationStack"))
+      XCTAssertEqual(allTexts().filter { $0 == "Root" }.count, 1)
+      XCTAssertFalse(allTexts().contains("Pushed Detail Destination"))
+
+      // 5. Push again and pop via @Environment(\.dismiss).
+      backend.simulateTap(findButton(containing: "Open Inspector Detail →")!)
+      XCTAssertTrue(allTexts().contains("Pushed Detail Destination"))
+      let dismissBtn = findButton(containing: "Close via Dismiss")
+      XCTAssertNotNil(dismissBtn)
+      backend.simulateTap(dismissBtn!)
+      XCTAssertTrue(allTexts().contains("Root View inside NavigationStack"))
+
+      // 6. Push again, then click a different sidebar item -> resets detail stack and clears header title.
+      backend.simulateTap(findButton(containing: "Open Inspector Detail →")!)
+      XCTAssertTrue(allTexts().contains("Pushed Detail Destination"))
+      backend.simulateTap(findButton(containing: "Buttons")!)
+
+      let afterSidebarTexts = allTexts()
+      XCTAssertTrue(afterSidebarTexts.contains("Buttons Page"))
+      XCTAssertFalse(afterSidebarTexts.contains("Pushed Detail Destination"))
+      XCTAssertFalse(afterSidebarTexts.contains("Inspector Detail"))
+      XCTAssertFalse(afterSidebarTexts.contains("Root"))
+    }
+  }
 }

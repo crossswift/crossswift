@@ -1694,6 +1694,9 @@ enum NativeNodeCoalescer {
       return false
     }
     if outer.kind == .frame {
+      if child.kind == .container && cp.alignment != op.alignment {
+        return false
+      }
       if child.kind == .vStack && !cp.fillHeight {
         if op.frameHeight != nil || (op.fillHeight && !subtreeWantsFillHeight(child)) {
           return false

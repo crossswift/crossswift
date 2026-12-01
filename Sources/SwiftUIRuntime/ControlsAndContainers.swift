@@ -1857,6 +1857,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         key: stackKey, axis: .verticalStack, spacing: spacing)
       if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
+        let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
         func tintSelectedTexts(_ el: inout Element) {
           el.evaluationTransformed = true
           if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
@@ -1898,6 +1899,9 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
                   if let typed = tag.base as? SelectionValue {
                     selBind.wrappedValue = typed
                   }
+                  if let sidebarDidSelect {
+                    MainActor.assumeIsolated { sidebarDidSelect.invoke() }
+                  }
                 }
               )
               return
@@ -1917,6 +1921,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       var root = _render(content, path: path)
       if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
+        let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
         func tintSelectedStaticTexts(_ el: inout Element) {
           el.evaluationTransformed = true
           if el.kind == .text, el.props.foreground == nil || el.props.foreground == .primary {
@@ -1955,6 +1960,9 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
                 if let typed = tag.base as? SelectionValue {
                   selBind.wrappedValue = typed
                 }
+                if let sidebarDidSelect {
+                  MainActor.assumeIsolated { sidebarDidSelect.invoke() }
+                }
               }
             )
             return
@@ -1973,6 +1981,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
     }
     var root = _render(content, path: path)
     let selectedTag = selection?.wrappedValue.map { AnyHashable($0) }
+    let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
     func decorate(_ el: inout Element) {
       if let tag = el.tagValue {
         let isSel = (tag == selectedTag)
@@ -1996,6 +2005,9 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
           action: {
             if let typed = tag.base as? SelectionValue {
               selBind?.wrappedValue = typed
+            }
+            if let sidebarDidSelect {
+              MainActor.assumeIsolated { sidebarDidSelect.invoke() }
             }
           }
         )
@@ -2766,88 +2778,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     #else
-    VStack(spacing: 8) {
-      if !tabs.isEmpty {
-        HStack {
-          Spacer(minLength: 0)
-          SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "tabBar",
-              intValue: activeIndex,
-              items: tabs.map(\.title),
-              itemIcons: tabs.map(\.systemImage),
-              tint: EnvironmentValues.current.tint
-            ),
-            content: HStack(spacing: 2) {
-              ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
-                let isSelected = idx == activeIndex
-                Button {
-                  if let selection, let tag = tab.tag?.base as? SelectionValue {
-                    selection.wrappedValue = tag
-                  } else if let selection, let intTag = idx as? SelectionValue {
-                    selection.wrappedValue = intTag
-                  } else {
-                    fallbackIndex = idx
-                  }
-                } label: {
-                  ZStack {
-                    Text(verbatim: tab.title)
-                      .font(.callout.weight(.medium))
-                      .lineLimit(1)
-                      .opacity(0)
-                      .accessibilityHidden(true)
-                    Text(verbatim: tab.title)
-                      .font(.callout.weight(isSelected ? .medium : .regular))
-                      .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                      .lineLimit(1)
-                  }
-                  .padding(.horizontal, 12)
-                  .padding(.vertical, 1)
-                  .frame(minHeight: 20)
-                  .background(
-                    isSelected
-                      ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.98) }
-                      : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                  )
-                  .shadow(
-                    color: isSelected ? Color.black.opacity(0.08) : Color.clear,
-                    radius: isSelected ? 1.5 : 0,
-                    x: 0,
-                    y: isSelected ? 0.5 : 0
-                  )
-                }
-                .buttonStyle(.plain)
-              }
-            }
-            .padding(2)
-            .frame(minHeight: 24)
-            .background(
-              Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.065) },
-              in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-            )
-            .overlay {
-              RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                .strokeBorder(
-                  Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.05) },
-                  lineWidth: 1
-                )
-            },
-            intAction: { idx in
-              guard idx >= 0, idx < tabs.count else { return }
-              if let selection, let tag = tabs[idx].tag?.base as? SelectionValue {
-                selection.wrappedValue = tag
-              } else if let selection, let intTag = idx as? SelectionValue {
-                selection.wrappedValue = intTag
-              } else {
-                fallbackIndex = idx
-              }
-            }
-          )
-          Spacer(minLength: 0)
-        }
-      }
-
+    ZStack(alignment: .top) {
       Group {
         if !tabs.isEmpty {
           tabs[activeIndex].content
@@ -2856,6 +2787,128 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .padding(
+        tabs.isEmpty
+          ? EdgeInsets.zero
+          : EdgeInsets(top: 16, leading: 4, bottom: 4, trailing: 4)
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(
+        tabs.isEmpty
+          ? Color.clear
+          : Color { s in s == .dark ? (1, 1, 1, 0.04) : (0, 0, 0, 0.03) },
+        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+      )
+      .overlay {
+        if !tabs.isEmpty {
+          RoundedRectangle(cornerRadius: 6, style: .continuous)
+            .strokeBorder(
+              Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.09) },
+              lineWidth: 1
+            )
+            .allowsHitTesting(false)
+        }
+      }
+      .padding(.top, tabs.isEmpty ? 0 : 12)
+
+      if !tabs.isEmpty {
+        SemanticControlWrapper(
+          semantic: SemanticControl(
+            kind: "tabBar",
+            intValue: activeIndex,
+            items: tabs.map(\.title),
+            itemIcons: tabs.map(\.systemImage),
+            tint: EnvironmentValues.current.tint
+          ),
+          content: HStack(spacing: 0) {
+            ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
+              let isSelected = idx == activeIndex
+              if idx > 0 {
+                let showDivider = !isSelected && (idx - 1) != activeIndex
+                Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) }
+                  .opacity(showDivider ? 1 : 0)
+                  .frame(width: 1, height: 12)
+              }
+              Button {
+                if let selection, let tag = tab.tag?.base as? SelectionValue {
+                  selection.wrappedValue = tag
+                } else if let selection, let intTag = idx as? SelectionValue {
+                  selection.wrappedValue = intTag
+                } else {
+                  fallbackIndex = idx
+                }
+              } label: {
+                ZStack {
+                  Text(verbatim: tab.title)
+                    .font(.callout.weight(.medium))
+                    .lineLimit(1)
+                    .opacity(0)
+                    .accessibilityHidden(true)
+                  Text(verbatim: tab.title)
+                    .font(.callout.weight(isSelected ? .medium : .regular))
+                    .foregroundStyle(
+                      isSelected
+                        ? Color.primary
+                        : Color { s in s == .dark ? (1, 1, 1, 0.88) : (0, 0, 0, 0.86) }
+                    )
+                    .lineLimit(1)
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 22)
+                .background(
+                  isSelected
+                    ? Color { s in s == .dark ? (0.36, 0.36, 0.385, 1.0) : (1.0, 1.0, 1.0, 1.0) }
+                    : Color.clear,
+                  in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                )
+                .overlay {
+                  if isSelected {
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                      .strokeBorder(
+                        Color { s in s == .dark ? (1, 1, 1, 0.16) : (0, 0, 0, 0.10) },
+                        lineWidth: 1
+                      )
+                      .allowsHitTesting(false)
+                  }
+                }
+                .shadow(
+                  color: isSelected
+                    ? Color { s in s == .dark ? (0, 0, 0, 0.28) : (0, 0, 0, 0.08) }
+                    : Color.clear,
+                  radius: isSelected ? 1.5 : 0,
+                  x: 0,
+                  y: isSelected ? 0.5 : 0
+                )
+              }
+              .buttonStyle(.plain)
+            }
+          }
+          .padding(1)
+          .frame(minHeight: 24)
+          .background(
+            Color { s in s == .dark ? (0.215, 0.215, 0.230, 1.0) : (0.905, 0.905, 0.912, 1.0) },
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+          )
+          .overlay {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(
+                Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.10) },
+                lineWidth: 1
+              )
+              .allowsHitTesting(false)
+          },
+          intAction: { idx in
+            guard idx >= 0, idx < tabs.count else { return }
+            if let selection, let tag = tabs[idx].tag?.base as? SelectionValue {
+              selection.wrappedValue = tag
+            } else if let selection, let intTag = idx as? SelectionValue {
+              selection.wrappedValue = intTag
+            } else {
+              fallbackIndex = idx
+            }
+          }
+        )
+      }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
     #endif
