@@ -1504,12 +1504,14 @@ public final class SwiftPMBackend {
     let crossSwiftIdentity = crossSwiftRoot.lastPathComponent.lowercased()
     let nativeAPIIdentity = nativeAPISwiftRoot?.lastPathComponent.lowercased() ?? "swift"
 
+    var seenPackageIdentities: Set<String> = [crossSwiftIdentity]
     var packageDecls: [String] = [
       "    .package(path: \(swiftStringLiteral(crossSwiftRoot.path)))"
     ]
 
     if platform == .wasm {
       packageDecls.append("    \(CrossSwiftCatalog.javaScriptKitPackageDeclaration)")
+      seenPackageIdentities.insert("javascriptkit")
     }
 
     let needsDirectNativeAPI = platform != .wasm && platform != .android
@@ -1518,17 +1520,25 @@ public final class SwiftPMBackend {
         $0.importedModules.contains("NativeAPI") || $0.importedModules.contains("CNativeAPI")
       }
     if needsDirectNativeAPI, let nativeAPISwiftRoot {
-      packageDecls.append("    .package(path: \(swiftStringLiteral(nativeAPISwiftRoot.path)))")
+      if seenPackageIdentities.insert(nativeAPIIdentity).inserted {
+        packageDecls.append("    .package(path: \(swiftStringLiteral(nativeAPISwiftRoot.path)))")
+      }
     }
 
     for local in project.localPackages {
-      let localPath = (adaptedLocalPackages[local.id] ?? local.path).path
-      packageDecls.append("    .package(path: \(swiftStringLiteral(localPath)))")
+      let localURL = adaptedLocalPackages[local.id] ?? local.path
+      let localIdentity = localURL.lastPathComponent.lowercased()
+      if seenPackageIdentities.insert(localIdentity).inserted {
+        packageDecls.append("    .package(path: \(swiftStringLiteral(localURL.path)))")
+      }
     }
 
     for remote in project.remotePackages {
       if let adaptedURL = adaptedRemotePackages[remote.id] {
-        packageDecls.append("    .package(path: \(swiftStringLiteral(adaptedURL.path)))")
+        let adaptedIdentity = adaptedURL.lastPathComponent.lowercased()
+        if seenPackageIdentities.insert(adaptedIdentity).inserted {
+          packageDecls.append("    .package(path: \(swiftStringLiteral(adaptedURL.path)))")
+        }
         continue
       }
       let reqExpr: String
@@ -1751,15 +1761,12 @@ public final class SwiftPMBackend {
     for target: ResolvedTarget,
     projectRoot: URL
   ) -> [URL] {
-    guard let raw = target.buildSettings["LIBRARY_SEARCH_PATHS"], !raw.isEmpty else {
-      return []
-    }
     var result: [URL] = []
     var seen = Set<String>()
-    for token in splitShellSettingTokens(raw) {
-      let cleaned = token.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+    func appendSearchPath(_ rawPath: String) {
+      let cleaned = rawPath.trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
       if cleaned.isEmpty || cleaned == "$(inherited)" || cleaned == "${inherited}" {
-        continue
+        return
       }
       let expanded = cleaned
         .replacingOccurrences(of: "$(SRCROOT)", with: projectRoot.path)
@@ -1769,6 +1776,25 @@ public final class SwiftPMBackend {
       let url = URL(fileURLWithPath: expanded, relativeTo: projectRoot).standardizedFileURL
       if seen.insert(url.path).inserted {
         result.append(url)
+      }
+    }
+    if let raw = target.buildSettings["LIBRARY_SEARCH_PATHS"], !raw.isEmpty {
+      for token in splitShellSettingTokens(raw) {
+        appendSearchPath(token)
+      }
+    }
+    if let rawLdFlags = target.buildSettings["OTHER_LDFLAGS"], !rawLdFlags.isEmpty {
+      let tokens = splitShellSettingTokens(rawLdFlags)
+      var idx = 0
+      while idx < tokens.count {
+        let token = tokens[idx].trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        idx += 1
+        if token == "-L", idx < tokens.count {
+          appendSearchPath(tokens[idx])
+          idx += 1
+        } else if token.hasPrefix("-L"), token.count > 2 {
+          appendSearchPath(String(token.dropFirst(2)))
+        }
       }
     }
     return result
