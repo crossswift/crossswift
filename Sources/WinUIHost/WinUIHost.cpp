@@ -448,6 +448,7 @@ struct NodeRecord {
   bool text_has_wide_script = false;
   double max_width = std::numeric_limits<double>::infinity();
   bool has_finite_max_width = false;
+  bool has_finite_max_height = false;
   bool has_vstack_clamp_wired = false;
   int32_t grid_row = -1;
   int32_t grid_col = -1;
@@ -477,6 +478,7 @@ struct NodeRecord {
   SuiWinUIHost::TextFieldPropCache tf_cache;
   bool is_capsule_radius = false;
   bool has_capsule_size_wired = false;
+  bool has_custom_ctrl_radius = false;
   bool has_tap_wired = false;
   bool has_double_tap_wired = false;
   bool has_hover_wired = false;
@@ -787,9 +789,21 @@ void SyncParentLayout(SuiWinUIHost *host, NodeRecord *parent) {
         rows.Clear();
       }
       bool needs_clamp_listener = false;
+      bool has_unbounded_non_spacer_star = false;
       for (uint32_t i = 0; i < child_count; ++i) {
         auto *child = host->FindNode(parent->children[i]);
-        const bool star = child && NodeWantsFillHeight(host, child);
+        if (child && child->kind != SUI_WINUI_NODE_SPACER &&
+            !child->has_finite_max_height && NodeWantsFillHeight(host, child)) {
+          has_unbounded_non_spacer_star = true;
+          break;
+        }
+      }
+      for (uint32_t i = 0; i < child_count; ++i) {
+        auto *child = host->FindNode(parent->children[i]);
+        bool star = child && NodeWantsFillHeight(host, child);
+        if (star && has_unbounded_non_spacer_star && child->kind == SUI_WINUI_NODE_SPACER) {
+          star = false;
+        }
         const auto target_len = star
             ? mux::GridLengthHelper::FromValueAndType(1.0, mux::GridUnitType::Star)
             : mux::GridLengthHelper::Auto();
@@ -839,11 +853,14 @@ void SyncParentLayout(SuiWinUIHost *host, NodeRecord *parent) {
         cols.Clear();
       }
       bool any_explicit_star = false;
+      bool has_unbounded_non_spacer_star = false;
       for (uint32_t i = 0; i < child_count; ++i) {
         auto *child = host->FindNode(parent->children[i]);
         if (child && NodeWantsFillWidth(host, child)) {
           any_explicit_star = true;
-          break;
+          if (child->kind != SUI_WINUI_NODE_SPACER && !child->has_finite_max_width) {
+            has_unbounded_non_spacer_star = true;
+          }
         }
       }
       auto *grandparent = parent->parent_id ? host->FindNode(parent->parent_id) : nullptr;
@@ -851,6 +868,9 @@ void SyncParentLayout(SuiWinUIHost *host, NodeRecord *parent) {
       for (uint32_t i = 0; i < child_count; ++i) {
         auto *child = host->FindNode(parent->children[i]);
         bool star = child && NodeWantsFillWidth(host, child);
+        if (star && has_unbounded_non_spacer_star && child->kind == SUI_WINUI_NODE_SPACER) {
+          star = false;
+        }
         if (!star && !any_explicit_star && !inside_button && child &&
             !child->has_explicit_width && i + 1 == child_count &&
             child_count >= 2 &&
@@ -1195,6 +1215,7 @@ void EnsureChromeBorder(SuiWinUIHost *host, NodeRecord *node) {
       inner_grid.Padding(mux::ThicknessHelper::FromUniformLength(0.0));
     }
   }
+  node->has_capsule_size_wired = false;
   node->chrome_border = wrapper;
   SyncInnerControlAlignment(node);
 }
@@ -5512,20 +5533,28 @@ WINUI_EXPORT void winui_impl_node_apply_props(
           (std::isinf(props->corner_radius) && props->corner_radius > 0) ||
           (std::isfinite(props->corner_radius) && props->corner_radius >= 9000.0);
       node->is_capsule_radius = is_capsule;
+      const double actual_w = (chrome && chrome.ActualWidth() > 0.5) ? chrome.ActualWidth()
+          : ((outer_fe && outer_fe.ActualWidth() > 0.5) ? outer_fe.ActualWidth() : 0.0);
+      const double actual_h = (chrome && chrome.ActualHeight() > 0.5) ? chrome.ActualHeight()
+          : ((outer_fe && outer_fe.ActualHeight() > 0.5) ? outer_fe.ActualHeight() : 0.0);
+      const double ref_w = (props->width > 0 && std::isfinite(props->width)) ? props->width : actual_w;
+      const double ref_h = (props->height > 0 && std::isfinite(props->height)) ? props->height : actual_h;
       double safe_radius = 0.0;
       if (is_capsule) {
-        if (props->width > 0 && std::isfinite(props->width) &&
-            props->height > 0 && std::isfinite(props->height)) {
-          safe_radius = std::min(props->width, props->height) * 0.5;
-        } else if (props->height > 0 && std::isfinite(props->height)) {
-          safe_radius = props->height * 0.5;
-        } else if (props->width > 0 && std::isfinite(props->width)) {
-          safe_radius = props->width * 0.5;
+        if (ref_w > 0.5 && ref_h > 0.5) {
+          safe_radius = std::min(ref_w, ref_h) * 0.5;
+        } else if (ref_h > 0.5) {
+          safe_radius = ref_h * 0.5;
+        } else if (ref_w > 0.5) {
+          safe_radius = ref_w * 0.5;
         } else {
           safe_radius = 24.0;
         }
       } else if (std::isfinite(props->corner_radius) && props->corner_radius > 0) {
         safe_radius = props->corner_radius;
+        if (ref_w > 0.5 && ref_h > 0.5) {
+          safe_radius = std::min(safe_radius, std::min(ref_w, ref_h) * 0.5);
+        }
       }
       node->clip_radius = safe_radius;
       const double safe_border_w =
@@ -5562,6 +5591,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
             if (!n || !n->is_capsule_radius) return;
             double r = std::min(e.NewSize().Width, e.NewSize().Height) * 0.5;
             if (std::isfinite(r) && r >= 0.0) {
+              n->clip_radius = r;
               if (auto b = sender.try_as<muxc::Border>()) {
                 b.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(r));
               }
@@ -5571,6 +5601,27 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       } else if (auto ctrl = node->control.try_as<muxc::Control>()) {
         if (safe_radius > 0) {
           ctrl.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(safe_radius));
+          node->has_custom_ctrl_radius = true;
+        } else if (node->has_custom_ctrl_radius) {
+          ctrl.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(0.0));
+          node->has_custom_ctrl_radius = false;
+        }
+        if (is_capsule && !node->has_capsule_size_wired) {
+          node->has_capsule_size_wired = true;
+          node->control_has_adhoc_events = true;
+          auto alive = host->alive;
+          ctrl.SizeChanged([host, alive, id](wf::IInspectable const &sender, mux::SizeChangedEventArgs const &e) {
+            if (!alive || !*alive) return;
+            auto *n = host->FindNode(id);
+            if (!n || !n->is_capsule_radius) return;
+            double r = std::min(e.NewSize().Width, e.NewSize().Height) * 0.5;
+            if (std::isfinite(r) && r >= 0.0) {
+              n->clip_radius = r;
+              if (auto c = sender.try_as<muxc::Control>()) {
+                c.CornerRadius(mux::CornerRadiusHelper::FromUniformRadius(r));
+              }
+            }
+          });
         }
       }
     }
@@ -5743,6 +5794,7 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       const bool has_max_w = (props->max_width >= 0 && std::isfinite(props->max_width));
       const bool has_max_h = (props->max_height >= 0 && std::isfinite(props->max_height));
       node->has_finite_max_width = has_max_w;
+      node->has_finite_max_height = has_max_h;
       node->max_width = has_max_w ? props->max_width : std::numeric_limits<double>::infinity();
       node->requested_height = has_h ? props->height : -1.0;
       node->requested_min_height =

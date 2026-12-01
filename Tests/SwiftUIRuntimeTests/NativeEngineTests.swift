@@ -2619,4 +2619,449 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertFalse(afterSidebarTexts.contains("Root"))
     }
   }
+
+  func testSettingsPageColumnLayoutAndVStackSidebarWidth() {
+    MainActor.assumeIsolated {
+      struct ColumnLayout: Layout {
+        var spacing: CGFloat
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          let childProposal = ProposedViewSize(width: proposal.width, height: nil)
+          var maxW: CGFloat = 0
+          var totalH: CGFloat = 0
+          for (i, sub) in subviews.enumerated() {
+            let sz = sub.sizeThatFits(childProposal)
+            if i > 0 { totalH += sz.height <= 2 ? spacing / 2 : spacing }
+            maxW = max(maxW, sz.width)
+            totalH += sz.height
+          }
+          return CGSize(width: maxW, height: totalH)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          let childProposal = ProposedViewSize(width: bounds.width, height: nil)
+          var y = bounds.minY
+          var prevWasRule = false
+          for (i, sub) in subviews.enumerated() {
+            let sz = sub.sizeThatFits(childProposal)
+            let isRule = sz.height > 0 && sz.height <= 2
+            if i > 0 { y += (prevWasRule || isRule) ? spacing / 2 : spacing }
+            sub.place(
+              at: CGPoint(x: bounds.minX, y: y),
+              anchor: .topLeading,
+              proposal: ProposedViewSize(width: bounds.width, height: sz.height)
+            )
+            y += sz.height
+            prevWasRule = isRule
+          }
+        }
+      }
+
+      struct SwatchRowLayout: Layout {
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          let limit = proposal.width ?? .infinity
+          var x: CGFloat = 0
+          var y: CGFloat = 0
+          var rowH: CGFloat = 0
+          var maxW: CGFloat = 0
+          for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + 6 + sz.width > limit {
+              y += rowH + 6
+              x = 0
+              rowH = 0
+            }
+            x = x > 0 ? x + 6 + sz.width : sz.width
+            rowH = max(rowH, sz.height)
+            maxW = max(maxW, x)
+          }
+          return CGSize(width: maxW, height: y + rowH)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          let limit = bounds.width
+          var x: CGFloat = 0
+          var y = bounds.minY
+          var rowH: CGFloat = 0
+          for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + sz.width > limit {
+              y += rowH + 6
+              x = 0
+              rowH = 0
+            }
+            sub.place(at: CGPoint(x: bounds.minX + x, y: y), anchor: .topLeading, proposal: ProposedViewSize(sz))
+            x += sz.width + 6
+            rowH = max(rowH, sz.height)
+          }
+        }
+      }
+
+      struct Fixture: View {
+        var body: some View {
+          HStack(spacing: 0) {
+            // Portable NavSidebar pattern: VStack of fixed-width header + fixed-width sidebar body.
+            VStack(spacing: 0) {
+              Text("Brand").frame(width: 212, height: 38).clipped()
+              Text("Nav").frame(width: 212).frame(maxHeight: .infinity).clipped()
+                .overlay(alignment: .trailing) { Color.clear.frame(width: 6) }
+            }
+            .frame(maxHeight: .infinity)
+
+            // WorkbenchSettingsView: NavRail (160) + SettingsPage (640 maxWidth, 28 horizontal padding).
+            HStack(spacing: 0) {
+              Text("Rail").frame(width: 160).frame(maxHeight: .infinity)
+                .overlay(alignment: .trailing) { Color.clear.frame(width: 6) }
+              ScrollView(.vertical) {
+                ColumnLayout(spacing: 24) {
+                  HStack {
+                    Text("Theme")
+                    Spacer(minLength: 0)
+                    SwatchRowLayout {
+                      ForEach(0..<6, id: \.self) { idx in
+                        Text("S\(idx)").frame(width: 42, height: 28)
+                      }
+                    }
+                  }
+                  Rectangle().fill(Color.gray).frame(maxWidth: .infinity).frame(height: 1)
+                  HStack {
+                    Text("Mode")
+                    Spacer(minLength: 0)
+                    Text("System")
+                  }
+                }
+                .frame(maxWidth: 640, alignment: .leading)
+                .padding(.vertical, 24)
+                .padding(.horizontal, 28)
+                .frame(maxWidth: .infinity, alignment: .top)
+              }
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 1200, height: 700))
+      renderer.mount()
+
+      // 1. ColumnLayout lowers to a responsive native `.vStack` with `maxWidth == 640` and no hardcoded `width`.
+      let columnVStack = backend.liveNodes.values.first { entry in
+        entry.kind == .vStack && entry.props.maxWidth == 640
+      }
+      XCTAssertNotNil(columnVStack, "PreferencesColumnLayout must lower to a native .vStack carrying maxWidth 640")
+      XCTAssertNil(columnVStack?.props.width, "PreferencesColumnLayout must not freeze an explicit pixel width")
+      XCTAssertEqual(columnVStack?.props.padding.leading ?? -1, 0, accuracy: 0.01,
+                     "Outer horizontal padding must stay outside the maxWidth=640 column box")
+      XCTAssertEqual(columnVStack?.props.padding.trailing ?? -1, 0, accuracy: 0.01)
+
+      // 2. Outer horizontal padding (28) wraps the maxWidth=640 column cleanly.
+      let padWrapper = backend.liveNodes.values.first { entry in
+        entry.kind == .container
+          && abs(entry.props.padding.leading - 28) < 0.01
+          && abs(entry.props.padding.trailing - 28) < 0.01
+      }
+      XCTAssertNotNil(padWrapper, "Horizontal page padding must wrap outside maxWidth=640 column")
+
+      // 3. Divider halved spacing (12pt before and after divider) is preserved via child top margins.
+      if let colID = backend.liveNodes.first(where: { $0.value.kind == .vStack && $0.value.props.maxWidth == 640 })?.key {
+        let childIDs = backend.childrenByParent[colID] ?? []
+        XCTAssertEqual(childIDs.count, 3)
+        if childIDs.count == 3 {
+          XCTAssertEqual(backend.liveNodes[childIDs[0]]?.props.margin.top ?? -1, 0, accuracy: 0.01)
+          XCTAssertEqual(backend.liveNodes[childIDs[1]]?.props.margin.top ?? -1, 12, accuracy: 0.01)
+          XCTAssertEqual(backend.liveNodes[childIDs[2]]?.props.margin.top ?? -1, 12, accuracy: 0.01)
+        }
+      }
+
+      // 4. All 6 theme swatches fit on a single row (same top margin 0) because VStack sidebar width (212)
+      //    was subtracted instead of halving the 1200pt window width.
+      let swatchNodes = backend.liveNodes.values.filter {
+        $0.kind == .text && $0.props.text.hasPrefix("S") && $0.props.width == 42
+      }
+      XCTAssertEqual(swatchNodes.count, 6)
+      XCTAssertTrue(swatchNodes.allSatisfy { abs($0.props.margin.top) < 0.5 },
+                    "All 6 swatches must stay on one row (margin.top == 0)")
+    }
+  }
+
+  func testSingleChildFillHeightLayoutPropagatesFloorMinHeight() {
+    MainActor.assumeIsolated {
+      struct FillHeightLayout: Layout {
+        let minHeight: CGFloat
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          guard let child = subviews.first else { return .zero }
+          let natural = child.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
+          return CGSize(width: proposal.width ?? natural.width, height: max(natural.height, minHeight))
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          subviews.first?.place(
+            at: bounds.origin,
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: bounds.width, height: bounds.height)
+          )
+        }
+      }
+
+      struct Fixture: View {
+        var body: some View {
+          VStack(spacing: 0) {
+            Text("Toolbar").frame(height: 38)
+            GeometryReader { proxy in
+              ScrollView {
+                FillHeightLayout(minHeight: proxy.size.height) {
+                  VStack(spacing: 0) {
+                    Text("Source").frame(height: 120)
+                    Text("Result").frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                  }
+                  .frame(maxWidth: .infinity, alignment: .top)
+                }
+              }
+            }
+          }
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture()))
+      renderer.resize(to: Size(width: 840, height: 560))
+      renderer.mount()
+
+      guard let geoID = backend.liveNodes.first(where: { $0.value.props.reportsSize })?.key else {
+        return XCTFail("Expected GeometryReader reporting node")
+      }
+      renderer.dispatchNodeFrameChanged(geoID, frame: CGRect(x: 0, y: 38, width: 840, height: 522))
+      renderer.renderIfNeeded()
+
+      let contentVStack = backend.liveNodes.values.first { entry in
+        entry.kind == .vStack && abs((entry.props.minHeight ?? 0) - 522) < 0.5
+      }
+      XCTAssertNotNil(contentVStack, "Single-child FillHeightLayout inside ScrollView must propagate floor minHeight=522 onto VStack")
+      XCTAssertNil(contentVStack?.props.height, "FillHeightLayout must set minHeight (not fixed height) so tall content still scrolls")
+
+      // Resize window taller -> minHeight tracks new GeometryReader height dynamically.
+      renderer.dispatchNodeFrameChanged(geoID, frame: CGRect(x: 0, y: 38, width: 840, height: 760))
+      renderer.renderIfNeeded()
+      let resizedVStack = backend.liveNodes.values.first { entry in
+        entry.kind == .vStack && abs((entry.props.minHeight ?? 0) - 760) < 0.5
+      }
+      XCTAssertNotNil(resizedVStack, "FillHeightLayout minHeight must update to 760 on resize")
+    }
+  }
+
+  func testTrailingAlignedCustomLayoutFitsWithinOwnBounds() {
+    MainActor.assumeIsolated {
+      // Mirrors DazzUI's PreferenceSwatchLayout: rows align to `bounds.maxX - rowWidth`.
+      struct TrailingSwatchLayout: Layout {
+        var spacing: CGFloat = 6
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          let limit = proposal.width ?? .infinity
+          var totalW: CGFloat = 0
+          var totalH: CGFloat = 0
+          var rowW: CGFloat = 0
+          var rowH: CGFloat = 0
+          for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if rowW > 0, rowW + spacing + sz.width > limit {
+              totalW = max(totalW, rowW)
+              totalH += rowH + spacing
+              rowW = sz.width
+              rowH = sz.height
+            } else {
+              rowW += (rowW > 0 ? spacing : 0) + sz.width
+              rowH = max(rowH, sz.height)
+            }
+          }
+          totalW = max(totalW, rowW)
+          totalH += rowH
+          return CGSize(width: totalW, height: totalH)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+          let limit = bounds.width
+          var y = bounds.minY
+          var start = 0
+          while start < sizes.count {
+            var end = start
+            var rowW: CGFloat = 0
+            var rowH: CGFloat = 0
+            while end < sizes.count {
+              let nextW = rowW > 0 ? rowW + spacing + sizes[end].width : sizes[end].width
+              if rowW > 0, nextW > limit { break }
+              rowW = nextW
+              rowH = max(rowH, sizes[end].height)
+              end += 1
+            }
+            var x = bounds.maxX - rowW
+            for i in start..<end {
+              subviews[i].place(
+                at: CGPoint(x: x, y: y),
+                anchor: .topLeading,
+                proposal: ProposedViewSize(sizes[i])
+              )
+              x += sizes[i].width + spacing
+            }
+            y += rowH + spacing
+            start = end
+          }
+        }
+      }
+
+      struct Fixture: View {
+        let count: Int
+        var body: some View {
+          HStack(spacing: 10) {
+            Text("Theme Style")
+            Spacer(minLength: 0)
+            TrailingSwatchLayout {
+              ForEach(0..<count, id: \.self) { idx in
+                Text("S\(idx)").frame(width: 42, height: 28)
+              }
+            }
+          }
+          .frame(maxWidth: 600, alignment: .leading)
+        }
+      }
+
+      // Case 1: Single row of 6 swatches (fitted width = 6*42 + 5*6 = 282) inside a wide 600pt row.
+      let singleBackend = FakeNativeBackend()
+      let singleRenderer = NativeRenderer(backend: singleBackend, root: AnyView(Fixture(count: 6)))
+      singleRenderer.resize(to: Size(width: 600, height: 80))
+      singleRenderer.mount()
+
+      let zStack = singleBackend.liveNodes.values.first { entry in
+        entry.kind == .zStack && abs((entry.props.width ?? 0) - 282) < 0.5
+      }
+      XCTAssertNotNil(zStack, "TrailingSwatchLayout ZStack must size to fitted width 282")
+
+      let swatchNodes = (0..<6).compactMap { idx in
+        singleBackend.liveNodes.values.first { $0.props.text == "S\(idx)" }
+      }
+      XCTAssertEqual(swatchNodes.count, 6)
+      for (idx, node) in swatchNodes.enumerated() {
+        let expectedX = Double(idx) * 48.0
+        XCTAssertEqual(
+          node.props.margin.leading,
+          expectedX,
+          accuracy: 0.5,
+          "Swatch \(idx) must sit at leading=\(expectedX) within the 282pt ZStack, not shifted by availW - fitted.width"
+        )
+        XCTAssertEqual(node.props.margin.top, 0, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(
+          node.props.margin.leading + 42.0,
+          (zStack?.props.width ?? 0) + 0.5,
+          "Swatch \(idx) must not overflow the ZStack trailing edge"
+        )
+      }
+
+      // Case 2: Wrapping 6 swatches into 2 rows inside a narrow 300pt row (row 1: 4 swatches = 186pt, row 2: 2 swatches = 90pt trailing-aligned).
+      let wrapBackend = FakeNativeBackend()
+      let wrapRenderer = NativeRenderer(backend: wrapBackend, root: AnyView(Fixture(count: 6)))
+      wrapRenderer.resize(to: Size(width: 300, height: 120))
+      wrapRenderer.mount()
+
+      let wrapSwatches = (0..<6).compactMap { idx in
+        wrapBackend.liveNodes.values.first { $0.props.text == "S\(idx)" }
+      }
+      XCTAssertEqual(wrapSwatches.count, 6)
+      // Row 1 starts at x = 0; row 2 is trailing-aligned to row 1's right edge (186 - 90 = 96).
+      XCTAssertEqual(wrapSwatches[0].props.margin.leading, 0, accuracy: 0.5)
+      XCTAssertEqual(wrapSwatches[0].props.margin.top, 0, accuracy: 0.5)
+      XCTAssertGreaterThan(wrapSwatches[4].props.margin.top, 20, "5th swatch must wrap onto row 2")
+      XCTAssertEqual(
+        wrapSwatches[5].props.margin.leading + 42.0,
+        wrapSwatches[3].props.margin.leading + 42.0,
+        accuracy: 0.5,
+        "Row 2 must stay trailing-aligned with Row 1"
+      )
+    }
+  }
+
+  func testFlowLayoutWithIntrinsicTextAndActionLinksLowersToNativeRows() {
+    MainActor.assumeIsolated {
+      // Mirrors TargetCorrectionFlowLayout: leading-aligned wrapping rows of intrinsic text & links.
+      struct InlineFlowLayout: Layout {
+        var hSpacing: CGFloat = 5
+        var vSpacing: CGFloat = 5
+        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+          let maxW = proposal.width ?? .infinity
+          var x: CGFloat = 0
+          var y: CGFloat = 0
+          var rowH: CGFloat = 0
+          var maxRowW: CGFloat = 0
+          for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > 0 && x + hSpacing + sz.width > maxW {
+              maxRowW = max(maxRowW, x)
+              y += rowH + vSpacing
+              x = 0
+              rowH = 0
+            }
+            x = x > 0 ? x + hSpacing + sz.width : sz.width
+            rowH = max(rowH, sz.height)
+          }
+          maxRowW = max(maxRowW, x)
+          return CGSize(width: proposal.width ?? maxRowW, height: y + rowH)
+        }
+        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+          let maxW = max(1, bounds.width)
+          var x = bounds.minX
+          var y = bounds.minY
+          var rowH: CGFloat = 0
+          for sub in subviews {
+            let sz = sub.sizeThatFits(.unspecified)
+            if x > bounds.minX && (x - bounds.minX) + hSpacing + sz.width > maxW {
+              y += rowH + vSpacing
+              x = bounds.minX
+              rowH = 0
+            }
+            sub.place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: .unspecified)
+            x += sz.width + hSpacing
+            rowH = max(rowH, sz.height)
+          }
+        }
+      }
+
+      struct Fixture: View {
+        let segments: [String]
+        var body: some View {
+          VStack(alignment: .leading, spacing: 0) {
+            InlineFlowLayout {
+              ForEach(Array(segments.enumerated()), id: \.offset) { _, word in
+                Text(word)
+                  .font(.system(size: 16))
+                  .lineSpacing(8)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
+        }
+      }
+
+      // Narrow width forces wrapping into 2+ rows of native HStacks inside a VStack.
+      let words = [
+        "No", "translation", "targets", "are", "configured", "and", "enabled.",
+        "Choose a target language", "or", "Configure translation targets"
+      ]
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Fixture(segments: words)))
+      renderer.resize(to: Size(width: 420, height: 200))
+      renderer.mount()
+
+      // Must lower to native `.hStack` rows inside a `.vStack` (no hardcoded clipping `.zStack`).
+      let hStacks = backend.liveNodes.values.filter { $0.kind == .hStack }
+      XCTAssertGreaterThanOrEqual(hStacks.count, 2, "Wrapping flow layout must lower to >=2 native .hStack rows")
+      XCTAssertTrue(
+        hStacks.allSatisfy { $0.props.height == nil && $0.props.width == nil },
+        "Lowered flow rows must not stamp rigid estimated width/height"
+      )
+      // Items within a row use inter-item gap (5pt), not accumulated absolute pixel offsets.
+      let orNode = backend.liveNodes.values.first { $0.props.text == "or" }
+      XCTAssertNotNil(orNode)
+      XCTAssertLessThanOrEqual(
+        orNode?.props.margin.leading ?? 999,
+        6.0,
+        "Items inside lowered HStack row must use relative inter-item gap (<=5pt), not absolute x"
+      )
+    }
+  }
 }

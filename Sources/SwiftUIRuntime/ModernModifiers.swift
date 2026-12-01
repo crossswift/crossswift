@@ -559,6 +559,26 @@ public struct Namespace: _StateProperty {
   func install(_ key: StateKey) { state.install(key) }
 }
 
+public struct MatchedGeometryProperties: OptionSet, Sendable {
+  public let rawValue: UInt32
+  public init(rawValue: UInt32) { self.rawValue = rawValue }
+  public static let position = MatchedGeometryProperties(rawValue: 1 << 0)
+  public static let size = MatchedGeometryProperties(rawValue: 1 << 1)
+  public static let frame: MatchedGeometryProperties = [.position, .size]
+}
+
+extension View {
+  public func matchedGeometryEffect<ID: Hashable>(
+    id: ID,
+    in namespace: Namespace.ID,
+    properties: MatchedGeometryProperties = .frame,
+    anchor: UnitPoint = .center,
+    isSource: Bool = true
+  ) -> some View {
+    self
+  }
+}
+
 extension View {
   func _backdropBlur(radius: CGFloat) -> some View {
     TransformView(content: self) { el in

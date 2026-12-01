@@ -256,16 +256,18 @@ enum NativeNodeCoalescer {
         width += fontSize * 1.02
       } else {
         switch scalar {
-        case "i", "l", "I", "j", "t", "f", "r", "1", ".", ",", ":", ";", "!", "|", "'", "(", ")":
-          width += fontSize * 0.34
-        case " ":
+        case "i", "l", "I", "j", ".", ",", ":", ";", "!", "|", "'":
           width += fontSize * 0.30
+        case "t", "f", "r", "1", "(", ")":
+          width += fontSize * 0.40
+        case " ":
+          width += fontSize * 0.33
         case "m", "w", "M", "W", "—", "–", "@", "%", "#":
-          width += fontSize * 0.86
+          width += fontSize * 0.88
         case "A"..."Z":
-          width += fontSize * 0.66
+          width += fontSize * 0.72
         default:
-          width += fontSize * 0.56
+          width += fontSize * 0.58
         }
       }
     }
@@ -772,18 +774,29 @@ enum NativeNodeCoalescer {
         height: availH.map { CGFloat($0) }
       )
       let fitted = layout.measure(proposal, children: element.children, engine: engine)
-      let bounds = CGRect(
-        x: 0,
-        y: 0,
-        width: availW.map { max(CGFloat($0), fitted.width) } ?? fitted.width,
-        height: max(fitted.height, availH.map { CGFloat($0) } ?? 0)
-      )
+      // In SwiftUI, a parent places a custom `Layout` at its measured `sizeThatFits`
+      // size (unless explicit frame/fill constraints expand it), not at the full
+      // proposed width/height. Passing `availW` unconditionally caused trailing-aligned
+      // layouts (e.g. `PreferenceSwatchLayout` placing at `bounds.maxX - rowWidth`) to
+      // offset children past `fitted.width` and clip them off the trailing edge.
+      let boundsW: CGFloat =
+        element.props.frameWidth.map { CGFloat($0) }
+        ?? (element.props.fillWidth
+          ? (availW.map { max(CGFloat($0), fitted.width) } ?? fitted.width)
+          : fitted.width)
+      let boundsH: CGFloat =
+        element.props.frameHeight.map { CGFloat($0) }
+        ?? (element.props.fillHeight
+          ? max(fitted.height, availH.map { CGFloat($0) } ?? 0)
+          : fitted.height)
+      let bounds = CGRect(x: 0, y: 0, width: boundsW, height: boundsH)
       let placements = layout.placements(bounds, children: element.children, engine: engine)
       let visibleIndices = placements.indices.filter { i in
         i < element.children.count && placements[i].width > 0.5 && placements[i].height > 0.5
       }
 
-      // Single selected candidate at origin (e.g. `ViewThatFits`): emit ONLY that winner.
+      // Single selected candidate at origin (e.g. `ViewThatFits`, or single-child
+      // sizing wrappers like `WorkbenchFillHeight(minHeight:)`): emit ONLY that winner.
       if visibleIndices.count == 1,
         let winIdx = visibleIndices.first,
         abs(placements[winIdx].minX) < 0.5 && abs(placements[winIdx].minY) < 0.5
@@ -796,14 +809,29 @@ enum NativeNodeCoalescer {
         {
           winnerEl = winnerEl.children[0]
         }
+        let placed = placements[winIdx]
+        let childProposedW = availW ?? (placed.width > 0.5 ? Double(placed.width) : nil)
+        let childProposedH = availH ?? (placed.height > 0.5 ? Double(placed.height) : nil)
         var winner = coalesceChild(
           winnerEl,
           pathSegment: winIdx,
           siblingIndex: siblingIndex,
-          proposedSize: OptionalSize(width: availW, height: availH),
+          proposedSize: (childProposedW != nil || childProposedH != nil)
+            ? OptionalSize(width: childProposedW, height: childProposedH) : nil,
           colorScheme: effectiveScheme,
           context: context
         )
+        // A single-child custom `Layout` that enforces a floor height inside an
+        // unconstrained vertical container (e.g. `FillHeight(minHeight: proxy.size.height)`
+        // inside a `ScrollView`) must propagate that floor as `minHeight` so native
+        // star rows stretch to fill the viewport while still scrolling when taller.
+        if element.children.count == 1, availH == nil {
+          let floorH = layout.measure(proposal, children: [Element(kind: .empty)], engine: engine).height
+          if floorH > 0.5 {
+            winner.props.minHeight = max(winner.props.minHeight ?? 0, Double(floorH))
+            winner.cacheToken = 0
+          }
+        }
         if canFoldOuter(element, onto: winner) {
           foldOuter(element, onto: &winner, proposedSize: proposedSize)
           return winner
@@ -811,6 +839,211 @@ enum NativeNodeCoalescer {
         return wrapAsContainer(
           element, children: [winner], siblingIndex: siblingIndex,
           proposedSize: proposedSize, colorScheme: effectiveScheme)
+      }
+
+      // Pure full-width vertical column custom `Layout` (e.g. `PreferencesColumnLayout`
+      // that stacks full-width sections with custom per-gap spacing around dividers):
+      // lower to a native `.vStack` with per-item top margins so the native layout engine
+      // computes real text heights and responds cleanly to `maxWidth` / window resizes.
+      let isFullWidthVerticalColumn: Bool = {
+        guard visibleIndices.count >= 2, bounds.width > 0.5 else { return false }
+        var prevMaxY: CGFloat = -.infinity
+        for idx in visibleIndices {
+          let f = placements[idx]
+          if abs(f.minX) >= 0.5 || abs(f.width - bounds.width) >= 1.0 {
+            return false
+          }
+          if prevMaxY.isFinite && f.minY < prevMaxY - 0.5 {
+            return false
+          }
+          prevMaxY = f.maxY
+        }
+        return true
+      }()
+
+      if isFullWidthVerticalColumn {
+        var columnChildren: [CoalescedNativeNode] = []
+        columnChildren.reserveCapacity(visibleIndices.count)
+        for (pos, idx) in visibleIndices.enumerated() {
+          let f = placements[idx]
+          var child = coalesceChild(
+            element.children[idx],
+            pathSegment: idx,
+            siblingIndex: idx,
+            proposedSize: availW.map { OptionalSize(width: $0, height: nil) },
+            colorScheme: effectiveScheme,
+            context: context
+          )
+          let topGap: Double
+          if pos == 0 {
+            topGap = f.minY > 0.5 ? Double(f.minY) : 0
+          } else {
+            let prev = placements[visibleIndices[pos - 1]]
+            topGap = max(0, Double(f.minY - prev.maxY))
+          }
+          if topGap > 0.01 {
+            child.props.margin = child.props.margin + EdgeInsets(top: topGap, leading: 0, bottom: 0, trailing: 0)
+            child.cacheToken = 0
+          }
+          columnChildren.append(child)
+        }
+        var props = extractProps(
+          from: element, kind: .vStack, proposedSize: proposedSize, colorScheme: effectiveScheme)
+        props.spacing = 0
+        props.alignment = .topLeading
+        props.horizontalAlignment = .leading
+        props.verticalAlignment = .top
+        let handlers = extractHandlers(from: element)
+        props.hasTapAction = handlers.action != nil
+        props.hasDoubleTapAction = handlers.doubleTapAction != nil
+        props.hasHoverAction = handlers.hoverAction != nil
+        props.hasSecondaryAction = handlers.secondaryAction != nil
+        props.hasDragAction = handlers.dragAction != nil
+        return CoalescedNativeNode(
+          kind: .vStack,
+          key: makeKey(kind: .vStack, explicitID: element.explicitID, index: siblingIndex),
+          explicitID: element.explicitID,
+          props: props,
+          children: columnChildren,
+          handlers: handlers,
+          virtualListSource: nil
+        )
+      }
+
+      // Leading-aligned horizontal flow `Layout` with intrinsic-width children
+      // (e.g. inline text runs and clickable action labels that wrap into rows):
+      // lower to a native `.vStack` of `.hStack` rows so native font metrics drive
+      // exact glyph widths and line heights without horizontal overlap or clipping.
+      let leadingHorizontalFlowRows: [[Int]]? = {
+        guard element.lazyCacheKey == nil, visibleIndices.count >= 2 else { return nil }
+        var hasIntrinsicChild = false
+        for idx in visibleIndices {
+          let ch = element.children[idx]
+          if elementWantsFillWidth(ch) { return nil }
+          if knownFixedWidth(ch) == nil { hasIntrinsicChild = true }
+        }
+        guard hasIntrinsicChild else { return nil }
+        var rows: [[Int]] = []
+        var rowMinY: CGFloat = 0
+        var rowMaxY: CGFloat = 0
+        for idx in visibleIndices {
+          let f = placements[idx]
+          if rows.isEmpty {
+            guard abs(f.minX) < 0.5 else { return nil }
+            rows.append([idx])
+            rowMinY = f.minY
+            rowMaxY = f.maxY
+          } else if f.minY < rowMaxY - 0.5 && f.maxY > rowMinY + 0.5 {
+            guard let prevIdx = rows[rows.count - 1].last else { return nil }
+            let prev = placements[prevIdx]
+            guard f.minX >= prev.maxX - 0.5 else { return nil }
+            rows[rows.count - 1].append(idx)
+            rowMinY = min(rowMinY, f.minY)
+            rowMaxY = max(rowMaxY, f.maxY)
+          } else {
+            guard f.minY >= rowMaxY - 0.5, abs(f.minX) < 0.5 else { return nil }
+            rows.append([idx])
+            rowMinY = f.minY
+            rowMaxY = f.maxY
+          }
+        }
+        guard rows.contains(where: { $0.count >= 2 }) else { return nil }
+        return rows
+      }()
+
+      if let flowRows = leadingHorizontalFlowRows {
+        var rowNodes: [CoalescedNativeNode] = []
+        rowNodes.reserveCapacity(flowRows.count)
+        var prevRowMaxY: CGFloat = 0
+        for (rowPos, rowIndices) in flowRows.enumerated() {
+          let rowMinY = rowIndices.map { placements[$0].minY }.min() ?? 0
+          let rowMaxY = rowIndices.map { placements[$0].maxY }.max() ?? 0
+          let topGap: Double =
+            rowPos == 0
+            ? (rowMinY > 0.5 ? Double(rowMinY) : 0)
+            : max(0, Double(rowMinY - prevRowMaxY))
+          prevRowMaxY = rowMaxY
+
+          if rowIndices.count == 1 {
+            let idx = rowIndices[0]
+            var single = coalesceChild(
+              element.children[idx],
+              pathSegment: idx,
+              siblingIndex: idx,
+              proposedSize: availW.map { OptionalSize(width: $0, height: nil) },
+              colorScheme: effectiveScheme,
+              context: context
+            )
+            if topGap > 0.01 {
+              single.props.margin = single.props.margin + EdgeInsets(top: topGap, leading: 0, bottom: 0, trailing: 0)
+              single.cacheToken = 0
+            }
+            rowNodes.append(single)
+          } else {
+            var hChildren: [CoalescedNativeNode] = []
+            hChildren.reserveCapacity(rowIndices.count)
+            for (colPos, idx) in rowIndices.enumerated() {
+              let f = placements[idx]
+              var child = coalesceChild(
+                element.children[idx],
+                pathSegment: idx,
+                siblingIndex: idx,
+                proposedSize: OptionalSize(width: Double(f.width), height: Double(f.height)),
+                colorScheme: effectiveScheme,
+                context: context
+              )
+              if colPos > 0 {
+                let prev = placements[rowIndices[colPos - 1]]
+                let leadGap = max(0, Double(f.minX - prev.maxX))
+                if leadGap > 0.01 {
+                  child.props.margin = child.props.margin + EdgeInsets(top: 0, leading: leadGap, bottom: 0, trailing: 0)
+                  child.cacheToken = 0
+                }
+              }
+              hChildren.append(child)
+            }
+            var rowProps = NativeNodeProps()
+            rowProps.spacing = 0
+            rowProps.alignment = .leading
+            rowProps.horizontalAlignment = .leading
+            rowProps.verticalAlignment = .center
+            if topGap > 0.01 {
+              rowProps.margin = EdgeInsets(top: topGap, leading: 0, bottom: 0, trailing: 0)
+            }
+            rowNodes.append(
+              CoalescedNativeNode(
+                kind: .hStack,
+                key: .structural(.hStack, rowPos),
+                explicitID: nil,
+                props: rowProps,
+                children: hChildren,
+                handlers: NativeNodeHandlers(),
+                virtualListSource: nil
+              )
+            )
+          }
+        }
+        var props = extractProps(
+          from: element, kind: .vStack, proposedSize: proposedSize, colorScheme: effectiveScheme)
+        props.spacing = 0
+        props.alignment = .topLeading
+        props.horizontalAlignment = .leading
+        props.verticalAlignment = .top
+        let handlers = extractHandlers(from: element)
+        props.hasTapAction = handlers.action != nil
+        props.hasDoubleTapAction = handlers.doubleTapAction != nil
+        props.hasHoverAction = handlers.hoverAction != nil
+        props.hasSecondaryAction = handlers.secondaryAction != nil
+        props.hasDragAction = handlers.dragAction != nil
+        return CoalescedNativeNode(
+          kind: .vStack,
+          key: makeKey(kind: .vStack, explicitID: element.explicitID, index: siblingIndex),
+          explicitID: element.explicitID,
+          props: props,
+          children: rowNodes,
+          handlers: handlers,
+          virtualListSource: nil
+        )
       }
 
       // General multi-child `Layout` (e.g. `FlowLayout`, non-virtualized `LazyVGrid`):
@@ -853,11 +1086,11 @@ enum NativeNodeCoalescer {
       props.horizontalAlignment = .leading
       props.verticalAlignment = .top
       if !visibleIndices.isEmpty || hasVisualChrome(props) {
-        if props.width == nil && fitted.width > 0 {
-          props.width = Double(fitted.width)
+        if props.width == nil && bounds.width > 0 {
+          props.width = Double(bounds.width)
         }
-        if props.height == nil && fitted.height > 0 {
-          props.height = Double(fitted.height)
+        if props.height == nil && bounds.height > 0 {
+          props.height = Double(bounds.height)
         }
       }
       let handlers = extractHandlers(from: element)
@@ -1308,7 +1541,8 @@ enum NativeNodeCoalescer {
         var flexCount = 0
         let hasSpacer = element.children.contains { $0.kind == .spacer }
         let hasCustomLayout = element.children.contains { containsCustomLayout($0) }
-        let measureIntrinsic = hasSpacer || hasCustomLayout
+        let hasFlexible = element.children.contains { elementWantsFillWidth($0) }
+        let measureIntrinsic = hasSpacer || hasCustomLayout || hasFlexible
         lazy var engine = LayoutEngine(textMeasurer: desktopProportionalTextMeasure)
         for (idx, ch) in element.children.enumerated() where ch.kind != .empty {
           nonEmptyCount += 1
@@ -1462,19 +1696,40 @@ enum NativeNodeCoalescer {
     }
   }
 
-  /// Extracts an element's known fixed width by peeking through transparent wrappers
-  /// and primary-content `.layer` / `.presentation` / `.styledButton` containers.
+  /// Extracts an element's known fixed width by peeking through transparent wrappers,
+  /// primary-content `.layer` / `.presentation` / `.styledButton` containers, and
+  /// stacks whose children all have fixed widths.
   private static func knownFixedWidth(_ el: Element, depth: Int = 0) -> Double? {
     if let w = el.props.frameWidth { return w }
     if el.props.accessibilityIdentifier == "SwiftUI.Divider" { return 1 }
     guard depth < 16, !el.children.isEmpty else { return nil }
+    let padH = el.props.padding.leading + el.props.padding.trailing
     let canPeekPrimary: Bool =
       (el.children.count == 1
         && (el.kind == .frame || el.kind == .layer || el.kind == .padding
           || el.kind == .styledButton || el.kind == .presentation || el.kind == .fragment))
       || (el.children.count == 2 && (el.kind == .layer || el.kind == .presentation))
     if canPeekPrimary, let inner = knownFixedWidth(el.children[0], depth: depth + 1) {
-      return inner + el.props.padding.leading + el.props.padding.trailing
+      return inner + padH
+    }
+    if el.kind == .container(.vertical) || el.kind == .zStack {
+      var maxChildW: Double? = nil
+      for child in el.children where child.kind != .empty {
+        guard let cw = knownFixedWidth(child, depth: depth + 1) else { return nil }
+        maxChildW = max(maxChildW ?? 0, cw)
+      }
+      if let maxChildW { return maxChildW + padH }
+    } else if el.kind == .container(.horizontal) {
+      var sumW = 0.0
+      var count = 0
+      for child in el.children where child.kind != .empty {
+        guard let cw = knownFixedWidth(child, depth: depth + 1) else { return nil }
+        sumW += cw
+        count += 1
+      }
+      if count > 0 {
+        return sumW + Double(count - 1) * el.props.spacing + padH
+      }
     }
     return nil
   }
@@ -1486,7 +1741,10 @@ enum NativeNodeCoalescer {
     {
       return true
     }
-    guard depth < 8 else { return false }
+    guard depth < 16, !el.children.isEmpty else { return false }
+    if el.kind == .layer || el.kind == .presentation {
+      return elementWantsFillWidth(el.children[0], depth: depth + 1)
+    }
     for child in el.children {
       if child.kind == .spacer && (el.kind == .container(.vertical) || el.kind == .zStack) {
         continue
@@ -1498,7 +1756,10 @@ enum NativeNodeCoalescer {
 
   private static func containsCustomLayout(_ el: Element, depth: Int = 0) -> Bool {
     if el.kind == .customLayout { return true }
-    guard depth < 8 else { return false }
+    guard depth < 16, !el.children.isEmpty else { return false }
+    if el.kind == .layer || el.kind == .presentation {
+      return containsCustomLayout(el.children[0], depth: depth + 1)
+    }
     for child in el.children {
       if containsCustomLayout(child, depth: depth + 1) { return true }
     }
@@ -1710,12 +1971,17 @@ enum NativeNodeCoalescer {
     }
 
     // Padding conflict:
-    // - If outer has padding and child already has explicit width/height, keep separate so
-    //   padding expands outside the child's fixed frame (SwiftUI content-box, not WinUI border-box).
+    // - If outer has padding and child already has explicit width/height (or a finite
+    //   maxWidth/maxHeight along the padded axis), keep separate so padding expands
+    //   outside the child's constrained frame (SwiftUI content-box, not WinUI border-box).
     // - If outer has padding and child already has margin, keep separate to preserve box spacing.
     // - If outer has padding AND outer draws chrome AND child already has padding, keep separate.
     let outerHasPadding = op.padding != .zero
+    let outerHasHorizontalPadding = op.padding.leading != 0 || op.padding.trailing != 0
+    let outerHasVerticalPadding = op.padding.top != 0 || op.padding.bottom != 0
     if outerHasPadding && (cp.width != nil || cp.height != nil) { return false }
+    if outerHasHorizontalPadding && (cp.maxWidth?.isFinite == true) { return false }
+    if outerHasVerticalPadding && (cp.maxHeight?.isFinite == true) { return false }
     if outerHasPadding && cp.margin != .zero && childDrawsChrome { return false }
     if outerHasPadding && outerDrawsChrome && cp.padding != .zero { return false }
 
