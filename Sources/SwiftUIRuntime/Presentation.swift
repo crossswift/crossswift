@@ -389,15 +389,27 @@ extension View {
   {
     TransformView(content: self) { $0.props.presentationBackgroundEnabled = interaction.enabled }
   }
+
+  public func presentationBackground<S: ShapeStyle>(_ style: S) -> some View {
+    TransformView(content: self) {
+      $0.props.presentationBackground = style._resolvePrimaryColor(in: EnvironmentValues.current)
+    }
+  }
 }
 extension View {
   public func popover<Panel: View>(
     isPresented: Binding<Bool>, attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds),
     arrowEdge: Edge = .top, @ViewBuilder content: () -> Panel
   ) -> some View {
-    PopoverView(
+    let alignment: UnitPoint?
+    if case .point(let unit) = attachmentAnchor {
+      alignment = unit
+    } else {
+      alignment = nil
+    }
+    return PopoverView(
       content: self, panel: content(), isPresented: isPresented, edge: arrowEdge,
-      drawsPopoverChrome: true)
+      alignment: alignment, drawsPopoverChrome: true)
   }
 
   /// Internal anchored dropdown presentation for Menu and Picker without popover arrow chrome.
@@ -406,7 +418,7 @@ extension View {
   ) -> some View {
     PopoverView(
       content: self, panel: content(), isPresented: isPresented, edge: arrowEdge,
-      drawsPopoverChrome: false)
+      alignment: nil, drawsPopoverChrome: false)
   }
 }
 private struct PopoverView<Content: View, Panel: View>: View, _PrimitiveView {
@@ -414,6 +426,7 @@ private struct PopoverView<Content: View, Panel: View>: View, _PrimitiveView {
   let content: Content, panel: Panel
   let isPresented: Binding<Bool>
   let edge: Edge
+  let alignment: UnitPoint?
   let drawsPopoverChrome: Bool
   @Environment(\.colorScheme) private var colorScheme
   var body: Never { fatalError() }
@@ -443,6 +456,7 @@ private struct PopoverView<Content: View, Panel: View>: View, _PrimitiveView {
     element.presentationStyle = drawsPopoverChrome ? .popover : .menuPopover
     element.presentationID = ObjectIdentifier(path)
     element.presentationEdge = edge
+    element.presentationAlignment = alignment
     element.presentationPopoverChrome = drawsPopoverChrome
     element.presentationColorScheme = colorScheme
     element.dismissOnAction = !drawsPopoverChrome
@@ -652,7 +666,14 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
     )
 
     var panel = node.children.removeLast()
-    let style: PresentationStyle = node.presentationCentered ? .modal : node.presentationStyle
+    let resolvedPresentationBg = panel.props.presentationBackground?.resolved(
+      in: node.presentationColorScheme)
+    let clearPresentationBackground = (resolvedPresentationBg?.opacity ?? 1) <= 0
+    let style: PresentationStyle =
+      node.presentationCentered
+      ? .modal
+      : (clearPresentationBackground && node.presentationStyle == .popover
+        ? .menuPopover : node.presentationStyle)
     let isPopup = style.isPopup
     let isPopover = style == .popover && node.presentationPopoverChrome && node.presentationPoint == nil
     blocksBackground = blocksBackground || !panel.props.presentationBackgroundEnabled
@@ -709,26 +730,71 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
       x = max(margin, min(x, size.width - width - margin))
       y = max(margin, min(y, size.height - height - margin))
     } else {
-      if resolvedEdge == .bottom { y = anchor.minY - height - 4 }
-      if resolvedEdge == .leading {
-        x = anchor.maxX + 4
-        y = anchor.minY
-      }
-      if resolvedEdge == .trailing {
-        x = anchor.minX - width - 4
-        y = anchor.minY
-      }
       if let point = node.presentationPoint {
-        x = anchor.minX + point.x
-        y = anchor.minY + point.y
-      }
-      if node.presentationCentered {
+        let px = anchor.minX + point.x
+        let py = anchor.minY + point.y
+        x = (px + width + margin > size.width && px - width >= margin) ? (px - width) : px
+        y = (py + height + margin > size.height && py - height >= margin) ? (py - height) : py
+      } else if node.presentationCentered {
         x = (size.width - width) / 2
         y = (size.height - height) / 2
-      } else if y + height > size.height && anchor.minY > height {
-        y = anchor.minY - height - 4
+      } else {
+        let align = node.presentationAlignment
+        switch resolvedEdge {
+        case .top, .bottom:
+          if let align {
+            if align.x >= 0.75 {
+              x = anchor.maxX - width
+            } else if align.x >= 0.25 {
+              x = anchorMidX - width * 0.5
+            } else {
+              x = anchor.minX
+            }
+          }
+          y = resolvedEdge == .bottom ? (anchor.minY - height - 4) : (anchor.maxY + 4)
+          if resolvedEdge == .top && y + height + margin > size.height
+            && anchor.minY - height - 4 >= margin
+          {
+            y = anchor.minY - height - 4
+          } else if resolvedEdge == .bottom && y < margin
+            && anchor.maxY + 4 + height + margin <= size.height
+          {
+            y = anchor.maxY + 4
+          }
+        case .leading:
+          x = anchor.maxX + 4
+          if let align {
+            if align.y >= 0.75 {
+              y = anchor.maxY - height
+            } else if align.y >= 0.25 {
+              y = anchorMidY - height * 0.5
+            } else {
+              y = anchor.minY
+            }
+          } else {
+            y = anchor.minY
+          }
+          if x + width + margin > size.width && anchor.minX - width - 4 >= margin {
+            x = anchor.minX - width - 4
+          }
+        case .trailing:
+          x = anchor.minX - width - 4
+          if let align {
+            if align.y >= 0.75 {
+              y = anchor.maxY - height
+            } else if align.y >= 0.25 {
+              y = anchorMidY - height * 0.5
+            } else {
+              y = anchor.minY
+            }
+          } else {
+            y = anchor.minY
+          }
+          if x < margin && anchor.maxX + 4 + width + margin <= size.width {
+            x = anchor.maxX + 4
+          }
+        }
       }
-      if y < 0 && anchor.maxY + height < size.height { y = anchor.maxY + 4 }
       x = max(margin, min(x, size.width - width - margin))
       y = max(margin, min(y, size.height - height - margin))
     }
@@ -774,6 +840,7 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
 
     if node.dismissOnAction {
       func dismissAfterAction(_ panel: inout Element) {
+        if panel.kind == .presentation { return }
         if let action = panel.action {
           let dismiss = node.dismissPresentation
           panel.action = {
@@ -788,11 +855,17 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
 
     var props = NodeProps()
     if node.presentationCentered { props.background = .black.opacity(0.25) }
-    props.fillWidth = true
-    props.fillHeight = true
+    let passThroughBackdrop =
+      (parentPopupIndex != nil && style == .menuPopover)
+      || (!node.presentationCentered && panel.props.presentationBackgroundEnabled)
+    if !passThroughBackdrop {
+      props.fillWidth = true
+      props.fillHeight = true
+    }
     props.keyboardShortcut = .cancelAction
     var backdrop = Element(
-      kind: .shape, props: props, frame: Rect(origin: .zero, size: size),
+      kind: .shape, props: props,
+      frame: passThroughBackdrop ? .zero : Rect(origin: .zero, size: size),
       action: node.dismissPresentation)
     if let myPopupIndex {
       backdrop.popupPresentationIndex = myPopupIndex
@@ -940,16 +1013,24 @@ private struct ContextMenuView<Content: View, Menu: View>: View, _PrimitiveView 
   var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
     var children = [_render(content, path: path.appending(index: 0))]
+    var clearPresentationBackground = false
     if presented {
       let savedGroupedForm = EnvironmentValues.current.inGroupedForm
       EnvironmentValues.current.inGroupedForm = false
       defer { EnvironmentValues.current.inGroupedForm = savedGroupedForm }
-      let panel = VStack(alignment: .leading, spacing: 2) {
-        menu
-          ._menuItemButtonStyle()
+      let rawMenu = _render(menu, path: path.appending(index: 1))
+      let resolvedBg = rawMenu.props.presentationBackground?.resolved(in: colorScheme)
+      clearPresentationBackground = (resolvedBg?.opacity ?? 1) <= 0
+      if clearPresentationBackground {
+        children.append(rawMenu)
+      } else {
+        let panel = VStack(alignment: .leading, spacing: 2) {
+          menu
+            ._menuItemButtonStyle()
+        }
+        ._menuPopupChrome(shadowOpacity: 0.18)
+        children.append(_render(panel, path: path.appending(index: 1)))
       }
-      ._menuPopupChrome(shadowOpacity: 0.18)
-      children.append(_render(panel, path: path.appending(index: 1)))
     }
     var element = Element(kind: .presentation, children: children)
     element.presentationStyle = .contextMenu

@@ -412,7 +412,16 @@ extension View {
     AnimationValueView(content: self, animation: animation, value: value)
   }
   public func onHover(perform action: @escaping (Bool) -> Void) -> some View {
-    TransformView(content: self) { $0.hoverAction = action }
+    TransformView(content: self) { element in
+      if let previous = element.hoverAction {
+        element.hoverAction = { hovered in
+          previous(hovered)
+          action(hovered)
+        }
+      } else {
+        element.hoverAction = action
+      }
+    }
   }
   public func help(_ text: String) -> some View {
     TransformView(content: self) { $0.props.help = text }

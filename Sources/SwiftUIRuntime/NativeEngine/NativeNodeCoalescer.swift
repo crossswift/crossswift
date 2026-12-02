@@ -517,7 +517,13 @@ enum NativeNodeCoalescer {
         )
 
         let isModal = element.presentationCentered
-        let isPopover = !isModal && element.presentationStyle == .popover && element.presentationPopoverChrome
+        let resolvedPresentationBg = panelEl.props.presentationBackground?.resolved(
+          in: effectiveScheme)
+        let clearPresentationBackground = (resolvedPresentationBg?.opacity ?? 1) <= 0
+        let effectiveStyle: PresentationStyle =
+          clearPresentationBackground && element.presentationStyle == .popover
+          ? .menuPopover : element.presentationStyle
+        let isPopover = !isModal && effectiveStyle == .popover && element.presentationPopoverChrome
         if isPopover {
           let maxPopW = max(180.0, (ctx.rootProposedSize?.width ?? 640.0) - 32.0)
           let maxPopH = max(160.0, (ctx.rootProposedSize?.height ?? 520.0) - 84.0)
@@ -557,7 +563,7 @@ enum NativeNodeCoalescer {
 
         if !isModal {
           panelNode.popupAnchorToken = anchorToken
-          switch element.presentationStyle {
+          switch effectiveStyle {
           case .popover: panelNode.props.popupStyle = 1
           case .menuPopover: panelNode.props.popupStyle = 2
           case .contextMenu: panelNode.props.popupStyle = 3

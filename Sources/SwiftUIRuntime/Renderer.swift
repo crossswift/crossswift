@@ -724,6 +724,24 @@ import Foundation
         chain = hitChain(root, point: point, hover: false, event: event, modifiers: modifiers)
       }
     }
+    if event == 2, let root = tree, !root.popupPresentations.isEmpty {
+      func containsPoint(_ r: Rect, _ p: CGPoint) -> Bool {
+        Double(p.x) >= r.minX && Double(p.x) <= r.maxX
+          && Double(p.y) >= r.minY && Double(p.y) <= r.maxY
+      }
+      for (idx, meta) in root.popupPresentations.enumerated().reversed()
+      where meta.allowsBackgroundInteraction {
+        let hitInsideContent = root.children.contains { child in
+          child.popupPresentationRole == .content
+            && containsPoint(child.frame, point)
+            && isPopupOrDescendant(child.popupPresentationIndex, of: idx, in: root.popupPresentations)
+        }
+        let hitInsideAnchor = meta.parentPresentationIndex == nil && containsPoint(meta.anchorRect, point)
+        if !hitInsideContent && !hitInsideAnchor {
+          meta.dismiss?()
+        }
+      }
+    }
     if event == 2, usesCustomScrollIndicators,
       let scroll = chain.first(where: { $0.kind == .scroll && $0.props.showsScrollIndicators }),
       let content = scroll.children.first,
@@ -1014,12 +1032,26 @@ import Foundation
           node.action?()
           return true
         }
-        return node.children.contains(where: shortcut)
+        return node.children.reversed().contains(where: shortcut)
       }
       if let tree, shortcut(tree) { return true }
     }
     return false
   }
+  private func isPopupOrDescendant(
+    _ index: Int?, of ancestor: Int, in metas: [PopupPresentationMetadata]
+  ) -> Bool {
+    var current = index
+    var guardCount = metas.count
+    while let i = current, guardCount > 0 {
+      if i == ancestor { return true }
+      guard i >= 0, i < metas.count else { return false }
+      current = metas[i].parentPresentationIndex
+      guardCount -= 1
+    }
+    return false
+  }
+
   private func hitChain(
     _ node: Element, point: CGPoint,
     hover: Bool = false, event: Int = 0, modifiers: EventModifiers = []

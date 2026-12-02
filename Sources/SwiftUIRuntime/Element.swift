@@ -272,6 +272,7 @@ public struct NodeProps: Equatable {
   package var animationDisabled = false
   package var animationPass = 0
   public var presentationBackgroundEnabled = false
+  public var presentationBackground: Color? = nil
   public var focusRequested = false
   public var help = ""
   /// Effective visibility. `.hidden()` sets this to false.
@@ -467,6 +468,7 @@ public struct Element {
     var presentationColorScheme: ColorScheme = .light
     var dismissPresentation: (() -> Void)? = nil
     var presentationStyle: PresentationStyle = .modal
+    var presentationAlignment: UnitPoint? = nil
     var presentationID: ObjectIdentifier? = nil
     var popupPresentationIndex: Int? = nil
     var popupPresentationRole: PopupPresentationRole? = nil
@@ -526,6 +528,7 @@ public struct Element {
       presentationColorScheme = other.presentationColorScheme
       dismissPresentation = other.dismissPresentation
       presentationStyle = other.presentationStyle
+      presentationAlignment = other.presentationAlignment
       presentationID = other.presentationID
       popupPresentationIndex = other.popupPresentationIndex
       popupPresentationRole = other.popupPresentationRole
@@ -845,6 +848,13 @@ public struct Element {
       yield &box.presentationStyle
     }
   }
+  package var presentationAlignment: UnitPoint? {
+    get { extras.presentationAlignment }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.presentationAlignment
+    }
+  }
   package var presentationID: ObjectIdentifier? {
     get { extras.presentationID }
     _modify {
@@ -1153,6 +1163,22 @@ extension Element {
     }
     if source.props.fixedWidth { props.fixedWidth = true }
     if source.props.fixedHeight { props.fixedHeight = true }
+    if source.props.presentationBackgroundEnabled {
+      props.presentationBackgroundEnabled = true
+    }
+    if props.presentationBackground == nil, let bg = source.props.presentationBackground {
+      props.presentationBackground = bg
+    }
+    if let outerHover = source.hoverAction {
+      if let innerHover = hoverAction {
+        hoverAction = { hovered in
+          innerHover(hovered)
+          outerHover(hovered)
+        }
+      } else {
+        hoverAction = outerHover
+      }
+    }
     if props.layoutPriority == 0, source.props.layoutPriority != 0 {
       props.layoutPriority = source.props.layoutPriority
     }

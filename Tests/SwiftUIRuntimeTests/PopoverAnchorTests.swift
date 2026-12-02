@@ -273,4 +273,50 @@ struct PopoverAnchorTests {
     #expect(tree.popupPresentations[1].anchorRect.maxX <= 220.5)
     #expect(tree.popupPresentations[1].anchorRect.maxY <= 120.5)
   }
+
+  @Test("Clear presentationBackground removes popover arrow chrome and keeps cascading submenu hoverable")
+  func clearPresentationBackgroundAndCascadingSubmenu() throws {
+    struct CascadingMenuHost: View {
+      @State var outerOpen = true
+      @State var innerOpen = true
+      var body: some View {
+        Button("Menu") { outerOpen = true }
+          .frame(width: 80, height: 28)
+          .popover(isPresented: $outerOpen, arrowEdge: .top) {
+            VStack(spacing: 4) {
+              Button("Submenu") { innerOpen = true }
+                .frame(width: 140, height: 28)
+                .popover(isPresented: $innerOpen, arrowEdge: .leading) {
+                  Text("Leaf").frame(width: 120, height: 28)
+                    .presentationBackground(.clear)
+                }
+            }
+            .frame(width: 160, height: 60)
+            .presentationBackground(.clear)
+          }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(), root: AnyView(CascadingMenuHost()), size: Size(width: 480, height: 300))
+    renderer.mount()
+
+    let tree = try #require(renderer.tree)
+    #expect(tree.popupPresentations.count == 2)
+    #expect(tree.popupPresentations[0].style == .menuPopover)
+    #expect(tree.popupPresentations[0].drawsPopoverChrome == false)
+    #expect(tree.popupPresentations[0].dismissOnAction == false)
+    #expect(tree.popupPresentations[1].style == .menuPopover)
+    #expect(tree.popupPresentations[1].drawsPopoverChrome == false)
+    #expect(tree.popupPresentations[1].parentPresentationIndex == 0)
+
+    // No popover arrow/bubble chrome elements should be emitted.
+    let chromeNodes = tree.children.filter { $0.popupPresentationRole == .chrome }
+    #expect(chromeNodes.isEmpty)
+
+    // Nested submenu backdrop must not cover the parent menu so sibling rows remain hoverable.
+    let innerBackdrop = try #require(
+      tree.children.first { $0.popupPresentationIndex == 1 && $0.popupPresentationRole == .backdrop })
+    #expect(innerBackdrop.frame == .zero)
+  }
 }
