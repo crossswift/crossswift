@@ -192,7 +192,7 @@ let drawingDependencies: [Target.Dependency] = []
 var counterDependencies: [Target.Dependency] = []
 if buildForAndroid {
   targets += [
-    .target(name: "Combine"),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
     .target(name: "CSwiftUIAndroid"),
     .target(name: "SwiftUIAndroid", dependencies: ["SwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin"]),
     .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIAndroid", "Combine"]),
@@ -208,7 +208,7 @@ if buildForAndroid {
 }
 if buildForHarmony {
   targets += [
-    .target(name: "Combine"),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
     .target(
       name: "SwiftUIHarmony",
       dependencies: ["SwiftUIRuntime"],
@@ -229,7 +229,7 @@ if buildForHarmony {
 }
 if buildForWeb {
   targets += [
-    .target(name: "Combine"),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
     .target(name: "OSLog"),
     .target(name: "os", dependencies: ["OSLog"]),
     .target(name: "AppKit", path: "Sources/WebShims/AppKit"),
@@ -362,7 +362,7 @@ if buildDesktopNative {
     .target(name: "UniformTypeIdentifiers"),
     .target(name: "OSLog"),
     .target(name: "os", dependencies: ["OSLog"]),
-    .target(name: "Combine"),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
     .target(name: "CryptoKit", dependencies: winGlueDependencies),
     .target(name: "AppKit", dependencies: ["CrossAppKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "ApplicationServices"]),
     .target(name: "UIKit", dependencies: ["CrossUIKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "QuartzCore"]),

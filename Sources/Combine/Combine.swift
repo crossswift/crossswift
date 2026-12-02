@@ -2,6 +2,11 @@
   import Dispatch
 #endif
 import Foundation
+import SwiftUIRuntime
+
+public typealias ObservableObject = SwiftUIRuntime.ObservableObject
+public typealias Published = SwiftUIRuntime.Published
+public typealias ObservableObjectPublisher = SwiftUIRuntime.ObservableObjectPublisher
 
 // MARK: - Cancellable
 

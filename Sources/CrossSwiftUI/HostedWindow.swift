@@ -206,7 +206,7 @@
       #endif
     }
 
-    func replaceContent<Content: SwiftUIRuntime.View>(title: String, root: Content) {
+    public func replaceContent<Content: SwiftUIRuntime.View>(title: String, root: Content) {
       #if os(Linux)
         gtk4Backend?.setTitle(title)
       #endif
@@ -234,7 +234,7 @@
         return window.isVisible
       }
 
-      func requestClose() {
+      public func requestClose() {
         #if os(Linux)
           if gtk4Backend != nil {
             hide()
@@ -245,7 +245,7 @@
         _ = window.close()
       }
 
-      func containsText(_ text: String) -> Bool {
+      public func containsText(_ text: String) -> Bool {
         func contains(_ node: Element) -> Bool {
           node.props.text == text || node.children.contains(where: contains)
         }
