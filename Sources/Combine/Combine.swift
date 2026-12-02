@@ -145,6 +145,7 @@ extension RunLoop {
   }
 }
 
+#if !os(WASI)
 extension RunLoop: Scheduler {
   public typealias SchedulerTimeType = DispatchQueueSchedulerInterval
 
@@ -176,6 +177,7 @@ extension RunLoop: Scheduler {
     add(timer, forMode: .common)
   }
 }
+#endif
 
 // MARK: - Subscription & Subscriber Protocols
 
@@ -1407,6 +1409,7 @@ extension Publisher where Output: Equatable {
 
 // MARK: - Timer & NotificationCenter Publishers
 
+#if !os(WASI)
 extension Timer {
   public struct TimerPublisher: Publisher {
     public typealias Output = Date
@@ -1479,3 +1482,4 @@ extension NotificationCenter {
     Publisher(center: self, name: name, object: object)
   }
 }
+#endif
