@@ -1395,6 +1395,35 @@ public final class SwiftPMBackend {
     return out
   }
 
+  /// Returns product names whose imports appear only in platform-excluded
+  /// Swift source files (for example `*.macOS.swift` when building for Windows
+  /// or Linux), so Apple-only packages are neither adapted nor linked.
+  private static func prunedProductNames(
+    project: ResolvedXcodeProject,
+    platform: TargetPlatform
+  ) -> Set<String> {
+    var allImported = Set<String>()
+    var activeImported = Set<String>()
+    for target in project.allTargets {
+      for mod in target.importedModules {
+        allImported.insert(mod.replacingOccurrences(of: "-", with: "_"))
+      }
+      let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
+      let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+      for mod in analysis.unconditionalImports.union(analysis.conditionalImports) {
+        activeImported.insert(mod.replacingOccurrences(of: "-", with: "_"))
+      }
+    }
+    var pruned = Set<String>()
+    for prod in project.productDependencies {
+      let normalized = prod.productName.replacingOccurrences(of: "-", with: "_")
+      if allImported.contains(normalized) && !activeImported.contains(normalized) {
+        pruned.insert(prod.productName)
+      }
+    }
+    return pruned
+  }
+
   private func prepareAdaptedPackages(
     project: ResolvedXcodeProject,
     platform: TargetPlatform,
@@ -1413,7 +1442,13 @@ public final class SwiftPMBackend {
       ? nil
       : PackageDependencyAdapter.ConsumerReferences.scan(project: project)
 
-    var remotesToAdapt = project.remotePackages
+    let prunedProducts = Self.prunedProductNames(project: project, platform: platform)
+    var remotesToAdapt = project.remotePackages.filter { remote in
+      let pkgProducts = project.productDependencies.filter {
+        $0.packageName?.caseInsensitiveCompare(remote.packageName) == .orderedSame
+      }
+      return pkgProducts.isEmpty || pkgProducts.contains { !prunedProducts.contains($0.productName) }
+    }
     if !project.localPackages.isEmpty {
       let pins = XcodeProjectLoader.loadPackageResolvedPins(
         projectURL: project.projectURL,
@@ -1475,6 +1510,12 @@ public final class SwiftPMBackend {
 
     let normalizedNativeAPI = nativeAPISwiftRoot?.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
     for local in project.localPackages {
+      let pkgProducts = project.productDependencies.filter {
+        $0.packageName?.caseInsensitiveCompare(local.name) == .orderedSame
+      }
+      if !pkgProducts.isEmpty && pkgProducts.allSatisfy({ prunedProducts.contains($0.productName) }) {
+        continue
+      }
       if let normalizedNativeAPI,
          local.path.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() == normalizedNativeAPI
       {
@@ -1535,7 +1576,14 @@ public final class SwiftPMBackend {
       }
     }
 
+    let prunedProducts = Self.prunedProductNames(project: project, platform: platform)
     for local in project.localPackages {
+      let pkgProducts = project.productDependencies.filter {
+        $0.packageName?.caseInsensitiveCompare(local.name) == .orderedSame
+      }
+      if !pkgProducts.isEmpty && pkgProducts.allSatisfy({ prunedProducts.contains($0.productName) }) {
+        continue
+      }
       let localURL = adaptedLocalPackages[local.id] ?? local.path
       let localIdentity = localURL.lastPathComponent.lowercased()
       if seenPackageIdentities.insert(localIdentity).inserted {
@@ -1544,6 +1592,12 @@ public final class SwiftPMBackend {
     }
 
     for remote in project.remotePackages {
+      let pkgProducts = project.productDependencies.filter {
+        $0.packageName?.caseInsensitiveCompare(remote.packageName) == .orderedSame
+      }
+      if !pkgProducts.isEmpty && pkgProducts.allSatisfy({ prunedProducts.contains($0.productName) }) {
+        continue
+      }
       if let adaptedURL = adaptedRemotePackages[remote.id] {
         let adaptedIdentity = adaptedURL.lastPathComponent.lowercased()
         if seenPackageIdentities.insert(adaptedIdentity).inserted {
@@ -1647,6 +1701,7 @@ public final class SwiftPMBackend {
       }
 
       for prod in project.productDependencies where prod.targetName == target.name {
+        if prunedProducts.contains(prod.productName) { continue }
         if let pkgName = prod.packageName?.lowercased() {
           if let localId = localIdentityByPkgName[pkgName] {
             addDep(".product(name: \(swiftStringLiteral(prod.productName)), package: \(swiftStringLiteral(localId)))")
