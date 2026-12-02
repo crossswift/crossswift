@@ -1420,6 +1420,11 @@ public final class SwiftPMBackend {
       if allImported.contains(normalized) && !activeImported.contains(normalized) {
         pruned.insert(prod.productName)
       }
+      if (platform == .wasm || platform == .android)
+        && (normalized == "NativeAPI" || normalized == "CNativeAPI")
+      {
+        pruned.insert(prod.productName)
+      }
     }
     return pruned
   }
@@ -1472,6 +1477,12 @@ public final class SwiftPMBackend {
 
     var remoteOverrides: [String: URL] = [:]
     for remote in remotesToAdapt {
+      if platform == .wasm
+        && (remote.packageName.caseInsensitiveCompare("JavaScriptKit") == .orderedSame
+          || remote.repositoryURL.lowercased().contains("javascriptkit"))
+      {
+        continue
+      }
       let checkoutDir: URL
       do {
         checkoutDir = try PackageDependencyAdapter.checkoutRemotePackage(
@@ -1605,6 +1616,12 @@ public final class SwiftPMBackend {
         }
         continue
       }
+      let urlLast = remote.repositoryURL
+        .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        .split(separator: "/").last.map(String.init) ?? remote.packageName
+      let remoteIdentity = (urlLast.hasSuffix(".git") ? String(urlLast.dropLast(4)) : urlLast)
+        .lowercased()
+      guard seenPackageIdentities.insert(remoteIdentity).inserted else { continue }
       let reqExpr: String
       if let pinnedVersion = remote.pinnedVersion, !pinnedVersion.isEmpty {
         reqExpr = "exact: \(swiftStringLiteral(pinnedVersion))"
