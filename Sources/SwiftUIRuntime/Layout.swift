@@ -964,7 +964,10 @@ public struct LayoutEngine {
   private func fillsUncached(_ e: Element, horizontal: Bool) -> Bool {
     let p = e.props
     if p.hasAspectConstraint { return false }
-    if horizontal ? p.frameWidth != nil || p.fixedWidth : p.frameHeight != nil || p.fixedHeight {
+    if horizontal
+      ? p.frameWidth != nil || p.fixedWidth || (p.maxWidth?.isFinite == true)
+      : p.frameHeight != nil || p.fixedHeight || (p.maxHeight?.isFinite == true)
+    {
       return false
     }
     if horizontal ? p.fillWidth : p.fillHeight { return true }
