@@ -120,6 +120,7 @@ public final class SwiftPMBackend {
         platform: platform,
         buildRoot: buildRoot,
         crossSwiftRoot: crossSwiftRoot,
+        nativeAPISwiftRoot: nativeAPISwiftRoot,
         quiet: options.quiet
       )
       var dependencyRoots: [URL] = []
@@ -197,6 +198,7 @@ public final class SwiftPMBackend {
       platform: platform,
       buildRoot: buildRoot,
       crossSwiftRoot: crossSwiftRoot,
+      nativeAPISwiftRoot: nativeAPISwiftRoot,
       quiet: options.quiet
     )
 
@@ -1398,6 +1400,7 @@ public final class SwiftPMBackend {
     platform: TargetPlatform,
     buildRoot: URL,
     crossSwiftRoot: URL,
+    nativeAPISwiftRoot: URL? = nil,
     quiet: Bool = false
   ) throws -> (remote: [String: URL], local: [String: URL]) {
     var adaptedRemote: [String: URL] = [:]
@@ -1470,7 +1473,14 @@ public final class SwiftPMBackend {
       }
     }
 
+    let normalizedNativeAPI = nativeAPISwiftRoot?.resolvingSymlinksInPath().standardizedFileURL.path.lowercased()
     for local in project.localPackages {
+      if let normalizedNativeAPI,
+         local.path.resolvingSymlinksInPath().standardizedFileURL.path.lowercased() == normalizedNativeAPI
+      {
+        // NativeAPI is already cross-platform and added directly via `nativeAPISwiftRoot`.
+        continue
+      }
       let slug = ProcessRunner.sanitizedSlug(local.name)
       let outputDir = stagingRoot.appendingPathComponent(slug.isEmpty ? local.id : slug)
       if let adaptedURL = try PackageDependencyAdapter.adaptCheckoutIfNeeded(
