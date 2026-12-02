@@ -1415,6 +1415,16 @@ public final class SwiftPMBackend {
       }
     }
     var pruned = Set<String>()
+    for target in project.allTargets {
+      if let raw = target.buildSettings["CROSS_SWIFT_EXCLUDE_PRODUCTS"], !raw.isEmpty {
+        for item in raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }) {
+          let name = item.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !name.isEmpty {
+            pruned.insert(name)
+          }
+        }
+      }
+    }
     for prod in project.productDependencies {
       let normalized = prod.productName.replacingOccurrences(of: "-", with: "_")
       if allImported.contains(normalized) && !activeImported.contains(normalized) {
