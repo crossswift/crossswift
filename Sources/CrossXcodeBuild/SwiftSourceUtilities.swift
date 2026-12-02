@@ -3,6 +3,38 @@ import Foundation
 /// Shared Swift source and `Package.swift` manifest scanning utilities used by
 /// project loaders, dependency adapters, and platform builders.
 public enum SwiftSourceUtilities {
+  /// Filters Swift sources by conventional platform filename suffixes
+  /// (`*.macOS.swift`, `*.Windows.swift`, `*.Linux.swift`, `*.Wasm.swift`,
+  /// `*.Harmony.swift`, `*.Android.swift`). Files without a recognized
+  /// platform suffix are always included.
+  public static func filterSources(_ sources: [URL], for platform: TargetPlatform) -> [URL] {
+    sources.filter { shouldIncludeSource($0, for: platform) }
+  }
+
+  public static func shouldIncludeSource(_ url: URL, for platform: TargetPlatform) -> Bool {
+    let lower = url.lastPathComponent.lowercased()
+    guard lower.hasSuffix(".swift") else { return true }
+    let stem = String(lower.dropLast(".swift".count))
+    guard let dot = stem.lastIndex(of: ".") else { return true }
+    let tag = String(stem[stem.index(after: dot)...])
+    switch tag {
+    case "macos", "darwin", "ios":
+      return false
+    case "windows", "win32":
+      return platform == .windows
+    case "linux":
+      return platform == .linux
+    case "wasm", "wasi", "web":
+      return platform == .wasm
+    case "harmony", "harmonyos", "ohos":
+      return platform == .harmonyos
+    case "android":
+      return platform == .android
+    default:
+      return true
+    }
+  }
+
   private static let mainAppRegex = try? NSRegularExpression(
     pattern: "@main\\s+(?:(?:public|internal|private|fileprivate|final|@MainActor)\\s+)*(?:struct|class|enum)\\s+([A-Za-z_][A-Za-z0-9_]*)",
     options: [.dotMatchesLineSeparators]

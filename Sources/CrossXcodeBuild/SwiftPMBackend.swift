@@ -982,7 +982,7 @@ public final class SwiftPMBackend {
       }
 
       try copySourceList(
-        target.swiftSources,
+        SwiftSourceUtilities.filterSources(target.swiftSources, for: platform),
         into: targetDir,
         destPrefix: target.name,
         preprocessSwift: shouldPreprocessSwift
