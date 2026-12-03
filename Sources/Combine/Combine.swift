@@ -1483,3 +1483,16 @@ extension NotificationCenter {
   }
 }
 #endif
+
+extension SwiftUIRuntime.Published.Publisher: Combine.Publisher {
+  public typealias Output = Value
+  public typealias Failure = Never
+
+  public func sink(
+    receiveCompletion: @escaping (Subscribers.Completion<Never>) -> Void,
+    receiveValue: @escaping (Value) -> Void
+  ) -> AnyCancellable {
+    let cancel = _subscribe(receiveValue)
+    return AnyCancellable(cancel)
+  }
+}
