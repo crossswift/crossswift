@@ -314,7 +314,23 @@ extension View {
   }
   public func ignoresSafeArea(_ regions: SafeAreaRegions = .all, edges: Edge.Set = .all)
     -> some View
-  { self }  // desktop content has no safe-area insets
+  {
+    let resolved = regions.isEmpty ? [] : edges
+    return TransformView(content: self) { $0.props.ignoredSafeAreaEdges.formUnion(resolved) }
+  }
+  public func statusBarHidden(_ hidden: Bool = true) -> some View {
+    TransformView(content: self) { $0.props.statusBarHidden = hidden }
+  }
+  public func _semanticNativeSurface(token: Int, active: Bool, revision: Int) -> some View {
+    TransformView(content: self) {
+      $0.props.semanticControl = SemanticControl(
+        kind: "nativeSurface",
+        boolValue: active,
+        stepValue: Double(revision),
+        intValue: token
+      )
+    }
+  }
   public func transition(_ transition: AnyTransition) -> some View {
     TransformView(content: self) { $0.props.transition = transition }
   }
@@ -323,7 +339,9 @@ extension View {
 public struct SafeAreaRegions: OptionSet {
   public let rawValue: Int
   public init(rawValue: Int) { self.rawValue = rawValue }
-  public static let all = Self(rawValue: 1)
+  public static let container = Self(rawValue: 1 << 0)
+  public static let keyboard = Self(rawValue: 1 << 1)
+  public static let all: Self = [.container, .keyboard]
 }
 extension Animation {
   public static func linear(duration: Double) -> Self {

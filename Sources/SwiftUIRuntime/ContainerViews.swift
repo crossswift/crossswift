@@ -980,7 +980,7 @@ public enum CoordinateSpace: CoordinateSpaceProtocol, Equatable {
 public struct GeometryProxy {
   let snapshot: GeometrySnapshot
   public var size: CGSize { snapshot.rect.size }
-  public var safeAreaInsets: EdgeInsets { .zero }
+  public var safeAreaInsets: EdgeInsets { snapshot.safeAreaInsets }
   public func frame(in space: CoordinateSpace) -> CGRect {
     switch space {
     case .local: return CGRect(origin: .zero, size: size)

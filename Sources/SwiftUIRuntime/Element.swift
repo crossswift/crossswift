@@ -301,6 +301,8 @@ public struct NodeProps: Equatable {
   public var spacerMinLength: Double = 0
   /// Optional semantic control metadata used by native platform hosts (e.g. Android Compose).
   public var semanticControl: SemanticControl? = nil
+  public var ignoredSafeAreaEdges: Edge.Set = []
+  public var statusBarHidden: Bool? = nil
   public var isLazyPlaceholder: Bool = false
   /// True when a `.shape` element is a standard box primitive (`Rectangle`, `RoundedRectangle`,
   /// `Capsule`, `Circle`) that native engines can draw directly as a styled box/border without
@@ -348,6 +350,8 @@ public struct NodeProps: Equatable {
     rhs.colorSchemeOverride = nil
     lhs.semanticControl = nil
     rhs.semanticControl = nil
+    lhs.statusBarHidden = nil
+    rhs.statusBarHidden = nil
     lhs.transition = nil
     rhs.transition = nil
     return lhs == rhs

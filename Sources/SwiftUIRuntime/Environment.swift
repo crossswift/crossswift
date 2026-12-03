@@ -74,6 +74,7 @@ public struct EnvironmentValues {
   public var font: Font? = nil
   public var fontResolutionContext: Font.Context { Font.Context() }
   public var accessibilityReduceMotion = false
+  public var safeAreaInsets: EdgeInsets = .zero
 
   package weak var hoverPaintHost: (any HoverPaintHost)?
   /// Internal plumbing from `List(selection:)` to `ForEach` virtual rows; tracked

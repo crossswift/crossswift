@@ -105,13 +105,17 @@ public struct LayoutEngine {
     let mountedGeometryChildren: [Int: Element]
     let renderPass: Int
     let now: TimeInterval
+    let viewportSize: Size
+    var activeSafeAreaInsets: EdgeInsets
     init(
       prunes: Bool,
       animator: LayoutAnimator? = nil,
       evaluations: EvaluationGraph? = nil,
       mountedGeometryChildren: [Int: Element] = [:],
       renderPass: Int = 0,
-      now: TimeInterval = 0
+      now: TimeInterval = 0,
+      viewportSize: Size = .zero,
+      safeAreaInsets: EdgeInsets = .zero
     ) {
       self.prunes = prunes
       self.animator = animator
@@ -119,6 +123,8 @@ public struct LayoutEngine {
       self.mountedGeometryChildren = mountedGeometryChildren
       self.renderPass = renderPass
       self.now = now
+      self.viewportSize = viewportSize
+      self.activeSafeAreaInsets = safeAreaInsets
     }
     struct Key: Hashable {
       let id: Int
@@ -181,6 +187,7 @@ public struct LayoutEngine {
   func layout(
     root: inout Element,
     in size: Size,
+    safeAreaInsets: EdgeInsets = .zero,
     animator: LayoutAnimator?,
     evaluations: EvaluationGraph? = nil,
     mountedGeometryChildren: [Int: Element] = [:],
@@ -198,12 +205,14 @@ public struct LayoutEngine {
       evaluations: evaluations,
       mountedGeometryChildren: mountedGeometryChildren,
       renderPass: renderPass,
-      now: now)
+      now: now,
+      viewportSize: size,
+      safeAreaInsets: safeAreaInsets)
     var started = Date.timeIntervalSinceReferenceDate
     _ = engine.identify(&root, previousGeometry: previous)
     cache.timings["identify"] = (Date.timeIntervalSinceReferenceDate - started) * 1000
     started = Date.timeIntervalSinceReferenceDate
-    engine.layoutRoot(root: &root, in: size)
+    engine.layoutRoot(root: &root, in: size, safeAreaInsets: safeAreaInsets)
     cache.timings["place"] = (Date.timeIntervalSinceReferenceDate - started) * 1000
     cache.timings["geometry"] = engine.pass?.geometryMilliseconds ?? 0
     started = Date.timeIntervalSinceReferenceDate
@@ -424,16 +433,49 @@ public struct LayoutEngine {
       && a.intrinsicImageWidth == b.intrinsicImageWidth
       && a.intrinsicImageHeight == b.intrinsicImageHeight
   }
-  private func layoutRoot(root: inout Element, in size: Size) {
-    let natural = measure(root, ProposedViewSize(width: size.width, height: size.height))
+  private func layoutRoot(root: inout Element, in size: Size, safeAreaInsets: EdgeInsets = .zero) {
+    let safeW = max(0, size.width - safeAreaInsets.leading - safeAreaInsets.trailing)
+    let safeH = max(0, size.height - safeAreaInsets.top - safeAreaInsets.bottom)
+    let safeSize = Size(width: safeW, height: safeH)
+    let natural = measure(root, ProposedViewSize(width: safeSize.width, height: safeSize.height))
     let extent =
       root.isContainer
-      ? size : Size(width: min(natural.width, size.width), height: min(natural.height, size.height))
+      ? safeSize : Size(width: min(natural.width, safeSize.width), height: min(natural.height, safeSize.height))
     place(
       &root,
       in: Rect(
-        x: 0, y: 0, width: root.props.frameWidth ?? extent.width,
+        x: safeAreaInsets.leading, y: safeAreaInsets.top,
+        width: root.props.frameWidth ?? extent.width,
         height: root.props.frameHeight ?? extent.height))
+  }
+  private func expandSafeArea(in base: Rect, edges: Edge.Set) -> (Rect, EdgeInsets) {
+    guard let pass, !edges.isEmpty, pass.activeSafeAreaInsets != .zero else {
+      return (base, pass?.activeSafeAreaInsets ?? .zero)
+    }
+    let vp = pass.viewportSize
+    let cur = pass.activeSafeAreaInsets
+    var minX = base.minX
+    var minY = base.minY
+    var maxX = base.maxX
+    var maxY = base.maxY
+    var next = cur
+    if edges.contains(.leading), cur.leading > 0, abs(minX - cur.leading) < 1.0 {
+      minX = 0
+      next.leading = 0
+    }
+    if edges.contains(.top), cur.top > 0, abs(minY - cur.top) < 1.0 {
+      minY = 0
+      next.top = 0
+    }
+    if edges.contains(.trailing), cur.trailing > 0, abs(maxX - (vp.width - cur.trailing)) < 1.0 {
+      maxX = vp.width
+      next.trailing = 0
+    }
+    if edges.contains(.bottom), cur.bottom > 0, abs(maxY - (vp.height - cur.bottom)) < 1.0 {
+      maxY = vp.height
+      next.bottom = 0
+    }
+    return (Rect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY)), next)
   }
   private func textSize(_ text: String, _ font: Font?) -> Size {
     let key = TextMetricKey(text: text, font: font)
@@ -1095,7 +1137,11 @@ public struct LayoutEngine {
       y: rect.minY + dy + vAdjust,
       width: size.width, height: size.height)
   }
-  private func place(_ e: inout Element, in offered: Rect) {
+  private func place(_ e: inout Element, in baseOffered: Rect) {
+    let savedSafeArea = pass?.activeSafeAreaInsets ?? .zero
+    let (offered, nextSafeArea) = expandSafeArea(in: baseOffered, edges: e.props.ignoredSafeAreaEdges)
+    pass?.activeSafeAreaInsets = nextSafeArea
+    defer { pass?.activeSafeAreaInsets = savedSafeArea }
     if e.reusesLayout {
       let origin = Point(x: offered.minX + e.props.offsetX, y: offered.minY + e.props.offsetY)
       let stationary = origin == e.frame.origin && e.layoutContext == GeometryContext.current
@@ -1239,10 +1285,14 @@ public struct LayoutEngine {
     case .zStack:
       for i in e.children.indices {
         let child = e.children[i]
+        let savedChildSafe = pass?.activeSafeAreaInsets ?? .zero
+        let (childBounds, nextChildSafe) = expandSafeArea(in: rect, edges: child.props.ignoredSafeAreaEdges)
+        pass?.activeSafeAreaInsets = nextChildSafe
+        let fitted = fit(child, in: childBounds.size)
         place(
           &e.children[i],
-          in: aligned(
-            fit(child, in: rect.size), in: rect, alignment: e.props.alignment, child: child))
+          in: aligned(fitted, in: childBounds, alignment: e.props.alignment, child: child))
+        pass?.activeSafeAreaInsets = savedChildSafe
       }
     case .geometry:
       if let builder = e.geometryBuilder {
@@ -1252,7 +1302,8 @@ public struct LayoutEngine {
         let cgRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
         let snapshot = GeometrySnapshot(
           rect: cgRect,
-          namedOrigins: GeometryContext.current)
+          namedOrigins: GeometryContext.current,
+          safeAreaInsets: pass?.activeSafeAreaInsets ?? .zero)
         snapshot.capture {
           let started = Date.timeIntervalSinceReferenceDate
           var child: Element

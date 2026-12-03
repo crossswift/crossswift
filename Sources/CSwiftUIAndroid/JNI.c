@@ -1,7 +1,38 @@
 #include "CSwiftUIAndroid.h"
 
 #include <pthread.h>
+#include <stdint.h>
 #include <stdlib.h>
+#include <unistd.h>
+
+#if defined(__ANDROID__)
+#include <android/looper.h>
+#include <android/native_window_jni.h>
+
+extern int _dispatch_get_main_queue_handle_4CF(void);
+extern void _dispatch_main_queue_callback_4CF(void *msg);
+
+static pthread_once_t g_main_queue_looper_once = PTHREAD_ONCE_INIT;
+
+static int swiftui_android_main_queue_looper_cb(int fd, int events, void *data) {
+  (void)events;
+  (void)data;
+  uint64_t val = 0;
+  while (read(fd, &val, sizeof(val)) > 0) {
+  }
+  _dispatch_main_queue_callback_4CF(NULL);
+  return 1;
+}
+
+static void swiftui_android_install_main_queue_looper_once(void) {
+  ALooper *looper = ALooper_forThread();
+  int fd = _dispatch_get_main_queue_handle_4CF();
+  if (!looper || fd < 0) return;
+  ALooper_addFd(
+      looper, fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT,
+      swiftui_android_main_queue_looper_cb, NULL);
+}
+#endif
 
 struct SwiftUIAndroidBridge {
   pthread_mutex_t lock;
@@ -9,11 +40,16 @@ struct SwiftUIAndroidBridge {
   jobject hostGlobalRef;
   jmethodID scheduleAsyncRenderMethod;
   jmethodID openURLMethod;
+  jmethodID setOrientationMethod;
+  jmethodID setSystemBarsHiddenMethod;
   bool alive;
 };
 
 SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
   if (!env || !host) return NULL;
+#if defined(__ANDROID__)
+  pthread_once(&g_main_queue_looper_once, swiftui_android_install_main_queue_looper_once);
+#endif
   JavaVM *vm = NULL;
   if ((*env)->GetJavaVM(env, &vm) != JNI_OK || !vm) return NULL;
 
@@ -23,6 +59,8 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
   jclass hostClass = (*env)->GetObjectClass(env, host);
   jmethodID scheduleMethod = NULL;
   jmethodID openURLMethod = NULL;
+  jmethodID setOrientationMethod = NULL;
+  jmethodID setSystemBarsHiddenMethod = NULL;
   if (hostClass) {
     scheduleMethod = (*env)->GetMethodID(env, hostClass, "scheduleAsyncRender", "()V");
     if ((*env)->ExceptionCheck(env)) {
@@ -33,6 +71,16 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
     if ((*env)->ExceptionCheck(env)) {
       (*env)->ExceptionClear(env);
       openURLMethod = NULL;
+    }
+    setOrientationMethod = (*env)->GetMethodID(env, hostClass, "setOrientation", "(I)V");
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+      setOrientationMethod = NULL;
+    }
+    setSystemBarsHiddenMethod = (*env)->GetMethodID(env, hostClass, "setSystemBarsHidden", "(Z)V");
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+      setSystemBarsHiddenMethod = NULL;
     }
     (*env)->DeleteLocalRef(env, hostClass);
   }
@@ -47,6 +95,8 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
   bridge->hostGlobalRef = globalHost;
   bridge->scheduleAsyncRenderMethod = scheduleMethod;
   bridge->openURLMethod = openURLMethod;
+  bridge->setOrientationMethod = setOrientationMethod;
+  bridge->setSystemBarsHiddenMethod = setSystemBarsHiddenMethod;
   bridge->alive = true;
   return bridge;
 }
@@ -59,6 +109,8 @@ void swiftui_android_bridge_destroy(JNIEnv *env, SwiftUIAndroidBridge *bridge) {
   bridge->hostGlobalRef = NULL;
   bridge->scheduleAsyncRenderMethod = NULL;
   bridge->openURLMethod = NULL;
+  bridge->setOrientationMethod = NULL;
+  bridge->setSystemBarsHiddenMethod = NULL;
   pthread_mutex_unlock(&bridge->lock);
 
   if (env && ref) {
@@ -135,4 +187,66 @@ void swiftui_android_bridge_open_url(SwiftUIAndroidBridge *bridge, const char *u
     }
   }
   pthread_mutex_unlock(&bridge->lock);
+}
+
+void swiftui_android_bridge_set_orientation(SwiftUIAndroidBridge *bridge, jint mode) {
+  if (!bridge) return;
+  pthread_mutex_lock(&bridge->lock);
+  if (!bridge->alive || !bridge->vm || !bridge->hostGlobalRef || !bridge->setOrientationMethod) {
+    pthread_mutex_unlock(&bridge->lock);
+    return;
+  }
+  JavaVM *vm = bridge->vm;
+  jobject host = bridge->hostGlobalRef;
+  jmethodID method = bridge->setOrientationMethod;
+
+  JNIEnv *env = NULL;
+  bool didAttach = false;
+  if (attach_env(vm, &env, &didAttach)) {
+    (*env)->CallVoidMethod(env, host, method, mode);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+    }
+    if (didAttach) {
+      (*vm)->DetachCurrentThread(vm);
+    }
+  }
+  pthread_mutex_unlock(&bridge->lock);
+}
+
+void swiftui_android_bridge_set_system_bars_hidden(SwiftUIAndroidBridge *bridge, jboolean hidden) {
+  if (!bridge) return;
+  pthread_mutex_lock(&bridge->lock);
+  if (!bridge->alive || !bridge->vm || !bridge->hostGlobalRef || !bridge->setSystemBarsHiddenMethod) {
+    pthread_mutex_unlock(&bridge->lock);
+    return;
+  }
+  JavaVM *vm = bridge->vm;
+  jobject host = bridge->hostGlobalRef;
+  jmethodID method = bridge->setSystemBarsHiddenMethod;
+
+  JNIEnv *env = NULL;
+  bool didAttach = false;
+  if (attach_env(vm, &env, &didAttach)) {
+    (*env)->CallVoidMethod(env, host, method, hidden);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+    }
+    if (didAttach) {
+      (*vm)->DetachCurrentThread(vm);
+    }
+  }
+  pthread_mutex_unlock(&bridge->lock);
+}
+
+uint64_t swiftui_android_window_from_surface(JNIEnv *env, jobject surface) {
+#if defined(__ANDROID__)
+  if (!env || !surface) return 0;
+  ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+  return (uint64_t)(uintptr_t)win;
+#else
+  (void)env;
+  (void)surface;
+  return 0;
+#endif
 }

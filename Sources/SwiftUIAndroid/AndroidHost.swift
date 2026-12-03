@@ -4,6 +4,14 @@ import SwiftUIRuntime
 
 private func encodeARGB(_ color: Color) -> UInt32 { color.argb }
 
+private func finiteDouble(_ value: Double, fallback: Double = 0) -> Double {
+  value.isFinite ? value : fallback
+}
+
+private func finiteArray(_ values: [Double]) -> [Double] {
+  values.map { finiteDouble($0) }
+}
+
 private struct EncodedVectorLayer: Equatable, Encodable {
   let commands: [Double]
   let fill: UInt32?
@@ -191,7 +199,8 @@ private struct RenderNode: Equatable, Encodable {
     inheritedEnabled: Bool = true,
     kindOverride: String? = nil,
     contentWidth: Double = 0,
-    contentHeight: Double = 0
+    contentHeight: Double = 0,
+    stripEffects: Bool = false
   ) {
     let props = element.props
     let font = props.font ?? .body
@@ -298,37 +307,46 @@ private struct RenderNode: Equatable, Encodable {
     secure = props.secure
     multiline = props.multiline
     imagePath = resolvedImagePath
-    vectorBounds = resolvedVectorBounds
-    vectorLayers = resolvedVectorLayers
-    x = element.frame.minX - originX
-    y = element.frame.minY - originY
-    width = element.frame.width
-    height = element.frame.height
-    (fontSize, fontFamily, fontWeight) = (font.size, font.family, Int(font.weight.value))
+    vectorBounds = resolvedVectorBounds.map(finiteArray)
+    vectorLayers = resolvedVectorLayers?.map { layer in
+      EncodedVectorLayer(
+        commands: finiteArray(layer.commands),
+        fill: layer.fill,
+        stroke: layer.stroke,
+        strokeWidth: finiteDouble(layer.strokeWidth)
+      )
+    }
+    x = finiteDouble(element.frame.minX - originX)
+    y = finiteDouble(element.frame.minY - originY)
+    width = finiteDouble(element.frame.width)
+    height = finiteDouble(element.frame.height)
+    (fontSize, fontFamily, fontWeight) = (finiteDouble(font.size, fallback: 14), font.family, Int(font.weight.value))
     switch props.textAlignment {
     case .leading: alignment = "leading"
     case .center: alignment = "center"
     case .trailing: alignment = "trailing"
     }
-    lineSpacing = props.lineSpacing
+    lineSpacing = finiteDouble(props.lineSpacing)
     lineLimit = props.lineLimit
     enabled = inheritedEnabled && props.enabled && props.hitTesting
-    opacity = props.opacity
-    blurRadius = props.blurRadius
-    rotation = props.rotation
-    scaleX = props.scaleX
-    scaleY = props.scaleY
+    opacity = stripEffects ? 1 : finiteDouble(props.opacity, fallback: 1)
+    blurRadius = stripEffects ? 0 : finiteDouble(props.blurRadius)
+    rotation = stripEffects ? 0 : finiteDouble(props.rotation)
+    scaleX = stripEffects ? 1 : finiteDouble(props.scaleX, fallback: 1)
+    scaleY = stripEffects ? 1 : finiteDouble(props.scaleY, fallback: 1)
     if let clipBuilder = element.clipPathBuilder {
-      let cmds = clipBuilder(CGRect(x: 0, y: 0, width: element.frame.width, height: element.frame.height)).commands
+      let cmds = finiteArray(
+        clipBuilder(CGRect(x: 0, y: 0, width: element.frame.width, height: element.frame.height)).commands
+      )
       clipCommands = cmds.isEmpty ? nil : cmds
     } else {
       clipCommands = nil
     }
     if let firstShadow = props.shadows.first, firstShadow.color.opacity > 0 {
       shadowColor = encodeARGB(firstShadow.color)
-      shadowRadius = firstShadow.radius
-      shadowX = firstShadow.x
-      shadowY = firstShadow.y
+      shadowRadius = finiteDouble(firstShadow.radius)
+      shadowX = finiteDouble(firstShadow.x)
+      shadowY = finiteDouble(firstShadow.y)
     } else {
       shadowColor = nil
       shadowRadius = 0
@@ -338,32 +356,42 @@ private struct RenderNode: Equatable, Encodable {
     foreground = props.foreground.map(encodeARGB)
     background = props.background.map(encodeARGB)
     borderColor = props.borderWidth > 0 ? encodeARGB(props.borderColor) : nil
-    borderWidth = props.borderWidth
-    cornerRadius = props.cornerRadius
-    accessibilityLabel = props.accessibilityLabel
+    borderWidth = finiteDouble(props.borderWidth)
+    let clampedCorner = max(0, min(props.cornerRadius, element.frame.width / 2, element.frame.height / 2))
+    cornerRadius = finiteDouble(clampedCorner)
+    if !props.accessibilityLabel.isEmpty || props.accessibilityHidden || resolvedKind != "hitArea" {
+      accessibilityLabel = props.accessibilityLabel
+    } else {
+      accessibilityLabel = Self.inferredAccessibilityLabel(from: element)
+    }
     accessibilityHidden = props.accessibilityHidden
     draggable = element.handlesPointerInput && kindOverride == "dragArea"
 
     scrollVertical = resolvedKind == "scroll" && props.scrollAxes.contains(.vertical)
     scrollHorizontal = resolvedKind == "scroll" && props.scrollAxes.contains(.horizontal)
-    scrollOffsetX = resolvedKind == "scroll" ? props.scrollOffset.x : 0
-    scrollOffsetY = resolvedKind == "scroll" ? props.scrollOffset.y : 0
-    self.contentWidth = contentWidth
-    self.contentHeight = contentHeight
+    scrollOffsetX = resolvedKind == "scroll" ? finiteDouble(props.scrollOffset.x) : 0
+    scrollOffsetY = resolvedKind == "scroll" ? finiteDouble(props.scrollOffset.y) : 0
+    self.contentWidth = finiteDouble(contentWidth)
+    self.contentHeight = finiteDouble(contentHeight)
 
     gradientKind = resolvedGradKind
     gradientColors = resolvedGradColors
-    gradientStops = resolvedGradStops
-    gradientStartX = gSX
-    gradientStartY = gSY
-    gradientEndX = gEX
-    gradientEndY = gEY
+    gradientStops = resolvedGradStops.map(finiteArray)
+    gradientStartX = finiteDouble(gSX)
+    gradientStartY = finiteDouble(gSY)
+    gradientEndX = finiteDouble(gEX)
+    gradientEndY = finiteDouble(gEY, fallback: 1)
 
     boolValue = sem?.boolValue ?? false
-    doubleValue = sem?.doubleValue ?? 0
-    minValue = sem?.minValue ?? 0
-    maxValue = sem?.maxValue ?? 1
-    stepValue = sem?.stepValue ?? 0
+    doubleValue = finiteDouble(sem?.doubleValue ?? 0)
+    if resolvedKind == "dragArea" {
+      minValue = finiteDouble(element.frame.minX)
+      maxValue = finiteDouble(element.frame.minY)
+    } else {
+      minValue = finiteDouble(sem?.minValue ?? 0)
+      maxValue = finiteDouble(sem?.maxValue ?? 1, fallback: 1)
+    }
+    stepValue = finiteDouble(sem?.stepValue ?? 0)
     intValue = sem?.intValue ?? 0
     items = sem.flatMap { $0.items.isEmpty ? nil : $0.items }
     itemIcons = sem.flatMap { $0.itemIcons.isEmpty ? nil : $0.itemIcons }
@@ -382,6 +410,30 @@ private struct RenderNode: Equatable, Encodable {
         : s.alertActions.map { EncodedAlertAction(title: $0.title, role: $0.role, enabled: $0.enabled) }
     }
   }
+
+  private static func inferredAccessibilityLabel(from root: Element) -> String {
+    var parts: [String] = []
+    func visit(_ el: Element) {
+      guard el.props.visible, !el.props.accessibilityHidden else { return }
+      if !el.props.accessibilityLabel.isEmpty {
+        parts.append(el.props.accessibilityLabel)
+        return
+      }
+      if el.kind == .text || el.kind == .button {
+        let raw = (el.props.renderedText ?? el.props.text).trimmingCharacters(in: .whitespacesAndNewlines)
+        if !raw.isEmpty {
+          parts.append(raw)
+        }
+      }
+      for child in el.children {
+        visit(child)
+      }
+    }
+    for child in root.children {
+      visit(child)
+    }
+    return parts.joined(separator: " ")
+  }
 }
 
 private final class AndroidBackend: RenderBackend {
@@ -391,6 +443,7 @@ private final class AndroidBackend: RenderBackend {
   let needsRenderCommands = false
   private(set) var rootOrder: [String] = []
   private(set) var items: [SnapshotTreeItem<String, RenderNode>] = []
+  private(set) var resolvedStatusBarHidden: Bool? = nil
   var isInSynchronousUpdate = false
   var pendingAsyncRender: (() -> Void)?
   var onScheduleAsyncRender: (() -> Void)?
@@ -409,6 +462,7 @@ private final class AndroidBackend: RenderBackend {
   func didRender(_ root: Element) {
     rootOrder.removeAll(keepingCapacity: true)
     items.removeAll(keepingCapacity: true)
+    resolvedStatusBarHidden = nil
     var seenCounts: [String: Int] = [:]
     collect(
       root,
@@ -443,6 +497,9 @@ private final class AndroidBackend: RenderBackend {
     orderOut: inout [String]
   ) {
     guard element.props.visible else { return }
+    if let sbh = element.props.statusBarHidden {
+      resolvedStatusBarHidden = sbh
+    }
     let effectiveEnabled = inheritedEnabled && element.props.enabled && (element.props.disabledOverride.map { !$0 } ?? true)
     let hasSize = !element.frame.size.isEmpty
 
@@ -481,6 +538,14 @@ private final class AndroidBackend: RenderBackend {
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
+        if sem.kind == "nativeSurface", hasSize, element.handlesPointerInput {
+          let hitKind = element.action != nil ? "hitArea" : "dragArea"
+          emitNode(
+            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind),
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+        }
       }
       return
     }
@@ -503,15 +568,59 @@ private final class AndroidBackend: RenderBackend {
         }
       }
     case .styledButton:
-      element.children.forEach {
-        collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
-      }
-      if hasSize {
+      let hasGroupEffect =
+        element.props.rotation != 0
+        || element.props.scaleX != 1
+        || element.props.scaleY != 1
+        || element.props.opacity < 0.999
+        || element.props.blurRadius > 0.1
+      if hasSize && hasGroupEffect {
+        var childKeys: [String] = []
+        element.children.forEach {
+          collect(
+            $0,
+            originX: element.frame.minX,
+            originY: element.frame.minY,
+            inheritedEnabled: effectiveEnabled,
+            seenCounts: &seenCounts,
+            orderOut: &childKeys
+          )
+        }
         emitNode(
-          RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea"),
+          RenderNode(
+            element,
+            originX: element.frame.minX,
+            originY: element.frame.minY,
+            inheritedEnabled: effectiveEnabled,
+            kindOverride: "hitArea",
+            stripEffects: true
+          ),
+          seenCounts: &seenCounts,
+          orderOut: &childKeys
+        )
+        emitNode(
+          RenderNode(
+            element,
+            originX: originX,
+            originY: originY,
+            inheritedEnabled: effectiveEnabled,
+            kindOverride: "group"
+          ),
+          childKeys: childKeys,
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
+      } else {
+        element.children.forEach {
+          collect($0, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut)
+        }
+        if hasSize {
+          emitNode(
+            RenderNode(element, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea"),
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+        }
       }
     case .scroll:
       guard hasSize else { return }
@@ -576,7 +685,13 @@ private final class AndroidBackend: RenderBackend {
         )
       }
     case .fragment, .container, .padding, .frame, .grid, .zStack, .geometry, .customLayout:
-      if hasSize && element.props.clipped {
+      let hasGroupEffect =
+        element.props.rotation != 0
+        || element.props.scaleX != 1
+        || element.props.scaleY != 1
+        || element.props.opacity < 0.999
+        || element.props.blurRadius > 0.1
+      if hasSize && (element.props.clipped || hasGroupEffect) {
         var childKeys: [String] = []
         if element.props.background != nil || element.props.borderWidth > 0 {
           emitNode(
@@ -585,7 +700,8 @@ private final class AndroidBackend: RenderBackend {
               originX: element.frame.minX,
               originY: element.frame.minY,
               inheritedEnabled: effectiveEnabled,
-              kindOverride: "shape"
+              kindOverride: "shape",
+              stripEffects: true
             ),
             seenCounts: &seenCounts,
             orderOut: &childKeys
@@ -607,7 +723,7 @@ private final class AndroidBackend: RenderBackend {
             originX: originX,
             originY: originY,
             inheritedEnabled: effectiveEnabled,
-            kindOverride: "clip"
+            kindOverride: element.props.clipped ? "clip" : "group"
           ),
           childKeys: childKeys,
           seenCounts: &seenCounts,
@@ -685,13 +801,25 @@ private final class TextMeasurer {
 /// of the handle and releases it on the Android UI thread when closed.
 @MainActor
 public final class AndroidHost {
+  private static weak var activeHost: AndroidHost?
+  private static var pendingOrientation: Int32?
   private let renderer: Renderer
   private let backend: AndroidBackend
   private let textMeasurer: TextMeasurer
   private let deltaTracker = SnapshotDeltaTracker<String, RenderNode>()
   private let jsonEncoder = JSONEncoder()
   private var lastHasActiveAnimations = false
+  private var lastStatusBarHidden = false
   private var bridge: OpaquePointer?
+
+  /// Requests native Android Activity screen orientation (`0` = all/unspecified, `1` = portrait, `2` = sensor landscape).
+  public static func requestOrientation(_ mode: Int32) {
+    if let bridge = activeHost?.bridge {
+      swiftui_android_bridge_set_orientation(bridge, mode)
+    } else {
+      pendingOrientation = mode
+    }
+  }
 
   private init(root: AnyView) {
     let backend = AndroidBackend()
@@ -735,12 +863,20 @@ public final class AndroidHost {
   }
 
   fileprivate func ensureBridge(env: SwiftUIJNIEnvironment, host: jobject) {
+    Self.activeHost = self
     if bridge == nil {
       bridge = swiftui_android_bridge_create(env, host)
+    }
+    if let pending = Self.pendingOrientation, let bridge {
+      Self.pendingOrientation = nil
+      swiftui_android_bridge_set_orientation(bridge, pending)
     }
   }
 
   fileprivate func destroyBridge(env: SwiftUIJNIEnvironment) {
+    if Self.activeHost === self {
+      Self.activeHost = nil
+    }
     if let bridge {
       self.bridge = nil
       swiftui_android_bridge_destroy(env, bridge)
@@ -765,6 +901,11 @@ public final class AndroidHost {
     if let pending = backend.pendingAsyncRender {
       backend.pendingAsyncRender = nil
       pending()
+    }
+    let hideBars = backend.resolvedStatusBarHidden ?? false
+    if hideBars != lastStatusBarHidden, let bridge {
+      lastStatusBarHidden = hideBars
+      swiftui_android_bridge_set_system_bars_hidden(bridge, hideBars ? 1 : 0)
     }
     let hasAnimations = renderer.hasActiveAnimations || (renderer.tree?.hasLayoutAnimation ?? false)
     let delta = deltaTracker.diff(rootOrder: backend.rootOrder, items: backend.items)
@@ -846,6 +987,94 @@ public final class AndroidHost {
       renderer.setNeedsRender()
       renderer.renderIfNeeded()
     }
+  }
+
+  fileprivate func setSafeAreaInsets(
+    env: SwiftUIJNIEnvironment,
+    host: jobject,
+    top: Double,
+    leading: Double,
+    bottom: Double,
+    trailing: Double
+  ) -> jstring? {
+    let next = EdgeInsets(
+      top: max(0, top),
+      leading: max(0, leading),
+      bottom: max(0, bottom),
+      trailing: max(0, trailing)
+    )
+    guard backend.environment.safeAreaInsets != next else {
+      return nil
+    }
+    backend.environment.safeAreaInsets = next
+    return update(env: env, host: host) { renderer in
+      renderer.setNeedsRender()
+      renderer.renderIfNeeded()
+    }
+  }
+}
+
+/// Lifecycle and display-refresh callbacks for an embedded native Android `ANativeWindow` surface.
+@MainActor
+public protocol AndroidNativeSurfaceDelegate: AnyObject {
+  func surfaceDidCreate(rawWindow: UInt64, widthPoints: Double, heightPoints: Double, scale: Double)
+  func surfaceDidChange(widthPoints: Double, heightPoints: Double, scale: Double)
+  /// Called synchronously on the Android UI thread before the underlying `Surface` is released.
+  func surfaceWillDestroy()
+  /// Called on Choreographer vsync while active; return `0` for next vsync (60fps),
+  /// `> 0` for delayed frame in milliseconds, or `< 0` to pause until invalidated.
+  func surfaceRenderFrame() -> Int32
+}
+
+@MainActor
+public final class AndroidNativeSurfaceRegistry {
+  public static let shared = AndroidNativeSurfaceRegistry()
+
+  private struct WeakEntry {
+    weak var delegate: (any AndroidNativeSurfaceDelegate)?
+  }
+
+  private var nextToken: Int = 1
+  private var entries: [Int: WeakEntry] = [:]
+
+  private init() {}
+
+  public func register(_ delegate: any AndroidNativeSurfaceDelegate) -> Int {
+    let token = nextToken
+    nextToken &+= 1
+    entries[token] = WeakEntry(delegate: delegate)
+    return token
+  }
+
+  public func unregister(_ token: Int) {
+    entries.removeValue(forKey: token)
+  }
+
+  fileprivate func delegate(for token: Int) -> (any AndroidNativeSurfaceDelegate)? {
+    guard let entry = entries[token] else { return nil }
+    if entry.delegate == nil {
+      entries.removeValue(forKey: token)
+      return nil
+    }
+    return entry.delegate
+  }
+}
+
+/// Embeds a hardware-accelerated Android `TextureView` (`ANativeWindow`) inside the Compose tree.
+public struct AndroidNativeSurface: View {
+  private let token: Int
+  private let active: Bool
+  private let revision: Int
+
+  public init(token: Int, active: Bool = true, revision: Int = 0) {
+    self.token = token
+    self.active = active
+    self.revision = revision
+  }
+
+  public var body: some View {
+    Color.clear
+      ._semanticNativeSurface(token: token, active: active, revision: revision)
   }
 }
 
@@ -971,6 +1200,68 @@ public func androidSetColorScheme(
   AndroidHost.fromHandle(handle).takeUnretainedValue().setColorScheme(
     env: env, host: host, isDark: isDark != 0
   )
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSetSafeAreaInsets")
+public func androidSetSafeAreaInsets(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong,
+  _ top: jdouble, _ leading: jdouble, _ bottom: jdouble, _ trailing: jdouble
+) -> jstring? {
+  AndroidHost.fromHandle(handle).takeUnretainedValue().setSafeAreaInsets(
+    env: env, host: host, top: top, leading: leading, bottom: bottom, trailing: trailing
+  )
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceCreated")
+public func androidSurfaceCreated(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint,
+  _ surface: jobject?, _ width: jdouble, _ height: jdouble, _ scale: jdouble
+) {
+  _ = host
+  _ = handle
+  let rawWindow = swiftui_android_window_from_surface(env, surface)
+  guard rawWindow != 0 else { return }
+  AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceDidCreate(
+    rawWindow: rawWindow,
+    widthPoints: width,
+    heightPoints: height,
+    scale: scale
+  )
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceChanged")
+public func androidSurfaceChanged(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint,
+  _ width: jdouble, _ height: jdouble, _ scale: jdouble
+) {
+  _ = env
+  _ = host
+  _ = handle
+  AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceDidChange(
+    widthPoints: width,
+    heightPoints: height,
+    scale: scale
+  )
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceDestroyed")
+public func androidSurfaceDestroyed(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint
+) {
+  _ = env
+  _ = host
+  _ = handle
+  AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceWillDestroy()
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceFrame")
+public func androidSurfaceFrame(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint
+) -> jint {
+  _ = env
+  _ = host
+  _ = handle
+  return AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceRenderFrame() ?? -1
 }
 
 @MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSubmit")

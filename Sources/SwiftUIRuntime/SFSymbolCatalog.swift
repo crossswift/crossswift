@@ -634,6 +634,33 @@ internal func ensureBuiltinSFSymbolsRegistered() {
       "M14 20l5-5 2 2-5 5-3 1 1-3Z",
     ],
     "stop": ["M6 6h12a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2Z"],
+    "square.stack.3d.up": [
+      "M12 3 2.5 8l9.5 5 9.5-5Z",
+      "M2.5 13 12 18l9.5-5",
+      "M2.5 17.5 12 22.5l9.5-5",
+    ],
+    "rotate.right": [
+      "M21 12a9 9 0 1 1-2.64-6.36L21 8",
+      "M21 3v5h-5",
+    ],
+    "timer": [
+      "M10 2h4",
+      "M12 14l3-3",
+      "M12 6a8 8 0 1 0 0 16 8 8 0 1 0 0-16Z",
+    ],
+    "moon.stars": [
+      "M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z",
+      "M18 3v4M16 5h4",
+      "M14 8v2M13 9h2",
+    ],
+    "cloud.rain": [
+      cloudBase,
+      "M8 19v3M12 19v3M16 19v3",
+    ],
+    "water.waves": [
+      "M2 9c2-2 4-2 6 0s4 2 6 0 4-2 6 0",
+      "M2 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0",
+    ],
   ]
 
   for (name, paths) in outlineSymbols {

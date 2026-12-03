@@ -1495,6 +1495,7 @@ import Foundation
       let refineViewport = layoutEngine.layout(
         root: &element,
         in: contentSize,
+        safeAreaInsets: backend.environment.safeAreaInsets,
         animator: layoutAnimations,
         evaluations: evaluations,
         mountedGeometryChildren: mountedGeometryChildren,

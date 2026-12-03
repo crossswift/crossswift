@@ -1,28 +1,36 @@
 package dev.crossswiftui.android
 
+import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.graphics.SurfaceTexture
 import android.view.Choreographer
+import android.view.Surface
+import android.view.TextureView
 import androidx.annotation.Keep
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.requiredHeight
 import androidx.compose.foundation.layout.requiredWidth
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.GenericShape
@@ -33,6 +41,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -40,6 +49,10 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -67,6 +80,7 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
@@ -105,6 +119,10 @@ class SwiftUIComposeHost(
     private var rootOrder: List<String> = emptyList()
     var uiStyle by mutableStateOf(initialStyle)
         private set
+    var rootBackground by mutableStateOf<Color?>(null)
+        private set
+    private var areSystemBarsHidden by mutableStateOf(false)
+    private val activeNativeSurfaces = HashMap<Int, NativeSurfaceHolder>()
     private var bottomSystemBarInsetDp by mutableStateOf(0.dp)
     private var textMetrics: TextMetrics? = null
     private var hostContext: Context? = null
@@ -166,6 +184,94 @@ class SwiftUIComposeHost(
         }
     }
 
+    /** Called from Swift to lock or unlock Android Activity screen orientation (`0` = all, `1` = portrait, `2` = landscape). */
+    @Keep
+    fun setOrientation(mode: Int) {
+        mainHandler.post {
+            val activity = hostContext as? Activity ?: return@post
+            activity.requestedOrientation = when (mode) {
+                1 -> ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+                2 -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    /** Called from Swift `.statusBarHidden(...)` to hide or show system bars in immersive mode. */
+    @Keep
+    fun setSystemBarsHidden(hidden: Boolean) {
+        mainHandler.post {
+            areSystemBarsHidden = hidden
+            val activity = hostContext as? Activity ?: return@post
+            val window = activity.window ?: return@post
+            val controller = WindowCompat.getInsetsController(window, window.decorView)
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            if (hidden) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
+    private inner class NativeSurfaceHolder(val token: Int) {
+        var surface: Surface? = null
+        var active: Boolean = true
+        var frameScheduled: Boolean = false
+
+        val frameCallback: Choreographer.FrameCallback = Choreographer.FrameCallback {
+            frameScheduled = false
+            if (!active || surface == null || handle == 0L) return@FrameCallback
+            val nextDelayMs = nativeSurfaceFrame(handle, token)
+            scheduleNext(nextDelayMs)
+        }
+
+        val delayedPostRunnable: Runnable = Runnable {
+            if (!active || surface == null || handle == 0L) {
+                frameScheduled = false
+                return@Runnable
+            }
+            Choreographer.getInstance().postFrameCallback(frameCallback)
+        }
+
+        fun scheduleNext(delayMs: Int) {
+            if (!active || surface == null || handle == 0L || delayMs < 0) return
+            if (frameScheduled) return
+            frameScheduled = true
+            if (delayMs == 0) {
+                Choreographer.getInstance().postFrameCallback(frameCallback)
+            } else {
+                mainHandler.postDelayed(delayedPostRunnable, delayMs.toLong())
+            }
+        }
+
+        fun kickImmediate() {
+            cancelPending()
+            if (!active || surface == null || handle == 0L) return
+            val nextDelayMs = nativeSurfaceFrame(handle, token)
+            scheduleNext(nextDelayMs)
+        }
+
+        fun cancelPending() {
+            if (frameScheduled) {
+                frameScheduled = false
+                Choreographer.getInstance().removeFrameCallback(frameCallback)
+                mainHandler.removeCallbacks(delayedPostRunnable)
+            }
+        }
+
+        fun destroySurface() {
+            cancelPending()
+            val s = surface ?: return
+            surface = null
+            if (handle != 0L) {
+                nativeSurfaceDestroyed(handle, token)
+            }
+            s.release()
+        }
+    }
+
     private fun scheduleAnimationFrameIfNeeded(hasActiveAnimations: Boolean) {
         if (hasActiveAnimations && !animationFrameScheduled && handle != 0L) {
             animationFrameScheduled = true
@@ -180,21 +286,65 @@ class SwiftUIComposeHost(
         var viewport by remember(this) { mutableStateOf(IntSize.Zero) }
         val measurer = rememberTextMeasurer()
         val density = LocalDensity.current
+        val layoutDirection = LocalLayoutDirection.current
         val dark = isSystemInDarkTheme()
         val metrics = remember(measurer, density) { TextMetrics(measurer, density) }
+
+        val safeDrawing = WindowInsets.safeDrawing
+        val rawTopDp = with(density) { safeDrawing.getTop(density).toDp().value.toDouble() }
+        val rawLeftDp = with(density) { safeDrawing.getLeft(density, layoutDirection).toDp().value.toDouble() }
+        val rawBottomDp = with(density) { safeDrawing.getBottom(density).toDp().value.toDouble() }
+        val rawRightDp = with(density) { safeDrawing.getRight(density, layoutDirection).toDp().value.toDouble() }
+        val isLandscapeViewport = viewport.width > viewport.height
+        var cachedSafeInsets by remember(this, isLandscapeViewport) {
+            mutableStateOf(doubleArrayOf(rawTopDp, rawLeftDp, rawBottomDp, rawRightDp))
+        }
+        val anyNonZero = rawTopDp > 0.0 || rawLeftDp > 0.0 || rawBottomDp > 0.0 || rawRightDp > 0.0
+        if (!areSystemBarsHidden || anyNonZero) {
+            if (cachedSafeInsets[0] != rawTopDp ||
+                cachedSafeInsets[1] != rawLeftDp ||
+                cachedSafeInsets[2] != rawBottomDp ||
+                cachedSafeInsets[3] != rawRightDp
+            ) {
+                cachedSafeInsets = doubleArrayOf(rawTopDp, rawLeftDp, rawBottomDp, rawRightDp)
+            }
+        }
 
         // Mount after Compose has measured the viewport, outside its measure/layout pass.
         LaunchedEffect(this, viewport, metrics) {
             if (handle != 0L && viewport.width > 0 && viewport.height > 0) {
                 val invalidateMeasurements = textMetrics != metrics
                 textMetrics = metrics
-                nativeSetColorScheme(handle, dark)
+                update(nativeSetColorScheme(handle, dark))
+                update(
+                    nativeSetSafeAreaInsets(
+                        handle,
+                        cachedSafeInsets[0],
+                        cachedSafeInsets[1],
+                        cachedSafeInsets[2],
+                        cachedSafeInsets[3],
+                    )
+                )
                 update(
                     nativeResize(
                         handle,
                         viewport.width / density.density.toDouble(),
                         viewport.height / density.density.toDouble(),
                         invalidateMeasurements,
+                    )
+                )
+            }
+        }
+
+        LaunchedEffect(this, cachedSafeInsets, metrics) {
+            if (handle != 0L && textMetrics != null && viewport.width > 0 && viewport.height > 0) {
+                update(
+                    nativeSetSafeAreaInsets(
+                        handle,
+                        cachedSafeInsets[0],
+                        cachedSafeInsets[1],
+                        cachedSafeInsets[2],
+                        cachedSafeInsets[3],
                     )
                 )
             }
@@ -332,6 +482,16 @@ class SwiftUIComposeHost(
                     baseModifier.fillMaxSize().clipToBounds()
                 }
                 Box(modifier = clipMod) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            "group" -> {
+                Box(modifier = baseModifier.fillMaxSize()) {
                     RenderNodeList(
                         nodes = control.children,
                         metrics = metrics,
@@ -746,35 +906,40 @@ class SwiftUIComposeHost(
 
             "dragArea" -> {
                 val densityScale = metrics.density.density.toDouble()
+                val originX = control.minValue
+                val originY = control.maxValue
                 Box(
                     modifier = baseModifier
                         .fillMaxSize()
-                        .pointerInput(control.id, control.enabled) {
+                        .pointerInput(control.id, control.enabled, originX, originY) {
                             if (!control.enabled) return@pointerInput
-                            detectDragGestures(
-                                onDragStart = { offset ->
-                                    if (handle != 0L) {
-                                        update(nativeDrag(handle, control.id, 2, control.x + offset.x / densityScale, control.y + offset.y / densityScale))
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var lastX = originX + down.position.x / densityScale
+                                var lastY = originY + down.position.y / densityScale
+                                if (handle != 0L) {
+                                    update(nativeDrag(handle, 0L, 2, lastX, lastY))
+                                }
+                                do {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                    if (change != null) {
+                                        lastX = originX + change.position.x / densityScale
+                                        lastY = originY + change.position.y / densityScale
+                                        if (change.pressed) {
+                                            if ((change.position - down.position).getDistance() > 2f) {
+                                                change.consume()
+                                            }
+                                            if (handle != 0L) {
+                                                update(nativeDrag(handle, 0L, 1, lastX, lastY))
+                                            }
+                                        }
                                     }
-                                },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    if (handle != 0L) {
-                                        val pos = change.position
-                                        update(nativeDrag(handle, control.id, 1, control.x + pos.x / densityScale, control.y + pos.y / densityScale))
-                                    }
-                                },
-                                onDragEnd = {
-                                    if (handle != 0L) {
-                                        update(nativeDrag(handle, control.id, 3, control.x, control.y))
-                                    }
-                                },
-                                onDragCancel = {
-                                    if (handle != 0L) {
-                                        update(nativeDrag(handle, control.id, 3, control.x, control.y))
-                                    }
-                                },
-                            )
+                                } while (event.changes.any { it.pressed })
+                                if (handle != 0L) {
+                                    update(nativeDrag(handle, 0L, 3, lastX, lastY))
+                                }
+                            }
                         },
                 )
             }
@@ -928,6 +1093,85 @@ class SwiftUIComposeHost(
                 )
             }
 
+            "nativeSurface" -> {
+                val token = control.intValue
+                val isActive = control.boolValue
+                val revision = control.stepValue.toInt()
+                val holder = remember(token) {
+                    activeNativeSurfaces.getOrPut(token) { NativeSurfaceHolder(token) }
+                }
+                LaunchedEffect(token, isActive, revision) {
+                    holder.active = isActive
+                    if (isActive && holder.surface != null) {
+                        holder.kickImmediate()
+                    } else if (!isActive) {
+                        holder.cancelPending()
+                    }
+                }
+                DisposableEffect(token) {
+                    onDispose {
+                        holder.destroySurface()
+                        activeNativeSurfaces.remove(token)
+                    }
+                }
+                AndroidView(
+                    factory = { ctx ->
+                        TextureView(ctx).apply {
+                            isOpaque = false
+                            isClickable = false
+                            isFocusable = false
+                            surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(
+                                    st: SurfaceTexture,
+                                    width: Int,
+                                    height: Int,
+                                ) {
+                                    holder.destroySurface()
+                                    val s = Surface(st)
+                                    holder.surface = s
+                                    val d = metrics.density.density.toDouble().coerceAtLeast(1.0)
+                                    if (handle != 0L) {
+                                        nativeSurfaceCreated(
+                                            handle,
+                                            token,
+                                            s,
+                                            width / d,
+                                            height / d,
+                                            d,
+                                        )
+                                    }
+                                    if (holder.active) {
+                                        holder.kickImmediate()
+                                    }
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(
+                                    st: SurfaceTexture,
+                                    width: Int,
+                                    height: Int,
+                                ) {
+                                    val d = metrics.density.density.toDouble().coerceAtLeast(1.0)
+                                    if (handle != 0L && holder.surface != null) {
+                                        nativeSurfaceChanged(handle, token, width / d, height / d, d)
+                                    }
+                                    if (holder.active) {
+                                        holder.kickImmediate()
+                                    }
+                                }
+
+                                override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
+                                    holder.destroySurface()
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+                            }
+                        }
+                    },
+                    modifier = baseModifier.fillMaxSize(),
+                )
+            }
+
             else -> {
                 val lineHeight = if (control.lineSpacing == 0.0) style.lineHeight else with(metrics.density) {
                     val naturalHeight = metrics.measurer.measure("M", style, softWrap = false).size.height.toDp()
@@ -1073,6 +1317,7 @@ class SwiftUIComposeHost(
                     }
                     rootOrder = env.optJSONArray("order")?.let { parseStringList(it) } ?: emptyList()
                     controls = assembleList(rootOrder)
+                    refreshRootBackground()
                     scheduleAnimationFrameIfNeeded(hasAnimations)
                     return
                 }
@@ -1113,17 +1358,26 @@ class SwiftUIComposeHost(
                     invalidateAncestors(dirtyKeys)
                     env.optJSONArray("order")?.let { rootOrder = parseStringList(it) }
                     controls = assembleList(rootOrder)
+                    refreshRootBackground()
                     scheduleAnimationFrameIfNeeded(hasAnimations)
                     return
                 }
             }
             val nodes = env.optJSONArray("nodes") ?: JSONArray()
             controls = List(nodes.length()) { Control(nodes.getJSONObject(it)) }
+            refreshRootBackground()
             scheduleAnimationFrameIfNeeded(hasAnimations)
         } else {
             val nodes = JSONArray(trimmed)
             controls = List(nodes.length()) { Control(nodes.getJSONObject(it)) }
+            refreshRootBackground()
         }
+    }
+
+    private fun refreshRootBackground() {
+        rootBackground = controls.firstOrNull {
+            it.kind == "shape" && it.x <= 1.0 && it.y <= 1.0 && it.background != null
+        }?.background
     }
 
     // Swift calls this during nativeResize/nativeTap. Coordinates return in logical points.
@@ -1140,6 +1394,10 @@ class SwiftUIComposeHost(
         requireMainThread()
         val oldHandle = handle
         if (oldHandle == 0L) return
+        for (holder in activeNativeSurfaces.values.toList()) {
+            holder.destroySurface()
+        }
+        activeNativeSurfaces.clear()
         handle = 0
         if (animationFrameScheduled) {
             animationFrameScheduled = false
@@ -1383,6 +1641,17 @@ class SwiftUIComposeHost(
     private external fun nativeFlushRender(handle: Long): String?
     private external fun nativeTickAnimation(handle: Long): String?
     private external fun nativeSetColorScheme(handle: Long, isDark: Boolean): String?
+    private external fun nativeSetSafeAreaInsets(
+        handle: Long, top: Double, leading: Double, bottom: Double, trailing: Double,
+    ): String?
+    private external fun nativeSurfaceCreated(
+        handle: Long, token: Int, surface: Surface, width: Double, height: Double, scale: Double,
+    )
+    private external fun nativeSurfaceChanged(
+        handle: Long, token: Int, width: Double, height: Double, scale: Double,
+    )
+    private external fun nativeSurfaceDestroyed(handle: Long, token: Int)
+    private external fun nativeSurfaceFrame(handle: Long, token: Int): Int
     private external fun nativeSubmit(handle: Long, id: Long): String?
     private external fun nativeDestroy(handle: Long)
 }

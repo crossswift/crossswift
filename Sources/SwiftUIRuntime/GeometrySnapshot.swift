@@ -11,10 +11,12 @@ final class GeometrySnapshot {
   var lifecycle = Set<StateKey>()
   var dependsOnPosition = false
   var rect: CGRect
+  var safeAreaInsets: EdgeInsets
   var namedOrigins: [AnyHashable: CGPoint]
-  init(rect: CGRect, namedOrigins: [AnyHashable: CGPoint]) {
+  init(rect: CGRect, namedOrigins: [AnyHashable: CGPoint], safeAreaInsets: EdgeInsets = .zero) {
     self.rect = rect
     self.namedOrigins = namedOrigins
+    self.safeAreaInsets = safeAreaInsets
   }
   func retain() {
     StateRegistry.shared.retain(state)

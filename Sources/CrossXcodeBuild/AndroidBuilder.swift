@@ -579,6 +579,7 @@ public enum AndroidBuilder {
             <activity
                 android:name=".MainActivity"
                 android:exported="true"
+                android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|density"
                 android:windowSoftInputMode="adjustResize">
                 <intent-filter>
                     <action android:name="android.intent.action.MAIN" />
@@ -619,20 +620,17 @@ public enum AndroidBuilder {
     import android.os.Build
     import android.os.Bundle
     import android.system.Os
+    import android.view.WindowManager
     import androidx.activity.ComponentActivity
     import androidx.activity.SystemBarStyle
     import androidx.activity.compose.setContent
     import androidx.activity.enableEdgeToEdge
     import androidx.compose.foundation.isSystemInDarkTheme
     import androidx.compose.foundation.layout.WindowInsets
-    import androidx.compose.foundation.layout.WindowInsetsSides
     import androidx.compose.foundation.layout.asPaddingValues
     import androidx.compose.foundation.layout.fillMaxSize
     import androidx.compose.foundation.layout.imePadding
     import androidx.compose.foundation.layout.navigationBars
-    import androidx.compose.foundation.layout.only
-    import androidx.compose.foundation.layout.safeDrawing
-    import androidx.compose.foundation.layout.windowInsetsPadding
     import androidx.compose.material3.MaterialTheme
     import androidx.compose.material3.Surface
     import androidx.compose.material3.darkColorScheme
@@ -640,6 +638,7 @@ public enum AndroidBuilder {
     import androidx.compose.runtime.LaunchedEffect
     import androidx.compose.ui.Modifier
     import androidx.compose.ui.graphics.Color
+    import androidx.compose.ui.graphics.luminance
     import dev.crossswiftui.android.AndroidUIStyle
     import dev.crossswiftui.android.SwiftUIComposeHost
     import java.io.File
@@ -654,6 +653,13 @@ public enum AndroidBuilder {
                 navigationBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
             )
             super.onCreate(savedInstanceState)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                window.attributes.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                window.attributes.layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
                 window.isStatusBarContrastEnforced = false
@@ -662,6 +668,7 @@ public enum AndroidBuilder {
             extractAssetsRecursively(assets, "Resources", resourcesDir)
             Os.setenv("CROSS_SWIFTUI_RESOURCES_DIR", resourcesDir.absolutePath, true)
             Os.setenv("CROSS_SWIFTUI_LANGUAGE", Locale.getDefault().toLanguageTag(), true)
+            Os.setenv("TZ", java.util.TimeZone.getDefault().id, true)
 
             host = SwiftUIComposeHost(
                 nativeCreate(),
@@ -670,27 +677,27 @@ public enum AndroidBuilder {
             )
             setContent {
                 val dark = isSystemInDarkTheme()
-                LaunchedEffect(dark) {
-                    val barStyle = if (dark) {
+                val colors = if (dark) darkColorScheme() else lightColorScheme()
+                val surfaceBg = when (host.uiStyle) {
+                    AndroidUIStyle.IOS -> if (dark) Color.Black else Color(0xFFF2F2F7)
+                    AndroidUIStyle.ANDROID_NATIVE -> colors.background
+                }
+                val effectiveBg = host.rootBackground ?: surfaceBg
+                val useDarkBars = effectiveBg.luminance() < 0.5f
+                LaunchedEffect(useDarkBars) {
+                    val barStyle = if (useDarkBars) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                     }
                     enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
                 }
-                val colors = if (dark) darkColorScheme() else lightColorScheme()
-                val surfaceBg = when (host.uiStyle) {
-                    AndroidUIStyle.IOS -> if (dark) Color.Black else Color(0xFFF2F2F7)
-                    AndroidUIStyle.ANDROID_NATIVE -> colors.background
-                }
                 val bottomNavInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 MaterialTheme(colorScheme = colors) {
-                    Surface(Modifier.fillMaxSize(), color = surfaceBg) {
+                    Surface(Modifier.fillMaxSize(), color = effectiveBg) {
                         host.Content(
                             modifier = Modifier
-                                .windowInsetsPadding(
-                                    WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
-                                )
+                                .fillMaxSize()
                                 .imePadding(),
                             bottomSystemBarInset = bottomNavInset,
                         )
