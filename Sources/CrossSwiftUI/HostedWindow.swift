@@ -216,14 +216,14 @@
       window.hide()
     }
 
-    #if DEBUG
-      public var isVisible: Bool {
-        #if os(Linux)
-          if gtk4Backend != nil { return gtk4Visible }
-        #endif
-        return window.isVisible
-      }
+    public var isVisible: Bool {
+      #if os(Linux)
+        if gtk4Backend != nil { return gtk4Visible }
+      #endif
+      return window.isVisible
+    }
 
+    #if DEBUG
       public func requestClose() {
         #if os(Linux)
           if gtk4Backend != nil {

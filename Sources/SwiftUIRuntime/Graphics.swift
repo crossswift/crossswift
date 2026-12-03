@@ -13,8 +13,10 @@ public struct Angle: Equatable, Hashable, Sendable {
   public static func degrees(_ value: Double) -> Angle { Angle(radians: value * .pi / 180) }
   public static func radians(_ value: Double) -> Angle { Angle(radians: value) }
 }
-public struct Path: Equatable {
+public struct Path: Equatable, Sendable, Shape {
   public var commands: [Double] = []
+  nonisolated public var cornerRadius: CGFloat { 0 }
+  nonisolated public func path(in rect: CGRect) -> Path { self }
   public init() {}
   public init(_ build: (inout Path) -> Void) {
     self.init()
