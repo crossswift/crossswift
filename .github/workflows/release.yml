@@ -28,21 +28,31 @@ jobs:
       - name: Show Swift version
         run: swift --version
 
-      - name: Build crossxcodebuild (universal arm64 + x86_64)
-        run: swift build -c release --arch arm64 --arch x86_64 --product crossxcodebuild
+      # Build each architecture into its own scratch directory and merge with lipo
+      # instead of passing multiple --arch flags to `swift build`, which routes
+      # through SwiftPM's xcbuild backend and fails to resolve `.macro` target GUIDs.
+      - name: Build crossxcodebuild (arm64 + x86_64)
+        run: |
+          swift build -c release --scratch-path .build-arm64 --arch arm64 --product crossxcodebuild
+          swift build -c release --scratch-path .build-x86_64 --arch x86_64 --product crossxcodebuild
 
       - name: Verify and package
         run: |
-          bin_dir="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
-          bin_path="${bin_dir}/crossxcodebuild"
-          test -x "$bin_path"
-          file "$bin_path"
-          lipo -info "$bin_path"
-          "$bin_path" -version
-          "$bin_path" -list -project Examples/XcodeDemo/XcodeDemo.xcodeproj
+          arm64_bin="$(swift build -c release --scratch-path .build-arm64 --arch arm64 --show-bin-path)/crossxcodebuild"
+          x86_64_bin="$(swift build -c release --scratch-path .build-x86_64 --arch x86_64 --show-bin-path)/crossxcodebuild"
+          test -x "$arm64_bin"
+          test -x "$x86_64_bin"
 
           mkdir -p stage dist
-          cp "$bin_path" stage/crossxcodebuild
+          lipo -create "$arm64_bin" "$x86_64_bin" -output stage/crossxcodebuild
+          codesign --force --sign - stage/crossxcodebuild
+          chmod +x stage/crossxcodebuild
+
+          file stage/crossxcodebuild
+          lipo -info stage/crossxcodebuild
+          stage/crossxcodebuild -version
+          stage/crossxcodebuild -list -project Examples/XcodeDemo/XcodeDemo.xcodeproj
+
           cp LICENSE stage/LICENSE
           tar -czf dist/crossxcodebuild-macos-universal.tar.gz -C stage crossxcodebuild LICENSE
 
