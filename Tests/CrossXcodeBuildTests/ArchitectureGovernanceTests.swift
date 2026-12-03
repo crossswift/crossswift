@@ -17,7 +17,7 @@ final class ArchitectureGovernanceTests: XCTestCase {
     try String(
       contentsOf: repositoryRoot.appendingPathComponent("Package.swift"),
       encoding: .utf8
-    )
+    ).replacingOccurrences(of: "\r\n", with: "\n")
   }
 
   private func extractLibraryProductNames(in slice: String) throws -> [String] {
