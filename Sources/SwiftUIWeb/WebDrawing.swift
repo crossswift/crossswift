@@ -71,6 +71,20 @@ extension WebBackend {
     if props.rotation != 0 || props.scaleX != 1 || props.scaleY != 1 {
       decl += "transform:rotate(\(props.rotation)deg) scale(\(props.scaleX), \(props.scaleY));"
     }
+    if let anim = props.animation ?? props.transition?.animationOverride,
+      anim.duration > 0, !anim.repeats
+    {
+      let timing = "cubic-bezier(\(anim.x1),\(anim.y1),\(anim.x2),\(anim.y2))"
+      let dur = "\(anim.duration)s"
+      let delay = anim.delay > 0 ? " \(anim.delay)s" : ""
+      decl += "transition:opacity \(dur) \(timing)\(delay), transform \(dur) \(timing)\(delay);"
+      if let phase = props.transition?.insertion, !phase.isIdentity {
+        var start = ""
+        if phase.opacity != 1 { start += "opacity:\(phase.opacity);" }
+        if phase.scale != 1 { start += "transform:scale(\(phase.scale),\(phase.scale));" }
+        if !start.isEmpty { decl += "@starting-style{\(start)}" }
+      }
+    }
 
     var filters: [String] = []
     if props.blurRadius > 0.01 { filters.append("blur(\(px(props.blurRadius)))") }
@@ -118,8 +132,9 @@ extension WebBackend {
     }
     if !props.shadows.isEmpty {
       for shadow in props.shadows {
+        // SwiftUI's shadow radius is half the CSS box-shadow blur diameter.
         shadowParts.append(
-          "\(px(shadow.x)) \(px(shadow.y)) \(px(max(0, shadow.radius))) \(shadow.color.css)")
+          "\(px(shadow.x)) \(px(shadow.y)) \(px(max(0, shadow.radius * 2))) \(shadow.color.css)")
       }
     }
     if !shadowParts.isEmpty {
