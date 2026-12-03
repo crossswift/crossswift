@@ -171,6 +171,7 @@ jobs:
             args+=(--prerelease)
           fi
           gh release create "$RELEASE_TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
             --title "crossxcodebuild ${RELEASE_TAG}" \
             --verify-tag \
             --generate-notes \
