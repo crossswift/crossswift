@@ -487,6 +487,10 @@ if buildForDesktop {
       name: "CrossXcodeBuildCLI",
       dependencies: ["CrossXcodeBuild"]
     ),
+    .executableTarget(
+      name: "CrossXcodeBuildBin",
+      dependencies: ["CrossXcodeBuild"]
+    ),
     .testTarget(
       name: "CrossXcodeBuildTests",
       dependencies: ["CrossXcodeBuild"]
@@ -495,7 +499,7 @@ if buildForDesktop {
   products += [
     .library(name: "CrossXcodeBuild", targets: ["CrossXcodeBuild"]),
     .executable(name: "xcodebuild", targets: ["CrossXcodeBuildCLI"]),
-    .executable(name: "crossxcodebuild", targets: ["CrossXcodeBuildCLI"]),
+    .executable(name: "crossxcodebuild", targets: ["CrossXcodeBuildBin"]),
   ]
 }
 

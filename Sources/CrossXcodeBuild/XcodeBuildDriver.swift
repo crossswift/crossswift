@@ -578,3 +578,36 @@ public final class XcodeBuildDriver {
     return String(data: data, encoding: .utf8) ?? "{}"
   }
 }
+
+public enum XcodeBuildCLI {
+  public static func main(
+    arguments: [String] = Array(CommandLine.arguments.dropFirst()),
+    programName: String = "xcodebuild"
+  ) -> Never {
+    do {
+      let outcome = try XcodeBuildCLIParser.parse(arguments: arguments)
+
+      switch outcome {
+      case .showHelp:
+        print(XcodeBuildCLIParser.usageText)
+        exit(0)
+      case .run(let options):
+        let driver = XcodeBuildDriver()
+        switch options.mode {
+        case .version:
+          print(driver.versionOutput())
+        case .list:
+          print(try driver.list(options: options))
+        case .showBuildSettings:
+          print(try driver.showBuildSettings(options: options))
+        case .actions(let actions):
+          _ = try driver.runActions(actions, options: options)
+        }
+      }
+      exit(0)
+    } catch {
+      ProcessRunner.writeStderr("\(programName): error: \(error.localizedDescription)\n")
+      exit(65)
+    }
+  }
+}
