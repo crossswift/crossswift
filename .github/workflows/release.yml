@@ -1,0 +1,167 @@
+name: Release
+
+# Push a `v*` tag (e.g. `v0.1.0` or `v0.1.0-beta.1`) to build and publish
+# `crossxcodebuild` binaries to GitHub Releases. Manual `workflow_dispatch`
+# runs build, test, and upload artifacts without publishing a release.
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-macos:
+    name: build crossxcodebuild (macOS universal)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Build crossxcodebuild (universal arm64 + x86_64)
+        run: swift build -c release --arch arm64 --arch x86_64 --product crossxcodebuild
+
+      - name: Verify and package
+        run: |
+          bin_dir="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+          bin_path="${bin_dir}/crossxcodebuild"
+          test -x "$bin_path"
+          file "$bin_path"
+          lipo -info "$bin_path"
+          "$bin_path" -version
+          "$bin_path" -list -project Examples/XcodeDemo/XcodeDemo.xcodeproj
+
+          mkdir -p stage dist
+          cp "$bin_path" stage/crossxcodebuild
+          cp LICENSE stage/LICENSE
+          tar -czf dist/crossxcodebuild-macos-universal.tar.gz -C stage crossxcodebuild LICENSE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crossxcodebuild-macos-universal
+          path: dist/crossxcodebuild-macos-universal.tar.gz
+          if-no-files-found: error
+
+  build-linux:
+    name: build crossxcodebuild (Linux x86_64)
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show Swift version
+        run: swift --version
+
+      - name: Build crossxcodebuild
+        run: swift build -c release --static-swift-stdlib --product crossxcodebuild
+
+      - name: Verify and package
+        run: |
+          bin_dir="$(swift build -c release --static-swift-stdlib --show-bin-path)"
+          bin_path="${bin_dir}/crossxcodebuild"
+          test -x "$bin_path"
+          file "$bin_path" || true
+          ldd "$bin_path" || true
+          "$bin_path" -version
+          "$bin_path" -list -project Examples/XcodeDemo/XcodeDemo.xcodeproj
+
+          mkdir -p stage dist
+          cp "$bin_path" stage/crossxcodebuild
+          cp LICENSE stage/LICENSE
+          tar -czf dist/crossxcodebuild-linux-x86_64.tar.gz -C stage crossxcodebuild LICENSE
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crossxcodebuild-linux-x86_64
+          path: dist/crossxcodebuild-linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  build-windows:
+    name: build crossxcodebuild (Windows x86_64)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.4.2-release
+          swift-build: 6.4.2-RELEASE
+          update-sdk-modules: true
+
+      - name: Show Swift version
+        run: swift --version
+
+      # Visual Studio 18 (MSVC 14.52) STL requires Clang 22+, while Swift 6.4.2
+      # bundles Clang 21. Allow the compiler/STL version mismatch for C++ targets.
+      - name: Build crossxcodebuild
+        run: swift build -c release --build-system native -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --product crossxcodebuild
+
+      - name: Verify and package
+        run: |
+          $binDir = (swift build -c release --build-system native -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH --show-bin-path).Trim()
+          $binPath = Join-Path $binDir "crossxcodebuild.exe"
+          if (-not (Test-Path $binPath)) {
+            throw "Missing $binPath"
+          }
+          & $binPath -version
+          & $binPath -list -project Examples/XcodeDemo/XcodeDemo.xcodeproj
+
+          New-Item -ItemType Directory -Force -Path stage, dist | Out-Null
+          Copy-Item $binPath -Destination stage/crossxcodebuild.exe
+          Copy-Item LICENSE -Destination stage/LICENSE
+          Compress-Archive -Path stage/crossxcodebuild.exe, stage/LICENSE -DestinationPath dist/crossxcodebuild-windows-x86_64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: crossxcodebuild-windows-x86_64
+          path: dist/crossxcodebuild-windows-x86_64.zip
+          if-no-files-found: error
+
+  release:
+    name: publish GitHub Release
+    needs: [build-macos, build-linux, build-windows]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: dist
+        run: |
+          sha256sum crossxcodebuild-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          args=()
+          if [[ "${RELEASE_TAG#v}" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "$RELEASE_TAG" dist/* \
+            --title "crossxcodebuild ${RELEASE_TAG}" \
+            --verify-tag \
+            --generate-notes \
+            "${args[@]}"

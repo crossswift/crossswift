@@ -495,6 +495,7 @@ if buildForDesktop {
   products += [
     .library(name: "CrossXcodeBuild", targets: ["CrossXcodeBuild"]),
     .executable(name: "xcodebuild", targets: ["CrossXcodeBuildCLI"]),
+    .executable(name: "crossxcodebuild", targets: ["CrossXcodeBuildCLI"]),
   ]
 }
 
