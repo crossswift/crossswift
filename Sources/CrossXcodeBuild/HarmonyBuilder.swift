@@ -767,7 +767,7 @@ public enum HarmonyBuilder {
           moduleName: spec.name,
           outputStem: spec.name,
           sources: swiftFiles,
-          extraFlags: ["-swift-version", "5"] + spec.extraFlags,
+          extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"] + spec.extraFlags,
           dependencyOutputs: compiledModURLs,
           allowCache: true
         )
@@ -779,7 +779,7 @@ public enum HarmonyBuilder {
         moduleName: "SwiftUI",
         outputStem: "SwiftUI",
         sources: [crossSwiftRoot.appendingPathComponent("Sources/SwiftUI/SwiftUI.swift")],
-        extraFlags: ["-swift-version", "5"],
+        extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
         dependencyOutputs: compiledModURLs,
         allowCache: true
       )

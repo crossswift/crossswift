@@ -94,6 +94,7 @@ public enum CrossSwiftCatalog {
   public static let wasmAllowedModules: Set<String> = [
     "SwiftUI",
     "SwiftUIRuntime",
+    "Combine",
     "OSLog",
     "os",
     "CoreText",

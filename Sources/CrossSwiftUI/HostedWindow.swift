@@ -33,17 +33,7 @@
 
     #if os(Linux)
       private static var prefersGTK4: Bool {
-        let raw = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_BACKEND"]?
-          .trimmingCharacters(in: .whitespacesAndNewlines)
-          .lowercased()
-        switch raw {
-        case "legacy", "gtk3", "cairo", "linux-drawing", "drawing":
-          return false
-        case "gtk4":
-          return true
-        default:
-          return GTK4Backend.isAvailable
-        }
+        DesktopBackendSelection.prefersGTK4
       }
     #endif
 
