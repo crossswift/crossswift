@@ -1905,6 +1905,41 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(fm.fileExists(atPath: stagedSVG.path))
   }
 
+  func testShouldBundleLinuxLibraryIncludesExtraSearchDirectories() {
+    let runtimeDir = URL(fileURLWithPath: "/workspace/app/.build/runtime/standalone")
+    let siblingPath = "/workspace/app/.build/runtime/standalone-other/libother.so"
+    let localRuntimePath = "/workspace/app/.build/runtime/standalone/libapp_runtime.so"
+
+    XCTAssertTrue(
+      ApplicationStager.shouldBundleLinuxLibrary(
+        soname: "libapp_runtime.so",
+        resolvedPath: localRuntimePath,
+        extraSearchDirectories: [runtimeDir]
+      )
+    )
+    XCTAssertFalse(
+      ApplicationStager.shouldBundleLinuxLibrary(
+        soname: "libother.so",
+        resolvedPath: siblingPath,
+        extraSearchDirectories: [runtimeDir]
+      )
+    )
+    XCTAssertFalse(
+      ApplicationStager.shouldBundleLinuxLibrary(
+        soname: "libc.so.6",
+        resolvedPath: "/lib/x86_64-linux-gnu/libc.so.6",
+        extraSearchDirectories: [runtimeDir]
+      )
+    )
+    XCTAssertTrue(
+      ApplicationStager.shouldBundleLinuxLibrary(
+        soname: "libswiftCore.so",
+        resolvedPath: "/opt/swift/usr/lib/swift/linux/libswiftCore.so",
+        extraSearchDirectories: []
+      )
+    )
+  }
+
   private func makeMinimalPNG(width: Int, height: Int) -> Data {
     var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     data.append(contentsOf: [0, 0, 0, 13]) // IHDR length

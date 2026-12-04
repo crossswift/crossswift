@@ -96,9 +96,14 @@ public final class ApplicationStager {
       )
       let libDir = appDir.appendingPathComponent("lib")
       try fm.createDirectory(at: libDir, withIntermediateDirectories: true)
+      let extraLibDirs = SwiftPMBackend.resolvedLibrarySearchPaths(
+        for: project.mainTarget,
+        projectRoot: project.projectRootURL
+      )
       try collectLinuxRuntimeSharedLibraries(
         executableURL: built.executableURL,
         swiftExecutableURL: built.swiftExecutableURL,
+        extraSearchDirectories: extraLibDirs,
         libDir: libDir
       )
       // Stage default pure-native GTK 4 host binaries (auto-building when needed on Linux).
@@ -322,6 +327,11 @@ public final class ApplicationStager {
             ProcessRunner.writeStdoutLine(
               "Note: GTK 4 host auto-build skipped (exit \(res.exitCode)); install cmake + libgtk-4-dev or run scripts/build-gtk4.sh."
             )
+            let detail = (res.stderr.isEmpty ? res.stdout : res.stderr)
+              .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !detail.isEmpty {
+              ProcessRunner.writeStdoutLine(String(detail.suffix(600)))
+            }
           }
         }
       }
@@ -399,7 +409,7 @@ public final class ApplicationStager {
     winuiDirs.append(repoRoot.appendingPathComponent("build/winui3-host/Debug"))
 
     #if os(Windows)
-      if findDLL(named: "CrossSwiftUIWinUI.dll", in: winuiDirs) == nil {
+      if !isLegacyDesktopBackendRequested() && findDLL(named: "CrossSwiftUIWinUI.dll", in: winuiDirs) == nil {
         let candidateRoots = [crossSwiftRoot, repoRoot]
         if let buildRoot = candidateRoots.first(where: {
           fm.fileExists(atPath: $0.appendingPathComponent("scripts/build-winui3.ps1").path)
@@ -420,6 +430,11 @@ public final class ApplicationStager {
             ProcessRunner.writeStdoutLine(
               "Note: WinUI 3 host auto-build failed (exit \(res.exitCode)); run scripts/build-winui3.ps1 with Windows App SDK."
             )
+            let detail = (res.stderr.isEmpty ? res.stdout : res.stderr)
+              .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !detail.isEmpty {
+              ProcessRunner.writeStdoutLine(String(detail.suffix(600)))
+            }
           }
         }
       }
@@ -540,13 +555,18 @@ public final class ApplicationStager {
   private func collectLinuxRuntimeSharedLibraries(
     executableURL: URL,
     swiftExecutableURL: URL,
+    extraSearchDirectories: [URL] = [],
     libDir: URL
   ) throws {
     let fm = FileManager.default
     guard let lddURL = ProcessRunner.findExecutable(named: ["ldd"]) else { return }
 
     var envOverrides: [String: String] = [:]
-    var ldPaths = querySwiftRuntimeLibraryPaths(swiftExecutableURL: swiftExecutableURL).map(\.path)
+    var ldPaths = extraSearchDirectories.map(\.path)
+    for path in querySwiftRuntimeLibraryPaths(swiftExecutableURL: swiftExecutableURL).map(\.path)
+    where !ldPaths.contains(path) {
+      ldPaths.append(path)
+    }
     let fallbackLibDir = swiftExecutableURL
       .resolvingSymlinksInPath()
       .deletingLastPathComponent()
@@ -579,7 +599,11 @@ public final class ApplicationStager {
       else {
         continue
       }
-      guard shouldBundleLinuxLibrary(soname: soname, resolvedPath: pathToken) else {
+      guard Self.shouldBundleLinuxLibrary(
+        soname: soname,
+        resolvedPath: pathToken,
+        extraSearchDirectories: extraSearchDirectories
+      ) else {
         continue
       }
       let srcURL = URL(fileURLWithPath: pathToken)
@@ -591,7 +615,11 @@ public final class ApplicationStager {
     }
   }
 
-  private func shouldBundleLinuxLibrary(soname: String, resolvedPath: String) -> Bool {
+  internal static func shouldBundleLinuxLibrary(
+    soname: String,
+    resolvedPath: String,
+    extraSearchDirectories: [URL] = []
+  ) -> Bool {
     let lowerName = soname.lowercased()
     let swiftPrefixes = [
       "libswift",
@@ -608,6 +636,14 @@ public final class ApplicationStager {
     }
     if resolvedPath.contains("/swift") || resolvedPath.contains("/swiftly/") {
       return true
+    }
+    let normalizedResolved = URL(fileURLWithPath: resolvedPath).standardizedFileURL.path
+    for dir in extraSearchDirectories {
+      let base = dir.standardizedFileURL.path
+      let prefix = base.hasSuffix("/") ? base : base + "/"
+      if normalizedResolved.hasPrefix(prefix) {
+        return true
+      }
     }
     return false
   }

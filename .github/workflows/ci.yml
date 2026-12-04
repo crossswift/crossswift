@@ -287,23 +287,7 @@ jobs:
 
       - name: Build WinUI 3 native host
         run: |
-          $ver = "1.6.250602001"
-          $sdkDir = Join-Path $env:USERPROFILE ".nuget\packages\microsoft.windowsappsdk\$ver"
-          if (-not (Test-Path "$sdkDir\lib\uap10.0\Microsoft.UI.Xaml.winmd")) {
-            New-Item -ItemType Directory -Force -Path $sdkDir | Out-Null
-            $nupkg = Join-Path $env:TEMP "microsoft.windowsappsdk.$ver.zip"
-            Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.windowsappsdk/$ver/microsoft.windowsappsdk.$ver.nupkg" -OutFile $nupkg
-            Expand-Archive -Path $nupkg -DestinationPath $sdkDir -Force
-          }
-          $wv2Ver = "1.0.2651.64"
-          $wv2Dir = Join-Path $env:USERPROFILE ".nuget\packages\microsoft.web.webview2\$wv2Ver"
-          if (-not (Test-Path "$wv2Dir\lib\Microsoft.Web.WebView2.Core.winmd")) {
-            New-Item -ItemType Directory -Force -Path $wv2Dir | Out-Null
-            $wv2Nupkg = Join-Path $env:TEMP "microsoft.web.webview2.$wv2Ver.zip"
-            Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$wv2Ver/microsoft.web.webview2.$wv2Ver.nupkg" -OutFile $wv2Nupkg
-            Expand-Archive -Path $wv2Nupkg -DestinationPath $wv2Dir -Force
-          }
-          & .\scripts\build-winui3.ps1 -WinAppSdkDir $sdkDir
+          & .\scripts\build-winui3.ps1
           if (-not (Test-Path build/winui3-host/Release/CrossSwiftUIWinUI.dll)) {
             throw "Missing CrossSwiftUIWinUI.dll"
           }
