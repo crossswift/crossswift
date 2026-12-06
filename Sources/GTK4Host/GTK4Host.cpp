@@ -210,6 +210,7 @@ button.sui-flat-button {
   min-width: 0;
   min-height: 0;
   border-radius: 0;
+  transition: opacity 80ms ease-out, filter 80ms ease-out;
 }
 button.sui-flat-button:hover {
   background-color: transparent;
@@ -218,6 +219,15 @@ button.sui-flat-button:hover {
 button.sui-flat-button:active {
   background-color: transparent;
   background-image: none;
+  opacity: 0.72;
+  filter: brightness(0.92);
+}
+.sui-tappable {
+  transition: opacity 80ms ease-out, filter 80ms ease-out;
+}
+.sui-tappable.sui-pressed {
+  opacity: 0.72;
+  filter: brightness(0.92);
 }
 entry.sui-plain-entry,
 passwordentry.sui-plain-entry,
@@ -1421,6 +1431,27 @@ static bool IsEditableWidget(GtkWidget *w) {
   return false;
 }
 
+static void OnGestureTapPressed(
+    GtkGestureClick *,
+    int,
+    double,
+    double,
+    gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host) return;
+  if (auto *node = t->host->FindNode(t->node_id); node && node->widget) {
+    gtk_widget_add_css_class(node->widget, "sui-pressed");
+  }
+}
+
+static void OnGestureTapStopped(GtkGestureClick *, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host) return;
+  if (auto *node = t->host->FindNode(t->node_id); node && node->widget) {
+    gtk_widget_remove_css_class(node->widget, "sui-pressed");
+  }
+}
+
 static void OnGestureTapReleased(
     GtkGestureClick *gesture,
     int n_press,
@@ -1687,10 +1718,17 @@ void WirePointerInteractions(Gtk4HostImpl *host, NodeRecord *node, const SuiGTK4
       (node->has_tap_action && node->kind != SUI_GTK4_NODE_BUTTON) || node->has_double_tap_action;
   if (want_click_gesture && !node->has_tap_wired) {
     node->has_tap_wired = true;
+    gtk_widget_add_css_class(node->widget, "sui-tappable");
     GtkGesture *click = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), 1);
     g_signal_connect_data(
+        click, "pressed", G_CALLBACK(OnGestureTapPressed),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    g_signal_connect_data(
         click, "released", G_CALLBACK(OnGestureTapReleased),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    g_signal_connect_data(
+        click, "stopped", G_CALLBACK(OnGestureTapStopped),
         new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
     gtk_widget_add_controller(node->widget, GTK_EVENT_CONTROLLER(click));
   }
