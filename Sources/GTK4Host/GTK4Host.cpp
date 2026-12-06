@@ -1264,8 +1264,8 @@ void AttachVirtualListToParent(Gtk4HostImpl *host, NodeRecord *parent, NodeRecor
           GTK_SCROLLED_WINDOW(vstate->own_scrolled), vstate->axis != 0 ? TRUE : FALSE);
       gtk_scrolled_window_set_policy(
           GTK_SCROLLED_WINDOW(vstate->own_scrolled),
-          vstate->axis == 0 ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
-          vstate->axis == 0 ? GTK_POLICY_NEVER : GTK_POLICY_AUTOMATIC);
+          vstate->axis == 0 ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL,
+          vstate->axis == 0 ? GTK_POLICY_EXTERNAL : GTK_POLICY_AUTOMATIC);
       gtk_widget_set_hexpand(vstate->own_scrolled, TRUE);
       gtk_widget_set_vexpand(vstate->own_scrolled, TRUE);
       gtk_widget_set_halign(vstate->own_scrolled, GTK_ALIGN_FILL);
@@ -2031,7 +2031,7 @@ GTK4_EXPORT void gtk4_impl_node_create(void *host_ptr, uint32_t id, uint8_t kind
       gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(rec->widget), FALSE);
       gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(rec->widget), FALSE);
       gtk_scrolled_window_set_policy(
-          GTK_SCROLLED_WINDOW(rec->widget), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+          GTK_SCROLLED_WINDOW(rec->widget), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
       gtk_widget_set_hexpand(rec->widget, TRUE);
       gtk_widget_set_vexpand(rec->widget, TRUE);
       break;
@@ -2431,7 +2431,7 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
         GtkWidget *sw = gtk_scrolled_window_new();
         gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(sw), TRUE);
         gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(sw), TRUE);
-        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+        gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
         GtkWidget *tv = gtk_text_view_new();
         gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
         TagNodeWidget(tv, id);
@@ -2708,8 +2708,8 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     GtkPolicyType active_policy = props->shows_scroll_indicators ? GTK_POLICY_AUTOMATIC : GTK_POLICY_EXTERNAL;
     gtk_scrolled_window_set_policy(
         GTK_SCROLLED_WINDOW(node->widget),
-        horiz ? active_policy : GTK_POLICY_NEVER,
-        vert ? active_policy : GTK_POLICY_NEVER);
+        horiz ? active_policy : GTK_POLICY_EXTERNAL,
+        vert ? active_policy : GTK_POLICY_EXTERNAL);
     layout_dirty = true;
   }
 
