@@ -161,6 +161,12 @@ typedef struct SuiGTK4WirePropsFixed {
   double grad_end_y;
   int32_t path_fill_rule;
   int32_t non_sizing_layer;
+  uint32_t popup_anchor_id;
+  int32_t popup_style;
+  int32_t popup_edge;
+  int32_t has_popup_point;
+  double popup_point_x;
+  double popup_point_y;
 
   /* Lengths of variable-length fields appended immediately after this struct:
    * 1. text (text_len bytes, no NUL)

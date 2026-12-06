@@ -174,6 +174,12 @@ typedef struct SuiGTK4NodeProps {
   int32_t path_command_count;
   int32_t path_fill_rule;          /* 0=EvenOdd, 1=NonZero */
   int32_t non_sizing_layer;
+  uint32_t popup_anchor_id;
+  int32_t popup_style;             /* 0=modal, 1=popover, 2=menuPopover, 3=contextMenu */
+  int32_t popup_edge;              /* 0=below(arrow top), 1=above(arrow bottom), 2=right, 3=left */
+  int32_t has_popup_point;
+  double popup_point_x;
+  double popup_point_y;
 } SuiGTK4NodeProps;
 
 typedef struct SuiGTK4Callbacks {

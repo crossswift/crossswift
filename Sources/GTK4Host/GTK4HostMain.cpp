@@ -412,6 +412,12 @@ static void handle_apply_props(IPCServer *srv, const uint8_t *payload, uint32_t 
   p.grad_end_y = f.grad_end_y;
   p.path_fill_rule = f.path_fill_rule;
   p.non_sizing_layer = f.non_sizing_layer;
+  p.popup_anchor_id = f.popup_anchor_id;
+  p.popup_style = f.popup_style;
+  p.popup_edge = f.popup_edge;
+  p.has_popup_point = f.has_popup_point;
+  p.popup_point_x = f.popup_point_x;
+  p.popup_point_y = f.popup_point_y;
 
   gtk4_impl_node_apply_props(srv->host, f.node_id, f.changed_mask, &p);
 }

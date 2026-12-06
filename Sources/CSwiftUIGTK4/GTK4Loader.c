@@ -971,6 +971,12 @@ void sui_gtk4_node_apply_props(
   fixed.grad_end_y = props->grad_end_y;
   fixed.path_fill_rule = props->path_fill_rule;
   fixed.non_sizing_layer = props->non_sizing_layer;
+  fixed.popup_anchor_id = props->popup_anchor_id;
+  fixed.popup_style = props->popup_style;
+  fixed.popup_edge = props->popup_edge;
+  fixed.has_popup_point = props->has_popup_point;
+  fixed.popup_point_x = props->popup_point_x;
+  fixed.popup_point_y = props->popup_point_y;
 
   const uint32_t text_len =
       ((changed_mask & SUI_GTK4_PROP_TEXT) && props->text) ? (uint32_t)strlen(props->text) : 0;

@@ -613,6 +613,12 @@
                           raw.path_command_count = Int32(pathCmds.count)
                           raw.path_fill_rule = Int32(props.pathFillRule)
                           raw.non_sizing_layer = props.nonSizingLayer ? 1 : 0
+                          raw.popup_anchor_id = props.popupAnchorID?.rawValue ?? 0
+                          raw.popup_style = Int32(props.popupStyle)
+                          raw.popup_edge = Int32(props.popupEdge)
+                          raw.has_popup_point = props.hasPopupPoint ? 1 : 0
+                          raw.popup_point_x = props.popupPointX
+                          raw.popup_point_y = props.popupPointY
 
                           sui_gtk4_node_apply_props(host, id, changed.rawValue, &raw)
                         }

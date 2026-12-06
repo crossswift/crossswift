@@ -260,6 +260,7 @@ struct Gtk4HostImpl {
   NodeRecord *FindNode(uint32_t id);
   void FlushCss();
   void ReportNodeSizes();
+  void PositionAnchoredPopups();
 };
 
 struct PathState {
@@ -376,6 +377,12 @@ struct NodeRecord {
   bool non_sizing_layer = false;
   bool explicit_hit_testing = true;
   bool explicit_visible = true;
+  uint32_t popup_anchor_id = 0;
+  int32_t popup_style = 0;
+  int32_t popup_edge = 0;
+  bool has_popup_point = false;
+  double popup_point_x = 0.0;
+  double popup_point_y = 0.0;
 
   NodeCssState css;
   std::string css_rule;
@@ -763,6 +770,20 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
     for (size_t i = 0; i < parent->children.size(); ++i) {
       auto *child = host->FindNode(parent->children[i]);
       if (!child || !child->widget) continue;
+      if (child->popup_anchor_id != 0) {
+        /* Anchored popups (Combobox, Menu, Popover, ContextMenu) must never stretch to
+         * fill the window; they size to their content and are positioned relative to their anchor. */
+        gtk_widget_set_hexpand(child->widget, FALSE);
+        gtk_widget_set_vexpand(child->widget, FALSE);
+        gtk_widget_set_halign(child->widget, GTK_ALIGN_START);
+        gtk_widget_set_valign(child->widget, GTK_ALIGN_START);
+        double cap_h = child->max_height > 0.0 ? child->max_height : 360.0;
+        ApplyMaxHeightToScrollers(host, child, cap_h);
+        if (i >= 1 && GTK_IS_OVERLAY(parent->widget)) {
+          gtk_overlay_set_measure_overlay(GTK_OVERLAY(parent->widget), child->widget, FALSE);
+        }
+        continue;
+      }
       bool want_w = NodeWantsFillWidth(host, child);
       bool want_h = NodeWantsFillHeight(host, child);
       if (child->non_sizing_layer) {
@@ -1524,6 +1545,75 @@ static gboolean OnWindowCloseRequest(GtkWindow *, gpointer user_data) {
   return TRUE; /* Let Swift decide destroy/quit cleanly */
 }
 
+void Gtk4HostImpl::PositionAnchoredPopups() {
+  if (!root_overlay || !window) return;
+  int win_w = gtk_widget_get_width(root_overlay);
+  int win_h = gtk_widget_get_height(root_overlay);
+  if (win_w <= 1 || win_h <= 1) return;
+
+  for (auto &kv : nodes) {
+    NodeRecord *n = kv.second.get();
+    if (!n || n->popup_anchor_id == 0 || !n->widget) continue;
+    NodeRecord *anchor = FindNode(n->popup_anchor_id);
+    if (!anchor || !anchor->widget) continue;
+
+    graphene_rect_t ab;
+    if (!gtk_widget_compute_bounds(anchor->widget, root_overlay, &ab)) continue;
+
+    int pw = gtk_widget_get_width(n->widget);
+    int ph = gtk_widget_get_height(n->widget);
+    if (pw <= 1 || ph <= 1) {
+      int min_w = 0, nat_w = 0, min_h = 0, nat_h = 0;
+      gtk_widget_measure(n->widget, GTK_ORIENTATION_HORIZONTAL, -1, &min_w, &nat_w, nullptr, nullptr);
+      pw = std::max(min_w, nat_w);
+      if (pw <= 1) pw = std::max(180, static_cast<int>(std::lround(ab.size.width)));
+      gtk_widget_measure(n->widget, GTK_ORIENTATION_VERTICAL, pw, &min_h, &nat_h, nullptr, nullptr);
+      ph = std::max(min_h, nat_h);
+      if (ph <= 1) ph = 200;
+    }
+
+    const double gap = 4.0;
+    const double pad = 8.0;
+    double x = ab.origin.x;
+    double y = ab.origin.y + ab.size.height + gap;
+
+    if (n->has_popup_point) {
+      x = ab.origin.x + n->popup_point_x;
+      y = ab.origin.y + n->popup_point_y;
+    } else {
+      switch (n->popup_edge) {
+        case 1: /* above anchor */
+          x = ab.origin.x;
+          y = ab.origin.y - ph - gap;
+          if (y < pad) y = ab.origin.y + ab.size.height + gap;
+          break;
+        case 2: /* right of anchor */
+          x = ab.origin.x + ab.size.width + gap;
+          y = ab.origin.y;
+          if (x + pw > win_w - pad) x = ab.origin.x - pw - gap;
+          break;
+        case 3: /* left of anchor */
+          x = ab.origin.x - pw - gap;
+          y = ab.origin.y;
+          if (x < pad) x = ab.origin.x + ab.size.width + gap;
+          break;
+        default: /* 0: below anchor */
+          x = ab.origin.x;
+          y = ab.origin.y + ab.size.height + gap;
+          if (y + ph > win_h - pad && ab.origin.y - ph - gap >= pad) {
+            y = ab.origin.y - ph - gap;
+          }
+          break;
+      }
+    }
+
+    x = std::max(pad, std::min(static_cast<double>(win_w) - pw - pad, x));
+    y = std::max(pad, std::min(static_cast<double>(win_h) - ph - pad, y));
+    gtk_widget_set_margin_start(n->widget, std::max(0, static_cast<int>(std::lround(x))));
+    gtk_widget_set_margin_top(n->widget, std::max(0, static_cast<int>(std::lround(y))));
+  }
+}
+
 void Gtk4HostImpl::ReportNodeSizes() {
   if (!callbacks.on_node_size_changed) return;
   for (auto &kv : nodes) {
@@ -1552,6 +1642,7 @@ static void OnWindowSizeChanged(GObject *obj, GParamSpec *, gpointer user_data) 
     }
   }
   host->ReportNodeSizes();
+  host->PositionAnchoredPopups();
 }
 
 static void OnWidgetMapGrabFocus(GtkWidget *w, gpointer user_data) {
@@ -2675,6 +2766,12 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     }
     node->non_sizing_layer = (props->non_sizing_layer != 0);
     node->reports_size = (props->reports_size != 0);
+    node->popup_anchor_id = props->popup_anchor_id;
+    node->popup_style = props->popup_style;
+    node->popup_edge = props->popup_edge;
+    node->has_popup_point = (props->has_popup_point != 0);
+    node->popup_point_x = std::isfinite(props->popup_point_x) ? props->popup_point_x : 0.0;
+    node->popup_point_y = std::isfinite(props->popup_point_y) ? props->popup_point_y : 0.0;
     node->spacer_min_length = std::isfinite(props->spacer_min_length) ? std::max(0.0, props->spacer_min_length) : 0.0;
     if ((node->kind == SUI_GTK4_NODE_VSTACK || node->kind == SUI_GTK4_NODE_HSTACK) &&
         GTK_IS_BOX(node->widget)) {
@@ -2693,8 +2790,10 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     }
     node->css.offset_x = std::isfinite(props->offset_x) ? props->offset_x : 0.0;
     node->css.offset_y = std::isfinite(props->offset_y) ? props->offset_y : 0.0;
-    gtk_widget_set_margin_top(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
-    gtk_widget_set_margin_start(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
+    if (node->popup_anchor_id == 0) {
+      gtk_widget_set_margin_top(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
+      gtk_widget_set_margin_start(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
+    }
     css_touched = true;
     layout_dirty = true;
   }
@@ -2954,6 +3053,7 @@ static gboolean OnDeferredReportNodeSizes(gpointer user_data) {
   if (!host) return G_SOURCE_REMOVE;
   host->size_report_source_id = 0;
   host->ReportNodeSizes();
+  host->PositionAnchoredPopups();
   return G_SOURCE_REMOVE;
 }
 
@@ -2962,6 +3062,7 @@ GTK4_EXPORT void gtk4_impl_host_commit(void *host_ptr) {
   if (!host) return;
   host->FlushCss();
   host->ReportNodeSizes();
+  host->PositionAnchoredPopups();
   if (host->size_report_source_id == 0) {
     host->size_report_source_id = g_timeout_add(30, OnDeferredReportNodeSizes, host);
   }
