@@ -235,8 +235,10 @@ struct VirtualListState;
 
 struct Gtk4HostImpl {
   GtkWidget *window = nullptr;
+  GtkWidget *root_overlay = nullptr;
   GtkWidget *root_box = nullptr;
   GtkEventController *key_ctrl = nullptr;
+  GtkGesture *bg_click_ctrl = nullptr;
   GtkCssProvider *css_provider = nullptr;
   bool css_dirty = true;
   bool is_dark = false;
@@ -251,10 +253,12 @@ struct Gtk4HostImpl {
 
   std::unordered_map<uint32_t, std::unique_ptr<NodeRecord>> nodes;
   std::unordered_map<uint32_t, std::unique_ptr<VirtualListState>> virtual_lists;
+  std::vector<uint32_t> overlay_children;
   uint32_t root_node_id = 0;
 
   NodeRecord *FindNode(uint32_t id);
   void FlushCss();
+  void ReportNodeSizes();
 };
 
 struct PathState {
@@ -342,11 +346,21 @@ struct NodeRecord {
   bool is_secure = false;
   bool is_multiline = false;
   bool is_indeterminate = false;
+  bool has_tap_action = false;
+  bool has_double_tap_action = false;
   bool has_tap_wired = false;
   bool has_hover_wired = false;
+  bool has_secondary_wired = false;
+  bool has_drag_wired = false;
+  bool reports_size = false;
+  int32_t last_reported_w = -1;
+  int32_t last_reported_h = -1;
+  double drag_start_x = 0.0;
+  double drag_start_y = 0.0;
   bool focus_pending = false;
   bool explicit_line_limit = false;
   bool non_sizing_layer = false;
+  bool explicit_hit_testing = true;
 
   NodeCssState css;
   std::string css_rule;
@@ -601,6 +615,53 @@ void ApplySizeRequest(Gtk4HostImpl *host, NodeRecord *node) {
   }
 }
 
+bool NodeHasInteractiveBehavior(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
+  if (!n || !n->explicit_hit_testing) return false;
+  if (n->has_tap_action || n->has_double_tap_action ||
+      n->has_secondary_wired || n->has_drag_wired) {
+    return true;
+  }
+  switch (n->kind) {
+    case SUI_GTK4_NODE_BUTTON:
+    case SUI_GTK4_NODE_TEXT_FIELD:
+    case SUI_GTK4_NODE_TOGGLE:
+    case SUI_GTK4_NODE_CHECKBOX:
+    case SUI_GTK4_NODE_SLIDER:
+    case SUI_GTK4_NODE_PICKER:
+    case SUI_GTK4_NODE_SCROLL_VIEW:
+    case SUI_GTK4_NODE_VIRTUAL_LIST:
+    case SUI_GTK4_NODE_HOSTED_VIEW:
+      return true;
+    default:
+      break;
+  }
+  if (depth < 16) {
+    for (uint32_t cid : n->children) {
+      if (auto *c = host->FindNode(cid)) {
+        if (NodeHasInteractiveBehavior(host, c, depth + 1)) return true;
+      }
+    }
+  }
+  return false;
+}
+
+void SyncOverlayHitTesting(Gtk4HostImpl *host, NodeRecord *parent) {
+  if (!host || !parent || parent->kind != SUI_GTK4_NODE_ZSTACK) return;
+  for (size_t i = 0; i < parent->children.size(); ++i) {
+    auto *child = host->FindNode(parent->children[i]);
+    if (!child || !child->widget) continue;
+    if (i == 0) {
+      gtk_widget_set_can_target(child->widget, child->explicit_hit_testing ? TRUE : FALSE);
+    } else {
+      /* Overlay layers (e.g. decorative .border(), .rule(), or empty overlay containers)
+       * must pass touch and pointer events through to the base control underneath unless
+       * they or their descendants are genuinely interactive. */
+      bool interactive = NodeHasInteractiveBehavior(host, child);
+      gtk_widget_set_can_target(child->widget, interactive ? TRUE : FALSE);
+    }
+  }
+}
+
 void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
   if (!host || !parent) return;
 
@@ -645,6 +706,9 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
       gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
       gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
     }
+    if (parent->kind == SUI_GTK4_NODE_ZSTACK) {
+      SyncOverlayHitTesting(host, parent);
+    }
     return;
   }
 
@@ -678,19 +742,26 @@ void RebuildOverlayChildren(Gtk4HostImpl *host, NodeRecord *parent) {
   if (!parent || !GTK_IS_OVERLAY(parent->widget)) return;
   GtkOverlay *overlay = GTK_OVERLAY(parent->widget);
 
-  /* Detach all existing children safely before re-adding in exact z-order. */
   std::vector<GtkWidget *> widgets;
   widgets.reserve(parent->children.size());
   for (uint32_t cid : parent->children) {
     if (auto *c = host->FindNode(cid)) {
       if (c->widget) {
-        g_object_ref(c->widget);
-        DetachWidgetFromParent(c->widget);
         widgets.push_back(c->widget);
       }
     }
   }
-  for (size_t i = 0; i < widgets.size(); ++i) {
+
+  /* Keep the existing base child attached if it hasn't changed, avoiding unnecessary
+   * gtk_widget_unparent/unroot cycles (which can hit GTK 4.22 assertions during GtkListView bind). */
+  bool keep_base = !widgets.empty() && gtk_overlay_get_child(overlay) == widgets[0];
+  size_t start_idx = keep_base ? 1 : 0;
+
+  for (size_t i = start_idx; i < widgets.size(); ++i) {
+    g_object_ref(widgets[i]);
+    DetachWidgetFromParent(widgets[i]);
+  }
+  for (size_t i = start_idx; i < widgets.size(); ++i) {
     if (i == 0) {
       gtk_overlay_set_child(overlay, widgets[i]);
     } else {
@@ -698,6 +769,7 @@ void RebuildOverlayChildren(Gtk4HostImpl *host, NodeRecord *parent) {
     }
     g_object_unref(widgets[i]);
   }
+  SyncOverlayHitTesting(host, parent);
 }
 
 /* ---------------- Cairo Vector Path drawing (SF Symbols & Shapes) ---------------- */
@@ -954,6 +1026,8 @@ void AttachVirtualListToParent(Gtk4HostImpl *host, NodeRecord *parent, NodeRecor
     if (!vstate->own_scrolled) {
       vstate->own_scrolled = gtk_scrolled_window_new();
       g_object_ref_sink(vstate->own_scrolled);
+      gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(vstate->own_scrolled), TRUE);
+      gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(vstate->own_scrolled), TRUE);
       gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(vstate->own_scrolled), FALSE);
       gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(vstate->own_scrolled), FALSE);
       gtk_scrolled_window_set_policy(
@@ -1057,14 +1131,56 @@ static void OnDropDownNotifySelected(GObject *obj, GParamSpec *, gpointer user_d
   }
 }
 
-static void OnGestureTapReleased(GtkGestureClick *, int, double, double, gpointer user_data) {
+static bool IsTouchscreenEvent(GtkEventController *ctrl) {
+  if (!ctrl) return false;
+  GdkDevice *dev = gtk_event_controller_get_current_event_device(ctrl);
+  return dev && gdk_device_get_source(dev) == GDK_SOURCE_TOUCHSCREEN;
+}
+
+static bool IsEditableWidget(GtkWidget *w) {
+  for (GtkWidget *cur = w; cur != nullptr; cur = gtk_widget_get_parent(cur)) {
+    if (GTK_IS_EDITABLE(cur) || GTK_IS_TEXT_VIEW(cur) || GTK_IS_PASSWORD_ENTRY(cur)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+static void OnGestureTapReleased(
+    GtkGestureClick *gesture,
+    int n_press,
+    double x,
+    double y,
+    gpointer user_data) {
   auto *t = static_cast<CallbackTarget *>(user_data);
-  if (t && t->host && t->host->callbacks.on_tap) {
+  if (!t || !t->host) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node || !node->widget) return;
+
+  /* Ignore release outside widget bounds (e.g. finger dragged off button). */
+  int w = gtk_widget_get_width(node->widget);
+  int h = gtk_widget_get_height(node->widget);
+  if (w > 0 && h > 0 && (x < 0.0 || y < 0.0 || x > static_cast<double>(w) || y > static_cast<double>(h))) {
+    return;
+  }
+
+  /* Ignore if the sequence was already denied (e.g. claimed by a parent GtkScrolledWindow). */
+  GdkEventSequence *seq = gtk_gesture_single_get_current_sequence(GTK_GESTURE_SINGLE(gesture));
+  if (seq && gtk_gesture_get_sequence_state(GTK_GESTURE(gesture), seq) == GTK_EVENT_SEQUENCE_DENIED) {
+    return;
+  }
+
+  if (n_press == 2 && node->has_double_tap_action && t->host->callbacks.on_double_tap) {
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+    t->host->callbacks.on_double_tap(t->host->context, t->node_id);
+  } else if (n_press == 1 && node->has_tap_action && t->host->callbacks.on_tap) {
     t->host->callbacks.on_tap(t->host->context, t->node_id);
   }
 }
 
-static void OnMotionEnter(GtkEventControllerMotion *, double, double, gpointer user_data) {
+static void OnMotionEnter(GtkEventControllerMotion *motion, double, double, gpointer user_data) {
+  /* Suppress sticky hover state triggered by touchscreen taps on Wayland/X11. */
+  if (IsTouchscreenEvent(GTK_EVENT_CONTROLLER(motion))) return;
   auto *t = static_cast<CallbackTarget *>(user_data);
   if (t && t->host && t->host->callbacks.on_hover) {
     t->host->callbacks.on_hover(t->host->context, t->node_id, 1);
@@ -1075,6 +1191,80 @@ static void OnMotionLeave(GtkEventControllerMotion *, gpointer user_data) {
   auto *t = static_cast<CallbackTarget *>(user_data);
   if (t && t->host && t->host->callbacks.on_hover) {
     t->host->callbacks.on_hover(t->host->context, t->node_id, 0);
+  }
+}
+
+static void OnSecondaryClickPressed(
+    GtkGestureClick *gesture,
+    int,
+    double x,
+    double y,
+    gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_secondary_tap) return;
+  gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+  t->host->callbacks.on_secondary_tap(t->host->context, t->node_id, x, y);
+}
+
+static void OnTouchLongPressPressed(
+    GtkGestureLongPress *gesture,
+    double x,
+    double y,
+    gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_secondary_tap) return;
+  gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+  t->host->callbacks.on_secondary_tap(t->host->context, t->node_id, x, y);
+}
+
+static void OnDragBegin(GtkGestureDrag *, double start_x, double start_y, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_drag) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node) return;
+  node->drag_start_x = start_x;
+  node->drag_start_y = start_y;
+  t->host->callbacks.on_drag(t->host->context, t->node_id, 0, start_x, start_y, start_x, start_y);
+}
+
+static void OnDragUpdate(GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_drag) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node) return;
+  if (std::hypot(offset_x, offset_y) >= 3.0) {
+    /* Claim touch/pointer drag so parent GtkScrolledWindow does not steal Slider/Splitter drags. */
+    gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+  }
+  double sx = node->drag_start_x;
+  double sy = node->drag_start_y;
+  t->host->callbacks.on_drag(t->host->context, t->node_id, 1, sx, sy, sx + offset_x, sy + offset_y);
+}
+
+static void OnDragEnd(GtkGestureDrag *, double offset_x, double offset_y, gpointer user_data) {
+  auto *t = static_cast<CallbackTarget *>(user_data);
+  if (!t || !t->host || !t->host->callbacks.on_drag) return;
+  auto *node = t->host->FindNode(t->node_id);
+  if (!node) return;
+  double sx = node->drag_start_x;
+  double sy = node->drag_start_y;
+  t->host->callbacks.on_drag(t->host->context, t->node_id, 2, sx, sy, sx + offset_x, sy + offset_y);
+}
+
+static void OnWindowBackgroundPressed(
+    GtkGestureClick *,
+    int,
+    double x,
+    double y,
+    gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (!host || !host->window) return;
+  GtkWidget *focused = gtk_window_get_focus(GTK_WINDOW(host->window));
+  if (!focused || !IsEditableWidget(focused)) return;
+  GtkWidget *picked = gtk_widget_pick(host->window, x, y, GTK_PICK_DEFAULT);
+  if (!picked || !IsEditableWidget(picked)) {
+    /* Clear text-input focus on outside tap so GNOME Wayland OSK dismisses cleanly on touchscreens. */
+    gtk_window_set_focus(GTK_WINDOW(host->window), nullptr);
   }
 }
 
@@ -1102,16 +1292,34 @@ static gboolean OnWindowCloseRequest(GtkWindow *, gpointer user_data) {
   return TRUE; /* Let Swift decide destroy/quit cleanly */
 }
 
+void Gtk4HostImpl::ReportNodeSizes() {
+  if (!callbacks.on_node_size_changed) return;
+  for (auto &kv : nodes) {
+    NodeRecord *n = kv.second.get();
+    if (!n || !n->reports_size || !n->widget) continue;
+    int w = gtk_widget_get_width(n->widget);
+    int h = gtk_widget_get_height(n->widget);
+    if (w > 1 && h > 1 && (w != n->last_reported_w || h != n->last_reported_h)) {
+      n->last_reported_w = w;
+      n->last_reported_h = h;
+      callbacks.on_node_size_changed(context, n->id, static_cast<double>(w), static_cast<double>(h));
+    }
+  }
+}
+
 static void OnWindowSizeChanged(GObject *obj, GParamSpec *, gpointer user_data) {
   auto *host = static_cast<Gtk4HostImpl *>(user_data);
-  if (!host || !host->callbacks.on_window_resized) return;
+  if (!host) return;
   int w = gtk_widget_get_width(GTK_WIDGET(obj));
   int h = gtk_widget_get_height(GTK_WIDGET(obj));
   if (w > 0 && h > 0 && (w != host->last_width || h != host->last_height)) {
     host->last_width = w;
     host->last_height = h;
-    host->callbacks.on_window_resized(host->context, w, h);
+    if (host->callbacks.on_window_resized) {
+      host->callbacks.on_window_resized(host->context, w, h);
+    }
   }
+  host->ReportNodeSizes();
 }
 
 static void OnWidgetMapGrabFocus(GtkWidget *w, gpointer user_data) {
@@ -1127,7 +1335,12 @@ static void OnWidgetMapGrabFocus(GtkWidget *w, gpointer user_data) {
 void WirePointerInteractions(Gtk4HostImpl *host, NodeRecord *node, const SuiGTK4NodeProps *props) {
   if (!host || !node || !node->widget) return;
 
-  if (props->has_tap_action && !node->has_tap_wired && node->kind != SUI_GTK4_NODE_BUTTON) {
+  node->has_tap_action = (props->has_tap_action != 0);
+  node->has_double_tap_action = (props->has_double_tap_action != 0);
+
+  bool want_click_gesture =
+      (node->has_tap_action && node->kind != SUI_GTK4_NODE_BUTTON) || node->has_double_tap_action;
+  if (want_click_gesture && !node->has_tap_wired) {
     node->has_tap_wired = true;
     GtkGesture *click = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(click), 1);
@@ -1147,6 +1360,41 @@ void WirePointerInteractions(Gtk4HostImpl *host, NodeRecord *node, const SuiGTK4
         motion, "leave", G_CALLBACK(OnMotionLeave),
         new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
     gtk_widget_add_controller(node->widget, motion);
+  }
+
+  if (props->has_secondary_action && !node->has_secondary_wired) {
+    node->has_secondary_wired = true;
+    /* Mouse right-click (button 3) */
+    GtkGesture *rclick = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rclick), 3);
+    g_signal_connect_data(
+        rclick, "pressed", G_CALLBACK(OnSecondaryClickPressed),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    gtk_widget_add_controller(node->widget, GTK_EVENT_CONTROLLER(rclick));
+
+    /* Touchscreen long-press opens context menu / secondary action */
+    GtkGesture *lpress = gtk_gesture_long_press_new();
+    gtk_gesture_single_set_touch_only(GTK_GESTURE_SINGLE(lpress), TRUE);
+    g_signal_connect_data(
+        lpress, "pressed", G_CALLBACK(OnTouchLongPressPressed),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    gtk_widget_add_controller(node->widget, GTK_EVENT_CONTROLLER(lpress));
+  }
+
+  if (props->has_drag_action && !node->has_drag_wired) {
+    node->has_drag_wired = true;
+    GtkGesture *drag = gtk_gesture_drag_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(drag), 1);
+    g_signal_connect_data(
+        drag, "drag-begin", G_CALLBACK(OnDragBegin),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    g_signal_connect_data(
+        drag, "drag-update", G_CALLBACK(OnDragUpdate),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    g_signal_connect_data(
+        drag, "drag-end", G_CALLBACK(OnDragEnd),
+        new CallbackTarget{host, node->id}, FreeCallbackTarget, static_cast<GConnectFlags>(0));
+    gtk_widget_add_controller(node->widget, GTK_EVENT_CONTROLLER(drag));
   }
 }
 
@@ -1187,6 +1435,8 @@ void ReplaceNodeWidgetInParent(Gtk4HostImpl *host, NodeRecord *node, GtkWidget *
   node->widget = new_widget;
   node->has_tap_wired = false;
   node->has_hover_wired = false;
+  node->has_secondary_wired = false;
+  node->has_drag_wired = false;
 }
 
 std::string BuildLinearGradientCss(const SuiGTK4NodeProps *props) {
@@ -1267,12 +1517,19 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   gtk_widget_add_css_class(host->window, "sui-window");
   gtk_widget_add_css_class(host->window, "sui-light");
 
+  host->root_overlay = gtk_overlay_new();
+  gtk_widget_set_hexpand(host->root_overlay, TRUE);
+  gtk_widget_set_vexpand(host->root_overlay, TRUE);
+  gtk_widget_set_halign(host->root_overlay, GTK_ALIGN_FILL);
+  gtk_widget_set_valign(host->root_overlay, GTK_ALIGN_FILL);
+
   host->root_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
   gtk_widget_set_hexpand(host->root_box, TRUE);
   gtk_widget_set_vexpand(host->root_box, TRUE);
   gtk_widget_set_halign(host->root_box, GTK_ALIGN_FILL);
   gtk_widget_set_valign(host->root_box, GTK_ALIGN_FILL);
-  gtk_window_set_child(GTK_WINDOW(host->window), host->root_box);
+  gtk_overlay_set_child(GTK_OVERLAY(host->root_overlay), host->root_box);
+  gtk_window_set_child(GTK_WINDOW(host->window), host->root_overlay);
 
   host->css_provider = gtk_css_provider_new();
   GdkDisplay *display = gtk_widget_get_display(host->window);
@@ -1291,6 +1548,13 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   gtk_widget_add_controller(host->window, key_ctrl);
   host->key_ctrl = key_ctrl;
 
+  GtkGesture *bg_click = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(bg_click), 1);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(bg_click), GTK_PHASE_BUBBLE);
+  g_signal_connect(bg_click, "pressed", G_CALLBACK(OnWindowBackgroundPressed), host.get());
+  gtk_widget_add_controller(host->window, GTK_EVENT_CONTROLLER(bg_click));
+  host->bg_click_ctrl = bg_click;
+
   g_signal_connect(host->window, "close-request", G_CALLBACK(OnWindowCloseRequest), host.get());
   g_signal_connect(host->window, "notify::default-width", G_CALLBACK(OnWindowSizeChanged), host.get());
   g_signal_connect(host->window, "notify::default-height", G_CALLBACK(OnWindowSizeChanged), host.get());
@@ -1308,6 +1572,10 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   if (host->key_ctrl) {
     g_signal_handlers_disconnect_by_data(host->key_ctrl, host);
     host->key_ctrl = nullptr;
+  }
+  if (host->bg_click_ctrl) {
+    g_signal_handlers_disconnect_by_data(host->bg_click_ctrl, host);
+    host->bg_click_ctrl = nullptr;
   }
   if (host->window) {
     g_signal_handlers_disconnect_by_data(host->window, host);
@@ -1331,6 +1599,7 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   if (host->window) {
     gtk_window_destroy(GTK_WINDOW(host->window));
     host->window = nullptr;
+    host->root_overlay = nullptr;
     host->root_box = nullptr;
   }
 
@@ -1485,6 +1754,8 @@ GTK4_EXPORT void gtk4_impl_node_create(void *host_ptr, uint32_t id, uint8_t kind
     }
     case SUI_GTK4_NODE_SCROLL_VIEW: {
       rec->widget = gtk_scrolled_window_new();
+      gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(rec->widget), TRUE);
+      gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(rec->widget), TRUE);
       gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(rec->widget), FALSE);
       gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(rec->widget), FALSE);
       gtk_scrolled_window_set_policy(
@@ -1639,6 +1910,9 @@ static void RemoveNodeRecursive(Gtk4HostImpl *host, uint32_t id, bool detach_fro
         auto &pvec = parent->children;
         pvec.erase(std::remove(pvec.begin(), pvec.end(), id), pvec.end());
       }
+    } else {
+      auto &ovec = host->overlay_children;
+      ovec.erase(std::remove(ovec.begin(), ovec.end(), id), ovec.end());
     }
     if (it->second->widget) {
       DetachWidgetFromParent(it->second->widget);
@@ -1726,9 +2000,23 @@ static void DisableWrapInButtonSubtree(Gtk4HostImpl *host, NodeRecord *node, int
 GTK4_EXPORT void gtk4_impl_node_insert(void *host_ptr, uint32_t parent_id, uint32_t child_id, int32_t index) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host) return;
-  auto *parent = host->FindNode(parent_id);
   auto *child = host->FindNode(child_id);
-  if (!parent || !child) return;
+  if (!child || !child->widget) return;
+
+  /* parent_id == 0 means a root-level hoisted overlay (Popover, Menu, ContextMenu, Dialog, Sheet). */
+  if (parent_id == 0) {
+    if (!host->root_overlay) return;
+    int32_t clamped = std::max<int32_t>(
+        0, std::min<int32_t>(index, static_cast<int32_t>(host->overlay_children.size())));
+    host->overlay_children.insert(host->overlay_children.begin() + clamped, child_id);
+    child->parent_id = 0;
+    DetachWidgetFromParent(child->widget);
+    gtk_overlay_add_overlay(GTK_OVERLAY(host->root_overlay), child->widget);
+    return;
+  }
+
+  auto *parent = host->FindNode(parent_id);
+  if (!parent) return;
 
   if (child->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
     AttachVirtualListToParent(host, parent, child);
@@ -1752,7 +2040,15 @@ GTK4_EXPORT void gtk4_impl_node_insert(void *host_ptr, uint32_t parent_id, uint3
       }
       gtk_box_insert_child_after(GTK_BOX(parent->widget), child->widget, prev);
     } else if (GTK_IS_OVERLAY(parent->widget)) {
-      RebuildOverlayChildren(host, parent);
+      if (parent->children.size() == 1) {
+        gtk_overlay_set_child(GTK_OVERLAY(parent->widget), child->widget);
+        SyncOverlayHitTesting(host, parent);
+      } else if (static_cast<size_t>(clamped) == parent->children.size() - 1) {
+        gtk_overlay_add_overlay(GTK_OVERLAY(parent->widget), child->widget);
+        SyncOverlayHitTesting(host, parent);
+      } else {
+        RebuildOverlayChildren(host, parent);
+      }
     } else if (GTK_IS_SCROLLED_WINDOW(parent->widget)) {
       gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent->widget), child->widget);
     } else if (GTK_IS_BUTTON(parent->widget)) {
@@ -1775,9 +2071,25 @@ GTK4_EXPORT void gtk4_impl_node_insert(void *host_ptr, uint32_t parent_id, uint3
 GTK4_EXPORT void gtk4_impl_node_move(void *host_ptr, uint32_t parent_id, uint32_t child_id, int32_t index) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host) return;
-  auto *parent = host->FindNode(parent_id);
   auto *child = host->FindNode(child_id);
-  if (!parent || !child || !parent->widget || !child->widget) return;
+  if (!child || !child->widget) return;
+  if (parent_id == 0) {
+    if (!host->root_overlay) return;
+    auto &vec = host->overlay_children;
+    auto old_it = std::find(vec.begin(), vec.end(), child_id);
+    if (old_it != vec.end()) vec.erase(old_it);
+    int32_t clamped = std::max<int32_t>(0, std::min<int32_t>(index, static_cast<int32_t>(vec.size())));
+    vec.insert(vec.begin() + clamped, child_id);
+    for (uint32_t oid : vec) {
+      if (auto *onode = host->FindNode(oid); onode && onode->widget) {
+        DetachWidgetFromParent(onode->widget);
+        gtk_overlay_add_overlay(GTK_OVERLAY(host->root_overlay), onode->widget);
+      }
+    }
+    return;
+  }
+  auto *parent = host->FindNode(parent_id);
+  if (!parent || !parent->widget) return;
 
   auto &vec = parent->children;
   auto old_it = std::find(vec.begin(), vec.end(), child_id);
@@ -1837,6 +2149,8 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
         node->inner_control = pe;
       } else if (want_multiline) {
         GtkWidget *sw = gtk_scrolled_window_new();
+        gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(sw), TRUE);
+        gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(sw), TRUE);
         gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(sw), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
         GtkWidget *tv = gtk_text_view_new();
         gtk_text_view_set_wrap_mode(GTK_TEXT_VIEW(tv), GTK_WRAP_WORD_CHAR);
@@ -2021,8 +2335,10 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     gtk_widget_set_visible(node->widget, props->visible ? TRUE : FALSE);
   }
   if (mask & SUI_GTK4_PROP_ENABLED) {
+    node->explicit_hit_testing = (props->hit_testing != 0);
     gtk_widget_set_sensitive(node->widget, props->enabled ? TRUE : FALSE);
-    gtk_widget_set_can_target(node->widget, props->hit_testing ? TRUE : FALSE);
+    gtk_widget_set_can_target(node->widget, node->explicit_hit_testing ? TRUE : FALSE);
+    layout_dirty = true;
   }
 
   /* Padding & Margin */
@@ -2058,6 +2374,7 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->h_align = props->horizontal_alignment;
     node->v_align = props->vertical_alignment;
     node->non_sizing_layer = (props->non_sizing_layer != 0);
+    node->reports_size = (props->reports_size != 0);
     node->spacer_min_length = std::isfinite(props->spacer_min_length) ? std::max(0.0, props->spacer_min_length) : 0.0;
     if ((node->kind == SUI_GTK4_NODE_VSTACK || node->kind == SUI_GTK4_NODE_HSTACK) &&
         GTK_IS_BOX(node->widget)) {
@@ -2253,6 +2570,7 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
   /* Pointer Interactions */
   if (mask & SUI_GTK4_PROP_INTERACTION) {
     WirePointerInteractions(host, node, props);
+    layout_dirty = true;
   }
 
   if (css_touched) {
@@ -2328,6 +2646,7 @@ GTK4_EXPORT void gtk4_impl_host_commit(void *host_ptr) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host) return;
   host->FlushCss();
+  host->ReportNodeSizes();
 }
 
 GTK4_EXPORT int32_t gtk4_impl_host_poll(void *host_ptr, int32_t timeout_ms) {
@@ -2344,6 +2663,7 @@ GTK4_EXPORT int32_t gtk4_impl_host_poll(void *host_ptr, int32_t timeout_ms) {
       count++;
     }
   }
+  if (host) host->ReportNodeSizes();
   return count;
 }
 
@@ -2382,5 +2702,6 @@ GTK4_EXPORT int32_t gtk4_impl_host_sync(void *host_ptr, int32_t settle_frames, i
       while (g_main_context_iteration(ctx, FALSE)) {}
     }
   }
+  host->ReportNodeSizes();
   return 1;
 }

@@ -255,6 +255,118 @@ final class GTK4BackendTests: XCTestCase {
     }
   }
 
+  func testGTK4BackendTouchGesturesDragDoubleTapSecondaryAndGeometryReader() throws {
+    try MainActor.assumeIsolated {
+      guard GTK4Backend.isAvailable else {
+        throw XCTSkip("GTK 4 host not built: \(GTK4Backend.lastError)")
+      }
+      guard let backend = GTK4Backend(
+        window: nil,
+        title: "GTK4 Touch Gestures Probe",
+        size: SwiftUIRuntime.Size(width: 520, height: 360)
+      ) else {
+        throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
+      }
+
+      final class ProbeState {
+        var doubleTapCount = 0
+        var secondaryPoints: [CGPoint] = []
+        var dragUpdates: [CGSize] = []
+        var dragEnded = false
+        var measuredSizes: [CGSize] = []
+      }
+      let state = ProbeState()
+
+      struct TouchGesturesProbeView: SwiftUIRuntime.View {
+        let state: ProbeState
+        @State private var showPopover = true
+
+        var body: some SwiftUIRuntime.View {
+          VStack(spacing: 12) {
+            GeometryReader { proxy in
+              Color.blue
+                .onAppear { state.measuredSizes.append(proxy.size) }
+                .onChange(of: proxy.size) { state.measuredSizes.append($0) }
+            }
+            .frame(width: 240, height: 48)
+
+            Text("Interactive Touch Target")
+              .frame(width: 200, height: 44)
+              .onTapGesture(count: 2) {
+                state.doubleTapCount += 1
+              }
+              .onSecondaryClick { pt in
+                state.secondaryPoints.append(pt)
+              }
+              .gesture(
+                DragGesture(minimumDistance: 0)
+                  .onChanged { val in state.dragUpdates.append(val.translation) }
+                  .onEnded { _ in state.dragEnded = true }
+              )
+
+            Button("Open") {}
+              .popover(isPresented: $showPopover) {
+                Color.green.frame(width: 120, height: 60)
+              }
+          }
+          .padding(16)
+        }
+      }
+
+      let renderer = NativeRenderer(backend: backend, root: AnyView(TouchGesturesProbeView(state: state)))
+      renderer.mount()
+      backend.show()
+      for _ in 0..<3 {
+        _ = backend.sync(settleFrames: 2, timeoutMs: 2000)
+      }
+      defer { renderer.unmount() }
+
+      XCTAssertNotNil(backend.onDoubleTap, "GTK4Backend must wire onDoubleTap")
+      XCTAssertNotNil(backend.onSecondaryTap, "GTK4Backend must wire onSecondaryTap")
+      XCTAssertNotNil(backend.onDrag, "GTK4Backend must wire onDrag")
+      XCTAssertNotNil(backend.onNodeSizeChanged, "GTK4Backend must wire onNodeSizeChanged")
+
+      // Find the interactive text node and verify double-tap, secondary-tap (touch long-press / right-click),
+      // and drag dispatch through NativeRenderer.
+      let textID = try XCTUnwrap(renderer.firstNodeID(of: .text))
+      renderer.dispatchDoubleTap(textID)
+      XCTAssertEqual(state.doubleTapCount, 1)
+
+      renderer.dispatchSecondaryTap(textID, at: SwiftUIRuntime.Point(x: 42, y: 18))
+      XCTAssertEqual(state.secondaryPoints.count, 1)
+      XCTAssertEqual(state.secondaryPoints.first?.x ?? 0, 42, accuracy: 0.5)
+      XCTAssertEqual(state.secondaryPoints.first?.y ?? 0, 18, accuracy: 0.5)
+
+      renderer.dispatchDrag(
+        textID,
+        phase: 0,
+        start: SwiftUIRuntime.Point(x: 10, y: 10),
+        current: SwiftUIRuntime.Point(x: 10, y: 10)
+      )
+      renderer.dispatchDrag(
+        textID,
+        phase: 1,
+        start: SwiftUIRuntime.Point(x: 10, y: 10),
+        current: SwiftUIRuntime.Point(x: 55, y: 12)
+      )
+      renderer.dispatchDrag(
+        textID,
+        phase: 2,
+        start: SwiftUIRuntime.Point(x: 10, y: 10),
+        current: SwiftUIRuntime.Point(x: 80, y: 14)
+      )
+      XCTAssertGreaterThanOrEqual(state.dragUpdates.count, 2)
+      XCTAssertEqual(state.dragUpdates.last?.width ?? 0, 45, accuracy: 0.5)
+      XCTAssertTrue(state.dragEnded)
+
+      // Verify GeometryReader received real non-zero size feedback from GTK 4 layout.
+      XCTAssertTrue(
+        state.measuredSizes.contains { $0.width > 10 && $0.height > 10 },
+        "GeometryReader should receive allocated widget size from GTK4Host; got \(state.measuredSizes)"
+      )
+    }
+  }
+
   func testGTK4IsDefaultBackendForNSHostingViewAndUIHostingController() throws {
     try MainActor.assumeIsolated {
       guard GTK4Backend.isAvailable else {

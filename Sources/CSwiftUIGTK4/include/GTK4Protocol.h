@@ -50,6 +50,10 @@ enum SuiGTK4WireMsgType {
   SUI_GTK4_MSG_EVT_SYNC_ACK = 111,
   SUI_GTK4_MSG_REQ_BIND_ROW = 112,
   SUI_GTK4_MSG_REQ_KEY_DOWN = 113,
+  SUI_GTK4_MSG_EVT_DOUBLE_TAP = 114,
+  SUI_GTK4_MSG_EVT_SECONDARY_TAP = 115,
+  SUI_GTK4_MSG_EVT_DRAG = 116,
+  SUI_GTK4_MSG_EVT_NODE_SIZE_CHANGED = 117,
 };
 
 typedef struct SuiGTK4WireHeader {
@@ -138,7 +142,11 @@ typedef struct SuiGTK4WirePropsFixed {
   uint64_t virtual_list_revision;
 
   int32_t has_tap_action;
+  int32_t has_double_tap_action;
   int32_t has_hover_action;
+  int32_t has_secondary_action;
+  int32_t has_drag_action;
+  int32_t reports_size;
   int32_t has_text_action;
   int32_t has_bool_action;
   int32_t has_double_action;

@@ -144,7 +144,11 @@ typedef struct SuiGTK4NodeProps {
   const char *accessibility_label;
   const char *tooltip;
   int32_t has_tap_action;
+  int32_t has_double_tap_action;
   int32_t has_hover_action;
+  int32_t has_secondary_action;
+  int32_t has_drag_action;
+  int32_t reports_size;
   int32_t has_text_action;
   int32_t has_bool_action;
   int32_t has_double_action;
@@ -174,7 +178,18 @@ typedef struct SuiGTK4NodeProps {
 
 typedef struct SuiGTK4Callbacks {
   void (*on_tap)(void *ctx, uint32_t node_id);
+  void (*on_double_tap)(void *ctx, uint32_t node_id);
   void (*on_hover)(void *ctx, uint32_t node_id, int32_t hovered);
+  void (*on_secondary_tap)(void *ctx, uint32_t node_id, double x, double y);
+  void (*on_drag)(
+      void *ctx,
+      uint32_t node_id,
+      int32_t phase,
+      double start_x,
+      double start_y,
+      double cur_x,
+      double cur_y);
+  void (*on_node_size_changed)(void *ctx, uint32_t node_id, double width, double height);
   void (*on_text_changed)(void *ctx, uint32_t node_id, const char *utf8_text);
   void (*on_bool_changed)(void *ctx, uint32_t node_id, int32_t value);
   void (*on_double_changed)(void *ctx, uint32_t node_id, double value);

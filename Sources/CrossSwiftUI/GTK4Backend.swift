@@ -30,7 +30,11 @@
     }
 
     public var onTap: ((NativeNodeID) -> Void)?
+    public var onDoubleTap: ((NativeNodeID) -> Void)?
     public var onHover: ((NativeNodeID, Bool) -> Void)?
+    public var onSecondaryTap: ((NativeNodeID, SwiftUIRuntime.Point) -> Void)?
+    public var onDrag: ((NativeNodeID, Int, SwiftUIRuntime.Point, SwiftUIRuntime.Point) -> Void)?
+    public var onNodeSizeChanged: ((NativeNodeID, SwiftUIRuntime.Size) -> Void)?
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
     public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
@@ -99,11 +103,50 @@
             backend.onTap?(NativeNodeID(rawValue: nodeID))
           }
         },
+        on_double_tap: { ctx, nodeID in
+          guard let ctx else { return }
+          let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onDoubleTap?(NativeNodeID(rawValue: nodeID))
+          }
+        },
         on_hover: { ctx, nodeID, hovered in
           guard let ctx else { return }
           let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
           MainActor.assumeIsolated {
             backend.onHover?(NativeNodeID(rawValue: nodeID), hovered != 0)
+          }
+        },
+        on_secondary_tap: { ctx, nodeID, x, y in
+          guard let ctx else { return }
+          let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onSecondaryTap?(
+              NativeNodeID(rawValue: nodeID),
+              SwiftUIRuntime.Point(x: x, y: y)
+            )
+          }
+        },
+        on_drag: { ctx, nodeID, phase, sx, sy, cx, cy in
+          guard let ctx else { return }
+          let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onDrag?(
+              NativeNodeID(rawValue: nodeID),
+              Int(phase),
+              SwiftUIRuntime.Point(x: sx, y: sy),
+              SwiftUIRuntime.Point(x: cx, y: cy)
+            )
+          }
+        },
+        on_node_size_changed: { ctx, nodeID, w, h in
+          guard let ctx else { return }
+          let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            backend.onNodeSizeChanged?(
+              NativeNodeID(rawValue: nodeID),
+              SwiftUIRuntime.Size(width: w, height: h)
+            )
           }
         },
         on_text_changed: { ctx, nodeID, cText in
@@ -391,13 +434,9 @@
             applyProps(host: host, id: id.rawValue, changed: initialMask, props: props)
           }
         case .insert(let id, let parent, let index):
-          if let parent {
-            sui_gtk4_node_insert(host, parent.rawValue, id.rawValue, Int32(index))
-          }
+          sui_gtk4_node_insert(host, parent?.rawValue ?? 0, id.rawValue, Int32(index))
         case .move(let id, let parent, let index):
-          if let parent {
-            sui_gtk4_node_move(host, parent.rawValue, id.rawValue, Int32(index))
-          }
+          sui_gtk4_node_move(host, parent?.rawValue ?? 0, id.rawValue, Int32(index))
         case .remove(let id):
           sui_gtk4_node_remove(host, id.rawValue)
         case .updateProps(let id, let changed, let props):
@@ -540,7 +579,11 @@
                           raw.accessibility_label = cA11y
                           raw.tooltip = cTooltip
                           raw.has_tap_action = props.hasTapAction ? 1 : 0
+                          raw.has_double_tap_action = props.hasDoubleTapAction ? 1 : 0
                           raw.has_hover_action = props.hasHoverAction ? 1 : 0
+                          raw.has_secondary_action = props.hasSecondaryAction ? 1 : 0
+                          raw.has_drag_action = props.hasDragAction ? 1 : 0
+                          raw.reports_size = props.reportsSize ? 1 : 0
                           raw.has_text_action = props.hasTextAction ? 1 : 0
                           raw.has_bool_action = props.hasBoolAction ? 1 : 0
                           raw.has_double_action = props.hasDoubleAction ? 1 : 0

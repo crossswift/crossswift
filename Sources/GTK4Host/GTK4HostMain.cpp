@@ -128,9 +128,47 @@ static void cb_on_tap(void *ctx, uint32_t node_id) {
   send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_TAP, &node_id, 4);
 }
 
+static void cb_on_double_tap(void *ctx, uint32_t node_id) {
+  send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_DOUBLE_TAP, &node_id, 4);
+}
+
 static void cb_on_hover(void *ctx, uint32_t node_id, int32_t hovered) {
   uint32_t args[2] = {node_id, static_cast<uint32_t>(hovered)};
   send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_HOVER, args, sizeof(args));
+}
+
+static void cb_on_secondary_tap(void *ctx, uint32_t node_id, double x, double y) {
+  uint8_t buf[20];
+  std::memcpy(buf, &node_id, 4);
+  std::memcpy(buf + 4, &x, 8);
+  std::memcpy(buf + 12, &y, 8);
+  send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_SECONDARY_TAP, buf, sizeof(buf));
+}
+
+static void cb_on_drag(
+    void *ctx,
+    uint32_t node_id,
+    int32_t phase,
+    double start_x,
+    double start_y,
+    double cur_x,
+    double cur_y) {
+  uint8_t buf[40];
+  std::memcpy(buf, &node_id, 4);
+  std::memcpy(buf + 4, &phase, 4);
+  std::memcpy(buf + 8, &start_x, 8);
+  std::memcpy(buf + 16, &start_y, 8);
+  std::memcpy(buf + 24, &cur_x, 8);
+  std::memcpy(buf + 32, &cur_y, 8);
+  send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_DRAG, buf, sizeof(buf));
+}
+
+static void cb_on_node_size_changed(void *ctx, uint32_t node_id, double width, double height) {
+  uint8_t buf[20];
+  std::memcpy(buf, &node_id, 4);
+  std::memcpy(buf + 4, &width, 8);
+  std::memcpy(buf + 12, &height, 8);
+  send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_NODE_SIZE_CHANGED, buf, sizeof(buf));
 }
 
 static void cb_on_text_changed(void *ctx, uint32_t node_id, const char *utf8_text) {
@@ -355,7 +393,11 @@ static void handle_apply_props(IPCServer *srv, const uint8_t *payload, uint32_t 
   p.virtual_list_revision = f.virtual_list_revision;
 
   p.has_tap_action = f.has_tap_action;
+  p.has_double_tap_action = f.has_double_tap_action;
   p.has_hover_action = f.has_hover_action;
+  p.has_secondary_action = f.has_secondary_action;
+  p.has_drag_action = f.has_drag_action;
+  p.reports_size = f.reports_size;
   p.has_text_action = f.has_text_action;
   p.has_bool_action = f.has_bool_action;
   p.has_double_action = f.has_double_action;
@@ -409,6 +451,17 @@ static bool should_defer_during_bind(IPCServer *srv, uint32_t type, const std::v
     case SUI_GTK4_MSG_SYNC:
     case SUI_GTK4_MSG_SHUTDOWN:
       return true;
+    case SUI_GTK4_MSG_NODE_INSERT:
+    case SUI_GTK4_MSG_NODE_MOVE:
+      if (srv->host && payload_len >= 4) {
+        uint32_t parent_id = 0;
+        std::memcpy(&parent_id, payload.data(), 4);
+        if (parent_id == 0 ||
+            gtk4_impl_node_is_ancestor_or_self(srv->host, parent_id, srv->active_bind_list_id)) {
+          return true;
+        }
+      }
+      return false;
     case SUI_GTK4_MSG_NODE_REMOVE:
       if (srv->host && payload_len >= 4) {
         uint32_t id = 0;
@@ -485,7 +538,11 @@ static bool execute_message(IPCServer *srv, uint32_t type, const std::vector<uin
       }
       SuiGTK4Callbacks cbs{};
       cbs.on_tap = cb_on_tap;
+      cbs.on_double_tap = cb_on_double_tap;
       cbs.on_hover = cb_on_hover;
+      cbs.on_secondary_tap = cb_on_secondary_tap;
+      cbs.on_drag = cb_on_drag;
+      cbs.on_node_size_changed = cb_on_node_size_changed;
       cbs.on_text_changed = cb_on_text_changed;
       cbs.on_bool_changed = cb_on_bool_changed;
       cbs.on_double_changed = cb_on_double_changed;

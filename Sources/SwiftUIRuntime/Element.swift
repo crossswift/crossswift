@@ -677,6 +677,10 @@ public struct Element {
       yield &box.submitAction
     }
   }
+  /// Whether this element has any attached drag gesture (standard, high-priority, or simultaneous).
+  public var hasDragGesture: Bool {
+    dragAction != nil || highPriorityDragAction != nil || !simultaneousDragActions.isEmpty
+  }
   var dragAction: ((DragGesture.Value, Bool) -> Void)? {
     get { extras.dragAction }
     _modify {

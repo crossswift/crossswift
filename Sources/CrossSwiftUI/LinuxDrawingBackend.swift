@@ -36,6 +36,18 @@ public final class LinuxDrawingBackend: RenderBackend {
   private var queuedRender: (() -> Void)?
   private var pointerSource: UInt32 = 0
   private var pendingPointer: (event: Int, point: CGPoint, modifiers: EventModifiers)?
+  private struct TouchState {
+    var sequence: OpaquePointer?
+    var start: CGPoint
+    var last: CGPoint
+    var scrollable: Bool
+    var didScroll: Bool
+    var dispatchedDown: Bool
+    var startControl: Widget?
+    var startID: NodeID?
+  }
+  private var activeTouch: TouchState?
+  private var lastTouchTap: (point: CGPoint, timeUs: gint64)?
   private var controls: [NodeID: Editor] = [:]
   private var buttons: [NodeID: Activation] = [:]
   private var hostedViews: [NodeID: (mount: any _HostedViewMount, nativeView: NativeAPI.View?)] = [:]
@@ -87,7 +99,7 @@ public final class LinuxDrawingBackend: RenderBackend {
     gtk_widget_add_events(canvas, Int32(
       GDK_POINTER_MOTION_MASK.rawValue | GDK_BUTTON_PRESS_MASK.rawValue | GDK_BUTTON_RELEASE_MASK.rawValue
         | GDK_SCROLL_MASK.rawValue | GDK_SMOOTH_SCROLL_MASK.rawValue | GDK_LEAVE_NOTIFY_MASK.rawValue
-        | GDK_KEY_PRESS_MASK.rawValue))
+        | GDK_KEY_PRESS_MASK.rawValue | GDK_TOUCH_MASK.rawValue))
     let context = Unmanaged.passUnretained(self).toOpaque()
     let allocate: @convention(c) (Widget?, UnsafeMutablePointer<GtkAllocation>?, UnsafeMutableRawPointer?) -> Void = { _, size, data in
       guard let size, let data else { return }
@@ -108,7 +120,7 @@ public final class LinuxDrawingBackend: RenderBackend {
       guard let event, let data else { return 0 }
       return Unmanaged<LinuxDrawingBackend>.fromOpaque(data).takeUnretainedValue().pointer(event)
     }
-    for name in ["motion-notify-event", "button-press-event", "button-release-event", "scroll-event", "leave-notify-event"] {
+    for name in ["motion-notify-event", "button-press-event", "button-release-event", "scroll-event", "leave-notify-event", "touch-event"] {
       signals.append(g_signal_connect_data(canvas, name, unsafeBitCast(callback, to: GCallback.self), context, nil, .init(rawValue: 0)))
     }
     // The native overlay may be the scroll target between two controls.
@@ -747,8 +759,175 @@ public final class LinuxDrawingBackend: RenderBackend {
     }, Unmanaged.passUnretained(self).toOpaque(), nil)
   }
 
+  private func isScrollableWithoutDrag(at point: CGPoint) -> Bool {
+    guard let root else { return false }
+    func walk(_ node: Element, seenScroll: Bool) -> (scroll: Bool, drag: Bool)? {
+      guard node.props.visible, node.props.hitTesting else { return nil }
+      let inside =
+        Double(point.x) >= node.frame.minX && Double(point.x) <= node.frame.maxX
+        && Double(point.y) >= node.frame.minY && Double(point.y) <= node.frame.maxY
+      if node.props.clipped && !inside { return nil }
+      let nextScroll = seenScroll || node.kind == .scroll
+      for child in node.children.reversed() {
+        if let hit = walk(child, seenScroll: nextScroll) {
+          if hit.drag { return hit }
+          if hit.scroll { return hit }
+        }
+      }
+      guard inside else { return nil }
+      if node.hasDragGesture { return (nextScroll, true) }
+      return (nextScroll, false)
+    }
+    if let hit = walk(root, seenScroll: false) {
+      return hit.scroll && !hit.drag
+    }
+    return false
+  }
+
+  private func resolveCanvasPoint(_ event: UnsafeMutablePointer<GdkEvent>, origin: SwiftUIRuntime.Point) -> CGPoint {
+    var x = 0.0, y = 0.0
+    _ = gdk_event_get_coords(event, &x, &y)
+    if let eventWindow = gdk_event_get_window(event), let canvasWindow = gtk_widget_get_window(canvas) {
+      if eventWindow != canvasWindow {
+        var eventX: Int32 = 0, eventY: Int32 = 0
+        var canvasX: Int32 = 0, canvasY: Int32 = 0
+        _ = gdk_window_get_origin(eventWindow, &eventX, &eventY)
+        _ = gdk_window_get_origin(canvasWindow, &canvasX, &canvasY)
+        x += Double(eventX - canvasX)
+        y += Double(eventY - canvasY)
+      }
+    } else {
+      x += origin.x
+      y += origin.y
+    }
+    return CGPoint(x: x, y: y)
+  }
+
+  private func handleTouch(
+    _ event: UnsafeMutablePointer<GdkEvent>,
+    origin: SwiftUIRuntime.Point,
+    button control: Widget?,
+    id: NodeID?
+  ) -> gboolean {
+    let seq = gdk_event_get_event_sequence(event)
+    let point = resolveCanvasPoint(event, origin: origin)
+    var state = GdkModifierType(rawValue: 0)
+    _ = gdk_event_get_state(event, &state)
+    let flags = modifiers(state.rawValue)
+
+    switch event.pointee.type {
+    case GDK_TOUCH_BEGIN:
+      if activeTouch != nil { return 1 }
+      gtk_widget_grab_focus(control ?? canvas)
+      let scrollable = isScrollableWithoutDrag(at: point)
+      var touch = TouchState(
+        sequence: seq,
+        start: point,
+        last: point,
+        scrollable: scrollable,
+        didScroll: false,
+        dispatchedDown: false,
+        startControl: control,
+        startID: id
+      )
+      if !scrollable {
+        touch.dispatchedDown = true
+        flushPointer()
+        _ = inputHandler?(id, 2, point, 0, flags, "")
+      }
+      activeTouch = touch
+      return 1
+
+    case GDK_TOUCH_UPDATE:
+      guard var touch = activeTouch, touch.sequence == seq else { return 1 }
+      let dx = point.x - touch.last.x
+      let dy = point.y - touch.last.y
+      let totalDist = hypot(point.x - touch.start.x, point.y - touch.start.y)
+      if touch.scrollable {
+        if !touch.didScroll && totalDist >= 8.0 {
+          touch.didScroll = true
+        }
+        if touch.didScroll {
+          let scrollVal: Int
+          var scrollFlags = flags
+          if abs(dy) >= abs(dx) {
+            scrollVal = Int((dy * 2.5).rounded())
+          } else {
+            scrollVal = Int((dx * 2.5).rounded())
+            scrollFlags.insert(.shift)
+          }
+          if scrollVal != 0 {
+            _ = inputHandler?(nil, 5, point, scrollVal, scrollFlags, "")
+          }
+        }
+      } else if touch.dispatchedDown {
+        queuePointer(1, point: point, modifiers: flags)
+      }
+      touch.last = point
+      activeTouch = touch
+      return 1
+
+    case GDK_TOUCH_END:
+      guard let touch = activeTouch, touch.sequence == seq else { return 1 }
+      activeTouch = nil
+      flushPointer()
+      if touch.scrollable {
+        if !touch.didScroll {
+          let nowUs = g_get_monotonic_time()
+          let isDoubleTap: Bool
+          if let prev = lastTouchTap,
+             nowUs - prev.timeUs < 350_000,
+             hypot(point.x - prev.point.x, point.y - prev.point.y) <= 24.0
+          {
+            isDoubleTap = true
+            lastTouchTap = nil
+          } else {
+            isDoubleTap = false
+            lastTouchTap = (point, nowUs)
+          }
+          if isDoubleTap {
+            _ = inputHandler?(touch.startID, 4, point, 0, flags, "")
+          } else {
+            _ = inputHandler?(touch.startID, 2, point, 0, flags, "")
+            _ = inputHandler?(touch.startID, 3, point, 0, flags, "")
+          }
+        }
+      } else if touch.dispatchedDown {
+        _ = inputHandler?(touch.startID, 3, point, 0, flags, "")
+      }
+      // Clear hover state after touch release so touchscreens never leave sticky hover.
+      _ = inputHandler?(nil, 10, point, 0, flags, "")
+      return 1
+
+    case GDK_TOUCH_CANCEL:
+      guard let touch = activeTouch, touch.sequence == seq else { return 1 }
+      activeTouch = nil
+      flushPointer()
+      if touch.dispatchedDown {
+        _ = inputHandler?(touch.startID, 3, point, 0, flags, "")
+      }
+      _ = inputHandler?(nil, 10, point, 0, flags, "")
+      return 1
+
+    default:
+      return 0
+    }
+  }
+
   fileprivate func pointer(_ event: UnsafeMutablePointer<GdkEvent>, origin: SwiftUIRuntime.Point = .zero,
                            button control: Widget? = nil, id: NodeID? = nil) -> gboolean {
+    switch event.pointee.type {
+    case GDK_TOUCH_BEGIN, GDK_TOUCH_UPDATE, GDK_TOUCH_END, GDK_TOUCH_CANCEL:
+      return handleTouch(event, origin: origin, button: control, id: id)
+    default:
+      break
+    }
+    if event.pointee.type == GDK_MOTION_NOTIFY,
+       let dev = gdk_event_get_source_device(event),
+       gdk_device_get_source(dev) == GDK_SOURCE_TOUCHSCREEN
+    {
+      return 1
+    }
     var x = 0.0, y = 0.0
     _ = gdk_event_get_coords(event, &x, &y)
     var state = GdkModifierType(rawValue: 0)
@@ -903,7 +1082,7 @@ private final class Activation {
     for signal in ["focus-in-event", "focus-out-event"] {
       signals.append(g_signal_connect_data(widget, signal, unsafeBitCast(focus, to: GCallback.self), data, nil, .init(rawValue: 0)))
     }
-    for signal in ["motion-notify-event", "button-press-event", "button-release-event", "scroll-event", "leave-notify-event"] {
+    for signal in ["motion-notify-event", "button-press-event", "button-release-event", "scroll-event", "leave-notify-event", "touch-event"] {
       let pointer: @convention(c) (Widget?, UnsafeMutablePointer<GdkEvent>?, UnsafeMutableRawPointer?) -> gboolean = { _, event, data in
         guard let event, let data else { return 0 }
         let control = Unmanaged<Activation>.fromOpaque(data).takeUnretainedValue()
@@ -914,7 +1093,7 @@ private final class Activation {
       signals.append(g_signal_connect_data(widget, signal, unsafeBitCast(pointer, to: GCallback.self), data, nil, .init(rawValue: 0)))
     }
     gtk_widget_add_events(widget, Int32(GDK_POINTER_MOTION_MASK.rawValue | GDK_SCROLL_MASK.rawValue
-      | GDK_SMOOTH_SCROLL_MASK.rawValue | GDK_LEAVE_NOTIFY_MASK.rawValue))
+      | GDK_SMOOTH_SCROLL_MASK.rawValue | GDK_LEAVE_NOTIFY_MASK.rawValue | GDK_TOUCH_MASK.rawValue))
   }
 
   deinit {

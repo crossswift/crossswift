@@ -296,9 +296,13 @@ static int read_exact(int fd, void *dst, size_t n, int timeout_ms) {
       deadline.tv_nsec -= 1000000000L;
     }
   }
+  int first_iter = 1;
   while (got < n) {
     int wait_ms = -1;
-    if (has_deadline) {
+    if (timeout_ms == 0 && got == 0) {
+      if (!first_iter) return 0;
+      wait_ms = 0;
+    } else if (has_deadline) {
       struct timespec now;
       clock_gettime(CLOCK_MONOTONIC, &now);
       long diff = (deadline.tv_sec - now.tv_sec) * 1000L + (deadline.tv_nsec - now.tv_nsec) / 1000000L;
@@ -309,6 +313,7 @@ static int read_exact(int fd, void *dst, size_t n, int timeout_ms) {
         wait_ms = (int)diff;
       }
     }
+    first_iter = 0;
     struct pollfd pfd;
     pfd.fd = fd;
     pfd.events = POLLIN;
@@ -405,6 +410,13 @@ static int ipc_process_one(SuiGTK4Host *host, int timeout_ms, uint32_t wait_sync
         host->callbacks.on_tap(host->context, id);
       }
       break;
+    case SUI_GTK4_MSG_EVT_DOUBLE_TAP:
+      if (hdr.payload_len >= 4 && host->callbacks.on_double_tap) {
+        uint32_t id = 0;
+        memcpy(&id, payload, 4);
+        host->callbacks.on_double_tap(host->context, id);
+      }
+      break;
     case SUI_GTK4_MSG_EVT_HOVER:
       if (hdr.payload_len >= 8 && host->callbacks.on_hover) {
         uint32_t id = 0;
@@ -412,6 +424,40 @@ static int ipc_process_one(SuiGTK4Host *host, int timeout_ms, uint32_t wait_sync
         memcpy(&id, payload, 4);
         memcpy(&hovered, payload + 4, 4);
         host->callbacks.on_hover(host->context, id, hovered);
+      }
+      break;
+    case SUI_GTK4_MSG_EVT_SECONDARY_TAP:
+      if (hdr.payload_len >= 20 && host->callbacks.on_secondary_tap) {
+        uint32_t id = 0;
+        double x = 0, y = 0;
+        memcpy(&id, payload, 4);
+        memcpy(&x, payload + 4, 8);
+        memcpy(&y, payload + 12, 8);
+        host->callbacks.on_secondary_tap(host->context, id, x, y);
+      }
+      break;
+    case SUI_GTK4_MSG_EVT_DRAG:
+      if (hdr.payload_len >= 40 && host->callbacks.on_drag) {
+        uint32_t id = 0;
+        int32_t phase = 0;
+        double sx = 0, sy = 0, cx = 0, cy = 0;
+        memcpy(&id, payload, 4);
+        memcpy(&phase, payload + 4, 4);
+        memcpy(&sx, payload + 8, 8);
+        memcpy(&sy, payload + 16, 8);
+        memcpy(&cx, payload + 24, 8);
+        memcpy(&cy, payload + 32, 8);
+        host->callbacks.on_drag(host->context, id, phase, sx, sy, cx, cy);
+      }
+      break;
+    case SUI_GTK4_MSG_EVT_NODE_SIZE_CHANGED:
+      if (hdr.payload_len >= 20 && host->callbacks.on_node_size_changed) {
+        uint32_t id = 0;
+        double w = 0, h = 0;
+        memcpy(&id, payload, 4);
+        memcpy(&w, payload + 4, 8);
+        memcpy(&h, payload + 12, 8);
+        host->callbacks.on_node_size_changed(host->context, id, w, h);
       }
       break;
     case SUI_GTK4_MSG_EVT_TEXT_CHANGED:
@@ -906,7 +952,11 @@ void sui_gtk4_node_apply_props(
   fixed.virtual_list_revision = props->virtual_list_revision;
 
   fixed.has_tap_action = props->has_tap_action;
+  fixed.has_double_tap_action = props->has_double_tap_action;
   fixed.has_hover_action = props->has_hover_action;
+  fixed.has_secondary_action = props->has_secondary_action;
+  fixed.has_drag_action = props->has_drag_action;
+  fixed.reports_size = props->reports_size;
   fixed.has_text_action = props->has_text_action;
   fixed.has_bool_action = props->has_bool_action;
   fixed.has_double_action = props->has_double_action;
