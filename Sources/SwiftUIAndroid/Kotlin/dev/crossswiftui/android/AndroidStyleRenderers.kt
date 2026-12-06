@@ -269,8 +269,9 @@ internal fun RenderDualStyleSwitch(
     }
 }
 
-// MARK: - Slider (iOS 27 Thick Track + Elongated Capsule Thumb vs Material 3 Slider)
+// MARK: - Slider
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RenderDualStyleSlider(
     uiStyle: AndroidUIStyle,
@@ -290,8 +291,18 @@ internal fun RenderDualStyleSlider(
 
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
-            val steps = if (stepValue > 0.0) ((span / stepValue).roundToInt() - 1).coerceAtLeast(0) else 0
+            // Dense steps still quantize in Swift's semantic callback; avoid
+            // drawing hundreds of ticks on a narrow touch control.
+            val stepCount = if (stepValue > 0.0) ((span / stepValue).roundToInt() - 1).coerceAtLeast(0) else 0
+            val steps = if (stepCount <= 20) stepCount else 0
             val activeTint = tint ?: MaterialTheme.colorScheme.primary
+            val sliderColors = SliderDefaults.colors(
+                thumbColor = activeTint,
+                activeTrackColor = activeTint,
+                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f),
+                activeTickColor = MaterialTheme.colorScheme.surface,
+                inactiveTickColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+            )
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Slider(
                     value = displayValue.coerceIn(minValue.toFloat(), maxValue.toFloat()),
@@ -307,10 +318,25 @@ internal fun RenderDualStyleSlider(
                     valueRange = minValue.toFloat()..maxValue.toFloat(),
                     steps = steps,
                     enabled = enabled,
-                    colors = SliderDefaults.colors(
-                        thumbColor = activeTint,
-                        activeTrackColor = activeTint,
-                    ),
+                    colors = sliderColors,
+                    thumb = {
+                        Box(
+                            Modifier.size(22.dp).background(
+                                if (enabled) activeTint else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                CircleShape,
+                            ),
+                        )
+                    },
+                    track = { state ->
+                        SliderDefaults.Track(
+                            sliderState = state,
+                            modifier = Modifier.height(4.dp),
+                            enabled = enabled,
+                            colors = sliderColors,
+                            thumbTrackGapSize = 0.dp,
+                            drawStopIndicator = null,
+                        )
+                    },
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
