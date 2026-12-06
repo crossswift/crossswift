@@ -3,6 +3,7 @@
 #include <gtk/gtk.h>
 #include <cairo.h>
 #include <pango/pango.h>
+#include <dlfcn.h>
 
 #include <algorithm>
 #include <cmath>
@@ -107,6 +108,27 @@ static void sui_range_list_model_set_count(SuiRangeListModel *self, guint new_co
 std::string g_last_error;
 bool g_bootstrapped = false;
 bool g_debug = false;
+bool g_has_adwaita = false;
+
+using AdwInitFn = void (*)(void);
+using AdwStyleManagerGetDefaultFn = void *(*)(void);
+using AdwStyleManagerSetColorSchemeFn = void (*)(void *, int);
+AdwStyleManagerGetDefaultFn g_adw_style_manager_get_default = nullptr;
+AdwStyleManagerSetColorSchemeFn g_adw_style_manager_set_color_scheme = nullptr;
+
+void TryInitLibadwaita() {
+  if (g_has_adwaita) return;
+  void *handle = dlopen("libadwaita-1.so.0", RTLD_LAZY | RTLD_GLOBAL);
+  if (!handle) return;
+  auto init_fn = reinterpret_cast<AdwInitFn>(dlsym(handle, "adw_init"));
+  if (!init_fn) return;
+  init_fn();
+  g_adw_style_manager_get_default =
+      reinterpret_cast<AdwStyleManagerGetDefaultFn>(dlsym(handle, "adw_style_manager_get_default"));
+  g_adw_style_manager_set_color_scheme =
+      reinterpret_cast<AdwStyleManagerSetColorSchemeFn>(dlsym(handle, "adw_style_manager_set_color_scheme"));
+  g_has_adwaita = true;
+}
 
 void DebugLog(const char *msg) {
   if (!g_debug) return;
@@ -168,11 +190,11 @@ GtkAlign MapVAlign(int32_t align, bool stretch) {
 
 /* Base CSS installed once per host to ensure SwiftUI chrome composes cleanly on GTK 4. */
 const char *kBaseCss = R"CSS(
-window.sui-window.sui-light {
+window.sui-window.sui-light:not(.sui-adw) {
   background-color: #f5f5f7;
   color: #1d1d1f;
 }
-window.sui-window.sui-dark {
+window.sui-window.sui-dark:not(.sui-adw) {
   background-color: #1c1c1e;
   color: #f5f5f7;
 }
@@ -1800,6 +1822,7 @@ GTK4_EXPORT int32_t gtk4_impl_bootstrap(void) {
     SetLastError("gtk_init_check() failed (no Wayland/X11 display available)");
     return 0;
   }
+  TryInitLibadwaita();
   g_bootstrapped = true;
   g_last_error.clear();
   DebugLog("bootstrap ok");
@@ -1836,8 +1859,14 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   host->last_height = h;
   if (host->frameless) {
     gtk_window_set_decorated(GTK_WINDOW(host->window), FALSE);
+  } else if (g_has_adwaita) {
+    GtkWidget *hb = gtk_header_bar_new();
+    gtk_window_set_titlebar(GTK_WINDOW(host->window), hb);
   }
   gtk_widget_add_css_class(host->window, "sui-window");
+  if (g_has_adwaita) {
+    gtk_widget_add_css_class(host->window, "sui-adw");
+  }
   gtk_widget_add_css_class(host->window, "sui-light");
 
   host->root_overlay = gtk_overlay_new();
@@ -2050,7 +2079,13 @@ GTK4_EXPORT void gtk4_impl_host_set_theme(void *host_ptr, int32_t is_dark) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host || !host->window) return;
   host->is_dark = (is_dark > 0);
-  if (GtkSettings *settings = gtk_settings_get_default()) {
+  if (g_has_adwaita && g_adw_style_manager_get_default && g_adw_style_manager_set_color_scheme) {
+    if (void *mgr = g_adw_style_manager_get_default()) {
+      /* AdwColorScheme: 0 = DEFAULT, 1 = FORCE_LIGHT, 4 = FORCE_DARK */
+      int adw_scheme = is_dark < 0 ? 0 : (host->is_dark ? 4 : 1);
+      g_adw_style_manager_set_color_scheme(mgr, adw_scheme);
+    }
+  } else if (GtkSettings *settings = gtk_settings_get_default()) {
 #if GTK_CHECK_VERSION(4, 20, 0)
     GtkInterfaceColorScheme scheme = is_dark < 0
         ? GTK_INTERFACE_COLOR_SCHEME_DEFAULT
