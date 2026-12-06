@@ -255,6 +255,7 @@ struct Gtk4HostImpl {
   std::unordered_map<uint32_t, std::unique_ptr<VirtualListState>> virtual_lists;
   std::vector<uint32_t> overlay_children;
   uint32_t root_node_id = 0;
+  guint size_report_source_id = 0;
 
   NodeRecord *FindNode(uint32_t id);
   void FlushCss();
@@ -277,10 +278,17 @@ struct VirtualListState {
   SuiRangeListModel *model = nullptr;
   GtkNoSelection *selection = nullptr;
   GtkListItemFactory *factory = nullptr;
-  GtkWidget *list_widget = nullptr;    /* GtkListView or GtkGridView (owned ref) */
-  GtkWidget *own_scrolled = nullptr;   /* GtkScrolledWindow used only when NOT inside a ScrollView */
+  GtkWidget *list_widget = nullptr;      /* GtkListView or GtkGridView (owned ref) */
+  GtkWidget *own_scrolled = nullptr;     /* GtkScrolledWindow used only when standalone root */
+  GtkWidget *inline_container = nullptr; /* GtkGrid or GtkBox when nested inside VStack/HStack */
+  bool is_inline = false;
+  guint inline_sync_source_id = 0;
+  int32_t inline_bound_count = -1;
+  uint64_t inline_bound_revision = UINT64_MAX;
+  int32_t inline_bound_lanes = -1;
+  std::vector<uint64_t> inline_slots;
   int32_t count = 0;
-  int32_t axis = 1;                    /* 0=horizontal, 1=vertical */
+  int32_t axis = 1;                      /* 0=horizontal, 1=vertical */
   double spacing = 0.0;
   int32_t grid_lanes = 0;
   uint64_t revision = 0;
@@ -336,6 +344,12 @@ struct NodeRecord {
   double explicit_height = -1.0;
   double min_width = -1.0;
   double min_height = -1.0;
+  double max_width = -1.0;
+  double max_height = -1.0;
+  double margin_top = 0.0;
+  double margin_leading = 0.0;
+  double margin_bottom = 0.0;
+  double margin_trailing = 0.0;
   double spacer_min_length = 0.0;
   int32_t h_align = 1;
   int32_t v_align = 1;
@@ -361,6 +375,7 @@ struct NodeRecord {
   bool explicit_line_limit = false;
   bool non_sizing_layer = false;
   bool explicit_hit_testing = true;
+  bool explicit_visible = true;
 
   NodeCssState css;
   std::string css_rule;
@@ -433,8 +448,16 @@ void RebuildNodeCss(Gtk4HostImpl *host, NodeRecord *node) {
     decls << "border-radius: " << c.corner_radius << "px; ";
   }
   if (!is_path && c.has_shadow && c.shadow_radius >= 0.0) {
-    decls << "box-shadow: " << c.shadow_offset_x << "px " << c.shadow_offset_y << "px "
-          << c.shadow_radius << "px " << FormatRgba(c.shadow_argb) << "; ";
+    if (c.has_background || c.has_gradient) {
+      decls << "box-shadow: " << c.shadow_offset_x << "px " << c.shadow_offset_y << "px "
+            << c.shadow_radius << "px " << FormatRgba(c.shadow_argb) << "; ";
+    } else {
+      /* On transparent wrappers (e.g. Button / Toast where .tokenShadow sits outside
+       * .clipShape / .border), CSS box-shadow draws a solid dark rectangle; drop-shadow
+       * follows the rounded child's actual alpha shape. */
+      decls << "filter: drop-shadow(" << c.shadow_offset_x << "px " << c.shadow_offset_y << "px "
+            << c.shadow_radius << "px " << FormatRgba(c.shadow_argb) << "); ";
+    }
   }
   if (c.pad_top != 0.0 || c.pad_trailing != 0.0 || c.pad_bottom != 0.0 || c.pad_leading != 0.0) {
     decls << "padding: " << std::max(0.0, c.pad_top) << "px "
@@ -458,10 +481,6 @@ void RebuildNodeCss(Gtk4HostImpl *host, NodeRecord *node) {
   }
   if (c.min_height > 0.0) {
     decls << "min-height: " << c.min_height << "px; ";
-  }
-  if ((std::isfinite(c.offset_x) && c.offset_x != 0.0) ||
-      (std::isfinite(c.offset_y) && c.offset_y != 0.0)) {
-    decls << "transform: translate(" << c.offset_x << "px, " << c.offset_y << "px); ";
   }
 
   std::string body = decls.str();
@@ -530,6 +549,7 @@ void Gtk4HostImpl::FlushCss() {
 
 bool NodeWantsFillWidth(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
   if (!n || n->has_explicit_width) return false;
+  if (n->max_width > 0.0 && !n->fill_width) return false;
   if (n->fill_width ||
       n->kind == SUI_GTK4_NODE_SCROLL_VIEW ||
       n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
@@ -540,7 +560,8 @@ bool NodeWantsFillWidth(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) 
     return !p || p->kind == SUI_GTK4_NODE_HSTACK;
   }
   if (depth < 16 && (n->kind == SUI_GTK4_NODE_HSTACK || n->kind == SUI_GTK4_NODE_VSTACK ||
-                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER)) {
+                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER ||
+                     n->kind == SUI_GTK4_NODE_BUTTON)) {
     for (uint32_t cid : n->children) {
       auto *c = host->FindNode(cid);
       if (c && n->kind == SUI_GTK4_NODE_ZSTACK && c->non_sizing_layer) {
@@ -558,17 +579,22 @@ bool NodeWantsFillWidth(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) 
 
 bool NodeWantsFillHeight(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
   if (!n || n->has_explicit_height) return false;
+  if (n->max_height > 0.0 && !n->fill_height) return false;
   if (n->fill_height ||
-      n->kind == SUI_GTK4_NODE_SCROLL_VIEW ||
-      n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+      n->kind == SUI_GTK4_NODE_SCROLL_VIEW) {
     return true;
+  }
+  if (n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
+    auto vit = host->virtual_lists.find(n->id);
+    return vit == host->virtual_lists.end() || !vit->second->is_inline;
   }
   if (n->kind == SUI_GTK4_NODE_SPACER) {
     auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
     return !p || p->kind == SUI_GTK4_NODE_VSTACK;
   }
   if (depth < 16 && (n->kind == SUI_GTK4_NODE_VSTACK || n->kind == SUI_GTK4_NODE_HSTACK ||
-                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER)) {
+                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER ||
+                     n->kind == SUI_GTK4_NODE_BUTTON)) {
     for (uint32_t cid : n->children) {
       auto *c = host->FindNode(cid);
       if (c && n->kind == SUI_GTK4_NODE_ZSTACK && c->non_sizing_layer) {
@@ -582,6 +608,29 @@ bool NodeWantsFillHeight(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0)
     }
   }
   return false;
+}
+
+void SyncNodeVisibility(NodeRecord *node) {
+  if (!node || !node->widget) return;
+  bool collapsed_to_zero =
+      (node->has_explicit_width && node->explicit_width <= 0.0) ||
+      (node->has_explicit_height && node->explicit_height <= 0.0);
+  gtk_widget_set_visible(node->widget, (node->explicit_visible && !collapsed_to_zero) ? TRUE : FALSE);
+}
+
+void ApplyMaxHeightToScrollers(Gtk4HostImpl *host, NodeRecord *node, double max_h, int depth = 0) {
+  if (!host || !node || !node->widget || max_h <= 0.0 || depth > 10) return;
+  if (node->kind == SUI_GTK4_NODE_SCROLL_VIEW && GTK_IS_SCROLLED_WINDOW(node->widget)) {
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(node->widget), TRUE);
+    gtk_scrolled_window_set_max_content_height(
+        GTK_SCROLLED_WINDOW(node->widget), static_cast<int>(std::lround(max_h)));
+    return;
+  }
+  for (uint32_t cid : node->children) {
+    if (auto *c = host->FindNode(cid)) {
+      ApplyMaxHeightToScrollers(host, c, max_h, depth + 1);
+    }
+  }
 }
 
 void ApplySizeRequest(Gtk4HostImpl *host, NodeRecord *node) {
@@ -695,20 +744,49 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
     return;
   }
 
-  if (parent->kind == SUI_GTK4_NODE_ZSTACK || parent->kind == SUI_GTK4_NODE_CONTAINER) {
+  if (parent->kind == SUI_GTK4_NODE_CONTAINER) {
     for (uint32_t cid : parent->children) {
       auto *child = host->FindNode(cid);
       if (!child || !child->widget) continue;
       bool want_w = NodeWantsFillWidth(host, child);
       bool want_h = NodeWantsFillHeight(host, child);
+      /* GtkBox only honors halign/valign centering when the child expands into the frame. */
+      gtk_widget_set_hexpand(child->widget, TRUE);
+      gtk_widget_set_vexpand(child->widget, TRUE);
+      gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
+      gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
+    }
+    return;
+  }
+
+  if (parent->kind == SUI_GTK4_NODE_ZSTACK) {
+    for (size_t i = 0; i < parent->children.size(); ++i) {
+      auto *child = host->FindNode(parent->children[i]);
+      if (!child || !child->widget) continue;
+      bool want_w = NodeWantsFillWidth(host, child);
+      bool want_h = NodeWantsFillHeight(host, child);
+      if (child->non_sizing_layer) {
+        bool is_fill_chrome =
+            child->kind == SUI_GTK4_NODE_SHAPE ||
+            child->kind == SUI_GTK4_NODE_GRADIENT ||
+            child->css.has_background ||
+            child->css.has_border ||
+            child->css.has_gradient;
+        if (is_fill_chrome) {
+          if (!child->has_explicit_width && child->min_width <= 0.0) want_w = true;
+          if (!child->has_explicit_height && child->min_height <= 0.0) want_h = true;
+        }
+      }
       gtk_widget_set_hexpand(child->widget, want_w ? TRUE : FALSE);
       gtk_widget_set_vexpand(child->widget, want_h ? TRUE : FALSE);
       gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
       gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
+      if (i >= 1 && GTK_IS_OVERLAY(parent->widget)) {
+        gtk_overlay_set_measure_overlay(
+            GTK_OVERLAY(parent->widget), child->widget, child->non_sizing_layer ? FALSE : TRUE);
+      }
     }
-    if (parent->kind == SUI_GTK4_NODE_ZSTACK) {
-      SyncOverlayHitTesting(host, parent);
-    }
+    SyncOverlayHitTesting(host, parent);
     return;
   }
 
@@ -916,6 +994,10 @@ static void OnListItemUnbind(GtkSignalListItemFactory *, GtkListItem *item, gpoi
 
 static void ClearVirtualListModelAndFactory(VirtualListState *v) {
   if (!v) return;
+  if (v->inline_sync_source_id != 0) {
+    g_source_remove(v->inline_sync_source_id);
+    v->inline_sync_source_id = 0;
+  }
   if (v->factory) {
     g_signal_handlers_disconnect_by_data(v->factory, v);
   }
@@ -927,6 +1009,101 @@ static void ClearVirtualListModelAndFactory(VirtualListState *v) {
     gtk_grid_view_set_model(GTK_GRID_VIEW(v->list_widget), nullptr);
     gtk_grid_view_set_factory(GTK_GRID_VIEW(v->list_widget), nullptr);
   }
+}
+
+static gboolean OnSyncInlineVirtualListIdle(gpointer user_data) {
+  auto *vstate = static_cast<VirtualListState *>(user_data);
+  if (!vstate) return G_SOURCE_REMOVE;
+  vstate->inline_sync_source_id = 0;
+  auto *host = vstate->host;
+  if (!host || !vstate->is_inline || !vstate->inline_container || !host->callbacks.on_bind_row) {
+    return G_SOURCE_REMOVE;
+  }
+
+  int32_t target = std::max(0, std::min(vstate->count, 256));
+  int32_t lanes = vstate->grid_lanes;
+  if (vstate->inline_bound_count == target &&
+      vstate->inline_bound_revision == vstate->revision &&
+      vstate->inline_bound_lanes == lanes) {
+    return G_SOURCE_REMOVE;
+  }
+
+  /* Recycle any slots beyond target count. */
+  while (static_cast<int32_t>(vstate->inline_slots.size()) > target) {
+    uint64_t sid = vstate->inline_slots.back();
+    vstate->inline_slots.pop_back();
+    auto rit = vstate->slot_root_nodes.find(sid);
+    if (rit != vstate->slot_root_nodes.end()) {
+      if (auto *rn = host->FindNode(rit->second); rn && rn->widget) {
+        DetachWidgetFromParent(rn->widget);
+      }
+      vstate->slot_root_nodes.erase(rit);
+    }
+    if (host->callbacks.on_teardown_row) {
+      host->callbacks.on_teardown_row(host->context, vstate->list_id, sid);
+    }
+  }
+
+  /* Clear container children before attaching in exact row/grid order. */
+  GtkWidget *child = gtk_widget_get_first_child(vstate->inline_container);
+  while (child) {
+    GtkWidget *next = gtk_widget_get_next_sibling(child);
+    if (GTK_IS_GRID(vstate->inline_container)) {
+      gtk_grid_remove(GTK_GRID(vstate->inline_container), child);
+    } else if (GTK_IS_BOX(vstate->inline_container)) {
+      gtk_box_remove(GTK_BOX(vstate->inline_container), child);
+    }
+    child = next;
+  }
+
+  int sp = std::isfinite(vstate->spacing) ? std::max(0, static_cast<int>(std::lround(vstate->spacing))) : 0;
+  if (GTK_IS_GRID(vstate->inline_container)) {
+    gtk_grid_set_column_spacing(GTK_GRID(vstate->inline_container), sp);
+    gtk_grid_set_row_spacing(GTK_GRID(vstate->inline_container), sp);
+  } else if (GTK_IS_BOX(vstate->inline_container)) {
+    gtk_box_set_spacing(GTK_BOX(vstate->inline_container), sp);
+  }
+
+  for (int32_t i = 0; i < target; ++i) {
+    if (i >= static_cast<int32_t>(vstate->inline_slots.size())) {
+      vstate->inline_slots.push_back(vstate->next_slot_id++);
+    }
+    uint64_t sid = vstate->inline_slots[i];
+    uint32_t bound_root = host->callbacks.on_bind_row(host->context, vstate->list_id, sid, i);
+    if (bound_root == 0) continue;
+    vstate->slot_root_nodes[sid] = bound_root;
+    if (auto *rn = host->FindNode(bound_root); rn && rn->widget) {
+      DetachWidgetFromParent(rn->widget);
+      gtk_widget_set_hexpand(rn->widget, TRUE);
+      gtk_widget_set_halign(rn->widget, GTK_ALIGN_FILL);
+      if (GTK_IS_GRID(vstate->inline_container) && lanes > 0) {
+        gtk_grid_attach(GTK_GRID(vstate->inline_container), rn->widget, i % lanes, i / lanes, 1, 1);
+      } else if (GTK_IS_BOX(vstate->inline_container)) {
+        gtk_box_append(GTK_BOX(vstate->inline_container), rn->widget);
+      }
+    }
+  }
+
+  if (GTK_IS_GRID(vstate->inline_container) && lanes > 0 && target > 0 && target < lanes) {
+    for (int32_t col = target; col < lanes; ++col) {
+      GtkWidget *ph = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+      gtk_widget_set_hexpand(ph, TRUE);
+      gtk_widget_set_can_target(ph, FALSE);
+      gtk_grid_attach(GTK_GRID(vstate->inline_container), ph, col, 0, 1, 1);
+    }
+  }
+
+  vstate->inline_bound_count = target;
+  vstate->inline_bound_revision = vstate->revision;
+  vstate->inline_bound_lanes = lanes;
+  host->FlushCss();
+  return G_SOURCE_REMOVE;
+}
+
+static void ScheduleInlineVirtualListSync(VirtualListState *vstate) {
+  if (!vstate || !vstate->is_inline || vstate->inline_sync_source_id != 0) return;
+  vstate->inline_sync_source_id =
+      g_idle_add_full(G_PRIORITY_HIGH_IDLE, OnSyncInlineVirtualListIdle, vstate, nullptr);
 }
 
 static void OnListItemTeardown(GtkSignalListItemFactory *, GtkListItem *item, gpointer user_data) {
@@ -942,6 +1119,8 @@ static void OnListItemTeardown(GtkSignalListItemFactory *, GtkListItem *item, gp
     vstate->host->callbacks.on_teardown_row(vstate->host->context, vstate->list_id, slot_id);
   }
 }
+
+void ReplaceNodeWidgetInParent(Gtk4HostImpl *host, NodeRecord *node, GtkWidget *new_widget);
 
 void EnsureVirtualListWidget(Gtk4HostImpl *host, NodeRecord *node, VirtualListState *vstate) {
   const bool want_grid = (vstate->grid_lanes > 0);
@@ -982,12 +1161,38 @@ void EnsureVirtualListWidget(Gtk4HostImpl *host, NodeRecord *node, VirtualListSt
     }
 
     vstate->list_widget = new_widget;
-    if (vstate->own_scrolled) {
+    if (vstate->is_inline && vstate->inline_container) {
+      /* Inline mode keeps inline_container as node->widget. */
+    } else if (vstate->own_scrolled) {
       gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(vstate->own_scrolled), new_widget);
     } else {
       if (node->widget) g_object_unref(node->widget);
       node->widget = static_cast<GtkWidget *>(g_object_ref(new_widget));
     }
+  }
+
+  if (vstate->is_inline && vstate->inline_container) {
+    bool want_inline_grid = (vstate->grid_lanes > 0);
+    bool is_inline_grid = GTK_IS_GRID(vstate->inline_container);
+    if (want_inline_grid != is_inline_grid) {
+      GtkWidget *new_inline = want_inline_grid
+          ? gtk_grid_new()
+          : gtk_box_new(vstate->axis == 0 ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 0);
+      if (want_inline_grid) {
+        gtk_grid_set_column_homogeneous(GTK_GRID(new_inline), TRUE);
+      }
+      g_object_ref_sink(new_inline);
+      gtk_widget_set_hexpand(new_inline, TRUE);
+      gtk_widget_set_halign(new_inline, GTK_ALIGN_FILL);
+      TagNodeWidget(new_inline, node->id);
+      if (node->widget == vstate->inline_container) {
+        ReplaceNodeWidgetInParent(host, node, static_cast<GtkWidget *>(g_object_ref(new_inline)));
+      }
+      g_object_unref(vstate->inline_container);
+      vstate->inline_container = new_inline;
+      vstate->inline_bound_lanes = -1;
+    }
+    ScheduleInlineVirtualListSync(vstate);
   }
 
   gtk_orientable_set_orientation(
@@ -1008,6 +1213,7 @@ void AttachVirtualListToParent(Gtk4HostImpl *host, NodeRecord *parent, NodeRecor
   if (parent && parent->kind == SUI_GTK4_NODE_SCROLL_VIEW && GTK_IS_SCROLLED_WINDOW(parent->widget)) {
     /* Mount GtkListView / GtkGridView DIRECTLY inside the parent GtkScrolledWindow so GTK 4
      * binds its GtkAdjustment straight to GtkScrollable with true O(viewport) virtualization! */
+    vstate->is_inline = false;
     if (vstate->own_scrolled) {
       DetachWidgetFromParent(vstate->list_widget);
       DetachWidgetFromParent(vstate->own_scrolled);
@@ -1020,16 +1226,42 @@ void AttachVirtualListToParent(Gtk4HostImpl *host, NodeRecord *parent, NodeRecor
     }
     DetachWidgetFromParent(vstate->list_widget);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent->widget), vstate->list_widget);
+  } else if (parent != nullptr) {
+    /* Nested VirtualList (e.g. LazyVGrid/LazyVStack inside a VStack inside an outer ScrollView):
+     * GtkGridView/GtkListView inside GtkScrolledWindow always reports 0 natural height, so render
+     * inline in a GtkGrid/GtkBox that natively measures all rows for the outer ScrollView. */
+    vstate->is_inline = true;
+    if (!vstate->inline_container) {
+      bool want_grid = (vstate->grid_lanes > 0);
+      vstate->inline_container = want_grid
+          ? gtk_grid_new()
+          : gtk_box_new(vstate->axis == 0 ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL, 0);
+      if (want_grid) {
+        gtk_grid_set_column_homogeneous(GTK_GRID(vstate->inline_container), TRUE);
+      }
+      g_object_ref_sink(vstate->inline_container);
+      gtk_widget_set_hexpand(vstate->inline_container, TRUE);
+      gtk_widget_set_halign(vstate->inline_container, GTK_ALIGN_FILL);
+      TagNodeWidget(vstate->inline_container, vl_node->id);
+    }
+    if (vl_node->widget != vstate->inline_container) {
+      if (vl_node->widget) g_object_unref(vl_node->widget);
+      vl_node->widget = static_cast<GtkWidget *>(g_object_ref(vstate->inline_container));
+    }
+    ScheduleInlineVirtualListSync(vstate);
   } else {
-    /* Standalone virtualList (e.g., SwiftUI List not wrapped in ScrollView): provide our own
+    /* Standalone root virtualList (e.g., SwiftUI List not wrapped in ScrollView): provide our own
      * GtkScrolledWindow so GtkListView still virtualizes over the visible viewport. */
+    vstate->is_inline = false;
     if (!vstate->own_scrolled) {
       vstate->own_scrolled = gtk_scrolled_window_new();
       g_object_ref_sink(vstate->own_scrolled);
       gtk_scrolled_window_set_kinetic_scrolling(GTK_SCROLLED_WINDOW(vstate->own_scrolled), TRUE);
       gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(vstate->own_scrolled), TRUE);
-      gtk_scrolled_window_set_propagate_natural_width(GTK_SCROLLED_WINDOW(vstate->own_scrolled), FALSE);
-      gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(vstate->own_scrolled), FALSE);
+      gtk_scrolled_window_set_propagate_natural_width(
+          GTK_SCROLLED_WINDOW(vstate->own_scrolled), vstate->axis == 0 ? TRUE : FALSE);
+      gtk_scrolled_window_set_propagate_natural_height(
+          GTK_SCROLLED_WINDOW(vstate->own_scrolled), vstate->axis != 0 ? TRUE : FALSE);
       gtk_scrolled_window_set_policy(
           GTK_SCROLLED_WINDOW(vstate->own_scrolled),
           vstate->axis == 0 ? GTK_POLICY_AUTOMATIC : GTK_POLICY_NEVER,
@@ -1569,6 +1801,10 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   DebugLog("host_destroy");
 
   host->callbacks = SuiGTK4Callbacks{};
+  if (host->size_report_source_id != 0) {
+    g_source_remove(host->size_report_source_id);
+    host->size_report_source_id = 0;
+  }
   if (host->key_ctrl) {
     g_signal_handlers_disconnect_by_data(host->key_ctrl, host);
     host->key_ctrl = nullptr;
@@ -1609,6 +1845,9 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
       gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->own_scrolled), nullptr);
       g_object_unref(v->own_scrolled);
     }
+    if (v->inline_container) {
+      g_object_unref(v->inline_container);
+    }
     if (v->list_widget) g_object_unref(v->list_widget);
     if (v->factory) g_object_unref(v->factory);
     if (v->selection) g_object_unref(v->selection);
@@ -1643,11 +1882,44 @@ GTK4_EXPORT void gtk4_impl_host_resize(void *host_ptr, int32_t width_px, int32_t
   }
 }
 
+static gboolean DumpWindowPngTimer(gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  const char *path = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_PNG");
+  if (!host || !host->window || !path || !*path) return G_SOURCE_REMOVE;
+  int w = gtk_widget_get_width(host->window);
+  int h = gtk_widget_get_height(host->window);
+  if (w <= 0 || h <= 0) return G_SOURCE_CONTINUE;
+  GdkPaintable *paintable = gtk_widget_paintable_new(host->window);
+  GtkSnapshot *snapshot = gtk_snapshot_new();
+  gdk_paintable_snapshot(paintable, snapshot, static_cast<double>(w), static_cast<double>(h));
+  GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
+  if (node) {
+    GskRenderer *renderer = gsk_cairo_renderer_new();
+    if (gsk_renderer_realize_for_display(renderer, gtk_widget_get_display(host->window), nullptr)) {
+      graphene_rect_t vp = GRAPHENE_RECT_INIT(0, 0, static_cast<float>(w), static_cast<float>(h));
+      GdkTexture *tex = gsk_renderer_render_texture(renderer, node, &vp);
+      if (tex) {
+        gdk_texture_save_to_png(tex, path);
+        g_object_unref(tex);
+      }
+      gsk_renderer_unrealize(renderer);
+    }
+    g_object_unref(renderer);
+    gsk_render_node_unref(node);
+  }
+  g_object_unref(paintable);
+  return G_SOURCE_REMOVE;
+}
+
 GTK4_EXPORT void gtk4_impl_host_show(void *host_ptr) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host || !host->window) return;
   host->FlushCss();
   gtk_window_present(GTK_WINDOW(host->window));
+  const char *dump_path = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_PNG");
+  if (dump_path && *dump_path) {
+    g_timeout_add(2500, DumpWindowPngTimer, host);
+  }
 }
 
 GTK4_EXPORT void gtk4_impl_host_hide(void *host_ptr) {
@@ -1927,6 +2199,9 @@ static void RemoveNodeRecursive(Gtk4HostImpl *host, uint32_t id, bool detach_fro
       gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(v->own_scrolled), nullptr);
       g_object_unref(v->own_scrolled);
     }
+    if (v->inline_container) {
+      g_object_unref(v->inline_container);
+    }
     if (v->list_widget) {
       g_object_unref(v->list_widget);
     }
@@ -2061,9 +2336,14 @@ GTK4_EXPORT void gtk4_impl_node_insert(void *host_ptr, uint32_t parent_id, uint3
   }
 
   SyncParentLayout(host, parent);
-  NodeRecord *anc = parent->parent_id ? host->FindNode(parent->parent_id) : nullptr;
+  NodeRecord *anc = parent;
   for (int up = 0; up < 16 && anc; ++up) {
-    SyncParentLayout(host, anc);
+    if (anc->max_height > 0.0) {
+      ApplyMaxHeightToScrollers(host, anc, anc->max_height);
+    }
+    if (anc != parent) {
+      SyncParentLayout(host, anc);
+    }
     anc = anc->parent_id ? host->FindNode(anc->parent_id) : nullptr;
   }
 }
@@ -2301,7 +2581,8 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
         (!is_capsule && std::isfinite(props->corner_radius) && props->corner_radius > 0.0)
             ? props->corner_radius
             : 0.0;
-    if ((is_capsule || node->css.corner_radius > 0.0) && node->kind != SUI_GTK4_NODE_PATH) {
+    if ((is_capsule || node->css.corner_radius > 0.0) &&
+        node->kind != SUI_GTK4_NODE_PATH && !node->css.has_shadow) {
       gtk_widget_set_overflow(node->widget, GTK_OVERFLOW_HIDDEN);
     }
     css_touched = true;
@@ -2314,12 +2595,15 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->css.shadow_radius = std::isfinite(props->shadow_radius) ? std::max(0.0, props->shadow_radius) : 0.0;
     node->css.shadow_offset_x = std::isfinite(props->shadow_offset_x) ? props->shadow_offset_x : 0.0;
     node->css.shadow_offset_y = std::isfinite(props->shadow_offset_y) ? props->shadow_offset_y : 0.0;
+    if (node->css.has_shadow) {
+      gtk_widget_set_overflow(node->widget, GTK_OVERFLOW_VISIBLE);
+    }
     css_touched = true;
   }
 
   /* Clip */
   if (mask & SUI_GTK4_PROP_CLIP) {
-    if (props->clipped || node->css.is_capsule || node->css.corner_radius > 0.0) {
+    if (!node->css.has_shadow && (props->clipped || node->css.is_capsule || node->css.corner_radius > 0.0)) {
       gtk_widget_set_overflow(node->widget, GTK_OVERFLOW_HIDDEN);
     } else {
       gtk_widget_set_overflow(node->widget, GTK_OVERFLOW_VISIBLE);
@@ -2332,7 +2616,8 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     gtk_widget_set_opacity(node->widget, op);
   }
   if (mask & SUI_GTK4_PROP_VISIBILITY) {
-    gtk_widget_set_visible(node->widget, props->visible ? TRUE : FALSE);
+    node->explicit_visible = (props->visible != 0);
+    SyncNodeVisibility(node);
   }
   if (mask & SUI_GTK4_PROP_ENABLED) {
     node->explicit_hit_testing = (props->hit_testing != 0);
@@ -2349,10 +2634,14 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->css.pad_trailing = std::isfinite(props->pad_trailing) ? std::max(0.0, props->pad_trailing) : 0.0;
     css_touched = true;
 
-    gtk_widget_set_margin_top(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_top) ? props->margin_top : 0.0)));
-    gtk_widget_set_margin_start(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_leading) ? props->margin_leading : 0.0)));
-    gtk_widget_set_margin_bottom(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_bottom) ? props->margin_bottom : 0.0)));
-    gtk_widget_set_margin_end(node->widget, static_cast<int>(std::lround(std::isfinite(props->margin_trailing) ? props->margin_trailing : 0.0)));
+    node->margin_top = std::isfinite(props->margin_top) ? props->margin_top : 0.0;
+    node->margin_leading = std::isfinite(props->margin_leading) ? props->margin_leading : 0.0;
+    node->margin_bottom = std::isfinite(props->margin_bottom) ? props->margin_bottom : 0.0;
+    node->margin_trailing = std::isfinite(props->margin_trailing) ? props->margin_trailing : 0.0;
+    gtk_widget_set_margin_top(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
+    gtk_widget_set_margin_start(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
+    gtk_widget_set_margin_bottom(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_bottom))));
+    gtk_widget_set_margin_end(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_trailing))));
   }
 
   /* Size */
@@ -2363,9 +2652,15 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->explicit_height = node->has_explicit_height ? props->height : -1.0;
     node->min_width = (props->min_width >= 0.0 && std::isfinite(props->min_width)) ? props->min_width : -1.0;
     node->min_height = (props->min_height >= 0.0 && std::isfinite(props->min_height)) ? props->min_height : -1.0;
+    node->max_width = (props->max_width > 0.0 && std::isfinite(props->max_width)) ? props->max_width : -1.0;
+    node->max_height = (props->max_height > 0.0 && std::isfinite(props->max_height)) ? props->max_height : -1.0;
     node->fill_width = (props->fill_width != 0);
     node->fill_height = (props->fill_height != 0);
     ApplySizeRequest(host, node);
+    SyncNodeVisibility(node);
+    if (node->max_height > 0.0) {
+      ApplyMaxHeightToScrollers(host, node, node->max_height);
+    }
     layout_dirty = true;
   }
 
@@ -2373,6 +2668,11 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
   if (mask & SUI_GTK4_PROP_LAYOUT) {
     node->h_align = props->horizontal_alignment;
     node->v_align = props->vertical_alignment;
+    if (node->kind == SUI_GTK4_NODE_TEXT && GTK_IS_LABEL(node->widget) &&
+        (node->has_explicit_width || node->fill_width)) {
+      float xalign = node->h_align == 1 ? 0.5f : (node->h_align == 2 ? 1.0f : 0.0f);
+      gtk_label_set_xalign(GTK_LABEL(node->widget), xalign);
+    }
     node->non_sizing_layer = (props->non_sizing_layer != 0);
     node->reports_size = (props->reports_size != 0);
     node->spacer_min_length = std::isfinite(props->spacer_min_length) ? std::max(0.0, props->spacer_min_length) : 0.0;
@@ -2393,6 +2693,8 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     }
     node->css.offset_x = std::isfinite(props->offset_x) ? props->offset_x : 0.0;
     node->css.offset_y = std::isfinite(props->offset_y) ? props->offset_y : 0.0;
+    gtk_widget_set_margin_top(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
+    gtk_widget_set_margin_start(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
     css_touched = true;
     layout_dirty = true;
   }
@@ -2560,9 +2862,14 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
       EnsureVirtualListWidget(host, node, vstate);
       if (spacing_changed) host->css_dirty = true;
       int32_t clamped_count = std::max<int32_t>(0, props->virtual_list_count);
-      if (vstate->count != clamped_count) {
+    if (vstate->is_inline) {
+        ScheduleInlineVirtualListSync(vstate);
+      } else if (vstate->count != clamped_count) {
         vstate->count = clamped_count;
         sui_range_list_model_set_count(vstate->model, static_cast<guint>(clamped_count));
+      }
+      if (vstate->is_inline) {
+        vstate->count = clamped_count;
       }
     }
   }
@@ -2642,11 +2949,22 @@ GTK4_EXPORT void gtk4_impl_scroll_to_offset(
   }
 }
 
+static gboolean OnDeferredReportNodeSizes(gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (!host) return G_SOURCE_REMOVE;
+  host->size_report_source_id = 0;
+  host->ReportNodeSizes();
+  return G_SOURCE_REMOVE;
+}
+
 GTK4_EXPORT void gtk4_impl_host_commit(void *host_ptr) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host) return;
   host->FlushCss();
   host->ReportNodeSizes();
+  if (host->size_report_source_id == 0) {
+    host->size_report_source_id = g_timeout_add(30, OnDeferredReportNodeSizes, host);
+  }
 }
 
 GTK4_EXPORT int32_t gtk4_impl_host_poll(void *host_ptr, int32_t timeout_ms) {

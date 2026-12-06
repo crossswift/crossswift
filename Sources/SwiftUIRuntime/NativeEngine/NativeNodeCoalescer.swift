@@ -801,6 +801,112 @@ enum NativeNodeCoalescer {
         i < element.children.count && placements[i].width > 0.5 && placements[i].height > 0.5
       }
 
+      // Proportional horizontal split custom `Layout` (e.g. `SplitRatioLayout` in `ThemePreview`)
+      // measured inside a container with `proposedWidth == nil` (such as a `VirtualList` row):
+      // probe with a 100pt reference width and lower side-by-side splits to a native `.hStack`.
+      if visibleIndices.isEmpty, availW == nil, boundsW <= 0.5, element.children.count >= 2 {
+        let probeW: CGFloat = 100
+        let probeH: CGFloat = boundsH > 0.5 ? boundsH : 40
+        let probeBounds = CGRect(x: 0, y: 0, width: probeW, height: probeH)
+        let probed = layout.placements(probeBounds, children: element.children, engine: engine)
+        if probed.count == element.children.count {
+          var isHorizontalSplit = true
+          var cursorX: CGFloat = 0
+          for f in probed {
+            if f.width <= 0.5 || f.height <= 0.5 || abs(f.minX - cursorX) > 1.0
+              || abs(f.minY) > 1.0 || abs(f.height - probeH) > 1.0
+            {
+              isHorizontalSplit = false
+              break
+            }
+            cursorX = f.maxX
+          }
+          if isHorizontalSplit && abs(cursorX - probeW) <= 1.0 {
+            var hChildren: [CoalescedNativeNode] = []
+            hChildren.reserveCapacity(probed.count)
+            for i in probed.indices {
+              let f = probed[i]
+              var child = coalesceChild(
+                element.children[i],
+                pathSegment: i,
+                siblingIndex: i,
+                proposedSize: OptionalSize(
+                  width: Double(f.width), height: boundsH > 0.5 ? Double(boundsH) : nil),
+                colorScheme: effectiveScheme,
+                context: context
+              )
+              if i < probed.count - 1 {
+                if child.props.width == nil {
+                  child.props.width = Double(f.width)
+                }
+                child.props.fillWidth = false
+              } else {
+                child.props.fillWidth = true
+              }
+              child.props.fillHeight = true
+              child.cacheToken = 0
+              hChildren.append(child)
+            }
+            var props = extractProps(
+              from: element, kind: .hStack, proposedSize: proposedSize, colorScheme: effectiveScheme)
+            props.spacing = 0
+            props.fillWidth = true
+            if boundsH > 0.5 && props.height == nil {
+              props.height = Double(boundsH)
+            }
+            props.horizontalAlignment = .leading
+            props.verticalAlignment = .center
+            let handlers = extractHandlers(from: element)
+            props.hasTapAction = handlers.action != nil
+            props.hasDoubleTapAction = handlers.doubleTapAction != nil
+            props.hasHoverAction = handlers.hoverAction != nil
+            props.hasSecondaryAction = handlers.secondaryAction != nil
+            props.hasDragAction = handlers.dragAction != nil
+            return CoalescedNativeNode(
+              kind: .hStack,
+              key: makeKey(kind: .hStack, explicitID: element.explicitID, index: siblingIndex),
+              explicitID: element.explicitID,
+              props: props,
+              children: hChildren,
+              handlers: handlers,
+              virtualListSource: nil
+            )
+          }
+        }
+      }
+
+      // Single-child sizing wrapper (e.g. `Sized(width: 240)` wrapping a pull-based
+      // `VirtualList` / `Tree` whose eager `sizeThatFits` is zero): preserve the child
+      // and propagate the wrapper's resolved width/height rather than dropping it.
+      if visibleIndices.isEmpty, element.children.count == 1 {
+        let childW = boundsW > 0.5 ? Double(boundsW) : availW
+        let childH = boundsH > 0.5 ? Double(boundsH) : availH
+        var child = coalesceChild(
+          element.children[0],
+          pathSegment: 0,
+          siblingIndex: siblingIndex,
+          proposedSize: (childW != nil || childH != nil)
+            ? OptionalSize(width: childW, height: childH) : nil,
+          colorScheme: effectiveScheme,
+          context: context
+        )
+        if boundsW > 0.5 && child.props.width == nil {
+          child.props.width = Double(boundsW)
+          child.cacheToken = 0
+        }
+        if boundsH > 0.5 && child.props.height == nil {
+          child.props.height = Double(boundsH)
+          child.cacheToken = 0
+        }
+        if canFoldOuter(element, onto: child) {
+          foldOuter(element, onto: &child, proposedSize: proposedSize)
+          return child
+        }
+        return wrapAsContainer(
+          element, children: [child], siblingIndex: siblingIndex,
+          proposedSize: proposedSize, colorScheme: effectiveScheme)
+      }
+
       // Single selected candidate at origin (e.g. `ViewThatFits`, or single-child
       // sizing wrappers like `WorkbenchFillHeight(minHeight:)`): emit ONLY that winner.
       if visibleIndices.count == 1,
