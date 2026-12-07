@@ -288,9 +288,14 @@ struct Gtk4HostImpl {
   std::vector<uint32_t> overlay_children;
   uint32_t root_node_id = 0;
   guint size_report_source_id = 0;
+  guint css_flush_source_id = 0;
+  std::vector<uint32_t> dirty_layout_parents;
 
   NodeRecord *FindNode(uint32_t id);
   void FlushCss();
+  void ScheduleFlushCss();
+  void MarkLayoutParentDirty(uint32_t id);
+  void FlushDirtyLayouts();
   void ReportNodeSizes();
   void PositionAnchoredPopups();
 };
@@ -409,6 +414,7 @@ struct NodeRecord {
   bool non_sizing_layer = false;
   bool explicit_hit_testing = true;
   bool explicit_visible = true;
+  bool layout_sync_queued = false;
   uint32_t popup_anchor_id = 0;
   int32_t popup_style = 0;
   int32_t popup_edge = 0;
@@ -545,7 +551,32 @@ void RebuildNodeCss(Gtk4HostImpl *host, NodeRecord *node) {
   }
 }
 
+static gboolean OnFlushCssIdle(gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (!host) return G_SOURCE_REMOVE;
+  host->css_flush_source_id = 0;
+  host->FlushCss();
+  return G_SOURCE_REMOVE;
+}
+
+void Gtk4HostImpl::ScheduleFlushCss() {
+  if (!css_dirty || css_flush_source_id != 0) return;
+  css_flush_source_id = g_idle_add_full(G_PRIORITY_HIGH_IDLE, OnFlushCssIdle, this, nullptr);
+}
+
+void Gtk4HostImpl::MarkLayoutParentDirty(uint32_t id) {
+  if (id == 0) return;
+  auto *n = FindNode(id);
+  if (!n || n->layout_sync_queued) return;
+  n->layout_sync_queued = true;
+  dirty_layout_parents.push_back(id);
+}
+
 void Gtk4HostImpl::FlushCss() {
+  if (css_flush_source_id != 0) {
+    g_source_remove(css_flush_source_id);
+    css_flush_source_id = 0;
+  }
   if (!css_dirty || !css_provider) return;
   css_dirty = false;
 
@@ -992,7 +1023,8 @@ static void OnListItemBind(GtkSignalListItemFactory *, GtkListItem *item, gpoint
       vstate->host->context, vstate->list_id, slot_id, static_cast<int32_t>(pos));
   if (bound_root == 0) return;
 
-  vstate->host->FlushCss();
+  vstate->host->FlushDirtyLayouts();
+  vstate->host->ScheduleFlushCss();
 
   GtkWidget *slot_box = gtk_list_item_get_child(item);
   if (!slot_box || !GTK_IS_BOX(slot_box)) return;
@@ -1097,18 +1129,6 @@ static gboolean OnSyncInlineVirtualListIdle(gpointer user_data) {
     }
   }
 
-  /* Clear container children before attaching in exact row/grid order. */
-  GtkWidget *child = gtk_widget_get_first_child(vstate->inline_container);
-  while (child) {
-    GtkWidget *next = gtk_widget_get_next_sibling(child);
-    if (GTK_IS_GRID(vstate->inline_container)) {
-      gtk_grid_remove(GTK_GRID(vstate->inline_container), child);
-    } else if (GTK_IS_BOX(vstate->inline_container)) {
-      gtk_box_remove(GTK_BOX(vstate->inline_container), child);
-    }
-    child = next;
-  }
-
   int sp = std::isfinite(vstate->spacing) ? std::max(0, static_cast<int>(std::lround(vstate->spacing))) : 0;
   if (GTK_IS_GRID(vstate->inline_container)) {
     gtk_grid_set_column_spacing(GTK_GRID(vstate->inline_container), sp);
@@ -1117,39 +1137,66 @@ static gboolean OnSyncInlineVirtualListIdle(gpointer user_data) {
     gtk_box_set_spacing(GTK_BOX(vstate->inline_container), sp);
   }
 
+  /* Bind all rows first; only rebuild container children if structure or widget identity changed. */
+  std::vector<GtkWidget *> desired;
+  desired.reserve(static_cast<size_t>(target));
+  bool structure_changed = (vstate->inline_bound_count != target || vstate->inline_bound_lanes != lanes);
   for (int32_t i = 0; i < target; ++i) {
     if (i >= static_cast<int32_t>(vstate->inline_slots.size())) {
       vstate->inline_slots.push_back(vstate->next_slot_id++);
+      structure_changed = true;
     }
     uint64_t sid = vstate->inline_slots[i];
+    auto prev_it = vstate->slot_root_nodes.find(sid);
+    uint32_t prev_root = (prev_it != vstate->slot_root_nodes.end()) ? prev_it->second : 0;
     uint32_t bound_root = host->callbacks.on_bind_row(host->context, vstate->list_id, sid, i);
     if (bound_root == 0) continue;
     vstate->slot_root_nodes[sid] = bound_root;
     if (auto *rn = host->FindNode(bound_root); rn && rn->widget) {
-      DetachWidgetFromParent(rn->widget);
-      gtk_widget_set_hexpand(rn->widget, TRUE);
-      gtk_widget_set_halign(rn->widget, GTK_ALIGN_FILL);
-      if (GTK_IS_GRID(vstate->inline_container) && lanes > 0) {
-        gtk_grid_attach(GTK_GRID(vstate->inline_container), rn->widget, i % lanes, i / lanes, 1, 1);
-      } else if (GTK_IS_BOX(vstate->inline_container)) {
-        gtk_box_append(GTK_BOX(vstate->inline_container), rn->widget);
+      if (bound_root != prev_root || gtk_widget_get_parent(rn->widget) != vstate->inline_container) {
+        structure_changed = true;
       }
+      desired.push_back(rn->widget);
     }
   }
 
-  if (GTK_IS_GRID(vstate->inline_container) && lanes > 0 && target > 0 && target < lanes) {
-    for (int32_t col = target; col < lanes; ++col) {
-      GtkWidget *ph = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-      gtk_widget_set_hexpand(ph, TRUE);
-      gtk_widget_set_can_target(ph, FALSE);
-      gtk_grid_attach(GTK_GRID(vstate->inline_container), ph, col, 0, 1, 1);
+  if (structure_changed) {
+    GtkWidget *child = gtk_widget_get_first_child(vstate->inline_container);
+    while (child) {
+      GtkWidget *next = gtk_widget_get_next_sibling(child);
+      if (GTK_IS_GRID(vstate->inline_container)) {
+        gtk_grid_remove(GTK_GRID(vstate->inline_container), child);
+      } else if (GTK_IS_BOX(vstate->inline_container)) {
+        gtk_box_remove(GTK_BOX(vstate->inline_container), child);
+      }
+      child = next;
+    }
+    for (int32_t i = 0; i < static_cast<int32_t>(desired.size()); ++i) {
+      GtkWidget *w = desired[i];
+      DetachWidgetFromParent(w);
+      gtk_widget_set_hexpand(w, TRUE);
+      gtk_widget_set_halign(w, GTK_ALIGN_FILL);
+      if (GTK_IS_GRID(vstate->inline_container) && lanes > 0) {
+        gtk_grid_attach(GTK_GRID(vstate->inline_container), w, i % lanes, i / lanes, 1, 1);
+      } else if (GTK_IS_BOX(vstate->inline_container)) {
+        gtk_box_append(GTK_BOX(vstate->inline_container), w);
+      }
+    }
+    if (GTK_IS_GRID(vstate->inline_container) && lanes > 0 && target > 0 && target < lanes) {
+      for (int32_t col = target; col < lanes; ++col) {
+        GtkWidget *ph = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+        gtk_widget_set_hexpand(ph, TRUE);
+        gtk_widget_set_can_target(ph, FALSE);
+        gtk_grid_attach(GTK_GRID(vstate->inline_container), ph, col, 0, 1, 1);
+      }
     }
   }
 
   vstate->inline_bound_count = target;
   vstate->inline_bound_revision = vstate->revision;
   vstate->inline_bound_lanes = lanes;
-  host->FlushCss();
+  host->FlushDirtyLayouts();
+  host->ScheduleFlushCss();
   return G_SOURCE_REMOVE;
 }
 
@@ -1963,6 +2010,10 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
     g_source_remove(host->size_report_source_id);
     host->size_report_source_id = 0;
   }
+  if (host->css_flush_source_id != 0) {
+    g_source_remove(host->css_flush_source_id);
+    host->css_flush_source_id = 0;
+  }
   if (host->key_ctrl) {
     g_signal_handlers_disconnect_by_data(host->key_ctrl, host);
     host->key_ctrl = nullptr;
@@ -2072,6 +2123,7 @@ static gboolean DumpWindowPngTimer(gpointer user_data) {
 GTK4_EXPORT void gtk4_impl_host_show(void *host_ptr) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host || !host->window) return;
+  host->FlushDirtyLayouts();
   host->FlushCss();
   gtk_window_present(GTK_WINDOW(host->window));
   const char *dump_path = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_PNG");
@@ -2499,15 +2551,12 @@ GTK4_EXPORT void gtk4_impl_node_insert(void *host_ptr, uint32_t parent_id, uint3
     DisableWrapInButtonSubtree(host, child);
   }
 
-  SyncParentLayout(host, parent);
   NodeRecord *anc = parent;
   for (int up = 0; up < 16 && anc; ++up) {
     if (anc->max_height > 0.0) {
       ApplyMaxHeightToScrollers(host, anc, anc->max_height);
     }
-    if (anc != parent) {
-      SyncParentLayout(host, anc);
-    }
+    host->MarkLayoutParentDirty(anc->id);
     anc = anc->parent_id ? host->FindNode(anc->parent_id) : nullptr;
   }
 }
@@ -3063,10 +3112,10 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
       gtk_widget_set_halign(node->widget, GTK_ALIGN_FILL);
       gtk_widget_set_valign(node->widget, GTK_ALIGN_FILL);
     }
-    SyncParentLayout(host, node);
+    host->MarkLayoutParentDirty(id);
     NodeRecord *anc = node->parent_id ? host->FindNode(node->parent_id) : nullptr;
     for (int up = 0; up < 16 && anc; ++up) {
-      SyncParentLayout(host, anc);
+      host->MarkLayoutParentDirty(anc->id);
       anc = anc->parent_id ? host->FindNode(anc->parent_id) : nullptr;
     }
   }
@@ -3130,10 +3179,23 @@ static gboolean OnDeferredReportNodeSizes(gpointer user_data) {
   return G_SOURCE_REMOVE;
 }
 
+void Gtk4HostImpl::FlushDirtyLayouts() {
+  if (dirty_layout_parents.empty()) return;
+  auto ids = std::move(dirty_layout_parents);
+  dirty_layout_parents.clear();
+  for (uint32_t id : ids) {
+    if (auto *n = FindNode(id)) {
+      n->layout_sync_queued = false;
+      SyncParentLayout(this, n);
+    }
+  }
+}
+
 GTK4_EXPORT void gtk4_impl_host_commit(void *host_ptr) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host) return;
-  host->FlushCss();
+  host->FlushDirtyLayouts();
+  host->ScheduleFlushCss();
   host->ReportNodeSizes();
   host->PositionAnchoredPopups();
   if (host->size_report_source_id == 0) {
@@ -3162,6 +3224,7 @@ GTK4_EXPORT int32_t gtk4_impl_host_poll(void *host_ptr, int32_t timeout_ms) {
 GTK4_EXPORT int32_t gtk4_impl_host_sync(void *host_ptr, int32_t settle_frames, int32_t timeout_ms) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host) return 0;
+  host->FlushDirtyLayouts();
   host->FlushCss();
 
   GMainContext *ctx = g_main_context_default();
