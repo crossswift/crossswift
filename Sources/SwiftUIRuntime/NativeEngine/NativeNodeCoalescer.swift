@@ -579,6 +579,11 @@ enum NativeNodeCoalescer {
             panelNode.props.hasPopupPoint = true
             panelNode.props.popupPointX = Double(pt.x)
             panelNode.props.popupPointY = Double(pt.y)
+          } else {
+            let align = element.presentationAlignment
+            panelNode.props.popupPointX =
+              align.map { Double($0.x) } ?? (effectiveStyle == .popover ? 0.5 : 0.0)
+            panelNode.props.popupPointY = align.map { Double($0.y) } ?? 0.5
           }
         }
 

@@ -424,7 +424,8 @@ struct NodeRecord {
   double popup_point_y = 0.0;
   GtkWidget *popover_arrow = nullptr;
   int32_t arrow_edge = -1;
-  bool arrow_is_dark = false;
+  uint32_t arrow_fill_argb = 0xFFFCFCFD;
+  uint32_t arrow_border_argb = 0x28000000;
 
   NodeCssState css;
   std::string css_rule;
@@ -1703,20 +1704,39 @@ static void DrawPopoverArrowCallback(
       cairo_line_to(cr, 0.0, h - 0.5);
       break;
   }
-  if (node->arrow_is_dark) {
-    cairo_set_source_rgba(cr, 0.165, 0.168, 0.185, 0.99);
-  } else {
-    cairo_set_source_rgba(cr, 0.992, 0.992, 0.996, 0.99);
-  }
+  auto set_argb = [cr](uint32_t argb) {
+    double a = static_cast<double>((argb >> 24) & 0xFF) / 255.0;
+    double r = static_cast<double>((argb >> 16) & 0xFF) / 255.0;
+    double g = static_cast<double>((argb >> 8) & 0xFF) / 255.0;
+    double b = static_cast<double>(argb & 0xFF) / 255.0;
+    cairo_set_source_rgba(cr, r, g, b, a);
+  };
+  set_argb(node->arrow_fill_argb);
   cairo_fill_preserve(cr);
-  if (node->arrow_is_dark) {
-    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
-  } else {
-    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.16);
-  }
+  set_argb(node->arrow_border_argb);
   cairo_set_line_width(cr, 1.0);
   cairo_stroke(cr);
   cairo_restore(cr);
+}
+
+static bool FindPopupChromeColors(
+    Gtk4HostImpl *host,
+    const NodeRecord *n,
+    uint32_t &fill_argb,
+    uint32_t &border_argb,
+    int depth = 0) {
+  if (!host || !n || depth > 6) return false;
+  if (n->css.has_background && ((n->css.background_argb >> 24) & 0xFF) > 128) {
+    fill_argb = n->css.background_argb;
+    if (n->css.has_border) border_argb = n->css.border_argb;
+    return true;
+  }
+  for (uint32_t cid : n->children) {
+    if (auto *c = host->FindNode(cid)) {
+      if (FindPopupChromeColors(host, c, fill_argb, border_argb, depth + 1)) return true;
+    }
+  }
+  return false;
 }
 
 void Gtk4HostImpl::PositionAnchoredPopups() {
@@ -1746,7 +1766,15 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
       if (ph <= 1) ph = 120;
     }
 
-    const bool show_arrow = (n->popup_style == 1) || (n->popup_style == 2 && n->popup_edge != 0);
+    double align_x = (!n->has_popup_point && n->popup_point_x >= 0.0 && n->popup_point_x <= 1.0)
+        ? n->popup_point_x
+        : (n->popup_style == 1 ? 0.5 : 0.0);
+    double align_y = (!n->has_popup_point && n->popup_point_y >= 0.0 && n->popup_point_y <= 1.0)
+        ? n->popup_point_y
+        : 0.5;
+    const bool show_arrow =
+        (n->popup_style == 1) ||
+        (n->popup_style == 2 && (n->popup_edge != 0 || align_x > 0.25));
     const double gap = show_arrow ? 9.0 : 4.0;
     const double pad = 8.0;
     double x = ab.origin.x;
@@ -1758,21 +1786,11 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
       y = ab.origin.y + n->popup_point_y;
       if (x + pw + pad > win_w && x - pw >= pad) x -= pw;
       if (y + ph + pad > win_h && y - ph >= pad) y -= ph;
-    } else if (n->popup_style == 2 && n->popup_edge == 0) {
-      /* Dropdown menu / Combobox / Select: left-aligned under anchor. */
-      actual_edge = 0;
-      x = ab.origin.x;
-      y = ab.origin.y + ab.size.height + gap;
-      if (y + ph + pad > win_h && ab.origin.y - ph - gap >= pad) {
-        y = ab.origin.y - ph - gap;
-        actual_edge = 1;
-      }
     } else {
-      /* Centered Popover with 4-edge placement + automatic edge flip. */
       switch (n->popup_edge) {
         case 1: /* arrow bottom -> bubble above anchor */
           actual_edge = 1;
-          x = ab.origin.x + (ab.size.width - pw) * 0.5;
+          x = ab.origin.x + (ab.size.width - pw) * align_x;
           y = ab.origin.y - ph - gap;
           if (y < pad && ab.origin.y + ab.size.height + gap + ph + pad <= win_h) {
             y = ab.origin.y + ab.size.height + gap;
@@ -1782,7 +1800,7 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
         case 2: /* arrow leading -> bubble right of anchor */
           actual_edge = 2;
           x = ab.origin.x + ab.size.width + gap;
-          y = ab.origin.y + (ab.size.height - ph) * 0.5;
+          y = ab.origin.y + (ab.size.height - ph) * align_y;
           if (x + pw + pad > win_w && ab.origin.x - pw - gap >= pad) {
             x = ab.origin.x - pw - gap;
             actual_edge = 3;
@@ -1791,7 +1809,7 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
         case 3: /* arrow trailing -> bubble left of anchor */
           actual_edge = 3;
           x = ab.origin.x - pw - gap;
-          y = ab.origin.y + (ab.size.height - ph) * 0.5;
+          y = ab.origin.y + (ab.size.height - ph) * align_y;
           if (x < pad && ab.origin.x + ab.size.width + gap + pw + pad <= win_w) {
             x = ab.origin.x + ab.size.width + gap;
             actual_edge = 2;
@@ -1799,7 +1817,7 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
           break;
         default: /* 0: arrow top -> bubble below anchor */
           actual_edge = 0;
-          x = ab.origin.x + (ab.size.width - pw) * 0.5;
+          x = ab.origin.x + (ab.size.width - pw) * align_x;
           y = ab.origin.y + ab.size.height + gap;
           if (y + ph + pad > win_h && ab.origin.y - ph - gap >= pad) {
             y = ab.origin.y - ph - gap;
@@ -1827,7 +1845,11 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
         gtk_overlay_add_overlay(GTK_OVERLAY(root_overlay), n->popover_arrow);
       }
       n->arrow_edge = actual_edge;
-      n->arrow_is_dark = is_dark;
+      uint32_t fill_c = is_dark ? 0xFC2A2B2Fu : 0xFCFCFCFDu;
+      uint32_t border_c = is_dark ? 0x29FFFFFFu : 0x29000000u;
+      FindPopupChromeColors(this, n, fill_c, border_c);
+      n->arrow_fill_argb = fill_c;
+      n->arrow_border_argb = border_c;
       const int aw_px = (actual_edge == 0 || actual_edge == 1) ? 16 : 9;
       const int ah_px = (actual_edge == 0 || actual_edge == 1) ? 9 : 16;
       gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(n->popover_arrow), aw_px);
