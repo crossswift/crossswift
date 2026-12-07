@@ -391,6 +391,7 @@ struct NodeRecord {
   double spacer_min_length = 0.0;
   int32_t h_align = 1;
   int32_t v_align = 1;
+  int32_t text_alignment = 0;
   int32_t scroll_axes = 2;
   bool updating_from_swift = false;
   bool is_styled_button = false;
@@ -421,6 +422,9 @@ struct NodeRecord {
   bool has_popup_point = false;
   double popup_point_x = 0.0;
   double popup_point_y = 0.0;
+  GtkWidget *popover_arrow = nullptr;
+  int32_t arrow_edge = -1;
+  bool arrow_is_dark = false;
 
   NodeCssState css;
   std::string css_rule;
@@ -678,6 +682,25 @@ bool NodeWantsFillHeight(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0)
     }
   }
   return false;
+}
+
+void SyncLabelAlignment(NodeRecord *node) {
+  if (!node || node->kind != SUI_GTK4_NODE_TEXT || !node->widget || !GTK_IS_LABEL(node->widget)) return;
+  GtkLabel *lbl = GTK_LABEL(node->widget);
+  int32_t eff_h = node->text_alignment;
+  if (eff_h == 0 && (node->has_explicit_width || node->fill_width)) {
+    eff_h = node->h_align;
+  }
+  float xalign = eff_h == 1 ? 0.5f : (eff_h == 2 ? 1.0f : 0.0f);
+  GtkJustification just = eff_h == 1
+      ? GTK_JUSTIFY_CENTER
+      : (eff_h == 2 ? GTK_JUSTIFY_RIGHT : GTK_JUSTIFY_LEFT);
+  gtk_label_set_xalign(lbl, xalign);
+  gtk_label_set_justify(lbl, just);
+  if (node->has_explicit_height || node->fill_height) {
+    float yalign = node->v_align == 1 ? 0.5f : (node->v_align == 2 ? 1.0f : 0.0f);
+    gtk_label_set_yalign(lbl, yalign);
+  }
 }
 
 void SyncNodeVisibility(NodeRecord *node) {
@@ -1645,6 +1668,57 @@ static gboolean OnWindowCloseRequest(GtkWindow *, gpointer user_data) {
   return TRUE; /* Let Swift decide destroy/quit cleanly */
 }
 
+static void DrawPopoverArrowCallback(
+    GtkDrawingArea *,
+    cairo_t *cr,
+    int width,
+    int height,
+    gpointer user_data) {
+  auto *node = static_cast<NodeRecord *>(user_data);
+  if (!node || width <= 0 || height <= 0) return;
+  double w = static_cast<double>(width);
+  double h = static_cast<double>(height);
+  cairo_save(cr);
+  cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+  cairo_new_path(cr);
+  switch (node->arrow_edge) {
+    case 0: /* pointing UP (bubble below anchor) */
+      cairo_move_to(cr, 0.5, h);
+      cairo_line_to(cr, w * 0.5, 1.0);
+      cairo_line_to(cr, w - 0.5, h);
+      break;
+    case 1: /* pointing DOWN (bubble above anchor) */
+      cairo_move_to(cr, 0.5, 0.0);
+      cairo_line_to(cr, w * 0.5, h - 1.0);
+      cairo_line_to(cr, w - 0.5, 0.0);
+      break;
+    case 2: /* pointing LEFT (bubble right of anchor) */
+      cairo_move_to(cr, w, 0.5);
+      cairo_line_to(cr, 1.0, h * 0.5);
+      cairo_line_to(cr, w, h - 0.5);
+      break;
+    default: /* 3: pointing RIGHT (bubble left of anchor) */
+      cairo_move_to(cr, 0.0, 0.5);
+      cairo_line_to(cr, w - 1.0, h * 0.5);
+      cairo_line_to(cr, 0.0, h - 0.5);
+      break;
+  }
+  if (node->arrow_is_dark) {
+    cairo_set_source_rgba(cr, 0.165, 0.168, 0.185, 0.99);
+  } else {
+    cairo_set_source_rgba(cr, 0.992, 0.992, 0.996, 0.99);
+  }
+  cairo_fill_preserve(cr);
+  if (node->arrow_is_dark) {
+    cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
+  } else {
+    cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.16);
+  }
+  cairo_set_line_width(cr, 1.0);
+  cairo_stroke(cr);
+  cairo_restore(cr);
+}
+
 void Gtk4HostImpl::PositionAnchoredPopups() {
   if (!root_overlay || !window) return;
   int win_w = gtk_widget_get_width(root_overlay);
@@ -1669,39 +1743,67 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
       if (pw <= 1) pw = std::max(180, static_cast<int>(std::lround(ab.size.width)));
       gtk_widget_measure(n->widget, GTK_ORIENTATION_VERTICAL, pw, &min_h, &nat_h, nullptr, nullptr);
       ph = std::max(min_h, nat_h);
-      if (ph <= 1) ph = 200;
+      if (ph <= 1) ph = 120;
     }
 
-    const double gap = 4.0;
+    const bool show_arrow = (n->popup_style == 1) || (n->popup_style == 2 && n->popup_edge != 0);
+    const double gap = show_arrow ? 9.0 : 4.0;
     const double pad = 8.0;
     double x = ab.origin.x;
     double y = ab.origin.y + ab.size.height + gap;
+    int32_t actual_edge = n->popup_edge;
 
-    if (n->has_popup_point) {
+    if (n->popup_style == 3 && n->has_popup_point) {
       x = ab.origin.x + n->popup_point_x;
       y = ab.origin.y + n->popup_point_y;
+      if (x + pw + pad > win_w && x - pw >= pad) x -= pw;
+      if (y + ph + pad > win_h && y - ph >= pad) y -= ph;
+    } else if (n->popup_style == 2 && n->popup_edge == 0) {
+      /* Dropdown menu / Combobox / Select: left-aligned under anchor. */
+      actual_edge = 0;
+      x = ab.origin.x;
+      y = ab.origin.y + ab.size.height + gap;
+      if (y + ph + pad > win_h && ab.origin.y - ph - gap >= pad) {
+        y = ab.origin.y - ph - gap;
+        actual_edge = 1;
+      }
     } else {
+      /* Centered Popover with 4-edge placement + automatic edge flip. */
       switch (n->popup_edge) {
-        case 1: /* above anchor */
-          x = ab.origin.x;
+        case 1: /* arrow bottom -> bubble above anchor */
+          actual_edge = 1;
+          x = ab.origin.x + (ab.size.width - pw) * 0.5;
           y = ab.origin.y - ph - gap;
-          if (y < pad) y = ab.origin.y + ab.size.height + gap;
+          if (y < pad && ab.origin.y + ab.size.height + gap + ph + pad <= win_h) {
+            y = ab.origin.y + ab.size.height + gap;
+            actual_edge = 0;
+          }
           break;
-        case 2: /* right of anchor */
+        case 2: /* arrow leading -> bubble right of anchor */
+          actual_edge = 2;
           x = ab.origin.x + ab.size.width + gap;
-          y = ab.origin.y;
-          if (x + pw > win_w - pad) x = ab.origin.x - pw - gap;
+          y = ab.origin.y + (ab.size.height - ph) * 0.5;
+          if (x + pw + pad > win_w && ab.origin.x - pw - gap >= pad) {
+            x = ab.origin.x - pw - gap;
+            actual_edge = 3;
+          }
           break;
-        case 3: /* left of anchor */
+        case 3: /* arrow trailing -> bubble left of anchor */
+          actual_edge = 3;
           x = ab.origin.x - pw - gap;
-          y = ab.origin.y;
-          if (x < pad) x = ab.origin.x + ab.size.width + gap;
+          y = ab.origin.y + (ab.size.height - ph) * 0.5;
+          if (x < pad && ab.origin.x + ab.size.width + gap + pw + pad <= win_w) {
+            x = ab.origin.x + ab.size.width + gap;
+            actual_edge = 2;
+          }
           break;
-        default: /* 0: below anchor */
-          x = ab.origin.x;
+        default: /* 0: arrow top -> bubble below anchor */
+          actual_edge = 0;
+          x = ab.origin.x + (ab.size.width - pw) * 0.5;
           y = ab.origin.y + ab.size.height + gap;
-          if (y + ph > win_h - pad && ab.origin.y - ph - gap >= pad) {
+          if (y + ph + pad > win_h && ab.origin.y - ph - gap >= pad) {
             y = ab.origin.y - ph - gap;
+            actual_edge = 1;
           }
           break;
       }
@@ -1711,6 +1813,48 @@ void Gtk4HostImpl::PositionAnchoredPopups() {
     y = std::max(pad, std::min(static_cast<double>(win_h) - ph - pad, y));
     gtk_widget_set_margin_start(n->widget, std::max(0, static_cast<int>(std::lround(x))));
     gtk_widget_set_margin_top(n->widget, std::max(0, static_cast<int>(std::lround(y))));
+
+    /* Draw popover arrow/caret pointing at anchor center. */
+    if (show_arrow) {
+      if (!n->popover_arrow) {
+        n->popover_arrow = gtk_drawing_area_new();
+        g_object_ref_sink(n->popover_arrow);
+        gtk_widget_set_can_target(n->popover_arrow, FALSE);
+        gtk_widget_set_halign(n->popover_arrow, GTK_ALIGN_START);
+        gtk_widget_set_valign(n->popover_arrow, GTK_ALIGN_START);
+        gtk_drawing_area_set_draw_func(
+            GTK_DRAWING_AREA(n->popover_arrow), DrawPopoverArrowCallback, n, nullptr);
+        gtk_overlay_add_overlay(GTK_OVERLAY(root_overlay), n->popover_arrow);
+      }
+      n->arrow_edge = actual_edge;
+      n->arrow_is_dark = is_dark;
+      const int aw_px = (actual_edge == 0 || actual_edge == 1) ? 16 : 9;
+      const int ah_px = (actual_edge == 0 || actual_edge == 1) ? 9 : 16;
+      gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(n->popover_arrow), aw_px);
+      gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(n->popover_arrow), ah_px);
+      double ax_c = ab.origin.x + ab.size.width * 0.5;
+      double ay_c = ab.origin.y + ab.size.height * 0.5;
+      double ar_x = 0.0, ar_y = 0.0;
+      if (actual_edge == 0) {
+        ar_x = std::max(x + 12.0, std::min(x + pw - 12.0 - aw_px, ax_c - aw_px * 0.5));
+        ar_y = y - ah_px + 1.0;
+      } else if (actual_edge == 1) {
+        ar_x = std::max(x + 12.0, std::min(x + pw - 12.0 - aw_px, ax_c - aw_px * 0.5));
+        ar_y = y + ph - 1.0;
+      } else if (actual_edge == 2) {
+        ar_x = x - aw_px + 1.0;
+        ar_y = std::max(y + 12.0, std::min(y + ph - 12.0 - ah_px, ay_c - ah_px * 0.5));
+      } else {
+        ar_x = x + pw - 1.0;
+        ar_y = std::max(y + 12.0, std::min(y + ph - 12.0 - ah_px, ay_c - ah_px * 0.5));
+      }
+      gtk_widget_set_margin_start(n->popover_arrow, std::max(0, static_cast<int>(std::lround(ar_x))));
+      gtk_widget_set_margin_top(n->popover_arrow, std::max(0, static_cast<int>(std::lround(ar_y))));
+      gtk_widget_set_visible(n->popover_arrow, TRUE);
+      gtk_widget_queue_draw(n->popover_arrow);
+    } else if (n->popover_arrow) {
+      gtk_widget_set_visible(n->popover_arrow, FALSE);
+    }
   }
 }
 
@@ -2065,6 +2209,10 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   host->virtual_lists.clear();
 
   for (auto &kv : host->nodes) {
+    if (kv.second->popover_arrow) {
+      g_object_unref(kv.second->popover_arrow);
+      kv.second->popover_arrow = nullptr;
+    }
     if (kv.second->widget) {
       g_object_unref(kv.second->widget);
       kv.second->widget = nullptr;
@@ -2402,7 +2550,12 @@ static void RemoveNodeRecursive(Gtk4HostImpl *host, uint32_t id, bool detach_fro
       auto &ovec = host->overlay_children;
       ovec.erase(std::remove(ovec.begin(), ovec.end(), id), ovec.end());
     }
-    if (it->second->widget) {
+    if (it->second->popover_arrow) {
+    DetachWidgetFromParent(it->second->popover_arrow);
+    g_object_unref(it->second->popover_arrow);
+    it->second->popover_arrow = nullptr;
+  }
+  if (it->second->widget) {
       DetachWidgetFromParent(it->second->widget);
     }
   }
@@ -2428,6 +2581,11 @@ static void RemoveNodeRecursive(Gtk4HostImpl *host, uint32_t id, bool detach_fro
     host->css_dirty = true;
   }
 
+  if (it->second->popover_arrow) {
+    DetachWidgetFromParent(it->second->popover_arrow);
+    g_object_unref(it->second->popover_arrow);
+    it->second->popover_arrow = nullptr;
+  }
   if (it->second->widget) {
     g_object_unref(it->second->widget);
     it->second->widget = nullptr;
@@ -2719,12 +2877,8 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
         bool in_button = HasButtonAncestor(host, node);
         gtk_label_set_wrap(lbl, in_button ? FALSE : TRUE);
       }
-      float xalign = props->text_alignment == 1 ? 0.5f : (props->text_alignment == 2 ? 1.0f : 0.0f);
-      GtkJustification just = props->text_alignment == 1
-          ? GTK_JUSTIFY_CENTER
-          : (props->text_alignment == 2 ? GTK_JUSTIFY_RIGHT : GTK_JUSTIFY_LEFT);
-      gtk_label_set_xalign(lbl, xalign);
-      gtk_label_set_justify(lbl, just);
+      node->text_alignment = props->text_alignment;
+      SyncLabelAlignment(node);
     } else if (node->kind == SUI_GTK4_NODE_BUTTON && GTK_IS_BUTTON(node->widget)) {
       if (node->children.empty() && !props->is_styled_button) {
         gtk_button_set_label(GTK_BUTTON(node->widget), txt);
@@ -2870,6 +3024,7 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->fill_width = (props->fill_width != 0);
     node->fill_height = (props->fill_height != 0);
     ApplySizeRequest(host, node);
+    SyncLabelAlignment(node);
     SyncNodeVisibility(node);
     if (node->max_height > 0.0) {
       ApplyMaxHeightToScrollers(host, node, node->max_height);
@@ -2881,11 +3036,7 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
   if (mask & SUI_GTK4_PROP_LAYOUT) {
     node->h_align = props->horizontal_alignment;
     node->v_align = props->vertical_alignment;
-    if (node->kind == SUI_GTK4_NODE_TEXT && GTK_IS_LABEL(node->widget) &&
-        (node->has_explicit_width || node->fill_width)) {
-      float xalign = node->h_align == 1 ? 0.5f : (node->h_align == 2 ? 1.0f : 0.0f);
-      gtk_label_set_xalign(GTK_LABEL(node->widget), xalign);
-    }
+    SyncLabelAlignment(node);
     node->non_sizing_layer = (props->non_sizing_layer != 0);
     node->reports_size = (props->reports_size != 0);
     node->popup_anchor_id = props->popup_anchor_id;
