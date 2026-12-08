@@ -2546,8 +2546,11 @@ enum NativeNodeCoalescer {
 
   private static func subtreeWantsFillHeight(_ node: CoalescedNativeNode, depth: Int = 0) -> Bool {
     if node.props.height != nil { return false }
-    if node.props.fillHeight || node.kind == .scrollView || node.kind == .virtualList {
+    if node.props.fillHeight || node.kind == .virtualList {
       return true
+    }
+    if node.kind == .scrollView {
+      return node.props.scrollAxes.contains(.vertical)
     }
     guard depth < 12 else { return false }
     for child in node.children {

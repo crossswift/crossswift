@@ -410,6 +410,9 @@ struct NodeRecord {
   int32_t last_reported_h = -1;
   double drag_start_x = 0.0;
   double drag_start_y = 0.0;
+  double drag_start_win_x = 0.0;
+  double drag_start_win_y = 0.0;
+  bool drag_has_win_origin = false;
   bool focus_pending = false;
   bool explicit_line_limit = false;
   bool non_sizing_layer = false;
@@ -655,9 +658,13 @@ bool NodeWantsFillWidth(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) 
 bool NodeWantsFillHeight(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
   if (!n || n->has_explicit_height) return false;
   if (n->max_height > 0.0 && !n->fill_height) return false;
-  if (n->fill_height ||
-      n->kind == SUI_GTK4_NODE_SCROLL_VIEW) {
+  if (n->fill_height) {
     return true;
+  }
+  if (n->kind == SUI_GTK4_NODE_SCROLL_VIEW) {
+    /* Horizontal-only ScrollView(.horizontal) must size to its child's natural height
+     * instead of greedily expanding vertically inside VStacks. */
+    return (n->scroll_axes & 2) != 0;
   }
   if (n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
     auto vit = host->virtual_lists.find(n->id);
@@ -1601,7 +1608,38 @@ static void OnDragBegin(GtkGestureDrag *, double start_x, double start_y, gpoint
   if (!node) return;
   node->drag_start_x = start_x;
   node->drag_start_y = start_y;
+  node->drag_has_win_origin = false;
+  if (node->widget && t->host->window) {
+    graphene_point_t local_pt = GRAPHENE_POINT_INIT(
+        static_cast<float>(start_x), static_cast<float>(start_y));
+    graphene_point_t win_pt = GRAPHENE_POINT_INIT(0.0f, 0.0f);
+    if (gtk_widget_compute_point(node->widget, t->host->window, &local_pt, &win_pt)) {
+      node->drag_start_win_x = win_pt.x;
+      node->drag_start_win_y = win_pt.y;
+      node->drag_has_win_origin = true;
+    }
+  }
   t->host->callbacks.on_drag(t->host->context, t->node_id, 0, start_x, start_y, start_x, start_y);
+}
+
+static void ComputeStableDragDelta(
+    Gtk4HostImpl *host, NodeRecord *node, double offset_x, double offset_y,
+    double *out_dx, double *out_dy) {
+  /* Convert current pointer location into window coordinates so drags on moving widgets
+   * (e.g. Splitter handles) report monotonic deltas without feedback oscillation. */
+  if (node->drag_has_win_origin && node->widget && host && host->window) {
+    graphene_point_t cur_local = GRAPHENE_POINT_INIT(
+        static_cast<float>(node->drag_start_x + offset_x),
+        static_cast<float>(node->drag_start_y + offset_y));
+    graphene_point_t cur_win = GRAPHENE_POINT_INIT(0.0f, 0.0f);
+    if (gtk_widget_compute_point(node->widget, host->window, &cur_local, &cur_win)) {
+      *out_dx = cur_win.x - node->drag_start_win_x;
+      *out_dy = cur_win.y - node->drag_start_win_y;
+      return;
+    }
+  }
+  *out_dx = offset_x;
+  *out_dy = offset_y;
 }
 
 static void OnDragUpdate(GtkGestureDrag *gesture, double offset_x, double offset_y, gpointer user_data) {
@@ -1609,13 +1647,16 @@ static void OnDragUpdate(GtkGestureDrag *gesture, double offset_x, double offset
   if (!t || !t->host || !t->host->callbacks.on_drag) return;
   auto *node = t->host->FindNode(t->node_id);
   if (!node) return;
-  if (std::hypot(offset_x, offset_y) >= 3.0) {
+  double dx = offset_x;
+  double dy = offset_y;
+  ComputeStableDragDelta(t->host, node, offset_x, offset_y, &dx, &dy);
+  if (std::hypot(dx, dy) >= 3.0) {
     /* Claim touch/pointer drag so parent GtkScrolledWindow does not steal Slider/Splitter drags. */
     gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
   }
   double sx = node->drag_start_x;
   double sy = node->drag_start_y;
-  t->host->callbacks.on_drag(t->host->context, t->node_id, 1, sx, sy, sx + offset_x, sy + offset_y);
+  t->host->callbacks.on_drag(t->host->context, t->node_id, 1, sx, sy, sx + dx, sy + dy);
 }
 
 static void OnDragEnd(GtkGestureDrag *, double offset_x, double offset_y, gpointer user_data) {
@@ -1623,9 +1664,13 @@ static void OnDragEnd(GtkGestureDrag *, double offset_x, double offset_y, gpoint
   if (!t || !t->host || !t->host->callbacks.on_drag) return;
   auto *node = t->host->FindNode(t->node_id);
   if (!node) return;
+  double dx = offset_x;
+  double dy = offset_y;
+  ComputeStableDragDelta(t->host, node, offset_x, offset_y, &dx, &dy);
   double sx = node->drag_start_x;
   double sy = node->drag_start_y;
-  t->host->callbacks.on_drag(t->host->context, t->node_id, 2, sx, sy, sx + offset_x, sy + offset_y);
+  node->drag_has_win_origin = false;
+  t->host->callbacks.on_drag(t->host->context, t->node_id, 2, sx, sy, sx + dx, sy + dy);
 }
 
 static void OnWindowBackgroundPressed(
@@ -3103,7 +3148,13 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     gtk_scrolled_window_set_policy(
         GTK_SCROLLED_WINDOW(node->widget),
         horiz ? active_policy : GTK_POLICY_EXTERNAL,
-        vert ? active_policy : GTK_POLICY_EXTERNAL);
+        vert ? active_policy : GTK_POLICY_NEVER);
+    gtk_scrolled_window_set_propagate_natural_height(
+        GTK_SCROLLED_WINDOW(node->widget),
+        (!vert || node->max_height > 0.0) ? TRUE : FALSE);
+    gtk_widget_set_vexpand(
+        node->widget,
+        (vert || node->fill_height) ? TRUE : FALSE);
     layout_dirty = true;
   }
 
