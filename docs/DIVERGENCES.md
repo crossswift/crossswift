@@ -34,7 +34,7 @@ compositing, multi-touch physics, and UIKit Dynamics are not implemented.
 
 ## Browser and mobile hosts
 
-`CrossSwiftUIWeb` mounts `WindowGroup` inside `#swiftui-root` in the page. Its title
+`CrossSwiftUI`'s Web backend (`Sources/CrossSwiftUI/Web`) mounts `WindowGroup` inside `#swiftui-root` in the page. Its title
 sets `document.title`, the host element's dimensions drive layout, `colorScheme`
 tracks `prefers-color-scheme` live, `openURL` opens browser tabs, and
 `ScrollViewProxy.scrollTo` synchronizes DOM scroll offsets. HTML controls
@@ -45,7 +45,8 @@ catalogs, and embedded SF Symbols/multi-layer SVG/PDF vectors are loaded via
 `MenuBarExtra` are desktop-only modules and are not available on WebAssembly,
 Android, or HarmonyOS.
 
-`CrossSwiftUIAndroid` and `CrossSwiftUIHarmony` map semantic controls (`Toggle`, `Slider`,
+`CrossSwiftUI`'s Android and HarmonyOS backends (`Sources/CrossSwiftUI/Android` and
+`Sources/CrossSwiftUI/Harmony`) map semantic controls (`Toggle`, `Slider`,
 `Stepper`, `Picker`, `Menu`, `ProgressView`, `List`, `NavigationStack`,
 `TabView`, `.sheet`, `.alert`) to native Jetpack Compose / ArkUI components or
 iOS Liquid Glass renderers while `CrossSwiftUIRuntime` evaluates state and layout in

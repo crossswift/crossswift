@@ -15,12 +15,12 @@ platform builds compile natively against Apple's SDKs.
   hierarchies, and native text controls over
   [nativeapi](https://github.com/libnativeapi/nativeapi), backed by
   `CrossFoundation` and Apple framework shims.
-- **WebAssembly**: `CrossSwiftUIWeb` mounts apps in the browser DOM using
+- **WebAssembly**: `CrossSwiftUI` (`Sources/CrossSwiftUI/Web`) mounts apps in the browser DOM using
   JavaScriptKit and native HTML controls.
-- **Android**: `CrossSwiftUIAndroid` connects the shared runtime over JNI to Jetpack
+- **Android**: `CrossSwiftUI` (`Sources/CrossSwiftUI/Android`) connects the shared runtime over JNI to Jetpack
   Compose, supporting live switching between Material 3 + Navigation Compose and
   iOS 27 Liquid Glass styling.
-- **HarmonyOS**: `CrossSwiftUIHarmony` and `CrossXcodeBuild` (`HarmonyBuilder`)
+- **HarmonyOS**: `CrossSwiftUI` (`Sources/CrossSwiftUI/Harmony`) and `CrossXcodeBuild` (`HarmonyBuilder`)
   cross-compile ARM64 Swift static objects (with `CrossSwiftUIRuntimeMacros` and
   adapted SwiftPM packages) against `NativeAPI` and package a Stage-model ArkUI
   HAP with dual HarmonyOS Native / iOS Liquid Glass styling.
@@ -72,11 +72,8 @@ responsibilities are split cleanly across distinct modules:
 | Module | Role |
 | --- | --- |
 | `CrossSwiftUIRuntime` + `CrossSwiftUIRuntimeMacros` | Platform-independent SwiftUI engine: `View`, `@ViewBuilder`, element tree, layout (with `Spacer.minLength`, `.layoutPriority`, layout-preserving `.hidden()`, and `Lazy*` virtualization), sibling diff, `@State` / `@AppStorage` / `@SceneStorage` / `@Binding` / `@Environment` / `@FocusState` / `@FocusedValue`, `@Observable` (`@Bindable`) and `ObservableObject`, `@Entry` & `#Preview` macros, controls (`DisclosureGroup`, `Gauge`, `DatePicker`, `ColorPicker`, `AsyncImage`, `Table`, `ShareLink`, `.fileImporter`/`.fileExporter`), navigation (`NavigationPath`), presentations, SVG/PDF vectors, SF Symbols, `.xcstrings` localization, rich `Canvas`, linear/radial/angular gradients, timed `LongPressGesture`, and color/transition/layout animations. Has no `NativeAPI` dependency, so `CrossSwiftUIRuntimeTests` runs on macOS, Windows, and Linux. |
-| `CrossSwiftUI` (+ `CSwiftUIWinUI` / `CSwiftUIGTK4`) | Desktop `NativeAPI` SwiftUI backend for **Windows** (pure-native **WinUI 3** via XAML Islands / `DesktopWindowXamlSource`, DirectComposition scrolling, `ItemsRepeater` virtualization) and **Linux** (pure-native **GTK 4** via GSK/Vulkan-GL-Cairo, `GtkListView` recycling), multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `Scene.commands` / `MenuBarExtra` (`.menu` & `.window`) runner, and AppKit/UIKit hosting (`NSHostingView`, `NSHostingController`, `NSViewRepresentable`, `NSApplicationDelegateAdaptor`, `_UIHostingView`, `UIHostingController`, `UIHostingConfiguration`, `UIViewRepresentable`, `UIViewControllerRepresentable`, `UIApplicationDelegateAdaptor`). |
-| `CrossSwiftUIWeb` | WebAssembly (`os(WASI)`) DOM/SVG/CSS renderer (dark-mode sync, `openURL`, `scrollTo`, filters, gradients, multi-layer vectors), `WindowGroup` browser runner, and web `.xcassets` / `.xcstrings` / SF Symbol loader. |
-| `CrossSwiftUIAndroid` (+ `CSwiftUIAndroid`) | Android thread-safe JNI async bridge (`AndroidHost`), `Choreographer` animation loop, dark-mode & `openURL` sync, and Jetpack Compose host (`SwiftUIComposeHost`), with dual Material 3 and iOS Liquid Glass renderers. |
-| `CrossSwiftUIHarmony` | Formal HarmonyOS runtime backend (`HarmonyBackend`) and ArkTS Stage-model host (`CrossSwiftUIHost.ets`) with async render push, 60 Hz animation ticks, dark-mode sync, and dual HarmonyOS / iOS Liquid Glass styling. |
-| `SwiftUI` | User-facing `import SwiftUI` facade on non-Apple targets, re-exporting `CrossSwiftUIRuntime` together with the active platform backend (`CrossSwiftUI` + `CrossAppKit` + `CrossUIKit` + `CrossFoundation` + `CoreGraphics` on Windows/Linux, `CrossSwiftUIWeb` on WASI, `CrossSwiftUIAndroid` on Android, or `CrossSwiftUIHarmony` on HarmonyOS). |
+| `CrossSwiftUI` (+ `CSwiftUIWinUI` / `CSwiftUIGTK4` / `CSwiftUIAndroid`) | Unified platform SwiftUI backend target with per-platform subdirectories: **Desktop** (`Desktop/` — Windows pure-native **WinUI 3** via XAML Islands / `DesktopWindowXamlSource`, DirectComposition scrolling, `ItemsRepeater` virtualization; Linux pure-native **GTK 4** via GSK/Vulkan-GL-Cairo, `GtkListView` recycling; multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `Scene.commands` / `MenuBarExtra` runner; and AppKit/UIKit hosting `NSHostingView`/`NSHostingController`/`NSViewRepresentable`/`UIHostingController`/`UIViewRepresentable`), **WebAssembly** (`Web/` — `os(WASI)` DOM/SVG/CSS renderer, `WindowGroup` browser runner, and web resource loader), **Android** (`Android/` — thread-safe JNI async bridge `AndroidHost`, `Choreographer` loop, and Jetpack Compose host with Material 3 and iOS Liquid Glass renderers), and **HarmonyOS** (`Harmony/` — `HarmonyBackend` and ArkTS Stage-model host `CrossSwiftUIHost.ets` with dual HarmonyOS / iOS Liquid Glass styling). |
+| `SwiftUI` | User-facing `import SwiftUI` facade on non-Apple targets, re-exporting `CrossSwiftUIRuntime` together with `CrossSwiftUI` (plus `CrossAppKit`, `CrossUIKit`, `CrossFoundation`, and `CoreGraphics` on Windows/Linux). |
 | `CrossAppKit` + `AppKit` (+ `CAppKitWindows`) | Cross-platform AppKit implementation (`NSApplication`, `NSWindow`, `NSPanel`, `NSView`, controls, TextKit 1/2, `NSMenu`, `NSStatusItem`, `NSPasteboard`, `NSWorkspace`, `NSColor`, `NSAppearance`, `NSFont`, `NSImage`, `NSBezierPath`, Carbon hotkey bridge). Re-exported as `import AppKit` on Windows and Linux; `CrossAppKit` also builds standalone on macOS for `CrossAppKitTests`. |
 | `CrossUIKit` + `UIKit` | Cross-platform UIKit implementation (`UIApplication`, `UIApplicationDelegate`, `UIWindowScene`, `UIWindow`, `UIResponder`, `UIView` + Auto Layout anchor solver & `UIStackView`, `UIControl` + `UIAction` + `UIMenu`, `UILabel` / `UIButton` / `UITextField` / `UITextView` / `UIScrollView`, `UITableView` & `UICollectionView` + diffable data sources, `UIViewController` / `UINavigationController` / `UITabBarController` / `UIAlertController`, `UITraitCollection`, dynamic `UIColor`, `UIFont` & `UIFontMetrics`, `UIImage` + `UIGraphicsImageRenderer` + `UIBezierPath`, `UIPasteboard`, `UIScreen`, `UIDevice`, gesture recognizers, and haptic feedback shims). Re-exported as `import UIKit` on Windows and Linux; `CrossUIKit` also builds standalone on macOS for `CrossUIKitTests`. |
 | `CrossFoundation` & Apple shims | Apple `Foundation` extensions missing from `swift-corelibs-foundation` and 49 system/framework shims under `Sources/AppleShims/` (`CoreGraphics`, `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`, `OSLog`, `os`, `SQLite3`, `QuartzCore`, `CoreFoundation`, `Darwin`, `ApplicationServices`, `ServiceManagement`, `Security`, `CoreText`, `ImageIO`, `JavaScriptCore`, `IOKit`, `Network`, `AVFoundation`, `AVKit`, `PDFKit`, etc.). |
@@ -291,7 +288,7 @@ desktop via `xcodebuild`.
 ```text
 Sources/CrossSwiftUIRuntime/       platform-independent SwiftUI engine (views, layout, diff, state)
 Sources/CrossSwiftUIRuntimeMacros/ compiler-plugin macros (@Entry, #Preview; no swift-syntax dep)
-Sources/CrossSwiftUI/         desktop NativeAPI backends (Windows WinUI 3 / Linux GTK 4), runner, AppKit/UIKit hosting
+Sources/CrossSwiftUI/         unified platform SwiftUI backends (`Desktop/`, `Web/`, `Android/`, `Harmony/`)
 Sources/CSwiftUIWinUI/        C ABI loader for the dynamically-loaded WinUI 3 native host
 Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands host (`CrossSwiftUIWinUI.dll`)
 Sources/CSwiftUIGTK4/         C ABI loader for the dynamically-loaded GTK 4 native host
@@ -302,11 +299,8 @@ Sources/CAppKitWindows/       Win32/DWM/Shell/COM/Accessibility C++ glue for Cro
 Sources/CrossFoundation/      Apple Foundation extensions on Windows and Linux
 Sources/Facades/              user-facing `import SwiftUI` / `AppKit` / `UIKit` / `Cocoa` facades on non-Apple targets
 Sources/AppleShims/           49 Apple system/framework compatibility shims (Combine, CoreGraphics, QuartzCore, CoreText, IOKit, …)
-Sources/CrossSwiftUIWeb/           WebAssembly DOM renderer and browser app runner
 Sources/WebShims/             lightweight pure-Swift AppKit & CoreText shims for WebAssembly
-Sources/CrossSwiftUIAndroid/       Android JNI bridge and Jetpack Compose host (Material 3 / iOS style)
 Sources/CSwiftUIAndroid/      C header glue for Android JNI entry points
-Sources/CrossSwiftUIHarmony/       HarmonyOS runtime backend and ArkTS host (`CrossSwiftUIHost.ets`)
 Sources/CrossXcodeBuild/      pure-Swift .xcodeproj parser, package adapter, asset compiler & driver
 Sources/CrossXcodeBuildCLI/   cross-platform `crossxcodebuild` executable
 Examples/Counter/             minimal SwiftPM counter shared across desktop and Web
@@ -335,9 +329,9 @@ tree, hoists presentations, and diffs sibling identity. Platform backends
 consume incremental commands and/or the reconciled element tree: `CrossSwiftUI`
 drives pure-native **WinUI 3** XAML Islands (`WinUIBackend` + `WinUIHost`) on
 Windows and pure-native **GTK 4** (`GTK4Backend` + `GTK4Host`) on Linux while bridging
-`CrossAppKit` and `CrossUIKit` views and windows; `CrossSwiftUIWeb` retains positioned
+`CrossAppKit` and `CrossUIKit` views and windows; `CrossSwiftUI`'s Web backend retains positioned
 DOM elements in the browser;
-`CrossSwiftUIAndroid` and the HarmonyOS ArkUI host map semantic controls and layout
+`CrossSwiftUI`'s Android and HarmonyOS backends map semantic controls and layout
 frames to Jetpack Compose and ArkUI; and `FakeBackend` records commands for
 deterministic headless tests. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 

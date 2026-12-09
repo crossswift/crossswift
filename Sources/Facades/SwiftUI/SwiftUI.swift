@@ -5,29 +5,24 @@
 @_exported import Combine
 @_exported import Foundation
 @_exported import CrossSwiftUIRuntime
+@_exported import CrossSwiftUI
 #if os(WASI)
-  @_exported import CrossSwiftUIWeb
-
-  public typealias URLSession = CrossSwiftUIWeb.WebURLSession
-  public typealias URLResponse = CrossSwiftUIWeb.WebURLResponse
+  public typealias URLSession = CrossSwiftUI.WebURLSession
+  public typealias URLResponse = CrossSwiftUI.WebURLResponse
 #elseif os(Android)
-  @_exported import CrossSwiftUIAndroid
+  // Android backend is re-exported via `CrossSwiftUI` above.
 #elseif CROSS_SWIFTUI_HARMONY
-  @_exported import CrossSwiftUIHarmony
   #if CROSS_SWIFTUI_HARMONY_DESKTOP
-    @_exported import CrossSwiftUI
     @_exported import CrossAppKit
     @_exported import CrossUIKit
     @_exported import CrossFoundation
     @_exported import CoreGraphics
-    @_exported import Combine
 
     extension CrossSwiftUIRuntime.Path {
       public var cgPath: CGPath { CGPath(commands: self.commands) }
     }
   #endif
 #else
-  @_exported import CrossSwiftUI
   #if !os(macOS)
     @_exported import CrossAppKit
     @_exported import CrossUIKit

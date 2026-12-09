@@ -229,7 +229,7 @@ public enum CrossSwiftCatalog {
     HarmonySwiftShimSpec(name: "UIKit", relativePath: "Sources/Facades/UIKit"),
     HarmonySwiftShimSpec(
       name: "CrossSwiftUI",
-      relativePath: "Sources/CrossSwiftUI",
+      relativePath: "Sources/CrossSwiftUI/Desktop",
       excludes: [
         "GTK4Backend.swift",
         "WinUIBackend.swift",

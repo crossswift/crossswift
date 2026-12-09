@@ -10,25 +10,25 @@ import PackageDescription
 // Unofficial; not affiliated with Apple.
 //
 // Note: The SwiftPM manifest retains `Package(name: "CrossSwiftUI")` for
-// downstream package manifest compatibility, while `CrossSwiftUI` is specifically
-// the desktop NativeAPI backend and AppKit-hosting module.
+// downstream package manifest compatibility, and `CrossSwiftUI` is the unified
+// platform backend target (`Desktop/`, `Web/`, `Android/`, `Harmony/`).
 //
 // Core module groups:
 //   CrossSwiftUIRuntime  platform-independent SwiftUI engine (views, layout, diff,
 //                   state, observation, controls, vector graphics, localization)
 //                   paired with `CrossSwiftUIRuntimeMacros` (`@Entry`, `#Preview`).
-//   CrossSwiftUI    desktop NativeAPI backend (Windows WinUI 3 via
-//                   `CSwiftUIWinUI`, Linux GTK 4 via `CSwiftUIGTK4`),
-//                   `App`/`MenuBarExtra` runner, and `CrossAppKit`/`CrossUIKit`
-//                   hosting (`NSHostingView`, `_UIHostingView`).
+//   CrossSwiftUI    unified platform backend module (`Sources/CrossSwiftUI/`):
+//                   Desktop (Windows WinUI 3 via `CSwiftUIWinUI`, Linux GTK 4 via
+//                   `CSwiftUIGTK4`, `App`/`MenuBarExtra` runner, `CrossAppKit`/
+//                   `CrossUIKit` hosting), WebAssembly (`Web/` DOM backend),
+//                   Android (`Android/` JNI bridge via `CSwiftUIAndroid` + Compose),
+//                   and HarmonyOS (`Harmony/` backend + ArkTS host).
 //   CrossAppKit     cross-platform AppKit implementation (re-exported as `AppKit`
 //                   on Windows/Linux, backed by NativeAPI and `CAppKitWindows`).
 //   CrossFoundation Apple Foundation extensions plus `Sources/AppleShims/*`
 //                   (49 Apple system/framework shims, including `CoreGraphics`,
 //                   `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`,
 //                   `OSLog`, `os`, and `SQLite3`).
-//   CrossSwiftUIWeb      WebAssembly (`os(WASI)`) DOM backend and browser runner.
-//   CrossSwiftUIAndroid  Android JNI bridge (`CSwiftUIAndroid`) and Jetpack Compose host.
 //   Facades         user-facing `import SwiftUI` / `AppKit` / `UIKit` / `Cocoa`
 //                   facades on non-Apple targets (`Sources/Facades/*`).
 //   CrossXcodeBuild pure-Swift `.xcodeproj`/`.xcworkspace` parser, adapter, and
@@ -193,11 +193,16 @@ if buildForAndroid {
   targets += [
     .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(name: "CSwiftUIAndroid"),
-    .target(name: "CrossSwiftUIAndroid", dependencies: ["CrossSwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin", "GradleWrapper"]),
-    .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUIAndroid", "Combine"], path: "Sources/Facades/SwiftUI"),
+    .target(
+      name: "CrossSwiftUI",
+      dependencies: ["CrossSwiftUIRuntime", "CSwiftUIAndroid"],
+      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/GradleWrapper"]
+    ),
+    .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
+    .library(name: "CrossSwiftUI", targets: ["CrossSwiftUI"]),
     .library(name: "SwiftUI", targets: ["SwiftUI"]),
   ]
 }
@@ -205,21 +210,21 @@ if buildForHarmony {
   targets += [
     .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(
-      name: "CrossSwiftUIHarmony",
+      name: "CrossSwiftUI",
       dependencies: ["CrossSwiftUIRuntime"],
-      exclude: ["ArkTS"],
+      exclude: ["Desktop", "Web", "Android", "Harmony/ArkTS"],
       swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")]
     ),
     .target(
       name: "SwiftUI",
-      dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUIHarmony", "Combine"],
+      dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"],
       path: "Sources/Facades/SwiftUI",
       swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")]
     ),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
-    .library(name: "CrossSwiftUIHarmony", targets: ["CrossSwiftUIHarmony"]),
+    .library(name: "CrossSwiftUI", targets: ["CrossSwiftUI"]),
     .library(name: "SwiftUI", targets: ["SwiftUI"]),
   ]
 }
@@ -231,15 +236,16 @@ if buildForWeb {
     .target(name: "AppKit", path: "Sources/WebShims/AppKit"),
     .target(name: "CoreText", dependencies: ["AppKit"], path: "Sources/WebShims/CoreText"),
     .target(
-      name: "CrossSwiftUIWeb",
+      name: "CrossSwiftUI",
       dependencies: [
         "CrossSwiftUIRuntime",
         "AppKit",
         .product(name: "JavaScriptKit", package: "JavaScriptKit"),
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
-      ]
+      ],
+      exclude: ["Desktop", "Android", "Harmony"]
     ),
-    .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUIWeb", "Combine"], path: "Sources/Facades/SwiftUI"),
+    .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
@@ -361,7 +367,11 @@ if buildDesktopNative {
     .target(name: "CryptoKit", dependencies: winGlueDependencies, path: "Sources/AppleShims/CryptoKit"),
     .target(name: "AppKit", dependencies: ["CrossAppKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "ApplicationServices"], path: "Sources/Facades/AppKit"),
     .target(name: "UIKit", dependencies: ["CrossUIKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "QuartzCore"], path: "Sources/Facades/UIKit"),
-    .target(name: "CrossSwiftUI", dependencies: crossSwiftUIDeps),
+    .target(
+      name: "CrossSwiftUI",
+      dependencies: crossSwiftUIDeps,
+      exclude: ["Web", "Android", "Harmony"]
+    ),
     .target(
       name: "SwiftUI",
       dependencies: [

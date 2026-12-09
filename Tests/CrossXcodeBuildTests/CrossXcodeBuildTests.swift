@@ -1038,7 +1038,8 @@ final class CrossXcodeBuildTests: XCTestCase {
 
   func testHarmonyAppHostUsesFormalSwiftUIHarmonyAndConfiguresResources() {
     let generated = HarmonyBuilder.renderHarmonyAppHostSwift(appTypeName: "DemoApp")
-    XCTAssertTrue(generated.contains("import CrossSwiftUIHarmony"))
+    XCTAssertTrue(generated.contains("import CrossSwiftUI"))
+    XCTAssertFalse(generated.contains("import CrossSwiftUIHarmony"))
     XCTAssertTrue(generated.contains("swift_configure_resources"))
     XCTAssertTrue(generated.contains("HarmonyHost.configureResources"))
     XCTAssertTrue(generated.contains("swift_set_color_scheme"))
@@ -1135,7 +1136,8 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(entryProfile.contains("\"arm64-v8a\", \"x86_64\""))
 
     let cmake = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/CMakeLists.txt"), encoding: .utf8)
-    XCTAssertTrue(cmake.contains("CrossSwiftUIHarmony.o"))
+    XCTAssertTrue(cmake.contains("CrossSwiftUI.o"))
+    XCTAssertFalse(cmake.contains("CrossSwiftUIHarmony.o"))
     XCTAssertTrue(cmake.contains("FluentIcons.o"))
 
     let indexEts = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/ets/pages/Index.ets"), encoding: .utf8)

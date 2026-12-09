@@ -4,9 +4,6 @@ import Foundation
 import NativeAPI
 import Observation
 import CrossSwiftUIRuntime
-#if CROSS_SWIFTUI_HARMONY
-  import CrossSwiftUIHarmony
-#endif
 
 /// Ensures CrossSwiftUI's SF Symbol catalog, `.xcassets` search paths, and offscreen
 /// PNG rasterizer are installed before UIKit delegates or asset symbols run.

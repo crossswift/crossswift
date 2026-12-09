@@ -16,9 +16,9 @@
 
 ## 浏览器与移动端宿主
 
-`CrossSwiftUIWeb` 将 `WindowGroup` 挂载到页面中的 `#swiftui-root` 元素，窗口标题映射至 `document.title`，根元素尺寸驱动布局计算，`colorScheme` 实时跟随 `prefers-color-scheme`，`openURL` 打开浏览器标签页，`ScrollViewProxy.scrollTo` 同步 DOM 滚动偏移。按钮、输入框与滚动条采用原生 HTML 控件，文本度量与滚动条外观遵循浏览器默认行为。使用 `CrossXcodeBuild` 打包 Web 产物时，`.xcassets` 图像、`.xcstrings` 多语言目录与内置 SF Symbols/多层 SVG/PDF 矢量图会通过 `web-manifest.json`（`window.__crossSwiftUIResources`）自动注入。`CrossAppKit` 与 `MenuBarExtra` 属于桌面端模块，在 WebAssembly、Android 与 HarmonyOS 上不可用。
+`CrossSwiftUI` 的 Web 后端（`Sources/CrossSwiftUI/Web`）将 `WindowGroup` 挂载到页面中的 `#swiftui-root` 元素，窗口标题映射至 `document.title`，根元素尺寸驱动布局计算，`colorScheme` 实时跟随 `prefers-color-scheme`，`openURL` 打开浏览器标签页，`ScrollViewProxy.scrollTo` 同步 DOM 滚动偏移。按钮、输入框与滚动条采用原生 HTML 控件，文本度量与滚动条外观遵循浏览器默认行为。使用 `CrossXcodeBuild` 打包 Web 产物时，`.xcassets` 图像、`.xcstrings` 多语言目录与内置 SF Symbols/多层 SVG/PDF 矢量图会通过 `web-manifest.json`（`window.__crossSwiftUIResources`）自动注入。`CrossAppKit` 与 `MenuBarExtra` 属于桌面端模块，在 WebAssembly、Android 与 HarmonyOS 上不可用。
 
-`CrossSwiftUIAndroid` 与 `CrossSwiftUIHarmony` 在 Swift 侧运行 `CrossSwiftUIRuntime` 求值状态与布局，并将异步状态更新与动画帧推送回移动端 UI 线程，同时将语义控件（`Toggle`、`Slider`、`Stepper`、`Picker`、`Menu`、`ProgressView`、`List`、`NavigationStack`、`TabView`、`.sheet`、`.alert`）映射为原生 Jetpack Compose / ArkUI 控件或 iOS Liquid Glass 风格组件。详见 [ANDROID-ZH.md](ANDROID-ZH.md)。
+`CrossSwiftUI` 的 Android 与 HarmonyOS 后端（`Sources/CrossSwiftUI/Android` 与 `Sources/CrossSwiftUI/Harmony`）在 Swift 侧运行 `CrossSwiftUIRuntime` 求值状态与布局，并将异步状态更新与动画帧推送回移动端 UI 线程，同时将语义控件（`Toggle`、`Slider`、`Stepper`、`Picker`、`Menu`、`ProgressView`、`List`、`NavigationStack`、`TabView`、`.sheet`、`.alert`）映射为原生 Jetpack Compose / ArkUI 控件或 iOS Liquid Glass 风格组件。详见 [ANDROID-ZH.md](ANDROID-ZH.md)。
 
 ## 图形、资源与文本排版
 

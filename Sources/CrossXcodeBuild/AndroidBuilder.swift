@@ -456,9 +456,9 @@ public enum AndroidBuilder {
     // Copy compiled app resources into assets/Resources
     try fm.copyItem(at: compiledAssets.resourcesDirectory, to: assetsResourcesDest)
 
-    // Copy shared CrossSwiftUIAndroid Compose host Kotlin sources so the project is self-contained
+    // Copy shared CrossSwiftUI Android Compose host Kotlin sources so the project is self-contained
     let swiftUIAndroidKotlin = crossSwiftRoot.appendingPathComponent(
-      "Sources/CrossSwiftUIAndroid/Kotlin/dev/crossswiftui/android"
+      "Sources/CrossSwiftUI/Android/Kotlin/dev/crossswiftui/android"
     )
     if fm.fileExists(atPath: swiftUIAndroidKotlin.path) {
       let hostKotlinDest = kotlinRoot.appendingPathComponent("dev/crossswiftui/android")
@@ -473,8 +473,8 @@ public enum AndroidBuilder {
       try fm.copyItem(at: iconSource, to: resMipmapDir.appendingPathComponent("ic_launcher.png"))
     }
 
-    // Copy Gradle wrapper from Sources/CrossSwiftUIAndroid/GradleWrapper
-    let templateRoot = crossSwiftRoot.appendingPathComponent("Sources/CrossSwiftUIAndroid/GradleWrapper")
+    // Copy Gradle wrapper from Sources/CrossSwiftUI/Android/GradleWrapper
+    let templateRoot = crossSwiftRoot.appendingPathComponent("Sources/CrossSwiftUI/Android/GradleWrapper")
     for rel in ["gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties"] {
       let src = templateRoot.appendingPathComponent(rel)
       let dst = destinationDir.appendingPathComponent(rel)

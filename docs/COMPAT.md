@@ -12,9 +12,10 @@ layout, and state details.
 
 Windows and Linux use `CrossSwiftUIRuntime` with `CrossSwiftUI` (pure-native WinUI 3
 on Windows and GTK 4 on Linux), `CrossAppKit` (`import AppKit`),
-and `CrossFoundation` / Apple framework shims. WebAssembly uses `CrossSwiftUIWeb`,
-Android uses `CrossSwiftUIAndroid` (see [ANDROID.md](ANDROID.md)), and HarmonyOS uses
-`CrossSwiftUIHarmony` with `CrossXcodeBuild`'s ArkUI Stage-model host. macOS
+and `CrossFoundation` / Apple framework shims. WebAssembly, Android (see
+[ANDROID.md](ANDROID.md)), and HarmonyOS (with `CrossXcodeBuild`'s ArkUI
+Stage-model host) compile their platform backends from `Sources/CrossSwiftUI/`
+(`Web/`, `Android/`, `Harmony/`) into the same `CrossSwiftUI` module. macOS
 applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 `CrossAppKit`, and `CrossXcodeBuild` run their test suites on macOS.
 
@@ -78,7 +79,7 @@ applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 | `.focused` | partial | `Bool` and optional-value bindings; no focus scopes |
 | `.help` | partial | native button tooltips |
 | `.id(_:)` | partial | diff identity and explicit state scope |
-| `App` | supported | entry point supplied by `CrossSwiftUI` (desktop), `CrossSwiftUIWeb` (Wasm), `CrossSwiftUIAndroid`, and `CrossSwiftUIHarmony` |
+| `App` | supported | entry point supplied by `CrossSwiftUI` across desktop, Wasm, Android, and HarmonyOS |
 | `Scene` | partial | `@SceneBuilder` composition of `WindowGroup`, `Window`, `Settings`, `MenuBarExtra`, and `.commands` (`CommandMenu` / `CommandGroup`) |
 | `WindowGroup`, `Window`, `Settings` | partial | multi-window desktop scenes with `defaultSize`, `OpenWindowAction`, `DismissWindowAction`, and native main-menu `.commands` |
 | `MenuBarExtra` | partial | tray/status-bar item backed by `CrossAppKit.NSStatusItem` (`NativeAPI.TrayIcon`) supporting `.menu` and `.window` popover panels on desktop |

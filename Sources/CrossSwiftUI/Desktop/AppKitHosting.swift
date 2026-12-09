@@ -10,8 +10,6 @@ import CrossSwiftUIRuntime
 #if os(Windows)
   import CAppKitWindows
 #elseif CROSS_SWIFTUI_HARMONY
-  import CrossSwiftUIHarmony
-
   @_silgen_name("harmony_offscreen_create")
   private func harmony_offscreen_create(_ width: Int32, _ height: Int32) -> UnsafeMutableRawPointer?
 

@@ -6,7 +6,7 @@
 
 `supported` 表示该符号在 CrossSwift 已实现子集内具备对应的 API 形态；`partial` 表示存在行为简化或平台差异限制。两者均不代表与 Apple SwiftUI 完全一致。英文原表 [`COMPAT.md`](./COMPAT.md) 中的每一条 `supported` / `partial` 记录均由 `COMPATTests` 自动对照 `Sources/` 源码校验。渲染、布局与状态语义细节请参见 [DIVERGENCES-ZH.md](DIVERGENCES-ZH.md)。
 
-Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows 纯原生 WinUI 3、Linux 纯原生 GTK 4）、`CrossAppKit`（`import AppKit`）及 `CrossFoundation` / Apple 框架垫片；WebAssembly 使用 `CrossSwiftUIWeb`；Android 使用 `CrossSwiftUIAndroid`（见 [ANDROID-ZH.md](ANDROID-ZH.md)）；HarmonyOS 使用 `CrossSwiftUIHarmony` 与 `CrossXcodeBuild` 的 ArkUI Stage 模型宿主。macOS 应用直接针对 Apple 原生 SDK 编译，同时 `CrossSwiftUIRuntime`、`CrossAppKit` 与 `CrossXcodeBuild` 在 macOS 上可直接运行各自测试套件。
+Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows 纯原生 WinUI 3、Linux 纯原生 GTK 4）、`CrossAppKit`（`import AppKit`）及 `CrossFoundation` / Apple 框架垫片；WebAssembly、Android（见 [ANDROID-ZH.md](ANDROID-ZH.md)）与 HarmonyOS（配合 `CrossXcodeBuild` 的 ArkUI Stage 模型宿主）均通过 `Sources/CrossSwiftUI/` 下的平台子目录（`Web/`、`Android/`、`Harmony/`）编入同一个 `CrossSwiftUI` 模块。macOS 应用直接针对 Apple 原生 SDK 编译，同时 `CrossSwiftUIRuntime`、`CrossAppKit` 与 `CrossXcodeBuild` 在 macOS 上可直接运行各自测试套件。
 
 ## 核心 SwiftUI 视图、状态与修饰符
 
@@ -68,7 +68,7 @@ Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows �
 | `.focused` | partial | `Bool` 与可选值焦点绑定；暂不支持焦点作用域（Focus Scope） |
 | `.help` | partial | 原生按钮悬停工具提示（Tooltip） |
 | `.id(_:)` | partial | 显式指定 diff 身份与局部状态作用域 |
-| `App` | supported | 应用入口协议，由 `CrossSwiftUI`（桌面端）、`CrossSwiftUIWeb`、`CrossSwiftUIAndroid` 与 `CrossSwiftUIHarmony` 提供运行器 |
+| `App` | supported | 应用入口协议，由 `CrossSwiftUI` 在桌面端、Wasm、Android 与 HarmonyOS 上统一提供运行器 |
 | `Scene` | partial | 基于 `@SceneBuilder` 组合 `WindowGroup`、`Window`、`Settings`、`MenuBarExtra` 与 `.commands`（`CommandMenu` / `CommandGroup`） |
 | `WindowGroup`, `Window`, `Settings` | partial | 桌面端多窗口声明式场景，支持 `defaultSize`、`OpenWindowAction`、`DismissWindowAction` 及接入原生主菜单的 `.commands` |
 | `MenuBarExtra` | partial | 桌面端基于 `CrossAppKit.NSStatusItem`（`NativeAPI.TrayIcon`）的托盘/菜单栏项，支持 `.menu` 与 `.window` 浮动面板样式 |

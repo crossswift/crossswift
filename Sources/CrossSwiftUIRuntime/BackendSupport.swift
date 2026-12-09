@@ -1,7 +1,7 @@
 import Foundation
 
-/// Pure-Swift backend primitives shared by desktop (`CrossSwiftUI`), web (`CrossSwiftUIWeb`),
-/// Android (`CrossSwiftUIAndroid`), and HarmonyOS (`CrossSwiftUIHarmony`) hosts.
+/// Pure-Swift backend primitives shared by all `CrossSwiftUI` platform hosts
+/// (Desktop, Web, Android, and HarmonyOS).
 
 extension Color {
   /// Packs resolved RGBA components into `0xAARRGGBB`.

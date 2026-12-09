@@ -5,14 +5,14 @@
 English | [简体中文](./ANDROID-ZH.md)
 
 SwiftUI view and app sources compile for Android against CrossSwift's `SwiftUI`
-facade (`CrossSwiftUIRuntime` + `CrossSwiftUIAndroid`). `CrossSwiftUIRuntime` owns view
+facade (`CrossSwiftUIRuntime` + `CrossSwiftUI`). `CrossSwiftUIRuntime` owns view
 evaluation, `@State` / `@Observable` tracking, layout, and `NodeID` identity in
-Swift, while `CrossSwiftUIAndroid` (`AndroidHost` + `CSwiftUIAndroid`) bridges layout
-snapshots and user interactions over JNI to Jetpack Compose (`SwiftUIComposeHost`
-and `AndroidStyleRenderers`).
+Swift, while `CrossSwiftUI` (`Sources/CrossSwiftUI/Android`, `AndroidHost` +
+`CSwiftUIAndroid`) bridges layout snapshots and user interactions over JNI to
+Jetpack Compose (`SwiftUIComposeHost` and `AndroidStyleRenderers`).
 
 ```text
-SwiftUI view → CrossSwiftUIRuntime → CrossSwiftUIAndroid (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
+SwiftUI view → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
                      ↑                                                        │
                      └──────── taps, text, selection, scroll & back ──────────┘
 ```
@@ -21,7 +21,7 @@ SwiftUI view → CrossSwiftUIRuntime → CrossSwiftUIAndroid (AndroidHost) → J
 
 Because SwiftPM evaluates `Package.swift` on the build host, Android builds
 select an isolated SwiftPM graph with `CROSS_SWIFTUI_ANDROID=1` (building
-`CrossSwiftUIRuntime`, `CrossSwiftUIRuntimeMacros`, `CSwiftUIAndroid`, `CrossSwiftUIAndroid`,
+`CrossSwiftUIRuntime`, `CrossSwiftUIRuntimeMacros`, `CSwiftUIAndroid`, `CrossSwiftUI`,
 and `SwiftUI` without desktop `NativeAPI` or WebAssembly dependencies) using the
 [official Swift SDK for Android][swift-sdk].
 
@@ -43,7 +43,7 @@ Two build workflows are supported:
    ```
 2. **Standalone Gradle integration**:
    Embed `AndroidHost` inside a custom Kotlin Activity by building a dynamic
-   Swift library against `CROSS_SWIFTUI_ANDROID=1`, `CrossSwiftUIAndroid`, and
+   Swift library against `CROSS_SWIFTUI_ANDROID=1`, `CrossSwiftUI`, and
    `CSwiftUIAndroid`, and hosting it in Jetpack Compose with `SwiftUIComposeHost`.
 
 ## Dual-style rendering (`AndroidUIStyle`)

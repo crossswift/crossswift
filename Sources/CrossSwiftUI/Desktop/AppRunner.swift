@@ -7,8 +7,6 @@ import CrossSwiftUIRuntime
 
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
   import CGTK4
-#elseif CROSS_SWIFTUI_HARMONY
-  import CrossSwiftUIHarmony
 #endif
 
 /// Collects `.commands { ... }` providers attached anywhere in the scene hierarchy.

@@ -4,17 +4,17 @@
 
 [English](./ANDROID.md) | 简体中文
 
-SwiftUI 视图与应用源码可直接针对 CrossSwift 的 `SwiftUI` 门面模块（`CrossSwiftUIRuntime` + `CrossSwiftUIAndroid`）交叉编译为 Android 原生库。`CrossSwiftUIRuntime` 在 Swift 侧负责视图求值、`@State` / `@Observable` 状态追踪、布局计算与 `NodeID` 身份维护；`CrossSwiftUIAndroid`（`AndroidHost` + `CSwiftUIAndroid`）则通过 JNI 将布局快照与用户交互桥接至 Jetpack Compose（`SwiftUIComposeHost` 与 `AndroidStyleRenderers`）。
+SwiftUI 视图与应用源码可直接针对 CrossSwift 的 `SwiftUI` 门面模块（`CrossSwiftUIRuntime` + `CrossSwiftUI`）交叉编译为 Android 原生库。`CrossSwiftUIRuntime` 在 Swift 侧负责视图求值、`@State` / `@Observable` 状态追踪、布局计算与 `NodeID` 身份维护；`CrossSwiftUI`（`Sources/CrossSwiftUI/Android`，`AndroidHost` + `CSwiftUIAndroid`）则通过 JNI 将布局快照与用户交互桥接至 Jetpack Compose（`SwiftUIComposeHost` 与 `AndroidStyleRenderers`）。
 
 ```text
-SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUIAndroid (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
+SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
                      ↑                                                        │
                      └───────── 点击、文本输入、选择、滚动与返回键 ──────────────┘
 ```
 
 ## 包依赖图与构建方式
 
-由于 SwiftPM 在构建宿主机上求值 `Package.swift`，Android 构建通过 `CROSS_SWIFTUI_ANDROID=1` 选择独立的 SwiftPM 依赖图（仅构建 `CrossSwiftUIRuntime`、`CrossSwiftUIRuntimeMacros`、`CSwiftUIAndroid`、`CrossSwiftUIAndroid` 与 `SwiftUI`，不解析桌面端 `NativeAPI` 或 WebAssembly 依赖），并配合 [官方 Swift SDK for Android][swift-sdk] 交叉编译。
+由于 SwiftPM 在构建宿主机上求值 `Package.swift`，Android 构建通过 `CROSS_SWIFTUI_ANDROID=1` 选择独立的 SwiftPM 依赖图（仅构建 `CrossSwiftUIRuntime`、`CrossSwiftUIRuntimeMacros`、`CSwiftUIAndroid`、`CrossSwiftUI` 与 `SwiftUI`，不解析桌面端 `NativeAPI` 或 WebAssembly 依赖），并配合 [官方 Swift SDK for Android][swift-sdk] 交叉编译。
 
 支持以下两种构建工作流：
 
@@ -29,7 +29,7 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUIAndroid (AndroidHost) →
      -derivedDataPath build clean build
    ```
 2. **独立 Gradle 工程集成**：
-   使用 `CROSS_SWIFTUI_ANDROID=1`、`CrossSwiftUIAndroid` 与 `CSwiftUIAndroid` 编译动态库，并在自定义 Kotlin `Activity` 中通过 `SwiftUIComposeHost` 嵌入 `AndroidHost`。
+   使用 `CROSS_SWIFTUI_ANDROID=1`、`CrossSwiftUI` 与 `CSwiftUIAndroid` 编译动态库，并在自定义 Kotlin `Activity` 中通过 `SwiftUIComposeHost` 嵌入 `AndroidHost`。
 
 ## 双风格实时渲染（`AndroidUIStyle`）
 
