@@ -55,9 +55,9 @@ jobs:
           swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
             --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
 
-      - name: Build XcodeDemo for the browser via xcodebuild
+      - name: Build XcodeDemo for the browser via crossxcodebuild
         run: |
-          swift run xcodebuild \
+          swift run crossxcodebuild \
             -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
             -scheme XcodeDemo \
             -configuration Release \
@@ -105,9 +105,9 @@ jobs:
             https://download.swift.org/swift-6.4.2-release/android-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_android.artifactbundle.tar.gz \
             --checksum 4d6ad63ea74becd58e123ff58b1b48c3be5ec0db0dff0ea5abe37ac007dd3233
 
-      - name: Build XcodeDemo APK via xcodebuild
+      - name: Build XcodeDemo APK via crossxcodebuild
         run: |
-          swift run xcodebuild \
+          swift run crossxcodebuild \
             -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
             -scheme XcodeDemo \
             -configuration Release \
@@ -153,12 +153,12 @@ jobs:
           tar -xzf "$archive" -C /tmp/static-linux-sdk \
             "${sdk_name}.artifactbundle/${sdk_name}/swift-linux-musl/musl-1.2.5.sdk/aarch64"
 
-      - name: Cross-compile XcodeDemo for HarmonyOS via xcodebuild
+      - name: Cross-compile XcodeDemo for HarmonyOS via crossxcodebuild
         env:
           SWIFT_STATIC_LINUX_SDK: /tmp/static-linux-sdk/swift-6.4.2-RELEASE_static-linux-0.1.0.artifactbundle
           SWIFT_TOOLCHAIN_BIN: /usr/bin
         run: |
-          swift run xcodebuild \
+          swift run crossxcodebuild \
             -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
             -scheme XcodeDemo \
             -configuration Release \
@@ -216,9 +216,9 @@ jobs:
             xvfb-run -a -s "-screen 0 1024x768x24" \
             swift run Counter --smoke
 
-      - name: Build XcodeDemo and DesktopUIGallery via xcodebuild
+      - name: Build XcodeDemo and DesktopUIGallery via crossxcodebuild
         run: |
-          swift run xcodebuild \
+          swift run crossxcodebuild \
             -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
             -scheme XcodeDemo \
             -configuration Release \
@@ -227,7 +227,7 @@ jobs:
           test -x build/ci-linux/Build/Products/Release/XcodeDemo/XcodeDemo
           test -d build/ci-linux/Build/Products/Release/XcodeDemo/Resources
           test -f build/ci-linux/Build/Products/Release/XcodeDemo/libCrossSwiftUIGTK4.so
-          swift run xcodebuild \
+          swift run crossxcodebuild \
             -project Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj \
             -scheme DesktopUIGallery \
             -configuration Release \
@@ -298,9 +298,9 @@ jobs:
       - name: Test
         run: swift test --build-system native -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH
 
-      - name: Build XcodeDemo via xcodebuild
+      - name: Build XcodeDemo via crossxcodebuild
         run: |
-          swift run --build-system native -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH xcodebuild `
+          swift run --build-system native -Xcxx -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH crossxcodebuild `
             -project Examples/XcodeDemo/XcodeDemo.xcodeproj `
             -scheme XcodeDemo `
             -configuration Release `

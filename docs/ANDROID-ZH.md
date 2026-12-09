@@ -18,10 +18,10 @@ SwiftUI 视图 → SwiftUIRuntime → SwiftUIAndroid (AndroidHost) → JNI → S
 
 支持以下两种构建工作流：
 
-1. **通过 `CrossXcodeBuild`（`xcodebuild`）直接构建未修改的 `.xcodeproj`**：
+1. **通过 `CrossXcodeBuild`（`crossxcodebuild`）直接构建未修改的 `.xcodeproj`**：
    `AndroidBuilder` 会自动为 `arm64-v8a`（及可选 `x86_64`）交叉编译应用 Target，裁剪原生 `.so` 符号，打包 `libc++_shared.so` 与编译后的 `.xcassets` / `.xcstrings` 资源，生成接入 `_crossSwiftAndroidCreate` 的 Jetpack Compose `MainActivity.kt`，并调用 Gradle 产出 `<ProductName>.apk`：
    ```bash
-   swift run xcodebuild \
+   swift run crossxcodebuild \
      -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
      -scheme MobileUIGallery \
      -configuration Release \

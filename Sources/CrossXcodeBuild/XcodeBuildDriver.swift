@@ -21,7 +21,7 @@ public enum XcodeBuildDriverError: Error, LocalizedError {
       if let requested {
         return "Cannot build target platform '\(requested.rawValue)' on this host; run on a \(requested.rawValue) host."
       }
-      return "CrossSwiftUI xcodebuild builds Windows/Linux targets natively and cross-compiles Wasm/HarmonyOS/Android targets from macOS or Linux (pass -destination generic/platform=Wasm, HarmonyOS, or Android)."
+      return "crossxcodebuild builds Windows/Linux targets natively and cross-compiles Wasm/HarmonyOS/Android targets from macOS or Linux (pass -destination generic/platform=Wasm, HarmonyOS, or Android)."
     case .unsupportedConfiguration(let raw):
       return "Unsupported build configuration '\(raw)' (expected Debug or Release)."
     }
@@ -29,47 +29,53 @@ public enum XcodeBuildDriverError: Error, LocalizedError {
 }
 
 public enum XcodeBuildCLIParser {
-  public static let usageText = """
-  CrossSwiftUI xcodebuild — compile unmodified macOS .xcodeproj apps for Windows, Linux, Wasm, HarmonyOS & Android
+  public static var usageText: String {
+    usageText(programName: "crossxcodebuild")
+  }
 
-  Usage:
-    xcodebuild [-project <name.xcodeproj>] [-scheme <name>] [-target <name>]
-               [-configuration <Debug|Release>] [-derivedDataPath <path>]
-               [-destination <spec>] [KEY=VALUE ...] [build | clean | dev]
-    xcodebuild -project <name.xcodeproj> -destination generic/platform=Wasm
-               dev [--port <8000>] [--host <127.0.0.1>]
-    xcodebuild -list [-json] [-project <name.xcodeproj>]
-    xcodebuild -showBuildSettings [-json] [-project <name.xcodeproj>]
-               [-scheme <name>] [-configuration <Debug|Release>]
-               [-derivedDataPath <path>] [KEY=VALUE ...]
-    xcodebuild -version
+  public static func usageText(programName: String = "crossxcodebuild") -> String {
+    """
+    \(programName) — compile unmodified macOS .xcodeproj apps for Windows, Linux, Wasm, HarmonyOS & Android
 
-  Options:
-    -project <path>           Build the project specified by path (.xcodeproj)
-    -workspace <path>         Build the project referenced by workspace (.xcworkspace)
-    -scheme <name>            Build the scheme specified by name
-    -target <name>            Build the target specified by name
-    -alltargets               Build all targets
-    -configuration <cfg>      Use the specified build configuration (Debug or Release)
-    -derivedDataPath <dir>    Directory for build products and intermediates (default: ./build)
-    -destination <spec>       Target platform specifier (e.g. generic/platform=Windows|Linux|Wasm|HarmonyOS|Android)
-    -sdk <sdk>                Target SDK hint (windows, linux, wasm/web/wasi, harmonyos/ohos, android)
-    -arch <arch>              Optional architecture hint
-    -xcconfig <file>          Load build settings overrides from .xcconfig file
-    -list                     List targets, build configurations, and schemes
-    -showBuildSettings        Show resolved build settings for the selected target
-    -json                     Generate machine-readable JSON output for -list / -showBuildSettings
-    -version                  Display CrossSwiftUI xcodebuild version information
-    -quiet                    Suppress non-error build output
-    --watch, -watch           Watch files and serve Wasm hot-reload dev server (implies Debug)
-    --port, -port <port>      Port for Wasm hot-reload dev server (default: 8000)
-    --host, -host <host>      Bind address for Wasm hot-reload dev server (default: 127.0.0.1)
-    --crossswift-path <dir>   Override path to CrossSwiftUI checkout
-    --nativeapi-path <dir>    Override path to nativeapi/bindings/swift checkout
-    --scratch-path <dir>      Override intermediate SwiftPM scratch directory
-    --console                 Keep Windows console subsystem instead of /SUBSYSTEM:WINDOWS
-    -h, -help, --help         Show this help message
-  """
+    Usage:
+      \(programName) [-project <name.xcodeproj>] [-scheme <name>] [-target <name>]
+                     [-configuration <Debug|Release>] [-derivedDataPath <path>]
+                     [-destination <spec>] [KEY=VALUE ...] [build | clean | dev]
+      \(programName) -project <name.xcodeproj> -destination generic/platform=Wasm
+                     dev [--port <8000>] [--host <127.0.0.1>]
+      \(programName) -list [-json] [-project <name.xcodeproj>]
+      \(programName) -showBuildSettings [-json] [-project <name.xcodeproj>]
+                     [-scheme <name>] [-configuration <Debug|Release>]
+                     [-derivedDataPath <path>] [KEY=VALUE ...]
+      \(programName) -version
+
+    Options:
+      -project <path>           Build the project specified by path (.xcodeproj)
+      -workspace <path>         Build the project referenced by workspace (.xcworkspace)
+      -scheme <name>            Build the scheme specified by name
+      -target <name>            Build the target specified by name
+      -alltargets               Build all targets
+      -configuration <cfg>      Use the specified build configuration (Debug or Release)
+      -derivedDataPath <dir>    Directory for build products and intermediates (default: ./build)
+      -destination <spec>       Target platform specifier (e.g. generic/platform=Windows|Linux|Wasm|HarmonyOS|Android)
+      -sdk <sdk>                Target SDK hint (windows, linux, wasm/web/wasi, harmonyos/ohos, android)
+      -arch <arch>              Optional architecture hint
+      -xcconfig <file>          Load build settings overrides from .xcconfig file
+      -list                     List targets, build configurations, and schemes
+      -showBuildSettings        Show resolved build settings for the selected target
+      -json                     Generate machine-readable JSON output for -list / -showBuildSettings
+      -version                  Display \(programName) version information
+      -quiet                    Suppress non-error build output
+      --watch, -watch           Watch files and serve Wasm hot-reload dev server (implies Debug)
+      --port, -port <port>      Port for Wasm hot-reload dev server (default: 8000)
+      --host, -host <host>      Bind address for Wasm hot-reload dev server (default: 127.0.0.1)
+      --crossswift-path <dir>   Override path to CrossSwiftUI checkout
+      --nativeapi-path <dir>    Override path to nativeapi/bindings/swift checkout
+      --scratch-path <dir>      Override intermediate SwiftPM scratch directory
+      --console                 Keep Windows console subsystem instead of /SUBSYSTEM:WINDOWS
+      -h, -help, --help         Show this help message
+    """
+  }
 
   public static func parse(
     arguments: [String],
@@ -582,14 +588,14 @@ public final class XcodeBuildDriver {
 public enum XcodeBuildCLI {
   public static func main(
     arguments: [String] = Array(CommandLine.arguments.dropFirst()),
-    programName: String = "xcodebuild"
+    programName: String = "crossxcodebuild"
   ) -> Never {
     do {
       let outcome = try XcodeBuildCLIParser.parse(arguments: arguments)
 
       switch outcome {
       case .showHelp:
-        print(XcodeBuildCLIParser.usageText)
+        print(XcodeBuildCLIParser.usageText(programName: programName))
         exit(0)
       case .run(let options):
         let driver = XcodeBuildDriver()

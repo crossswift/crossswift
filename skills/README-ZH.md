@@ -30,4 +30,4 @@ npx skills add libnativeapi/crossswift
 
 ## 权威来源
 
-技能文档提炼自 [`Sources/CrossXcodeBuild/`](../Sources/CrossXcodeBuild/) 与 [`Sources/CrossXcodeBuildCLI/`](../Sources/CrossXcodeBuildCLI/)。若技能说明与命令行工具实际行为不一致，请以 `swift run xcodebuild --help` 为准并同步更新技能文档。
+技能文档提炼自 [`Sources/CrossXcodeBuild/`](../Sources/CrossXcodeBuild/) 与 [`Sources/CrossXcodeBuildCLI/`](../Sources/CrossXcodeBuildCLI/)。若技能说明与命令行工具实际行为不一致，请以 `swift run crossxcodebuild --help` 为准并同步更新技能文档。

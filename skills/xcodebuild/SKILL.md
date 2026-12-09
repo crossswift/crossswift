@@ -21,20 +21,17 @@ platforms.
 
 ## Invocation
 
-On **macOS**, `/usr/bin/xcodebuild` is Apple's Xcode tool. Invoke CrossSwift's
-CLI explicitly via SwiftPM or an explicit binary path so you do not accidentally
-run Apple's `xcodebuild`:
+Invoke CrossSwift's CLI as `crossxcodebuild` (when installed on `PATH`) or via
+SwiftPM from the `crossswift` checkout:
 
 ```bash
-swift run --package-path <crossswift-dir> xcodebuild [options] [KEY=VALUE ...] [clean] [build]
+swift run --package-path <crossswift-dir> crossxcodebuild [options] [KEY=VALUE ...] [clean] [build]
 ```
 
-On **Windows** or **Linux** (where CrossSwift's `xcodebuild` may be installed on
-`PATH`), you can call `xcodebuild` directly or use `swift run --package-path`.
-Verify which binary you are running:
+Verify the binary:
 
 ```bash
-swift run --package-path <crossswift-dir> xcodebuild -version
+swift run --package-path <crossswift-dir> crossxcodebuild -version
 # Xcode 16.0 (CrossSwiftUI)
 # Build version CrossSwiftUI-1.0
 ```
@@ -47,8 +44,8 @@ Before building, discover schemes, targets, configurations, and effective
 output paths (omit `-project` to auto-discover in the current directory):
 
 ```bash
-xcodebuild -list -json -project path/to/App.xcodeproj
-xcodebuild -showBuildSettings -json \
+crossxcodebuild -list -json -project path/to/App.xcodeproj
+crossxcodebuild -showBuildSettings -json \
   -project path/to/App.xcodeproj \
   -scheme App \
   -configuration Release \
@@ -78,19 +75,19 @@ commands with Apple `xcodebuild` scripts.
 
 ```bash
 # Current desktop host (Windows or Linux)
-xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+crossxcodebuild -project App.xcodeproj -scheme App -configuration Release \
   -derivedDataPath build CODE_SIGNING_ALLOWED=NO clean build
 
 # WebAssembly (from macOS or Linux)
-xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+crossxcodebuild -project App.xcodeproj -scheme App -configuration Release \
   -destination generic/platform=Wasm -derivedDataPath build clean build
 
 # HarmonyOS arm64-v8a (from macOS or Linux)
-xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+crossxcodebuild -project App.xcodeproj -scheme App -configuration Release \
   -destination generic/platform=HarmonyOS -derivedDataPath build clean build
 
 # Android APK (from macOS or Linux; override ABIs if needed)
-xcodebuild -project App.xcodeproj -scheme App -configuration Release \
+crossxcodebuild -project App.xcodeproj -scheme App -configuration Release \
   -destination generic/platform=Android -derivedDataPath build \
   ANDROID_ABIS=arm64-v8a,x86_64 clean build
 ```
@@ -132,7 +129,7 @@ A successful run prints `Staged product at <path>` followed by
 
 ## Troubleshooting
 
-- **Exit code 65**: CLI/build error; inspect stderr (`xcodebuild: error: ...`).
+- **Exit code 65**: CLI/build error; inspect stderr (`crossxcodebuild: error: ...`).
 - **Build logs**: Check `<buildRoot>/swift-build.log`, `swift-wasm-build.log`, or `swift-android-<abi>.log`. On Windows, `<buildRoot>` defaults to `%TEMP%\csb\<slug>-<hash>` to stay under `MAX_PATH` unless `--scratch-path` is set.
 - **`Could not locate CrossSwiftUI checkout` / `NativeAPI Swift binding`**: Pass `--crossswift-path` / `--nativeapi-path` or set `CROSS_SWIFTUI_PATH` / `NATIVEAPI_SWIFT_PATH`. By default `nativeapi/bindings/swift` is expected as a sibling of the `crossswift` checkout (`../nativeapi/bindings/swift`).
 - **Windows `nativeapi` core symlink**: Ensure `nativeapi`'s `core` submodule is initialized; `CrossXcodeBuild` automatically converts a plain-file Git symlink into a directory junction when building on Windows.

@@ -103,12 +103,12 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `XCProjParser`), canonical CrossSwift module & shim catalog
   (`CrossSwiftCatalog`), Apple-framework & SwiftPM dependency adapter,
   `.xcassets` / `.xcstrings` / `.icon` / `.ico` compilers, Windows-safe
-  `DirectoryWalker` & `ToolchainDiscovery`, and the `xcodebuild` CLI driver
+  `DirectoryWalker` & `ToolchainDiscovery`, and the `crossxcodebuild` CLI driver
   for Windows, Linux, WebAssembly, HarmonyOS (`HarmonyBuilder`), and Android
   (`AndroidBuilder`).
 
 On macOS, `swift build` / `swift test` builds `SwiftUIRuntime`, `CrossAppKit`,
-`CrossUIKit`, `CrossXcodeBuild` (`xcodebuild`), their test suites, and `Counter`
+`CrossUIKit`, `CrossXcodeBuild` (`crossxcodebuild`), their test suites, and `Counter`
 compiled against Apple's native SwiftUI (enforced with `-warnings-as-errors` in
 CI). Windows, Linux, WebAssembly, HarmonyOS, and Android builds consume
 CrossSwift's `SwiftUI` (and `AppKit`/`UIKit` on desktop) facades.

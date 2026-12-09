@@ -19,9 +19,9 @@ CrossSwift（`crossswift`，SwiftPM 清单名 `CrossSwiftUI`）将平台无关�
 - `SwiftUIAndroid` + `CSwiftUIAndroid`：Android 线程安全 `JavaVM` 异步桥接（`AndroidHost`）、`Choreographer` 动画循环、深浅色与 `openURL` 同步，以及 Jetpack Compose 宿主（`SwiftUIComposeHost`、`AndroidStyleRenderers`），支持在 Material 3 + Navigation Compose 与 iOS 27 Liquid Glass 风格之间实时切换。详见 [ANDROID-ZH.md](ANDROID-ZH.md)。
 - `SwiftUIHarmony`：正式 HarmonyOS 运行时后端（`HarmonyBackend`）与参数化 ArkTS 宿主（`CrossSwiftUIHost.ets`），支持异步刷新推送、60 Hz 动画驱动、深浅色同步、`rawfile/Resources` 解包与 HarmonyOS 原生 / iOS Liquid Glass 双风格渲染。
 - `SwiftUI`：非 Apple 平台面向用户的 `import SwiftUI` 门面模块，重导出 `Foundation`、`SwiftUIRuntime` 与对应平台后端（Windows/Linux 下重导出 `CrossSwiftUI`、`CrossAppKit`、`CrossUIKit`、`CrossFoundation`、`CoreGraphics`；WASI 下重导出 `SwiftUIWeb`；Android 下重导出 `SwiftUIAndroid`；HarmonyOS 在 `CROSS_SWIFTUI_HARMONY` 下重导出 `SwiftUIHarmony`）。
-- `CrossXcodeBuild` + `CrossXcodeBuildCLI`：纯 Swift 实现的 `.xcodeproj` / `.xcworkspace` 解析器（`ScalarTextScanner`、`OpenStepPlistParser`、`XCProjParser`）、CrossSwift 模块与垫片单一权威目录（`CrossSwiftCatalog`）、Apple 框架与 SwiftPM 依赖适配器、`.xcassets` / `.xcstrings` / `.icon` / `.ico` 编译器、Windows 安全目录遍历与工具链发现（`DirectoryWalker`、`ToolchainDiscovery`），以及面向 Windows、Linux、WebAssembly、HarmonyOS（`HarmonyBuilder`）与 Android（`AndroidBuilder`）的 `xcodebuild` 命令行驱动器。
+- `CrossXcodeBuild` + `CrossXcodeBuildCLI`：纯 Swift 实现的 `.xcodeproj` / `.xcworkspace` 解析器（`ScalarTextScanner`、`OpenStepPlistParser`、`XCProjParser`）、CrossSwift 模块与垫片单一权威目录（`CrossSwiftCatalog`）、Apple 框架与 SwiftPM 依赖适配器、`.xcassets` / `.xcstrings` / `.icon` / `.ico` 编译器、Windows 安全目录遍历与工具链发现（`DirectoryWalker`、`ToolchainDiscovery`），以及面向 Windows、Linux、WebAssembly、HarmonyOS（`HarmonyBuilder`）与 Android（`AndroidBuilder`）的 `crossxcodebuild` 命令行驱动器。
 
-在 macOS 上，`swift build` / `swift test` 会构建 `SwiftUIRuntime`、`CrossAppKit`、`CrossUIKit`、`CrossXcodeBuild`（`xcodebuild`）及其测试套件，并基于 Apple 原生 SwiftUI 编译 `Counter`（CI 以 `-warnings-as-errors` 强制零告警）。Windows、Linux、WebAssembly、HarmonyOS 与 Android 构建则消费 CrossSwift 提供的 `SwiftUI`（及桌面端的 `AppKit`/`UIKit`）门面。
+在 macOS 上，`swift build` / `swift test` 会构建 `SwiftUIRuntime`、`CrossAppKit`、`CrossUIKit`、`CrossXcodeBuild`（`crossxcodebuild`）及其测试套件，并基于 Apple 原生 SwiftUI 编译 `Counter`（CI 以 `-warnings-as-errors` 强制零告警）。Windows、Linux、WebAssembly、HarmonyOS 与 Android 构建则消费 CrossSwift 提供的 `SwiftUI`（及桌面端的 `AppKit`/`UIKit`）门面。
 
 ## 渲染通道（Render Pass）
 

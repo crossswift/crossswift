@@ -27,14 +27,14 @@ and `SwiftUI` without desktop `NativeAPI` or WebAssembly dependencies) using the
 
 Two build workflows are supported:
 
-1. **Unmodified `.xcodeproj` via `CrossXcodeBuild` (`xcodebuild`)**:
+1. **Unmodified `.xcodeproj` via `CrossXcodeBuild` (`crossxcodebuild`)**:
    `AndroidBuilder` cross-compiles the app target for `arm64-v8a` (and optional
    `x86_64`), strips native `.so` binaries, bundles `libc++_shared.so` and
    compiled `.xcassets` / `.xcstrings` resources, generates a Jetpack Compose
    `MainActivity.kt` wired to `_crossSwiftAndroidCreate`, and invokes Gradle to
    stage `<ProductName>.apk`:
    ```bash
-   swift run xcodebuild \
+   swift run crossxcodebuild \
      -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
      -scheme MobileUIGallery \
      -configuration Release \

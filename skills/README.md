@@ -30,4 +30,4 @@ Add `-g` to install globally instead of into the current project.
 
 ## Source of truth
 
-Content is distilled from [`Sources/CrossXcodeBuild/`](../Sources/CrossXcodeBuild/) and [`Sources/CrossXcodeBuildCLI/`](../Sources/CrossXcodeBuildCLI/). When this skill and the CLI disagree, trust `swift run xcodebuild --help` and update the skill.
+Content is distilled from [`Sources/CrossXcodeBuild/`](../Sources/CrossXcodeBuild/) and [`Sources/CrossXcodeBuildCLI/`](../Sources/CrossXcodeBuildCLI/). When this skill and the CLI disagree, trust `swift run crossxcodebuild --help` and update the skill.

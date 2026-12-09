@@ -1,3 +1,3 @@
 import CrossXcodeBuild
 
-XcodeBuildCLI.main(programName: "xcodebuild")
+XcodeBuildCLI.main(programName: "crossxcodebuild")

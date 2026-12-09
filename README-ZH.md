@@ -62,7 +62,7 @@ struct CounterView: View {
 | `CrossAppKit` + `AppKit`（及 `CAppKitWindows`） | 跨平台 AppKit 实现（`NSApplication`、`NSWindow`、`NSPanel`、`NSView`、常用控件、TextKit 1/2、`NSMenu`、`NSStatusItem`、`NSPasteboard`、`NSWorkspace`、`NSColor`、`NSAppearance`、`NSFont`、`NSImage`、`NSBezierPath`、Carbon 全局热键桥接）。在 Windows 与 Linux 上通过 `import AppKit` 暴露；`CrossAppKit` 亦可在 macOS 上独立构建以运行 `CrossAppKitTests`。 |
 | `CrossUIKit` + `UIKit` | 跨平台 UIKit 实现（`UIApplication`、`UIApplicationDelegate`、`UIWindowScene`、`UIWindow`、`UIResponder`、`UIView` + Auto Layout 锚点求解器与 `UIStackView`、`UIControl` + `UIAction` + `UIMenu`、`UILabel` / `UIButton` / `UITextField` / `UITextView` / `UIScrollView`、`UITableView` & `UICollectionView` 与 Diffable 数据源、`UIViewController` / `UINavigationController` / `UITabBarController` / `UIAlertController`、`UITraitCollection`、动态 `UIColor`、`UIFont` 与 `UIFontMetrics`、`UIImage` + `UIGraphicsImageRenderer` + `UIBezierPath`、`UIPasteboard`、`UIScreen`、`UIDevice`、手势识别器与触觉反馈垫片）。在 Windows 与 Linux 上通过 `import UIKit` 暴露；`CrossUIKit` 亦可在 macOS 上独立构建以运行 `CrossUIKitTests`。 |
 | `CrossFoundation` 与 Apple 框架垫片 | 补齐 `swift-corelibs-foundation` 缺失的 Apple `Foundation` API，提供顶层独立框架垫片（`CoreGraphics`、`Combine`、`CryptoKit`、`Carbon`、`UniformTypeIdentifiers`、`OSLog`、`os`、`SQLite3`）以及 `Sources/AppleShims/` 下的 35 个系统/框架模块（`QuartzCore`、`CoreFoundation`、`Darwin`、`ApplicationServices`、`ServiceManagement`、`Security`、`CoreText`、`ImageIO`、`JavaScriptCore`、`IOKit`、`Network`、`AVFoundation`、`AVKit`、`PDFKit` 等）。 |
-| `CrossXcodeBuild` + `CrossXcodeBuildCLI` | 纯 Swift 实现的 `.xcodeproj` / `.xcworkspace` 解析器、Apple 框架与 SwiftPM 依赖适配器、`.xcassets` / `.xcstrings` / 图标资源编译器，以及支持编译到 Windows、Linux、WebAssembly、HarmonyOS 与 Android 的跨平台 `xcodebuild` 命令行工具。 |
+| `CrossXcodeBuild` + `CrossXcodeBuildCLI` | 纯 Swift 实现的 `.xcodeproj` / `.xcworkspace` 解析器、Apple 框架与 SwiftPM 依赖适配器、`.xcassets` / `.xcstrings` / 图标资源编译器，以及支持编译到 Windows、Linux、WebAssembly、HarmonyOS 与 Android 的跨平台 `crossxcodebuild` 命令行工具。 |
 
 ## 项目定位
 
@@ -83,12 +83,12 @@ CrossSwift 保留了 SwiftUI 与 AppKit 的开发模型：值类型视图、结�
   ```
 
   请使用 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) 中锁定的 `nativeapi` 提交或更新的兼容版本。
-- Linux：`cmake`、`pkg-config`、`libgtk-4-dev`、`libsqlite3-dev`、`libx11-dev`、`libxi-dev`。运行 `./scripts/build-gtk4.sh` 编译 GTK 4 原生宿主（`xcodebuild` 会自动编译并打包）。
-- Windows：官方 Swift 工具链、Visual Studio Build Tools、CMake、Windows SDK 与 Windows App SDK（`Microsoft.WindowsAppSDK` 1.6+ 及 Windows App Runtime）。运行 `.\scripts\build-winui3.ps1` 编译 `CrossSwiftUIWinUI.dll`（`xcodebuild` 会自动编译并打包）。
+- Linux：`cmake`、`pkg-config`、`libgtk-4-dev`、`libsqlite3-dev`、`libx11-dev`、`libxi-dev`。运行 `./scripts/build-gtk4.sh` 编译 GTK 4 原生宿主（`crossxcodebuild` 会自动编译并打包）。
+- Windows：官方 Swift 工具链、Visual Studio Build Tools、CMake、Windows SDK 与 Windows App SDK（`Microsoft.WindowsAppSDK` 1.6+ 及 Windows App Runtime）。运行 `.\scripts\build-winui3.ps1` 编译 `CrossSwiftUIWinUI.dll`（`crossxcodebuild` 会自动编译并打包）。
 
 ## 构建与测试
 
-在 macOS 上，`swift build` 与 `swift test` 会编译 `SwiftUIRuntime`、`CrossAppKit`、`CrossXcodeBuild`（`xcodebuild`）及其测试套件，并直接基于 **Apple 原生 SwiftUI** 编译 `Counter` 示例（CrossSwift 自身的 `SwiftUI` 与 `AppKit` 门面仅在非 Apple 目标平台构建）：
+在 macOS 上，`swift build` 与 `swift test` 会编译 `SwiftUIRuntime`、`CrossAppKit`、`CrossXcodeBuild`（`crossxcodebuild`）及其测试套件，并直接基于 **Apple 原生 SwiftUI** 编译 `Counter` 示例（CrossSwift 自身的 `SwiftUI` 与 `AppKit` 门面仅在非 Apple 目标平台构建）：
 
 ```bash
 swift build
@@ -125,7 +125,7 @@ swift run --build-system native Counter --smoke
 ```bash
 swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
   --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
-swift run xcodebuild \
+swift run crossxcodebuild \
   -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo \
   -configuration Release \
@@ -140,46 +140,46 @@ python3 -m http.server 8000 --directory build/Build/Products/Release/XcodeDemo
 
 ## 构建 Android 版本
 
-未经修改的 `.xcodeproj` 应用（如 [`Examples/MobileUIGallery`](Examples/MobileUIGallery/MobileUIGallery.xcodeproj) 与 [`Examples/XcodeDemo`](Examples/XcodeDemo/XcodeDemo.xcodeproj)）可直接通过 CrossSwift 的 `xcodebuild` CLI（`-destination generic/platform=Android`，见下文）一键构建出 APK。若需在独立 Gradle 工程中集成，可参考 [Android Counter 示例](Examples/AndroidCounter/README-ZH.md)，该示例基于 `CROSS_SWIFTUI_ANDROID=1`、`SwiftUIAndroid` 与 Jetpack Compose 构建多 ABI APK。有关 Android 架构、Material 3 / iOS Liquid Glass 双风格渲染模式及构建配置，请参见 [docs/ANDROID-ZH.md](docs/ANDROID-ZH.md)。
+未经修改的 `.xcodeproj` 应用（如 [`Examples/MobileUIGallery`](Examples/MobileUIGallery/MobileUIGallery.xcodeproj) 与 [`Examples/XcodeDemo`](Examples/XcodeDemo/XcodeDemo.xcodeproj)）可直接通过 CrossSwift 的 `crossxcodebuild` CLI（`-destination generic/platform=Android`，见下文）一键构建出 APK。若需在独立 Gradle 工程中集成，可参考 [Android Counter 示例](Examples/AndroidCounter/README-ZH.md)，该示例基于 `CROSS_SWIFTUI_ANDROID=1`、`SwiftUIAndroid` 与 Jetpack Compose 构建多 ABI APK。有关 Android 架构、Material 3 / iOS Liquid Glass 双风格渲染模式及构建配置，请参见 [docs/ANDROID-ZH.md](docs/ANDROID-ZH.md)。
 
 ## 将 `.xcodeproj` 编译至 Windows、Linux、Wasm、HarmonyOS 与 Android
 
-CrossSwift 提供了跨平台 **`xcodebuild` 兼容命令行工具**（`CrossXcodeBuild` / `CrossXcodeBuildCLI`），无需在应用工程中添加任何平台专属配置，即可将未修改的 macOS / iOS `.xcodeproj` 与 `.xcworkspace` 工程（支持传统分组与 Xcode 16 同步文件夹）编译并打包为自包含的 Windows、Linux、WebAssembly、HarmonyOS 或 Android 产物：
+CrossSwift 提供了跨平台 **`xcodebuild` 兼容命令行工具**（`crossxcodebuild`，由 `CrossXcodeBuild` / `CrossXcodeBuildCLI` 构建），无需在应用工程中添加任何平台专属配置，即可将未修改的 macOS / iOS `.xcodeproj` 与 `.xcworkspace` 工程（支持传统分组与 Xcode 16 同步文件夹）编译并打包为自包含的 Windows、Linux、WebAssembly、HarmonyOS 或 Android 产物：
 
 ```bash
 # 列出 targets、configurations 与 schemes（兼容 Apple 文本或 JSON 输出格式）
-xcodebuild -list -json -project Examples/XcodeDemo/XcodeDemo.xcodeproj
+crossxcodebuild -list -json -project Examples/XcodeDemo/XcodeDemo.xcodeproj
 
 # 查看解析后的构建设置（支持 KEY=VALUE 覆盖）
-xcodebuild -showBuildSettings -json \
+crossxcodebuild -showBuildSettings -json \
   -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -configuration Release -derivedDataPath build
 
 # 为当前桌面宿主（Windows 或 Linux）编译并打包
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -derivedDataPath build CODE_SIGNING_ALLOWED=NO clean build
 
 # 从 macOS 或 Linux 交叉编译至 WebAssembly（需 Swift Wasm SDK + npm）
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -destination generic/platform=Wasm \
   -derivedDataPath build clean build
 
 # 从 macOS 或 Linux 交叉编译至 HarmonyOS arm64-v8a（需 Static Linux ARM64 SDK）
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -destination generic/platform=HarmonyOS \
   -derivedDataPath build clean build
 
 # 从 macOS 或 Linux 交叉编译并打包 Android APK（需 Swift Android SDK + NDK + JDK 17）
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -destination generic/platform=Android \
   -derivedDataPath build clean build
 ```
 
-> 在 macOS 上，`/usr/bin/xcodebuild` 是 Apple 官方 Xcode 工具；请通过 `swift run xcodebuild ...`（或编译产物路径）显式调用 CrossSwift 的 CLI。
+> 在源码检出目录下可通过 `swift run crossxcodebuild ...` 运行，或安装独立的 `crossxcodebuild` 可执行文件至 `PATH`。
 
 运行时，`CrossXcodeBuild` 会自动完成以下工作：
 
@@ -218,7 +218,7 @@ Sources/SwiftUIAndroid/       Android JNI 桥接与 Jetpack Compose 宿主（Mat
 Sources/CSwiftUIAndroid/      Android JNI 入口 C 头文件桥接
 Sources/SwiftUI/              按目标平台选择后端的 `import SwiftUI` 门面模块
 Sources/CrossXcodeBuild/      纯 Swift .xcodeproj 解析器、包依赖适配器、资源编译器与驱动器
-Sources/CrossXcodeBuildCLI/   跨平台 `xcodebuild` 可执行程序入口
+Sources/CrossXcodeBuildCLI/   跨平台 `crossxcodebuild` 可执行程序入口
 Examples/Counter/             桌面、Web 与 Android 共享的最小 SwiftPM 计数器示例
 Examples/XcodeDemo/           可编译至全部五个非 Apple 平台的未修改 macOS .xcodeproj 示例
 Examples/UIKitDemo/           面向 Windows 与 Linux 的未修改 iOS UIKit + UIHostingController .xcodeproj 示例

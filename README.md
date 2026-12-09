@@ -80,7 +80,7 @@ responsibilities are split cleanly across distinct modules:
 | `CrossAppKit` + `AppKit` (+ `CAppKitWindows`) | Cross-platform AppKit implementation (`NSApplication`, `NSWindow`, `NSPanel`, `NSView`, controls, TextKit 1/2, `NSMenu`, `NSStatusItem`, `NSPasteboard`, `NSWorkspace`, `NSColor`, `NSAppearance`, `NSFont`, `NSImage`, `NSBezierPath`, Carbon hotkey bridge). Re-exported as `import AppKit` on Windows and Linux; `CrossAppKit` also builds standalone on macOS for `CrossAppKitTests`. |
 | `CrossUIKit` + `UIKit` | Cross-platform UIKit implementation (`UIApplication`, `UIApplicationDelegate`, `UIWindowScene`, `UIWindow`, `UIResponder`, `UIView` + Auto Layout anchor solver & `UIStackView`, `UIControl` + `UIAction` + `UIMenu`, `UILabel` / `UIButton` / `UITextField` / `UITextView` / `UIScrollView`, `UITableView` & `UICollectionView` + diffable data sources, `UIViewController` / `UINavigationController` / `UITabBarController` / `UIAlertController`, `UITraitCollection`, dynamic `UIColor`, `UIFont` & `UIFontMetrics`, `UIImage` + `UIGraphicsImageRenderer` + `UIBezierPath`, `UIPasteboard`, `UIScreen`, `UIDevice`, gesture recognizers, and haptic feedback shims). Re-exported as `import UIKit` on Windows and Linux; `CrossUIKit` also builds standalone on macOS for `CrossUIKitTests`. |
 | `CrossFoundation` & Apple shims | Apple `Foundation` extensions missing from `swift-corelibs-foundation`, standalone framework shims (`CoreGraphics`, `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`, `OSLog`, `os`, `SQLite3`), and 35 system/framework shims under `Sources/AppleShims/` (`QuartzCore`, `CoreFoundation`, `Darwin`, `ApplicationServices`, `ServiceManagement`, `Security`, `CoreText`, `ImageIO`, `JavaScriptCore`, `IOKit`, `Network`, `AVFoundation`, `AVKit`, `PDFKit`, etc.). |
-| `CrossXcodeBuild` + `CrossXcodeBuildCLI` | Pure-Swift `.xcodeproj` / `.xcworkspace` parser, Apple-framework & SwiftPM dependency adapter, `.xcassets` / `.xcstrings` / icon compiler, and the cross-platform `xcodebuild` executable targeting Windows, Linux, WebAssembly, HarmonyOS, and Android. |
+| `CrossXcodeBuild` + `CrossXcodeBuildCLI` | Pure-Swift `.xcodeproj` / `.xcworkspace` parser, Apple-framework & SwiftPM dependency adapter, `.xcassets` / `.xcstrings` / icon compiler, and the cross-platform `crossxcodebuild` executable targeting Windows, Linux, WebAssembly, HarmonyOS, and Android. |
 
 ## What this is
 
@@ -117,13 +117,13 @@ does not promise pixel equality. Read [docs/COMPAT.md](docs/COMPAT.md) and
 
   Use the `nativeapi` revision pinned in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
   or a newer compatible revision.
-- Linux: `cmake`, `pkg-config`, `libgtk-4-dev`, `libsqlite3-dev`, `libx11-dev`, `libxi-dev`. Build the GTK 4 native host with `./scripts/build-gtk4.sh` (automatically built and staged by `xcodebuild`).
-- Windows: the official Swift toolchain with the Visual Studio build tools, CMake, Windows SDK, and Windows App SDK (`Microsoft.WindowsAppSDK` 1.6+ + Windows App Runtime) for the WinUI 3 native host. Build `CrossSwiftUIWinUI.dll` with `.\scripts\build-winui3.ps1` (automatically built and staged by `xcodebuild`).
+- Linux: `cmake`, `pkg-config`, `libgtk-4-dev`, `libsqlite3-dev`, `libx11-dev`, `libxi-dev`. Build the GTK 4 native host with `./scripts/build-gtk4.sh` (automatically built and staged by `crossxcodebuild`).
+- Windows: the official Swift toolchain with the Visual Studio build tools, CMake, Windows SDK, and Windows App SDK (`Microsoft.WindowsAppSDK` 1.6+ + Windows App Runtime) for the WinUI 3 native host. Build `CrossSwiftUIWinUI.dll` with `.\scripts\build-winui3.ps1` (automatically built and staged by `crossxcodebuild`).
 
 ## Build and test
 
 On macOS, `swift build` and `swift test` compile `SwiftUIRuntime`,
-`CrossAppKit`, `CrossXcodeBuild` (`xcodebuild`), their test suites, and the
+`CrossAppKit`, `CrossXcodeBuild` (`crossxcodebuild`), their test suites, and the
 `Counter` example against **Apple's native SwiftUI** (CrossSwift's own `SwiftUI`
 and `AppKit` facades are only built for non-Apple targets):
 
@@ -169,7 +169,7 @@ on macOS or Linux, with Node.js and npm for packaging:
 ```bash
 swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
   --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
-swift run xcodebuild \
+swift run crossxcodebuild \
   -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo \
   -configuration Release \
@@ -192,7 +192,7 @@ For a standalone SwiftPM Web package (without an `.xcodeproj`), depend on the
 
 Unmodified `.xcodeproj` apps (such as [`Examples/MobileUIGallery`](Examples/MobileUIGallery/MobileUIGallery.xcodeproj)
 and [`Examples/XcodeDemo`](Examples/XcodeDemo/XcodeDemo.xcodeproj)) can be built
-directly into an APK with CrossSwift's `xcodebuild` CLI (`-destination generic/platform=Android`;
+directly into an APK with CrossSwift's `crossxcodebuild` CLI (`-destination generic/platform=Android`;
 see below). For standalone Gradle integration, the
 [Android Counter example](Examples/AndroidCounter/README.md) builds a multi-ABI
 APK using `CROSS_SWIFTUI_ANDROID=1`, `SwiftUIAndroid`, and Jetpack Compose. See
@@ -202,7 +202,7 @@ iOS Liquid Glass rendering modes, and build settings.
 ## Build an `.xcodeproj` for Windows, Linux, Wasm, HarmonyOS & Android
 
 CrossSwift provides a cross-platform **`xcodebuild`-compatible CLI**
-(`CrossXcodeBuild` / `CrossXcodeBuildCLI`) that compiles unmodified macOS/iOS
+(`crossxcodebuild`, built from `CrossXcodeBuild` / `CrossXcodeBuildCLI`) that compiles unmodified macOS/iOS
 `.xcodeproj` and `.xcworkspace` projects (classic groups or Xcode 16
 synchronized folders) into self-contained Windows, Linux, WebAssembly,
 HarmonyOS, or Android artifacts with zero platform-specific configuration in the
@@ -210,39 +210,39 @@ app project:
 
 ```bash
 # List targets, configurations, and schemes (Apple-compatible text or JSON)
-xcodebuild -list -json -project Examples/XcodeDemo/XcodeDemo.xcodeproj
+crossxcodebuild -list -json -project Examples/XcodeDemo/XcodeDemo.xcodeproj
 
 # Inspect resolved build settings (supports KEY=VALUE overrides)
-xcodebuild -showBuildSettings -json \
+crossxcodebuild -showBuildSettings -json \
   -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -configuration Release -derivedDataPath build
 
 # Compile and stage for the current desktop host (Windows or Linux)
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -derivedDataPath build CODE_SIGNING_ALLOWED=NO clean build
 
 # Cross-compile to WebAssembly from macOS or Linux (requires Swift Wasm SDK + npm)
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -destination generic/platform=Wasm \
   -derivedDataPath build clean build
 
 # Cross-compile to HarmonyOS arm64-v8a from macOS or Linux (requires Static Linux ARM64 SDK)
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -destination generic/platform=HarmonyOS \
   -derivedDataPath build clean build
 
 # Cross-compile and package an Android APK from macOS or Linux (requires Swift Android SDK + NDK + JDK 17)
-xcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
+crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
   -scheme XcodeDemo -configuration Release \
   -destination generic/platform=Android \
   -derivedDataPath build clean build
 ```
 
-> On macOS, `/usr/bin/xcodebuild` is Apple's Xcode tool; invoke CrossSwift's CLI
-> via `swift run xcodebuild ...` (or its built binary path).
+> When running from a source checkout, invoke via `swift run crossxcodebuild ...`
+> (or install the standalone `crossxcodebuild` binary on `PATH`).
 
 When invoked, `CrossXcodeBuild`:
 
@@ -313,7 +313,7 @@ Sources/SwiftUIAndroid/       Android JNI bridge and Jetpack Compose host (Mater
 Sources/CSwiftUIAndroid/      C header glue for Android JNI entry points
 Sources/SwiftUI/              `import SwiftUI` facade selecting the target platform backend
 Sources/CrossXcodeBuild/      pure-Swift .xcodeproj parser, package adapter, asset compiler & driver
-Sources/CrossXcodeBuildCLI/   cross-platform `xcodebuild` executable
+Sources/CrossXcodeBuildCLI/   cross-platform `crossxcodebuild` executable
 Examples/Counter/             minimal SwiftPM counter shared across desktop, Web, and Android
 Examples/XcodeDemo/           unmodified macOS .xcodeproj built for all five non-Apple targets
 Examples/UIKitDemo/           unmodified iOS UIKit + UIHostingController .xcodeproj for Windows & Linux

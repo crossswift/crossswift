@@ -30,10 +30,10 @@ import PackageDescription
 //   SwiftUIAndroid  Android JNI bridge (`CSwiftUIAndroid`) and Jetpack Compose host.
 //   SwiftUI         user-facing `import SwiftUI` facade on non-Apple targets.
 //   CrossXcodeBuild pure-Swift `.xcodeproj`/`.xcworkspace` parser, adapter, and
-//                   multi-platform builder powering `CrossXcodeBuildCLI` (`xcodebuild`).
+//                   multi-platform builder powering `CrossXcodeBuildCLI` (`crossxcodebuild`).
 //
 // On macOS, the desktop package graph builds `SwiftUIRuntime`, `CrossAppKit`,
-// `CrossXcodeBuild` (`xcodebuild`), their test suites, and `Counter` compiled
+// `CrossXcodeBuild` (`crossxcodebuild`), their test suites, and `Counter` compiled
 // against Apple's native SwiftUI. WebAssembly (`CROSS_SWIFTUI_WEB=1`) and Android
 // (`CROSS_SWIFTUI_ANDROID=1`) select isolated cross-compilation package graphs.
 //
@@ -486,10 +486,6 @@ if buildForDesktop {
       name: "CrossXcodeBuildCLI",
       dependencies: ["CrossXcodeBuild"]
     ),
-    .executableTarget(
-      name: "CrossXcodeBuildBin",
-      dependencies: ["CrossXcodeBuild"]
-    ),
     .testTarget(
       name: "CrossXcodeBuildTests",
       dependencies: ["CrossXcodeBuild"]
@@ -497,8 +493,7 @@ if buildForDesktop {
   ]
   products += [
     .library(name: "CrossXcodeBuild", targets: ["CrossXcodeBuild"]),
-    .executable(name: "xcodebuild", targets: ["CrossXcodeBuildCLI"]),
-    .executable(name: "crossxcodebuild", targets: ["CrossXcodeBuildBin"]),
+    .executable(name: "crossxcodebuild", targets: ["CrossXcodeBuildCLI"]),
   ]
 }
 
