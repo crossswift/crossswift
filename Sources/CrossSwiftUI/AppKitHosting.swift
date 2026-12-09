@@ -37,14 +37,6 @@ import SwiftUIRuntime
 
 // MARK: - Hosted NSView / UIView Bridge Protocols
 
-struct _HostedEditorDescriptor {
-  let nativeView: NativeAPI.View
-  let isSingleLine: Bool
-  let isTransparentBackground: Bool
-  let textColorARGB: UInt32
-  let handleKeyDown: (Int, EventModifiers) -> Bool
-}
-
 protocol _HostedViewMount: AnyObject {
   func dismantle()
 }
@@ -55,26 +47,14 @@ struct _HostedMaterialSurface {
   let cornerRadius: Double
 }
 
-struct _HostedTextFieldDisplay {
-  let text: String
-  let isPlaceholder: Bool
-  let fillColor: SwiftUIRuntime.Color
-  let borderColor: SwiftUIRuntime.Color
-  let textColor: SwiftUIRuntime.Color
-}
-
 protocol _HostedViewBackendBridge: AnyObject {
-  func createMount(frame: CGRect) -> (mount: any _HostedViewMount, nativeView: NativeAPI.View?)
+  func createMount(frame: CGRect) -> any _HostedViewMount
   func updateMount(_ mount: any _HostedViewMount, frame: CGRect)
-  func editorDescriptor(for mount: any _HostedViewMount) -> _HostedEditorDescriptor?
   func materialSurface() -> _HostedMaterialSurface?
-  func textFieldDisplay(for mount: any _HostedViewMount) -> _HostedTextFieldDisplay?
 }
 
 extension _HostedViewBackendBridge {
-  func editorDescriptor(for mount: any _HostedViewMount) -> _HostedEditorDescriptor? { nil }
   func materialSurface() -> _HostedMaterialSurface? { nil }
-  func textFieldDisplay(for mount: any _HostedViewMount) -> _HostedTextFieldDisplay? { nil }
 }
 
 // MARK: - Color / Font / Image AppKit Interop
@@ -256,7 +236,6 @@ private final class HostedMountInstance<R: NSViewRepresentable>: _HostedViewMoun
   let coordinator: R.Coordinator
   weak var hostContainer: NSView?
   let key: AnyHashable?
-  var nsView: NSView { typedView }
 
   init(typedView: R.NSViewType, coordinator: R.Coordinator, hostContainer: NSView?, key: AnyHashable?) {
     self.typedView = typedView
@@ -337,7 +316,7 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
     }
   }
 
-  func createMount(frame: CGRect) -> (mount: any _HostedViewMount, nativeView: NativeAPI.View?) {
+  func createMount(frame: CGRect) -> any _HostedViewMount {
     MainActor.assumeIsolated {
       let instance = ensureInstance(key: viewKey)
       instance.typedView.managesNativeFrameExternally = true
@@ -354,7 +333,7 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
           tv.syncStandaloneNativeEditor()
         }
       #endif
-      return (instance, instance.typedView.ownedNativeView)
+      return instance
     }
   }
 
@@ -376,39 +355,6 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
         }
       #endif
     }
-  }
-
-  func editorDescriptor(for mount: any _HostedViewMount) -> _HostedEditorDescriptor? {
-    #if !os(macOS)
-      return MainActor.assumeIsolated {
-        guard let typed = mount as? HostedMountInstance<R>,
-          let tv = typed.typedView as? NSTextView,
-          !tv.isFieldEditorProxy,
-          let nv = tv.ownedNativeView
-        else {
-          return nil
-        }
-        return _HostedEditorDescriptor(
-          nativeView: nv,
-          isSingleLine: tv.isSingleLineEditor,
-          isTransparentBackground: !tv.resolvedDrawsOpaqueBackground,
-          textColorARGB: tv.resolvedTextColorARGB,
-          handleKeyDown: { [weak tv] vk, mods in
-            MainActor.assumeIsolated {
-              guard let tv else { return false }
-              var flags: NSEvent.ModifierFlags = []
-              if mods.contains(.shift) { flags.insert(.shift) }
-              if mods.contains(.control) { flags.insert(.command) }
-              if mods.contains(.option) { flags.insert(.option) }
-              if mods.contains(.command) { flags.insert(.command) }
-              return tv.handleStandaloneKeyCommand(win32VK: vk, modifierFlags: flags)
-            }
-          }
-        )
-      }
-    #else
-      return nil
-    #endif
   }
 
   @MainActor
@@ -475,41 +421,6 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
       ? SwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.14)
       : SwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.12)
     return _HostedMaterialSurface(fillColor: fill, borderColor: border, cornerRadius: radius)
-  }
-
-  func textFieldDisplay(for mount: any _HostedViewMount) -> _HostedTextFieldDisplay? {
-    MainActor.assumeIsolated {
-      guard let typed = mount as? HostedMountInstance<R>,
-            let tf = typed.typedView as? NSTextField,
-            tf.ownedNativeView == nil
-      else { return nil }
-      let isDark = environment.colorScheme == .dark
-      let val = tf.stringValue
-      let placeholder = tf.placeholderString ?? tf.placeholderAttributedString?.string ?? ""
-      let isPlaceholder = val.isEmpty
-      let display = isPlaceholder ? placeholder : val
-      let fill = isDark
-        ? SwiftUIRuntime.Color(red: 0.22, green: 0.22, blue: 0.24, opacity: 1.0)
-        : SwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 1.0)
-      let border = isDark
-        ? SwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.22)
-        : SwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.22)
-      let fg: SwiftUIRuntime.Color
-      if isPlaceholder {
-        fg = isDark
-          ? SwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.45)
-          : SwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.42)
-      } else {
-        fg = isDark ? .white : SwiftUIRuntime.Color(red: 0.1, green: 0.1, blue: 0.12, opacity: 1.0)
-      }
-      return _HostedTextFieldDisplay(
-        text: display,
-        isPlaceholder: isPlaceholder,
-        fillColor: fill,
-        borderColor: border,
-        textColor: fg
-      )
-    }
   }
 
   func hitTest(key: AnyHashable, event: Int, rootPoint: CGPoint, modifiers: EventModifiers) -> Bool {
@@ -607,7 +518,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   public var sizingOptions: SizingOptions = .standardBounds
   public var rootView: Content {
     didSet {
-      rebuildOrUpdateRenderer(forceRemount: true)
+      rebuildRenderer()
     }
   }
 
@@ -616,7 +527,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     public private(set) var nativeRenderer: NativeRenderer?
     private var keyWindowObserver: NSObjectProtocol?
     private var surfaceContentOffset: NSPoint = .zero
-    private var usesEnvelopeSizing = false
     private var usesRetainedChildSurface = false
     private weak var retainedWindow: NSWindow?
     private var lastRenderedToolbarSelection: NSToolbarItem.Identifier?
@@ -740,9 +650,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   open override func applySurfaceContentOffset(x: Double, y: Double) {
     #if os(Windows)
       surfaceContentOffset = NSPoint(x: x, y: y)
-      if x != 0 || y != 0 {
-        usesEnvelopeSizing = true
-      }
       if let winuiBackend {
         let w = Double(max(1, frame.width > 0 ? frame.width : (window?.contentLayoutRect.width ?? 1)))
         let h = Double(max(1, frame.height > 0 ? frame.height : (window?.contentLayoutRect.height ?? 1)))
@@ -768,10 +675,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #endif
   }
 
-  open override func moveKeyViewFocus(from sender: Any?, backward: Bool) -> Bool {
-    return false
-  }
-
   open override func applyWindowFrameChange(
     contentSize: NSSize,
     envelopeSize: NSSize? = nil,
@@ -781,9 +684,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   ) -> Bool {
     #if os(Windows)
       if let winuiBackend {
-        if envelopeSize != nil || contentOffset.x != 0 || contentOffset.y != 0 {
-          usesEnvelopeSizing = true
-        }
         surfaceContentOffset = contentOffset
         if superview === window?.contentView, superview !== self {
           superview?.frame = NSRect(origin: .zero, size: contentSize)
@@ -979,7 +879,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       let initOffset = win.nativeContentOffset
       if initOffset.x != 0 || initOffset.y != 0 {
         surfaceContentOffset = initOffset
-        usesEnvelopeSizing = true
         createdWinUI.setContentLayout(
           offsetX: Double(initOffset.x),
           offsetY: Double(initOffset.y),
@@ -1009,12 +908,10 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         guard let self, let nsWin = self.window else { return false }
         ActiveHostingContext.currentHostingView = self
         defer { ActiveHostingContext.currentHostingView = nil }
-        if self.forwardToNSWindowIfIntercepted(
-          nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
-        ) {
+        if self.forwardKeyDownToNSWindowIfIntercepted(nsWin: nsWin, vk: vk, modifiers: modifiers) {
           return true
         }
-        if let press = Self.keyPress(forWin32VK: vk, modifiers: modifiers) {
+        if let press = win32KeyPress(forVK: vk, modifiers: modifiers) {
           if modifiers.contains(.control) && !modifiers.contains(.command) {
             var cmdMods = modifiers
             cmdMods.remove(.control)
@@ -1060,9 +957,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         defer { ActiveHostingContext.currentHostingView = nil }
         let vk = gtk4KeyvalToWin32VK(keyval)
         if vk != 0,
-          self.forwardToNSWindowIfIntercepted(
-            nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
-          )
+          self.forwardKeyDownToNSWindowIfIntercepted(nsWin: nsWin, vk: vk, modifiers: modifiers)
         {
           return true
         }
@@ -1102,7 +997,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #endif
   }
 
-  private func rebuildOrUpdateRenderer(forceRemount: Bool) {
+  private func rebuildRenderer() {
     #if CROSS_SWIFTUI_HARMONY
       if let win = window {
         if win.isVisible {
@@ -1118,13 +1013,9 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #endif
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       if let nativeRenderer {
-        if forceRemount {
-          ActiveHostingContext.currentHostingView = self
-          nativeRenderer.setRoot(AnyView(HostingScopeView(host: self, content: rootView)))
-          ActiveHostingContext.currentHostingView = nil
-        } else {
-          nativeRenderer.setNeedsRender()
-        }
+        ActiveHostingContext.currentHostingView = self
+        nativeRenderer.setRoot(AnyView(HostingScopeView(host: self, content: rootView)))
+        ActiveHostingContext.currentHostingView = nil
         return
       }
       attachIfPossible()
@@ -1156,167 +1047,37 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     ActiveHostingContext.removeAllMounts(for: self)
   }
 
-  private static func keyPress(forWin32VK value: Int, modifiers: EventModifiers) -> KeyPress? {
-    let key: KeyEquivalent
-    let chars: String
-    switch value {
-    case 0x0D: key = .return; chars = "\r"
-    case 0x1B: key = .escape; chars = "\u{1B}"
-    case 0x09: key = .tab; chars = "\t"
-    case 0x20: key = .space; chars = " "
-    case 0x08: key = .delete; chars = "\u{7F}"
-    case 0x2E: key = .deleteForward; chars = "\u{F728}"
-    case 0x26: key = .upArrow; chars = "\u{F700}"
-    case 0x28: key = .downArrow; chars = "\u{F701}"
-    case 0x25: key = .leftArrow; chars = "\u{F702}"
-    case 0x27: key = .rightArrow; chars = "\u{F703}"
-    case 0x24: key = .home; chars = "\u{F729}"
-    case 0x23: key = .end; chars = "\u{F72B}"
-    case 0x21: key = .pageUp; chars = "\u{F72C}"
-    case 0x22: key = .pageDown; chars = "\u{F72D}"
-    default:
-      let s = keyCharacter(forWin32VK: value)
-      guard let ch = s.first else { return nil }
-      key = KeyEquivalent(ch)
-      chars = s
-    }
-    return KeyPress(key: key, characters: chars, modifiers: modifiers)
-  }
-
-  internal static func keyCharacter(forWin32VK value: Int) -> String {
-    if (0x30...0x5A).contains(value), let scalar = UnicodeScalar(value) {
-      return String(scalar).lowercased()
-    }
-    switch value {
-    case 0xBC: return ","
-    case 0xBE: return "."
-    case 0xBD: return "-"
-    case 0xBB: return "="
-    case 0xDB: return "["
-    case 0xDD: return "]"
-    case 0xDC: return "\\"
-    case 0xBA: return ";"
-    case 0xDE: return "'"
-    case 0xBF: return "/"
-    case 0xC0: return "`"
-    case 0x1B: return "\u{1B}"
-    case 0x0D: return "\r"
-    case 0x08: return "\u{7F}"
-    case 0x09: return "\t"
-    case 0x26: return "\u{F700}"
-    case 0x28: return "\u{F701}"
-    case 0x25: return "\u{F702}"
-    case 0x27: return "\u{F703}"
-    case 0x2E: return "\u{F728}"
-    case 0x24: return "\u{F729}"
-    case 0x23: return "\u{F72B}"
-    case 0x21: return "\u{F72C}"
-    case 0x22: return "\u{F72D}"
-    default: return ""
-    }
-  }
-
-  /// Translates low-level surface key/mouse events into `CrossAppKit.NSEvent` and lets
-  /// subclasses like `PalettePanel` or `DialogPanel` run their `sendEvent` hooks!
-  private func forwardToNSWindowIfIntercepted(
-    nsWin: NSWindow, event: Int, point: CGPoint, value: Int, modifiers: EventModifiers
+  /// Translates key-down events into `CrossAppKit.NSEvent` and lets subclasses like
+  /// `PalettePanel` or `DialogPanel` run their `sendEvent` hooks.
+  private func forwardKeyDownToNSWindowIfIntercepted(
+    nsWin: NSWindow, vk: Int, modifiers: EventModifiers
   ) -> Bool {
     var flags: NSEvent.ModifierFlags = []
     if modifiers.contains(.shift) { flags.insert(.shift) }
     if modifiers.contains(.control) {
-      // On Windows, Ctrl acts as Command for app shortcuts (Ctrl+K, Ctrl+W, Ctrl+,)
+      // On Windows/Linux, Ctrl acts as Command for app shortcuts (Ctrl+K, Ctrl+W, Ctrl+,)
       flags.insert(.command)
     }
     if modifiers.contains(.option) { flags.insert(.option) }
     if modifiers.contains(.command) { flags.insert(.command) }
 
-    let winHeight = nsWin.contentLayoutRect.height
-    let appKitLoc = NSPoint(x: point.x, y: max(0, winHeight - point.y))
-
-    if event == 1 || event == 2 || event == 3 || event == 4 || event == 5 || event == 9 {
-      let evType: NSEvent.EventType
-      let btn: Int
-      let clicks: Int
-      switch event {
-      case 1:
-        evType = .mouseMoved
-        btn = 0
-        clicks = 0
-      case 2:
-        evType = .leftMouseDown
-        btn = 0
-        clicks = 1
-      case 3:
-        evType = .leftMouseUp
-        btn = 0
-        clicks = 1
-      case 4:
-        evType = .leftMouseDown
-        btn = 0
-        clicks = 2
-      case 5:
-        evType = .scrollWheel
-        btn = 0
-        clicks = 0
-      default:
-        evType = .rightMouseDown
-        btn = 1
-        clicks = 1
-      }
-      let mouseEv = NSEvent(
-        type: evType,
-        locationInWindow: appKitLoc,
-        modifierFlags: flags,
-        windowNumber: nsWin.windowNumber,
-        window: nsWin,
-        buttonNumber: btn,
-        clickCount: clicks,
-        scrollingDeltaY: event == 5 ? CGFloat(value) : 0
-      )
-      let routedMouse: NSEvent
-      if event == 2 || event == 3 || event == 4 || event == 9 {
-        guard let m = NSEvent.dispatchLocalMonitors(mouseEv) else {
-          return true
-        }
-        routedMouse = m
-      } else {
-        routedMouse = mouseEv
-      }
-      let prevEvent = NSApplication.shared.currentEvent
-      NSApplication.shared.currentEvent = routedMouse
-      defer { NSApplication.shared.currentEvent = prevEvent }
-      nsWin._eventReachedBaseSendEvent = false
-      nsWin._suppressLocalMonitorInSendEvent = true
-      nsWin.sendEvent(routedMouse)
-      nsWin._suppressLocalMonitorInSendEvent = false
-      if !nsWin._eventReachedBaseSendEvent {
-        return true
-      }
-      return false
+    let appKitLoc = NSPoint(x: 0, y: max(0, nsWin.contentLayoutRect.height))
+    let nsEv = NSEvent.win32KeyEvent(
+      type: .keyDown,
+      vk: vk,
+      modifierFlags: flags,
+      location: appKitLoc,
+      windowNumber: nsWin.windowNumber,
+      window: nsWin
+    )
+    guard NSEvent.dispatchLocalMonitors(nsEv) != nil else {
+      return true
     }
-
-    if event == 6 {
-      // KeyDown: value is Win32 VK code
-      let nsEv = NSEvent.win32KeyEvent(
-        type: .keyDown,
-        vk: value,
-        modifierFlags: flags,
-        location: appKitLoc,
-        windowNumber: nsWin.windowNumber,
-        window: nsWin
-      )
-      guard NSEvent.dispatchLocalMonitors(nsEv) != nil else {
-        return true // Swallowed by local monitor (e.g., Paste monitor)!
-      }
-      nsWin._eventReachedBaseSendEvent = false
-      nsWin._suppressLocalMonitorInSendEvent = true
-      nsWin.sendEvent(nsEv)
-      nsWin._suppressLocalMonitorInSendEvent = false
-      if !nsWin._eventReachedBaseSendEvent {
-        return true // Swallowed by NSWindow subclass (PalettePanel, MenuPanel, DialogPanel)!
-      }
-    }
-    return false
+    nsWin._eventReachedBaseSendEvent = false
+    nsWin._suppressLocalMonitorInSendEvent = true
+    nsWin.sendEvent(nsEv)
+    nsWin._suppressLocalMonitorInSendEvent = false
+    return !nsWin._eventReachedBaseSendEvent
   }
 }
 

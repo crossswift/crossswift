@@ -346,7 +346,7 @@
       if let existing = hostedMounts[id] {
         bridge.updateMount(existing, frame: .zero)
       } else {
-        let (mount, _) = bridge.createMount(frame: .zero)
+        let mount = bridge.createMount(frame: .zero)
         hostedMounts[id] = mount
       }
       if let host, let mat = bridge.materialSurface() {

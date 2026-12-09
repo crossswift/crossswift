@@ -294,7 +294,7 @@ Sources/SwiftUIRuntimeMacros/ compiler-plugin macros (@Entry, #Preview; no swift
 Sources/CrossSwiftUI/         desktop NativeAPI backends (Windows WinUI 3 / Linux GTK 4), runner, AppKit/UIKit hosting
 Sources/CSwiftUIWinUI/        C ABI loader for the dynamically-loaded WinUI 3 native host
 Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands host (`CrossSwiftUIWinUI.dll`)
-Sources/CSwiftUIGTK4/         C ABI loader / IPC bridge for the GTK 4 native host
+Sources/CSwiftUIGTK4/         C ABI loader for the dynamically-loaded GTK 4 native host
 Sources/GTK4Host/             C++/GTK 4 native host (`libCrossSwiftUIGTK4.so`)
 Sources/CrossAppKit/          cross-platform AppKit views, windows, menus, TextKit & pasteboard
 Sources/AppKit/               `import AppKit` facade for Windows and Linux

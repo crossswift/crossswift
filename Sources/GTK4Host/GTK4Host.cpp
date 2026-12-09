@@ -2840,74 +2840,12 @@ GTK4_EXPORT void gtk4_impl_host_resize(void *host_ptr, int32_t width_px, int32_t
   }
 }
 
-static void DumpNodeTreeRecursive(Gtk4HostImpl *host, uint32_t id, int depth, int max_depth) {
-  if (!host || depth > max_depth) return;
-  auto *n = host->FindNode(id);
-  if (!n || !n->widget) return;
-  graphene_rect_t b = GRAPHENE_RECT_INIT(0, 0, 0, 0);
-  if (!gtk_widget_compute_bounds(OuterWidget(n), host->window, &b)) {
-    b = GRAPHENE_RECT_INIT(0, 0, 0, 0);
-  }
-  std::fprintf(
-      stderr,
-      "%*sid=%u kind=%u (%.0f,%.0f %.0fx%.0f) exp=(%.0f,%.0f) max=(%.0f,%.0f) fill=(%d,%d) ha=%d non_sz=%d off=(%.0f,%.0f) pad=(%.0f,%.0f,%.0f,%.0f)\n",
-      depth * 2, "", n->id, static_cast<unsigned>(n->kind),
-      b.origin.x, b.origin.y, b.size.width, b.size.height,
-      n->has_explicit_width ? n->explicit_width : -1.0,
-      n->has_explicit_height ? n->explicit_height : -1.0,
-      n->max_width, n->max_height,
-      n->fill_width ? 1 : 0, n->fill_height ? 1 : 0,
-      n->h_align, n->non_sizing_layer ? 1 : 0,
-      n->css.offset_x, n->css.offset_y,
-      n->css.pad_leading, n->css.pad_trailing, n->css.pad_top, n->css.pad_bottom);
-  for (uint32_t cid : n->children) {
-    DumpNodeTreeRecursive(host, cid, depth + 1, max_depth);
-  }
-}
-
-static gboolean DumpWindowPngTimer(gpointer user_data) {
-  auto *host = static_cast<Gtk4HostImpl *>(user_data);
-  const char *path = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_PNG");
-  if (!host || !host->window || !path || !*path) return G_SOURCE_REMOVE;
-  int w = gtk_widget_get_width(host->window);
-  int h = gtk_widget_get_height(host->window);
-  if (w <= 0 || h <= 0) return G_SOURCE_CONTINUE;
-  if (const char *dt = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_TREE"); dt && *dt && host->root_node_id != 0) {
-    DumpNodeTreeRecursive(host, host->root_node_id, 0, 8);
-    std::fflush(stderr);
-  }
-  GdkPaintable *paintable = gtk_widget_paintable_new(host->window);
-  GtkSnapshot *snapshot = gtk_snapshot_new();
-  gdk_paintable_snapshot(paintable, snapshot, static_cast<double>(w), static_cast<double>(h));
-  GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
-  if (node) {
-    GskRenderer *renderer = gsk_cairo_renderer_new();
-    if (gsk_renderer_realize_for_display(renderer, gtk_widget_get_display(host->window), nullptr)) {
-      graphene_rect_t vp = GRAPHENE_RECT_INIT(0, 0, static_cast<float>(w), static_cast<float>(h));
-      GdkTexture *tex = gsk_renderer_render_texture(renderer, node, &vp);
-      if (tex) {
-        gdk_texture_save_to_png(tex, path);
-        g_object_unref(tex);
-      }
-      gsk_renderer_unrealize(renderer);
-    }
-    g_object_unref(renderer);
-    gsk_render_node_unref(node);
-  }
-  g_object_unref(paintable);
-  return G_SOURCE_REMOVE;
-}
-
 GTK4_EXPORT void gtk4_impl_host_show(void *host_ptr) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host || !host->window) return;
   host->FlushDirtyLayouts();
   host->FlushCss();
   gtk_window_present(GTK_WINDOW(host->window));
-  const char *dump_path = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_PNG");
-  if (dump_path && *dump_path) {
-    g_timeout_add(2500, DumpWindowPngTimer, host);
-  }
 }
 
 GTK4_EXPORT void gtk4_impl_host_set_root(void *host_ptr, uint32_t root_node_id) {

@@ -156,7 +156,7 @@ private final class DesktopSceneCoordinator {
     }
 
     let rootView = value.flatMap { scene._makeRootView(for: $0) } ?? scene._makeRootView()
-    _ = createAndMountWindow(scene: scene, key: instanceKey, rootView: rootView, dumpTree: false)
+    _ = createAndMountWindow(scene: scene, key: instanceKey, rootView: rootView)
   }
 
   func dismiss(id: String?, fallbackKey: String) {
@@ -198,8 +198,7 @@ private final class DesktopSceneCoordinator {
   func createAndMountWindow(
     scene: any _WindowScene,
     key: String,
-    rootView: AnyView,
-    dumpTree: Bool
+    rootView: AnyView
   ) -> ManagedWindow {
     guard let window = NativeAPI.Window.create() else {
       fatalError("nativeapi failed to create a window")
@@ -583,8 +582,7 @@ public func runApp<A: App>(_ app: A) {
     let primary = coordinator.createAndMountWindow(
       scene: windowScene,
       key: primaryKey,
-      rootView: windowScene._makeRootView(),
-      dumpTree: true
+      rootView: windowScene._makeRootView()
     )
     NSApplication.shared._primarySceneWindow = primary.window
 
@@ -632,6 +630,17 @@ public func runApp<A: App>(_ app: A) {
     case 0x23: key = .end; chars = "\u{F72B}"
     case 0x21: key = .pageUp; chars = "\u{F72C}"
     case 0x22: key = .pageDown; chars = "\u{F72D}"
+    case 0xBC: key = KeyEquivalent(","); chars = ","
+    case 0xBE: key = KeyEquivalent("."); chars = "."
+    case 0xBD: key = KeyEquivalent("-"); chars = "-"
+    case 0xBB: key = KeyEquivalent("="); chars = "="
+    case 0xDB: key = KeyEquivalent("["); chars = "["
+    case 0xDD: key = KeyEquivalent("]"); chars = "]"
+    case 0xDC: key = KeyEquivalent("\\"); chars = "\\"
+    case 0xBA: key = KeyEquivalent(";"); chars = ";"
+    case 0xDE: key = KeyEquivalent("'"); chars = "'"
+    case 0xBF: key = KeyEquivalent("/"); chars = "/"
+    case 0xC0: key = KeyEquivalent("`"); chars = "`"
     default:
       if vk >= 0x30 && vk <= 0x39, let scalar = UnicodeScalar(vk) {
         let s = String(scalar)

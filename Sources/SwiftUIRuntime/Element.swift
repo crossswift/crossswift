@@ -378,7 +378,6 @@ public struct Element {
     }
   }
   /// Only the direct rows of a fixed-height, row-clipped vertical stack qualify.
-  package var hasFixedLazyRows = false
   public var children: [Element]
   public internal(set) var frame: Rect
 

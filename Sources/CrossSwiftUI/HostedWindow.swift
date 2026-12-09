@@ -18,8 +18,9 @@
       var body: some SwiftUIRuntime.View { model.content }
     }
     private let content: ContentModel
-    private let onHideCallback: @MainActor () -> Void
-    private var lastSize: SwiftUIRuntime.Size
+    #if DEBUG
+      private var lastSize: SwiftUIRuntime.Size
+    #endif
     private var nativeRenderer: NativeRenderer?
     #if os(Windows)
       private var winuiBackend: WinUIBackend?
@@ -57,8 +58,9 @@
       let content = ContentModel(AnyView(root.id(UUID())))
       let initialSize = SwiftUIRuntime.Size(width: width, height: height)
       self.content = content
-      self.onHideCallback = onHide
-      self.lastSize = initialSize
+      #if DEBUG
+        self.lastSize = initialSize
+      #endif
       self.window = window
 
       #if os(Windows)
@@ -72,7 +74,11 @@
         self.nativeRenderer = nativeRenderer
         backend.onResize = { [weak self, weak nativeRenderer] size in
           guard size.width > 1, size.height > 1 else { return }
-          self?.lastSize = size
+          #if DEBUG
+            self?.lastSize = size
+          #else
+            _ = self
+          #endif
           nativeRenderer?.resize(to: size)
         }
         nativeRenderer.resize(to: initialSize)
@@ -93,7 +99,11 @@
         self.nativeRenderer = nativeRenderer
         gtk4Backend.onResize = { [weak self, weak nativeRenderer] size in
           guard size.width > 1, size.height > 1 else { return }
-          self?.lastSize = size
+          #if DEBUG
+            self?.lastSize = size
+          #else
+            _ = self
+          #endif
           nativeRenderer?.resize(to: size)
         }
         nativeRenderer.resize(to: initialSize)
@@ -145,7 +155,9 @@
         let shownSize = window.contentSize
         if shownSize.width > 1, shownSize.height > 1 {
           let size = SwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
-          lastSize = size
+          #if DEBUG
+            lastSize = size
+          #endif
           nativeRenderer?.resize(to: size)
         }
       #endif

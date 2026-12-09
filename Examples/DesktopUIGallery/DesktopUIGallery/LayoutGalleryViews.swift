@@ -109,7 +109,7 @@ struct GridsGalleryView: View {
           }
           GridRow {
             Text("Windows")
-            Text("GDI+ & Win32 via nativeapi")
+            Text("WinUI 3 & XAML Islands")
             Text("Native").foregroundStyle(Color.green)
           }
           GridRow {

@@ -29,39 +29,6 @@ public func flattenScenes(_ scene: any Scene) -> [any Scene] {
 }
 
 extension Element {
-  /// Iterates children in visual paint order, respecting `.layerBehind` and explicit `zIndex`.
-  public func forEachOrderedChild(_ body: (Element) -> Void) {
-    let count = children.count
-    if count == 0 { return }
-    if count == 1 {
-      body(children[0])
-      return
-    }
-    let behind = kind == .layer && props.layerBehind
-    if children.contains(where: { $0.props.zIndex != 0 }) {
-      let base = behind ? Array(children.reversed()) : children
-      let sorted = base.enumerated().sorted {
-        $0.element.props.zIndex == $1.element.props.zIndex
-          ? $0.offset < $1.offset
-          : $0.element.props.zIndex < $1.element.props.zIndex
-      }
-      for entry in sorted { body(entry.element) }
-    } else if behind {
-      for i in stride(from: count - 1, through: 0, by: -1) { body(children[i]) }
-    } else {
-      for i in 0..<count { body(children[i]) }
-    }
-  }
-
-  /// Returns the first explicit `.preferredColorScheme(_:)` override found in this subtree.
-  public func findColorSchemeOverride() -> ColorScheme? {
-    if let scheme = props.colorSchemeOverride { return scheme }
-    for child in children {
-      if let scheme = child.findColorSchemeOverride() { return scheme }
-    }
-    return nil
-  }
-
   /// Resolves an accessible label by preferring `accessibilityLabel`, then `text`,
   /// then concatenating descendant labels.
   public var resolvedAccessibilityLabel: String {

@@ -202,7 +202,7 @@ Sources/SwiftUIRuntimeMacros/ 编译器插件宏（@Entry、#Preview；无 swift
 Sources/CrossSwiftUI/         桌面端 NativeAPI 后端（Windows WinUI 3 / Linux GTK 4）、场景运行器与 AppKit/UIKit 托管
 Sources/CSwiftUIWinUI/        动态加载 WinUI 3 原生宿主的 C ABI 加载器
 Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands 原生宿主（`CrossSwiftUIWinUI.dll`）
-Sources/CSwiftUIGTK4/         GTK 4 原生宿主的 C ABI 加载器与隔离 IPC 桥接
+Sources/CSwiftUIGTK4/         动态加载 GTK 4 原生宿主的 C ABI 加载器
 Sources/GTK4Host/             C++/GTK 4 原生宿主（`libCrossSwiftUIGTK4.so`）
 Sources/CrossAppKit/          跨平台 AppKit 视图、窗口、菜单、TextKit 与剪贴板实现
 Sources/AppKit/               面向 Windows 与 Linux 的 `import AppKit` 门面模块

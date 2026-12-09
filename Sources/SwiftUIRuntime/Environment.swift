@@ -76,7 +76,6 @@ public struct EnvironmentValues {
   public var accessibilityReduceMotion = false
   public var safeAreaInsets: EdgeInsets = .zero
 
-  package weak var hoverPaintHost: (any HoverPaintHost)?
   /// Internal plumbing from `List(selection:)` to `ForEach` virtual rows; tracked
   /// lazily via `EvaluationGraph.recordVirtualRowDecoratorRead()` rather than
   /// invalidating every `Equatable` row inside a static `List`.
@@ -103,7 +102,6 @@ public struct EnvironmentValues {
   /// Returns true when every entry in `self` matches `other` so an `Equatable`
   /// view can soundly skip re-evaluation when its inputs and environment match.
   func isEquivalent(to other: EnvironmentValues) -> Bool {
-    guard hoverPaintHost === other.hoverPaintHost else { return false }
     guard foregroundColor == other.foregroundColor,
       isEnabled == other.isEnabled,
       layoutDirection == other.layoutDirection,

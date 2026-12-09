@@ -56,7 +56,7 @@ UI loop. See [ANDROID.md](ANDROID.md).
 
 On Windows, DirectWrite measures and renders text in logical points with full
 numeric font weights (100–900), system font fallback, and color-font/emoji
-support (with a GDI+ fallback). System sans, serif, and monospaced faces map to
+support. System sans, serif, and monospaced faces map to
 Segoe UI, Georgia, and Consolas. Wrapping, newlines, line spacing, and head/tail
 ellipsis are supported. Linux uses system font families with Pango weight
 selection, tracking, and underline. Concatenated `Text` and `AttributedString`

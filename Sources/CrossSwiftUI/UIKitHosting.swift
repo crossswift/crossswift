@@ -353,7 +353,7 @@ private final class HostedUIViewBridge<R: UIViewRepresentable>: _HostedViewBacke
     }
   }
 
-  func createMount(frame: CGRect) -> (mount: any _HostedViewMount, nativeView: NativeAPI.View?) {
+  func createMount(frame: CGRect) -> any _HostedViewMount {
     MainActor.assumeIsolated {
       let instance = ensureInstance(key: viewKey)
       _syncTraitCollection(instance.typedView, environment: environment)
@@ -361,14 +361,11 @@ private final class HostedUIViewBridge<R: UIViewRepresentable>: _HostedViewBacke
       let ctx = UIViewRepresentableContext<R>(coordinator: instance.coordinator, environment: environment)
       representable.updateUIView(instance.typedView, context: ctx)
       instance.typedView.layoutIfNeeded()
-      let native: NativeAPI.View?
       if instance.typedView.prefersNativeBacking {
-        native = instance.typedView.ensureNativeSubtree()
+        _ = instance.typedView.ensureNativeSubtree()
         instance.typedView.layoutIfNeeded()
-      } else {
-        native = instance.typedView.ownedNativeView
       }
-      return (instance, native)
+      return instance
     }
   }
 
@@ -593,7 +590,7 @@ private final class HostedUIViewControllerBridge<R: UIViewControllerRepresentabl
     }
   }
 
-  func createMount(frame: CGRect) -> (mount: any _HostedViewMount, nativeView: NativeAPI.View?) {
+  func createMount(frame: CGRect) -> any _HostedViewMount {
     MainActor.assumeIsolated {
       let instance = ensureInstance(key: viewKey)
       let vc = instance.viewController
@@ -605,18 +602,15 @@ private final class HostedUIViewControllerBridge<R: UIViewControllerRepresentabl
       let ctx = UIViewControllerRepresentableContext<R>(coordinator: instance.coordinator, environment: environment)
       representable.updateUIViewController(vc, context: ctx)
       vc.view.layoutIfNeeded()
-      let native: NativeAPI.View?
       if vc.view.prefersNativeBacking {
-        native = vc.view.ensureNativeSubtree()
+        _ = vc.view.ensureNativeSubtree()
         vc.view.layoutIfNeeded()
-      } else {
-        native = vc.view.ownedNativeView
       }
       if !instance.didAppear {
         instance.didAppear = true
         vc.viewDidAppear(false)
       }
-      return (instance, native)
+      return instance
     }
   }
 
@@ -712,7 +706,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
   public var safeAreaRegions: SafeAreaRegions = .all
   public var rootView: Content {
     didSet {
-      rebuildOrUpdateRenderer(forceRemount: true)
+      rebuildRenderer()
     }
   }
 
@@ -932,7 +926,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     #endif
   }
 
-  private func rebuildOrUpdateRenderer(forceRemount: Bool) {
+  private func rebuildRenderer() {
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       if let nativeRenderer {
         ActiveUIHostingContext.currentHostingView = self

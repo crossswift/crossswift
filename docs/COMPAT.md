@@ -10,8 +10,8 @@ Apple SwiftUI parity. Every `supported` and `partial` row is verified against
 `Sources/` by `COMPATTests`. See [DIVERGENCES.md](DIVERGENCES.md) for rendering,
 layout, and state details.
 
-Windows and Linux use `SwiftUIRuntime` with `CrossSwiftUI` (DirectWrite/GDI+ and
-GTK/Cairo/Pango drawing plus native controls), `CrossAppKit` (`import AppKit`),
+Windows and Linux use `SwiftUIRuntime` with `CrossSwiftUI` (pure-native WinUI 3
+on Windows and GTK 4 on Linux), `CrossAppKit` (`import AppKit`),
 and `CrossFoundation` / Apple framework shims. WebAssembly uses `SwiftUIWeb`,
 Android uses `SwiftUIAndroid` (see [ANDROID.md](ANDROID.md)), and HarmonyOS uses
 `SwiftUIHarmony` with `CrossXcodeBuild`'s ArkUI Stage-model host. macOS

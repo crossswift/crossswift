@@ -2038,12 +2038,8 @@ open class NSWindow: NSResponder {
     }
   }
   public func standardWindowButton(_ b: ButtonType) -> NSButton? { nil }
-  public func selectNextKeyView(_ sender: Any?) {
-    _ = contentView?.moveKeyViewFocus(from: sender, backward: false)
-  }
-  public func selectPreviousKeyView(_ sender: Any?) {
-    _ = contentView?.moveKeyViewFocus(from: sender, backward: true)
-  }
+  public func selectNextKeyView(_ sender: Any?) {}
+  public func selectPreviousKeyView(_ sender: Any?) {}
   public func recalculateKeyViewLoop() {}
   public func animator() -> Self { self }
 }

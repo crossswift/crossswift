@@ -395,24 +395,6 @@ final class RuntimeOwnershipAndFixesTests: XCTestCase {
       return Element(kind: .text, props: p)
     }
 
-    var layerProps = NodeProps()
-    layerProps.layerBehind = true
-    let layer = Element(
-      kind: .layer,
-      props: layerProps,
-      children: [textChild("front", zIndex: 0), textChild("back", zIndex: 0), textChild("top", zIndex: 2)]
-    )
-    var visited: [String] = []
-    layer.forEachOrderedChild { visited.append($0.props.text) }
-    // `layerBehind` reverses base order [top, back, front], then stable-sorts by zIndex:
-    // zIndex 0: back, front; zIndex 2: top.
-    XCTAssertEqual(visited, ["back", "front", "top"])
-
-    let tree = Element(kind: .container(.vertical), children: [
-      Element(kind: .container(.vertical), children: [textChild("nested", scheme: .dark)])
-    ])
-    XCTAssertEqual(tree.findColorSchemeOverride(), .dark)
-
     var explicitProps = NodeProps()
     explicitProps.accessibilityLabel = "Custom Label"
     explicitProps.text = "Ignored"

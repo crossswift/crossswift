@@ -57,7 +57,7 @@ struct NotesRootView: View {
   @State private var notes: [NoteItem] = [
     NoteItem(
       title: "CrossSwiftUI Architecture",
-      body: "# CrossSwiftUI\n\nSingle SwiftUI codebase compiled natively for macOS, Windows, and Linux.\n\n- Value views & declarative layout\n- Native Win32/GDI+ & GTK/Cairo drawing\n- Unmodified .xcodeproj builds",
+      body: "# CrossSwiftUI\n\nSingle SwiftUI codebase compiled natively for macOS, Windows, and Linux.\n\n- Value views & declarative layout\n- Native WinUI 3 & GTK 4 rendering\n- Unmodified .xcodeproj builds",
       folder: .work,
       isPinned: true,
       updatedAt: "Today, 14:20"

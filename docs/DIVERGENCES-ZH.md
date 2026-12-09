@@ -22,7 +22,7 @@
 
 ## 图形、资源与文本排版
 
-Windows 下由 DirectWrite 按逻辑点测量和绘制字体，完整支持 100–900 数值字重、系统字体回退与彩色字体/Emoji（异常时回退 GDI+）；系统无衬线、衬线与等宽字体分别映射为 Segoe UI、Georgia 与 Consolas。支持自动换行、显式换行符、行间距与首/尾省略号。Linux 使用系统字体族及 Pango 字重选择、字距追踪与下划线。拼接的 `Text` 与 `AttributedString` 片段会保留各自字体、前景色、链接、下划线与删除线元数据，但尚未构成完整的双向混排富文本段落引擎。
+Windows 下由 DirectWrite 按逻辑点测量和绘制字体，完整支持 100–900 数值字重、系统字体回退与彩色字体/Emoji；系统无衬线、衬线与等宽字体分别映射为 Segoe UI、Georgia 与 Consolas。支持自动换行、显式换行符、行间距与首/尾省略号。Linux 使用系统字体族及 Pango 字重选择、字距追踪与下划线。拼接的 `Text` 与 `AttributedString` 片段会保留各自字体、前景色、链接、下划线与删除线元数据，但尚未构成完整的双向混排富文本段落引擎。
 
 `Image` 支持内置 `SFSymbolCatalog`（`Image(systemName:)`）、`.xcassets` 图像集与 PDF 矢量资源、位图文件以及内置 SVG 路径（支持椭圆弧、逐路径填充/描边样式保留，以及 `template` / `original` 渲染模式）。不解析任意 SVG `<text>`、`<filter>` 与内嵌位图标签。`LinearGradient`、`RadialGradient` 与 `AngularGradient` 支持显式色标并在桌面、Web、Android 与 HarmonyOS 真实渲染线性、径向与角度/圆锥渐变。`Canvas` 支持矢量填充/描边（`StrokeStyle`）、仿射变换（平移/缩放/旋转/矩阵）、`opacity`、渐变着色、`draw(Text)`、`draw(Image)`、`drawLayer` 与裁剪。`Path.trimmedPath(from:to:)` 同时支持圆形弧段与任意多段直线/三次贝塞尔路径。
 

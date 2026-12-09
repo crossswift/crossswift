@@ -38,8 +38,6 @@ public protocol RenderBackend: AnyObject {
   var needsRenderCommands: Bool { get }
   /// Return true when the backend will call this on its next update boundary.
   func requestRender(_ render: @escaping () -> Void) -> Bool
-  /// Optional diagnostics, after a complete runtime update (milliseconds).
-  func didMeasureRender(_ timings: [String: Double])
   func perform(_ commands: [RenderCommand])
   func didRender(_ root: Element)
   /// A mounted tree with sampled colors and expired animation descriptors.
@@ -51,9 +49,6 @@ public protocol RenderBackend: AnyObject {
   func didScroll(_ root: Element)
   /// A translation-only scroll can limit damage to the updated viewport.
   func didScroll(_ root: Element, viewport: Rect)
-  /// Current pointer in root coordinates, or nil when it is outside/occluded.
-  /// Headless backends use the supplied input point.
-  func pointerLocation(fallback: CGPoint) -> CGPoint?
 
   /// Called by the backend when a native button is clicked. The renderer wires
   /// this to the current action for that node.
@@ -63,13 +58,6 @@ public protocol RenderBackend: AnyObject {
   /// Advances active layout animations on display frame ticks; returns true
   /// while layout animations remain active.
   var animationTickHandler: (() -> Bool)? { get set }
-}
-/// A frame-scheduled host can first publish measured rows and later refresh
-/// the offscreen window. Native keyboard/focus handling joins this ordering.
-package protocol LazyViewportRefreshBackend: AnyObject {
-  var supportsDeferredViewport: Bool { get }
-  var prepareForDiscreteInput: (() -> Void)? { get set }
-  func refreshViewportAfterPaint(_ work: @escaping () -> Void)
 }
 public final class FakeBackend: RenderBackend {
   public private(set) var commands: [RenderCommand] = []
@@ -116,14 +104,12 @@ extension RenderBackend {
   public var environment: EnvironmentValues { .default }
   public var needsRenderCommands: Bool { true }
   public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
-  public func didMeasureRender(_ timings: [String: Double]) {}
   public func didRender(_ root: Element) {}
   public func didUpdateColors(_ root: Element, changes: [(id: NodeID, props: NodeProps)], scrolled: Bool) {
     didRender(root)
   }
   public func didScroll(_ root: Element) { didRender(root) }
   public func didScroll(_ root: Element, viewport: Rect) { didScroll(root) }
-  public func pointerLocation(fallback: CGPoint) -> CGPoint? { fallback }
   public var transactionHandler: ((() -> Void) -> Void)? {
     get { nil }
     set {}
@@ -132,10 +118,4 @@ extension RenderBackend {
     get { nil }
     set {}
   }
-}
-
-/// Retains geometry after a hover pass verifies stable identity and layout.
-/// Event callbacks in the new tree may capture newly evaluated state.
-package protocol HoverLayoutBackend: RenderBackend {
-  func didUpdateHoverColors(_ root: Element, changes: [(id: NodeID, props: NodeProps)], scrolled: Bool)
 }

@@ -699,13 +699,6 @@ open class NSView: NSResponder {
     accessibilityRoleValue
   }
 
-  open func moveKeyViewFocus(from sender: Any?, backward: Bool) -> Bool {
-    if subviews.count == 1 {
-      return subviews[0].moveKeyViewFocus(from: sender, backward: backward)
-    }
-    return false
-  }
-
   open func hitTest(_ point: NSPoint) -> NSView? {
     guard !isHidden, alphaValue > 0.01, frame.contains(point) else { return nil }
     let parentFlipped = superview?.isFlipped ?? false
@@ -1219,20 +1212,6 @@ open class NSTextView: NSText {
     private var isSyncingStandaloneText = false
     private var isEditingStandalone = false
 
-    public var resolvedDrawsOpaqueBackground: Bool {
-      guard drawsBackground else { return false }
-      let app = window?.effectiveAppearance ?? NSAppearance.systemAppearance
-      return backgroundColor.resolved(for: app).a >= 0.999
-    }
-
-    public var resolvedTextColorARGB: UInt32 {
-      let app = window?.effectiveAppearance ?? NSAppearance.systemAppearance
-      let fallback: NSColor = isEditable ? .labelColor : .disabledControlTextColor
-      let tc = (textColor ?? fallback).resolved(for: app)
-      func byte(_ v: CGFloat) -> UInt32 { UInt32(max(0, min(255, Int((v * 255).rounded())))) }
-      return (byte(tc.a) << 24) | (byte(tc.r) << 16) | (byte(tc.g) << 8) | byte(tc.b)
-    }
-
     @discardableResult
     public func ensureStandaloneNativeEditor() -> NativeAPI.View? {
       guard !isFieldEditorProxy else { return nil }
@@ -1360,43 +1339,6 @@ open class NSTextView: NSText {
       let note = Notification(name: Self.didEndEditingNotification, object: self)
       delegate?.textDidEndEditing(note)
       NotificationCenter.default.post(note)
-    }
-
-    public func handleStandaloneKeyCommand(win32VK: Int, modifierFlags: NSEvent.ModifierFlags) -> Bool {
-      guard !hasMarkedText() else { return false }
-      let selector: Selector?
-      switch win32VK {
-      case 0x0D:
-        selector = .insertNewline
-      case 0x1B:
-        selector = .cancelOperation
-      case 0x09:
-        if modifierFlags.contains(.option) {
-          selector = .insertTabIgnoringFieldEditor
-        } else if modifierFlags.contains(.shift) {
-          selector = .insertBacktab
-        } else {
-          selector = .insertTab
-        }
-      default:
-        selector = nil
-      }
-      guard let selector else { return false }
-      let ev = NSEvent.win32KeyEvent(
-        type: .keyDown,
-        vk: win32VK,
-        modifierFlags: modifierFlags,
-        location: .zero,
-        windowNumber: window?.windowNumber ?? 0,
-        window: window
-      )
-      let prev = NSApplication.shared.currentEvent
-      NSApplication.shared.currentEvent = ev
-      defer { NSApplication.shared.currentEvent = prev }
-      if let delegate, delegate.textView(self, doCommandBy: selector) {
-        return true
-      }
-      return false
     }
   #else
     internal func syncStandaloneNativeEditor() {}

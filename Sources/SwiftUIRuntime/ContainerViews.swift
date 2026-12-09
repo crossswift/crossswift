@@ -1047,16 +1047,6 @@ public struct LazyVStack<Content: View>: View, _PrimitiveView {
   public let pinnedViews: PinnedScrollableViews
   public let content: Content
 
-  private var hasFixedClippedRows = false
-
-  /// The caller guarantees equal row heights and clips each row's drawing and
-  /// hit testing to its layout bounds. Only the immediate rows are certified.
-  @_spi(WindowsRendering) public func _fixedLazyRows() -> Self {
-    var stack = self
-    stack.hasFixedClippedRows = true
-    return stack
-  }
-
   public init(
     alignment: HorizontalAlignment = .center,
     spacing: CGFloat? = nil,
@@ -1095,7 +1085,6 @@ public struct LazyVStack<Content: View>: View, _PrimitiveView {
       props: props,
       children: children
     )
-    el.hasFixedLazyRows = hasFixedClippedRows
     el.lazyCacheKey = stackKey
     return el
   }
