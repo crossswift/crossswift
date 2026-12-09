@@ -203,7 +203,7 @@ Sources/CrossSwiftUI/         桌面端 NativeAPI 后端（Windows WinUI 3 / Lin
 Sources/CSwiftUIWinUI/        动态加载 WinUI 3 原生宿主的 C ABI 加载器
 Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands 原生宿主（`CrossSwiftUIWinUI.dll`）
 Sources/CSwiftUIGTK4/         GTK 4 原生宿主的 C ABI 加载器与隔离 IPC 桥接
-Sources/GTK4Host/             C++/GTK 4 原生宿主（`libCrossSwiftUIGTK4.so` / `CrossSwiftUIGTK4Host`）
+Sources/GTK4Host/             C++/GTK 4 原生宿主（`libCrossSwiftUIGTK4.so`）
 Sources/CrossAppKit/          跨平台 AppKit 视图、窗口、菜单、TextKit 与剪贴板实现
 Sources/AppKit/               面向 Windows 与 Linux 的 `import AppKit` 门面模块
 Sources/CrossUIKit/           跨平台 UIKit 场景、窗口、视图、Auto Layout 与原生控件实现

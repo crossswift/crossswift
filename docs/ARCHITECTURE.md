@@ -28,13 +28,12 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   animations, retained native-control reconciliation (`NativeEngine`:
   `NativeRenderer` and `NativeTreeSession`), and shared pure-Swift backend
   primitives (`BackendSupport`: `Color.argb`, `flattenScenes`, `Element` paint
-  order & accessibility labels, `Path.svgPathData`, `DrawingMotion`,
+  order & accessibility labels, `Path.svgPathData`,
   `BundleResourceLoader`). Imports no `NativeAPI`, AppKit, browser, or Android
   APIs.
 - `CrossSwiftUI`: desktop (`NativeAPI`) integration for **Windows and Linux** —
   `WinUIBackend` (sole Windows backend over `NativeRenderer` / `CSwiftUIWinUI`),
   `GTK4Backend` (sole Linux backend over `NativeRenderer` / `CSwiftUIGTK4`),
-  `NativeViewBackend`,
   the multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`
   (`.menu` and `.window`) / `Scene.commands` runner (`runApp`), native window
   dark/light chrome synchronization, and `CrossAppKit` + `CrossUIKit` hosting
@@ -48,9 +47,8 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
 - `CSwiftUIWinUI` + `WinUIHost`: C ABI loader and C++/WinRT pure-native **WinUI 3**
   XAML Islands host (`CrossSwiftUIWinUI.dll`), built via `scripts/build-winui3.ps1`
   and dynamically loaded alongside the executable or from `build/winui3-host/Release`.
-- `CSwiftUIGTK4` + `GTK4Host`: C ABI loader/IPC bridge and C++ pure-native **GTK 4**
-  host (`libCrossSwiftUIGTK4.so` in-process or `CrossSwiftUIGTK4Host` isolated child
-  process), built via `scripts/build-gtk4.sh`.
+- `CSwiftUIGTK4` + `GTK4Host`: C ABI loader and C++ pure-native **GTK 4**
+  host (`libCrossSwiftUIGTK4.so`), built via `scripts/build-gtk4.sh`.
 - `CrossAppKit` + `AppKit` + `CAppKitWindows`: cross-platform AppKit views,
   controls, windows/panels, menus, status items, TextKit 1/2, pasteboard,
   workspace (`/proc` and `xdg-open` on Linux, Shell/Win32 on Windows),
@@ -175,12 +173,9 @@ is the default SwiftUI backend on Linux. It drives pure-native GTK 4 widgets
 `O(viewport)` recycling, `GtkPopover`, CSS styling, and GSK/Cairo vector drawing)
 through `NativeRenderer` and `NativeTreeSession`.
 
-`GTK4Loader.c` loads `libCrossSwiftUIGTK4.so` in-process when no GTK 2/3
-symbols are resident, and automatically falls back to the isolated
-`CrossSwiftUIGTK4Host` child process over a low-latency binary socketpair if an
-external library has already loaded GTK 2/3 symbols (or when
-`CROSS_SWIFTUI_GTK4_MODE=ipc` is set). See [DIVERGENCES.md](DIVERGENCES.md) for
-platform limits.
+`GTK4Loader.c` loads `libCrossSwiftUIGTK4.so` in-process and mounts the GTK 4
+widget tree directly into `NativeAPI.Window`. See [DIVERGENCES.md](DIVERGENCES.md)
+for platform limits.
 
 ## State, layout and testing
 

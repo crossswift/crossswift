@@ -423,28 +423,12 @@ final class RuntimeOwnershipAndFixesTests: XCTestCase {
     XCTAssertEqual(composite.resolvedAccessibilityLabel, "Save Draft")
   }
 
-  func testBackendSupportPathSVGAndDrawingMotion() async throws {
+  func testBackendSupportPathSVG() async throws {
     var path = Path()
     path.move(to: CGPoint(x: 1, y: 2))
     path.addLine(to: CGPoint(x: 3, y: 4))
     path.closeSubpath()
     XCTAssertEqual(path.svgPathData(scale: 2, offsetX: 10, offsetY: 20, pixelScale: 1), "M12.0 24.0 L16.0 28.0 Z")
-
-    let from = AnimatedDrawingValues(
-      rotation: 0, scaleX: 1, scaleY: 1, opacity: 0.2, offsetX: 0, offsetY: 0,
-      background: Color(red: 0, green: 0, blue: 0, opacity: 1)
-    )
-    var targetProps = NodeProps()
-    targetProps.opacity = 1.0
-    targetProps.offsetX = 20
-    targetProps.background = Color(red: 1, green: 1, blue: 1, opacity: 1)
-    let motion = DrawingMotion(from: from, animation: .linear(duration: 1.0), start: 10.0)
-    XCTAssertTrue(motion.isActive(at: 10.5))
-    XCTAssertFalse(motion.isActive(at: 11.1))
-    let residual = motion.apply(to: &targetProps, at: 10.5)
-    XCTAssertEqual(targetProps.opacity, 0.6, accuracy: 0.001)
-    XCTAssertEqual(residual.x, -10.0, accuracy: 0.001)
-    XCTAssertEqual(targetProps.background?.red ?? -1, 0.5, accuracy: 0.001)
   }
 
   func testBackendSupportBundleResourceLoaderPrefersHigherScaleAndVector() async throws {

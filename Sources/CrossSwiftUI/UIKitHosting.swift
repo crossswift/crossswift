@@ -722,11 +722,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
     internal private(set) var gtk4Backend: GTK4Backend?
     public private(set) var nativeRenderer: NativeRenderer?
-    private var visibilityObservers: [NSObjectProtocol] = []
-  #else
-    private var backend: NativeViewBackend?
   #endif
-  public private(set) var renderer: Renderer?
   private var isFlushingLayout = false
 
   #if !os(macOS)
@@ -746,10 +742,6 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
 
   open override var intrinsicContentSize: CGSize {
     let proposal = ProposedViewSize(width: bounds.width > 0 ? bounds.width : nil, height: nil)
-    if let renderer {
-      let measured = renderer.sizeThatFits(proposal)
-      return CGSize(width: CGFloat(measured.width), height: CGFloat(measured.height))
-    }
     return measureDetached(proposal: proposal)
   }
 
@@ -758,10 +750,6 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       width: size.width.isFinite && size.width > 0 ? size.width : nil,
       height: size.height.isFinite && size.height > 0 ? size.height : nil
     )
-    if let renderer {
-      let measured = renderer.sizeThatFits(proposal)
-      return CGSize(width: CGFloat(measured.width), height: CGFloat(measured.height))
-    }
     return measureDetached(proposal: proposal)
   }
 
@@ -793,7 +781,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     super.layoutSubviews()
     guard !isFlushingLayout else { return }
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      if renderer == nil && nativeRenderer == nil && window != nil {
+      if nativeRenderer == nil && window != nil {
         attachIfPossible()
       }
       if let nativeRenderer {
@@ -810,26 +798,13 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
         isFlushingLayout = true
         defer { isFlushingLayout = false }
         nativeRenderer.renderIfNeeded()
-        return
-      }
-    #else
-      if renderer == nil && window != nil {
-        attachIfPossible()
       }
     #endif
-    if bounds.width > 0 && bounds.height > 0 {
-      renderer?.resize(to: SwiftUIRuntime.Size(width: Double(bounds.width), height: Double(bounds.height)))
-    }
-    if renderer?.isRendering == true { return }
-    isFlushingLayout = true
-    defer { isFlushingLayout = false }
-    renderer?.renderIfNeeded()
   }
 
   open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
     super.traitCollectionDidChange(previousTraitCollection)
     syncAppearanceAndBackground()
-    renderer?.setNeedsRender()
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       nativeRenderer?.setNeedsRender()
     #endif
@@ -879,9 +854,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       return
     #else
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      guard renderer == nil && nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
-    #else
-      guard renderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+      guard nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
     #endif
     let targetView: NativeAPI.View
     let isWindowRootHost = (win.rootViewController?.viewIfLoaded === self)
@@ -955,35 +928,6 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       }
       createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
-      for obs in visibilityObservers {
-        NotificationCenter.default.removeObserver(obs)
-      }
-      visibilityObservers = [
-        NotificationCenter.default.addObserver(
-          forName: UIWindow.didBecomeVisibleNotification, object: win, queue: nil
-        ) { [weak self, weak win, weak createdGTK4] _ in
-          MainActor.assumeIsolated {
-            guard let self, let win, let createdGTK4 else { return }
-            win.nativeWindow?.hide()
-            if let title = win.rootViewController?.title, !title.isEmpty {
-              createdGTK4.setTitle(title)
-            }
-            self.syncAppearanceAndBackground()
-            createdGTK4.show()
-          }
-        },
-        NotificationCenter.default.addObserver(
-          forName: UIWindow.didBecomeHiddenNotification, object: win, queue: nil
-        ) { [weak createdGTK4] _ in
-          MainActor.assumeIsolated {
-            createdGTK4?.hide()
-          }
-        },
-      ]
-      if !win.isHidden {
-        nativeWin.hide()
-        createdGTK4.show()
-      }
       ActiveUIHostingContext.currentHostingView = nil
     #endif
     #endif
@@ -997,17 +941,8 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
         ActiveUIHostingContext.currentHostingView = nil
         return
       }
+      attachIfPossible()
     #endif
-    guard renderer != nil else {
-      attachIfPossible()
-      return
-    }
-    if forceRemount {
-      teardownRenderer()
-      attachIfPossible()
-    } else {
-      renderer?.setNeedsRender()
-    }
   }
 
   private func teardownRenderer() {
@@ -1016,19 +951,11 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       nativeRenderer = nil
       winuiBackend = nil
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      for obs in visibilityObservers {
-        NotificationCenter.default.removeObserver(obs)
-      }
-      visibilityObservers.removeAll()
       nativeRenderer?.unmount()
       nativeRenderer = nil
       gtk4Backend = nil
     #endif
     ActiveUIHostingContext.removeAllMounts(for: self)
-    renderer = nil
-    #if !os(Windows) && !(os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      backend = nil
-    #endif
   }
 }
 

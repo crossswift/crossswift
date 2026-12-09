@@ -11,9 +11,7 @@
   /// and anti-aliased Cairo vector path rendering.
   ///
   /// - Mirrors `WinUIBackend` over the retained `NativeRenderer` / `NativeTreeSession` engine.
-  /// - Runs in-process via `libCrossSwiftUIGTK4.so` when no GTK 2/3 symbols exist in the process,
-  ///   or transparently via `CrossSwiftUIGTK4Host` over `AF_UNIX` when an external library loads
-  ///   GTK 2/3 symbols (since GTK 4 forbids GTK 2/3 symbols in the same process).
+  /// - Runs in-process via `libCrossSwiftUIGTK4.so` and mounts directly into `NativeAPI.Window`.
   @MainActor
   public final class GTK4Backend: NativeNodeBackend {
     public static var isAvailable: Bool {
@@ -77,15 +75,8 @@
       return env
     }
 
-    public var isInProcess: Bool {
-      guard let host else { return false }
-      return sui_gtk4_host_is_in_process(host) != 0
-    }
-
     private let window: NativeAPI.Window?
     private var host: OpaquePointer?
-    private var ioChannel: UnsafeMutablePointer<GIOChannel>?
-    private var ioWatchSource: UInt32 = 0
     private var renderIdleSource: UInt32 = 0
     private var pendingRender: (() -> Void)?
     private var hostedMounts: [NativeNodeID: any _HostedViewMount] = [:]
@@ -277,21 +268,12 @@
       if Self.primaryHost == nil {
         Self.primaryHost = self
       }
-      installEventWatch()
     }
 
     deinit {
       if renderIdleSource != 0 {
         g_source_remove(renderIdleSource)
         renderIdleSource = 0
-      }
-      if ioWatchSource != 0 {
-        g_source_remove(ioWatchSource)
-        ioWatchSource = 0
-      }
-      if let ioChannel {
-        g_io_channel_unref(ioChannel)
-        self.ioChannel = nil
       }
       for mount in hostedMounts.values {
         mount.dismantle()
@@ -301,35 +283,6 @@
         sui_gtk4_host_destroy(host)
         self.host = nil
       }
-    }
-
-    private func installEventWatch() {
-      guard let host else { return }
-      let fd = sui_gtk4_host_get_fd(host)
-      guard fd >= 0 else { return }
-      guard let channel = g_io_channel_unix_new(fd) else { return }
-      self.ioChannel = channel
-      let context = Unmanaged.passUnretained(self).toOpaque()
-      let watchCb: GIOFunc = { _, cond, data in
-        guard let data else { return 0 }
-        let backend = Unmanaged<GTK4Backend>.fromOpaque(data).takeUnretainedValue()
-        return MainActor.assumeIsolated {
-          if (cond.rawValue & (G_IO_HUP.rawValue | G_IO_ERR.rawValue | G_IO_NVAL.rawValue)) != 0 {
-            backend.ioWatchSource = 0
-            backend.onClose?()
-            return 0
-          }
-          let rc = backend.pollEvents(timeoutMs: 0)
-          if rc < 0 {
-            backend.ioWatchSource = 0
-            backend.onClose?()
-            return 0
-          }
-          return 1
-        }
-      }
-      let cond = GIOCondition(rawValue: G_IO_IN.rawValue | G_IO_HUP.rawValue | G_IO_ERR.rawValue)
-      ioWatchSource = g_io_add_watch(channel, cond, watchCb, context)
     }
 
     public func setTitle(_ title: String) {

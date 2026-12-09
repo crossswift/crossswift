@@ -595,6 +595,7 @@ struct VirtualListState;
 
 struct Gtk4HostImpl {
   GtkWidget *window = nullptr;
+  bool owns_window = true;
   GtkWidget *root_overlay = nullptr;
   GtkWidget *root_box = nullptr;
   GtkEventController *key_ctrl = nullptr;
@@ -2706,8 +2707,18 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   host->context = context;
   host->frameless = (frameless != 0);
 
-  host->window = gtk_window_new();
-  gtk_window_set_title(GTK_WINDOW(host->window), (title && *title) ? title : "CrossSwiftUI");
+  if (native_window_hint && GTK_IS_WINDOW(native_window_hint)) {
+    host->window = GTK_WIDGET(native_window_hint);
+    host->owns_window = false;
+  } else {
+    host->window = gtk_window_new();
+    host->owns_window = true;
+  }
+  if (title && *title) {
+    gtk_window_set_title(GTK_WINDOW(host->window), title);
+  } else if (host->owns_window) {
+    gtk_window_set_title(GTK_WINDOW(host->window), "CrossSwiftUI");
+  }
   int32_t w = width > 0 ? width : 800;
   int32_t h = height > 0 ? height : 600;
   gtk_window_set_default_size(GTK_WINDOW(host->window), w, h);
@@ -2715,7 +2726,7 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   host->last_height = h;
   if (host->frameless) {
     gtk_window_set_decorated(GTK_WINDOW(host->window), FALSE);
-  } else if (g_has_adwaita) {
+  } else if (g_has_adwaita && !gtk_window_get_titlebar(GTK_WINDOW(host->window))) {
     GtkWidget *hb = gtk_header_bar_new();
     gtk_window_set_titlebar(GTK_WINDOW(host->window), hb);
   }
@@ -2770,7 +2781,9 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   gtk_widget_add_controller(host->window, GTK_EVENT_CONTROLLER(capture_press));
   host->capture_press_ctrl = capture_press;
 
-  g_signal_connect(host->window, "close-request", G_CALLBACK(OnWindowCloseRequest), host.get());
+  if (host->owns_window) {
+    g_signal_connect(host->window, "close-request", G_CALLBACK(OnWindowCloseRequest), host.get());
+  }
   g_signal_connect(host->window, "notify::default-width", G_CALLBACK(OnWindowSizeChanged), host.get());
   g_signal_connect(host->window, "notify::default-height", G_CALLBACK(OnWindowSizeChanged), host.get());
   g_signal_connect(host->window, "notify::maximized", G_CALLBACK(OnWindowStateChanged), host.get());
@@ -2797,14 +2810,23 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   }
   if (host->key_ctrl) {
     g_signal_handlers_disconnect_by_data(host->key_ctrl, host);
+    if (!host->owns_window && host->window) {
+      gtk_widget_remove_controller(host->window, host->key_ctrl);
+    }
     host->key_ctrl = nullptr;
   }
   if (host->bg_click_ctrl) {
     g_signal_handlers_disconnect_by_data(host->bg_click_ctrl, host);
+    if (!host->owns_window && host->window) {
+      gtk_widget_remove_controller(host->window, GTK_EVENT_CONTROLLER(host->bg_click_ctrl));
+    }
     host->bg_click_ctrl = nullptr;
   }
   if (host->capture_press_ctrl) {
     g_signal_handlers_disconnect_by_data(host->capture_press_ctrl, host);
+    if (!host->owns_window && host->window) {
+      gtk_widget_remove_controller(host->window, GTK_EVENT_CONTROLLER(host->capture_press_ctrl));
+    }
     host->capture_press_ctrl = nullptr;
   }
   if (host->window) {
@@ -2827,7 +2849,11 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   }
 
   if (host->window) {
-    gtk_window_destroy(GTK_WINDOW(host->window));
+    if (host->owns_window) {
+      gtk_window_destroy(GTK_WINDOW(host->window));
+    } else if (gtk_window_get_child(GTK_WINDOW(host->window)) == host->root_overlay) {
+      gtk_window_set_child(GTK_WINDOW(host->window), nullptr);
+    }
     host->window = nullptr;
     host->root_overlay = nullptr;
     host->root_box = nullptr;

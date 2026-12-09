@@ -108,26 +108,20 @@ private final class DesktopSceneCoordinator {
   final class ManagedWindow {
     let id: String
     let window: NativeAPI.Window
-    let renderer: Renderer?
-    let nativeRenderer: NativeRenderer?
+    let nativeRenderer: NativeRenderer
     let retainBackend: AnyObject
-    let usesGTK4Window: Bool
     var closeListener: ListenerId?
 
     init(
       id: String,
       window: NativeAPI.Window,
-      renderer: Renderer? = nil,
-      nativeRenderer: NativeRenderer? = nil,
-      backend: AnyObject,
-      usesGTK4Window: Bool = false
+      nativeRenderer: NativeRenderer,
+      backend: AnyObject
     ) {
       self.id = id
       self.window = window
-      self.renderer = renderer
       self.nativeRenderer = nativeRenderer
       self.retainBackend = backend
-      self.usesGTK4Window = usesGTK4Window
     }
   }
 
@@ -312,72 +306,21 @@ private final class DesktopSceneCoordinator {
       }
       nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
       nativeRenderer.mount()
-      gtk4Backend.show()
+      window.show()
       let managed = ManagedWindow(
         id: key,
         window: window,
         nativeRenderer: nativeRenderer,
-        backend: gtk4Backend,
-        usesGTK4Window: true
+        backend: gtk4Backend
       )
-      gtk4Backend.onClose = { [weak self, weak nativeRenderer] in
-        nativeRenderer?.unmount()
-        self?.openWindows.removeValue(forKey: key)
-        if self?.openWindows.isEmpty == true {
-          NativeAPI.Application.shared.quit(0)
-        }
-      }
-      openWindows[key] = managed
-      return managed
-    #else
-      guard let backend = NativeViewBackend(window: window) else {
-        fatalError("nativeapi window has no content view")
-      }
-      let layout = LayoutEngine()
-
-      let renderer = Renderer(
-        backend: backend,
-        root: rootView,
-        size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
-        layoutEngine: layout
-      )
-      backend.onResize = { [weak renderer] size in
-        renderer?.resize(to: size)
-      }
-      renderer.mount()
-
-      if dumpTree,
-        let path = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_TREE_PATH"],
-        let tree = renderer.tree
-      {
-        func encode(_ node: Element) -> [String: Any] {
-          [
-            "kind": node.kind.description, "text": node.props.text, "id": node.id.rawValue,
-            "x": node.frame.minX, "y": node.frame.minY, "width": node.frame.width,
-            "height": node.frame.height, "children": node.children.map(encode),
-          ]
-        }
-        if let data = try? JSONSerialization.data(
-          withJSONObject: encode(tree), options: [.prettyPrinted, .sortedKeys])
-        {
-          try? data.write(to: URL(fileURLWithPath: path))
-        }
-      }
-
-      window.show()
-
-      let shownSize = window.contentSize
-      if shownSize.width > 0, shownSize.height > 0 {
-        renderer.resize(
-          to: SwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
-        )
-      }
-
-      let managed = ManagedWindow(id: key, window: window, renderer: renderer, backend: backend)
-      managed.closeListener = window.addListener { [weak self] event in
+      managed.closeListener = window.addListener { [weak self, weak nativeRenderer] event in
         if case .closed = event {
           Task { @MainActor in
+            nativeRenderer?.unmount()
             self?.openWindows.removeValue(forKey: key)
+            if self?.openWindows.isEmpty == true {
+              NativeAPI.Application.shared.quit(0)
+            }
           }
         }
       }
@@ -652,11 +595,7 @@ public func runApp<A: App>(_ app: A) {
     NSApplication.shared.finishLaunching()
     UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
     withExtendedLifetime((coordinator, primary, menuHosts)) {
-      if primary.usesGTK4Window {
-        _ = application.run()
-      } else {
-        _ = application.runWithWindow(primary.window)
-      }
+      _ = application.runWithWindow(primary.window)
     }
     UIApplication.shared._notifyWillTerminate()
     return

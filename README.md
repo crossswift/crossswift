@@ -298,7 +298,7 @@ Sources/CrossSwiftUI/         desktop NativeAPI backends (Windows WinUI 3 / Linu
 Sources/CSwiftUIWinUI/        C ABI loader for the dynamically-loaded WinUI 3 native host
 Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands host (`CrossSwiftUIWinUI.dll`)
 Sources/CSwiftUIGTK4/         C ABI loader / IPC bridge for the GTK 4 native host
-Sources/GTK4Host/             C++/GTK 4 native host (`libCrossSwiftUIGTK4.so` / `CrossSwiftUIGTK4Host`)
+Sources/GTK4Host/             C++/GTK 4 native host (`libCrossSwiftUIGTK4.so`)
 Sources/CrossAppKit/          cross-platform AppKit views, windows, menus, TextKit & pasteboard
 Sources/AppKit/               `import AppKit` facade for Windows and Linux
 Sources/CrossUIKit/           cross-platform UIKit scenes, windows, views, Auto Layout & controls

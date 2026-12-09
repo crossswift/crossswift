@@ -145,7 +145,6 @@ final class WinUIBackendTests: XCTestCase {
     panel.contentView = nsHosting
     XCTAssertNotNil(nsHosting.winuiBackend, "NSHostingView must attach WinUIBackend")
     XCTAssertNotNil(nsHosting.nativeRenderer, "NSHostingView must attach NativeRenderer")
-    XCTAssertNil(nsHosting.renderer, "Legacy software Renderer must not be instantiated on Windows")
     panel.close()
 
     let session = UISceneSession(role: .windowApplication)
@@ -162,7 +161,6 @@ final class WinUIBackendTests: XCTestCase {
     uiWindow.makeKeyAndVisible()
     XCTAssertNotNil(uiHosting.hostingView.winuiBackend, "_UIHostingView must attach WinUIBackend")
     XCTAssertNotNil(uiHosting.hostingView.nativeRenderer, "_UIHostingView must attach NativeRenderer")
-    XCTAssertNil(uiHosting.hostingView.renderer, "Legacy software Renderer must not be instantiated on Windows")
     uiWindow.isHidden = true
   }
 

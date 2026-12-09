@@ -25,7 +25,6 @@
       private var winuiBackend: WinUIBackend?
     #elseif os(Linux)
       private var gtk4Backend: GTK4Backend?
-      private var gtk4Visible = false
     #endif
     private var listener: ListenerId?
     private var applicationListener: ListenerId?
@@ -97,10 +96,6 @@
           self?.lastSize = size
           nativeRenderer?.resize(to: size)
         }
-        gtk4Backend.onClose = { [weak self] in
-          self?.hide()
-          onHide()
-        }
         nativeRenderer.resize(to: initialSize)
         nativeRenderer.mount()
       #endif
@@ -136,21 +131,12 @@
       #if os(Windows)
         winuiBackend = nil
       #elseif os(Linux)
-        gtk4Backend?.hide()
         gtk4Backend = nil
-        gtk4Visible = false
       #endif
       _ = window.close()
     }
 
     public func show() {
-      #if os(Linux)
-        if let gtk4Backend {
-          gtk4Backend.show()
-          gtk4Visible = true
-          return
-        }
-      #endif
       if window.isMinimized { window.restore() }
       window.show()
       window.focus()
@@ -166,41 +152,21 @@
     }
 
     public func replaceContent<Content: SwiftUIRuntime.View>(title: String, root: Content) {
-      #if os(Linux)
-        gtk4Backend?.setTitle(title)
-      #endif
       window.setTitle(title)
       content.content = AnyView(root.id(UUID()))
       nativeRenderer?.setNeedsRender()
     }
 
     public func hide() {
-      #if os(Linux)
-        if let gtk4Backend {
-          gtk4Backend.hide()
-          gtk4Visible = false
-          return
-        }
-      #endif
       window.hide()
     }
 
     public var isVisible: Bool {
-      #if os(Linux)
-        if gtk4Backend != nil { return gtk4Visible }
-      #endif
-      return window.isVisible
+      window.isVisible
     }
 
     #if DEBUG
       public func requestClose() {
-        #if os(Linux)
-          if gtk4Backend != nil {
-            hide()
-            onHideCallback()
-            return
-          }
-        #endif
         _ = window.close()
       }
 

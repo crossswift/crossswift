@@ -624,10 +624,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
     internal private(set) var gtk4Backend: GTK4Backend?
     public private(set) var nativeRenderer: NativeRenderer?
-  #else
-    private var backend: NativeViewBackend?
   #endif
-  public private(set) var renderer: Renderer?
 
   public init(rootView: Content) {
     self.rootView = rootView
@@ -641,33 +638,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   }
 
   open override var intrinsicContentSize: NSSize {
-    #if os(Windows)
-      let activeWin = window ?? retainedWindow
-      let isRetained = usesRetainedChildSurface
-    #else
-      let activeWin = window
-      let isRetained = false
-    #endif
-    let toolbarH: CGFloat = {
-      guard let win = activeWin else { return 0 }
-      let isRootHost = (win.contentView === self)
-        || (superview === win.contentView && superview?.ownedNativeView == nil)
-        || isRetained
-      return isRootHost ? win._visibleToolbarHeight : 0
-    }()
-    if let renderer {
-      let proposedWidth: CGFloat? = (toolbarH > 0 || frame.width <= 0) ? nil : frame.width
-      let measured = renderer.sizeThatFits(
-        ProposedViewSize(
-          width: proposedWidth,
-          height: nil
-        )
-      )
-      return NSSize(
-        width: CGFloat(measured.width),
-        height: max(0, CGFloat(measured.height) - toolbarH)
-      )
-    }
     let proposedWidth: CGFloat? = (sizingOptions == [.intrinsicContentSize] || frame.width <= 0) ? nil : frame.width
     return measureDetached(proposal: ProposedViewSize(width: proposedWidth, height: nil))
   }
@@ -750,7 +720,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   open override func layout() {
     super.layout()
     guard !isFlushingLayout else { return }
-    if renderer?.isRendering == true { return }
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       if nativeRenderer?.isRenderingNow == true { return }
     #endif
@@ -758,18 +727,13 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     defer { isFlushingLayout = false }
     ActiveHostingContext.currentHostingView = self
     defer { ActiveHostingContext.currentHostingView = nil }
-    renderer?.renderIfNeeded()
     #if os(Windows)
       if let nativeRenderer {
         nativeRenderer.renderIfNeeded()
         winuiBackend?.syncSize()
       }
-      return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      if let nativeRenderer {
-        nativeRenderer.renderIfNeeded()
-        return
-      }
+      nativeRenderer?.renderIfNeeded()
     #endif
   }
 
@@ -899,16 +863,13 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         nativeRenderer?.resize(
           to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
         )
-        return
       }
     #endif
-    renderer?.resize(to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height)))
   }
 
   open override func viewDidChangeEffectiveAppearance() {
     super.viewDidChangeEffectiveAppearance()
     syncAppearanceAndBackground()
-    renderer?.setNeedsRender()
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       nativeRenderer?.setNeedsRender()
     #endif
@@ -968,9 +929,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       return
     #else
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      guard renderer == nil && nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
-    #else
-      guard renderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
+      guard nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
     #endif
     let initialSize = frame.width > 0 && frame.height > 0 ? frame.size : win.contentLayoutRect.size
     let w = Double(max(1, initialSize.width))
@@ -1144,28 +1103,12 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       createdGTK4.onResize = { [weak createdNative] newSize in
         createdNative?.resize(to: newSize)
       }
-      createdGTK4.onClose = { [weak win] in
-        win?.close()
-      }
       createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
       let prevOrderFront = win.onDidOrderFront
-      win.onDidOrderFront = { [weak self, weak win, weak createdGTK4] in
+      win.onDidOrderFront = { [weak self] in
         prevOrderFront?()
-        guard let self, let win, let createdGTK4 else { return }
-        win.nativeWindow?.hide()
-        createdGTK4.setTitle(win.title)
-        self.syncAppearanceAndBackground()
-        createdGTK4.show()
-      }
-      let prevOrderOut = win.onDidOrderOut
-      win.onDidOrderOut = { [weak createdGTK4] in
-        prevOrderOut?()
-        createdGTK4?.hide()
-      }
-      if win.isVisible {
-        nativeWin.hide()
-        createdGTK4.show()
+        self?.syncAppearanceAndBackground()
       }
       win.toolbar?.onSelectionChanged = { [weak createdNative] in
         createdNative?.setNeedsRender()
@@ -1200,17 +1143,8 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         }
         return
       }
+      attachIfPossible()
     #endif
-    guard renderer != nil else {
-      attachIfPossible()
-      return
-    }
-    if forceRemount {
-      teardownRenderer()
-      attachIfPossible()
-    } else {
-      renderer?.setNeedsRender()
-    }
   }
 
   private func teardownRenderer() {
@@ -1236,10 +1170,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       gtk4Backend = nil
     #endif
     ActiveHostingContext.removeAllMounts(for: self)
-    renderer = nil
-    #if !os(Windows) && !(os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      backend = nil
-    #endif
   }
 
   private static func keyPress(forWin32VK value: Int, modifiers: EventModifiers) -> KeyPress? {

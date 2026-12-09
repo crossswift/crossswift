@@ -260,10 +260,8 @@ void sui_gtk4_scroll_to_offset(
 void sui_gtk4_host_commit(SuiGTK4Host *host);
 
 /* Event loop integration & synchronization */
-int32_t sui_gtk4_host_get_fd(SuiGTK4Host *host);
 int32_t sui_gtk4_host_poll(SuiGTK4Host *host, int32_t timeout_ms);
 int32_t sui_gtk4_host_sync(SuiGTK4Host *host, int32_t settle_frames, int32_t timeout_ms);
-int32_t sui_gtk4_host_is_in_process(SuiGTK4Host *host);
 
 #ifdef __cplusplus
 }

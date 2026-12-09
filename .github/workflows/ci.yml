@@ -13,7 +13,7 @@ permissions:
 # brightness, clipboard, and frameless window APIs.
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: f1741bfc34272d9e39eaa8d4395e261129ea2c74
+  NATIVEAPI_REF: 5f64c8f081eaeee7538fdff499c226b13d9d62e6
 
 jobs:
   runtime-macos:
@@ -226,7 +226,6 @@ jobs:
             clean build
           test -x build/ci-linux/Build/Products/Release/XcodeDemo/XcodeDemo
           test -d build/ci-linux/Build/Products/Release/XcodeDemo/Resources
-          test -x build/ci-linux/Build/Products/Release/XcodeDemo/CrossSwiftUIGTK4Host
           test -f build/ci-linux/Build/Products/Release/XcodeDemo/libCrossSwiftUIGTK4.so
           swift run xcodebuild \
             -project Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj \
@@ -235,7 +234,6 @@ jobs:
             -derivedDataPath build/ci-linux \
             clean build
           test -x build/ci-linux/Build/Products/Release/DesktopUIGallery/DesktopUIGallery
-          test -x build/ci-linux/Build/Products/Release/DesktopUIGallery/CrossSwiftUIGTK4Host
           test -f build/ci-linux/Build/Products/Release/DesktopUIGallery/libCrossSwiftUIGTK4.so
 
   windows:

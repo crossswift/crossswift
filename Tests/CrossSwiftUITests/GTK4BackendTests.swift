@@ -387,7 +387,6 @@ final class GTK4BackendTests: XCTestCase {
       window.contentView = nsHosting
       XCTAssertNotNil(nsHosting.gtk4Backend, "NSHostingView must attach GTK4Backend")
       XCTAssertNotNil(nsHosting.nativeRenderer, "NSHostingView must attach NativeRenderer")
-      XCTAssertNil(nsHosting.renderer, "Legacy Renderer must not be instantiated on Linux")
       window.close()
 
       let session = UISceneSession(role: .windowApplication)
@@ -404,7 +403,6 @@ final class GTK4BackendTests: XCTestCase {
       uiWindow.makeKeyAndVisible()
       XCTAssertNotNil(uiHosting.hostingView.gtk4Backend, "_UIHostingView must attach GTK4Backend")
       XCTAssertNotNil(uiHosting.hostingView.nativeRenderer, "_UIHostingView must attach NativeRenderer")
-      XCTAssertNil(uiHosting.hostingView.renderer, "Legacy Renderer must not be instantiated on Linux")
       uiWindow.isHidden = true
     }
   }

@@ -154,7 +154,6 @@ final class ArchitectureGovernanceTests: XCTestCase {
       "SwiftUIAndroid",
       "SwiftUIHarmony",
       "CAppKitWindows",
-      "CSwiftUIWindows",
       "CSwiftUIWinUI",
       "CSwiftUIGTK4",
       "CGTK4",

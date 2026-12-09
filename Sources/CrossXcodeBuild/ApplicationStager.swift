@@ -275,22 +275,19 @@ public final class ApplicationStager {
       .deletingLastPathComponent()
       .deletingLastPathComponent()
     var gtk4SearchDirs: [URL] = []
-    if let explicit = ProcessRunner.environmentValue("CROSS_SWIFTUI_GTK4_HOST"), !explicit.isEmpty {
+    if let explicit = ProcessRunner.environmentValue("CROSS_SWIFTUI_GTK4_LIB"), !explicit.isEmpty {
       gtk4SearchDirs.append(URL(fileURLWithPath: explicit).deletingLastPathComponent())
     }
     gtk4SearchDirs.append(crossSwiftRoot.appendingPathComponent("build/gtk4-host"))
     gtk4SearchDirs.append(repoRoot.appendingPathComponent("build/gtk4-host"))
 
-    func hasBothArtifacts() -> Bool {
-      for artifact in ["CrossSwiftUIGTK4Host", "libCrossSwiftUIGTK4.so"] {
-        let found = gtk4SearchDirs.contains { fm.fileExists(atPath: $0.appendingPathComponent(artifact).path) }
-        if !found { return false }
-      }
-      return true
+    let gtk4LibName = "libCrossSwiftUIGTK4.so"
+    func hasGTK4Library() -> Bool {
+      gtk4SearchDirs.contains { fm.fileExists(atPath: $0.appendingPathComponent(gtk4LibName).path) }
     }
 
     #if os(Linux)
-      if !hasBothArtifacts() {
+      if !hasGTK4Library() {
         let candidateRoots = [crossSwiftRoot, repoRoot]
         if let buildRoot = candidateRoots.first(where: {
           fm.fileExists(atPath: $0.appendingPathComponent("scripts/build-gtk4.sh").path)
@@ -300,7 +297,7 @@ public final class ApplicationStager {
         {
           let script = buildRoot.appendingPathComponent("scripts/build-gtk4.sh")
           if !quiet {
-            ProcessRunner.writeStdoutLine("Building default GTK 4 native host (scripts/build-gtk4.sh)...")
+            ProcessRunner.writeStdoutLine("Building GTK 4 native host (scripts/build-gtk4.sh)...")
           }
           let res = try? ProcessRunner.run(
             executable: bash,
@@ -321,21 +318,14 @@ public final class ApplicationStager {
       }
     #endif
 
-    for artifact in ["CrossSwiftUIGTK4Host", "libCrossSwiftUIGTK4.so"] {
-      for dir in gtk4SearchDirs {
-        let src = dir.appendingPathComponent(artifact)
-        if fm.fileExists(atPath: src.path) {
-          let dst = destinationDir.appendingPathComponent(artifact)
-          if !fm.fileExists(atPath: dst.path) {
-            try? fm.copyItem(at: src, to: dst)
-            #if !os(Windows)
-              if artifact == "CrossSwiftUIGTK4Host" {
-                try? fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: dst.path)
-              }
-            #endif
-          }
-          break
+    for dir in gtk4SearchDirs {
+      let src = dir.appendingPathComponent(gtk4LibName)
+      if fm.fileExists(atPath: src.path) {
+        let dst = destinationDir.appendingPathComponent(gtk4LibName)
+        if !fm.fileExists(atPath: dst.path) {
+          try? fm.copyItem(at: src, to: dst)
         }
+        break
       }
     }
   }
