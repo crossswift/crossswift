@@ -83,6 +83,9 @@ public struct LayoutEngine {
     var geometryNormalized: [Int: Element] = [:]
     let text = TwoGenerationCache<TextKey, TextLayout>(generationLimit: 2048)
     let singleLineText = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
+    let textMeasure = TwoGenerationCache<TextMeasureRequest, Size>(generationLimit: 2048)
+    let controlMeasure = TwoGenerationCache<ControlMeasureRequest, Size>(generationLimit: 512)
+    let fallbackMeasurer = DeterministicLeafMeasurer()
     var timings: [String: Double] = [:]
     var passes = 0
     func reset() {
@@ -95,6 +98,9 @@ public struct LayoutEngine {
       geometryNormalized.removeAll()
       text.removeAll()
       singleLineText.removeAll()
+      textMeasure.removeAll()
+      controlMeasure.removeAll()
+      fallbackMeasurer.invalidateCaches()
     }
   }
   private let cache = Cache()
@@ -142,13 +148,48 @@ public struct LayoutEngine {
   }
   private var pass: Pass?
   public var lastTimings: [String: Double] { cache.timings }
-  public var metrics: TextMetrics { didSet { cache.reset() } }
-  public var textMeasurer: ((String, Font) -> Size)? { didSet { cache.reset() } }
-  public init(metrics: TextMetrics = .default, textMeasurer: ((String, Font) -> Size)? = nil) {
+  public var metrics: TextMetrics {
+    didSet {
+      cache.fallbackMeasurer.metrics = metrics
+      cache.reset()
+    }
+  }
+  public var textMeasurer: ((String, Font) -> Size)? {
+    didSet {
+      cache.fallbackMeasurer.singleLineTextMeasurer = textMeasurer
+      cache.reset()
+    }
+  }
+  public var leafMeasurer: (any LeafMeasurer)? {
+    didSet { cache.reset() }
+  }
+  public init(
+    metrics: TextMetrics = .default,
+    textMeasurer: ((String, Font) -> Size)? = nil,
+    leafMeasurer: (any LeafMeasurer)? = nil
+  ) {
     self.metrics = metrics
     self.textMeasurer = textMeasurer
+    self.leafMeasurer = leafMeasurer
+    cache.fallbackMeasurer.metrics = metrics
+    cache.fallbackMeasurer.singleLineTextMeasurer = textMeasurer
   }
-  package func invalidateMeasurements() { cache.reset() }
+  public func invalidateMeasurements() {
+    cache.reset()
+    leafMeasurer?.invalidateCaches()
+  }
+  /// Measures a structured text request through the active ``LeafMeasurer`` (or
+  /// deterministic fallback) backed by a 2048-entry two-generation cache.
+  public func measureText(_ request: TextMeasureRequest) -> Size {
+    measureTextCached(request, using: leafMeasurer ?? cache.fallbackMeasurer)
+  }
+  /// Measures a structured native control request through the active ``LeafMeasurer``
+  /// (or deterministic fallback) backed by a 512-entry two-generation cache.
+  public func measureControl(_ request: ControlMeasureRequest) -> Size {
+    measureControlCached(request, using: leafMeasurer ?? cache.fallbackMeasurer)
+  }
+  package var textMeasureCacheCount: Int { cache.textMeasure.count }
+  package var controlMeasureCacheCount: Int { cache.controlMeasure.count }
   public func measuredSize(of element: Element) -> Size { measure(element) }
   public func sizeThatFits(_ element: Element, proposal: ProposedViewSize) -> CGSize {
     let s = measure(element, proposal)
@@ -410,9 +451,22 @@ public struct LayoutEngine {
   private func sameSizing(_ a: NodeProps, _ b: NodeProps) -> Bool {
     a.text == b.text && sameSizingIgnoringText(a, b)
   }
+  private func sameTextRunsLayout(_ a: [NativeTextRun], _ b: [NativeTextRun]) -> Bool {
+    guard a.count == b.count else { return false }
+    for (lhs, rhs) in zip(a, b) {
+      if lhs.text != rhs.text || lhs.font != rhs.font || lhs.tracking != rhs.tracking {
+        return false
+      }
+    }
+    return true
+  }
   private func sameSizingIgnoringText(_ a: NodeProps, _ b: NodeProps) -> Bool {
-    a.font == b.font && a.lineLimit == b.lineLimit
+    a.font == b.font && a.controlSize == b.controlSize
+      && a.lineLimit == b.lineLimit
       && a.lineSpacing == b.lineSpacing && a.truncationMode == b.truncationMode
+      && a.tracking == b.tracking && sameTextRunsLayout(a.textRuns, b.textRuns)
+      && a.placeholder == b.placeholder && a.plainTextField == b.plainTextField
+      && a.secure == b.secure
       && a.frameWidth == b.frameWidth && a.frameHeight == b.frameHeight && a.minWidth == b.minWidth
       && a.minHeight == b.minHeight && a.maxWidth == b.maxWidth && a.maxHeight == b.maxHeight
       && a.idealWidth == b.idealWidth && a.idealHeight == b.idealHeight
@@ -476,6 +530,28 @@ public struct LayoutEngine {
       next.bottom = 0
     }
     return (Rect(x: minX, y: minY, width: max(0, maxX - minX), height: max(0, maxY - minY)), next)
+  }
+  private func measureTextCached(
+    _ request: TextMeasureRequest,
+    using measurer: any LeafMeasurer
+  ) -> Size {
+    if let cached = cache.textMeasure.value(forKey: request) {
+      return cached
+    }
+    let measured = measurer.measureText(request)
+    cache.textMeasure.setValue(measured, forKey: request)
+    return measured
+  }
+  private func measureControlCached(
+    _ request: ControlMeasureRequest,
+    using measurer: any LeafMeasurer
+  ) -> Size {
+    if let cached = cache.controlMeasure.value(forKey: request) {
+      return cached
+    }
+    let measured = measurer.measureControl(request)
+    cache.controlMeasure.setValue(measured, forKey: request)
+    return measured
   }
   private func textSize(_ text: String, _ font: Font?) -> Size {
     let key = TextMetricKey(text: text, font: font)
@@ -640,13 +716,30 @@ public struct LayoutEngine {
     }
     var size = Size.zero
     switch e.kind {
-    case .text, .button:
-      var textProps = p
-      if e.kind == .button, textProps.font == nil, textMeasurer != nil {
-        textProps.font = .callout
+    case .text:
+      if let leafMeasurer {
+        let request = TextMeasureRequest(props: p, maxWidth: offer.width.map { Double($0) })
+        size = measureTextCached(request, using: leafMeasurer)
+      } else {
+        size = textLayout(p, width: offer.width.map { Double($0) }).size
       }
-      size = textLayout(textProps, width: e.kind == .button ? nil : offer.width.map { Double($0) }).size
-      if e.kind == .button {
+    case .button:
+      if let leafMeasurer {
+        let request = ControlMeasureRequest(
+          kind: .button,
+          label: p.text,
+          placeholder: "",
+          font: p.font,
+          controlSize: p.controlSize,
+          maxWidth: offer.width.map { Double($0) }
+        )
+        size = measureControlCached(request, using: leafMeasurer)
+      } else {
+        var textProps = p
+        if textProps.font == nil, textMeasurer != nil {
+          textProps.font = .callout
+        }
+        size = textLayout(textProps, width: nil).size
         size.width += metrics.buttonHorizontalPadding * 2
         if textMeasurer != nil {
           size.height = max(24, size.height + 10)
@@ -655,25 +748,42 @@ public struct LayoutEngine {
         }
       }
     case .textField:
-      size = textSize(p.text.isEmpty ? " " : p.text, p.font)
-      size.width = offer.width.map { Double($0) } ?? max(80, size.width)
-      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      size.height = max(size.height + 28, 56)
-      #else
-      if textMeasurer == nil {
-        size.height = max(size.height, p.plainTextField ? 18 : 24)
-      } else if !p.plainTextField {
-        size.height = max(size.height + 8, 24)
-      }
-      #endif
-      if p.multiline {
-        let singleLineH = max(18.0, Double((p.font ?? .body).size) * 1.35)
-        let minMultilineH = singleLineH * 3 + 8
-        let naturalH = max(minMultilineH, size.height)
-        if let offeredH = offer.height, offeredH.isFinite {
-          size.height = min(Double(offeredH), naturalH)
-        } else {
-          size.height = naturalH
+      if let leafMeasurer {
+        let kind: ControlMeasureKind = p.multiline ? .textEditor : (p.secure ? .secureField : .textField)
+        let request = ControlMeasureRequest(
+          kind: kind,
+          label: p.text,
+          placeholder: p.placeholder,
+          font: p.font,
+          controlSize: p.controlSize,
+          maxWidth: offer.width.map { Double($0) },
+          isPlain: p.plainTextField
+        )
+        size = measureControlCached(request, using: leafMeasurer)
+        if p.multiline, let offeredH = offer.height, offeredH.isFinite {
+          size.height = min(Double(offeredH), size.height)
+        }
+      } else {
+        size = textSize(p.text.isEmpty ? " " : p.text, p.font)
+        size.width = offer.width.map { Double($0) } ?? max(80, size.width)
+        #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        size.height = max(size.height + 28, 56)
+        #else
+        if textMeasurer == nil {
+          size.height = max(size.height, p.plainTextField ? 18 : 24)
+        } else if !p.plainTextField {
+          size.height = max(size.height + 8, 24)
+        }
+        #endif
+        if p.multiline {
+          let singleLineH = max(18.0, Double((p.font ?? .body).size) * 1.35)
+          let minMultilineH = singleLineH * 3 + 8
+          let naturalH = max(minMultilineH, size.height)
+          if let offeredH = offer.height, offeredH.isFinite {
+            size.height = min(Double(offeredH), naturalH)
+          } else {
+            size.height = naturalH
+          }
         }
       }
     case .image:
@@ -1204,7 +1314,12 @@ public struct LayoutEngine {
     }
     defer { GeometryContext.current = namedOrigins }
     switch e.kind {
-    case .text: e.props.renderedText = textLayout(e.props, width: rect.width).text
+    case .text:
+      if leafMeasurer != nil {
+        e.props.renderedText = e.props.text
+      } else {
+        e.props.renderedText = textLayout(e.props, width: rect.width).text
+      }
     case .frame:
       if !e.children.isEmpty {
         let child = e.children[0]
@@ -1753,7 +1868,11 @@ public struct LayoutEngine {
     element.hasOverflow = previous.hasOverflow
     element.layoutContext = previous.layoutContext
     if element.kind == .text && element.props.text != previous.props.text {
-      element.props.renderedText = textLayout(element.props, width: previous.frame.width).text
+      if leafMeasurer != nil {
+        element.props.renderedText = element.props.text
+      } else {
+        element.props.renderedText = textLayout(element.props, width: previous.frame.width).text
+      }
     } else {
       element.props.renderedText = previous.props.renderedText
     }

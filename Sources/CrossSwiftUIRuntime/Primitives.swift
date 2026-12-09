@@ -348,6 +348,7 @@ extension Button: _PrimitiveView {
       props.foreground = Color.red._resolvePrimaryColor(in: EnvironmentValues.current)
     }
     props.text = resolvedTitle
+    props.controlSize = EnvironmentValues.current.controlSize
     return Element(kind: .button, props: props, action: action)
     #endif
   }

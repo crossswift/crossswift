@@ -177,6 +177,7 @@ public struct TextField: View, _PrimitiveView {
     p.secure = secure
     p.plainTextField = env.plainTextFieldStyle
     p.font = env.font
+    p.controlSize = env.controlSize
     p.fillWidth = true
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }

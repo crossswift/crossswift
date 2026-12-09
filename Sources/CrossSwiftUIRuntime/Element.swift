@@ -244,6 +244,7 @@ public struct NodeProps: Equatable {
   public var accessibilityIdentifier = ""
 
   public var font: Font? = nil
+  public var controlSize: ControlSize = .regular
   public var lineLimit: Int? = nil
   public var lineSpacing: Double = 0
   public var minWidth: Double? = nil

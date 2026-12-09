@@ -88,6 +88,8 @@ import Foundation
   public private(set) var lastTimings: [String: Double] = [:]
   /// Optional performance collector; incurs no measurement work when `nil`.
   public var perfMonitor: PerfMonitor?
+  /// Unified Layer 3 root-coordinate pointer and gesture arbiter.
+  public let pointerArbiter = PointerGestureArbiter()
 
   public init(
     backend: any RenderBackend,
@@ -183,6 +185,7 @@ import Foundation
         lastCommands = []
       }
     }
+    pointerArbiter.reset(in: tree)
     mounted = nil
     normalized = nil
     tree = nil
@@ -208,6 +211,23 @@ import Foundation
     lp.config.onEnded()
     lp.config.onPressingChanged?(false)
     return true
+  }
+
+  /// Dispatches a raw root-content-relative pointer event through ``pointerArbiter``
+  /// inside a synchronous render transaction.
+  @discardableResult
+  public func dispatchPointer(_ event: PointerEvent) -> Bool {
+    transactionDepth += 1
+    defer { finishTransaction() }
+    return pointerArbiter.handle(event, in: tree)
+  }
+
+  /// Evaluates any pending long-press in ``pointerArbiter`` against `now` (or `clock()`).
+  @discardableResult
+  public func checkPointerLongPressTimeout(at now: TimeInterval? = nil) -> Bool {
+    transactionDepth += 1
+    defer { finishTransaction() }
+    return pointerArbiter.checkLongPressTimeout(at: now ?? clock(), in: tree)
   }
 
   /// Builds and mounts the initial tree.
