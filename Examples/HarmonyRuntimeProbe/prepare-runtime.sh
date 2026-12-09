@@ -62,7 +62,7 @@ while IFS= read -r -d '' source; do runtime_sources+=("$source"); done \
 compile SwiftUIRuntime SwiftUIRuntime -package-name CrossSwiftUI "${runtime_sources[@]}"
 
 if [[ "$probe_only" == 1 ]]; then
-  compile HarmonyRuntimeProbe Probe -I "$nativeapi_headers" \
+  compile HarmonyRuntimeProbe Probe -package-name CrossSwiftUI -I "$nativeapi_headers" \
     entry/src/main/cpp/{Probe,HarmonyBackend,GalleryHostStub}.swift
 else
   compile SwiftUI SwiftUI ../../Sources/SwiftUI/SwiftUI.swift

@@ -1061,6 +1061,26 @@ struct GalleryElement {
       })
       .onFocus(() => this.action(8))
       .onBlur(() => this.action(9))
+    } else if (this.model.snapshot.kind === 'dragArea') {
+      // Transparent hit region over the content: cursor drags (crop frame,
+      // marquee, canvas move) need a pointer stream, not a tap. Points are sent
+      // in root space like the Android host does, so the same DragGesture code
+      // sees the same coordinates on both platforms.
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.content()
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
+      .onTouch((event: TouchEvent) => {
+        if (event.touches.length === 0) return;
+        const touch = event.touches[0];
+        const pointX = this.model.snapshot.x + touch.x;
+        const pointY = this.model.snapshot.y + touch.y;
+        const phase = event.type === TouchType.Down ? 2
+          : (event.type === TouchType.Up || event.type === TouchType.Cancel) ? 3 : 1;
+        this.emitEvent(this.model.snapshot.id, 19, `${phase}|${pointX}|${pointY}`);
+      })
     } else {
       this.content()
     }

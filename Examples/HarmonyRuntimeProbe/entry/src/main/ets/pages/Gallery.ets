@@ -859,6 +859,27 @@ struct GalleryElement {
       })
       .onFocus(() => this.action(8))
       .onBlur(() => this.action(9))
+    } else if (this.model.snapshot.kind === 'dragArea') {
+      // Pointer region: crop/marquee/move need drag phases, not a tap. Points go
+      // up in root space ("phase|x|y") so the same DragGesture code sees the
+      // same coordinates it would see on Android.
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.content()
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
+      .onTouch((event: TouchEvent) => {
+        if (event.touches.length === 0) return;
+        const touch = event.touches[0];
+        const pointX = this.model.snapshot.x + touch.x;
+        const pointY = this.model.snapshot.y + touch.y;
+        const phase = event.type === TouchType.Down ? 2
+          : (event.type === TouchType.Up || event.type === TouchType.Cancel) ? 3 : 1;
+        hilog.info(0x0000, 'SwiftRuntimeProbe', 'dragArea id=%{public}d phase=%{public}d x=%{public}f y=%{public}f',
+          this.model.snapshot.id, phase, pointX, pointY);
+        swiftProbe.galleryEvent(this.model.snapshot.id, 19, `${phase}|${pointX}|${pointY}`);
+      })
     } else {
       this.content()
     }

@@ -170,6 +170,237 @@ private struct CanvasSliceView: View {
   }
 }
 
+// MARK: - Component gate
+//
+// The panel migrations proved data plumbing, not component fidelity. The four
+// structures below are what every PhotoCraft editor screen needs: a horizontal
+// dock inside a vertical page, a panel layered over the native canvas, a
+// two-column parameter grid in a scroll view, and a slider row with a value
+// label and a reset control. Each case prints its own state, so `uitest
+// dumpLayout` can verify behaviour and not only geometry.
+
+private let gateSurface = Color(red: 0.96, green: 0.96, blue: 0.97)
+private let gateTile = Color(red: 0.90, green: 0.90, blue: 0.92)
+private let gateInk = Color(red: 0.11, green: 0.11, blue: 0.12)
+private let gateScrim = Color(red: 0.15, green: 0.15, blue: 0.18)
+private let gateAccent = Color(red: 0.12, green: 0.45, blue: 0.90)
+private let gateOnAccent = Color(red: 1.0, green: 1.0, blue: 1.0)
+
+private struct GateSliderRow: View {
+  let title: String
+  @Binding var value: Double
+  let defaultValue: Double
+
+  var body: some View {
+    HStack(spacing: 8) {
+      Text(title)
+        .font(.system(size: 12))
+        .frame(width: 44)
+      Slider(value: $value, in: 0...100, step: 1)
+      Text("\(Int(value))")
+        .font(.system(size: 12))
+        .frame(width: 32)
+      Button("还原") { value = defaultValue }
+    }
+    .frame(height: 40)
+  }
+}
+
+private struct ComponentGateView: View {
+  @State private var dockIndex = -1
+  @State private var gridIndex = -1
+  @State private var slider = 50.0
+  @State private var overlayTaps = 0
+  @State private var pageTaps = 0
+  @State private var dragX = 0.0
+
+  private var gridRows: [[Int]] { [[0, 1], [2, 3], [4, 5], [6, 7], [8, 9]] }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      VStack(spacing: 2) {
+        Text("组件闸门").font(.system(size: 13))
+        Text("dock \(dockIndex) · grid \(gridIndex) · slider \(Int(slider)) · overlay \(overlayTaps) · page \(pageTaps) · drag \(Int(dragX))")
+          .font(.system(size: 11))
+      }
+      .frame(height: 36)
+
+      ScrollView {
+        VStack(spacing: 10) {
+          dock
+          canvasWithOverlay
+          dragPad
+          parameterPanel
+          pageFiller
+        }
+        .padding(8)
+      }
+
+      bottomBar
+    }
+  }
+
+  /// Case A: a horizontal scroll view (the dock) inside the vertical page
+  /// scroll. Ten tiles, each one its own tap target at the product size.
+  private func dockTile(_ index: Int) -> some View {
+    let selected = index == dockIndex
+    let fill = selected ? gateAccent : gateTile
+    let ink = selected ? gateOnAccent : gateInk
+    return Button(action: { dockIndex = index }) {
+      ZStack {
+        RoundedRectangle(cornerRadius: 10).fill(fill)
+        Text("\(index)").font(.system(size: 12)).foregroundColor(ink)
+      }
+      .frame(width: 46, height: 54)
+    }
+  }
+
+  private var dock: some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 6) {
+        ForEach(Array(0..<10), id: \.self) { index in
+          self.dockTile(index)
+        }
+      }
+      .padding(6)
+    }
+    .frame(height: 66)
+  }
+
+  /// Case B: the engine canvas as a `nativeSurface` node, with a panel layered
+  /// above it. The tap counter proves the overlay sits on top and still takes
+  /// pointer input while the surface below owns the pixels.
+  private var canvasWithOverlay: some View {
+    ZStack {
+      Color.clear
+        .frame(height: 170)
+        ._semanticNativeSurface(token: 2, active: true, revision: 0)
+      VStack(spacing: 6) {
+        Text("覆盖层 overlay \(overlayTaps)")
+          .font(.system(size: 12))
+          .foregroundColor(.white)
+        Button("层上按钮") { overlayTaps += 1 }
+      }
+      .padding(10)
+      .background(RoundedRectangle(cornerRadius: 10).fill(gateScrim))
+    }
+    .frame(height: 170)
+  }
+
+  /// Case E: a DragGesture region. Harmony renders it as a `dragArea` and
+  /// streams pointer phases; the readout is the gesture's own translation, so a
+  /// tap-shaped event or a missing pointer stream shows up as a stale number.
+  private var dragPad: some View {
+    ZStack {
+      RoundedRectangle(cornerRadius: 12).fill(gateScrim)
+      Text("拖拽 drag \(Int(dragX))")
+        .font(.system(size: 12))
+        .foregroundColor(.white)
+    }
+    .frame(height: 90)
+    .gesture(
+      DragGesture(minimumDistance: 2)
+        .onChanged { value in dragX = value.translation.width }
+    )
+  }
+
+  private func gridTile(_ item: Int) -> some View {
+    let selected = gridIndex == item
+    let fill = selected ? gateAccent : gateTile
+    let ink = selected ? gateOnAccent : gateInk
+    let title = selected ? "✓ 瓦片 \(item)" : "瓦片 \(item)"
+    return Button(action: {
+      gridIndex = item
+      pageTaps += 1
+    }) {
+      ZStack {
+        RoundedRectangle(cornerRadius: 8).fill(fill)
+        Text(title).font(.system(size: 12)).foregroundColor(ink)
+      }
+      .frame(width: 150, height: 40)
+    }
+  }
+
+  /// Case C and D: the parameter surface — a two-column tile grid inside the
+  /// vertical scroll, then slider rows with a numeric label and a reset.
+  private var parameterPanel: some View {
+    ScrollView {
+      VStack(spacing: 8) {
+        ForEach(Array(gridRows.indices), id: \.self) { row in
+          HStack(spacing: 8) {
+            ForEach(Array(gridRows[row].indices), id: \.self) { column in
+              self.gridTile(gridRows[row][column])
+            }
+          }
+        }
+        GateSliderRow(title: "亮度", value: $slider, defaultValue: 50)
+        GateSliderRow(title: "对比度", value: $slider, defaultValue: 50)
+        GateSliderRow(title: "曝光", value: $slider, defaultValue: 50)
+        filler
+      }
+      .padding(8)
+    }
+    .frame(height: 220)
+    .background(gateSurface)
+  }
+
+  /// Content that makes the page taller than the screen, so the nested-scroll
+  /// case is a real one: the page must scroll while a horizontal dock and a
+  /// vertical panel scroll independently inside it.
+  private var filler: some View {
+    VStack(spacing: 8) {
+      ForEach(Array(0..<5), id: \.self) { index in
+        Text("填充 \(index)")
+          .font(.system(size: 12))
+          .frame(height: 56)
+      }
+    }
+  }
+
+  private var pageFiller: some View {
+    VStack(spacing: 8) {
+      ForEach(Array(0..<6), id: \.self) { index in
+        ZStack {
+          RoundedRectangle(cornerRadius: 10).fill(gateSurface)
+          Text("页面 \(index)").font(.system(size: 12))
+        }
+        .frame(height: 70)
+      }
+    }
+  }
+
+  private var bottomBar: some View {
+    HStack(spacing: 10) {
+      Button("✕") { pageTaps += 1 }
+        .frame(width: 44, height: 44)
+      Button("光效") { pageTaps += 1 }
+      Button("色彩") { pageTaps += 1 }
+      Button("细节") { pageTaps += 1 }
+      Button("✓") { pageTaps += 1 }
+        .frame(width: 44, height: 44)
+    }
+    .frame(height: 56)
+    .background(gateSurface)
+  }
+}
+
+/// The probe root: the canvas slice, with a door into the component gate so a
+/// run can switch between "does the pipeline work" and "do the components hold".
+private struct ProbeRootView: View {
+  @State private var showGate = false
+
+  var body: some View {
+    VStack(spacing: 0) {
+      if showGate {
+        ComponentGateView()
+      } else {
+        Button("组件闸门") { showGate = true }
+        CanvasSliceView()
+      }
+    }
+  }
+}
+
 @MainActor
 private var gallery: Renderer?
 
@@ -179,7 +410,7 @@ public func swiftMountGallery(_ context: UnsafeMutableRawPointer, _ update: Harm
   let backend = HarmonyBackend(context: context, update: update, pixelsPerPoint: pixelsPerPoint)
   let renderer = Renderer(
     backend: backend,
-    root: AnyView(CanvasSliceView()),
+    root: AnyView(ProbeRootView()),
     size: Size(width: width, height: height),
     layoutEngine: LayoutEngine(textMeasurer: backend.measureText))
   gallery = renderer
@@ -195,13 +426,43 @@ public func swiftResizeGallery(_ width: Double, _ height: Double) {
 public func swiftGalleryEvent(_ id: Int, _ event: Int32, _ text: UnsafePointer<CChar>?) {
   guard let gallery else { return }
   let nodeID = NodeID(rawValue: id)
+  let payload = text.map(String.init(cString:)) ?? ""
+  // Mirrors the event map the generated product host installs. The stub used
+  // to read every event 11 as a tap; ArkUI sends a slider's value that way, so
+  // a slider drag did nothing here while the product host handled it. Keep the
+  // two maps identical or the probe verifies the wrong thing.
   switch event {
   case 1: gallery.performTap(nodeID)
   case 2, 3: gallery.interact(nodeID, .hover(event == 2))
   case 4, 5: gallery.interact(nodeID, .pressed(event == 4))
+  case 7: gallery.input(id: nodeID, event: 7, text: payload)
+  case 8, 9: gallery.interact(nodeID, .focus(event == 8))
+  case 10: gallery.performBoolInput(nodeID, value: payload == "1" || payload == "true")
   case 11:
-    // ArkUI's GalleryElement sends tap as event 11 with a JSON point payload.
-    gallery.performTap(nodeID)
+    // ArkUI sends a slider's value as a number and a button tap as a JSON point
+    // payload. Both arrive as event 11 here, so decide by the payload shape.
+    if let value = Double(payload) {
+      gallery.performDoubleInput(nodeID, value: value, ended: true)
+    } else {
+      gallery.performTap(nodeID)
+    }
+  case 12:
+    if let index = Int(payload) { gallery.performIntInput(nodeID, value: index) }
+  case 13:
+    if let delta = Int(payload) { gallery.performStepInput(nodeID, delta: delta) }
+  case 14: gallery.performBackInput(nodeID)
+  case 15: gallery.dismissActivePresentation()
+  case 16: _ = gallery.input(id: nodeID, event: 6, value: 13)
+  case 17:
+    if let code = Int(payload) { _ = gallery.input(id: nodeID, event: 6, value: code) }
+  case 19:
+    // Pointer stream from a drag region: "phase|x|y" in root points.
+    let parts = payload.split(separator: "|")
+    if parts.count == 3, let phase = Int(parts[0]),
+      let px = Double(parts[1]), let py = Double(parts[2])
+    {
+      _ = gallery.input(id: nodeID, event: phase, point: CGPoint(x: px, y: py))
+    }
   default: break
   }
 }

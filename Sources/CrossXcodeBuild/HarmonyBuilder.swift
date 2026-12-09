@@ -321,6 +321,14 @@ public enum HarmonyBuilder {
           }
         case 18:
           _ = _harmonySessions[sid]?.backend.tickAnimation()
+        case 19:
+          // Pointer stream for a drag region: "phase|x|y" in root points.
+          let parts = payload.split(separator: "|")
+          if parts.count == 3, let phase = Int(parts[0]),
+            let px = Double(parts[1]), let py = Double(parts[2])
+          {
+            _ = renderer.input(id: nodeID, event: phase, point: CGPoint(x: px, y: py))
+          }
         default: break
         }
       }
@@ -491,6 +499,14 @@ public enum HarmonyBuilder {
         }
       case 18:
         _ = _harmonyAppBackend?.tickAnimation()
+      case 19:
+        // Pointer stream for a drag region: "phase|x|y" in root points.
+        let parts = payload.split(separator: "|")
+        if parts.count == 3, let phase = Int(parts[0]),
+          let px = Double(parts[1]), let py = Double(parts[2])
+        {
+          _ = renderer.input(id: nodeID, event: phase, point: CGPoint(x: px, y: py))
+        }
       default: break
       }
     }
