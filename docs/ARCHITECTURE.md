@@ -32,8 +32,9 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `BundleResourceLoader`). Imports no `NativeAPI`, AppKit, browser, or Android
   APIs.
 - `CrossSwiftUI`: desktop (`NativeAPI`) integration for **Windows and Linux** —
-  `WinUIBackend` (sole Windows backend over `NativeRenderer` / `CSwiftUIWinUI`),
-  `GTK4Backend` (sole Linux backend over `NativeRenderer` / `CSwiftUIGTK4`),
+  the unified pure-Swift `NativeAPIViewBackend` (sole desktop backend over
+  `NativeRenderer(usesEngineLayout: true)`, `NativeAPILeafMeasurer`, and
+  `AnchoredPopupBridge` with zero separate C++ desktop hosts),
   the multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`
   (`.menu` and `.window`) / `Scene.commands` runner (`runApp`), native window
   dark/light chrome synchronization, and `CrossAppKit` + `CrossUIKit` hosting
@@ -44,11 +45,6 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `Color`/`Font`/`Image`/`EdgeInsets` ↔ `NSColor`/`UIColor`, `NSFont`/`UIFont`,
   `NSImage`/`UIImage`, `UIEdgeInsets`/`NSDirectionalEdgeInsets` conversions and
   `CombineBridge` `Published`/`ObservableObjectPublisher` bridging).
-- `CSwiftUIWinUI` + `WinUIHost`: C ABI loader and C++/WinRT pure-native **WinUI 3**
-  XAML Islands host (`CrossSwiftUIWinUI.dll`), built via `scripts/build-winui3.ps1`
-  and dynamically loaded alongside the executable or from `build/winui3-host/Release`.
-- `CSwiftUIGTK4` + `GTK4Host`: C ABI loader and C++ pure-native **GTK 4**
-  host (`libCrossSwiftUIGTK4.so`), built via `scripts/build-gtk4.sh`.
 - `CrossAppKit` + `AppKit` + `CAppKitWindows`: cross-platform AppKit views,
   controls, windows/panels, menus, status items, TextKit 1/2, pasteboard,
   workspace (`/proc` and `xdg-open` on Linux, Shell/Win32 on Windows),
@@ -146,42 +142,36 @@ Removing a node disposes its subtree. Actions are looked up by retained
 `NodeID`, so a native callback never invokes a stale body closure. Reentrant
 writes are coalesced into at most eight follow-up render passes.
 
-## Windows backend (WinUI 3)
+## Desktop backend (Windows and Linux via NativeAPI)
 
-`WinUIBackend` (in `CrossSwiftUI`, backed by `CSwiftUIWinUI` and `Sources/WinUIHost`)
-is the sole SwiftUI rendering backend on Windows. It hosts a WinUI 3
-`DesktopWindowXamlSource` (XAML Island) inside `NativeAPI`'s window/view HWND and
-drives a retained tree of pure-native WinUI 3 controls (`TextBlock`, `Button`,
-`TextBox`, `PasswordBox`, `ToggleSwitch`, `Slider`, `ComboBox`, `ScrollViewer`,
-`ItemsRepeater`, `Border`, `Grid`, `StackPanel`, `Canvas`, `Path`, `Image`,
-`Flyout`/`Popup`) through `NativeRenderer` and `NativeTreeSession`.
+`NativeAPIViewBackend` (in `Sources/CrossSwiftUI/Desktop/NativeAPIViewBackend.swift`)
+is the sole SwiftUI rendering backend on both Windows and Linux. It drives
+`NativeAPI` views directly from Swift with no separate C++ host DLL/SO, paired
+with `NativeRenderer(usesEngineLayout: true)` and `NativeTreeSession`:
 
-- Scrolling, inertia, animations, and rounded clipping run natively on Windows'
-  DirectComposition thread.
-- `LazyVStack`, `LazyHStack`, `LazyVGrid`, and `LazyHGrid` bind visible rows
-  through WinUI 3 `ItemsRepeater` with `O(viewport)` native control recycling.
-- `CrossSwiftUIWinUI.dll` (and `Microsoft.WindowsAppRuntime.Bootstrap.dll`) are
-  discovered automatically next to the executable, in parent `build/winui3-host/Release`,
-  or via `CROSS_SWIFTUI_WINUI_DLL`, and `CrossXcodeBuild` automatically builds and
-  stages them.
-- `App.main` configures Per-Monitor V2 DPI awareness before window creation;
-  embedders call `WinUIBackend.prepareApplication()` and
-  `WinUIBackend.setApplicationIdentifier(_:)`. Offscreen `NSImage`/`UIImage` PNG
-  rasterization for tray icons and `UIGraphicsImageRenderer` lives in
-  `CAppKitWindows`.
-
-## Linux backend (GTK 4 default)
-
-`GTK4Backend` (in `CrossSwiftUI`, backed by `CSwiftUIGTK4` and `Sources/GTK4Host`)
-is the default SwiftUI backend on Linux. It drives pure-native GTK 4 widgets
-(`GtkLabel`, `GtkButton`, `GtkEntry`, `GtkTextView`, `GtkSwitch`, `GtkScale`,
-`GtkDropDown`, `GtkScrolledWindow`, `GtkListView` with `GtkSignalListItemFactory`
-`O(viewport)` recycling, `GtkPopover`, CSS styling, and GSK/Cairo vector drawing)
-through `NativeRenderer` and `NativeTreeSession`.
-
-`GTK4Loader.c` loads `libCrossSwiftUIGTK4.so` in-process and mounts the GTK 4
-widget tree directly into `NativeAPI.Window`. See [DIVERGENCES.md](DIVERGENCES.md)
-for platform limits.
+- **Single shared layout engine + batch placement**: `LayoutEngine` computes
+  proposals and frames using `NativeAPILeafMeasurer` (backed by
+  `NativeAPI.View.measureText` and native control `intrinsicSize` with a bounded
+  `TwoGenerationCache`), then commits absolute frames in a single batch via
+  `NativeAPI.View.setFrames([ViewFrameUpdate])`.
+- **Native view & control data plane**: maps `NativeNodeKind` directly to
+  `NativeAPI` `View`, `Label` (including rich `TextRun` arrays), `Button`,
+  `TextField`, `ImageView`, `Toggle`, `Checkbox`, `Slider`, `Picker`,
+  `ProgressBar`, `ScrollView` (explicit `setContentSize` + lazy
+  `setScrolledHandler`), `VirtualList` (pull-based `O(viewport)` slot recycling
+  via `setBindSlotHandler`/`setRecycleSlotHandler`/`setTeardownSlotHandler`),
+  and `CanvasView` (vector paths and linear/radial/angular gradients).
+- **Root-relative input & anchored popups**: raw pointer and keyboard events are
+  subscribed lazily on the root host view (and active popup content views) in
+  root-content-relative logical coordinates; anchored popups use
+  `AnchoredPopupBridge` (`NativeAPI.Window.clientToScreen`,
+  `PositioningStrategy.computeAnchoredPopupLayout`, and
+  `Window.setLightDismiss(true)`).
+- **App initialization & offscreen helpers**: `NativeAPIViewBackend.prepareApplication()`
+  and `NativeAPIViewBackend.setApplicationIdentifier(_:)` configure DPI awareness
+  and Windows AppUserModelID; offscreen `NSImage`/`UIImage` PNG rasterization
+  for tray icons and `UIGraphicsImageRenderer` lives in `CAppKitWindows`.
+  See [DIVERGENCES.md](DIVERGENCES.md) for platform limits.
 
 ## State, layout and testing
 
@@ -223,7 +213,7 @@ multi-window state isolation, environment scope, observation, controls/container
 machine-enforced architectural invariants (`ArchitectureGovernanceTests`:
 catalog/manifest lockstep, import boundaries, bilingual doc parity, Windows-safe
 directory/environment rules, and `swift-corelibs-xctest` `@MainActor` test
-discipline), `CrossSwiftUITests` (WinUI 3 & GTK 4 pure-native backends),
+discipline), `CrossSwiftUITests` (unified desktop `NativeAPIViewBackend`),
 non-macOS framework shims (`CrossShimsTests`), and
 [`COMPAT.md`](COMPAT.md) symbol verification (`COMPATTests`). `Counter --smoke`
 opens a real window and exits after three seconds to exercise the native

@@ -707,11 +707,8 @@ open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
     }
   }
 
-  #if os(Windows)
-    internal private(set) var winuiBackend: WinUIBackend?
-    public private(set) var nativeRenderer: NativeRenderer?
-  #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-    internal private(set) var gtk4Backend: GTK4Backend?
+  #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+    internal private(set) var nativeAPIBackend: NativeAPIViewBackend?
     public private(set) var nativeRenderer: NativeRenderer?
   #endif
   private var isFlushingLayout = false
@@ -780,9 +777,9 @@ open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
           let sz = CrossSwiftUIRuntime.Size(width: Double(bounds.width), height: Double(bounds.height))
           nativeRenderer.resize(to: sz)
           #if os(Windows)
-            winuiBackend?.syncSize()
+            nativeAPIBackend?.syncSize()
           #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-            gtk4Backend?.resize(width: sz.width, height: sz.height)
+            nativeAPIBackend?.resize(width: sz.width, height: sz.height)
           #endif
         }
         if nativeRenderer.isRenderingNow { return }
@@ -803,34 +800,18 @@ open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
 
   private func syncAppearanceAndBackground() {
     let isDark = traitCollection.userInterfaceStyle == .dark
-    #if os(Windows)
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       let bgUIColor = backgroundColor ?? window?.backgroundColor ?? .systemBackground
       let bg = bgUIColor.resolved(for: traitCollection)
-      if let winuiBackend {
-        winuiBackend.environmentTransform = { env in
+      if let nativeAPIBackend {
+        nativeAPIBackend.environmentTransform = { env in
           env.colorScheme = isDark ? .dark : .light
         }
-        winuiBackend.setColorScheme(isDark ? .dark : .light)
+        nativeAPIBackend.setColorScheme(isDark ? .dark : .light)
         if !isOpaque || bg.a < 0.05 {
-          winuiBackend.setBackgroundColor(nil)
+          nativeAPIBackend.setBackgroundColor(nil)
         } else {
-          winuiBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
-            red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
-          ))
-        }
-      }
-    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      if let gtk4Backend {
-        gtk4Backend.environmentTransform = { env in
-          env.colorScheme = isDark ? .dark : .light
-        }
-        gtk4Backend.setColorScheme(isDark ? .dark : .light)
-        let bgUIColor = backgroundColor ?? window?.backgroundColor ?? .systemBackground
-        let bg = bgUIColor.resolved(for: traitCollection)
-        if !isOpaque || bg.a < 0.05 {
-          gtk4Backend.setBackgroundColor(nil)
-        } else {
-          gtk4Backend.setBackgroundColor(CrossSwiftUIRuntime.Color(
+          nativeAPIBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
@@ -868,48 +849,39 @@ open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
       } else {
         return
       }
-      WinUIBackend.prepareApplication()
-      guard let createdWinUI = WinUIBackend(
-        view: targetView,
-        window: nativeWin,
-        isWindowContent: isWindowRootHost
-      ) else {
-        fatalError(
-          "WinUI 3 backend failed to initialize: \(WinUIBackend.lastError). "
-            + "Run scripts/build-winui3.ps1 and ensure Windows App Runtime is installed."
-        )
-      }
-      self.winuiBackend = createdWinUI
+      NativeAPIViewBackend.prepareApplication()
+      let createdBackend = NativeAPIViewBackend(view: targetView, window: nativeWin)
+      self.nativeAPIBackend = createdBackend
       syncAppearanceAndBackground()
       ActiveUIHostingContext.currentHostingView = self
       let createdNative = NativeRenderer(
-        backend: createdWinUI,
-        root: AnyView(UIHostingScopeView(host: self, content: rootView))
+        backend: createdBackend,
+        root: AnyView(UIHostingScopeView(host: self, content: rootView)),
+        usesEngineLayout: true
       )
       self.nativeRenderer = createdNative
+      createdBackend.onResize = { [weak createdNative] newSize in
+        createdNative?.resize(to: newSize)
+      }
       createdNative.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
-      createdWinUI.syncSize()
+      createdBackend.syncSize()
       ActiveUIHostingContext.currentHostingView = nil
       return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      guard let createdGTK4 = GTK4Backend(
-        window: nativeWin,
-        title: win.rootViewController?.title ?? "",
-        size: CrossSwiftUIRuntime.Size(width: w, height: h),
-        frameless: false
-      ) else {
+      guard let createdBackend = NativeAPIViewBackend(window: nativeWin) else {
         return
       }
-      self.gtk4Backend = createdGTK4
+      self.nativeAPIBackend = createdBackend
       syncAppearanceAndBackground()
       ActiveUIHostingContext.currentHostingView = self
       let createdNative = NativeRenderer(
-        backend: createdGTK4,
-        root: AnyView(UIHostingScopeView(host: self, content: rootView))
+        backend: createdBackend,
+        root: AnyView(UIHostingScopeView(host: self, content: rootView)),
+        usesEngineLayout: true
       )
       self.nativeRenderer = createdNative
-      createdGTK4.onResize = { [weak self, weak createdNative] newSize in
+      createdBackend.onResize = { [weak self, weak createdNative] newSize in
         guard let self, let createdNative else { return }
         if isWindowRootHost {
           self.frame = CGRect(x: 0, y: 0, width: newSize.width, height: newSize.height)
@@ -936,14 +908,10 @@ open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
   }
 
   private func teardownRenderer() {
-    #if os(Windows)
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       nativeRenderer?.unmount()
       nativeRenderer = nil
-      winuiBackend = nil
-    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      nativeRenderer?.unmount()
-      nativeRenderer = nil
-      gtk4Backend = nil
+      nativeAPIBackend = nil
     #endif
     ActiveUIHostingContext.removeAllMounts(for: self)
   }

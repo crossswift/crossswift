@@ -6,18 +6,18 @@ English | [简体中文](./DIVERGENCES-ZH.md)
 
 ## Platforms and controls
 
-On Windows, `CrossSwiftUI` (`WinUIBackend` + `Sources/WinUIHost`) renders
-exclusively with pure-native **WinUI 3** XAML Islands (`DesktopWindowXamlSource`)
-backed by `NativeRenderer` / `NativeTreeSession`: native `TextBlock`, `Button`,
-`TextBox`, `PasswordBox`, `ToggleSwitch`, `Slider`, `ComboBox`, `ScrollViewer`,
-`ItemsRepeater` virtualization, and DirectComposition-accelerated scrolling,
-clipping, and animations. Borderless windows and floating AppKit panels
-(`CrossAppKit.NSPanel`) host WinUI 3 XAML Islands directly.
-
-On Linux, `CrossSwiftUI` renders exclusively with pure-native **GTK 4**
-(`GTK4Backend` + `Sources/GTK4Host`), providing native GTK 4 widgets, CSS
-theming, GSK/Cairo vector drawing, and `GtkListView` recycling. Window chrome
-follows light and dark appearances on both Windows and Linux.
+On Windows and Linux, `CrossSwiftUI` renders through the unified pure-Swift
+`NativeAPIViewBackend` over `NativeAPI`, backed by `NativeRenderer(usesEngineLayout: true)`,
+`NativeTreeSession`, `NativeAPILeafMeasurer`, and `AnchoredPopupBridge`. All
+desktop widgets (`Label` with `TextRun` rich text, `Button`, `TextField`,
+`ImageView`, `Toggle`, `Checkbox`, `Slider`, `Picker`, `ProgressBar`,
+`ScrollView`, `VirtualList` `O(viewport)` slot recycling, and `CanvasView`
+paths/gradients) are created and batch-positioned (`View.setFrames`) through
+`NativeAPI`'s platform backends (Win32/WinUI 3 on Windows; GTK 4 on Linux) with
+no separate C++ desktop host binaries. Borderless windows, floating AppKit
+panels (`CrossAppKit.NSPanel`), and anchored popups host `NativeAPIViewBackend`
+directly, and window chrome follows light and dark appearances on both Windows
+and Linux.
 
 On macOS, applications compile directly against Apple's native `SwiftUI` and
 `AppKit` SDKs; `CrossSwiftUIRuntime`, `CrossAppKit`, `CrossUIKit`, and

@@ -179,7 +179,7 @@ jobs:
           test -f build/ci-harmony/Build/Products/Release/XcodeDemo/entry/src/main/ets/pages/Index.ets
 
   linux:
-    name: build and smoke (Linux, GTK 4)
+    name: build and smoke (Linux)
     runs-on: ubuntu-latest
     container: swift:6.4.2-noble
     timeout-minutes: 30
@@ -201,24 +201,21 @@ jobs:
         working-directory: nativeapi
         run: git submodule update --init core
 
-      - name: Install GTK 4, NativeAPI deps and Xvfb
+      - name: Install NativeAPI GTK 4 deps and Xvfb
         run: |
           apt-get update
           apt-get install -y --no-install-recommends \
-            build-essential cmake pkg-config libgtk-4-dev libsqlite3-dev libx11-dev libxi-dev xvfb dbus
-
-      - name: Build GTK 4 native host
-        run: ./scripts/build-gtk4.sh
+            build-essential pkg-config libgtk-4-dev libsqlite3-dev libx11-dev libxi-dev xvfb dbus
 
       - name: Build
         run: swift build
 
-      - name: Test (GTK 4 default)
+      - name: Test
         env:
           GSK_RENDERER: cairo
         run: dbus-run-session -- xvfb-run -a swift test
 
-      - name: Smoke test under Xvfb (GTK 4 default)
+      - name: Smoke test under Xvfb
         env:
           GSK_RENDERER: cairo
         run: |
@@ -236,7 +233,6 @@ jobs:
             clean build
           test -x build/ci-linux/Build/Products/Release/XcodeDemo/XcodeDemo
           test -d build/ci-linux/Build/Products/Release/XcodeDemo/Resources
-          test -f build/ci-linux/Build/Products/Release/XcodeDemo/libCrossSwiftUIGTK4.so
           swift run crossxcodebuild \
             -project Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj \
             -scheme DesktopUIGallery \
@@ -244,10 +240,9 @@ jobs:
             -derivedDataPath build/ci-linux \
             clean build
           test -x build/ci-linux/Build/Products/Release/DesktopUIGallery/DesktopUIGallery
-          test -f build/ci-linux/Build/Products/Release/DesktopUIGallery/libCrossSwiftUIGTK4.so
 
   windows:
-    name: build and test (Windows, WinUI 3)
+    name: build and test (Windows)
     runs-on: windows-latest
     timeout-minutes: 30
     defaults:
@@ -293,13 +288,6 @@ jobs:
       - name: Show Swift version
         run: swift --version
 
-      - name: Build WinUI 3 native host
-        run: |
-          & .\scripts\build-winui3.ps1
-          if (-not (Test-Path build/winui3-host/Release/CrossSwiftUIWinUI.dll)) {
-            throw "Missing CrossSwiftUIWinUI.dll"
-          }
-
       # Visual Studio 18 (MSVC 14.52) STL requires Clang 22+, while Swift 6.4.2
       # bundles Clang 21. Allow the compiler/STL version mismatch for C++ targets.
       - name: Build
@@ -321,7 +309,4 @@ jobs:
           }
           if (-not (Test-Path build/ci-windows/Build/Products/Release/XcodeDemo/Resources)) {
             throw "Missing XcodeDemo Resources"
-          }
-          if (-not (Test-Path build/ci-windows/Build/Products/Release/XcodeDemo/CrossSwiftUIWinUI.dll)) {
-            throw "Missing CrossSwiftUIWinUI.dll"
           }

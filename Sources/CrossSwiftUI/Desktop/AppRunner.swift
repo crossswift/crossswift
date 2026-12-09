@@ -231,99 +231,71 @@ private final class DesktopSceneCoordinator {
       self?.dismiss(id: targetID, fallbackKey: key)
     }
 
+    if scene._hidesTitleBar {
+      _ = window.setFrameless(true)
+    }
+    guard let nativeBackend = NativeAPIViewBackend(window: window) else {
+      fatalError("NativeAPIViewBackend failed to initialize for window content view.")
+    }
+    nativeBackend.environmentTransform = { env in
+      env.openWindow = openAction
+      env.dismissWindow = dismissAction
+    }
+    let nativeRenderer = NativeRenderer(
+      backend: nativeBackend,
+      root: rootView,
+      usesEngineLayout: true
+    )
+    nativeBackend.onResize = { [weak nativeRenderer] size in
+      nativeRenderer?.resize(to: size)
+    }
     #if os(Windows)
-      guard let winuiBackend = WinUIBackend(window: window) else {
-        fatalError(
-          "WinUI 3 backend failed to initialize: \(WinUIBackend.lastError). "
-            + "Run scripts/build-winui3.ps1 and ensure Windows App Runtime is installed."
-        )
-      }
-      winuiBackend.environmentTransform = { env in
-        env.openWindow = openAction
-        env.dismissWindow = dismissAction
-      }
-      let nativeRenderer = NativeRenderer(backend: winuiBackend, root: rootView)
-      winuiBackend.onResize = { [weak nativeRenderer] size in
-        nativeRenderer?.resize(to: size)
-      }
-      winuiBackend.onPreKeyDown = { [weak nativeRenderer] vk, modifiers in
+      nativeBackend.onPreKeyDown = { [weak nativeRenderer] vk, modifiers in
         guard let press = win32KeyPress(forVK: vk, modifiers: modifiers) else {
           return false
         }
         return nativeRenderer?.dispatchKeyPress(press) ?? false
       }
-      nativeRenderer.resize(to: CrossSwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
-      nativeRenderer.mount()
-      window.show()
-      winuiBackend.syncSize()
-      let shownSize = window.contentSize
-      if shownSize.width > 0 && shownSize.height > 0 {
-        nativeRenderer.resize(
-          to: CrossSwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
-        )
-      }
-      let managed = ManagedWindow(
-        id: key,
-        window: window,
-        nativeRenderer: nativeRenderer,
-        backend: winuiBackend
-      )
-      managed.closeListener = window.addListener { [weak self] event in
-        if case .closed = event {
-          Task { @MainActor in
-            self?.openWindows.removeValue(forKey: key)
-          }
-        }
-      }
-      openWindows[key] = managed
-      return managed
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      let resolvedTitle = title.isEmpty ? Self.defaultWindowTitle() : title
-      guard let gtk4Backend = GTK4Backend(
-        window: window,
-        title: resolvedTitle,
-        size: CrossSwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
-        frameless: scene._hidesTitleBar
-      ) else {
-        fatalError("GTK 4 backend failed to initialize: \(GTK4Backend.lastError)")
-      }
-      gtk4Backend.environmentTransform = { env in
-        env.openWindow = openAction
-        env.dismissWindow = dismissAction
-      }
-      let nativeRenderer = NativeRenderer(backend: gtk4Backend, root: rootView)
-      gtk4Backend.onResize = { [weak nativeRenderer] size in
-        nativeRenderer?.resize(to: size)
-      }
-      gtk4Backend.onPreKeyDown = { [weak nativeRenderer] keyval, modifiers in
+      nativeBackend.onPreKeyDown = { [weak nativeRenderer] rawKeyval, modifiers in
+        let keyval = UInt32(truncatingIfNeeded: rawKeyval)
         guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
           return false
         }
         return nativeRenderer?.dispatchKeyPress(press) ?? false
       }
-      nativeRenderer.resize(to: CrossSwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
-      nativeRenderer.mount()
-      window.show()
-      let managed = ManagedWindow(
-        id: key,
-        window: window,
-        nativeRenderer: nativeRenderer,
-        backend: gtk4Backend
+    #endif
+    nativeRenderer.resize(to: CrossSwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
+    nativeRenderer.mount()
+    window.show()
+    nativeBackend.syncSize()
+    let shownSize = window.contentSize
+    if shownSize.width > 0 && shownSize.height > 0 {
+      nativeRenderer.resize(
+        to: CrossSwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
       )
-      managed.closeListener = window.addListener { [weak self, weak nativeRenderer] event in
-        if case .closed = event {
-          Task { @MainActor in
-            nativeRenderer?.unmount()
-            self?.openWindows.removeValue(forKey: key)
+    }
+    let managed = ManagedWindow(
+      id: key,
+      window: window,
+      nativeRenderer: nativeRenderer,
+      backend: nativeBackend
+    )
+    managed.closeListener = window.addListener { [weak self, weak nativeRenderer] event in
+      if case .closed = event {
+        Task { @MainActor in
+          nativeRenderer?.unmount()
+          self?.openWindows.removeValue(forKey: key)
+          #if os(Linux)
             if self?.openWindows.isEmpty == true {
               NativeAPI.Application.shared.quit(0)
             }
-          }
+          #endif
         }
       }
-      openWindows[key] = managed
-      return managed
-    #endif
+    }
+    openWindows[key] = managed
+    return managed
   }
 }
 
@@ -518,7 +490,7 @@ public func runApp<A: App>(_ app: A) {
   let primaryWindowScene = allWindowScenes.first(where: { $0._opensAtLaunch }) ?? allWindowScenes.first
   #if os(Windows)
     if let identifier = primaryWindowScene?._applicationIdentifier {
-      WinUIBackend.setApplicationIdentifier(identifier)
+      NativeAPIViewBackend.setApplicationIdentifier(identifier)
     }
   #endif
 

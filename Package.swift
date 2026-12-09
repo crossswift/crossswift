@@ -18,8 +18,8 @@ import PackageDescription
 //                   state, observation, controls, vector graphics, localization)
 //                   paired with `CrossSwiftUIRuntimeMacros` (`@Entry`, `#Preview`).
 //   CrossSwiftUI    unified platform backend module (`Sources/CrossSwiftUI/`):
-//                   Desktop (Windows WinUI 3 via `CSwiftUIWinUI`, Linux GTK 4 via
-//                   `CSwiftUIGTK4`, `App`/`MenuBarExtra` runner, `CrossAppKit`/
+//                   Desktop (pure-Swift `NativeAPIViewBackend` over `NativeAPI`
+//                   on Windows/Linux, `App`/`MenuBarExtra` runner, `CrossAppKit`/
 //                   `CrossUIKit` hosting), WebAssembly (`Web/` DOM backend),
 //                   Android (`Android/` JNI bridge via `CSwiftUIAndroid` + Compose),
 //                   and HarmonyOS (`Harmony/` backend + ArkTS host).
@@ -135,10 +135,6 @@ if buildDesktopNative {
   crossAppKitDependencies.append("CAppKitWindows")
 
   targets.append(
-    .target(
-      name: "CSwiftUIWinUI",
-      publicHeadersPath: "include"))
-  targets.append(
     .testTarget(
       name: "CrossSwiftUITests",
       dependencies: [
@@ -149,18 +145,11 @@ if buildDesktopNative {
         .product(name: "NativeAPI", package: "NativeAPI"),
       ]))
 }
-let nativeHostDependencies: [Target.Dependency] = ["CSwiftUIWinUI", "CAppKitWindows"]
+let nativeHostDependencies: [Target.Dependency] = ["CAppKitWindows"]
 #elseif !os(macOS)
 #if os(Linux)
-let nativeHostDependencies: [Target.Dependency] = ["CSwiftUIGTK4"]
+let nativeHostDependencies: [Target.Dependency] = []
 if buildDesktopNative {
-  targets.append(
-    .target(
-      name: "CSwiftUIGTK4",
-      publicHeadersPath: "include",
-      linkerSettings: [.linkedLibrary("dl")]
-    )
-  )
   targets.append(
     .target(
       name: "SQLite3",

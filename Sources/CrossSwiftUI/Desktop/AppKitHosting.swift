@@ -521,7 +521,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
   }
 
   #if os(Windows)
-    internal private(set) var winuiBackend: WinUIBackend?
+    internal private(set) var nativeAPIBackend: NativeAPIViewBackend?
     public private(set) var nativeRenderer: NativeRenderer?
     private var keyWindowObserver: NSObjectProtocol?
     private var surfaceContentOffset: NSPoint = .zero
@@ -530,7 +530,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     private var lastRenderedToolbarSelection: NSToolbarItem.Identifier?
     private var lastSyncedDarkMode: Bool?
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-    internal private(set) var gtk4Backend: GTK4Backend?
+    internal private(set) var nativeAPIBackend: NativeAPIViewBackend?
     public private(set) var nativeRenderer: NativeRenderer?
   #endif
 
@@ -568,7 +568,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     super.viewDidMoveToWindow()
     #if os(Windows)
       if let win = window {
-        if usesRetainedChildSurface, let nativeRenderer, let winuiBackend {
+        if usesRetainedChildSurface, let nativeRenderer, let nativeAPIBackend {
           if retainedWindow === win {
             let targetSize = frame.width > 0 && frame.height > 0 ? frame.size : win.contentLayoutRect.size
             if targetSize.width > 0 && targetSize.height > 0 {
@@ -600,7 +600,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
             ActiveHostingContext.currentHostingView = self
             nativeRenderer.renderIfNeeded()
             ActiveHostingContext.currentHostingView = nil
-            winuiBackend.syncSize()
+            nativeAPIBackend.syncSize()
             return
           } else {
             teardownRenderer()
@@ -638,7 +638,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     #if os(Windows)
       if let nativeRenderer {
         nativeRenderer.renderIfNeeded()
-        winuiBackend?.syncSize()
+        nativeAPIBackend?.syncSize()
       }
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       nativeRenderer?.renderIfNeeded()
@@ -648,10 +648,10 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
   open override func applySurfaceContentOffset(x: Double, y: Double) {
     #if os(Windows)
       surfaceContentOffset = NSPoint(x: x, y: y)
-      if let winuiBackend {
+      if let nativeAPIBackend {
         let w = Double(max(1, frame.width > 0 ? frame.width : (window?.contentLayoutRect.width ?? 1)))
         let h = Double(max(1, frame.height > 0 ? frame.height : (window?.contentLayoutRect.height ?? 1)))
-        winuiBackend.setContentLayout(offsetX: x, offsetY: y, width: w, height: h)
+        nativeAPIBackend.setContentLayout(offsetX: x, offsetY: y, width: w, height: h)
       }
     #endif
   }
@@ -662,7 +662,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
         ActiveHostingContext.currentHostingView = self
         defer { ActiveHostingContext.currentHostingView = nil }
         nativeRenderer.renderIfNeeded()
-        winuiBackend?.syncSize()
+        nativeAPIBackend?.syncSize()
       }
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       if let nativeRenderer {
@@ -681,7 +681,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     commitNativeBounds: @escaping () -> Void
   ) -> Bool {
     #if os(Windows)
-      if let winuiBackend {
+      if let nativeAPIBackend {
         surfaceContentOffset = contentOffset
         if superview === window?.contentView, superview !== self {
           superview?.frame = NSRect(origin: .zero, size: contentSize)
@@ -690,13 +690,13 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
         let cw = Double(max(1, contentSize.width))
         let ch = Double(max(1, contentSize.height))
         commitNativeBounds()
-        winuiBackend.setContentLayout(
+        nativeAPIBackend.setContentLayout(
           offsetX: Double(contentOffset.x),
           offsetY: Double(contentOffset.y),
           width: cw,
           height: ch
         )
-        winuiBackend.syncSize()
+        nativeAPIBackend.syncSize()
         nativeRenderer?.resize(
           to: CrossSwiftUIRuntime.Size(width: cw, height: ch)
         )
@@ -709,7 +709,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
       }
       return false
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      if let gtk4Backend {
+      if let nativeAPIBackend {
         if superview === window?.contentView, superview !== self {
           superview?.frame = NSRect(origin: .zero, size: contentSize)
         }
@@ -717,7 +717,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
         commitNativeBounds()
         let w = Double(max(1, contentSize.width))
         let h = Double(max(1, contentSize.height))
-        gtk4Backend.resize(width: w, height: h)
+        nativeAPIBackend.resize(width: w, height: h)
         nativeRenderer?.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
         if display {
           ActiveHostingContext.currentHostingView = self
@@ -736,28 +736,28 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     super.viewDidChangeFrameSize(from: oldSize)
     guard frame.width > 0 && frame.height > 0 else { return }
     #if os(Windows)
-      if let winuiBackend {
+      if let nativeAPIBackend {
         if usesRetainedChildSurface {
           ownedNativeView?.setFrame(NativeAPI.Rectangle(
             x: Double(frame.origin.x), y: Double(frame.origin.y),
             width: Double(frame.width), height: Double(frame.height)
           ))
         }
-        winuiBackend.setContentLayout(
+        nativeAPIBackend.setContentLayout(
           offsetX: Double(surfaceContentOffset.x),
           offsetY: Double(surfaceContentOffset.y),
           width: Double(frame.width),
           height: Double(frame.height)
         )
-        winuiBackend.syncSize()
+        nativeAPIBackend.syncSize()
         nativeRenderer?.resize(
           to: CrossSwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
         )
         return
       }
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      if let gtk4Backend {
-        gtk4Backend.resize(width: Double(frame.width), height: Double(frame.height))
+      if let nativeAPIBackend {
+        nativeAPIBackend.resize(width: Double(frame.width), height: Double(frame.height))
         nativeRenderer?.resize(
           to: CrossSwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
         )
@@ -779,30 +779,30 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     #if os(Windows)
       lastSyncedDarkMode = isDark
       let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
-      if let winuiBackend {
-        winuiBackend.environmentTransform = { env in
+      if let nativeAPIBackend {
+        nativeAPIBackend.environmentTransform = { env in
           env.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
         }
-        winuiBackend.setColorScheme(isDark ? .dark : .light)
+        nativeAPIBackend.setColorScheme(isDark ? .dark : .light)
         if !win.isOpaque || bg.a < 0.05 {
-          winuiBackend.setBackgroundColor(nil)
+          nativeAPIBackend.setBackgroundColor(nil)
         } else {
-          winuiBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
+          nativeAPIBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
       }
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
-      if let gtk4Backend {
-        gtk4Backend.environmentTransform = { env in
+      if let nativeAPIBackend {
+        nativeAPIBackend.environmentTransform = { env in
           env.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
         }
-        gtk4Backend.setColorScheme(isDark ? .dark : .light)
+        nativeAPIBackend.setColorScheme(isDark ? .dark : .light)
         if !win.isOpaque || bg.a < 0.05 {
-          gtk4Backend.setBackgroundColor(nil)
+          nativeAPIBackend.setBackgroundColor(nil)
         } else {
-          gtk4Backend.setBackgroundColor(CrossSwiftUIRuntime.Color(
+          nativeAPIBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
@@ -839,11 +839,11 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
 
     #if os(Windows)
       let targetView: NativeAPI.View
-      let useTopLevelWinUIHost = isDirectWindowContent
+      let useTopLevelHost = isDirectWindowContent
         || (isContainerTabChild
           && (!win.isOpaque || !win.styleMask.contains(.titled))
           && (superview?.subviews.count ?? 0) <= 1)
-      if (isDirectWindowContent || useTopLevelWinUIHost), let cv = nativeWin.contentView {
+      if (isDirectWindowContent || useTopLevelHost), let cv = nativeWin.contentView {
         self.ownedNativeView = cv
         self.usesRetainedChildSurface = false
         self.retainedWindow = nil
@@ -862,22 +862,13 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
       } else {
         return
       }
-      WinUIBackend.prepareApplication()
-      guard let createdWinUI = WinUIBackend(
-        view: targetView,
-        window: nativeWin,
-        isWindowContent: isDirectWindowContent || useTopLevelWinUIHost
-      ) else {
-        fatalError(
-          "WinUI 3 backend failed to initialize: \(WinUIBackend.lastError). "
-            + "Run scripts/build-winui3.ps1 and ensure Windows App Runtime is installed."
-        )
-      }
-      self.winuiBackend = createdWinUI
+      NativeAPIViewBackend.prepareApplication()
+      let createdBackend = NativeAPIViewBackend(view: targetView, window: nativeWin)
+      self.nativeAPIBackend = createdBackend
       let initOffset = win.nativeContentOffset
       if initOffset.x != 0 || initOffset.y != 0 {
         surfaceContentOffset = initOffset
-        createdWinUI.setContentLayout(
+        createdBackend.setContentLayout(
           offsetX: Double(initOffset.x),
           offsetY: Double(initOffset.y),
           width: w,
@@ -892,17 +883,17 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
         forName: NSWindow.didBecomeKeyNotification, object: win, queue: nil
       ) { [weak self] _ in
         MainActor.assumeIsolated {
-          self?.winuiBackend?.syncSize()
-          self?.winuiBackend?.focusPrimaryInput()
+          self?.nativeAPIBackend?.syncSize()
+          self?.nativeAPIBackend?.focusPrimaryInput()
         }
       }
       win.onDidOrderFront = { [weak self] in
         MainActor.assumeIsolated {
-          self?.winuiBackend?.syncSize()
-          self?.winuiBackend?.focusPrimaryInput()
+          self?.nativeAPIBackend?.syncSize()
+          self?.nativeAPIBackend?.focusPrimaryInput()
         }
       }
-      createdWinUI.onPreKeyDown = { [weak self] vk, modifiers in
+      createdBackend.onPreKeyDown = { [weak self] vk, modifiers in
         guard let self, let nsWin = self.window else { return false }
         ActiveHostingContext.currentHostingView = self
         defer { ActiveHostingContext.currentHostingView = nil }
@@ -923,13 +914,17 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
       }
       ActiveHostingContext.currentHostingView = self
       let createdNative = NativeRenderer(
-        backend: createdWinUI,
-        root: AnyView(HostingScopeView(host: self, content: rootView))
+        backend: createdBackend,
+        root: AnyView(HostingScopeView(host: self, content: rootView)),
+        usesEngineLayout: true
       )
       self.nativeRenderer = createdNative
+      createdBackend.onResize = { [weak createdNative] newSize in
+        createdNative?.resize(to: newSize)
+      }
       createdNative.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
-      createdWinUI.syncSize()
+      createdBackend.syncSize()
       lastRenderedToolbarSelection = win.toolbar?._effectiveSelectedItemIdentifier
       lastSyncedDarkMode = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
       win.toolbar?.onSelectionChanged = { [weak self, weak createdNative, weak win] in
@@ -939,18 +934,14 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
       ActiveHostingContext.currentHostingView = nil
       return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      guard let createdGTK4 = GTK4Backend(
-        window: nativeWin,
-        title: win.title,
-        size: CrossSwiftUIRuntime.Size(width: w, height: h),
-        frameless: !win.styleMask.contains(.titled)
-      ) else {
+      guard let createdBackend = NativeAPIViewBackend(window: nativeWin) else {
         return
       }
-      self.gtk4Backend = createdGTK4
+      self.nativeAPIBackend = createdBackend
       syncAppearanceAndBackground()
-      createdGTK4.onPreKeyDown = { [weak self] keyval, modifiers in
+      createdBackend.onPreKeyDown = { [weak self] rawKeyval, modifiers in
         guard let self, let nsWin = self.window else { return false }
+        let keyval = UInt32(truncatingIfNeeded: rawKeyval)
         ActiveHostingContext.currentHostingView = self
         defer { ActiveHostingContext.currentHostingView = nil }
         let vk = gtk4KeyvalToWin32VK(keyval)
@@ -973,11 +964,12 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
       }
       ActiveHostingContext.currentHostingView = self
       let createdNative = NativeRenderer(
-        backend: createdGTK4,
-        root: AnyView(HostingScopeView(host: self, content: rootView))
+        backend: createdBackend,
+        root: AnyView(HostingScopeView(host: self, content: rootView)),
+        usesEngineLayout: true
       )
       self.nativeRenderer = createdNative
-      createdGTK4.onResize = { [weak createdNative] newSize in
+      createdBackend.onResize = { [weak createdNative] newSize in
         createdNative?.resize(to: newSize)
       }
       createdNative.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
@@ -1028,7 +1020,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
       }
       nativeRenderer?.unmount()
       nativeRenderer = nil
-      winuiBackend = nil
+      nativeAPIBackend = nil
       if usesRetainedChildSurface, let nv = ownedNativeView {
         _ = retainedWindow?.nativeWindow?.contentView?.removeSubview(nv)
         ownedNativeView = nil
@@ -1040,7 +1032,7 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       nativeRenderer?.unmount()
       nativeRenderer = nil
-      gtk4Backend = nil
+      nativeAPIBackend = nil
     #endif
     ActiveHostingContext.removeAllMounts(for: self)
   }

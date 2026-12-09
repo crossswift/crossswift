@@ -22,11 +22,7 @@
       private var lastSize: CrossSwiftUIRuntime.Size
     #endif
     private var nativeRenderer: NativeRenderer?
-    #if os(Windows)
-      private var winuiBackend: WinUIBackend?
-    #elseif os(Linux)
-      private var gtk4Backend: GTK4Backend?
-    #endif
+    private var nativeAPIBackend: NativeAPIViewBackend?
     private var listener: ListenerId?
     private var applicationListener: ListenerId?
 
@@ -40,9 +36,7 @@
       frameless: Bool = false,
       root: Content, onHide: @escaping @MainActor () -> Void = {}
     ) {
-      #if os(Windows)
-        WinUIBackend.prepareApplication()
-      #endif
+      NativeAPIViewBackend.prepareApplication()
       guard let window = NativeAPI.Window.create() else { return nil }
       window.setTitle(title)
       window.setResizable(resizable)
@@ -63,52 +57,26 @@
       #endif
       self.window = window
 
-      #if os(Windows)
-        guard let backend = WinUIBackend(window: window) else {
-          return nil
-        }
-        let nativeRenderer = NativeRenderer(
-          backend: backend,
-          root: AnyView(ContentView(model: content)))
-        self.winuiBackend = backend
-        self.nativeRenderer = nativeRenderer
-        backend.onResize = { [weak self, weak nativeRenderer] size in
-          guard size.width > 1, size.height > 1 else { return }
-          #if DEBUG
-            self?.lastSize = size
-          #else
-            _ = self
-          #endif
-          nativeRenderer?.resize(to: size)
-        }
-        nativeRenderer.resize(to: initialSize)
-        nativeRenderer.mount()
-      #else
-        guard let gtk4Backend = GTK4Backend(
-          window: window,
-          title: title,
-          size: initialSize,
-          frameless: frameless
-        ) else {
-          return nil
-        }
-        let nativeRenderer = NativeRenderer(
-          backend: gtk4Backend,
-          root: AnyView(ContentView(model: content)))
-        self.gtk4Backend = gtk4Backend
-        self.nativeRenderer = nativeRenderer
-        gtk4Backend.onResize = { [weak self, weak nativeRenderer] size in
-          guard size.width > 1, size.height > 1 else { return }
-          #if DEBUG
-            self?.lastSize = size
-          #else
-            _ = self
-          #endif
-          nativeRenderer?.resize(to: size)
-        }
-        nativeRenderer.resize(to: initialSize)
-        nativeRenderer.mount()
-      #endif
+      guard let backend = NativeAPIViewBackend(window: window) else {
+        return nil
+      }
+      let nativeRenderer = NativeRenderer(
+        backend: backend,
+        root: AnyView(ContentView(model: content)),
+        usesEngineLayout: true)
+      self.nativeAPIBackend = backend
+      self.nativeRenderer = nativeRenderer
+      backend.onResize = { [weak self, weak nativeRenderer] size in
+        guard size.width > 1, size.height > 1 else { return }
+        #if DEBUG
+          self?.lastSize = size
+        #else
+          _ = self
+        #endif
+        nativeRenderer?.resize(to: size)
+      }
+      nativeRenderer.resize(to: initialSize)
+      nativeRenderer.mount()
 
       listener = window.addListener { [weak self] event in
         guard case .closeRequested(_, let request) = event else { return }
@@ -138,11 +106,7 @@
       listener = nil
       nativeRenderer?.unmount()
       nativeRenderer = nil
-      #if os(Windows)
-        winuiBackend = nil
-      #elseif os(Linux)
-        gtk4Backend = nil
-      #endif
+      nativeAPIBackend = nil
       _ = window.close()
     }
 
@@ -150,17 +114,15 @@
       if window.isMinimized { window.restore() }
       window.show()
       window.focus()
-      #if os(Windows)
-        winuiBackend?.syncSize()
-        let shownSize = window.contentSize
-        if shownSize.width > 1, shownSize.height > 1 {
-          let size = CrossSwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
-          #if DEBUG
-            lastSize = size
-          #endif
-          nativeRenderer?.resize(to: size)
-        }
-      #endif
+      nativeAPIBackend?.syncSize()
+      let shownSize = window.contentSize
+      if shownSize.width > 1, shownSize.height > 1 {
+        let size = CrossSwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
+        #if DEBUG
+          lastSize = size
+        #endif
+        nativeRenderer?.resize(to: size)
+      }
     }
 
     public func replaceContent<Content: CrossSwiftUIRuntime.View>(title: String, root: Content) {

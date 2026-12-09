@@ -6,9 +6,7 @@
 
 ## 平台与原生控件
 
-在 Windows 上，`CrossSwiftUI`（`WinUIBackend` + `Sources/WinUIHost`）完全使用纯原生 **WinUI 3** XAML Islands（`DesktopWindowXamlSource`）与 `NativeRenderer` / `NativeTreeSession` 渲染：全部控件采用原生 WinUI 3（`TextBlock`、`Button`、`TextBox`、`PasswordBox`、`ToggleSwitch`、`Slider`、`ComboBox`、`ScrollViewer`、`ItemsRepeater` 虚拟化），滚动、裁剪与动画运行在 DirectComposition 线程。无边框窗口与浮动 AppKit 面板（`CrossAppKit.NSPanel`）直接承载 WinUI 3 宿主。
-
-在 Linux 上，`CrossSwiftUI` 仅使用纯原生 **GTK 4** 后端（`GTK4Backend` + `Sources/GTK4Host`），提供原生 GTK 4 控件、CSS 样式、GSK/Cairo 矢量绘制与 `GtkListView` 虚拟化复用。Windows 与 Linux 窗口标题栏边框均会跟随深色/浅色外观同步切换。
+在 Windows 与 Linux 上，`CrossSwiftUI` 统一通过基于 `NativeAPI` 的纯 Swift 后端 `NativeAPIViewBackend` 配合 `NativeRenderer(usesEngineLayout: true)`、`NativeTreeSession`、`NativeAPILeafMeasurer` 与 `AnchoredPopupBridge` 渲染：全部桌面控件（含 `TextRun` 富文本 `Label`、`Button`、`TextField`、`ImageView`、`Toggle`、`Checkbox`、`Slider`、`Picker`、`ProgressBar`、`ScrollView`、`VirtualList` `O(viewport)` 槽位复用与 `CanvasView` 矢量路径/渐变）均经 `NativeAPI` 平台后端（Windows 下 Win32/WinUI 3、Linux 下 GTK 4）创建并以 `View.setFrames` 批量绝对摆放，不再依赖独立 C++ 桌面宿主二进制。无边框窗口、浮动 AppKit 面板（`CrossAppKit.NSPanel`）与锚定弹层直接承载 `NativeAPIViewBackend`，Windows 与 Linux 窗口标题栏边框均会跟随深色/浅色外观同步切换。
 
 在 macOS 上，应用程序直接针对 Apple 原生 `SwiftUI` 与 `AppKit` SDK 编译；`CrossSwiftUIRuntime`、`CrossAppKit`、`CrossUIKit` 与 `CrossXcodeBuild` 在 macOS 上编译用于运行单元测试及执行跨平台 `.xcodeproj` 构建。
 
