@@ -862,8 +862,8 @@ open class UIApplication: UIResponder, @unchecked Sendable {
       app._notifyWillTerminate()
       #if os(Windows)
         _ = UserDefaults.standard.synchronize()
-        cak_single_instance_release()
       #endif
+      CrossAppKit.NSApplication.shared.releaseSingleInstanceLock()
     #endif
   }
 }

@@ -48,12 +48,7 @@ internal func _performOnMainActor(_ body: @escaping @MainActor @Sendable () -> V
 }
 
 #if os(Windows)
-  private let _singleInstanceCallback: @convention(c) (UnsafePointer<CChar>?) -> Void = { rawPtr in
-    let payload = rawPtr.map { String(cString: $0) } ?? ""
-    _performOnMainActor {
-      NSApplication.shared._receiveSingleInstancePayload(payload)
-    }
-  }
+  private let _singleInstanceSuppressReopenSentinel = "--crossswift-suppress-reopen"
 #endif
 
 @MainActor
@@ -118,6 +113,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   private var pendingSingleInstancePayloads: [String] = []
   #if !os(macOS)
     public weak var _primarySceneWindow: NativeAPI.Window?
+    private var singleInstanceListenerID: NativeAPI.ListenerId?
   #endif
 
   public var windows: [NSWindow] {
@@ -369,22 +365,67 @@ open class NSApplication: NSResponder, @unchecked Sendable {
       }
 
       let forwardArgs = args.dropFirst().filter { !$0.hasPrefix("-") }
-      let payload = forwardArgs.joined(separator: "\n")
       let isBackground = args.contains("--background")
-      let notifyPrimary: Int32 = (!isBackground || !forwardArgs.isEmpty) ? 1 : 0
-      let waitMs: Int32 = args.contains("--relaunch") ? 5000 : 0
-      let appID = Bundle.main.bundleIdentifier ?? ""
+      let notifyPrimary = !isBackground || !forwardArgs.isEmpty
+      let relaunch = args.contains("--relaunch")
+      let rawAppID = Bundle.main.bundleIdentifier ?? ""
+      let appID: String
+      if !rawAppID.isEmpty {
+        appID = rawAppID
+      } else if let exePath = Bundle.main.executableURL?.path, !exePath.isEmpty {
+        appID = exePath.lowercased()
+      } else {
+        appID = ProcessInfo.processInfo.processName
+      }
 
-      let acquired = cak_single_instance_acquire(
-        appID,
-        payload,
-        notifyPrimary,
-        waitMs,
-        _singleInstanceCallback
-      )
-      if acquired == 0 {
+      if singleInstanceListenerID == nil {
+        singleInstanceListenerID = NativeAPI.Application.shared.addListener { event in
+          guard case .secondInstance(let arguments, _) = event else { return }
+          if arguments == [_singleInstanceSuppressReopenSentinel] { return }
+          let payload = arguments.joined(separator: "\n")
+          _performOnMainActor {
+            NSApplication.shared._receiveSingleInstancePayload(payload)
+          }
+        }
+      }
+
+      let sendArgs = notifyPrimary ? Array(forwardArgs) : [_singleInstanceSuppressReopenSentinel]
+      var acquired = false
+      if relaunch {
+        let deadline = Date().addingTimeInterval(5.0)
+        while true {
+          if NativeAPI.Application.shared.requestSingleInstanceLock(
+            appID,
+            arguments: [_singleInstanceSuppressReopenSentinel]
+          ) {
+            acquired = true
+            break
+          }
+          if Date() >= deadline {
+            if notifyPrimary {
+              acquired = NativeAPI.Application.shared.requestSingleInstanceLock(appID, arguments: sendArgs)
+            }
+            break
+          }
+          Thread.sleep(forTimeInterval: 0.05)
+        }
+      } else {
+        acquired = NativeAPI.Application.shared.requestSingleInstanceLock(appID, arguments: sendArgs)
+      }
+
+      if !acquired {
         exit(0)
       }
+    #endif
+  }
+
+  public func releaseSingleInstanceLock() {
+    #if !os(macOS)
+      if let listenerID = singleInstanceListenerID {
+        _ = NativeAPI.Application.shared.removeListener(listenerID)
+        singleInstanceListenerID = nil
+      }
+      NativeAPI.Application.shared.releaseSingleInstanceLock()
     #endif
   }
 
@@ -542,8 +583,8 @@ open class NSApplication: NSResponder, @unchecked Sendable {
     delegate?.applicationWillTerminate(termNote)
     #if os(Windows)
       _ = UserDefaults.standard.synchronize()
-      cak_single_instance_release()
     #endif
+    releaseSingleInstanceLock()
     #if !os(macOS)
       NativeAPI.Application.shared.quit(0)
     #endif

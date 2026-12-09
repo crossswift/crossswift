@@ -267,10 +267,10 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
   @discardableResult
   public func open(_ url: URL) -> Bool {
-    #if os(Windows)
-      let target = url.isFileURL ? url.path : url.absoluteString
-      return cak_open_url_or_path(target) != 0
-    #elseif !os(macOS)
+    #if !os(macOS)
+      if url.isFileURL {
+        return NativeAPI.FileManager.shared.openPath(url.path)
+      }
       return NativeAPI.UrlOpener.shared.open(url.absoluteString).success
     #else
       return false
@@ -286,7 +286,7 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
     #if os(Windows)
       let appPath = applicationURL.path
       if urls.isEmpty {
-        let ok = cak_open_url_or_path(appPath) != 0
+        let ok = NativeAPI.FileManager.shared.openPath(appPath)
         completionHandler?(ok ? frontmostApplication : nil, nil)
       } else {
         var ok = true
@@ -337,7 +337,7 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
     #if os(Windows)
       let appPath = applicationURL.path
       if urls.isEmpty {
-        guard cak_open_url_or_path(appPath) != 0 else {
+        guard NativeAPI.FileManager.shared.openPath(appPath) else {
           throw NSError(domain: "CrossAppKit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to launch application"])
         }
       } else {
@@ -376,21 +376,15 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
   public func activateFileViewerSelecting(_ fileURLs: [URL]) {
     guard let first = fileURLs.first else { return }
-    #if os(Windows)
-      _ = cak_reveal_in_explorer(first.path)
-    #elseif os(Linux)
-      _ = selectFile(first.path, inFileViewerRootedAtPath: "")
+    #if !os(macOS)
+      _ = NativeAPI.FileManager.shared.reveal(first.path)
     #endif
   }
 
   public func selectFile(_ fullPath: String?, inFileViewerRootedAtPath rootFullPath: String) -> Bool {
     guard let fullPath else { return false }
-    #if os(Windows)
-      return cak_reveal_in_explorer(fullPath) != 0
-    #elseif os(Linux)
-      let targetURL = URL(fileURLWithPath: fullPath)
-      let parentDir = targetURL.deletingLastPathComponent()
-      return open(parentDir)
+    #if !os(macOS)
+      return NativeAPI.FileManager.shared.reveal(fullPath)
     #else
       return false
     #endif
