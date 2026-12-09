@@ -25,7 +25,7 @@ target_link_libraries(CrossSwiftUIGTK4 PRIVATE
   PkgConfig::GTK4
 )
 
-# 2. Isolated pure-GTK4 host executable (used transparently when NativeAPI / libgtk-3 is linked
+# 2. Isolated pure-GTK4 host executable (used transparently when an external library links GTK 2/3
 # in the Swift host process, since GTK 4 forbids GTK 2/3 symbols in the same process).
 add_executable(CrossSwiftUIGTK4Host
   GTK4Host.cpp

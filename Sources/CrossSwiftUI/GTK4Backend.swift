@@ -1,5 +1,5 @@
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-  import CGTK3
+  import CGTK4
   import CSwiftUIGTK4
   import Foundation
   import NativeAPI
@@ -12,8 +12,8 @@
   ///
   /// - Mirrors `WinUIBackend` over the retained `NativeRenderer` / `NativeTreeSession` engine.
   /// - Runs in-process via `libCrossSwiftUIGTK4.so` when no GTK 2/3 symbols exist in the process,
-  ///   or transparently via `CrossSwiftUIGTK4Host` over `AF_UNIX` when linked alongside
-  ///   `NativeAPI` / `LinuxDrawingBackend` (since GTK 4 forbids GTK 2/3 symbols in the same process).
+  ///   or transparently via `CrossSwiftUIGTK4Host` over `AF_UNIX` when an external library loads
+  ///   GTK 2/3 symbols (since GTK 4 forbids GTK 2/3 symbols in the same process).
   @MainActor
   public final class GTK4Backend: NativeNodeBackend {
     public static var isAvailable: Bool {
@@ -44,8 +44,25 @@
     public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onPreKeyDown: ((UInt32, EventModifiers) -> Bool)?
+    private final class WeakBox {
+      weak var value: GTK4Backend?
+      init(_ value: GTK4Backend) { self.value = value }
+    }
+
+    private static var hostsByWindowId: [WindowId: WeakBox] = [:]
+    public static weak var primaryHost: GTK4Backend?
+
+    public static func host(for windowId: WindowId) -> GTK4Backend? {
+      hostsByWindowId[windowId]?.value
+    }
+
     public var onResize: ((SwiftUIRuntime.Size) -> Void)?
     public var onClose: (() -> Void)?
+    public var onWindowStateChanged: ((Bool, Bool, Bool) -> Void)?
+
+    public private(set) var isMaximized = false
+    public private(set) var isFullScreen = false
+    public private(set) var isFocused = true
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     private lazy var baseHostingEnvironment: EnvironmentValues = {
@@ -228,6 +245,19 @@
           MainActor.assumeIsolated {
             backend.onClose?()
           }
+        },
+        on_window_state_changed: { ctx, isMax, isFs, isFocused in
+          guard let ctx else { return }
+          let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
+          MainActor.assumeIsolated {
+            let maxBool = isMax != 0
+            let fsBool = isFs != 0
+            let focusBool = isFocused != 0
+            backend.isMaximized = maxBool
+            backend.isFullScreen = fsBool
+            backend.isFocused = focusBool
+            backend.onWindowStateChanged?(maxBool, fsBool, focusBool)
+          }
         }
       )
 
@@ -241,6 +271,12 @@
         return nil
       }
       self.host = created
+      if let window {
+        Self.hostsByWindowId[window.id] = WeakBox(self)
+      }
+      if Self.primaryHost == nil {
+        Self.primaryHost = self
+      }
       installEventWatch()
     }
 
@@ -314,6 +350,44 @@
     public func hide() {
       guard let host else { return }
       sui_gtk4_host_hide(host)
+    }
+
+    public func setFrameless(_ frameless: Bool) {
+      guard let host else { return }
+      sui_gtk4_host_set_frameless(host, frameless ? 1 : 0)
+    }
+
+    public func setMinimumSize(width: Double, height: Double) {
+      guard let host else { return }
+      sui_gtk4_host_set_min_size(
+        host,
+        Int32(max(0, width.rounded())),
+        Int32(max(0, height.rounded()))
+      )
+    }
+
+    public func minimize() {
+      guard let host else { return }
+      sui_gtk4_host_minimize(host)
+    }
+
+    public func setMaximized(_ maximized: Bool) {
+      guard let host else { return }
+      sui_gtk4_host_set_maximized(host, maximized ? 1 : 0)
+    }
+
+    public func toggleMaximize() {
+      setMaximized(!isMaximized)
+    }
+
+    public func close() {
+      guard let host else { return }
+      sui_gtk4_host_close(host)
+    }
+
+    public func startDragging() {
+      guard let host else { return }
+      sui_gtk4_host_start_dragging(host)
     }
 
     @discardableResult

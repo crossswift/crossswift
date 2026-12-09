@@ -206,6 +206,8 @@ typedef struct SuiGTK4Callbacks {
   int32_t (*on_key_down)(void *ctx, uint32_t keyval, int32_t modifiers);
   void (*on_window_resized)(void *ctx, int32_t width, int32_t height);
   void (*on_window_closed)(void *ctx);
+  void (*on_window_state_changed)(
+      void *ctx, int32_t is_maximized, int32_t is_fullscreen, int32_t is_focused);
 } SuiGTK4Callbacks;
 
 /* Dynamic loader & lifecycle */
@@ -231,6 +233,12 @@ void sui_gtk4_host_hide(SuiGTK4Host *host);
 void sui_gtk4_host_set_root(SuiGTK4Host *host, uint32_t root_node_id);
 void sui_gtk4_host_set_theme(SuiGTK4Host *host, int32_t is_dark);
 void sui_gtk4_host_set_background(SuiGTK4Host *host, int32_t has_bg, uint32_t argb);
+void sui_gtk4_host_set_frameless(SuiGTK4Host *host, int32_t frameless);
+void sui_gtk4_host_set_min_size(SuiGTK4Host *host, int32_t min_width, int32_t min_height);
+void sui_gtk4_host_minimize(SuiGTK4Host *host);
+void sui_gtk4_host_set_maximized(SuiGTK4Host *host, int32_t maximized);
+void sui_gtk4_host_close(SuiGTK4Host *host);
+void sui_gtk4_host_start_dragging(SuiGTK4Host *host);
 
 /* Retained GTK 4 node operations */
 void sui_gtk4_node_create(SuiGTK4Host *host, uint32_t id, uint8_t kind);

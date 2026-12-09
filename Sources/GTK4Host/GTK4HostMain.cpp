@@ -31,6 +31,12 @@ void gtk4_impl_host_hide(void *);
 void gtk4_impl_host_set_root(void *, uint32_t);
 void gtk4_impl_host_set_theme(void *, int32_t);
 void gtk4_impl_host_set_background(void *, int32_t, uint32_t);
+void gtk4_impl_host_set_frameless(void *, int32_t);
+void gtk4_impl_host_set_min_size(void *, int32_t, int32_t);
+void gtk4_impl_host_minimize(void *);
+void gtk4_impl_host_set_maximized(void *, int32_t);
+void gtk4_impl_host_close(void *);
+void gtk4_impl_host_start_dragging(void *);
 void gtk4_impl_node_create(void *, uint32_t, uint8_t);
 void gtk4_impl_node_remove(void *, uint32_t);
 int32_t gtk4_impl_node_is_ancestor_or_self(void *, uint32_t, uint32_t);
@@ -218,6 +224,12 @@ static void cb_on_window_resized(void *ctx, int32_t width, int32_t height) {
 
 static void cb_on_window_closed(void *ctx) {
   send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_WINDOW_CLOSED, nullptr, 0);
+}
+
+static void cb_on_window_state_changed(
+    void *ctx, int32_t is_maximized, int32_t is_fullscreen, int32_t is_focused) {
+  int32_t args[3] = {is_maximized, is_fullscreen, is_focused};
+  send_msg(static_cast<IPCServer *>(ctx), SUI_GTK4_MSG_EVT_WINDOW_STATE_CHANGED, args, sizeof(args));
 }
 
 static uint32_t cb_on_bind_row(void *ctx, uint32_t list_id, uint64_t slot_id, int32_t row_index) {
@@ -559,6 +571,7 @@ static bool execute_message(IPCServer *srv, uint32_t type, const std::vector<uin
       cbs.on_key_down = cb_on_key_down;
       cbs.on_window_resized = cb_on_window_resized;
       cbs.on_window_closed = cb_on_window_closed;
+      cbs.on_window_state_changed = cb_on_window_state_changed;
 
       srv->host = gtk4_impl_host_create(nullptr, title.c_str(), w, h, frameless, &cbs, srv);
       int32_t ok = srv->host ? 1 : 0;
@@ -612,6 +625,37 @@ static bool execute_message(IPCServer *srv, uint32_t type, const std::vector<uin
         std::memcpy(&argb, payload.data() + 4, 4);
         gtk4_impl_host_set_background(srv->host, static_cast<int32_t>(has_bg), argb);
       }
+      break;
+    case SUI_GTK4_MSG_HOST_SET_FRAMELESS:
+      if (srv->host && payload_len >= 4) {
+        int32_t frameless = 0;
+        std::memcpy(&frameless, payload.data(), 4);
+        gtk4_impl_host_set_frameless(srv->host, frameless);
+      }
+      break;
+    case SUI_GTK4_MSG_HOST_SET_MIN_SIZE:
+      if (srv->host && payload_len >= 8) {
+        int32_t min_w = 0, min_h = 0;
+        std::memcpy(&min_w, payload.data(), 4);
+        std::memcpy(&min_h, payload.data() + 4, 4);
+        gtk4_impl_host_set_min_size(srv->host, min_w, min_h);
+      }
+      break;
+    case SUI_GTK4_MSG_HOST_MINIMIZE:
+      if (srv->host) gtk4_impl_host_minimize(srv->host);
+      break;
+    case SUI_GTK4_MSG_HOST_SET_MAXIMIZED:
+      if (srv->host && payload_len >= 4) {
+        int32_t maximized = 0;
+        std::memcpy(&maximized, payload.data(), 4);
+        gtk4_impl_host_set_maximized(srv->host, maximized);
+      }
+      break;
+    case SUI_GTK4_MSG_HOST_CLOSE:
+      if (srv->host) gtk4_impl_host_close(srv->host);
+      break;
+    case SUI_GTK4_MSG_HOST_START_DRAGGING:
+      if (srv->host) gtk4_impl_host_start_dragging(srv->host);
       break;
     case SUI_GTK4_MSG_NODE_CREATE:
       if (srv->host && payload_len >= 8) {

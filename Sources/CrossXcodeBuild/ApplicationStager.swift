@@ -264,22 +264,6 @@ public final class ApplicationStager {
     }
   }
 
-  private func isLegacyDesktopBackendRequested() -> Bool {
-    guard let raw = ProcessRunner.environmentValue("CROSS_SWIFTUI_BACKEND")?
-      .trimmingCharacters(in: .whitespacesAndNewlines)
-      .lowercased(),
-      !raw.isEmpty
-    else {
-      return false
-    }
-    switch raw {
-    case "legacy", "gdi", "gdi+", "windows-drawing", "gtk3", "cairo", "linux-drawing", "drawing":
-      return true
-    default:
-      return false
-    }
-  }
-
   private func stageLinuxGTK4HostIfAvailable(
     crossSwiftRoot: URL,
     destinationDir: URL,
@@ -306,7 +290,7 @@ public final class ApplicationStager {
     }
 
     #if os(Linux)
-      if !isLegacyDesktopBackendRequested() && !hasBothArtifacts() {
+      if !hasBothArtifacts() {
         let candidateRoots = [crossSwiftRoot, repoRoot]
         if let buildRoot = candidateRoots.first(where: {
           fm.fileExists(atPath: $0.appendingPathComponent("scripts/build-gtk4.sh").path)
@@ -409,7 +393,7 @@ public final class ApplicationStager {
     winuiDirs.append(repoRoot.appendingPathComponent("build/winui3-host/Debug"))
 
     #if os(Windows)
-      if !isLegacyDesktopBackendRequested() && findDLL(named: "CrossSwiftUIWinUI.dll", in: winuiDirs) == nil {
+      if findDLL(named: "CrossSwiftUIWinUI.dll", in: winuiDirs) == nil {
         let candidateRoots = [crossSwiftRoot, repoRoot]
         if let buildRoot = candidateRoots.first(where: {
           fm.fileExists(atPath: $0.appendingPathComponent("scripts/build-winui3.ps1").path)

@@ -622,13 +622,8 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     private var lastRenderedToolbarSelection: NSToolbarItem.Identifier?
     private var lastSyncedDarkMode: Bool?
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-    private var backend: LinuxDrawingBackend?
     internal private(set) var gtk4Backend: GTK4Backend?
     public private(set) var nativeRenderer: NativeRenderer?
-
-    private static var prefersGTK4Backend: Bool {
-      DesktopBackendSelection.prefersGTK4
-    }
   #else
     private var backend: NativeViewBackend?
   #endif
@@ -678,10 +673,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   }
 
   private func measureDetached(proposal: ProposedViewSize) -> NSSize {
-    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-      let pango = LinuxDrawing()
-      let engine = LayoutEngine(textMeasurer: pango.measure)
-    #elseif CROSS_SWIFTUI_HARMONY
+    #if CROSS_SWIFTUI_HARMONY
       let engine = LayoutEngine(textMeasurer: HarmonyHost.measureText)
     #else
       let engine = LayoutEngine()
@@ -955,10 +947,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
-        return
-      }
-      backend?.environmentTransform = { env in
-        env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
       }
     #endif
   }
@@ -1113,110 +1101,76 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       ActiveHostingContext.currentHostingView = nil
       return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      if Self.prefersGTK4Backend {
-        if let createdGTK4 = GTK4Backend(
-          window: nativeWin,
-          title: win.title,
-          size: SwiftUIRuntime.Size(width: w, height: h),
-          frameless: !win.styleMask.contains(.titled)
-        ) {
-          self.gtk4Backend = createdGTK4
-          syncAppearanceAndBackground()
-          createdGTK4.onPreKeyDown = { [weak self] keyval, modifiers in
-            guard let self, let nsWin = self.window else { return false }
-            ActiveHostingContext.currentHostingView = self
-            defer { ActiveHostingContext.currentHostingView = nil }
-            let vk = gtk4KeyvalToWin32VK(keyval)
-            if vk != 0,
-              self.forwardToNSWindowIfIntercepted(
-                nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
-              )
-            {
-              return true
-            }
-            if let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) {
-              if modifiers.contains(.control) && !modifiers.contains(.command) {
-                var cmdMods = modifiers
-                cmdMods.remove(.control)
-                cmdMods.insert(.command)
-                let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
-                if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
-              }
-              if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
-            }
-            return false
-          }
-          ActiveHostingContext.currentHostingView = self
-          let createdNative = NativeRenderer(
-            backend: createdGTK4,
-            root: AnyView(HostingScopeView(host: self, content: rootView))
-          )
-          self.nativeRenderer = createdNative
-          createdGTK4.onResize = { [weak createdNative] newSize in
-            createdNative?.resize(to: newSize)
-          }
-          createdGTK4.onClose = { [weak win] in
-            win?.close()
-          }
-          createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
-          createdNative.mount()
-          let prevOrderFront = win.onDidOrderFront
-          win.onDidOrderFront = { [weak self, weak win, weak createdGTK4] in
-            prevOrderFront?()
-            guard let self, let win, let createdGTK4 else { return }
-            win.nativeWindow?.hide()
-            createdGTK4.setTitle(win.title)
-            self.syncAppearanceAndBackground()
-            createdGTK4.show()
-          }
-          let prevOrderOut = win.onDidOrderOut
-          win.onDidOrderOut = { [weak createdGTK4] in
-            prevOrderOut?()
-            createdGTK4?.hide()
-          }
-          if win.isVisible {
-            nativeWin.hide()
-            createdGTK4.show()
-          }
-          win.toolbar?.onSelectionChanged = { [weak createdNative] in
-            createdNative?.setNeedsRender()
-          }
-          ActiveHostingContext.currentHostingView = nil
-          return
-        } else if DesktopBackendSelection.requiresGTK4 {
-          fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
-        } else {
-          DesktopBackendSelection.warnFallbackOnce(
-            backend: "GTK 4",
-            fallback: "legacy GTK 3/Cairo drawing",
-            reason: GTK4Backend.lastError,
-            hint: "Set CROSS_SWIFTUI_BACKEND=legacy to silence."
-          )
-        }
-      }
-      guard let createdBackend = LinuxDrawingBackend(window: nativeWin) else { return }
-      self.backend = createdBackend
-      let layout = LayoutEngine(textMeasurer: createdBackend.measureText)
-      let createdRenderer = Renderer(
-        backend: createdBackend,
-        root: AnyView(HostingScopeView(host: self, content: rootView)),
+      guard let createdGTK4 = GTK4Backend(
+        window: nativeWin,
+        title: win.title,
         size: SwiftUIRuntime.Size(width: w, height: h),
-        layoutEngine: layout
+        frameless: !win.styleMask.contains(.titled)
+      ) else {
+        return
+      }
+      self.gtk4Backend = createdGTK4
+      syncAppearanceAndBackground()
+      createdGTK4.onPreKeyDown = { [weak self] keyval, modifiers in
+        guard let self, let nsWin = self.window else { return false }
+        ActiveHostingContext.currentHostingView = self
+        defer { ActiveHostingContext.currentHostingView = nil }
+        let vk = gtk4KeyvalToWin32VK(keyval)
+        if vk != 0,
+          self.forwardToNSWindowIfIntercepted(
+            nsWin: nsWin, event: 6, point: .zero, value: vk, modifiers: modifiers
+          )
+        {
+          return true
+        }
+        if let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) {
+          if modifiers.contains(.control) && !modifiers.contains(.command) {
+            var cmdMods = modifiers
+            cmdMods.remove(.control)
+            cmdMods.insert(.command)
+            let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
+            if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
+          }
+          if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
+        }
+        return false
+      }
+      ActiveHostingContext.currentHostingView = self
+      let createdNative = NativeRenderer(
+        backend: createdGTK4,
+        root: AnyView(HostingScopeView(host: self, content: rootView))
       )
-      self.renderer = createdRenderer
-      createdBackend.onResize = { [weak createdRenderer] newSize in
-        createdRenderer?.resize(to: newSize)
+      self.nativeRenderer = createdNative
+      createdGTK4.onResize = { [weak createdNative] newSize in
+        createdNative?.resize(to: newSize)
       }
-      createdBackend.inputHandler = { [weak createdRenderer] id, event, point, value, modifiers, text in
-        createdRenderer?.input(
-          id: id, event: event, point: point, value: value, modifiers: modifiers, text: text,
-          updatesPressedState: true
-        ) ?? false
+      createdGTK4.onClose = { [weak win] in
+        win?.close()
       }
-      createdBackend.interactionHandler = { [weak createdRenderer] id, interaction in
-        createdRenderer?.interact(id, interaction)
+      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.mount()
+      let prevOrderFront = win.onDidOrderFront
+      win.onDidOrderFront = { [weak self, weak win, weak createdGTK4] in
+        prevOrderFront?()
+        guard let self, let win, let createdGTK4 else { return }
+        win.nativeWindow?.hide()
+        createdGTK4.setTitle(win.title)
+        self.syncAppearanceAndBackground()
+        createdGTK4.show()
       }
-      createdRenderer.mount()
+      let prevOrderOut = win.onDidOrderOut
+      win.onDidOrderOut = { [weak createdGTK4] in
+        prevOrderOut?()
+        createdGTK4?.hide()
+      }
+      if win.isVisible {
+        nativeWin.hide()
+        createdGTK4.show()
+      }
+      win.toolbar?.onSelectionChanged = { [weak createdNative] in
+        createdNative?.setNeedsRender()
+      }
+      ActiveHostingContext.currentHostingView = nil
     #endif
     #endif
   }
@@ -1283,7 +1237,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #endif
     ActiveHostingContext.removeAllMounts(for: self)
     renderer = nil
-    #if !os(Windows)
+    #if !os(Windows) && !(os(Linux) && !CROSS_SWIFTUI_HARMONY)
       backend = nil
     #endif
   }

@@ -720,7 +720,6 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     internal private(set) var winuiBackend: WinUIBackend?
     public private(set) var nativeRenderer: NativeRenderer?
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-    private var backend: LinuxDrawingBackend?
     internal private(set) var gtk4Backend: GTK4Backend?
     public private(set) var nativeRenderer: NativeRenderer?
     private var visibilityObservers: [NSObjectProtocol] = []
@@ -869,10 +868,6 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
-      } else {
-        backend?.environmentTransform = { env in
-          env.colorScheme = isDark ? .dark : .light
-        }
       }
     #endif
   }
@@ -935,98 +930,60 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       ActiveUIHostingContext.currentHostingView = nil
       return
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      if DesktopBackendSelection.prefersGTK4 {
-        if let createdGTK4 = GTK4Backend(
-          window: nativeWin,
-          title: win.rootViewController?.title ?? "",
-          size: SwiftUIRuntime.Size(width: w, height: h),
-          frameless: false
-        ) {
-          self.gtk4Backend = createdGTK4
-          syncAppearanceAndBackground()
-          ActiveUIHostingContext.currentHostingView = self
-          let createdNative = NativeRenderer(
-            backend: createdGTK4,
-            root: AnyView(UIHostingScopeView(host: self, content: rootView))
-          )
-          self.nativeRenderer = createdNative
-          createdGTK4.onResize = { [weak self, weak createdNative] newSize in
-            guard let self, let createdNative else { return }
-            if isWindowRootHost {
-              self.frame = CGRect(x: 0, y: 0, width: newSize.width, height: newSize.height)
+      guard let createdGTK4 = GTK4Backend(
+        window: nativeWin,
+        title: win.rootViewController?.title ?? "",
+        size: SwiftUIRuntime.Size(width: w, height: h),
+        frameless: false
+      ) else {
+        return
+      }
+      self.gtk4Backend = createdGTK4
+      syncAppearanceAndBackground()
+      ActiveUIHostingContext.currentHostingView = self
+      let createdNative = NativeRenderer(
+        backend: createdGTK4,
+        root: AnyView(UIHostingScopeView(host: self, content: rootView))
+      )
+      self.nativeRenderer = createdNative
+      createdGTK4.onResize = { [weak self, weak createdNative] newSize in
+        guard let self, let createdNative else { return }
+        if isWindowRootHost {
+          self.frame = CGRect(x: 0, y: 0, width: newSize.width, height: newSize.height)
+        }
+        createdNative.resize(to: newSize)
+      }
+      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.mount()
+      for obs in visibilityObservers {
+        NotificationCenter.default.removeObserver(obs)
+      }
+      visibilityObservers = [
+        NotificationCenter.default.addObserver(
+          forName: UIWindow.didBecomeVisibleNotification, object: win, queue: nil
+        ) { [weak self, weak win, weak createdGTK4] _ in
+          MainActor.assumeIsolated {
+            guard let self, let win, let createdGTK4 else { return }
+            win.nativeWindow?.hide()
+            if let title = win.rootViewController?.title, !title.isEmpty {
+              createdGTK4.setTitle(title)
             }
-            createdNative.resize(to: newSize)
-          }
-          createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
-          createdNative.mount()
-          for obs in visibilityObservers {
-            NotificationCenter.default.removeObserver(obs)
-          }
-          visibilityObservers = [
-            NotificationCenter.default.addObserver(
-              forName: UIWindow.didBecomeVisibleNotification, object: win, queue: nil
-            ) { [weak self, weak win, weak createdGTK4] _ in
-              MainActor.assumeIsolated {
-                guard let self, let win, let createdGTK4 else { return }
-                win.nativeWindow?.hide()
-                if let title = win.rootViewController?.title, !title.isEmpty {
-                  createdGTK4.setTitle(title)
-                }
-                self.syncAppearanceAndBackground()
-                createdGTK4.show()
-              }
-            },
-            NotificationCenter.default.addObserver(
-              forName: UIWindow.didBecomeHiddenNotification, object: win, queue: nil
-            ) { [weak createdGTK4] _ in
-              MainActor.assumeIsolated {
-                createdGTK4?.hide()
-              }
-            },
-          ]
-          if !win.isHidden {
-            nativeWin.hide()
+            self.syncAppearanceAndBackground()
             createdGTK4.show()
           }
-          ActiveUIHostingContext.currentHostingView = nil
-          return
-        } else if DesktopBackendSelection.requiresGTK4 {
-          fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
-        } else {
-          DesktopBackendSelection.warnFallbackOnce(
-            backend: "GTK 4",
-            fallback: "legacy GTK 3/Cairo drawing",
-            reason: GTK4Backend.lastError,
-            hint: "Set CROSS_SWIFTUI_BACKEND=legacy to silence."
-          )
-        }
+        },
+        NotificationCenter.default.addObserver(
+          forName: UIWindow.didBecomeHiddenNotification, object: win, queue: nil
+        ) { [weak createdGTK4] _ in
+          MainActor.assumeIsolated {
+            createdGTK4?.hide()
+          }
+        },
+      ]
+      if !win.isHidden {
+        nativeWin.hide()
+        createdGTK4.show()
       }
-      guard let createdBackend = LinuxDrawingBackend(window: nativeWin) else { return }
-      self.backend = createdBackend
-      syncAppearanceAndBackground()
-      let layout = LayoutEngine(textMeasurer: createdBackend.measureText)
-      ActiveUIHostingContext.currentHostingView = self
-      let createdRenderer = Renderer(
-        backend: createdBackend,
-        root: AnyView(UIHostingScopeView(host: self, content: rootView)),
-        size: SwiftUIRuntime.Size(width: w, height: h),
-        layoutEngine: layout
-      )
-      self.renderer = createdRenderer
-      createdBackend.onResize = { [weak createdRenderer] newSize in
-        createdRenderer?.resize(to: newSize)
-      }
-      createdBackend.inputHandler = { [weak self, weak createdRenderer] id, event, point, value, modifiers, text in
-        ActiveUIHostingContext.currentHostingView = self
-        return createdRenderer?.input(
-          id: id, event: event, point: point, value: value, modifiers: modifiers, text: text,
-          updatesPressedState: true
-        ) ?? false
-      }
-      createdBackend.interactionHandler = { [weak createdRenderer] id, interaction in
-        createdRenderer?.interact(id, interaction)
-      }
-      createdRenderer.mount()
       ActiveUIHostingContext.currentHostingView = nil
     #endif
     #endif
@@ -1069,7 +1026,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     #endif
     ActiveUIHostingContext.removeAllMounts(for: self)
     renderer = nil
-    #if !os(Windows)
+    #if !os(Windows) && !(os(Linux) && !CROSS_SWIFTUI_HARMONY)
       backend = nil
     #endif
   }

@@ -157,7 +157,7 @@ final class ArchitectureGovernanceTests: XCTestCase {
       "CSwiftUIWindows",
       "CSwiftUIWinUI",
       "CSwiftUIGTK4",
-      "CGTK3",
+      "CGTK4",
     ]
     let importRegex = try NSRegularExpression(
       pattern: #"^\s*(?:@\w+\s+)*import\s+([A-Za-z_][A-Za-z0-9_]*)"#,
@@ -255,23 +255,23 @@ final class ArchitectureGovernanceTests: XCTestCase {
     )
   }
 
-  func testCrossSwiftUIHasSingleBackendSelectionPolicy() throws {
+  func testCrossSwiftUIHasNoLegacyBackendSelectionOrGTK3References() throws {
     let sourceDir = repositoryRoot.appendingPathComponent("Sources/CrossSwiftUI")
     let swiftFiles = DirectoryWalker.collectFiles(under: sourceDir, withExtension: "swift")
     XCTAssertFalse(swiftFiles.isEmpty)
 
     var violations: [String] = []
-    for url in swiftFiles where url.lastPathComponent != "DesktopBackendSelection.swift" {
+    for url in swiftFiles {
       let text = try String(contentsOf: url, encoding: .utf8)
       let code = SwiftSourceUtilities.stripCommentsPreservingStrings(text)
-      if code.contains(#"environment["CROSS_SWIFTUI_BACKEND"]"#) {
+      if code.contains(#"environment["CROSS_SWIFTUI_BACKEND"]"#) || code.contains("CGTK3") {
         violations.append(url.lastPathComponent)
       }
     }
     XCTAssertEqual(
       violations,
       [],
-      "CROSS_SWIFTUI_BACKEND environment lookup must go through DesktopBackendSelection: \(violations)"
+      "CrossSwiftUI must not reference legacy CROSS_SWIFTUI_BACKEND selection or CGTK3: \(violations)"
     )
   }
 

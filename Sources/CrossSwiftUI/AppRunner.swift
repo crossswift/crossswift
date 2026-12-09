@@ -6,7 +6,7 @@ import Observation
 import SwiftUIRuntime
 
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-  import CGTK3
+  import CGTK4
 #elseif CROSS_SWIFTUI_HARMONY
   import SwiftUIHarmony
 #endif
@@ -286,74 +286,54 @@ private final class DesktopSceneCoordinator {
       }
       openWindows[key] = managed
       return managed
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      let resolvedTitle = title.isEmpty ? Self.defaultWindowTitle() : title
+      guard let gtk4Backend = GTK4Backend(
+        window: window,
+        title: resolvedTitle,
+        size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
+        frameless: scene._hidesTitleBar
+      ) else {
+        fatalError("GTK 4 backend failed to initialize: \(GTK4Backend.lastError)")
+      }
+      gtk4Backend.environmentTransform = { env in
+        env.openWindow = openAction
+        env.dismissWindow = dismissAction
+      }
+      let nativeRenderer = NativeRenderer(backend: gtk4Backend, root: rootView)
+      gtk4Backend.onResize = { [weak nativeRenderer] size in
+        nativeRenderer?.resize(to: size)
+      }
+      gtk4Backend.onPreKeyDown = { [weak nativeRenderer] keyval, modifiers in
+        guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
+          return false
+        }
+        return nativeRenderer?.dispatchKeyPress(press) ?? false
+      }
+      nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
+      nativeRenderer.mount()
+      gtk4Backend.show()
+      let managed = ManagedWindow(
+        id: key,
+        window: window,
+        nativeRenderer: nativeRenderer,
+        backend: gtk4Backend,
+        usesGTK4Window: true
+      )
+      gtk4Backend.onClose = { [weak self, weak nativeRenderer] in
+        nativeRenderer?.unmount()
+        self?.openWindows.removeValue(forKey: key)
+        if self?.openWindows.isEmpty == true {
+          NativeAPI.Application.shared.quit(0)
+        }
+      }
+      openWindows[key] = managed
+      return managed
     #else
-      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-        if DesktopBackendSelection.prefersGTK4 {
-          let resolvedTitle = title.isEmpty ? Self.defaultWindowTitle() : title
-          if let gtk4Backend = GTK4Backend(
-            window: window,
-            title: resolvedTitle,
-            size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
-            frameless: false
-          ) {
-            gtk4Backend.environmentTransform = { env in
-              env.openWindow = openAction
-              env.dismissWindow = dismissAction
-            }
-            let nativeRenderer = NativeRenderer(backend: gtk4Backend, root: rootView)
-            gtk4Backend.onResize = { [weak nativeRenderer] size in
-              nativeRenderer?.resize(to: size)
-            }
-            gtk4Backend.onPreKeyDown = { [weak nativeRenderer] keyval, modifiers in
-              guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
-                return false
-              }
-              return nativeRenderer?.dispatchKeyPress(press) ?? false
-            }
-            nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
-            nativeRenderer.mount()
-            gtk4Backend.show()
-            let managed = ManagedWindow(
-              id: key,
-              window: window,
-              nativeRenderer: nativeRenderer,
-              backend: gtk4Backend,
-              usesGTK4Window: true
-            )
-            gtk4Backend.onClose = { [weak self, weak nativeRenderer] in
-              nativeRenderer?.unmount()
-              self?.openWindows.removeValue(forKey: key)
-              if self?.openWindows.isEmpty == true {
-                NativeAPI.Application.shared.quit(0)
-              }
-            }
-            openWindows[key] = managed
-            return managed
-          } else if DesktopBackendSelection.requiresGTK4 {
-            fatalError("CROSS_SWIFTUI_BACKEND=gtk4 failed to initialize: \(GTK4Backend.lastError)")
-          } else {
-            DesktopBackendSelection.warnFallbackOnce(
-              backend: "GTK 4",
-              fallback: "legacy GTK 3/Cairo drawing",
-              reason: GTK4Backend.lastError,
-              hint: "Set CROSS_SWIFTUI_BACKEND=legacy to silence."
-            )
-          }
-        }
-        guard let backend = LinuxDrawingBackend(window: window) else {
-          fatalError("Could not attach the Linux drawing backend")
-        }
-        backend.environmentTransform = { env in
-          env.openWindow = openAction
-          env.dismissWindow = dismissAction
-        }
-        let layout = LayoutEngine(textMeasurer: backend.measureText)
-      #else
-        guard let backend = NativeViewBackend(window: window) else {
-          fatalError("nativeapi window has no content view")
-        }
-        let layout = LayoutEngine()
-      #endif
+      guard let backend = NativeViewBackend(window: window) else {
+        fatalError("nativeapi window has no content view")
+      }
+      let layout = LayoutEngine()
 
       let renderer = Renderer(
         backend: backend,
@@ -364,16 +344,6 @@ private final class DesktopSceneCoordinator {
       backend.onResize = { [weak renderer] size in
         renderer?.resize(to: size)
       }
-      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-        backend.inputHandler = { [weak renderer] id, event, point, value, modifiers, text in
-          renderer?.input(
-            id: id, event: event, point: point, value: value, modifiers: modifiers, text: text,
-            updatesPressedState: true) ?? false
-        }
-        backend.interactionHandler = { [weak renderer] id, interaction in
-          renderer?.interact(id, interaction)
-        }
-      #endif
       renderer.mount()
 
       if dumpTree,
@@ -395,9 +365,6 @@ private final class DesktopSceneCoordinator {
       }
 
       window.show()
-      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-        backend.focusInitialControl()
-      #endif
 
       let shownSize = window.contentSize
       if shownSize.width > 0, shownSize.height > 0 {

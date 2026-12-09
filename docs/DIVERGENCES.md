@@ -14,11 +14,10 @@ backed by `NativeRenderer` / `NativeTreeSession`: native `TextBlock`, `Button`,
 clipping, and animations. Borderless windows and floating AppKit panels
 (`CrossAppKit.NSPanel`) host WinUI 3 XAML Islands directly.
 
-On Linux, `CrossSwiftUI` defaults to pure-native **GTK 4** (`GTK4Backend` +
-`Sources/GTK4Host`) with native GTK 4 widgets, CSS theming, GSK/Cairo vector
-drawing, and `GtkListView` recycling (`CROSS_SWIFTUI_BACKEND=legacy` remains
-available as an opt-out to the legacy GTK 3/Cairo `LinuxDrawingBackend`). Window
-chrome follows light and dark appearances on both Windows and Linux.
+On Linux, `CrossSwiftUI` renders exclusively with pure-native **GTK 4**
+(`GTK4Backend` + `Sources/GTK4Host`), providing native GTK 4 widgets, CSS
+theming, GSK/Cairo vector drawing, and `GtkListView` recycling. Window chrome
+follows light and dark appearances on both Windows and Linux.
 
 On macOS, applications compile directly against Apple's native `SwiftUI` and
 `AppKit` SDKs; `SwiftUIRuntime`, `CrossAppKit`, `CrossUIKit`, and

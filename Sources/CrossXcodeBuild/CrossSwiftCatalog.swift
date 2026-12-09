@@ -231,8 +231,6 @@ public enum CrossSwiftCatalog {
       name: "CrossSwiftUI",
       relativePath: "Sources/CrossSwiftUI",
       excludes: [
-        "LinuxDrawing.swift",
-        "LinuxDrawingBackend.swift",
         "GTK4Backend.swift",
         "WinUIBackend.swift",
       ],

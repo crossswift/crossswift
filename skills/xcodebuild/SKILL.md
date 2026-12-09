@@ -61,7 +61,7 @@ xcodebuild -showBuildSettings -json \
 | Target | `-destination` (or `-sdk`) | Allowed build hosts | Required checkout / toolchain |
 | --- | --- | --- | --- |
 | **Windows** | default on Windows (`-destination generic/platform=Windows` / `-sdk windows`) | Windows only | Swift 6.4.2+ (MSVC), `crossswift` checkout, `nativeapi/bindings/swift` |
-| **Linux** | default on Linux (`-destination generic/platform=Linux` / `-sdk linux`) | Linux only | Swift 6.0+, GTK 3 / SQLite3 / X11 dev libs, `crossswift` checkout, `nativeapi/bindings/swift` |
+| **Linux** | default on Linux (`-destination generic/platform=Linux` / `-sdk linux`) | Linux only | Swift 6.0+, GTK 4 / SQLite3 / X11 dev libs, `crossswift` checkout, `nativeapi/bindings/swift` |
 | **WebAssembly** | `-destination generic/platform=Wasm` (`-sdk wasm` \| `web` \| `wasi`) | macOS, Linux | Swift Wasm SDK (e.g. `swift-6.4.2-RELEASE_wasm`), `npm`, `crossswift` checkout |
 | **HarmonyOS** | `-destination generic/platform=HarmonyOS` (`-sdk harmonyos` \| `ohos`) | macOS, Linux | Swift 6.4.2 + Static Linux ARM64 musl SDK, `crossswift` checkout, `nativeapi/bindings/swift`; optional DevEco Studio for `.hap` |
 | **Android** | `-destination generic/platform=Android` (`-sdk android`) | macOS, Linux | Swift Android SDK, Android NDK (`llvm-strip`), Android SDK + JDK 17 for `.apk`, `crossswift` checkout |

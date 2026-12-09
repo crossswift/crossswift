@@ -76,6 +76,26 @@ public struct EmptyScene: Scene {
   init()
 }
 
+// MARK: - Window Styles
+
+public protocol WindowStyle {}
+
+public struct DefaultWindowStyle: WindowStyle {
+  public init() {}
+}
+
+public struct HiddenTitleBarWindowStyle: WindowStyle {
+  public init() {}
+}
+
+extension WindowStyle where Self == DefaultWindowStyle {
+  public static var automatic: DefaultWindowStyle { DefaultWindowStyle() }
+}
+
+extension WindowStyle where Self == HiddenTitleBarWindowStyle {
+  public static var hiddenTitleBar: HiddenTitleBarWindowStyle { HiddenTitleBarWindowStyle() }
+}
+
 // MARK: - Window Scenes (WindowGroup, Window, Settings)
 
 public protocol _WindowScene {
@@ -85,6 +105,7 @@ public protocol _WindowScene {
   var _opensAtLaunch: Bool { get }
   var _applicationIdentifier: String? { get }
   var _defaultSize: Size { get }
+  var _hidesTitleBar: Bool { get }
   func _makeRootView() -> AnyView
   func _makeRootView(for value: Any) -> AnyView?
 }
@@ -94,6 +115,7 @@ extension _WindowScene {
   public var _isSingleInstanceWindow: Bool { false }
   public var _opensAtLaunch: Bool { true }
   public var _applicationIdentifier: String? { nil }
+  public var _hidesTitleBar: Bool { false }
   public func _makeRootView(for value: Any) -> AnyView? { _makeRootView() }
 }
 
@@ -104,6 +126,7 @@ public struct WindowGroup<Content: View>: Scene {
   public let id: String?
   public var _applicationIdentifier: String?
   public var _defaultSize = Size(width: 480, height: 320)
+  public var _hidesTitleBar = false
   private let content: () -> Content
   private let valueContent: ((Any) -> AnyView?)?
 
@@ -173,6 +196,12 @@ public struct WindowGroup<Content: View>: Scene {
 
   public func defaultSize(_ size: CGSize) -> Self {
     defaultSize(width: Double(size.width), height: Double(size.height))
+  }
+
+  public func windowStyle<S: WindowStyle>(_ style: S) -> Self {
+    var copy = self
+    copy._hidesTitleBar = (style is HiddenTitleBarWindowStyle)
+    return copy
   }
 }
 

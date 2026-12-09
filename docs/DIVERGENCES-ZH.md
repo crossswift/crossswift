@@ -8,7 +8,7 @@
 
 在 Windows 上，`CrossSwiftUI`（`WinUIBackend` + `Sources/WinUIHost`）完全使用纯原生 **WinUI 3** XAML Islands（`DesktopWindowXamlSource`）与 `NativeRenderer` / `NativeTreeSession` 渲染：全部控件采用原生 WinUI 3（`TextBlock`、`Button`、`TextBox`、`PasswordBox`、`ToggleSwitch`、`Slider`、`ComboBox`、`ScrollViewer`、`ItemsRepeater` 虚拟化），滚动、裁剪与动画运行在 DirectComposition 线程。无边框窗口与浮动 AppKit 面板（`CrossAppKit.NSPanel`）直接承载 WinUI 3 宿主。
 
-在 Linux 上，`CrossSwiftUI` 默认使用纯原生 **GTK 4** 后端（`GTK4Backend` + `Sources/GTK4Host`），提供原生 GTK 4 控件、CSS 样式、GSK/Cairo 矢量绘制与 `GtkListView` 虚拟化复用（如需回退旧 GTK 3/Cairo 渲染器可设置 `CROSS_SWIFTUI_BACKEND=legacy`）。Windows 与 Linux 窗口标题栏边框均会跟随深色/浅色外观同步切换。
+在 Linux 上，`CrossSwiftUI` 仅使用纯原生 **GTK 4** 后端（`GTK4Backend` + `Sources/GTK4Host`），提供原生 GTK 4 控件、CSS 样式、GSK/Cairo 矢量绘制与 `GtkListView` 虚拟化复用。Windows 与 Linux 窗口标题栏边框均会跟随深色/浅色外观同步切换。
 
 在 macOS 上，应用程序直接针对 Apple 原生 `SwiftUI` 与 `AppKit` SDK 编译；`SwiftUIRuntime`、`CrossAppKit`、`CrossUIKit` 与 `CrossXcodeBuild` 在 macOS 上编译用于运行单元测试及执行跨平台 `.xcodeproj` 构建。
 

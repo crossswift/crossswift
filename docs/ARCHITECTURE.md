@@ -33,9 +33,8 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   APIs.
 - `CrossSwiftUI`: desktop (`NativeAPI`) integration for **Windows and Linux** —
   `WinUIBackend` (sole Windows backend over `NativeRenderer` / `CSwiftUIWinUI`),
-  `GTK4Backend` (default Linux backend over `NativeRenderer` / `CSwiftUIGTK4`,
-  with opt-out `CROSS_SWIFTUI_BACKEND=legacy` fallback to `LinuxDrawingBackend`),
-  centralized backend selection (`DesktopBackendSelection`), `NativeViewBackend`,
+  `GTK4Backend` (sole Linux backend over `NativeRenderer` / `CSwiftUIGTK4`),
+  `NativeViewBackend`,
   the multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`
   (`.menu` and `.window`) / `Scene.commands` runner (`runApp`), native window
   dark/light chrome synchronization, and `CrossAppKit` + `CrossUIKit` hosting
@@ -51,7 +50,7 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   and dynamically loaded alongside the executable or from `build/winui3-host/Release`.
 - `CSwiftUIGTK4` + `GTK4Host`: C ABI loader/IPC bridge and C++ pure-native **GTK 4**
   host (`libCrossSwiftUIGTK4.so` in-process or `CrossSwiftUIGTK4Host` isolated child
-  process when `NativeAPI` links `libgtk-3`), built via `scripts/build-gtk4.sh`.
+  process), built via `scripts/build-gtk4.sh`.
 - `CrossAppKit` + `AppKit` + `CAppKitWindows`: cross-platform AppKit views,
   controls, windows/panels, menus, status items, TextKit 1/2, pasteboard,
   workspace (`/proc` and `xdg-open` on Linux, Shell/Win32 on Windows),
@@ -176,13 +175,12 @@ is the default SwiftUI backend on Linux. It drives pure-native GTK 4 widgets
 `O(viewport)` recycling, `GtkPopover`, CSS styling, and GSK/Cairo vector drawing)
 through `NativeRenderer` and `NativeTreeSession`.
 
-Because `NativeAPI` currently links `libgtk-3` on Linux (for Flutter compatibility)
-and GTK 4 forbids loading GTK 3 and GTK 4 in the same process, `GTK4Loader.c`
-automatically detects whether `libgtk-3` is resident: it launches the isolated
-`CrossSwiftUIGTK4Host` child process over a low-latency binary socketpair when
-GTK 3 is loaded, and loads `libCrossSwiftUIGTK4.so` in-process otherwise. Set
-`CROSS_SWIFTUI_BACKEND=legacy` to opt out to the legacy GTK 3/Cairo
-`LinuxDrawingBackend`. See [DIVERGENCES.md](DIVERGENCES.md) for platform limits.
+`GTK4Loader.c` loads `libCrossSwiftUIGTK4.so` in-process when no GTK 2/3
+symbols are resident, and automatically falls back to the isolated
+`CrossSwiftUIGTK4Host` child process over a low-latency binary socketpair if an
+external library has already loaded GTK 2/3 symbols (or when
+`CROSS_SWIFTUI_GTK4_MODE=ipc` is set). See [DIVERGENCES.md](DIVERGENCES.md) for
+platform limits.
 
 ## State, layout and testing
 

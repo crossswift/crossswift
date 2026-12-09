@@ -20,7 +20,6 @@
     private let content: ContentModel
     private let onHideCallback: @MainActor () -> Void
     private var lastSize: SwiftUIRuntime.Size
-    private var renderer: Renderer?
     private var nativeRenderer: NativeRenderer?
     #if os(Windows)
       private var winuiBackend: WinUIBackend?
@@ -30,12 +29,6 @@
     #endif
     private var listener: ListenerId?
     private var applicationListener: ListenerId?
-
-    #if os(Linux)
-      private static var prefersGTK4: Bool {
-        DesktopBackendSelection.prefersGTK4
-      }
-    #endif
 
     public init?<Content: SwiftUIRuntime.View>(
       title: String, width: Double, height: Double,
@@ -86,53 +79,30 @@
         nativeRenderer.resize(to: initialSize)
         nativeRenderer.mount()
       #else
-        if Self.prefersGTK4,
-          let gtk4Backend = GTK4Backend(
-            window: window,
-            title: title,
-            size: initialSize,
-            frameless: frameless
-          )
-        {
-          let nativeRenderer = NativeRenderer(
-            backend: gtk4Backend,
-            root: AnyView(ContentView(model: content)))
-          self.gtk4Backend = gtk4Backend
-          self.nativeRenderer = nativeRenderer
-          gtk4Backend.onResize = { [weak self, weak nativeRenderer] size in
-            guard size.width > 1, size.height > 1 else { return }
-            self?.lastSize = size
-            nativeRenderer?.resize(to: size)
-          }
-          gtk4Backend.onClose = { [weak self] in
-            self?.hide()
-            onHide()
-          }
-          nativeRenderer.resize(to: initialSize)
-          nativeRenderer.mount()
-        } else {
-          guard let backend = LinuxDrawingBackend(window: window) else { return nil }
-          let layout = LayoutEngine(textMeasurer: backend.measureText)
-          let renderer = Renderer(
-            backend: backend, root: AnyView(ContentView(model: content)),
-            size: initialSize,
-            layoutEngine: layout)
-          self.renderer = renderer
-          backend.onResize = { [weak self, weak renderer] size in
-            guard size.width > 1, size.height > 1 else { return }
-            self?.lastSize = size
-            renderer?.resize(to: size)
-          }
-          backend.inputHandler = { [weak renderer] id, event, point, value, modifiers, text in
-            renderer?.input(
-              id: id, event: event, point: point, value: value, modifiers: modifiers,
-              text: text, updatesPressedState: true) ?? false
-          }
-          backend.interactionHandler = { [weak renderer] id, interaction in
-            renderer?.interact(id, interaction)
-          }
-          renderer.mount()
+        guard let gtk4Backend = GTK4Backend(
+          window: window,
+          title: title,
+          size: initialSize,
+          frameless: frameless
+        ) else {
+          return nil
         }
+        let nativeRenderer = NativeRenderer(
+          backend: gtk4Backend,
+          root: AnyView(ContentView(model: content)))
+        self.gtk4Backend = gtk4Backend
+        self.nativeRenderer = nativeRenderer
+        gtk4Backend.onResize = { [weak self, weak nativeRenderer] size in
+          guard size.width > 1, size.height > 1 else { return }
+          self?.lastSize = size
+          nativeRenderer?.resize(to: size)
+        }
+        gtk4Backend.onClose = { [weak self] in
+          self?.hide()
+          onHide()
+        }
+        nativeRenderer.resize(to: initialSize)
+        nativeRenderer.mount()
       #endif
 
       listener = window.addListener { [weak self] event in
@@ -170,7 +140,6 @@
         gtk4Backend = nil
         gtk4Visible = false
       #endif
-      renderer = nil
       _ = window.close()
     }
 
@@ -238,9 +207,6 @@
       public func containsText(_ text: String) -> Bool {
         func contains(_ node: Element) -> Bool {
           node.props.text == text || node.children.contains(where: contains)
-        }
-        if let tree = renderer?.tree {
-          return contains(tree)
         }
         let probe = Renderer(
           backend: FakeBackend(),

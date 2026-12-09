@@ -18,7 +18,7 @@ import PackageDescription
 //                   state, observation, controls, vector graphics, localization)
 //                   paired with `SwiftUIRuntimeMacros` (`@Entry`, `#Preview`).
 //   CrossSwiftUI    desktop NativeAPI backend (Windows WinUI 3 via
-//                   `CSwiftUIWinUI`, Linux GTK 4 default via `CSwiftUIGTK4`),
+//                   `CSwiftUIWinUI`, Linux GTK 4 via `CSwiftUIGTK4`),
 //                   `App`/`MenuBarExtra` runner, and `CrossAppKit`/`CrossUIKit`
 //                   hosting (`NSHostingView`, `_UIHostingView`).
 //   CrossAppKit     cross-platform AppKit implementation (re-exported as `AppKit`
@@ -170,7 +170,6 @@ if buildDesktopNative {
     )
   )
   products.append(.library(name: "SQLite3", targets: ["SQLite3"]))
-  targets.append(.testTarget(name: "LinuxDrawingTests", dependencies: ["CrossSwiftUI"]))
   targets.append(
     .testTarget(
       name: "CrossSwiftUITests",

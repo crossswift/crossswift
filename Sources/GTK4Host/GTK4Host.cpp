@@ -103,6 +103,334 @@ static void sui_range_list_model_set_count(SuiRangeListModel *self, guint new_co
   }
 }
 
+/* ---------------- Sized GdkPaintable wrapper for GtkPicture ----------------
+ *
+ * GtkPicture reports its inner texture's full pixel size (e.g. 600x600) as its
+ * natural size even when gtk_widget_set_size_request() sets a smaller explicit
+ * frame. Wrapping the GdkTexture in SuiSizedPaintable clamps the reported
+ * intrinsic dimensions to the SwiftUI layout frame while still snapshotting the
+ * full-resolution GPU texture cleanly at native HiDPI scale.
+ */
+
+struct _SuiSizedPaintable {
+  GObject parent_instance;
+  GdkPaintable *inner;
+  int target_w;
+  int target_h;
+  int max_w;
+  int max_h;
+  int scale;
+};
+
+struct _SuiSizedPaintableClass {
+  GObjectClass parent_class;
+};
+
+G_DECLARE_FINAL_TYPE(SuiSizedPaintable, sui_sized_paintable, SUI, SIZED_PAINTABLE, GObject)
+
+static void sui_sized_paintable_snapshot(
+    GdkPaintable *paintable, GdkSnapshot *snapshot, double width, double height) {
+  auto *self = SUI_SIZED_PAINTABLE(paintable);
+  if (self->inner) {
+    gdk_paintable_snapshot(self->inner, snapshot, width, height);
+  }
+}
+
+static int sui_sized_paintable_get_intrinsic_width(GdkPaintable *paintable) {
+  auto *self = SUI_SIZED_PAINTABLE(paintable);
+  if (self->target_w > 0) return self->target_w;
+  int s = std::max(1, self->scale);
+  int w = self->inner ? std::max(1, gdk_paintable_get_intrinsic_width(self->inner) / s) : 0;
+  int h = self->inner ? std::max(1, gdk_paintable_get_intrinsic_height(self->inner) / s) : 0;
+  if (self->target_h > 0 && w > 0 && h > 0) {
+    w = std::max(1, static_cast<int>(std::lround(
+        static_cast<double>(self->target_h) * static_cast<double>(w) / static_cast<double>(h))));
+  }
+  if (self->max_w > 0 && w > self->max_w) w = self->max_w;
+  return w;
+}
+
+static int sui_sized_paintable_get_intrinsic_height(GdkPaintable *paintable) {
+  auto *self = SUI_SIZED_PAINTABLE(paintable);
+  if (self->target_h > 0) return self->target_h;
+  int s = std::max(1, self->scale);
+  int w = self->inner ? std::max(1, gdk_paintable_get_intrinsic_width(self->inner) / s) : 0;
+  int h = self->inner ? std::max(1, gdk_paintable_get_intrinsic_height(self->inner) / s) : 0;
+  if (self->target_w > 0 && w > 0 && h > 0) {
+    h = std::max(1, static_cast<int>(std::lround(
+        static_cast<double>(self->target_w) * static_cast<double>(h) / static_cast<double>(w))));
+  }
+  if (self->max_h > 0 && h > self->max_h) h = self->max_h;
+  return h;
+}
+
+static double sui_sized_paintable_get_intrinsic_aspect_ratio(GdkPaintable *paintable) {
+  auto *self = SUI_SIZED_PAINTABLE(paintable);
+  if (!self->inner) return 0.0;
+  return gdk_paintable_get_intrinsic_aspect_ratio(self->inner);
+}
+
+static void sui_sized_paintable_iface_init(GdkPaintableInterface *iface) {
+  iface->snapshot = sui_sized_paintable_snapshot;
+  iface->get_intrinsic_width = sui_sized_paintable_get_intrinsic_width;
+  iface->get_intrinsic_height = sui_sized_paintable_get_intrinsic_height;
+  iface->get_intrinsic_aspect_ratio = sui_sized_paintable_get_intrinsic_aspect_ratio;
+}
+
+G_DEFINE_TYPE_WITH_CODE(
+    SuiSizedPaintable,
+    sui_sized_paintable,
+    G_TYPE_OBJECT,
+    G_IMPLEMENT_INTERFACE(GDK_TYPE_PAINTABLE, sui_sized_paintable_iface_init))
+
+static void sui_sized_paintable_dispose(GObject *object) {
+  auto *self = SUI_SIZED_PAINTABLE(object);
+  g_clear_object(&self->inner);
+  G_OBJECT_CLASS(sui_sized_paintable_parent_class)->dispose(object);
+}
+
+static void sui_sized_paintable_class_init(SuiSizedPaintableClass *klass) {
+  G_OBJECT_CLASS(klass)->dispose = sui_sized_paintable_dispose;
+}
+
+static void sui_sized_paintable_init(SuiSizedPaintable *self) {
+  self->inner = nullptr;
+  self->target_w = 0;
+  self->target_h = 0;
+  self->max_w = 0;
+  self->max_h = 0;
+  self->scale = 1;
+}
+
+static SuiSizedPaintable *sui_sized_paintable_new() {
+  return static_cast<SuiSizedPaintable *>(g_object_new(sui_sized_paintable_get_type(), nullptr));
+}
+
+static void sui_sized_paintable_set_bounds(
+    SuiSizedPaintable *self, int target_w, int target_h, int max_w, int max_h) {
+  if (!self) return;
+  if (self->target_w == target_w && self->target_h == target_h &&
+      self->max_w == max_w && self->max_h == max_h) {
+    return;
+  }
+  self->target_w = target_w;
+  self->target_h = target_h;
+  self->max_w = max_w;
+  self->max_h = max_h;
+  gdk_paintable_invalidate_size(GDK_PAINTABLE(self));
+}
+
+static void sui_sized_paintable_set_inner(
+    SuiSizedPaintable *self, GdkPaintable *inner, int scale) {
+  if (!self) return;
+  if (inner) g_object_ref(inner);
+  g_clear_object(&self->inner);
+  self->inner = inner;
+  self->scale = std::max(1, scale);
+  gdk_paintable_invalidate_size(GDK_PAINTABLE(self));
+  gdk_paintable_invalidate_contents(GDK_PAINTABLE(self));
+}
+
+int InferImageScaleFromPath(const std::string &path) {
+  auto slash = path.find_last_of("/\\");
+  std::string name = (slash == std::string::npos) ? path : path.substr(slash + 1);
+  auto dot = name.find_last_of('.');
+  std::string stem = (dot == std::string::npos) ? name : name.substr(0, dot);
+  if (stem.size() >= 3 && stem.compare(stem.size() - 3, 3, "@3x") == 0) return 3;
+  if (stem.size() >= 3 && stem.compare(stem.size() - 3, 3, "@2x") == 0) return 2;
+  return 1;
+}
+
+/* ---------------- Clamped / fixed-frame container widget ----------------
+ *
+ * GTK 4's gtk_widget_set_size_request() only sets a minimum size floor; a
+ * GtkBox/GtkOverlay still reports its children's full natural size (e.g.
+ * untruncated GtkLabel width) to its parent and never enforces a finite
+ * max_width. SuiFrame wraps a container node when it has explicit_width /
+ * explicit_height or finite max_width / max_height so:
+ *   - explicit_w >= 0  -> min = nat = explicit_w (exact fixed width)
+ *   - max_w > 0        -> min = min(child_min, max_w), nat = max_w
+ *                         (fills up to max_w, shrinks smoothly below max_w)
+ */
+
+struct _SuiFrame {
+  GtkWidget parent_instance;
+  GtkWidget *child;
+  int explicit_w;
+  int explicit_h;
+  int max_w;
+  int max_h;
+  int h_align;
+  int v_align;
+};
+
+struct _SuiFrameClass {
+  GtkWidgetClass parent_class;
+};
+
+G_DECLARE_FINAL_TYPE(SuiFrame, sui_frame, SUI, FRAME, GtkWidget)
+G_DEFINE_TYPE(SuiFrame, sui_frame, GTK_TYPE_WIDGET)
+
+static GtkSizeRequestMode sui_frame_get_request_mode(GtkWidget *widget) {
+  auto *self = SUI_FRAME(widget);
+  if (self->child && gtk_widget_should_layout(self->child)) {
+    return gtk_widget_get_request_mode(self->child);
+  }
+  return GTK_SIZE_REQUEST_CONSTANT_SIZE;
+}
+
+static void sui_frame_measure(
+    GtkWidget *widget,
+    GtkOrientation orientation,
+    int for_size,
+    int *minimum,
+    int *natural,
+    int *minimum_baseline,
+    int *natural_baseline) {
+  auto *self = SUI_FRAME(widget);
+  int cmin = 0, cnat = 0, cmin_b = -1, cnat_b = -1;
+  int child_for = for_size;
+  if (orientation == GTK_ORIENTATION_VERTICAL) {
+    if (self->explicit_w >= 0) {
+      child_for = self->explicit_w;
+    } else if (self->max_w > 0 && (child_for < 0 || child_for > self->max_w)) {
+      child_for = self->max_w;
+    }
+  } else {
+    if (self->explicit_h >= 0) {
+      child_for = self->explicit_h;
+    } else if (self->max_h > 0 && child_for > self->max_h) {
+      child_for = self->max_h;
+    }
+  }
+  if (self->child && gtk_widget_should_layout(self->child)) {
+    gtk_widget_measure(self->child, orientation, child_for, &cmin, &cnat, &cmin_b, &cnat_b);
+  }
+  if (orientation == GTK_ORIENTATION_HORIZONTAL) {
+    if (self->explicit_w >= 0) {
+      *minimum = self->explicit_w;
+      *natural = self->explicit_w;
+    } else if (self->max_w > 0) {
+      *minimum = std::min(cmin, self->max_w);
+      *natural = self->max_w;
+    } else {
+      *minimum = cmin;
+      *natural = cnat;
+    }
+  } else {
+    if (self->explicit_h >= 0) {
+      *minimum = self->explicit_h;
+      *natural = self->explicit_h;
+    } else if (self->max_h > 0) {
+      *minimum = std::min(cmin, self->max_h);
+      *natural = std::min(cnat, self->max_h);
+    } else {
+      *minimum = cmin;
+      *natural = cnat;
+    }
+  }
+  if (minimum_baseline) *minimum_baseline = cmin_b;
+  if (natural_baseline) *natural_baseline = cnat_b;
+}
+
+static void sui_frame_size_allocate(GtkWidget *widget, int width, int height, int baseline) {
+  auto *self = SUI_FRAME(widget);
+  if (!self->child || !gtk_widget_should_layout(self->child)) return;
+  int alloc_w = width;
+  if (self->explicit_w >= 0) {
+    alloc_w = std::min(width, self->explicit_w);
+  } else if (self->max_w > 0) {
+    alloc_w = std::min(width, self->max_w);
+  }
+  int alloc_h = height;
+  if (self->explicit_h >= 0) {
+    alloc_h = std::min(height, self->explicit_h);
+  } else if (self->max_h > 0) {
+    alloc_h = std::min(height, self->max_h);
+  }
+  alloc_w = std::max(0, alloc_w);
+  alloc_h = std::max(0, alloc_h);
+
+  int x = 0;
+  if (alloc_w < width) {
+    if (self->h_align == 1) x = (width - alloc_w) / 2;
+    else if (self->h_align == 2) x = width - alloc_w;
+  }
+  int y = 0;
+  if (alloc_h < height) {
+    if (self->v_align == 1) y = (height - alloc_h) / 2;
+    else if (self->v_align == 2) y = height - alloc_h;
+  }
+  GtkAllocation alloc{x, y, alloc_w, alloc_h};
+  gtk_widget_size_allocate(self->child, &alloc, baseline);
+}
+
+static void sui_frame_dispose(GObject *object) {
+  auto *self = SUI_FRAME(object);
+  if (self->child) {
+    gtk_widget_unparent(self->child);
+    self->child = nullptr;
+  }
+  G_OBJECT_CLASS(sui_frame_parent_class)->dispose(object);
+}
+
+static void sui_frame_class_init(SuiFrameClass *klass) {
+  G_OBJECT_CLASS(klass)->dispose = sui_frame_dispose;
+  GtkWidgetClass *wklass = GTK_WIDGET_CLASS(klass);
+  wklass->get_request_mode = sui_frame_get_request_mode;
+  wklass->measure = sui_frame_measure;
+  wklass->size_allocate = sui_frame_size_allocate;
+}
+
+static void sui_frame_init(SuiFrame *self) {
+  self->child = nullptr;
+  self->explicit_w = -1;
+  self->explicit_h = -1;
+  self->max_w = -1;
+  self->max_h = -1;
+  self->h_align = 1;
+  self->v_align = 1;
+}
+
+static SuiFrame *sui_frame_new() {
+  return static_cast<SuiFrame *>(g_object_new(sui_frame_get_type(), nullptr));
+}
+
+static void sui_frame_set_child(SuiFrame *self, GtkWidget *child) {
+  if (!self || self->child == child) return;
+  if (self->child) {
+    gtk_widget_unparent(self->child);
+    self->child = nullptr;
+  }
+  if (child) {
+    self->child = child;
+    gtk_widget_set_parent(child, GTK_WIDGET(self));
+  }
+}
+
+static void sui_frame_set_constraints(
+    SuiFrame *self,
+    int explicit_w,
+    int explicit_h,
+    int max_w,
+    int max_h,
+    int h_align,
+    int v_align) {
+  if (!self) return;
+  if (self->explicit_w == explicit_w && self->explicit_h == explicit_h &&
+      self->max_w == max_w && self->max_h == max_h &&
+      self->h_align == h_align && self->v_align == v_align) {
+    return;
+  }
+  self->explicit_w = explicit_w;
+  self->explicit_h = explicit_h;
+  self->max_w = max_w;
+  self->max_h = max_h;
+  self->h_align = h_align;
+  self->v_align = v_align;
+  gtk_widget_queue_resize(GTK_WIDGET(self));
+}
+
 /* ---------------- Globals & helpers ---------------- */
 
 std::string g_last_error;
@@ -271,6 +599,7 @@ struct Gtk4HostImpl {
   GtkWidget *root_box = nullptr;
   GtkEventController *key_ctrl = nullptr;
   GtkGesture *bg_click_ctrl = nullptr;
+  GtkGesture *capture_press_ctrl = nullptr;
   GtkCssProvider *css_provider = nullptr;
   bool css_dirty = true;
   bool is_dark = false;
@@ -279,6 +608,11 @@ struct Gtk4HostImpl {
   bool frameless = false;
   int32_t last_width = 0;
   int32_t last_height = 0;
+  GdkDevice *last_pointer_device = nullptr;
+  int last_pointer_button = 1;
+  double last_pointer_x = 0.0;
+  double last_pointer_y = 0.0;
+  uint32_t last_pointer_time = GDK_CURRENT_TIME;
 
   SuiGTK4Callbacks callbacks{};
   void *context = nullptr;
@@ -368,6 +702,7 @@ struct NodeRecord {
   uint32_t id = 0;
   uint8_t kind = 0;
   GtkWidget *widget = nullptr;        /* Outer widget placed in parent (owned ref via ref_sink) */
+  GtkWidget *frame_wrapper = nullptr; /* Optional SuiFrame clamping explicit/max width & height */
   GtkWidget *inner_control = nullptr; /* Inner control when wrapped (e.g. Toggle row or TextView scroller) */
   GtkWidget *toggle_label = nullptr;  /* Optional GtkLabel for Toggle("title", isOn:) */
 
@@ -433,7 +768,22 @@ struct NodeRecord {
   NodeCssState css;
   std::string css_rule;
   std::unique_ptr<PathState> path_state;
+  std::string image_path;
+  SuiSizedPaintable *image_paintable = nullptr;
+
+  ~NodeRecord() {
+    if (frame_wrapper) {
+      sui_frame_set_child(SUI_FRAME(frame_wrapper), nullptr);
+      g_clear_object(&frame_wrapper);
+    }
+    g_clear_object(&image_paintable);
+  }
 };
+
+inline GtkWidget *OuterWidget(const NodeRecord *n) {
+  if (!n) return nullptr;
+  return n->frame_wrapper ? n->frame_wrapper : n->widget;
+}
 
 NodeRecord *Gtk4HostImpl::FindNode(uint32_t id) {
   auto it = nodes.find(id);
@@ -465,6 +815,8 @@ void DetachWidgetFromParent(GtkWidget *child) {
     gtk_window_set_child(GTK_WINDOW(parent), nullptr);
   } else if (GTK_IS_FRAME(parent)) {
     gtk_frame_set_child(GTK_FRAME(parent), nullptr);
+  } else if (SUI_IS_FRAME(parent)) {
+    sui_frame_set_child(SUI_FRAME(parent), nullptr);
   } else {
     gtk_widget_unparent(child);
   }
@@ -716,7 +1068,7 @@ void SyncNodeVisibility(NodeRecord *node) {
   bool collapsed_to_zero =
       (node->has_explicit_width && node->explicit_width <= 0.0) ||
       (node->has_explicit_height && node->explicit_height <= 0.0);
-  gtk_widget_set_visible(node->widget, (node->explicit_visible && !collapsed_to_zero) ? TRUE : FALSE);
+  gtk_widget_set_visible(OuterWidget(node), (node->explicit_visible && !collapsed_to_zero) ? TRUE : FALSE);
 }
 
 void ApplyMaxHeightToScrollers(Gtk4HostImpl *host, NodeRecord *node, double max_h, int depth = 0) {
@@ -734,8 +1086,166 @@ void ApplyMaxHeightToScrollers(Gtk4HostImpl *host, NodeRecord *node, double max_
   }
 }
 
+void SyncImagePaintableBounds(Gtk4HostImpl *host, NodeRecord *node) {
+  if (!host || !node || node->kind != SUI_GTK4_NODE_IMAGE || !node->image_paintable) return;
+  int target_w = (node->has_explicit_width && node->explicit_width >= 0.0)
+      ? std::max(0, static_cast<int>(std::lround(node->explicit_width)))
+      : 0;
+  int target_h = (node->has_explicit_height && node->explicit_height >= 0.0)
+      ? std::max(0, static_cast<int>(std::lround(node->explicit_height)))
+      : 0;
+  int max_w = (node->max_width > 0.0 && node->max_width < 1e6)
+      ? static_cast<int>(std::lround(node->max_width))
+      : 0;
+  int max_h = (node->max_height > 0.0 && node->max_height < 1e6)
+      ? static_cast<int>(std::lround(node->max_height))
+      : 0;
+
+  /* If the explicit frame sits on an enclosing single-child wrapper (e.g.
+   * Image(...).resizable().clipShape(...).frame(width:height:)), inherit it
+   * so GtkPicture's natural size never blows up the wrapper container. */
+  uint32_t anc_id = node->parent_id;
+  for (int depth = 0; depth < 4 && anc_id != 0 && (target_w == 0 || target_h == 0); ++depth) {
+    auto *anc = host->FindNode(anc_id);
+    if (!anc) break;
+    bool is_wrapper = (anc->kind == SUI_GTK4_NODE_CONTAINER ||
+                       anc->kind == SUI_GTK4_NODE_ZSTACK ||
+                       anc->kind == SUI_GTK4_NODE_BUTTON);
+    if (!is_wrapper) break;
+    double pad_h = anc->css.pad_leading + anc->css.pad_trailing;
+    double pad_v = anc->css.pad_top + anc->css.pad_bottom;
+    if (target_w == 0 && anc->has_explicit_width && anc->explicit_width > pad_h) {
+      target_w = std::max(1, static_cast<int>(std::lround(anc->explicit_width - pad_h)));
+    }
+    if (target_h == 0 && anc->has_explicit_height && anc->explicit_height > pad_v) {
+      target_h = std::max(1, static_cast<int>(std::lround(anc->explicit_height - pad_v)));
+    }
+    if (max_w == 0 && anc->max_width > pad_h && anc->max_width < 1e6) {
+      max_w = std::max(1, static_cast<int>(std::lround(anc->max_width - pad_h)));
+    }
+    if (max_h == 0 && anc->max_height > pad_v && anc->max_height < 1e6) {
+      max_h = std::max(1, static_cast<int>(std::lround(anc->max_height - pad_v)));
+    }
+    anc_id = anc->parent_id;
+  }
+
+  sui_sized_paintable_set_bounds(node->image_paintable, target_w, target_h, max_w, max_h);
+}
+
+void SyncDescendantImageBounds(Gtk4HostImpl *host, NodeRecord *node, int depth = 0) {
+  if (!host || !node || depth > 4) return;
+  for (uint32_t cid : node->children) {
+    auto *c = host->FindNode(cid);
+    if (!c) continue;
+    if (c->kind == SUI_GTK4_NODE_IMAGE) {
+      SyncImagePaintableBounds(host, c);
+    } else if (c->kind == SUI_GTK4_NODE_CONTAINER ||
+               c->kind == SUI_GTK4_NODE_ZSTACK ||
+               c->kind == SUI_GTK4_NODE_BUTTON) {
+      SyncDescendantImageBounds(host, c, depth + 1);
+    }
+  }
+}
+
+void SyncFrameWrapper(Gtk4HostImpl *host, NodeRecord *node) {
+  if (!host || !node || !node->widget) return;
+  bool eligible =
+      node->popup_anchor_id == 0 &&
+      host->root_node_id != node->id &&
+      (node->kind == SUI_GTK4_NODE_CONTAINER ||
+       node->kind == SUI_GTK4_NODE_VSTACK ||
+       node->kind == SUI_GTK4_NODE_HSTACK ||
+       node->kind == SUI_GTK4_NODE_ZSTACK);
+  if (!eligible) return;
+
+  int exp_w = (node->has_explicit_width && node->explicit_width >= 0.0)
+      ? std::max(0, static_cast<int>(std::lround(node->explicit_width)))
+      : -1;
+  int exp_h = (node->has_explicit_height && node->explicit_height >= 0.0)
+      ? std::max(0, static_cast<int>(std::lround(node->explicit_height)))
+      : -1;
+  int max_w = (node->max_width > 0.0 && node->max_width < 1e6)
+      ? static_cast<int>(std::lround(node->max_width))
+      : -1;
+  int max_h = (node->max_height > 0.0 && node->max_height < 1e6)
+      ? static_cast<int>(std::lround(node->max_height))
+      : -1;
+
+  bool needs_frame = (exp_w >= 0 || exp_h >= 0 || max_w > 0 || max_h > 0);
+  if (!needs_frame) {
+    if (node->frame_wrapper) {
+      sui_frame_set_constraints(SUI_FRAME(node->frame_wrapper), -1, -1, -1, -1, node->h_align, node->v_align);
+    }
+    return;
+  }
+
+  if (!node->frame_wrapper) {
+    SuiFrame *fw = sui_frame_new();
+    g_object_ref_sink(fw);
+    GtkWidget *fw_w = GTK_WIDGET(fw);
+    TagNodeWidget(fw_w, node->id);
+
+    GtkWidget *parent = gtk_widget_get_parent(node->widget);
+    GtkWidget *prev = parent ? gtk_widget_get_prev_sibling(node->widget) : nullptr;
+    bool was_overlay_base = (parent && GTK_IS_OVERLAY(parent) &&
+                             gtk_overlay_get_child(GTK_OVERLAY(parent)) == node->widget);
+
+    /* Transfer outer layout properties from node->widget onto the SuiFrame wrapper. */
+    gtk_widget_set_visible(fw_w, gtk_widget_get_visible(node->widget));
+    gtk_widget_set_can_target(fw_w, gtk_widget_get_can_target(node->widget));
+    gtk_widget_set_hexpand(fw_w, gtk_widget_get_hexpand(node->widget));
+    gtk_widget_set_vexpand(fw_w, gtk_widget_get_vexpand(node->widget));
+    gtk_widget_set_halign(fw_w, gtk_widget_get_halign(node->widget));
+    gtk_widget_set_valign(fw_w, gtk_widget_get_valign(node->widget));
+    gtk_widget_set_margin_top(fw_w, gtk_widget_get_margin_top(node->widget));
+    gtk_widget_set_margin_start(fw_w, gtk_widget_get_margin_start(node->widget));
+    gtk_widget_set_margin_bottom(fw_w, gtk_widget_get_margin_bottom(node->widget));
+    gtk_widget_set_margin_end(fw_w, gtk_widget_get_margin_end(node->widget));
+
+    gtk_widget_set_visible(node->widget, TRUE);
+    gtk_widget_set_margin_top(node->widget, 0);
+    gtk_widget_set_margin_start(node->widget, 0);
+    gtk_widget_set_margin_bottom(node->widget, 0);
+    gtk_widget_set_margin_end(node->widget, 0);
+    gtk_widget_set_hexpand(node->widget, FALSE);
+    gtk_widget_set_vexpand(node->widget, FALSE);
+    gtk_widget_set_halign(node->widget, GTK_ALIGN_FILL);
+    gtk_widget_set_valign(node->widget, GTK_ALIGN_FILL);
+
+    DetachWidgetFromParent(node->widget);
+    sui_frame_set_child(fw, node->widget);
+    node->frame_wrapper = fw_w;
+
+    if (parent) {
+      if (GTK_IS_BOX(parent)) {
+        gtk_box_insert_child_after(GTK_BOX(parent), fw_w, prev);
+      } else if (GTK_IS_OVERLAY(parent)) {
+        if (was_overlay_base) {
+          gtk_overlay_set_child(GTK_OVERLAY(parent), fw_w);
+        } else {
+          gtk_overlay_add_overlay(GTK_OVERLAY(parent), fw_w);
+        }
+      } else if (GTK_IS_SCROLLED_WINDOW(parent)) {
+        gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent), fw_w);
+      } else if (GTK_IS_VIEWPORT(parent)) {
+        gtk_viewport_set_child(GTK_VIEWPORT(parent), fw_w);
+      } else if (GTK_IS_BUTTON(parent)) {
+        gtk_button_set_child(GTK_BUTTON(parent), fw_w);
+      } else if (SUI_IS_FRAME(parent)) {
+        sui_frame_set_child(SUI_FRAME(parent), fw_w);
+      }
+    }
+    if (node->parent_id != 0) {
+      host->MarkLayoutParentDirty(node->parent_id);
+    }
+  }
+
+  sui_frame_set_constraints(SUI_FRAME(node->frame_wrapper), exp_w, exp_h, max_w, max_h, node->h_align, node->v_align);
+}
+
 void ApplySizeRequest(Gtk4HostImpl *host, NodeRecord *node) {
   if (!node || !node->widget) return;
+  SyncFrameWrapper(host, node);
   int req_w = -1;
   int req_h = -1;
   if (node->has_explicit_width && node->explicit_width >= 0.0) {
@@ -760,8 +1270,25 @@ void ApplySizeRequest(Gtk4HostImpl *host, NodeRecord *node) {
   if (node->kind == SUI_GTK4_NODE_PATH && GTK_IS_DRAWING_AREA(node->widget)) {
     gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(node->widget), req_w > 0 ? req_w : 16);
     gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(node->widget), req_h > 0 ? req_h : 16);
+  } else if (node->frame_wrapper) {
+    /* SuiFrame enforces explicit/max dimensions; only pass non-explicit min bounds to inner widget. */
+    int inner_w = (!node->has_explicit_width && node->min_width > 0.0)
+        ? static_cast<int>(std::lround(node->min_width))
+        : -1;
+    int inner_h = (!node->has_explicit_height && node->min_height > 0.0)
+        ? static_cast<int>(std::lround(node->min_height))
+        : -1;
+    gtk_widget_set_size_request(node->widget, inner_w, inner_h);
+    SyncDescendantImageBounds(host, node);
   } else {
     gtk_widget_set_size_request(node->widget, req_w, req_h);
+    if (node->kind == SUI_GTK4_NODE_IMAGE) {
+      SyncImagePaintableBounds(host, node);
+    } else if (node->has_explicit_width || node->has_explicit_height ||
+               (node->max_width > 0.0 && node->max_width < 1e6) ||
+               (node->max_height > 0.0 && node->max_height < 1e6)) {
+      SyncDescendantImageBounds(host, node);
+    }
   }
 }
 
@@ -799,15 +1326,16 @@ void SyncOverlayHitTesting(Gtk4HostImpl *host, NodeRecord *parent) {
   if (!host || !parent || parent->kind != SUI_GTK4_NODE_ZSTACK) return;
   for (size_t i = 0; i < parent->children.size(); ++i) {
     auto *child = host->FindNode(parent->children[i]);
-    if (!child || !child->widget) continue;
+    GtkWidget *cw = OuterWidget(child);
+    if (!child || !cw) continue;
     if (i == 0) {
-      gtk_widget_set_can_target(child->widget, child->explicit_hit_testing ? TRUE : FALSE);
+      gtk_widget_set_can_target(cw, child->explicit_hit_testing ? TRUE : FALSE);
     } else {
       /* Overlay layers (e.g. decorative .border(), .rule(), or empty overlay containers)
        * must pass touch and pointer events through to the base control underneath unless
        * they or their descendants are genuinely interactive. */
       bool interactive = NodeHasInteractiveBehavior(host, child);
-      gtk_widget_set_can_target(child->widget, interactive ? TRUE : FALSE);
+      gtk_widget_set_can_target(cw, interactive ? TRUE : FALSE);
     }
   }
 }
@@ -818,13 +1346,14 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
   if (parent->kind == SUI_GTK4_NODE_VSTACK) {
     for (uint32_t cid : parent->children) {
       auto *child = host->FindNode(cid);
-      if (!child || !child->widget) continue;
+      GtkWidget *cw = OuterWidget(child);
+      if (!child || !cw) continue;
       bool want_w = NodeWantsFillWidth(host, child);
       bool want_h = NodeWantsFillHeight(host, child);
-      gtk_widget_set_hexpand(child->widget, want_w ? TRUE : FALSE);
-      gtk_widget_set_vexpand(child->widget, want_h ? TRUE : FALSE);
-      gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
-      gtk_widget_set_valign(child->widget, want_h ? GTK_ALIGN_FILL : GTK_ALIGN_START);
+      gtk_widget_set_hexpand(cw, want_w ? TRUE : FALSE);
+      gtk_widget_set_vexpand(cw, want_h ? TRUE : FALSE);
+      gtk_widget_set_halign(cw, MapHAlign(parent->h_align, want_w));
+      gtk_widget_set_valign(cw, want_h ? GTK_ALIGN_FILL : GTK_ALIGN_START);
       if (child->kind == SUI_GTK4_NODE_SPACER) ApplySizeRequest(host, child);
     }
     return;
@@ -833,13 +1362,14 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
   if (parent->kind == SUI_GTK4_NODE_HSTACK) {
     for (uint32_t cid : parent->children) {
       auto *child = host->FindNode(cid);
-      if (!child || !child->widget) continue;
+      GtkWidget *cw = OuterWidget(child);
+      if (!child || !cw) continue;
       bool want_w = NodeWantsFillWidth(host, child);
       bool want_h = NodeWantsFillHeight(host, child);
-      gtk_widget_set_hexpand(child->widget, want_w ? TRUE : FALSE);
-      gtk_widget_set_vexpand(child->widget, want_h ? TRUE : FALSE);
-      gtk_widget_set_halign(child->widget, want_w ? GTK_ALIGN_FILL : GTK_ALIGN_START);
-      gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
+      gtk_widget_set_hexpand(cw, want_w ? TRUE : FALSE);
+      gtk_widget_set_vexpand(cw, want_h ? TRUE : FALSE);
+      gtk_widget_set_halign(cw, want_w ? GTK_ALIGN_FILL : GTK_ALIGN_START);
+      gtk_widget_set_valign(cw, MapVAlign(parent->v_align, want_h));
       if (child->kind == SUI_GTK4_NODE_SPACER) ApplySizeRequest(host, child);
     }
     return;
@@ -848,14 +1378,15 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
   if (parent->kind == SUI_GTK4_NODE_CONTAINER) {
     for (uint32_t cid : parent->children) {
       auto *child = host->FindNode(cid);
-      if (!child || !child->widget) continue;
+      GtkWidget *cw = OuterWidget(child);
+      if (!child || !cw) continue;
       bool want_w = NodeWantsFillWidth(host, child);
       bool want_h = NodeWantsFillHeight(host, child);
       /* GtkBox only honors halign/valign centering when the child expands into the frame. */
-      gtk_widget_set_hexpand(child->widget, TRUE);
-      gtk_widget_set_vexpand(child->widget, TRUE);
-      gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
-      gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
+      gtk_widget_set_hexpand(cw, TRUE);
+      gtk_widget_set_vexpand(cw, TRUE);
+      gtk_widget_set_halign(cw, MapHAlign(parent->h_align, want_w));
+      gtk_widget_set_valign(cw, MapVAlign(parent->v_align, want_h));
     }
     return;
   }
@@ -863,18 +1394,19 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
   if (parent->kind == SUI_GTK4_NODE_ZSTACK) {
     for (size_t i = 0; i < parent->children.size(); ++i) {
       auto *child = host->FindNode(parent->children[i]);
-      if (!child || !child->widget) continue;
+      GtkWidget *cw = OuterWidget(child);
+      if (!child || !cw) continue;
       if (child->popup_anchor_id != 0) {
         /* Anchored popups (Combobox, Menu, Popover, ContextMenu) must never stretch to
          * fill the window; they size to their content and are positioned relative to their anchor. */
-        gtk_widget_set_hexpand(child->widget, FALSE);
-        gtk_widget_set_vexpand(child->widget, FALSE);
-        gtk_widget_set_halign(child->widget, GTK_ALIGN_START);
-        gtk_widget_set_valign(child->widget, GTK_ALIGN_START);
+        gtk_widget_set_hexpand(cw, FALSE);
+        gtk_widget_set_vexpand(cw, FALSE);
+        gtk_widget_set_halign(cw, GTK_ALIGN_START);
+        gtk_widget_set_valign(cw, GTK_ALIGN_START);
         double cap_h = child->max_height > 0.0 ? child->max_height : 360.0;
         ApplyMaxHeightToScrollers(host, child, cap_h);
         if (i >= 1 && GTK_IS_OVERLAY(parent->widget)) {
-          gtk_overlay_set_measure_overlay(GTK_OVERLAY(parent->widget), child->widget, FALSE);
+          gtk_overlay_set_measure_overlay(GTK_OVERLAY(parent->widget), cw, FALSE);
         }
         continue;
       }
@@ -892,13 +1424,13 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
           if (!child->has_explicit_height && child->min_height <= 0.0) want_h = true;
         }
       }
-      gtk_widget_set_hexpand(child->widget, want_w ? TRUE : FALSE);
-      gtk_widget_set_vexpand(child->widget, want_h ? TRUE : FALSE);
-      gtk_widget_set_halign(child->widget, MapHAlign(parent->h_align, want_w));
-      gtk_widget_set_valign(child->widget, MapVAlign(parent->v_align, want_h));
+      gtk_widget_set_hexpand(cw, want_w ? TRUE : FALSE);
+      gtk_widget_set_vexpand(cw, want_h ? TRUE : FALSE);
+      gtk_widget_set_halign(cw, MapHAlign(parent->h_align, want_w));
+      gtk_widget_set_valign(cw, MapVAlign(parent->v_align, want_h));
       if (i >= 1 && GTK_IS_OVERLAY(parent->widget)) {
         gtk_overlay_set_measure_overlay(
-            GTK_OVERLAY(parent->widget), child->widget, child->non_sizing_layer ? FALSE : TRUE);
+            GTK_OVERLAY(parent->widget), cw, child->non_sizing_layer ? FALSE : TRUE);
       }
     }
     SyncOverlayHitTesting(host, parent);
@@ -908,13 +1440,14 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
   if (parent->kind == SUI_GTK4_NODE_SCROLL_VIEW) {
     for (uint32_t cid : parent->children) {
       auto *child = host->FindNode(cid);
-      if (!child || !child->widget) continue;
+      GtkWidget *cw = OuterWidget(child);
+      if (!child || !cw) continue;
       bool horiz = (parent->scroll_axes & 1) != 0;
       bool vert = (parent->scroll_axes & 2) != 0;
-      gtk_widget_set_hexpand(child->widget, !horiz ? TRUE : FALSE);
-      gtk_widget_set_vexpand(child->widget, !vert ? TRUE : FALSE);
-      gtk_widget_set_halign(child->widget, horiz ? GTK_ALIGN_START : GTK_ALIGN_FILL);
-      gtk_widget_set_valign(child->widget, vert ? GTK_ALIGN_START : GTK_ALIGN_FILL);
+      gtk_widget_set_hexpand(cw, !horiz ? TRUE : FALSE);
+      gtk_widget_set_vexpand(cw, !vert ? TRUE : FALSE);
+      gtk_widget_set_halign(cw, horiz ? GTK_ALIGN_START : GTK_ALIGN_FILL);
+      gtk_widget_set_valign(cw, vert ? GTK_ALIGN_START : GTK_ALIGN_FILL);
     }
     return;
   }
@@ -922,11 +1455,12 @@ void SyncParentLayout(Gtk4HostImpl *host, NodeRecord *parent) {
   if (parent->kind == SUI_GTK4_NODE_BUTTON) {
     for (uint32_t cid : parent->children) {
       auto *child = host->FindNode(cid);
-      if (!child || !child->widget) continue;
-      gtk_widget_set_hexpand(child->widget, TRUE);
-      gtk_widget_set_vexpand(child->widget, TRUE);
-      gtk_widget_set_halign(child->widget, GTK_ALIGN_FILL);
-      gtk_widget_set_valign(child->widget, GTK_ALIGN_FILL);
+      GtkWidget *cw = OuterWidget(child);
+      if (!child || !cw) continue;
+      gtk_widget_set_hexpand(cw, TRUE);
+      gtk_widget_set_vexpand(cw, TRUE);
+      gtk_widget_set_halign(cw, GTK_ALIGN_FILL);
+      gtk_widget_set_valign(cw, GTK_ALIGN_FILL);
     }
   }
 }
@@ -939,8 +1473,8 @@ void RebuildOverlayChildren(Gtk4HostImpl *host, NodeRecord *parent) {
   widgets.reserve(parent->children.size());
   for (uint32_t cid : parent->children) {
     if (auto *c = host->FindNode(cid)) {
-      if (c->widget) {
-        widgets.push_back(c->widget);
+      if (GtkWidget *cw = OuterWidget(c)) {
+        widgets.push_back(cw);
       }
     }
   }
@@ -1714,6 +2248,32 @@ static gboolean OnWindowCloseRequest(GtkWindow *, gpointer user_data) {
   return TRUE; /* Let Swift decide destroy/quit cleanly */
 }
 
+static void OnWindowCapturePressed(
+    GtkGestureClick *gesture,
+    int,
+    double x,
+    double y,
+    gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (!host) return;
+  GdkEvent *event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(gesture));
+  host->last_pointer_device = event ? gdk_event_get_device(event) : nullptr;
+  host->last_pointer_button = static_cast<int>(gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)));
+  host->last_pointer_x = x;
+  host->last_pointer_y = y;
+  host->last_pointer_time = event ? gdk_event_get_time(event) : GDK_CURRENT_TIME;
+}
+
+static void OnWindowStateChanged(GObject *, GParamSpec *, gpointer user_data) {
+  auto *host = static_cast<Gtk4HostImpl *>(user_data);
+  if (!host || !host->window || !host->callbacks.on_window_state_changed) return;
+  GtkWindow *win = GTK_WINDOW(host->window);
+  int32_t is_max = gtk_window_is_maximized(win) ? 1 : 0;
+  int32_t is_fs = gtk_window_is_fullscreen(win) ? 1 : 0;
+  int32_t is_focused = gtk_window_is_active(win) ? 1 : 0;
+  host->callbacks.on_window_state_changed(host->context, is_max, is_fs, is_focused);
+}
+
 static void DrawPopoverArrowCallback(
     GtkDrawingArea *,
     cairo_t *cr,
@@ -2203,9 +2763,19 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   gtk_widget_add_controller(host->window, GTK_EVENT_CONTROLLER(bg_click));
   host->bg_click_ctrl = bg_click;
 
+  GtkGesture *capture_press = gtk_gesture_click_new();
+  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(capture_press), 0);
+  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(capture_press), GTK_PHASE_CAPTURE);
+  g_signal_connect(capture_press, "pressed", G_CALLBACK(OnWindowCapturePressed), host.get());
+  gtk_widget_add_controller(host->window, GTK_EVENT_CONTROLLER(capture_press));
+  host->capture_press_ctrl = capture_press;
+
   g_signal_connect(host->window, "close-request", G_CALLBACK(OnWindowCloseRequest), host.get());
   g_signal_connect(host->window, "notify::default-width", G_CALLBACK(OnWindowSizeChanged), host.get());
   g_signal_connect(host->window, "notify::default-height", G_CALLBACK(OnWindowSizeChanged), host.get());
+  g_signal_connect(host->window, "notify::maximized", G_CALLBACK(OnWindowStateChanged), host.get());
+  g_signal_connect(host->window, "notify::fullscreened", G_CALLBACK(OnWindowStateChanged), host.get());
+  g_signal_connect(host->window, "notify::is-active", G_CALLBACK(OnWindowStateChanged), host.get());
 
   DebugLog("host_create ok");
   return host.release();
@@ -2232,6 +2802,10 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   if (host->bg_click_ctrl) {
     g_signal_handlers_disconnect_by_data(host->bg_click_ctrl, host);
     host->bg_click_ctrl = nullptr;
+  }
+  if (host->capture_press_ctrl) {
+    g_signal_handlers_disconnect_by_data(host->capture_press_ctrl, host);
+    host->capture_press_ctrl = nullptr;
   }
   if (host->window) {
     g_signal_handlers_disconnect_by_data(host->window, host);
@@ -2306,6 +2880,31 @@ GTK4_EXPORT void gtk4_impl_host_resize(void *host_ptr, int32_t width_px, int32_t
   }
 }
 
+static void DumpNodeTreeRecursive(Gtk4HostImpl *host, uint32_t id, int depth, int max_depth) {
+  if (!host || depth > max_depth) return;
+  auto *n = host->FindNode(id);
+  if (!n || !n->widget) return;
+  graphene_rect_t b = GRAPHENE_RECT_INIT(0, 0, 0, 0);
+  if (!gtk_widget_compute_bounds(OuterWidget(n), host->window, &b)) {
+    b = GRAPHENE_RECT_INIT(0, 0, 0, 0);
+  }
+  std::fprintf(
+      stderr,
+      "%*sid=%u kind=%u (%.0f,%.0f %.0fx%.0f) exp=(%.0f,%.0f) max=(%.0f,%.0f) fill=(%d,%d) ha=%d non_sz=%d off=(%.0f,%.0f) pad=(%.0f,%.0f,%.0f,%.0f)\n",
+      depth * 2, "", n->id, static_cast<unsigned>(n->kind),
+      b.origin.x, b.origin.y, b.size.width, b.size.height,
+      n->has_explicit_width ? n->explicit_width : -1.0,
+      n->has_explicit_height ? n->explicit_height : -1.0,
+      n->max_width, n->max_height,
+      n->fill_width ? 1 : 0, n->fill_height ? 1 : 0,
+      n->h_align, n->non_sizing_layer ? 1 : 0,
+      n->css.offset_x, n->css.offset_y,
+      n->css.pad_leading, n->css.pad_trailing, n->css.pad_top, n->css.pad_bottom);
+  for (uint32_t cid : n->children) {
+    DumpNodeTreeRecursive(host, cid, depth + 1, max_depth);
+  }
+}
+
 static gboolean DumpWindowPngTimer(gpointer user_data) {
   auto *host = static_cast<Gtk4HostImpl *>(user_data);
   const char *path = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_PNG");
@@ -2313,6 +2912,10 @@ static gboolean DumpWindowPngTimer(gpointer user_data) {
   int w = gtk_widget_get_width(host->window);
   int h = gtk_widget_get_height(host->window);
   if (w <= 0 || h <= 0) return G_SOURCE_CONTINUE;
+  if (const char *dt = std::getenv("CROSS_SWIFTUI_GTK4_DUMP_TREE"); dt && *dt && host->root_node_id != 0) {
+    DumpNodeTreeRecursive(host, host->root_node_id, 0, 8);
+    std::fflush(stderr);
+  }
   GdkPaintable *paintable = gtk_widget_paintable_new(host->window);
   GtkSnapshot *snapshot = gtk_snapshot_new();
   gdk_paintable_snapshot(paintable, snapshot, static_cast<double>(w), static_cast<double>(h));
@@ -2351,6 +2954,82 @@ GTK4_EXPORT void gtk4_impl_host_hide(void *host_ptr) {
   auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
   if (!host || !host->window) return;
   gtk_widget_set_visible(host->window, FALSE);
+}
+
+GTK4_EXPORT void gtk4_impl_host_set_frameless(void *host_ptr, int32_t frameless) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  const bool next = (frameless != 0);
+  host->frameless = next;
+  GtkWindow *win = GTK_WINDOW(host->window);
+  if (next) {
+    if (gtk_window_get_titlebar(win) != nullptr) {
+      gtk_window_set_titlebar(win, nullptr);
+    }
+    gtk_window_set_decorated(win, FALSE);
+  } else {
+    gtk_window_set_decorated(win, TRUE);
+    if (g_has_adwaita && gtk_window_get_titlebar(win) == nullptr) {
+      GtkWidget *hb = gtk_header_bar_new();
+      gtk_window_set_titlebar(win, hb);
+    }
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_host_set_min_size(void *host_ptr, int32_t min_width, int32_t min_height) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  gtk_widget_set_size_request(
+      host->window,
+      min_width > 0 ? min_width : -1,
+      min_height > 0 ? min_height : -1);
+}
+
+GTK4_EXPORT void gtk4_impl_host_minimize(void *host_ptr) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  gtk_window_minimize(GTK_WINDOW(host->window));
+}
+
+GTK4_EXPORT void gtk4_impl_host_set_maximized(void *host_ptr, int32_t maximized) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  GtkWindow *win = GTK_WINDOW(host->window);
+  if (maximized) {
+    gtk_window_maximize(win);
+  } else {
+    gtk_window_unmaximize(win);
+  }
+}
+
+GTK4_EXPORT void gtk4_impl_host_close(void *host_ptr) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  gtk_window_close(GTK_WINDOW(host->window));
+}
+
+GTK4_EXPORT void gtk4_impl_host_start_dragging(void *host_ptr) {
+  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
+  if (!host || !host->window) return;
+  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(host->window));
+  if (!surface || !GDK_IS_TOPLEVEL(surface)) return;
+  GdkDevice *device = host->last_pointer_device;
+  if (!device) {
+    if (GdkDisplay *display = gtk_widget_get_display(host->window)) {
+      if (GdkSeat *seat = gdk_display_get_default_seat(display)) {
+        device = gdk_seat_get_pointer(seat);
+      }
+    }
+  }
+  if (!device) return;
+  int button = host->last_pointer_button > 0 ? host->last_pointer_button : 1;
+  gdk_toplevel_begin_move(
+      GDK_TOPLEVEL(surface),
+      device,
+      button,
+      host->last_pointer_x,
+      host->last_pointer_y,
+      host->last_pointer_time);
 }
 
 GTK4_EXPORT void gtk4_impl_host_set_root(void *host_ptr, uint32_t root_node_id) {
@@ -2558,6 +3237,8 @@ GTK4_EXPORT void gtk4_impl_node_create(void *host_ptr, uint32_t id, uint8_t kind
     case SUI_GTK4_NODE_IMAGE: {
       rec->widget = gtk_picture_new();
       gtk_picture_set_can_shrink(GTK_PICTURE(rec->widget), TRUE);
+      rec->image_paintable = sui_sized_paintable_new();
+      gtk_picture_set_paintable(GTK_PICTURE(rec->widget), GDK_PAINTABLE(rec->image_paintable));
       break;
     }
     case SUI_GTK4_NODE_PICKER: {
@@ -2653,7 +3334,14 @@ static void RemoveNodeRecursive(Gtk4HostImpl *host, uint32_t id, bool detach_fro
     g_object_unref(it->second->popover_arrow);
     it->second->popover_arrow = nullptr;
   }
+  if (it->second->frame_wrapper) {
+    DetachWidgetFromParent(it->second->frame_wrapper);
+    sui_frame_set_child(SUI_FRAME(it->second->frame_wrapper), nullptr);
+    g_object_unref(it->second->frame_wrapper);
+    it->second->frame_wrapper = nullptr;
+  }
   if (it->second->widget) {
+    DetachWidgetFromParent(it->second->widget);
     g_object_unref(it->second->widget);
     it->second->widget = nullptr;
   }
@@ -2742,33 +3430,39 @@ GTK4_EXPORT void gtk4_impl_node_insert(void *host_ptr, uint32_t parent_id, uint3
   int32_t clamped = std::max<int32_t>(0, std::min<int32_t>(index, static_cast<int32_t>(parent->children.size())));
   parent->children.insert(parent->children.begin() + clamped, child_id);
   child->parent_id = parent_id;
+  if (child->kind == SUI_GTK4_NODE_IMAGE) {
+    SyncImagePaintableBounds(host, child);
+  } else {
+    SyncDescendantImageBounds(host, child);
+  }
 
   if (child->kind == SUI_GTK4_NODE_VIRTUAL_LIST && parent->kind == SUI_GTK4_NODE_SCROLL_VIEW) {
     /* Already attached directly to GtkScrolledWindow by AttachVirtualListToParent. */
   } else {
-    DetachWidgetFromParent(child->widget);
+    GtkWidget *cw = OuterWidget(child);
+    DetachWidgetFromParent(cw);
     if (GTK_IS_BOX(parent->widget)) {
       GtkWidget *prev = nullptr;
       if (clamped > 0) {
         if (auto *prev_node = host->FindNode(parent->children[clamped - 1])) {
-          prev = prev_node->widget;
+          prev = OuterWidget(prev_node);
         }
       }
-      gtk_box_insert_child_after(GTK_BOX(parent->widget), child->widget, prev);
+      gtk_box_insert_child_after(GTK_BOX(parent->widget), cw, prev);
     } else if (GTK_IS_OVERLAY(parent->widget)) {
       if (parent->children.size() == 1) {
-        gtk_overlay_set_child(GTK_OVERLAY(parent->widget), child->widget);
+        gtk_overlay_set_child(GTK_OVERLAY(parent->widget), cw);
         SyncOverlayHitTesting(host, parent);
       } else if (static_cast<size_t>(clamped) == parent->children.size() - 1) {
-        gtk_overlay_add_overlay(GTK_OVERLAY(parent->widget), child->widget);
+        gtk_overlay_add_overlay(GTK_OVERLAY(parent->widget), cw);
         SyncOverlayHitTesting(host, parent);
       } else {
         RebuildOverlayChildren(host, parent);
       }
     } else if (GTK_IS_SCROLLED_WINDOW(parent->widget)) {
-      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent->widget), child->widget);
+      gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(parent->widget), cw);
     } else if (GTK_IS_BUTTON(parent->widget)) {
-      gtk_button_set_child(GTK_BUTTON(parent->widget), child->widget);
+      gtk_button_set_child(GTK_BUTTON(parent->widget), cw);
     }
   }
 
@@ -2819,10 +3513,10 @@ GTK4_EXPORT void gtk4_impl_node_move(void *host_ptr, uint32_t parent_id, uint32_
     GtkWidget *prev = nullptr;
     if (clamped > 0) {
       if (auto *prev_node = host->FindNode(vec[clamped - 1])) {
-        prev = prev_node->widget;
+        prev = OuterWidget(prev_node);
       }
     }
-    gtk_box_reorder_child_after(GTK_BOX(parent->widget), child->widget, prev);
+    gtk_box_reorder_child_after(GTK_BOX(parent->widget), OuterWidget(child), prev);
   } else if (GTK_IS_OVERLAY(parent->widget)) {
     RebuildOverlayChildren(host, parent);
   }
@@ -3072,10 +3766,11 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->margin_leading = std::isfinite(props->margin_leading) ? props->margin_leading : 0.0;
     node->margin_bottom = std::isfinite(props->margin_bottom) ? props->margin_bottom : 0.0;
     node->margin_trailing = std::isfinite(props->margin_trailing) ? props->margin_trailing : 0.0;
-    gtk_widget_set_margin_top(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
-    gtk_widget_set_margin_start(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
-    gtk_widget_set_margin_bottom(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_bottom))));
-    gtk_widget_set_margin_end(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_trailing))));
+    GtkWidget *mw = OuterWidget(node);
+    gtk_widget_set_margin_top(mw, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
+    gtk_widget_set_margin_start(mw, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
+    gtk_widget_set_margin_bottom(mw, std::max(0, static_cast<int>(std::lround(node->margin_bottom))));
+    gtk_widget_set_margin_end(mw, std::max(0, static_cast<int>(std::lround(node->margin_trailing))));
   }
 
   /* Size */
@@ -3131,8 +3826,9 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->css.offset_x = std::isfinite(props->offset_x) ? props->offset_x : 0.0;
     node->css.offset_y = std::isfinite(props->offset_y) ? props->offset_y : 0.0;
     if (node->popup_anchor_id == 0) {
-      gtk_widget_set_margin_top(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
-      gtk_widget_set_margin_start(node->widget, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
+      GtkWidget *mw = OuterWidget(node);
+      gtk_widget_set_margin_top(mw, std::max(0, static_cast<int>(std::lround(node->margin_top + node->css.offset_y))));
+      gtk_widget_set_margin_start(mw, std::max(0, static_cast<int>(std::lround(node->margin_leading + node->css.offset_x))));
     }
     css_touched = true;
     layout_dirty = true;
@@ -3275,7 +3971,16 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
       if (path.rfind("file://", 0) == 0) {
         path = path.substr(7);
       }
-      gtk_picture_set_filename(GTK_PICTURE(node->widget), path.c_str());
+      if (path != node->image_path) {
+        node->image_path = path;
+        GdkTexture *tex = gdk_texture_new_from_filename(path.c_str(), nullptr);
+        sui_sized_paintable_set_inner(
+            node->image_paintable,
+            tex ? GDK_PAINTABLE(tex) : nullptr,
+            InferImageScaleFromPath(path));
+        g_clear_object(&tex);
+      }
+      SyncImagePaintableBounds(host, node);
     }
   }
 

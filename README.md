@@ -72,7 +72,7 @@ responsibilities are split cleanly across distinct modules:
 | Module | Role |
 | --- | --- |
 | `SwiftUIRuntime` + `SwiftUIRuntimeMacros` | Platform-independent SwiftUI engine: `View`, `@ViewBuilder`, element tree, layout (with `Spacer.minLength`, `.layoutPriority`, layout-preserving `.hidden()`, and `Lazy*` virtualization), sibling diff, `@State` / `@AppStorage` / `@SceneStorage` / `@Binding` / `@Environment` / `@FocusState` / `@FocusedValue`, `@Observable` (`@Bindable`) and `ObservableObject`, `@Entry` & `#Preview` macros, controls (`DisclosureGroup`, `Gauge`, `DatePicker`, `ColorPicker`, `AsyncImage`, `Table`, `ShareLink`, `.fileImporter`/`.fileExporter`), navigation (`NavigationPath`), presentations, SVG/PDF vectors, SF Symbols, `.xcstrings` localization, rich `Canvas`, linear/radial/angular gradients, timed `LongPressGesture`, and color/transition/layout animations. Has no `NativeAPI` dependency, so `SwiftUIRuntimeTests` runs on macOS, Windows, and Linux. |
-| `CrossSwiftUI` (+ `CSwiftUIWinUI` / `CSwiftUIGTK4`) | Desktop `NativeAPI` SwiftUI backend for **Windows** (pure-native **WinUI 3** via XAML Islands / `DesktopWindowXamlSource`, DirectComposition scrolling, `ItemsRepeater` virtualization) and **Linux** (pure-native **GTK 4** by default via GSK/Vulkan-GL-Cairo, `GtkListView` recycling, with `CROSS_SWIFTUI_BACKEND=legacy` opt-out to legacy GTK 3/Cairo), multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `Scene.commands` / `MenuBarExtra` (`.menu` & `.window`) runner, and AppKit/UIKit hosting (`NSHostingView`, `NSHostingController`, `NSViewRepresentable`, `NSApplicationDelegateAdaptor`, `_UIHostingView`, `UIHostingController`, `UIHostingConfiguration`, `UIViewRepresentable`, `UIViewControllerRepresentable`, `UIApplicationDelegateAdaptor`). |
+| `CrossSwiftUI` (+ `CSwiftUIWinUI` / `CSwiftUIGTK4`) | Desktop `NativeAPI` SwiftUI backend for **Windows** (pure-native **WinUI 3** via XAML Islands / `DesktopWindowXamlSource`, DirectComposition scrolling, `ItemsRepeater` virtualization) and **Linux** (pure-native **GTK 4** via GSK/Vulkan-GL-Cairo, `GtkListView` recycling), multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `Scene.commands` / `MenuBarExtra` (`.menu` & `.window`) runner, and AppKit/UIKit hosting (`NSHostingView`, `NSHostingController`, `NSViewRepresentable`, `NSApplicationDelegateAdaptor`, `_UIHostingView`, `UIHostingController`, `UIHostingConfiguration`, `UIViewRepresentable`, `UIViewControllerRepresentable`, `UIApplicationDelegateAdaptor`). |
 | `SwiftUIWeb` | WebAssembly (`os(WASI)`) DOM/SVG/CSS renderer (dark-mode sync, `openURL`, `scrollTo`, filters, gradients, multi-layer vectors), `WindowGroup` browser runner, and web `.xcassets` / `.xcstrings` / SF Symbol loader. |
 | `SwiftUIAndroid` (+ `CSwiftUIAndroid`) | Android thread-safe JNI async bridge (`AndroidHost`), `Choreographer` animation loop, dark-mode & `openURL` sync, and Jetpack Compose host (`SwiftUIComposeHost`), with dual Material 3 and iOS Liquid Glass renderers. |
 | `SwiftUIHarmony` | Formal HarmonyOS runtime backend (`HarmonyBackend`) and ArkTS Stage-model host (`CrossSwiftUIHost.ets`) with async render push, 60 Hz animation ticks, dark-mode sync, and dual HarmonyOS / iOS Liquid Glass styling. |
@@ -117,7 +117,7 @@ does not promise pixel equality. Read [docs/COMPAT.md](docs/COMPAT.md) and
 
   Use the `nativeapi` revision pinned in [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
   or a newer compatible revision.
-- Linux: `cmake`, `pkg-config`, `libgtk-4-dev` (default GTK 4 backend), `libgtk-3-dev` (required by `nativeapi`), `libsqlite3-dev`, `libx11-dev`, `libxi-dev`. Build the GTK 4 native host with `./scripts/build-gtk4.sh` (automatically built and staged by `xcodebuild`).
+- Linux: `cmake`, `pkg-config`, `libgtk-4-dev`, `libsqlite3-dev`, `libx11-dev`, `libxi-dev`. Build the GTK 4 native host with `./scripts/build-gtk4.sh` (automatically built and staged by `xcodebuild`).
 - Windows: the official Swift toolchain with the Visual Studio build tools, CMake, Windows SDK, and Windows App SDK (`Microsoft.WindowsAppSDK` 1.6+ + Windows App Runtime) for the WinUI 3 native host. Build `CrossSwiftUIWinUI.dll` with `.\scripts\build-winui3.ps1` (automatically built and staged by `xcodebuild`).
 
 ## Build and test
@@ -329,7 +329,6 @@ Tests/CrossAppKitTests/       CrossAppKit geometry, appearance, font & asset res
 Tests/CrossUIKitTests/        CrossUIKit traits, colors, graphics, Auto Layout & controller tests
 Tests/CrossXcodeBuildTests/   .xcodeproj parser, loader, adapter & xcodebuild CLI tests
 Tests/CrossSwiftUITests/      Windows WinUI 3 and Linux GTK 4 pure-native backend integration tests
-Tests/LinuxDrawingTests/      legacy Linux GTK 3/Cairo drawing tests
 skills/xcodebuild/            agent skill for CrossSwift's `xcodebuild` CLI
 docs/                         architecture, Android backend, compatibility table & divergences
 ```
@@ -341,8 +340,7 @@ state, and `@Observable` tracking, resolves inherited properties, lays out the
 tree, hoists presentations, and diffs sibling identity. Platform backends
 consume incremental commands and/or the reconciled element tree: `CrossSwiftUI`
 drives pure-native **WinUI 3** XAML Islands (`WinUIBackend` + `WinUIHost`) on
-Windows and pure-native **GTK 4** (`GTK4Backend` + `GTK4Host`, with optional
-`CROSS_SWIFTUI_BACKEND=legacy` fallback to GTK 3/Cairo) on Linux while bridging
+Windows and pure-native **GTK 4** (`GTK4Backend` + `GTK4Host`) on Linux while bridging
 `CrossAppKit` and `CrossUIKit` views and windows; `SwiftUIWeb` retains positioned
 DOM elements in the browser;
 `SwiftUIAndroid` and the HarmonyOS ArkUI host map semantic controls and layout

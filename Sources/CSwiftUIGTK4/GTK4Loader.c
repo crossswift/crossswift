@@ -35,6 +35,12 @@ typedef void (*fn_gtk4_host_hide)(void *);
 typedef void (*fn_gtk4_host_set_root)(void *, uint32_t);
 typedef void (*fn_gtk4_host_set_theme)(void *, int32_t);
 typedef void (*fn_gtk4_host_set_background)(void *, int32_t, uint32_t);
+typedef void (*fn_gtk4_host_set_frameless)(void *, int32_t);
+typedef void (*fn_gtk4_host_set_min_size)(void *, int32_t, int32_t);
+typedef void (*fn_gtk4_host_minimize)(void *);
+typedef void (*fn_gtk4_host_set_maximized)(void *, int32_t);
+typedef void (*fn_gtk4_host_close)(void *);
+typedef void (*fn_gtk4_host_start_dragging)(void *);
 typedef void (*fn_gtk4_node_create)(void *, uint32_t, uint8_t);
 typedef void (*fn_gtk4_node_remove)(void *, uint32_t);
 typedef void (*fn_gtk4_node_insert)(void *, uint32_t, uint32_t, int32_t);
@@ -65,6 +71,12 @@ static fn_gtk4_host_hide p_host_hide = NULL;
 static fn_gtk4_host_set_root p_host_set_root = NULL;
 static fn_gtk4_host_set_theme p_host_set_theme = NULL;
 static fn_gtk4_host_set_background p_host_set_background = NULL;
+static fn_gtk4_host_set_frameless p_host_set_frameless = NULL;
+static fn_gtk4_host_set_min_size p_host_set_min_size = NULL;
+static fn_gtk4_host_minimize p_host_minimize = NULL;
+static fn_gtk4_host_set_maximized p_host_set_maximized = NULL;
+static fn_gtk4_host_close p_host_close = NULL;
+static fn_gtk4_host_start_dragging p_host_start_dragging = NULL;
 static fn_gtk4_node_create p_node_create = NULL;
 static fn_gtk4_node_remove p_node_remove = NULL;
 static fn_gtk4_node_insert p_node_insert = NULL;
@@ -205,6 +217,12 @@ static int load_in_process_lib(const char *path) {
   LOAD_SYM(p_host_set_root, "gtk4_impl_host_set_root", fn_gtk4_host_set_root);
   LOAD_SYM(p_host_set_theme, "gtk4_impl_host_set_theme", fn_gtk4_host_set_theme);
   LOAD_SYM(p_host_set_background, "gtk4_impl_host_set_background", fn_gtk4_host_set_background);
+  p_host_set_frameless = (fn_gtk4_host_set_frameless)dlsym(g_lib, "gtk4_impl_host_set_frameless");
+  p_host_set_min_size = (fn_gtk4_host_set_min_size)dlsym(g_lib, "gtk4_impl_host_set_min_size");
+  p_host_minimize = (fn_gtk4_host_minimize)dlsym(g_lib, "gtk4_impl_host_minimize");
+  p_host_set_maximized = (fn_gtk4_host_set_maximized)dlsym(g_lib, "gtk4_impl_host_set_maximized");
+  p_host_close = (fn_gtk4_host_close)dlsym(g_lib, "gtk4_impl_host_close");
+  p_host_start_dragging = (fn_gtk4_host_start_dragging)dlsym(g_lib, "gtk4_impl_host_start_dragging");
   LOAD_SYM(p_node_create, "gtk4_impl_node_create", fn_gtk4_node_create);
   LOAD_SYM(p_node_remove, "gtk4_impl_node_remove", fn_gtk4_node_remove);
   LOAD_SYM(p_node_insert, "gtk4_impl_node_insert", fn_gtk4_node_insert);
@@ -240,7 +258,7 @@ static int ensure_probed(void) {
     }
   }
 
-  /* When libgtk-3 is linked in-process (e.g., via NativeAPI / LinuxDrawingBackend),
+  /* When libgtk-3 is linked in-process by another library,
    * GTK 4 forbids initializing in the same symbol namespace, so we run the exact same
    * pure-native GTK 4 host via CrossSwiftUIGTK4Host over a local AF_UNIX socketpair. */
   if (find_artifact("CROSS_SWIFTUI_GTK4_HOST", "CrossSwiftUIGTK4Host", 1, g_host_exe_path, sizeof(g_host_exe_path))) {
@@ -523,6 +541,15 @@ static int ipc_process_one(SuiGTK4Host *host, int timeout_ms, uint32_t wait_sync
     case SUI_GTK4_MSG_EVT_WINDOW_CLOSED:
       if (host->callbacks.on_window_closed) {
         host->callbacks.on_window_closed(host->context);
+      }
+      break;
+    case SUI_GTK4_MSG_EVT_WINDOW_STATE_CHANGED:
+      if (hdr.payload_len >= 12 && host->callbacks.on_window_state_changed) {
+        int32_t is_max = 0, is_fs = 0, is_focused = 0;
+        memcpy(&is_max, payload, 4);
+        memcpy(&is_fs, payload + 4, 4);
+        memcpy(&is_focused, payload + 8, 4);
+        host->callbacks.on_window_state_changed(host->context, is_max, is_fs, is_focused);
       }
       break;
     case SUI_GTK4_MSG_EVT_SYNC_ACK:
@@ -820,6 +847,67 @@ void sui_gtk4_host_set_background(SuiGTK4Host *host, int32_t has_bg, uint32_t ar
   }
   uint32_t args[2] = {(uint32_t)has_bg, argb};
   buf_append_msg(&host->outbuf, SUI_GTK4_MSG_HOST_SET_BACKGROUND, args, sizeof(args));
+}
+
+void sui_gtk4_host_set_frameless(SuiGTK4Host *host, int32_t frameless) {
+  if (!host) return;
+  if (host->in_process) {
+    if (p_host_set_frameless) p_host_set_frameless(host->impl, frameless);
+    return;
+  }
+  buf_append_msg(&host->outbuf, SUI_GTK4_MSG_HOST_SET_FRAMELESS, &frameless, 4);
+  ipc_flush(host);
+}
+
+void sui_gtk4_host_set_min_size(SuiGTK4Host *host, int32_t min_width, int32_t min_height) {
+  if (!host) return;
+  if (host->in_process) {
+    if (p_host_set_min_size) p_host_set_min_size(host->impl, min_width, min_height);
+    return;
+  }
+  int32_t args[2] = {min_width, min_height};
+  buf_append_msg(&host->outbuf, SUI_GTK4_MSG_HOST_SET_MIN_SIZE, args, sizeof(args));
+  ipc_flush(host);
+}
+
+void sui_gtk4_host_minimize(SuiGTK4Host *host) {
+  if (!host) return;
+  if (host->in_process) {
+    if (p_host_minimize) p_host_minimize(host->impl);
+    return;
+  }
+  buf_append_msg(&host->outbuf, SUI_GTK4_MSG_HOST_MINIMIZE, NULL, 0);
+  ipc_flush(host);
+}
+
+void sui_gtk4_host_set_maximized(SuiGTK4Host *host, int32_t maximized) {
+  if (!host) return;
+  if (host->in_process) {
+    if (p_host_set_maximized) p_host_set_maximized(host->impl, maximized);
+    return;
+  }
+  buf_append_msg(&host->outbuf, SUI_GTK4_MSG_HOST_SET_MAXIMIZED, &maximized, 4);
+  ipc_flush(host);
+}
+
+void sui_gtk4_host_close(SuiGTK4Host *host) {
+  if (!host) return;
+  if (host->in_process) {
+    if (p_host_close) p_host_close(host->impl);
+    return;
+  }
+  buf_append_msg(&host->outbuf, SUI_GTK4_MSG_HOST_CLOSE, NULL, 0);
+  ipc_flush(host);
+}
+
+void sui_gtk4_host_start_dragging(SuiGTK4Host *host) {
+  if (!host) return;
+  if (host->in_process) {
+    if (p_host_start_dragging) p_host_start_dragging(host->impl);
+    return;
+  }
+  buf_append_msg(&host->outbuf, SUI_GTK4_MSG_HOST_START_DRAGGING, NULL, 0);
+  ipc_flush(host);
 }
 
 void sui_gtk4_node_create(SuiGTK4Host *host, uint32_t id, uint8_t kind) {
@@ -1178,6 +1266,18 @@ void sui_gtk4_host_set_theme(SuiGTK4Host *host, int32_t is_dark) { (void)host; (
 void sui_gtk4_host_set_background(SuiGTK4Host *host, int32_t has_bg, uint32_t argb) {
   (void)host; (void)has_bg; (void)argb;
 }
+void sui_gtk4_host_set_frameless(SuiGTK4Host *host, int32_t frameless) {
+  (void)host; (void)frameless;
+}
+void sui_gtk4_host_set_min_size(SuiGTK4Host *host, int32_t min_width, int32_t min_height) {
+  (void)host; (void)min_width; (void)min_height;
+}
+void sui_gtk4_host_minimize(SuiGTK4Host *host) { (void)host; }
+void sui_gtk4_host_set_maximized(SuiGTK4Host *host, int32_t maximized) {
+  (void)host; (void)maximized;
+}
+void sui_gtk4_host_close(SuiGTK4Host *host) { (void)host; }
+void sui_gtk4_host_start_dragging(SuiGTK4Host *host) { (void)host; }
 void sui_gtk4_node_create(SuiGTK4Host *host, uint32_t id, uint8_t kind) { (void)host; (void)id; (void)kind; }
 void sui_gtk4_node_remove(SuiGTK4Host *host, uint32_t id) { (void)host; (void)id; }
 void sui_gtk4_node_insert(SuiGTK4Host *host, uint32_t parent_id, uint32_t child_id, int32_t index) {

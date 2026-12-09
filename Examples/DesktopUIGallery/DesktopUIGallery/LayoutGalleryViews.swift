@@ -114,7 +114,7 @@ struct GridsGalleryView: View {
           }
           GridRow {
             Text("Linux")
-            Text("Cairo, Pango & GTK3")
+            Text("GTK 4, GSK & Cairo")
             Text("Native").foregroundStyle(Color.green)
           }
         }
