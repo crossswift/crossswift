@@ -1,4 +1,4 @@
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 @MainActor
 private var gallery: Renderer?

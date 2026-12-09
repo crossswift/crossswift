@@ -1,0 +1,186 @@
+import Foundation
+import Testing
+
+@testable import CrossSwiftUIRuntime
+
+@Suite("Popover Anchor & Popup Metadata", .serialized)
+@MainActor
+struct PopoverAnchorTests {
+  @Test("Small host window preserves full ideal popover content size in popup metadata")
+  func smallHostWindowPreservesIdealPopoverSize() throws {
+    struct CompactHost: View {
+      @State var open = true
+      var body: some View {
+        Button("Icon") { open.toggle() }
+          .frame(width: 80, height: 28)
+          .popover(isPresented: $open, arrowEdge: .bottom) {
+            VStack {
+              Text("Icon Picker")
+            }
+            .frame(width: 260, height: 200)
+          }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(CompactHost()),
+      size: Size(width: 160, height: 80)
+    )
+    renderer.mount()
+
+    let tree = try #require(renderer.tree)
+    #expect(tree.hasActivePresentation)
+    #expect(tree.popupPresentations.count == 1)
+    let meta = try #require(tree.popupPresentations.first)
+    #expect(meta.style == .popover)
+    #expect(meta.drawsPopoverChrome)
+    #expect(meta.preferredEdge == .bottom)
+    #expect(abs(meta.contentSize.width - 260.0) < 1.0)
+    #expect(abs(meta.contentSize.height - 200.0) < 1.0)
+  }
+
+  @Test("Popups populate popupPresentations while modal sheets and alerts stay in-window")
+  func popupVsModalSeparation() throws {
+    struct SheetHost: View {
+      @State var showSheet = true
+      var body: some View {
+        Text("Base")
+          .sheet(isPresented: $showSheet) {
+            Text("Modal Sheet").frame(width: 240, height: 160)
+          }
+      }
+    }
+    let sheetRenderer = Renderer(
+      backend: FakeBackend(), root: AnyView(SheetHost()), size: Size(width: 400, height: 300))
+    sheetRenderer.mount()
+    let sheetTree = try #require(sheetRenderer.tree)
+    #expect(sheetTree.hasActivePresentation)
+    #expect(sheetTree.popupPresentations.isEmpty)
+    #expect(sheetTree.children.allSatisfy { $0.popupPresentationIndex == nil })
+
+    struct AlertHost: View {
+      @State var showAlert = true
+      var body: some View {
+        Text("Base")
+          .alert("Confirm", isPresented: $showAlert) {
+            Button("OK") {}
+          }
+      }
+    }
+    let alertRenderer = Renderer(
+      backend: FakeBackend(), root: AnyView(AlertHost()), size: Size(width: 400, height: 300))
+    alertRenderer.mount()
+    let alertTree = try #require(alertRenderer.tree)
+    #expect(alertTree.hasActivePresentation)
+    #expect(alertTree.popupPresentations.isEmpty)
+    #expect(alertTree.children.allSatisfy { $0.popupPresentationIndex == nil })
+
+    struct ContextHost: View {
+      var body: some View {
+        Text("Target")
+          .frame(width: 120, height: 40)
+          .contextMenu {
+            Button("Copy") {}
+            Button("Delete") {}
+          }
+      }
+    }
+    let ctxRenderer = Renderer(
+      backend: FakeBackend(), root: AnyView(ContextHost()), size: Size(width: 400, height: 300))
+    ctxRenderer.mount()
+    let ctxBase = try #require(ctxRenderer.tree)
+    _ = ctxRenderer.input(event: 9, point: CGPoint(x: ctxBase.frame.minX + 12, y: ctxBase.frame.minY + 12))
+    ctxRenderer.renderIfNeeded()
+    let ctxTree = try #require(ctxRenderer.tree)
+    #expect(ctxTree.popupPresentations.count == 1)
+    #expect(ctxTree.popupPresentations[0].style == .contextMenu)
+    #expect(ctxTree.popupPresentations[0].dismissOnAction)
+  }
+
+  @Test("Nested popup orders outer beneath inner with relative parent anchor")
+  func nestedPopupOrderingAndRelativeAnchor() throws {
+    struct NestedHost: View {
+      @State var outerOpen = true
+      @State var innerOpen = true
+      var body: some View {
+        Button("Outer") { outerOpen = true }
+          .frame(width: 80, height: 28)
+          .popover(isPresented: $outerOpen, arrowEdge: .top) {
+            VStack(spacing: 8) {
+              Text("Outer Content")
+              Button("Inner") { innerOpen = true }
+                .frame(width: 70, height: 24)
+                ._menuPopover(isPresented: $innerOpen, arrowEdge: .top) {
+                  Text("Inner Menu Item").frame(width: 140, height: 40)
+                }
+            }
+            .padding(12)
+            .frame(width: 220, height: 120)
+          }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(), root: AnyView(NestedHost()), size: Size(width: 400, height: 300))
+    renderer.mount()
+
+    let tree = try #require(renderer.tree)
+    #expect(tree.popupPresentations.count == 2)
+    #expect(tree.popupPresentations[0].style == .popover)
+    #expect(tree.popupPresentations[0].parentPresentationIndex == nil)
+    #expect(tree.popupPresentations[1].style == .menuPopover)
+    #expect(tree.popupPresentations[1].parentPresentationIndex == 0)
+    // Inner anchor rect is expressed relative to the outer popover panel's origin.
+    #expect(tree.popupPresentations[1].anchorRect.minX >= 0)
+    #expect(tree.popupPresentations[1].anchorRect.minY >= 0)
+    #expect(tree.popupPresentations[1].anchorRect.maxX <= 220.5)
+    #expect(tree.popupPresentations[1].anchorRect.maxY <= 120.5)
+  }
+
+  @Test("Clear presentationBackground removes popover arrow chrome and keeps cascading submenu hoverable")
+  func clearPresentationBackgroundAndCascadingSubmenu() throws {
+    struct CascadingMenuHost: View {
+      @State var outerOpen = true
+      @State var innerOpen = true
+      var body: some View {
+        Button("Menu") { outerOpen = true }
+          .frame(width: 80, height: 28)
+          .popover(isPresented: $outerOpen, arrowEdge: .top) {
+            VStack(spacing: 4) {
+              Button("Submenu") { innerOpen = true }
+                .frame(width: 140, height: 28)
+                .popover(isPresented: $innerOpen, arrowEdge: .leading) {
+                  Text("Leaf").frame(width: 120, height: 28)
+                    .presentationBackground(.clear)
+                }
+            }
+            .frame(width: 160, height: 60)
+            .presentationBackground(.clear)
+          }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(), root: AnyView(CascadingMenuHost()), size: Size(width: 480, height: 300))
+    renderer.mount()
+
+    let tree = try #require(renderer.tree)
+    #expect(tree.popupPresentations.count == 2)
+    #expect(tree.popupPresentations[0].style == .menuPopover)
+    #expect(tree.popupPresentations[0].drawsPopoverChrome == false)
+    #expect(tree.popupPresentations[0].dismissOnAction == false)
+    #expect(tree.popupPresentations[1].style == .menuPopover)
+    #expect(tree.popupPresentations[1].drawsPopoverChrome == false)
+    #expect(tree.popupPresentations[1].parentPresentationIndex == 0)
+
+    // No popover arrow/bubble chrome elements should be emitted.
+    let chromeNodes = tree.children.filter { $0.popupPresentationRole == .chrome }
+    #expect(chromeNodes.isEmpty)
+
+    // Nested submenu backdrop must not cover the parent menu so sibling rows remain hoverable.
+    let innerBackdrop = try #require(
+      tree.children.first { $0.popupPresentationIndex == 1 && $0.popupPresentationRole == .backdrop })
+    #expect(innerBackdrop.frame == .zero)
+  }
+}

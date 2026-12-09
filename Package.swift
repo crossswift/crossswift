@@ -14,9 +14,9 @@ import PackageDescription
 // the desktop NativeAPI backend and AppKit-hosting module.
 //
 // Core module groups:
-//   SwiftUIRuntime  platform-independent SwiftUI engine (views, layout, diff,
+//   CrossSwiftUIRuntime  platform-independent SwiftUI engine (views, layout, diff,
 //                   state, observation, controls, vector graphics, localization)
-//                   paired with `SwiftUIRuntimeMacros` (`@Entry`, `#Preview`).
+//                   paired with `CrossSwiftUIRuntimeMacros` (`@Entry`, `#Preview`).
 //   CrossSwiftUI    desktop NativeAPI backend (Windows WinUI 3 via
 //                   `CSwiftUIWinUI`, Linux GTK 4 via `CSwiftUIGTK4`),
 //                   `App`/`MenuBarExtra` runner, and `CrossAppKit`/`CrossUIKit`
@@ -27,14 +27,14 @@ import PackageDescription
 //                   (49 Apple system/framework shims, including `CoreGraphics`,
 //                   `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`,
 //                   `OSLog`, `os`, and `SQLite3`).
-//   SwiftUIWeb      WebAssembly (`os(WASI)`) DOM backend and browser runner.
-//   SwiftUIAndroid  Android JNI bridge (`CSwiftUIAndroid`) and Jetpack Compose host.
+//   CrossSwiftUIWeb      WebAssembly (`os(WASI)`) DOM backend and browser runner.
+//   CrossSwiftUIAndroid  Android JNI bridge (`CSwiftUIAndroid`) and Jetpack Compose host.
 //   Facades         user-facing `import SwiftUI` / `AppKit` / `UIKit` / `Cocoa`
 //                   facades on non-Apple targets (`Sources/Facades/*`).
 //   CrossXcodeBuild pure-Swift `.xcodeproj`/`.xcworkspace` parser, adapter, and
 //                   multi-platform builder powering `CrossXcodeBuildCLI` (`crossxcodebuild`).
 //
-// On macOS, the desktop package graph builds `SwiftUIRuntime`, `CrossAppKit`,
+// On macOS, the desktop package graph builds `CrossSwiftUIRuntime`, `CrossAppKit`,
 // `CrossXcodeBuild` (`crossxcodebuild`), their test suites, and `Counter` compiled
 // against Apple's native SwiftUI. WebAssembly (`CROSS_SWIFTUI_WEB=1`) and Android
 // (`CROSS_SWIFTUI_ANDROID=1`) select isolated cross-compilation package graphs.
@@ -77,10 +77,10 @@ if buildForWeb {
 }
 
 var targets: [Target] = [
-  .macro(name: "SwiftUIRuntimeMacros"),
+  .macro(name: "CrossSwiftUIRuntimeMacros"),
   .target(
-    name: "SwiftUIRuntime",
-    dependencies: ["SwiftUIRuntimeMacros"],
+    name: "CrossSwiftUIRuntime",
+    dependencies: ["CrossSwiftUIRuntimeMacros"],
     linkerSettings: [
       // Deep declarative view trees exceed Windows' 1 MiB default in debug builds.
       .unsafeFlags(["-Xlinker", "/STACK:16777216"], .when(platforms: [.windows]))
@@ -88,7 +88,7 @@ var targets: [Target] = [
 ]
 
 var products: [Product] = [
-  .library(name: "SwiftUIRuntime", targets: ["SwiftUIRuntime"])
+  .library(name: "CrossSwiftUIRuntime", targets: ["CrossSwiftUIRuntime"])
 ]
 
 let buildCrossAppKit = hasNativeAPI
@@ -145,7 +145,7 @@ if buildDesktopNative {
         "CrossAppKit",
         "CrossUIKit",
         "CrossSwiftUI",
-        "SwiftUIRuntime",
+        "CrossSwiftUIRuntime",
         .product(name: "NativeAPI", package: "NativeAPI"),
       ]))
 }
@@ -177,7 +177,7 @@ if buildDesktopNative {
         "CrossAppKit",
         "CrossUIKit",
         "CrossSwiftUI",
-        "SwiftUIRuntime",
+        "CrossSwiftUIRuntime",
         .product(name: "NativeAPI", package: "NativeAPI"),
       ]
     )
@@ -191,10 +191,10 @@ let nativeHostDependencies: [Target.Dependency] = []
 var counterDependencies: [Target.Dependency] = []
 if buildForAndroid {
   targets += [
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(name: "CSwiftUIAndroid"),
-    .target(name: "SwiftUIAndroid", dependencies: ["SwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin", "GradleWrapper"]),
-    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIAndroid", "Combine"], path: "Sources/Facades/SwiftUI"),
+    .target(name: "CrossSwiftUIAndroid", dependencies: ["CrossSwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin", "GradleWrapper"]),
+    .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUIAndroid", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
@@ -203,43 +203,43 @@ if buildForAndroid {
 }
 if buildForHarmony {
   targets += [
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(
-      name: "SwiftUIHarmony",
-      dependencies: ["SwiftUIRuntime"],
+      name: "CrossSwiftUIHarmony",
+      dependencies: ["CrossSwiftUIRuntime"],
       exclude: ["ArkTS"],
       swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")]
     ),
     .target(
       name: "SwiftUI",
-      dependencies: ["SwiftUIRuntime", "SwiftUIHarmony", "Combine"],
+      dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUIHarmony", "Combine"],
       path: "Sources/Facades/SwiftUI",
       swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")]
     ),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
-    .library(name: "SwiftUIHarmony", targets: ["SwiftUIHarmony"]),
+    .library(name: "CrossSwiftUIHarmony", targets: ["CrossSwiftUIHarmony"]),
     .library(name: "SwiftUI", targets: ["SwiftUI"]),
   ]
 }
 if buildForWeb {
   targets += [
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
     .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
     .target(name: "AppKit", path: "Sources/WebShims/AppKit"),
     .target(name: "CoreText", dependencies: ["AppKit"], path: "Sources/WebShims/CoreText"),
     .target(
-      name: "SwiftUIWeb",
+      name: "CrossSwiftUIWeb",
       dependencies: [
-        "SwiftUIRuntime",
+        "CrossSwiftUIRuntime",
         "AppKit",
         .product(name: "JavaScriptKit", package: "JavaScriptKit"),
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
       ]
     ),
-    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIWeb", "Combine"], path: "Sources/Facades/SwiftUI"),
+    .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUIWeb", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
@@ -268,7 +268,7 @@ if buildDesktopNative {
   #endif
 
   let crossFoundationDeps: [Target.Dependency] = [
-    "SwiftUIRuntime", "CoreFoundation", "CoreServices", "ApplicationServices", "Darwin", "CoreGraphics", "Carbon",
+    "CrossSwiftUIRuntime", "CoreFoundation", "CoreServices", "ApplicationServices", "Darwin", "CoreGraphics", "Carbon",
   ] + winGlueDependencies
   let darwinDeps: [Target.Dependency] = ["CoreFoundation", "CDarwinShims"] + winGlueDependencies
   let appServicesDeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics"] + winGlueDependencies
@@ -276,7 +276,7 @@ if buildDesktopNative {
   let qlThumbDeps: [Target.Dependency] = ["CrossAppKit", "CrossUIKit", "CoreGraphics"] + winGlueDependencies
   let coreGraphicsDeps: [Target.Dependency] = ["CoreFoundation", "Carbon"] + winGlueDependencies
   let crossSwiftUIDeps: [Target.Dependency] = [
-    "SwiftUIRuntime",
+    "CrossSwiftUIRuntime",
     .product(name: "NativeAPI", package: "NativeAPI"),
     "CrossAppKit",
     "CrossUIKit",
@@ -349,7 +349,7 @@ if buildDesktopNative {
     .target(name: "AppIntents", dependencies: ["CrossFoundation"], path: "Sources/AppleShims/AppIntents"),
     .target(
       name: "SwiftData",
-      dependencies: ["CrossFoundation", "SwiftUIRuntime", "SwiftUIRuntimeMacros"],
+      dependencies: ["CrossFoundation", "CrossSwiftUIRuntime", "CrossSwiftUIRuntimeMacros"],
       path: "Sources/AppleShims/SwiftData"
     ),
     .target(name: "Carbon", path: "Sources/AppleShims/Carbon", publicHeadersPath: "include"),
@@ -357,7 +357,7 @@ if buildDesktopNative {
     .target(name: "UniformTypeIdentifiers", path: "Sources/AppleShims/UniformTypeIdentifiers"),
     .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
     .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(name: "CryptoKit", dependencies: winGlueDependencies, path: "Sources/AppleShims/CryptoKit"),
     .target(name: "AppKit", dependencies: ["CrossAppKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "ApplicationServices"], path: "Sources/Facades/AppKit"),
     .target(name: "UIKit", dependencies: ["CrossUIKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "QuartzCore"], path: "Sources/Facades/UIKit"),
@@ -365,7 +365,7 @@ if buildDesktopNative {
     .target(
       name: "SwiftUI",
       dependencies: [
-        "SwiftUIRuntime",
+        "CrossSwiftUIRuntime",
         "CrossSwiftUI",
         "CrossAppKit",
         "CrossUIKit",
@@ -385,7 +385,7 @@ if buildDesktopNative {
         "QuickLookThumbnailing",
         "Security",
         "ServiceManagement",
-        "SwiftUIRuntime",
+        "CrossSwiftUIRuntime",
         "CrossSwiftUI",
       ]
     ),
@@ -477,7 +477,7 @@ if buildForDesktop {
   targets += [
     .target(
       name: "CrossXcodeBuild",
-      dependencies: ["SwiftUIRuntime"]
+      dependencies: ["CrossSwiftUIRuntime"]
     ),
     .executableTarget(
       name: "CrossXcodeBuildCLI",
@@ -516,8 +516,8 @@ if buildCounter {
 }
 targets.append(
   .testTarget(
-    name: "SwiftUIRuntimeTests",
-    dependencies: ["SwiftUIRuntime"]
+    name: "CrossSwiftUIRuntimeTests",
+    dependencies: ["CrossSwiftUIRuntime"]
   )
 )
 let package = Package(

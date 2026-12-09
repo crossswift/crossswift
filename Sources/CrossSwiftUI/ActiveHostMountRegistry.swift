@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 /// Shared host-scoped registry for active `NSViewRepresentable` / `UIViewRepresentable`
 /// mounted views, keyed by host identity and view path.

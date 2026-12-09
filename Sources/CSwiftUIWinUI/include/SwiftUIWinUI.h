@@ -9,7 +9,7 @@ extern "C" {
 
 typedef struct SuiWinUIHost SuiWinUIHost;
 
-/* Mirrors SwiftUIRuntime.NativeNodeKind */
+/* Mirrors CrossSwiftUIRuntime.NativeNodeKind */
 enum SuiWinUINodeKind {
   SUI_WINUI_NODE_CONTAINER = 0,
   SUI_WINUI_NODE_VSTACK = 1,
@@ -34,7 +34,7 @@ enum SuiWinUINodeKind {
   SUI_WINUI_NODE_GRID = 20,
 };
 
-/* Mirrors SwiftUIRuntime.NativePropFields */
+/* Mirrors CrossSwiftUIRuntime.NativePropFields */
 #define SUI_WINUI_PROP_TEXT             (1ULL << 0)
 #define SUI_WINUI_PROP_PLACEHOLDER      (1ULL << 1)
 #define SUI_WINUI_PROP_FONT             (1ULL << 2)

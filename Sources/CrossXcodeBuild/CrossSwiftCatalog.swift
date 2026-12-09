@@ -93,7 +93,7 @@ public enum CrossSwiftCatalog {
   /// Modules available in the `CROSS_SWIFTUI_WEB=1` SwiftPM build graph.
   public static let wasmAllowedModules: Set<String> = [
     "SwiftUI",
-    "SwiftUIRuntime",
+    "CrossSwiftUIRuntime",
     "Combine",
     "OSLog",
     "os",
@@ -104,7 +104,7 @@ public enum CrossSwiftCatalog {
   /// Modules available in the mobile SwiftPM graphs (Android and non-desktop HarmonyOS).
   public static let mobileAllowedModules: Set<String> = [
     "SwiftUI",
-    "SwiftUIRuntime",
+    "CrossSwiftUIRuntime",
   ]
 
   /// Modules whose import indicates an Xcode project requires desktop compatibility

@@ -10,12 +10,12 @@ Apple SwiftUI parity. Every `supported` and `partial` row is verified against
 `Sources/` by `COMPATTests`. See [DIVERGENCES.md](DIVERGENCES.md) for rendering,
 layout, and state details.
 
-Windows and Linux use `SwiftUIRuntime` with `CrossSwiftUI` (pure-native WinUI 3
+Windows and Linux use `CrossSwiftUIRuntime` with `CrossSwiftUI` (pure-native WinUI 3
 on Windows and GTK 4 on Linux), `CrossAppKit` (`import AppKit`),
-and `CrossFoundation` / Apple framework shims. WebAssembly uses `SwiftUIWeb`,
-Android uses `SwiftUIAndroid` (see [ANDROID.md](ANDROID.md)), and HarmonyOS uses
-`SwiftUIHarmony` with `CrossXcodeBuild`'s ArkUI Stage-model host. macOS
-applications compile against Apple's native SDKs, while `SwiftUIRuntime`,
+and `CrossFoundation` / Apple framework shims. WebAssembly uses `CrossSwiftUIWeb`,
+Android uses `CrossSwiftUIAndroid` (see [ANDROID.md](ANDROID.md)), and HarmonyOS uses
+`CrossSwiftUIHarmony` with `CrossXcodeBuild`'s ArkUI Stage-model host. macOS
+applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 `CrossAppKit`, and `CrossXcodeBuild` run their test suites on macOS.
 
 ## Core SwiftUI views, state & modifiers
@@ -78,7 +78,7 @@ applications compile against Apple's native SDKs, while `SwiftUIRuntime`,
 | `.focused` | partial | `Bool` and optional-value bindings; no focus scopes |
 | `.help` | partial | native button tooltips |
 | `.id(_:)` | partial | diff identity and explicit state scope |
-| `App` | supported | entry point supplied by `CrossSwiftUI` (desktop), `SwiftUIWeb` (Wasm), `SwiftUIAndroid`, and `SwiftUIHarmony` |
+| `App` | supported | entry point supplied by `CrossSwiftUI` (desktop), `CrossSwiftUIWeb` (Wasm), `CrossSwiftUIAndroid`, and `CrossSwiftUIHarmony` |
 | `Scene` | partial | `@SceneBuilder` composition of `WindowGroup`, `Window`, `Settings`, `MenuBarExtra`, and `.commands` (`CommandMenu` / `CommandGroup`) |
 | `WindowGroup`, `Window`, `Settings` | partial | multi-window desktop scenes with `defaultSize`, `OpenWindowAction`, `DismissWindowAction`, and native main-menu `.commands` |
 | `MenuBarExtra` | partial | tray/status-bar item backed by `CrossAppKit.NSStatusItem` (`NativeAPI.TrayIcon`) supporting `.menu` and `.window` popover panels on desktop |
@@ -172,12 +172,12 @@ applications compile against Apple's native SDKs, while `SwiftUIRuntime`,
 | `background(_:in:)` | supported | fills the supplied shape behind the content |
 | `FocusState.Binding.wrappedValue` | supported | reads and writes the retained focus value |
 | `textSelection`, `accessibilityIdentifier` | partial | metadata retained; drawn text has no platform selection bridge yet |
-| `NSHostingView`, `NSHostingController` | partial | embeds a `SwiftUIRuntime` `Renderer` inside `CrossAppKit` windows, panels, and split views (`CrossSwiftUI`) |
+| `NSHostingView`, `NSHostingController` | partial | embeds a `CrossSwiftUIRuntime` `Renderer` inside `CrossAppKit` windows, panels, and split views (`CrossSwiftUI`) |
 | `NSViewRepresentable` | partial | mounts and updates `CrossAppKit.NSView` instances inside SwiftUI layouts (`CrossSwiftUI`) |
 | `NSApplicationDelegateAdaptor` | supported | installs a `CrossAppKit.NSApplicationDelegate` from `App` on Windows and Linux (`CrossSwiftUI`) |
 | `UIKit` | partial | cross-platform UIKit facade on Windows and Linux (`CrossUIKit` + `UIKit`) |
 | `QuartzCore` | partial | `CALayer`, `CAShapeLayer`, `CAGradientLayer`, `CATextLayer`, `CAAnimation`, `CATransaction`, `CADisplayLink` shim |
-| `UIHostingController`, `_UIHostingView`, `UIHostingConfiguration` | partial | embeds a `SwiftUIRuntime` `Renderer` inside `CrossUIKit` windows, views, and cell content configurations (`CrossSwiftUI`) |
+| `UIHostingController`, `_UIHostingView`, `UIHostingConfiguration` | partial | embeds a `CrossSwiftUIRuntime` `Renderer` inside `CrossUIKit` windows, views, and cell content configurations (`CrossSwiftUI`) |
 | `UIViewRepresentable`, `UIViewControllerRepresentable` | partial | mounts and updates `CrossUIKit.UIView` and `UIViewController` subtrees inside SwiftUI layouts (`CrossSwiftUI`) |
 | `UIApplicationDelegateAdaptor` | supported | installs a `CrossUIKit.UIApplicationDelegate` from `App` on Windows and Linux (`CrossSwiftUI`) |
 | `UIApplication`, `UIWindowScene`, `UIWindow` | partial | `@main` `UIApplicationDelegate`, scene session connection, `NativeAPI.Window` hosting, and `--smoke` support |

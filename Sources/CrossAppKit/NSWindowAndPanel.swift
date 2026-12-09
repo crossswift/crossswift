@@ -747,7 +747,7 @@ open class NSWindow: NSResponder {
     public var harmonySurfaceId: Int {
       HarmonyWindowBridge.surfaceId(for: self)
     }
-    /// Hook notifying SwiftUIHarmony of active window transparency, fixed content dimensions, and shadow bleed.
+    /// Hook notifying CrossSwiftUIHarmony of active window transparency, fixed content dimensions, and shadow bleed.
     public static var _harmonyWindowSurfaceHandler: ((_ surfaceId: Int, _ isTransparent: Bool, _ width: Double, _ height: Double, _ bleed: Double) -> Void)?
   #endif
 

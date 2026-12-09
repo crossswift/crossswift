@@ -10,15 +10,15 @@
 
 在 Linux 上，`CrossSwiftUI` 仅使用纯原生 **GTK 4** 后端（`GTK4Backend` + `Sources/GTK4Host`），提供原生 GTK 4 控件、CSS 样式、GSK/Cairo 矢量绘制与 `GtkListView` 虚拟化复用。Windows 与 Linux 窗口标题栏边框均会跟随深色/浅色外观同步切换。
 
-在 macOS 上，应用程序直接针对 Apple 原生 `SwiftUI` 与 `AppKit` SDK 编译；`SwiftUIRuntime`、`CrossAppKit`、`CrossUIKit` 与 `CrossXcodeBuild` 在 macOS 上编译用于运行单元测试及执行跨平台 `.xcodeproj` 构建。
+在 macOS 上，应用程序直接针对 Apple 原生 `SwiftUI` 与 `AppKit` SDK 编译；`CrossSwiftUIRuntime`、`CrossAppKit`、`CrossUIKit` 与 `CrossXcodeBuild` 在 macOS 上编译用于运行单元测试及执行跨平台 `.xcodeproj` 构建。
 
 在 Windows 与 Linux 上，`CrossUIKit`（`import UIKit`）将 `UIWindowScene` 与 `UIWindow` 映射为桌面端 `NativeAPI.Window`，针对代码声明的 `NSLayoutConstraint` 与 `UIStackView` 运行迭代式锚点求解器，使用原生控件承载 `UILabel`、`UIButton`、`UITextField` 与 `UITextView`，并复用 `CrossAppKit` 的离屏绘制管线实现 `UIGraphicsImageRenderer`。Storyboard / XIB（`.storyboard` / `.xib`）反序列化、Core Animation GPU 图层树合成、多点触控物理模拟及 UIKit Dynamics 尚未实现。
 
 ## 浏览器与移动端宿主
 
-`SwiftUIWeb` 将 `WindowGroup` 挂载到页面中的 `#swiftui-root` 元素，窗口标题映射至 `document.title`，根元素尺寸驱动布局计算，`colorScheme` 实时跟随 `prefers-color-scheme`，`openURL` 打开浏览器标签页，`ScrollViewProxy.scrollTo` 同步 DOM 滚动偏移。按钮、输入框与滚动条采用原生 HTML 控件，文本度量与滚动条外观遵循浏览器默认行为。使用 `CrossXcodeBuild` 打包 Web 产物时，`.xcassets` 图像、`.xcstrings` 多语言目录与内置 SF Symbols/多层 SVG/PDF 矢量图会通过 `web-manifest.json`（`window.__crossSwiftUIResources`）自动注入。`CrossAppKit` 与 `MenuBarExtra` 属于桌面端模块，在 WebAssembly、Android 与 HarmonyOS 上不可用。
+`CrossSwiftUIWeb` 将 `WindowGroup` 挂载到页面中的 `#swiftui-root` 元素，窗口标题映射至 `document.title`，根元素尺寸驱动布局计算，`colorScheme` 实时跟随 `prefers-color-scheme`，`openURL` 打开浏览器标签页，`ScrollViewProxy.scrollTo` 同步 DOM 滚动偏移。按钮、输入框与滚动条采用原生 HTML 控件，文本度量与滚动条外观遵循浏览器默认行为。使用 `CrossXcodeBuild` 打包 Web 产物时，`.xcassets` 图像、`.xcstrings` 多语言目录与内置 SF Symbols/多层 SVG/PDF 矢量图会通过 `web-manifest.json`（`window.__crossSwiftUIResources`）自动注入。`CrossAppKit` 与 `MenuBarExtra` 属于桌面端模块，在 WebAssembly、Android 与 HarmonyOS 上不可用。
 
-`SwiftUIAndroid` 与 `SwiftUIHarmony` 在 Swift 侧运行 `SwiftUIRuntime` 求值状态与布局，并将异步状态更新与动画帧推送回移动端 UI 线程，同时将语义控件（`Toggle`、`Slider`、`Stepper`、`Picker`、`Menu`、`ProgressView`、`List`、`NavigationStack`、`TabView`、`.sheet`、`.alert`）映射为原生 Jetpack Compose / ArkUI 控件或 iOS Liquid Glass 风格组件。详见 [ANDROID-ZH.md](ANDROID-ZH.md)。
+`CrossSwiftUIAndroid` 与 `CrossSwiftUIHarmony` 在 Swift 侧运行 `CrossSwiftUIRuntime` 求值状态与布局，并将异步状态更新与动画帧推送回移动端 UI 线程，同时将语义控件（`Toggle`、`Slider`、`Stepper`、`Picker`、`Menu`、`ProgressView`、`List`、`NavigationStack`、`TabView`、`.sheet`、`.alert`）映射为原生 Jetpack Compose / ArkUI 控件或 iOS Liquid Glass 风格组件。详见 [ANDROID-ZH.md](ANDROID-ZH.md)。
 
 ## 图形、资源与文本排版
 

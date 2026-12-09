@@ -3,7 +3,7 @@
   import CSwiftUIWinUI
   import Foundation
   import NativeAPI
-  import SwiftUIRuntime
+  import CrossSwiftUIRuntime
 
   /// Pure-native WinUI 3 backend hosted inside a `NativeAPI.Window` via
   /// `DesktopWindowXamlSource` (XAML Islands) and `ItemsRepeater`.
@@ -42,20 +42,20 @@
     public var onDoubleTap: ((NativeNodeID) -> Void)?
     public var onLinkTap: ((NativeNodeID, Int) -> Void)?
     public var onHover: ((NativeNodeID, Bool) -> Void)?
-    public var onSecondaryTap: ((NativeNodeID, SwiftUIRuntime.Point) -> Void)?
-    public var onDrag: ((NativeNodeID, Int, SwiftUIRuntime.Point, SwiftUIRuntime.Point) -> Void)?
-    public var onNodeSizeChanged: ((NativeNodeID, SwiftUIRuntime.Size) -> Void)?
+    public var onSecondaryTap: ((NativeNodeID, CrossSwiftUIRuntime.Point) -> Void)?
+    public var onDrag: ((NativeNodeID, Int, CrossSwiftUIRuntime.Point, CrossSwiftUIRuntime.Point) -> Void)?
+    public var onNodeSizeChanged: ((NativeNodeID, CrossSwiftUIRuntime.Size) -> Void)?
     public var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)?
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
     public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
     public var onIntChanged: ((NativeNodeID, Int) -> Void)?
-    public var onScrollGeometryChanged: ((NativeNodeID, SwiftUIRuntime.Point, SwiftUIRuntime.Size, SwiftUIRuntime.Size) -> Void)?
+    public var onScrollGeometryChanged: ((NativeNodeID, CrossSwiftUIRuntime.Point, CrossSwiftUIRuntime.Size, CrossSwiftUIRuntime.Size) -> Void)?
     public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
     public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onPreKeyDown: ((Int, EventModifiers) -> Bool)?
-    public var onResize: ((SwiftUIRuntime.Size) -> Void)?
+    public var onResize: ((CrossSwiftUIRuntime.Size) -> Void)?
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     private lazy var baseHostingEnvironment: EnvironmentValues = {
@@ -184,9 +184,9 @@
           MainActor.assumeIsolated {
             backend.onScrollGeometryChanged?(
               NativeNodeID(rawValue: scrollID),
-              SwiftUIRuntime.Point(x: ox, y: oy),
-              SwiftUIRuntime.Size(width: cw, height: ch),
-              SwiftUIRuntime.Size(width: vw, height: vh)
+              CrossSwiftUIRuntime.Point(x: ox, y: oy),
+              CrossSwiftUIRuntime.Size(width: cw, height: ch),
+              CrossSwiftUIRuntime.Size(width: vw, height: vh)
             )
           }
         },
@@ -196,7 +196,7 @@
           MainActor.assumeIsolated {
             backend.onSecondaryTap?(
               NativeNodeID(rawValue: nodeID),
-              SwiftUIRuntime.Point(x: x, y: y)
+              CrossSwiftUIRuntime.Point(x: x, y: y)
             )
           }
         },
@@ -207,8 +207,8 @@
             backend.onDrag?(
               NativeNodeID(rawValue: nodeID),
               Int(phase),
-              SwiftUIRuntime.Point(x: sx, y: sy),
-              SwiftUIRuntime.Point(x: cx, y: cy)
+              CrossSwiftUIRuntime.Point(x: sx, y: sy),
+              CrossSwiftUIRuntime.Point(x: cx, y: cy)
             )
           }
         },
@@ -218,7 +218,7 @@
           MainActor.assumeIsolated {
             backend.onNodeSizeChanged?(
               NativeNodeID(rawValue: nodeID),
-              SwiftUIRuntime.Size(width: w, height: h)
+              CrossSwiftUIRuntime.Size(width: w, height: h)
             )
           }
         },
@@ -294,7 +294,7 @@
     private func resizeToCurrentContent(fallbackLogical size: NativeAPI.Size) {
       syncSize()
       if size.width > 0 && size.height > 0 {
-        onResize?(SwiftUIRuntime.Size(width: size.width, height: size.height))
+        onResize?(CrossSwiftUIRuntime.Size(width: size.width, height: size.height))
       }
     }
 
@@ -316,7 +316,7 @@
       sui_winui_host_set_theme(host, mode)
     }
 
-    public func setBackgroundColor(_ color: SwiftUIRuntime.Color?) {
+    public func setBackgroundColor(_ color: CrossSwiftUIRuntime.Color?) {
       guard let host else { return }
       if let color {
         sui_winui_host_set_background(host, 1, packARGB(color))
@@ -693,9 +693,9 @@
       }
     }
 
-    private func packARGB(_ c: SwiftUIRuntime.Color) -> UInt32 { c.argb }
+    private func packARGB(_ c: CrossSwiftUIRuntime.Color) -> UInt32 { c.argb }
 
-    private func mapTextAlignment(_ align: SwiftUIRuntime.TextAlignment) -> Int32 {
+    private func mapTextAlignment(_ align: CrossSwiftUIRuntime.TextAlignment) -> Int32 {
       switch align {
       case .leading: return 0
       case .center: return 1

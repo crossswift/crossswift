@@ -6,11 +6,11 @@ import CrossUIKit
 import Foundation
 import NativeAPI
 import Observation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 #if os(Windows)
   import CAppKitWindows
 #elseif CROSS_SWIFTUI_HARMONY
-  import SwiftUIHarmony
+  import CrossSwiftUIHarmony
 
   @_silgen_name("harmony_offscreen_create")
   private func harmony_offscreen_create(_ width: Int32, _ height: Int32) -> UnsafeMutableRawPointer?
@@ -42,8 +42,8 @@ protocol _HostedViewMount: AnyObject {
 }
 
 struct _HostedMaterialSurface {
-  let fillColor: SwiftUIRuntime.Color
-  let borderColor: SwiftUIRuntime.Color
+  let fillColor: CrossSwiftUIRuntime.Color
+  let borderColor: CrossSwiftUIRuntime.Color
   let cornerRadius: Double
 }
 
@@ -59,7 +59,7 @@ extension _HostedViewBackendBridge {
 
 // MARK: - Color / Font / Image AppKit Interop
 
-extension SwiftUIRuntime.Color {
+extension CrossSwiftUIRuntime.Color {
   public init(nsColor: CrossAppKit.NSColor) {
     if nsColor.isDynamic {
       self.init { scheme in
@@ -104,7 +104,7 @@ extension SwiftUIRuntime.Color {
 }
 
 extension CrossAppKit.NSColor {
-  public convenience init(_ color: SwiftUIRuntime.Color) {
+  public convenience init(_ color: CrossSwiftUIRuntime.Color) {
     self.init(name: nil) { appearance in
       let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
       let resolved = color.resolved(in: isDark ? .dark : .light)
@@ -118,7 +118,7 @@ extension CrossAppKit.NSColor {
   }
 }
 
-extension SwiftUIRuntime.Font {
+extension CrossSwiftUIRuntime.Font {
   public init(_ font: CrossAppKit.NSFont) {
     self.init(
       size: font.pointSize,
@@ -128,7 +128,7 @@ extension SwiftUIRuntime.Font {
   }
 }
 
-extension SwiftUIRuntime.Font.Resolved {
+extension CrossSwiftUIRuntime.Font.Resolved {
   public var ctFont: CrossAppKit.NSFont {
     let nsWeight: CrossAppKit.NSFont.Weight
     switch weight.value {
@@ -158,12 +158,12 @@ extension SwiftUIRuntime.Font.Resolved {
   }
 }
 
-extension SwiftUIRuntime.Image {
+extension CrossSwiftUIRuntime.Image {
   public init(nsImage: CrossAppKit.NSImage) {
     if let sym = nsImage.symbolName {
       self.init(systemName: sym)
     } else {
-      let sz = SwiftUIRuntime.Size(width: Double(nsImage.size.width), height: Double(nsImage.size.height))
+      let sz = CrossSwiftUIRuntime.Size(width: Double(nsImage.size.width), height: Double(nsImage.size.height))
       if let existingFile = nsImage.filePath {
         self.init(filePath: existingFile, size: sz, isTemplate: nsImage.isTemplate)
         return
@@ -182,7 +182,7 @@ public struct NSViewRepresentableContext<Representable: NSViewRepresentable> {
 }
 
 @MainActor @preconcurrency
-public protocol NSViewRepresentable: SwiftUIRuntime.View where Body == _HostedViewPrimitive {
+public protocol NSViewRepresentable: CrossSwiftUIRuntime.View where Body == _HostedViewPrimitive {
   associatedtype NSViewType: CrossAppKit.NSView
   associatedtype Coordinator = Void
   typealias Context = NSViewRepresentableContext<Self>
@@ -302,17 +302,17 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
     return instance
   }
 
-  func measure(key: AnyHashable, proposal: ProposedViewSize) -> SwiftUIRuntime.Size {
+  func measure(key: AnyHashable, proposal: ProposedViewSize) -> CrossSwiftUIRuntime.Size {
     MainActor.assumeIsolated {
       let instance = ensureInstance(key: key)
       let ctx = NSViewRepresentableContext<R>(coordinator: instance.coordinator, environment: environment)
       if let custom = representable.sizeThatFits(proposal, nsView: instance.typedView, context: ctx) {
-        return SwiftUIRuntime.Size(width: Double(custom.width), height: Double(custom.height))
+        return CrossSwiftUIRuntime.Size(width: Double(custom.width), height: Double(custom.height))
       }
       let intrinsic = instance.typedView.intrinsicContentSize
       let w = intrinsic.width >= 0 ? Double(intrinsic.width) : Double(proposal.width ?? 0)
       let h = intrinsic.height >= 0 ? Double(intrinsic.height) : Double(proposal.height ?? 0)
-      return SwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
+      return CrossSwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
     }
   }
 
@@ -415,11 +415,11 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
     }
     let radius = hostRadius > 0 ? hostRadius : 12.0
     let fill = isDark
-      ? SwiftUIRuntime.Color(red: 0.145, green: 0.145, blue: 0.16, opacity: 0.96)
-      : SwiftUIRuntime.Color(red: 0.965, green: 0.965, blue: 0.975, opacity: 0.96)
+      ? CrossSwiftUIRuntime.Color(red: 0.145, green: 0.145, blue: 0.16, opacity: 0.96)
+      : CrossSwiftUIRuntime.Color(red: 0.965, green: 0.965, blue: 0.975, opacity: 0.96)
     let border = isDark
-      ? SwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.14)
-      : SwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.12)
+      ? CrossSwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.14)
+      : CrossSwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.12)
     return _HostedMaterialSurface(fillColor: fill, borderColor: border, cornerRadius: radius)
   }
 
@@ -510,7 +510,7 @@ public struct NSHostingSizingOptions: OptionSet, Sendable {
 }
 
 @MainActor
-open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
+open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
   public typealias SizingOptions = NSHostingSizingOptions
 
   open override var isFlipped: Bool { true }
@@ -560,8 +560,8 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     #endif
     let dummy = _HeadlessRenderBackend()
     let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-    dummy.environment.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
-    let temp = Renderer(backend: dummy, root: AnyView(HostingScopeView(host: self, content: rootView, includeToolbar: false)), size: SwiftUIRuntime.Size(width: Double(proposal.width ?? 420), height: Double(proposal.height ?? 800)), layoutEngine: engine)
+    dummy.environment.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
+    let temp = Renderer(backend: dummy, root: AnyView(HostingScopeView(host: self, content: rootView, includeToolbar: false)), size: CrossSwiftUIRuntime.Size(width: Double(proposal.width ?? 420), height: Double(proposal.height ?? 800)), layoutEngine: engine)
     let sz = temp.sizeThatFits(proposal)
     return NSSize(width: CGFloat(sz.width), height: CGFloat(sz.height))
   }
@@ -580,7 +580,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
               ownedNativeView?.setFrame(NativeAPI.Rectangle(
                 x: 0, y: 0, width: Double(targetSize.width), height: Double(targetSize.height)
               ))
-              nativeRenderer.resize(to: SwiftUIRuntime.Size(
+              nativeRenderer.resize(to: CrossSwiftUIRuntime.Size(
                 width: Double(targetSize.width), height: Double(targetSize.height)
               ))
             }
@@ -700,7 +700,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         )
         winuiBackend.syncSize()
         nativeRenderer?.resize(
-          to: SwiftUIRuntime.Size(width: cw, height: ch)
+          to: CrossSwiftUIRuntime.Size(width: cw, height: ch)
         )
         if display {
           ActiveHostingContext.currentHostingView = self
@@ -720,7 +720,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         let w = Double(max(1, contentSize.width))
         let h = Double(max(1, contentSize.height))
         gtk4Backend.resize(width: w, height: h)
-        nativeRenderer?.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+        nativeRenderer?.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
         if display {
           ActiveHostingContext.currentHostingView = self
           nativeRenderer?.renderIfNeeded()
@@ -753,7 +753,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         )
         winuiBackend.syncSize()
         nativeRenderer?.resize(
-          to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
+          to: CrossSwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
         )
         return
       }
@@ -761,7 +761,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       if let gtk4Backend {
         gtk4Backend.resize(width: Double(frame.width), height: Double(frame.height))
         nativeRenderer?.resize(
-          to: SwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
+          to: CrossSwiftUIRuntime.Size(width: Double(frame.width), height: Double(frame.height))
         )
       }
     #endif
@@ -783,13 +783,13 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
       if let winuiBackend {
         winuiBackend.environmentTransform = { env in
-          env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
+          env.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
         }
         winuiBackend.setColorScheme(isDark ? .dark : .light)
         if !win.isOpaque || bg.a < 0.05 {
           winuiBackend.setBackgroundColor(nil)
         } else {
-          winuiBackend.setBackgroundColor(SwiftUIRuntime.Color(
+          winuiBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
@@ -798,13 +798,13 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
       if let gtk4Backend {
         gtk4Backend.environmentTransform = { env in
-          env.colorScheme = isDark ? SwiftUIRuntime.ColorScheme.dark : SwiftUIRuntime.ColorScheme.light
+          env.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
         }
         gtk4Backend.setColorScheme(isDark ? .dark : .light)
         if !win.isOpaque || bg.a < 0.05 {
           gtk4Backend.setBackgroundColor(nil)
         } else {
-          gtk4Backend.setBackgroundColor(SwiftUIRuntime.Color(
+          gtk4Backend.setBackgroundColor(CrossSwiftUIRuntime.Color(
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
@@ -929,7 +929,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
         root: AnyView(HostingScopeView(host: self, content: rootView))
       )
       self.nativeRenderer = createdNative
-      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
       createdWinUI.syncSize()
       lastRenderedToolbarSelection = win.toolbar?._effectiveSelectedItemIdentifier
@@ -944,7 +944,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       guard let createdGTK4 = GTK4Backend(
         window: nativeWin,
         title: win.title,
-        size: SwiftUIRuntime.Size(width: w, height: h),
+        size: CrossSwiftUIRuntime.Size(width: w, height: h),
         frameless: !win.styleMask.contains(.titled)
       ) else {
         return
@@ -982,7 +982,7 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       createdGTK4.onResize = { [weak createdNative] newSize in
         createdNative?.resize(to: newSize)
       }
-      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
       let prevOrderFront = win.onDidOrderFront
       win.onDidOrderFront = { [weak self] in
@@ -1081,11 +1081,11 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
   }
 }
 
-private struct WindowToolbarBarView: SwiftUIRuntime.View {
+private struct WindowToolbarBarView: CrossSwiftUIRuntime.View {
   let toolbar: NSToolbar
   @Environment(\.colorScheme) private var colorScheme
 
-  var body: some SwiftUIRuntime.View {
+  var body: some CrossSwiftUIRuntime.View {
     let items: [NSToolbarItem] = MainActor.assumeIsolated {
       toolbar.populateFromDelegateIfNeeded()
       return toolbar.items.filter {
@@ -1097,11 +1097,11 @@ private struct WindowToolbarBarView: SwiftUIRuntime.View {
     }
     let isDark = colorScheme == .dark
     let barBg = isDark
-      ? SwiftUIRuntime.Color(red: 0.16, green: 0.16, blue: 0.175, opacity: 1.0)
-      : SwiftUIRuntime.Color(red: 0.94, green: 0.94, blue: 0.955, opacity: 1.0)
+      ? CrossSwiftUIRuntime.Color(red: 0.16, green: 0.16, blue: 0.175, opacity: 1.0)
+      : CrossSwiftUIRuntime.Color(red: 0.94, green: 0.94, blue: 0.955, opacity: 1.0)
     let selectedBg = isDark
-      ? SwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.14)
-      : SwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.08)
+      ? CrossSwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.14)
+      : CrossSwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.08)
 
     HStack(spacing: 4) {
       Spacer(minLength: 0)
@@ -1119,10 +1119,10 @@ private struct WindowToolbarBarView: SwiftUIRuntime.View {
               .lineLimit(1)
           }
         }
-        .foregroundStyle(isSelected ? SwiftUIRuntime.Color.accentColor : SwiftUIRuntime.Color.primary)
+        .foregroundStyle(isSelected ? CrossSwiftUIRuntime.Color.accentColor : CrossSwiftUIRuntime.Color.primary)
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
-        .background(isSelected ? selectedBg : SwiftUIRuntime.Color.clear)
+        .background(isSelected ? selectedBg : CrossSwiftUIRuntime.Color.clear)
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .contentShape(Rectangle())
         .onTapGesture {
@@ -1145,7 +1145,7 @@ private struct WindowToolbarBarView: SwiftUIRuntime.View {
   }
 }
 
-private struct HostingScopeView<Content: SwiftUIRuntime.View>: SwiftUIRuntime.View {
+private struct HostingScopeView<Content: CrossSwiftUIRuntime.View>: CrossSwiftUIRuntime.View {
   weak var host: NSView?
   let content: Content
   let includeToolbar: Bool
@@ -1156,7 +1156,7 @@ private struct HostingScopeView<Content: SwiftUIRuntime.View>: SwiftUIRuntime.Vi
     self.includeToolbar = includeToolbar
   }
 
-  var body: some SwiftUIRuntime.View {
+  var body: some CrossSwiftUIRuntime.View {
     let _ = { ActiveHostingContext.currentHostingView = host }()
     let activeToolbar: NSToolbar? = MainActor.assumeIsolated {
       guard includeToolbar, let host, let win = host.window, let tb = win.toolbar, tb.isVisible else {
@@ -1199,7 +1199,7 @@ public struct NSHostingSceneBridgingOptions: OptionSet, Sendable {
 }
 
 @MainActor
-open class NSHostingController<Content: SwiftUIRuntime.View>: NSViewController {
+open class NSHostingController<Content: CrossSwiftUIRuntime.View>: NSViewController {
   public typealias SizingOptions = NSHostingSizingOptions
 
   public var sizingOptions: SizingOptions = .standardBounds {
@@ -1261,12 +1261,12 @@ internal func installAssetResolversOnce() {
   #endif
   _ = VectorImage.hasSymbol("circle")
   #if !os(macOS)
-    SwiftUIRuntime.Text.inlineIntentExtractor = { run in
+    CrossSwiftUIRuntime.Text.inlineIntentExtractor = { run in
       run.inlinePresentationIntent?.rawValue ?? 0
     }
   #endif
-  let previousAssetResolver = SwiftUIRuntime.Image.assetPathResolver
-  SwiftUIRuntime.Image.assetPathResolver = { name, bundle in
+  let previousAssetResolver = CrossSwiftUIRuntime.Image.assetPathResolver
+  CrossSwiftUIRuntime.Image.assetPathResolver = { name, bundle in
     CrossAppKit.NSImage.resolveAssetPath(named: name, in: bundle)
       ?? previousAssetResolver?(name, bundle)
   }
@@ -1378,9 +1378,9 @@ internal func installAssetResolversOnce() {
   #elseif CROSS_SWIFTUI_HARMONY
     MainActor.assumeIsolated {
       CrossAppKit.NSWindow._harmonyWindowSurfaceHandler = { surfaceId, isTransparent, width, height, bleed in
-        let fixedSize: SwiftUIRuntime.Size? =
+        let fixedSize: CrossSwiftUIRuntime.Size? =
           (isTransparent && width > 0 && height > 0)
-          ? SwiftUIRuntime.Size(width: width, height: height)
+          ? CrossSwiftUIRuntime.Size(width: width, height: height)
           : nil
         MainActor.assumeIsolated {
           HarmonyHost.configureWindowSurface(

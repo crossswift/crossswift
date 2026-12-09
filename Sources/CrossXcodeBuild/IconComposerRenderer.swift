@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 /// Pure-Swift rasterizer for Apple `.icon` (Icon Composer) bundles into multi-size
 /// uncompressed RGBA PNG frames suitable for Windows `.ico` and Linux hicolor icons.

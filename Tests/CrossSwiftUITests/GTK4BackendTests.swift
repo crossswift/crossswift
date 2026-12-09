@@ -4,7 +4,7 @@ import CrossAppKit
 import CrossUIKit
 import Foundation
 import NativeAPI
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 import XCTest
 
 final class GTK4BackendTests: XCTestCase {
@@ -16,14 +16,14 @@ final class GTK4BackendTests: XCTestCase {
       guard let backend = GTK4Backend(
         window: nil,
         title: "GTK4 Counter Probe",
-        size: SwiftUIRuntime.Size(width: 480, height: 320)
+        size: CrossSwiftUIRuntime.Size(width: 480, height: 320)
       ) else {
         throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
       }
 
-      struct CounterProbeView: SwiftUIRuntime.View {
+      struct CounterProbeView: CrossSwiftUIRuntime.View {
         @State private var count = 0
-        var body: some SwiftUIRuntime.View {
+        var body: some CrossSwiftUIRuntime.View {
           VStack(spacing: 12) {
             Text("Count: \(count)")
               .font(.system(size: 18, weight: .semibold))
@@ -63,19 +63,19 @@ final class GTK4BackendTests: XCTestCase {
       guard let backend = GTK4Backend(
         window: nil,
         title: "GTK4 Controls Probe",
-        size: SwiftUIRuntime.Size(width: 640, height: 480)
+        size: CrossSwiftUIRuntime.Size(width: 640, height: 480)
       ) else {
         throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
       }
 
-      struct ControlsProbeView: SwiftUIRuntime.View {
+      struct ControlsProbeView: CrossSwiftUIRuntime.View {
         @State private var toggleOn = true
         @State private var sliderVal = 0.4
         @State private var text = "Hello GTK 4"
         @State private var secret = ""
         @State private var choice = 1
 
-        var body: some SwiftUIRuntime.View {
+        var body: some CrossSwiftUIRuntime.View {
           VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
               Image(systemName: "sparkles")
@@ -127,19 +127,19 @@ final class GTK4BackendTests: XCTestCase {
       guard let backend = GTK4Backend(
         window: nil,
         title: "GTK4 10k VirtualList Benchmark",
-        size: SwiftUIRuntime.Size(width: 640, height: 480)
+        size: CrossSwiftUIRuntime.Size(width: 640, height: 480)
       ) else {
         throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
       }
 
       var evaluatedRows = 0
 
-      struct ProbeView: SwiftUIRuntime.View {
+      struct ProbeView: CrossSwiftUIRuntime.View {
         let onRowEval: () -> Void
         @State private var count = 0
         @State private var enabled = true
 
-        var body: some SwiftUIRuntime.View {
+        var body: some CrossSwiftUIRuntime.View {
           VStack(spacing: 8) {
             HStack(spacing: 8) {
               Text("Count: \(count)")
@@ -158,10 +158,10 @@ final class GTK4BackendTests: XCTestCase {
         }
       }
 
-      struct RowItem: SwiftUIRuntime.View {
+      struct RowItem: CrossSwiftUIRuntime.View {
         let index: Int
         let onEval: () -> Void
-        var body: some SwiftUIRuntime.View {
+        var body: some CrossSwiftUIRuntime.View {
           let _ = onEval()
           return HStack(spacing: 8) {
             Text("Item #\(index)")
@@ -262,7 +262,7 @@ final class GTK4BackendTests: XCTestCase {
       guard let backend = GTK4Backend(
         window: nil,
         title: "GTK4 Touch Gestures Probe",
-        size: SwiftUIRuntime.Size(width: 520, height: 360)
+        size: CrossSwiftUIRuntime.Size(width: 520, height: 360)
       ) else {
         throw XCTSkip("GTK 4 display unavailable: \(GTK4Backend.lastError)")
       }
@@ -276,11 +276,11 @@ final class GTK4BackendTests: XCTestCase {
       }
       let state = ProbeState()
 
-      struct TouchGesturesProbeView: SwiftUIRuntime.View {
+      struct TouchGesturesProbeView: CrossSwiftUIRuntime.View {
         let state: ProbeState
         @State private var showPopover = true
 
-        var body: some SwiftUIRuntime.View {
+        var body: some CrossSwiftUIRuntime.View {
           VStack(spacing: 12) {
             GeometryReader { proxy in
               Color.blue
@@ -331,7 +331,7 @@ final class GTK4BackendTests: XCTestCase {
       renderer.dispatchDoubleTap(textID)
       XCTAssertEqual(state.doubleTapCount, 1)
 
-      renderer.dispatchSecondaryTap(textID, at: SwiftUIRuntime.Point(x: 42, y: 18))
+      renderer.dispatchSecondaryTap(textID, at: CrossSwiftUIRuntime.Point(x: 42, y: 18))
       XCTAssertEqual(state.secondaryPoints.count, 1)
       XCTAssertEqual(state.secondaryPoints.first?.x ?? 0, 42, accuracy: 0.5)
       XCTAssertEqual(state.secondaryPoints.first?.y ?? 0, 18, accuracy: 0.5)
@@ -339,20 +339,20 @@ final class GTK4BackendTests: XCTestCase {
       renderer.dispatchDrag(
         textID,
         phase: 0,
-        start: SwiftUIRuntime.Point(x: 10, y: 10),
-        current: SwiftUIRuntime.Point(x: 10, y: 10)
+        start: CrossSwiftUIRuntime.Point(x: 10, y: 10),
+        current: CrossSwiftUIRuntime.Point(x: 10, y: 10)
       )
       renderer.dispatchDrag(
         textID,
         phase: 1,
-        start: SwiftUIRuntime.Point(x: 10, y: 10),
-        current: SwiftUIRuntime.Point(x: 55, y: 12)
+        start: CrossSwiftUIRuntime.Point(x: 10, y: 10),
+        current: CrossSwiftUIRuntime.Point(x: 55, y: 12)
       )
       renderer.dispatchDrag(
         textID,
         phase: 2,
-        start: SwiftUIRuntime.Point(x: 10, y: 10),
-        current: SwiftUIRuntime.Point(x: 80, y: 14)
+        start: CrossSwiftUIRuntime.Point(x: 10, y: 10),
+        current: CrossSwiftUIRuntime.Point(x: 80, y: 14)
       )
       XCTAssertGreaterThanOrEqual(state.dragUpdates.count, 2)
       XCTAssertEqual(state.dragUpdates.last?.width ?? 0, 45, accuracy: 0.5)

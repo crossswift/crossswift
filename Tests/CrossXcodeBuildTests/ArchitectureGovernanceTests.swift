@@ -83,7 +83,7 @@ final class ArchitectureGovernanceTests: XCTestCase {
     }
     let webBlock = String(manifest[productsStart.upperBound..<productsEnd.lowerBound])
     var webProducts = Set(try extractLibraryProductNames(in: webBlock))
-    webProducts.insert("SwiftUIRuntime")
+    webProducts.insert("CrossSwiftUIRuntime")
     XCTAssertEqual(
       CrossSwiftCatalog.wasmAllowedModules,
       webProducts,
@@ -150,9 +150,9 @@ final class ArchitectureGovernanceTests: XCTestCase {
       "CrossUIKit",
       "CrossSwiftUI",
       "JavaScriptKit",
-      "SwiftUIWeb",
-      "SwiftUIAndroid",
-      "SwiftUIHarmony",
+      "CrossSwiftUIWeb",
+      "CrossSwiftUIAndroid",
+      "CrossSwiftUIHarmony",
       "CAppKitWindows",
       "CSwiftUIWinUI",
       "CSwiftUIGTK4",
@@ -162,13 +162,13 @@ final class ArchitectureGovernanceTests: XCTestCase {
       pattern: #"^\s*(?:@\w+\s+)*import\s+([A-Za-z_][A-Za-z0-9_]*)"#,
       options: [.anchorsMatchLines]
     )
-    let runtimeDir = repositoryRoot.appendingPathComponent("Sources/SwiftUIRuntime")
+    let runtimeDir = repositoryRoot.appendingPathComponent("Sources/CrossSwiftUIRuntime")
     guard let enumerator = FileManager.default.enumerator(
       at: runtimeDir,
       includingPropertiesForKeys: [.isRegularFileKey],
       options: [.skipsHiddenFiles]
     ) else {
-      XCTFail("Failed to enumerate Sources/SwiftUIRuntime")
+      XCTFail("Failed to enumerate Sources/CrossSwiftUIRuntime")
       return
     }
 
@@ -184,7 +184,7 @@ final class ArchitectureGovernanceTests: XCTestCase {
         }
       }
     }
-    XCTAssertEqual(violations, [], "SwiftUIRuntime must remain platform-independent")
+    XCTAssertEqual(violations, [], "CrossSwiftUIRuntime must remain platform-independent")
   }
 
   func testCompatEnglishAndChineseDocsStayInParity() throws {

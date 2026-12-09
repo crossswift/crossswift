@@ -53,7 +53,7 @@ if [[ ! -f "$nativeapi/scripts/build-ohos.sh" ]]; then
 fi
 nativeapi_headers="$nativeapi/Sources/CNativeAPI/include"
 bash "$nativeapi/scripts/build-ohos.sh" "$sdk" "$inputs"
-compile SwiftUIRuntime SwiftUIRuntime -package-name CrossSwiftUI ../../Sources/SwiftUIRuntime/*.swift
+compile CrossSwiftUIRuntime CrossSwiftUIRuntime -package-name CrossSwiftUI ../../Sources/CrossSwiftUIRuntime/*.swift
 compile SwiftUI SwiftUI ../../Sources/Facades/SwiftUI/SwiftUI.swift
 compile FluentIcons FluentIcons "$dazzui/Windows/FluentIcons/FluentIcon.swift"
 

@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 public typealias HarmonyUpdate = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>) -> Void
 

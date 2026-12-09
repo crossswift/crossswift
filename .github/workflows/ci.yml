@@ -42,10 +42,10 @@ jobs:
 
       # Counter has no package dependencies on macOS: it imports Apple's
       # SwiftUI, so this also proves `swift run Counter` compiles.
-      - name: Build SwiftUIRuntime and Counter
+      - name: Build CrossSwiftUIRuntime and Counter
         run: swift build -Xswiftc -warnings-as-errors
 
-      - name: Test SwiftUIRuntime
+      - name: Test CrossSwiftUIRuntime
         run: swift test -Xswiftc -warnings-as-errors
 
   web:

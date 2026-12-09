@@ -45,8 +45,8 @@ When both a build setting and an environment variable exist, the build setting t
   - `HARMONY_ABIS` (build setting or env): Comma- or space-separated ABIs for `externalNativeOptions` (default: `arm64-v8a`).
   - `HARMONY_UI_STYLE` (build setting or env): Initial UI style — `harmony` or `ios` (default: `harmony`, or `ios` when `SDKROOT` contains `iphone`).
 - **Staged layout** (`<BUILT_PRODUCTS_DIR>/<ProductName>/`):
-  - `runtime/` (`NativeAPI.o`, `SwiftUIRuntime.o`, `SwiftUIHarmony.o`, `SwiftUI.o`, adapted SwiftPM package `.o` files, `<ExecutableName>.o`, static musl archives)
-  - Stage-model HarmonyOS project (`AppScope/`, `entry/src/main/cpp/`, `entry/src/main/ets/` using `Sources/SwiftUIHarmony/ArkTS/CrossSwiftUIHost.ets`, `entry/src/main/resources/rawfile/Resources/` extracted at startup)
+  - `runtime/` (`NativeAPI.o`, `CrossSwiftUIRuntime.o`, `CrossSwiftUIHarmony.o`, `SwiftUI.o`, adapted SwiftPM package `.o` files, `<ExecutableName>.o`, static musl archives)
+  - Stage-model HarmonyOS project (`AppScope/`, `entry/src/main/cpp/`, `entry/src/main/ets/` using `Sources/CrossSwiftUIHarmony/ArkTS/CrossSwiftUIHost.ets`, `entry/src/main/resources/rawfile/Resources/` extracted at startup)
   - `<ProductName>.hap` (unsigned, copied from `entry/build/default/outputs/default/entry-default-unsigned.hap` when DevEco Studio is found)
 
 ### Android (`-destination generic/platform=Android` / `-sdk android`)
@@ -103,7 +103,7 @@ these Apple `xcodebuild` flags without error:
   `CommonCrypto`, `FoundationModels`, `NaturalLanguage`, `Translation`,
   `Combine`, `CoreGraphics`, `Carbon`, `CryptoKit`, `OSLog`, `os`,
   `UniformTypeIdentifiers`, `SQLite3`.
-  (On Wasm and Android, only `SwiftUI` and `SwiftUIRuntime` are linked from
+  (On Wasm and Android, only `SwiftUI` and `CrossSwiftUIRuntime` are linked from
   the package.)
 - **Darwin-only packages**: Local Darwin-only packages and conditionally
   imported Darwin binary packages (such as `Sparkle`) are omitted automatically.

@@ -6,7 +6,7 @@ import swiftProbe from 'libswiftprobe.so';
 struct Index {
   @StorageLink('probeResult') result: string = 'Waiting for Swift runtime';
   @StorageLink('FOUNDATION') foundation: string = 'Waiting for Foundation';
-  @StorageLink('RENDERER') renderer: string = 'Waiting for SwiftUIRuntime';
+  @StorageLink('RENDERER') renderer: string = 'Waiting for CrossSwiftUIRuntime';
   @StorageLink('CONCURRENCY') concurrency: string = 'Waiting for Swift concurrency';
   private content: NodeContent = new NodeContent();
 

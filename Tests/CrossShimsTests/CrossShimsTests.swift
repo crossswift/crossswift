@@ -4,7 +4,7 @@
   import CrossSwiftUI
   import Foundation
   import Security
-  import SwiftUIRuntime
+  import CrossSwiftUIRuntime
   import XCTest
 
   private enum ShimTestError: Error, Equatable {

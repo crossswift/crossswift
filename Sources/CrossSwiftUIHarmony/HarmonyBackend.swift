@@ -1,0 +1,833 @@
+import Dispatch
+import Foundation
+import CrossSwiftUIRuntime
+
+public typealias HarmonyUpdate = @convention(c) (UnsafeMutableRawPointer, UnsafePointer<CChar>) -> Void
+
+@_silgen_name("harmony_measure_text")
+private func harmonyMeasureText(
+  _ text: UnsafePointer<CChar>, _ family: UnsafePointer<CChar>, _ fontSize: Double,
+  _ weight: Int32, _ width: UnsafeMutablePointer<Double>, _ height: UnsafeMutablePointer<Double>
+) -> Bool
+
+public enum HarmonyHost {
+  public struct SurfaceConfig {
+    public var isTransparent: Bool = false
+    public var fixedContentSize: Size? = nil
+    public var shadowBleed: Double = 0
+  }
+
+  @MainActor public private(set) static var resourcesDirectory: String?
+  @MainActor public static var keyEventHandler: ((_ surfaceId: Int, _ keyCode: Int) -> Bool)?
+
+  @MainActor private static var surfaceConfigs: [Int: SurfaceConfig] = [:]
+  @MainActor private static var pendingRootViews: [Int: AnyView] = [:]
+  @MainActor private static var mountHandlers: [Int: (AnyView) -> Void] = [:]
+  @MainActor private static var sizeHandlers: [Int: (Size) -> Void] = [:]
+
+  @MainActor public static var pendingRootView: AnyView? {
+    get { pendingRootViews[0] }
+    set {
+      if let newValue { pendingRootViews[0] = newValue } else { pendingRootViews.removeValue(forKey: 0) }
+    }
+  }
+  @MainActor public static var activeHostMountHandler: ((AnyView) -> Void)? {
+    get { mountHandlers[0] }
+    set { setMountHandler(forSurface: 0, newValue) }
+  }
+  @MainActor public static var onFixedContentSizeChanged: ((Size) -> Void)? {
+    get { sizeHandlers[0] }
+    set { setSizeHandler(forSurface: 0, newValue) }
+  }
+  @MainActor public static var isWindowTransparent: Bool { surfaceConfigs[0]?.isTransparent ?? false }
+  @MainActor public static var fixedContentSize: Size? { surfaceConfigs[0]?.fixedContentSize }
+  @MainActor public static var windowShadowBleed: Double { surfaceConfigs[0]?.shadowBleed ?? 0 }
+
+  @MainActor
+  public static func surfaceConfig(for surfaceId: Int) -> SurfaceConfig {
+    surfaceConfigs[surfaceId] ?? SurfaceConfig()
+  }
+
+  @MainActor
+  public static func configureWindowSurface(
+    forSurface surfaceId: Int = 0,
+    isTransparent: Bool,
+    contentSize: Size?,
+    shadowBleed: Double
+  ) {
+    surfaceConfigs[surfaceId] = SurfaceConfig(
+      isTransparent: isTransparent,
+      fixedContentSize: contentSize,
+      shadowBleed: max(0, shadowBleed)
+    )
+    if let contentSize, contentSize.width > 0, contentSize.height > 0 {
+      sizeHandlers[surfaceId]?(contentSize)
+    }
+  }
+
+  @MainActor
+  public static func mountRootView(_ view: AnyView, forSurface surfaceId: Int = 0) {
+    pendingRootViews[surfaceId] = view
+    mountHandlers[surfaceId]?(view)
+  }
+
+  @MainActor
+  public static func pendingRootView(forSurface surfaceId: Int) -> AnyView? {
+    pendingRootViews[surfaceId]
+  }
+
+  @MainActor
+  public static func setMountHandler(forSurface surfaceId: Int, _ handler: ((AnyView) -> Void)?) {
+    if let handler {
+      mountHandlers[surfaceId] = handler
+    } else {
+      mountHandlers.removeValue(forKey: surfaceId)
+    }
+  }
+
+  @MainActor
+  public static func setSizeHandler(forSurface surfaceId: Int, _ handler: ((Size) -> Void)?) {
+    if let handler {
+      sizeHandlers[surfaceId] = handler
+    } else {
+      sizeHandlers.removeValue(forKey: surfaceId)
+    }
+  }
+
+  @MainActor
+  public static func clearSurface(_ surfaceId: Int) {
+    mountHandlers.removeValue(forKey: surfaceId)
+    sizeHandlers.removeValue(forKey: surfaceId)
+  }
+
+  @MainActor
+  public static func resetMountedRoot() {
+    pendingRootViews.removeAll()
+    mountHandlers.removeAll()
+    sizeHandlers.removeAll()
+    surfaceConfigs.removeAll()
+  }
+
+  public static func measureText(_ text: String, _ font: Font) -> Size {
+    var width = 0.0
+    var height = 0.0
+    let family: String
+    switch font.family {
+    case "Segoe UI", "-apple-system", "system-ui": family = ""
+    case "Consolas": family = "monospace"
+    case "Georgia": family = "serif"
+    default: family = font.family
+    }
+    let weightValue = font.weight.value.isFinite
+      ? Int((min(900, max(100, font.weight.value)) / 100).rounded()) * 100
+      : 400
+    let measured = text.withCString { string in
+      family.withCString { fam in
+        harmonyMeasureText(string, fam, font.size, Int32(weightValue / 100 - 1), &width, &height)
+      }
+    }
+    if measured {
+      return Size(width: width.rounded(.up) + 3, height: height.rounded(.up))
+    }
+    return Size(width: Double(text.count) * font.size * 0.6 + 3, height: font.size)
+  }
+
+  /// Installs extracted HarmonyOS app resources (`*.xcstrings` catalogs and `*.xcassets` imagesets)
+  /// and preferred device language before mounting the root SwiftUI view tree.
+  @MainActor
+  public static func configureResources(directory: String, preferredLanguage: String? = nil) {
+    resourcesDirectory = directory
+    BundleResourceLoader.configureResources(
+      directory: directory,
+      preferredLanguage: preferredLanguage
+    )
+  }
+}
+
+public final class HarmonyBackend: RenderBackend {
+  public var tapHandler: ((NodeID) -> Void)?
+  public var animationTickHandler: (() -> Bool)?
+  public var environment = EnvironmentValues()
+  public var needsRenderCommands: Bool { false }
+
+  public let surfaceId: Int
+  /// When `true`, the HarmonyOS ArkTS host drives animation frames via display VSync
+  /// (`event == 18` -> `tickAnimation()`), so `HarmonyBackend` skips its fallback timer.
+  public var usesExternalFrameDriver: Bool = false
+  private let context: UnsafeMutableRawPointer
+  private let update: HarmonyUpdate
+  private let pixelsPerPoint: Double
+  private var renderScheduled = false
+  private var animationTimer: DispatchSourceTimer?
+
+  private struct VectorPathCacheKey: Hashable {
+    let path: String
+    let width: Int
+    let height: Int
+    let foreground: UInt32?
+    let isTemplate: Bool
+  }
+
+  private struct VectorPathCacheValue {
+    let svgPath: String
+    let isStroked: Bool
+    let strokeWidth: Double
+    let color: UInt32?
+  }
+
+  private struct WindowMeta: Equatable {
+    let isDark: Bool
+    let transparent: Bool
+    let bleed: Double?
+    let cornerRadius: Double?
+    let contentWidth: Double
+    let contentHeight: Double
+  }
+
+  private let textSizes = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
+  private let vectorPaths = TwoGenerationCache<VectorPathCacheKey, VectorPathCacheValue>(generationLimit: 512)
+  private let deltaTracker = SnapshotDeltaTracker<Int, Node>()
+  private let jsonEncoder = JSONEncoder()
+  private var lastRootId: Int = 0
+  private var lastHasActiveAnimations = false
+  private var lastWindowMeta: WindowMeta?
+
+  public init(
+    context: UnsafeMutableRawPointer,
+    update: @escaping HarmonyUpdate,
+    pixelsPerPoint: Double,
+    surfaceId: Int = 0
+  ) {
+    self.surfaceId = surfaceId
+    self.context = context
+    self.update = update
+    self.pixelsPerPoint = pixelsPerPoint
+  }
+
+  deinit {
+    stopAnimationTimer()
+  }
+
+  public func requestRender(_ render: @escaping () -> Void) -> Bool {
+    if !renderScheduled {
+      renderScheduled = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self else { return }
+        self.renderScheduled = false
+        render()
+      }
+    }
+    return true
+  }
+
+  /// Advances one animation frame from an external VSync driver (ArkTS `displaySync`).
+  @discardableResult
+  public func tickAnimation() -> Bool {
+    let keepRunning = animationTickHandler?() ?? false
+    if !keepRunning && lastHasActiveAnimations {
+      lastHasActiveAnimations = false
+      let meta = lastWindowMeta
+      let envelope = FrameEnvelope(
+        mode: .noop,
+        rootId: lastRootId,
+        isDark: meta?.isDark ?? (environment.colorScheme == .dark),
+        windowTransparent: (meta?.transparent ?? false) ? true : nil,
+        windowBleed: meta?.bleed,
+        windowCornerRadius: meta?.cornerRadius,
+        contentWidth: meta?.contentWidth ?? 0,
+        contentHeight: meta?.contentHeight ?? 0,
+        hasActiveAnimations: false,
+        upserts: nil,
+        childOrders: nil,
+        removes: nil
+      )
+      if let data = try? jsonEncoder.encode(envelope) {
+        String(decoding: data, as: UTF8.self).withCString { update(context, $0) }
+      }
+    }
+    return keepRunning
+  }
+
+  private func ensureAnimationTimer() {
+    guard !usesExternalFrameDriver, animationTimer == nil else { return }
+    let timer = DispatchSource.makeTimerSource(queue: .main)
+    timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16))
+    timer.setEventHandler { [weak self] in
+      guard let self else { return }
+      let keepRunning = self.animationTickHandler?() ?? false
+      if !keepRunning {
+        self.stopAnimationTimer()
+      }
+    }
+    animationTimer = timer
+    timer.resume()
+  }
+
+  private func stopAnimationTimer() {
+    animationTimer?.cancel()
+    animationTimer = nil
+  }
+
+  public func measureText(_ text: String, _ font: Font) -> Size {
+    let key = TextMetricKey(text: text, font: font)
+    if let cached = textSizes.value(forKey: key) { return cached }
+    var width = 0.0
+    var height = 0.0
+    let measured = text.withCString { string in
+      fontFamily(font).withCString { family in
+        harmonyMeasureText(
+          string, family, font.size * pixelsPerPoint,
+          Int32(fontWeight(font) / 100 - 1), &width, &height)
+      }
+    }
+    let size = measured
+      ? Size(width: (width / pixelsPerPoint).rounded(.up) + 3, height: (height / pixelsPerPoint).rounded(.up))
+      : Size(width: Double(text.count) * font.size * 0.6 + 3, height: font.size)
+    textSizes.setValue(size, forKey: key)
+    return size
+  }
+
+  private func fontFamily(_ font: Font) -> String {
+    switch font.family {
+    case "Segoe UI", "-apple-system", "system-ui": return ""
+    case "Consolas": return "monospace"
+    case "Georgia": return "serif"
+    default: return font.family
+    }
+  }
+
+  private func fontWeight(_ font: Font) -> Int {
+    guard font.weight.value.isFinite else { return 400 }
+    return Int((min(900, max(100, font.weight.value)) / 100).rounded()) * 100
+  }
+
+  public func perform(_ commands: [RenderCommand]) {}
+
+  private func hasClipPathDescendant(_ element: Element) -> Bool {
+    if element.clipPathBuilder != nil { return true }
+    return element.children.contains(where: hasClipPathDescendant)
+  }
+
+  public func didRender(_ root: Element) {
+    var items: [SnapshotTreeItem<Int, Node>] = []
+    let rootID = collectSnapshot(root, into: &items)
+
+    let isDark = environment.colorScheme == .dark
+    let cfg = MainActor.assumeIsolated { HarmonyHost.surfaceConfig(for: surfaceId) }
+    var windowTransparent = false
+    var windowBleed: Double? = nil
+    var windowCornerRadius: Double? = nil
+    if cfg.isTransparent {
+      windowTransparent = true
+      if cfg.shadowBleed > 0 { windowBleed = cfg.shadowBleed }
+      let maxR = min(root.frame.width, root.frame.height) / 2
+      let corner = root.shadowCornerRadius
+      if root.frame.height >= 72, corner > 0, maxR > 0 {
+        windowCornerRadius = min(corner, maxR)
+      } else if root.frame.height >= 72, maxR > 0, hasClipPathDescendant(root) {
+        windowCornerRadius = min(14, maxR)
+      }
+    }
+
+    let contentWidth = root.frame.width.isFinite ? root.frame.width : 0
+    let contentHeight = root.frame.height.isFinite ? root.frame.height : 0
+    let windowMeta = WindowMeta(
+      isDark: isDark,
+      transparent: windowTransparent,
+      bleed: windowBleed,
+      cornerRadius: windowCornerRadius,
+      contentWidth: contentWidth,
+      contentHeight: contentHeight
+    )
+    let hasAnimations = root.hasLayoutAnimation
+    let delta = deltaTracker.diff(rootOrder: [rootID], items: items)
+    let metaChanged = windowMeta != lastWindowMeta
+    let animChanged = hasAnimations != lastHasActiveAnimations
+    lastRootId = rootID
+    lastWindowMeta = windowMeta
+    lastHasActiveAnimations = hasAnimations
+
+    if delta.mode == .noop && !metaChanged && !animChanged {
+      if hasAnimations {
+        ensureAnimationTimer()
+      } else {
+        stopAnimationTimer()
+      }
+      return
+    }
+
+    let envelope: FrameEnvelope
+    switch delta.mode {
+    case .noop:
+      envelope = FrameEnvelope(
+        mode: .noop,
+        rootId: rootID,
+        isDark: isDark,
+        windowTransparent: windowTransparent ? true : nil,
+        windowBleed: windowBleed,
+        windowCornerRadius: windowCornerRadius,
+        contentWidth: contentWidth,
+        contentHeight: contentHeight,
+        hasActiveAnimations: hasAnimations,
+        upserts: nil,
+        childOrders: nil,
+        removes: nil
+      )
+    case .full:
+      let orders = delta.childOrders.map { ChildOrderPatch(id: $0.key, children: $0.children) }
+      envelope = FrameEnvelope(
+        mode: .full,
+        rootId: rootID,
+        isDark: isDark,
+        windowTransparent: windowTransparent ? true : nil,
+        windowBleed: windowBleed,
+        windowCornerRadius: windowCornerRadius,
+        contentWidth: contentWidth,
+        contentHeight: contentHeight,
+        hasActiveAnimations: hasAnimations,
+        upserts: delta.upserts.map(\.payload),
+        childOrders: orders.isEmpty ? nil : orders,
+        removes: nil
+      )
+    case .delta:
+      let orders = delta.childOrders.map { ChildOrderPatch(id: $0.key, children: $0.children) }
+      envelope = FrameEnvelope(
+        mode: .delta,
+        rootId: rootID,
+        isDark: isDark,
+        windowTransparent: windowTransparent ? true : nil,
+        windowBleed: windowBleed,
+        windowCornerRadius: windowCornerRadius,
+        contentWidth: contentWidth,
+        contentHeight: contentHeight,
+        hasActiveAnimations: hasAnimations,
+        upserts: delta.upserts.isEmpty ? nil : delta.upserts.map(\.payload),
+        childOrders: orders.isEmpty ? nil : orders,
+        removes: delta.removes.isEmpty ? nil : delta.removes
+      )
+    }
+
+    guard let data = try? jsonEncoder.encode(envelope) else { return }
+    String(decoding: data, as: UTF8.self).withCString { update(context, $0) }
+    if hasAnimations {
+      ensureAnimationTimer()
+    } else {
+      stopAnimationTimer()
+    }
+  }
+
+  private struct ChildOrderPatch: Encodable {
+    let id: Int
+    let children: [Int]
+  }
+
+  private struct FrameEnvelope: Encodable {
+    let mode: SnapshotDeltaMode
+    let rootId: Int
+    let isDark: Bool
+    let windowTransparent: Bool?
+    let windowBleed: Double?
+    let windowCornerRadius: Double?
+    let contentWidth: Double
+    let contentHeight: Double
+    let hasActiveAnimations: Bool
+    let upserts: [Node]?
+    let childOrders: [ChildOrderPatch]?
+    let removes: [Int]?
+  }
+
+  private struct AlertActionNode: Equatable, Encodable {
+    var title: String
+    var role: String
+    var enabled: Bool
+  }
+
+  private struct Node: Equatable, Encodable {
+    var id: Int
+    var kind: String
+    var x, y, width, height: Double
+    var text: String
+    var label: String
+    var placeholder: String
+    var secure: Bool
+    var multiline: Bool
+    var plainTextField: Bool?
+    var image: String
+    var imageTemplate: Bool?
+    var fontSize: Double
+    var fontWeight: Int
+    var fontFamily: String
+    var textAlignment: String
+    var lineSpacing: Double
+    var tracking: Double
+    var underline: Bool
+    var lineLimit: Int
+    var path: String
+    var clipPath: String?
+    var rotation, scaleX, scaleY: Double
+    var dash: [Double]
+    var foreground: UInt32?
+    var background: UInt32?
+    var border: UInt32?
+    var borderWidth: Double
+    var radius: Double
+    var opacity: Double
+    var blurRadius: Double
+    var backdropBlurRadius: Double?
+    var grayscale: Double?
+    var shadowColor: UInt32?
+    var shadowRadius: Double?
+    var shadowX: Double?
+    var shadowY: Double?
+    var clip: Bool
+    var scrollIndicators: Bool
+    var scrollDirection: String
+    var scrollOffsetX: Double
+    var scrollOffsetY: Double
+    var selected: Bool
+    var enabled: Bool
+    var hitTesting: Bool
+    var gradientKind: String?
+    var gradientAngle: Double?
+    var gradientColors: [UInt32]?
+    var boolValue: Bool
+    var doubleValue: Double
+    var minValue: Double
+    var maxValue: Double
+    var stepValue: Double
+    var intValue: Int
+    var items: [String]?
+    var title: String?
+    var subtitle: String?
+    var styleName: String?
+    var canGoBack: Bool
+    var tint: UInt32?
+    var alertActions: [AlertActionNode]?
+
+    private enum CodingKeys: String, CodingKey {
+      case id, kind, x, y, width, height, text, label, placeholder
+      case secure, multiline, plainTextField, image, imageTemplate
+      case fontSize, fontWeight, fontFamily, textAlignment, lineSpacing, tracking, underline, lineLimit
+      case path, clipPath, rotation, scaleX, scaleY, dash
+      case foreground, background, border, borderWidth, radius, opacity
+      case blurRadius, backdropBlurRadius, grayscale
+      case shadowColor, shadowRadius, shadowX, shadowY
+      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY
+      case selected, enabled, hitTesting
+      case gradientKind, gradientAngle, gradientColors
+      case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
+      case items, title, subtitle, styleName, canGoBack, tint, alertActions
+    }
+
+    /// Compact encoding omits default/zero/false/empty values to minimize N-API JSON payloads.
+    func encode(to encoder: Encoder) throws {
+      var c = encoder.container(keyedBy: CodingKeys.self)
+      try c.encode(id, forKey: .id)
+      try c.encode(kind, forKey: .kind)
+      if x != 0 { try c.encode(x, forKey: .x) }
+      if y != 0 { try c.encode(y, forKey: .y) }
+      if width != 0 { try c.encode(width, forKey: .width) }
+      if height != 0 { try c.encode(height, forKey: .height) }
+      if !text.isEmpty { try c.encode(text, forKey: .text) }
+      if !label.isEmpty { try c.encode(label, forKey: .label) }
+      if !placeholder.isEmpty { try c.encode(placeholder, forKey: .placeholder) }
+      if secure { try c.encode(true, forKey: .secure) }
+      if multiline { try c.encode(true, forKey: .multiline) }
+      try c.encodeIfPresent(plainTextField, forKey: .plainTextField)
+      if !image.isEmpty { try c.encode(image, forKey: .image) }
+      try c.encodeIfPresent(imageTemplate, forKey: .imageTemplate)
+      if fontSize != 14 { try c.encode(fontSize, forKey: .fontSize) }
+      if fontWeight != 400 { try c.encode(fontWeight, forKey: .fontWeight) }
+      if !fontFamily.isEmpty { try c.encode(fontFamily, forKey: .fontFamily) }
+      if textAlignment != "start" { try c.encode(textAlignment, forKey: .textAlignment) }
+      if lineSpacing != 0 { try c.encode(lineSpacing, forKey: .lineSpacing) }
+      if tracking != 0 { try c.encode(tracking, forKey: .tracking) }
+      if underline { try c.encode(true, forKey: .underline) }
+      if lineLimit != 0 { try c.encode(lineLimit, forKey: .lineLimit) }
+      if !path.isEmpty { try c.encode(path, forKey: .path) }
+      try c.encodeIfPresent(clipPath, forKey: .clipPath)
+      if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
+      if scaleX != 1 { try c.encode(scaleX, forKey: .scaleX) }
+      if scaleY != 1 { try c.encode(scaleY, forKey: .scaleY) }
+      if !dash.isEmpty { try c.encode(dash, forKey: .dash) }
+      try c.encodeIfPresent(foreground, forKey: .foreground)
+      try c.encodeIfPresent(background, forKey: .background)
+      try c.encodeIfPresent(border, forKey: .border)
+      if borderWidth != 0 { try c.encode(borderWidth, forKey: .borderWidth) }
+      if radius != 0 { try c.encode(radius, forKey: .radius) }
+      if opacity != 1 { try c.encode(opacity, forKey: .opacity) }
+      if blurRadius != 0 { try c.encode(blurRadius, forKey: .blurRadius) }
+      try c.encodeIfPresent(backdropBlurRadius, forKey: .backdropBlurRadius)
+      try c.encodeIfPresent(grayscale, forKey: .grayscale)
+      try c.encodeIfPresent(shadowColor, forKey: .shadowColor)
+      try c.encodeIfPresent(shadowRadius, forKey: .shadowRadius)
+      try c.encodeIfPresent(shadowX, forKey: .shadowX)
+      try c.encodeIfPresent(shadowY, forKey: .shadowY)
+      if clip { try c.encode(true, forKey: .clip) }
+      if !scrollIndicators { try c.encode(false, forKey: .scrollIndicators) }
+      if scrollDirection != "vertical" { try c.encode(scrollDirection, forKey: .scrollDirection) }
+      if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
+      if scrollOffsetY != 0 { try c.encode(scrollOffsetY, forKey: .scrollOffsetY) }
+      if selected { try c.encode(true, forKey: .selected) }
+      if !enabled { try c.encode(false, forKey: .enabled) }
+      if !hitTesting { try c.encode(false, forKey: .hitTesting) }
+      try c.encodeIfPresent(gradientKind, forKey: .gradientKind)
+      try c.encodeIfPresent(gradientAngle, forKey: .gradientAngle)
+      try c.encodeIfPresent(gradientColors, forKey: .gradientColors)
+      if boolValue { try c.encode(true, forKey: .boolValue) }
+      if doubleValue != 0 { try c.encode(doubleValue, forKey: .doubleValue) }
+      if minValue != 0 { try c.encode(minValue, forKey: .minValue) }
+      if maxValue != 1 { try c.encode(maxValue, forKey: .maxValue) }
+      if stepValue != 0 { try c.encode(stepValue, forKey: .stepValue) }
+      if intValue != 0 { try c.encode(intValue, forKey: .intValue) }
+      try c.encodeIfPresent(items, forKey: .items)
+      try c.encodeIfPresent(title, forKey: .title)
+      try c.encodeIfPresent(subtitle, forKey: .subtitle)
+      try c.encodeIfPresent(styleName, forKey: .styleName)
+      if canGoBack { try c.encode(true, forKey: .canGoBack) }
+      try c.encodeIfPresent(tint, forKey: .tint)
+      try c.encodeIfPresent(alertActions, forKey: .alertActions)
+    }
+  }
+
+  private func collectSnapshot(
+    _ element: Element,
+    into out: inout [SnapshotTreeItem<Int, Node>]
+  ) -> Int {
+    let props = element.props
+    let font = props.font ?? .body
+    let frame = element.frame
+    let localFrame = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+    let hasCustomZ = element.children.contains(where: { $0.props.zIndex != 0 })
+    let orderedChildren: [Element]
+    if hasCustomZ {
+      orderedChildren = element.children.enumerated().sorted {
+        if $0.element.props.zIndex != $1.element.props.zIndex {
+          return $0.element.props.zIndex < $1.element.props.zIndex
+        }
+        return props.layerBehind ? $0.offset > $1.offset : $0.offset < $1.offset
+      }.map(\.element)
+    } else if props.layerBehind {
+      orderedChildren = Array(element.children.reversed())
+    } else {
+      orderedChildren = element.children
+    }
+    func number(_ value: Double) -> Double { value.isFinite ? value : 0 }
+    func color(_ value: Color?) -> UInt32? {
+      value.map { color in
+        [color.opacity, color.red, color.green, color.blue].reduce(0) {
+          ($0 << 8) | UInt32((max(0, min(1, number($1))) * 255).rounded())
+        }
+      }
+    }
+    let sem = props.semanticControl
+    #if CROSS_SWIFTUI_HARMONY_DESKTOP
+    let nativeSemanticKinds: Set<String> = ["progressCircular"]
+    #else
+    let nativeSemanticKinds: Set<String> = [
+      "switch", "checkbox", "slider", "segmented", "stepper",
+      "progressLinear", "progressCircular", "button",
+      "navBar", "tabBar", "alert", "menu", "divider",
+    ]
+    #endif
+    var kind: String
+    var path = ""
+    var resolvedBorder = color(props.borderColor)
+    var resolvedBorderWidth = number(props.borderWidth)
+    var resolvedBg = color(props.background)
+    var resolvedGradientKind: String? = nil
+    var resolvedGradientAngle: Double? = nil
+    var resolvedGradient: [UInt32]? = nil
+    var includeChildren = true
+
+    if let sem, sem.kind == "navStack" {
+      kind = "navStack"
+      includeChildren = true
+    } else if let sem, nativeSemanticKinds.contains(sem.kind) {
+      kind = sem.kind == "button" ? "semanticButton" : sem.kind
+      includeChildren = false
+    } else {
+      switch element.kind {
+      case .text: kind = "text"
+      case .button, .styledButton: kind = "button"
+      case .textField: kind = "editor"
+      case .gradient:
+        kind = "gradient"
+        if let grad = props.gradient {
+          switch grad.kind {
+          case .linear:
+            resolvedGradientKind = "linear"
+            let dx = Double(grad.end.x - grad.start.x)
+            let dy = Double(grad.end.y - grad.start.y)
+            if abs(dx) > 1e-6 || abs(dy) > 1e-6 {
+              var deg = atan2(dx, -dy) * 180.0 / .pi
+              if deg < 0 { deg += 360.0 }
+              resolvedGradientAngle = deg
+            }
+          case .radial: resolvedGradientKind = "radial"
+          case .angular: resolvedGradientKind = "angular"
+          }
+          resolvedGradient = grad.colors.compactMap { color($0) }
+        }
+      case .image:
+        let rawPath = props.imagePath
+        let isVector =
+          rawPath.hasPrefix("sf://")
+          || rawPath.lowercased().hasSuffix(".svg")
+          || rawPath.lowercased().hasSuffix(".pdf")
+        if isVector {
+          let isTemplate = rawPath.hasPrefix("sf://") || props.imageTemplate
+          let fgEncoded = color(props.foreground)
+          let cacheKey = VectorPathCacheKey(
+            path: rawPath,
+            width: Int((number(frame.width) * 4).rounded()),
+            height: Int((number(frame.height) * 4).rounded()),
+            foreground: isTemplate ? fgEncoded : nil,
+            isTemplate: isTemplate
+          )
+          if let cached = vectorPaths.value(forKey: cacheKey) {
+            path = cached.svgPath
+            if cached.isStroked {
+              resolvedBorder = cached.color
+              resolvedBorderWidth = cached.strokeWidth
+              resolvedBg = nil
+            } else if !cached.svgPath.isEmpty {
+              resolvedBg = cached.color
+              resolvedBorder = nil
+              resolvedBorderWidth = 0
+            }
+            kind = path.isEmpty ? "image" : "path"
+          } else if let vec = VectorImage.load(rawPath), !vec.layers.isEmpty {
+            let vbW = max(0.001, vec.bounds.width)
+            let vbH = max(0.001, vec.bounds.height)
+            let scale = min(frame.width / vbW, frame.height / vbH)
+            let tx = (frame.width - vbW * scale) / 2 - vec.bounds.minX * scale
+            let ty = (frame.height - vbH * scale) / 2 - vec.bounds.minY * scale
+            path = vec.layers.map { scaledCommands($0.path, scale: scale, tx: tx, ty: ty) }.joined(separator: " ")
+            let tintCol = fgEncoded ?? 0xFF000000
+            if let firstStroke = vec.layers.first?.stroke {
+              let strokeCol = isTemplate ? tintCol : (color(firstStroke) ?? tintCol)
+              let strokeW = max(1.0, (vec.layers.first?.strokeWidth ?? 2.0) * scale)
+              resolvedBorder = strokeCol
+              resolvedBorderWidth = strokeW
+              resolvedBg = nil
+              vectorPaths.setValue(
+                VectorPathCacheValue(svgPath: path, isStroked: true, strokeWidth: strokeW, color: strokeCol),
+                forKey: cacheKey
+              )
+            } else {
+              let firstFill = vec.layers.first?.fill
+              let fillCol = isTemplate ? tintCol : (color(firstFill) ?? tintCol)
+              resolvedBg = fillCol
+              resolvedBorder = nil
+              resolvedBorderWidth = 0
+              vectorPaths.setValue(
+                VectorPathCacheValue(svgPath: path, isStroked: false, strokeWidth: 0, color: fillCol),
+                forKey: cacheKey
+              )
+            }
+            kind = path.isEmpty ? "image" : "path"
+          } else {
+            kind = "image"
+          }
+        } else {
+          kind = "image"
+        }
+      case .scroll: kind = "scroll"
+      case .path, .shape:
+        if let builder = element.pathBuilder {
+          path = commands(builder(localFrame))
+        } else if element.kind == .path {
+          path = commands(props.path)
+        }
+        kind = path.isEmpty ? "group" : "path"
+      default: kind = "group"
+      }
+      if kind == "group" && element.acceptsPointerInput { kind = "button" }
+    }
+    let effectiveCorner =
+      props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)
+    let nodeID = element.id.rawValue
+    var childIDs: [Int] = []
+    if includeChildren {
+      childIDs.reserveCapacity(orderedChildren.count)
+      for child in orderedChildren where child.props.visible {
+        childIDs.append(collectSnapshot(child, into: &out))
+      }
+    }
+    let node = Node(
+      id: nodeID, kind: kind,
+      x: number(frame.minX), y: number(frame.minY), width: number(frame.width), height: number(frame.height),
+      text: props.renderedText ?? props.text,
+      label: kind == "button" ? buttonLabel(element) : props.accessibilityLabel,
+      placeholder: props.placeholder,
+      secure: props.secure,
+      multiline: props.multiline,
+      plainTextField: props.plainTextField ? true : nil,
+      image: props.imagePath,
+      imageTemplate: props.imageTemplate ? true : nil,
+      fontSize: number(font.size), fontWeight: fontWeight(font), fontFamily: fontFamily(font),
+      textAlignment: props.textAlignment == .center ? "center" : props.textAlignment == .trailing ? "end" : "start",
+      lineSpacing: number(props.lineSpacing), tracking: number(props.tracking), underline: props.underline,
+      lineLimit: props.lineLimit ?? 0, path: path,
+      clipPath: element.clipPathBuilder.map { commands($0(localFrame)) },
+      rotation: number(props.rotation), scaleX: number(props.scaleX), scaleY: number(props.scaleY),
+      dash: props.dash.map(number),
+      foreground: color(props.foreground),
+      background: resolvedBg, border: resolvedBorder,
+      borderWidth: resolvedBorderWidth,
+      radius: number(max(0, min(effectiveCorner, frame.width / 2, frame.height / 2))),
+      opacity: number(props.opacity), blurRadius: number(props.blurRadius),
+      backdropBlurRadius: props.backdropBlurRadius > 0 ? number(props.backdropBlurRadius) : nil,
+      grayscale: props.saturation < 0.99 ? number(max(0, min(1, 1.0 - props.saturation))) : nil,
+      shadowColor: props.shadows.first.flatMap { $0.radius > 0 ? color($0.color) : nil },
+      shadowRadius: props.shadows.first.flatMap { $0.radius > 0 ? number($0.radius * pixelsPerPoint) : nil },
+      shadowX: props.shadows.first.flatMap { $0.radius > 0 ? number($0.x * pixelsPerPoint) : nil },
+      shadowY: props.shadows.first.flatMap { $0.radius > 0 ? number($0.y * pixelsPerPoint) : nil },
+      clip: props.clipped,
+      scrollIndicators: props.showsScrollIndicators,
+      scrollDirection: props.scrollAxes.contains(.horizontal)
+        ? (props.scrollAxes.contains(.vertical) ? "both" : "horizontal") : "vertical",
+      scrollOffsetX: number(props.scrollOffset.x),
+      scrollOffsetY: number(props.scrollOffset.y),
+      selected: AccessibilityTraits(rawValue: props.accessibilityTraits).contains(.isSelected),
+      enabled: props.enabled, hitTesting: props.hitTesting,
+      gradientKind: resolvedGradientKind,
+      gradientAngle: resolvedGradientAngle,
+      gradientColors: resolvedGradient,
+      boolValue: sem?.boolValue ?? false,
+      doubleValue: number(sem?.doubleValue ?? 0),
+      minValue: number(sem?.minValue ?? 0),
+      maxValue: number(sem?.maxValue ?? 1),
+      stepValue: number(sem?.stepValue ?? 0),
+      intValue: sem?.intValue ?? 0,
+      items: sem.flatMap { $0.items.isEmpty ? nil : $0.items },
+      title: sem.flatMap { $0.title.isEmpty ? nil : $0.title },
+      subtitle: sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle },
+      styleName: sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName },
+      canGoBack: sem?.canGoBack ?? false,
+      tint: sem?.tint.flatMap { c in
+        let encoded = color(c)
+        return encoded == 0xFF0000FF ? nil : encoded
+      },
+      alertActions: sem.flatMap { s in
+        s.alertActions.isEmpty
+          ? nil
+          : s.alertActions.map { AlertActionNode(title: $0.title, role: $0.role, enabled: $0.enabled) }
+      })
+    out.append(SnapshotTreeItem(key: nodeID, payload: node, childKeys: childIDs))
+    return nodeID
+  }
+
+  private func scaledCommands(_ path: Path, scale: Double, tx: Double, ty: Double) -> String {
+    path.svgPathData(scale: scale, offsetX: tx, offsetY: ty, pixelScale: pixelsPerPoint)
+  }
+
+  private func buttonLabel(_ element: Element) -> String {
+    element.resolvedAccessibilityLabel
+  }
+
+  private func commands(_ path: Path) -> String {
+    path.svgPathData(pixelScale: pixelsPerPoint)
+  }
+}

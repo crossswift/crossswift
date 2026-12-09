@@ -3,7 +3,7 @@
   import CSwiftUIGTK4
   import Foundation
   import NativeAPI
-  import SwiftUIRuntime
+  import CrossSwiftUIRuntime
 
   /// Pure-native GTK 4 backend backed by `GtkWindow`, `GtkBox`, `GtkOverlay`,
   /// `GtkScrolledWindow`, `GtkListView` / `GtkGridView` (O(1) `GListModel` +
@@ -30,19 +30,19 @@
     public var onTap: ((NativeNodeID) -> Void)?
     public var onDoubleTap: ((NativeNodeID) -> Void)?
     public var onHover: ((NativeNodeID, Bool) -> Void)?
-    public var onSecondaryTap: ((NativeNodeID, SwiftUIRuntime.Point) -> Void)?
-    public var onDrag: ((NativeNodeID, Int, SwiftUIRuntime.Point, SwiftUIRuntime.Point) -> Void)?
-    public var onNodeSizeChanged: ((NativeNodeID, SwiftUIRuntime.Size) -> Void)?
+    public var onSecondaryTap: ((NativeNodeID, CrossSwiftUIRuntime.Point) -> Void)?
+    public var onDrag: ((NativeNodeID, Int, CrossSwiftUIRuntime.Point, CrossSwiftUIRuntime.Point) -> Void)?
+    public var onNodeSizeChanged: ((NativeNodeID, CrossSwiftUIRuntime.Size) -> Void)?
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
     public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
     public var onIntChanged: ((NativeNodeID, Int) -> Void)?
-    public var onScrollGeometryChanged: ((NativeNodeID, SwiftUIRuntime.Point, SwiftUIRuntime.Size, SwiftUIRuntime.Size) -> Void)?
+    public var onScrollGeometryChanged: ((NativeNodeID, CrossSwiftUIRuntime.Point, CrossSwiftUIRuntime.Size, CrossSwiftUIRuntime.Size) -> Void)?
     public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
     public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onPreKeyDown: ((UInt32, EventModifiers) -> Bool)?
-    public var onResize: ((SwiftUIRuntime.Size) -> Void)?
+    public var onResize: ((CrossSwiftUIRuntime.Size) -> Void)?
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     private lazy var baseHostingEnvironment: EnvironmentValues = {
@@ -70,7 +70,7 @@
       self.init(
         window: window,
         title: window.title ?? "CrossSwiftUI",
-        size: SwiftUIRuntime.Size(width: w, height: h),
+        size: CrossSwiftUIRuntime.Size(width: w, height: h),
         frameless: false
       )
     }
@@ -78,7 +78,7 @@
     public init?(
       window: NativeAPI.Window?,
       title: String = "CrossSwiftUI",
-      size: SwiftUIRuntime.Size = SwiftUIRuntime.Size(width: 800, height: 600),
+      size: CrossSwiftUIRuntime.Size = CrossSwiftUIRuntime.Size(width: 800, height: 600),
       frameless: Bool = false
     ) {
       guard Self.bootstrap() else { return nil }
@@ -113,7 +113,7 @@
           MainActor.assumeIsolated {
             backend.onSecondaryTap?(
               NativeNodeID(rawValue: nodeID),
-              SwiftUIRuntime.Point(x: x, y: y)
+              CrossSwiftUIRuntime.Point(x: x, y: y)
             )
           }
         },
@@ -124,8 +124,8 @@
             backend.onDrag?(
               NativeNodeID(rawValue: nodeID),
               Int(phase),
-              SwiftUIRuntime.Point(x: sx, y: sy),
-              SwiftUIRuntime.Point(x: cx, y: cy)
+              CrossSwiftUIRuntime.Point(x: sx, y: sy),
+              CrossSwiftUIRuntime.Point(x: cx, y: cy)
             )
           }
         },
@@ -135,7 +135,7 @@
           MainActor.assumeIsolated {
             backend.onNodeSizeChanged?(
               NativeNodeID(rawValue: nodeID),
-              SwiftUIRuntime.Size(width: w, height: h)
+              CrossSwiftUIRuntime.Size(width: w, height: h)
             )
           }
         },
@@ -209,7 +209,7 @@
           guard let ctx else { return }
           let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
           MainActor.assumeIsolated {
-            backend.onResize?(SwiftUIRuntime.Size(width: Double(w), height: Double(h)))
+            backend.onResize?(CrossSwiftUIRuntime.Size(width: Double(w), height: Double(h)))
           }
         }
       )
@@ -307,7 +307,7 @@
       sui_gtk4_host_set_theme(host, mode)
     }
 
-    public func setBackgroundColor(_ color: SwiftUIRuntime.Color?) {
+    public func setBackgroundColor(_ color: CrossSwiftUIRuntime.Color?) {
       guard let host else { return }
       if let color {
         sui_gtk4_host_set_background(host, 1, packARGB(color))
@@ -568,9 +568,9 @@
       }
     }
 
-    private func packARGB(_ c: SwiftUIRuntime.Color) -> UInt32 { c.argb }
+    private func packARGB(_ c: CrossSwiftUIRuntime.Color) -> UInt32 { c.argb }
 
-    private func mapTextAlignment(_ align: SwiftUIRuntime.TextAlignment) -> Int32 {
+    private func mapTextAlignment(_ align: CrossSwiftUIRuntime.TextAlignment) -> Int32 {
       switch align {
       case .leading: return 0
       case .center: return 1

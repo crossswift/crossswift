@@ -10,7 +10,7 @@ endif()
 add_subdirectory("${NATIVEAPI_SWIFT_PATH}/ohos" nativeapi-swift-ohos)
 
 add_library(swiftprobe SHARED probe.cpp arkui_probe.cpp gallery_host.cpp "${SWIFT_INPUTS}/Probe.o"
-  "${SWIFT_INPUTS}/SwiftUIRuntime.o" "${SWIFT_INPUTS}/SwiftUI.o" "${SWIFT_INPUTS}/FluentIcons.o"
+  "${SWIFT_INPUTS}/CrossSwiftUIRuntime.o" "${SWIFT_INPUTS}/SwiftUI.o" "${SWIFT_INPUTS}/FluentIcons.o"
   "${SWIFT_INPUTS}/DazzUI.o")
 target_compile_features(swiftprobe PRIVATE cxx_std_17)
 target_link_options(swiftprobe PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL)

@@ -1,6 +1,6 @@
 import CrossFoundation
 import Foundation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 #if !os(macOS)
   public struct PersistentIdentifier: Hashable, Sendable, Codable {
@@ -319,7 +319,7 @@ import SwiftUIRuntime
 
   @attached(member, names: named(_swiftDataSyncRelationships), named(_swiftDataCascadeChildren))
   @attached(extension, conformances: PersistentModel, Hashable, Identifiable, Sendable)
-  public macro Model() = #externalMacro(module: "SwiftUIRuntimeMacros", type: "ModelMacro")
+  public macro Model() = #externalMacro(module: "CrossSwiftUIRuntimeMacros", type: "ModelMacro")
 
   @attached(peer)
   public macro Relationship(
@@ -329,15 +329,15 @@ import SwiftUIRuntime
     originalName: String? = nil,
     inverse: AnyKeyPath? = nil,
     hashModifier: String? = nil
-  ) = #externalMacro(module: "SwiftUIRuntimeMacros", type: "SwiftDataNoOpMacro")
+  ) = #externalMacro(module: "CrossSwiftUIRuntimeMacros", type: "SwiftDataNoOpMacro")
 
   @attached(peer)
-  public macro Transient() = #externalMacro(module: "SwiftUIRuntimeMacros", type: "SwiftDataNoOpMacro")
+  public macro Transient() = #externalMacro(module: "CrossSwiftUIRuntimeMacros", type: "SwiftDataNoOpMacro")
 
   @attached(peer)
   public macro Attribute(
     _ options: Schema.Attribute.Option...,
     originalName: String? = nil,
     hashModifier: String? = nil
-  ) = #externalMacro(module: "SwiftUIRuntimeMacros", type: "SwiftDataNoOpMacro")
+  ) = #externalMacro(module: "CrossSwiftUIRuntimeMacros", type: "SwiftDataNoOpMacro")
 #endif

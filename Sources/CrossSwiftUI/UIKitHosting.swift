@@ -3,9 +3,9 @@ import CrossUIKit
 import Foundation
 import NativeAPI
 import Observation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 #if CROSS_SWIFTUI_HARMONY
-  import SwiftUIHarmony
+  import CrossSwiftUIHarmony
 #endif
 
 /// Ensures CrossSwiftUI's SF Symbol catalog, `.xcassets` search paths, and offscreen
@@ -16,7 +16,7 @@ public func _installCrossSwiftUIBootstrap() {
 
 // MARK: - Color / Font / Image / EdgeInsets UIKit Interop
 
-extension SwiftUIRuntime.Color {
+extension CrossSwiftUIRuntime.Color {
   public init(uiColor: CrossUIKit.UIColor) {
     installAssetResolversOnce()
     if uiColor.isDynamic {
@@ -37,7 +37,7 @@ extension SwiftUIRuntime.Color {
 }
 
 extension CrossUIKit.UIColor {
-  public convenience init(_ color: SwiftUIRuntime.Color) {
+  public convenience init(_ color: CrossSwiftUIRuntime.Color) {
     installAssetResolversOnce()
     self.init { traits in
       let isDark = traits.userInterfaceStyle == .dark
@@ -52,7 +52,7 @@ extension CrossUIKit.UIColor {
   }
 }
 
-extension SwiftUIRuntime.Font {
+extension CrossSwiftUIRuntime.Font {
   public init(_ font: CrossUIKit.UIFont) {
     self.init(
       size: font.pointSize,
@@ -62,14 +62,14 @@ extension SwiftUIRuntime.Font {
   }
 }
 
-extension SwiftUIRuntime.Image {
+extension CrossSwiftUIRuntime.Image {
   public init(uiImage: CrossUIKit.UIImage) {
     installAssetResolversOnce()
     if let sym = uiImage.symbolName, uiImage.tintColorOverride == nil {
       self.init(systemName: sym)
     } else {
       let path = uiImage.ensureTemporaryFilePath() ?? ""
-      let sz = SwiftUIRuntime.Size(width: Double(uiImage.size.width), height: Double(uiImage.size.height))
+      let sz = CrossSwiftUIRuntime.Size(width: Double(uiImage.size.width), height: Double(uiImage.size.height))
       self.init(
         filePath: path,
         size: sz,
@@ -79,7 +79,7 @@ extension SwiftUIRuntime.Image {
   }
 }
 
-extension SwiftUIRuntime.EdgeInsets {
+extension CrossSwiftUIRuntime.EdgeInsets {
   public init(_ insets: CrossUIKit.UIEdgeInsets) {
     self.init(
       top: Double(insets.top),
@@ -213,7 +213,7 @@ public struct UIViewRepresentableContext<Representable: UIViewRepresentable> {
 }
 
 @MainActor @preconcurrency
-public protocol UIViewRepresentable: SwiftUIRuntime.View where Body == _HostedViewPrimitive {
+public protocol UIViewRepresentable: CrossSwiftUIRuntime.View where Body == _HostedViewPrimitive {
   associatedtype UIViewType: CrossUIKit.UIView
   associatedtype Coordinator = Void
   typealias Context = UIViewRepresentableContext<Self>
@@ -319,13 +319,13 @@ private final class HostedUIViewBridge<R: UIViewRepresentable>: _HostedViewBacke
     return instance
   }
 
-  func measure(key: AnyHashable, proposal: ProposedViewSize) -> SwiftUIRuntime.Size {
+  func measure(key: AnyHashable, proposal: ProposedViewSize) -> CrossSwiftUIRuntime.Size {
     MainActor.assumeIsolated {
       let instance = ensureInstance(key: key)
       _syncTraitCollection(instance.typedView, environment: environment)
       let ctx = UIViewRepresentableContext<R>(coordinator: instance.coordinator, environment: environment)
       if let custom = representable.sizeThatFits(proposal, uiView: instance.typedView, context: ctx) {
-        return SwiftUIRuntime.Size(width: max(0, Double(custom.width)), height: max(0, Double(custom.height)))
+        return CrossSwiftUIRuntime.Size(width: max(0, Double(custom.width)), height: max(0, Double(custom.height)))
       }
       let intrinsic = instance.typedView.intrinsicContentSize
       let targetSize = CGSize(
@@ -349,7 +349,7 @@ private final class HostedUIViewBridge<R: UIViewRepresentable>: _HostedViewBacke
       } else {
         h = Double(max(0, fitted.height))
       }
-      return SwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
+      return CrossSwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
     }
   }
 
@@ -455,7 +455,7 @@ public struct UIViewControllerRepresentableContext<Representable: UIViewControll
 }
 
 @MainActor @preconcurrency
-public protocol UIViewControllerRepresentable: SwiftUIRuntime.View where Body == _HostedViewPrimitive {
+public protocol UIViewControllerRepresentable: CrossSwiftUIRuntime.View where Body == _HostedViewPrimitive {
   associatedtype UIViewControllerType: CrossUIKit.UIViewController
   associatedtype Coordinator = Void
   typealias Context = UIViewControllerRepresentableContext<Self>
@@ -575,18 +575,18 @@ private final class HostedUIViewControllerBridge<R: UIViewControllerRepresentabl
     return instance
   }
 
-  func measure(key: AnyHashable, proposal: ProposedViewSize) -> SwiftUIRuntime.Size {
+  func measure(key: AnyHashable, proposal: ProposedViewSize) -> CrossSwiftUIRuntime.Size {
     MainActor.assumeIsolated {
       let instance = ensureInstance(key: key)
       _syncTraitCollection(instance.viewController.view, environment: environment)
       let ctx = UIViewControllerRepresentableContext<R>(coordinator: instance.coordinator, environment: environment)
       if let custom = representable.sizeThatFits(proposal, uiViewController: instance.viewController, context: ctx) {
-        return SwiftUIRuntime.Size(width: max(0, Double(custom.width)), height: max(0, Double(custom.height)))
+        return CrossSwiftUIRuntime.Size(width: max(0, Double(custom.width)), height: max(0, Double(custom.height)))
       }
       let pref = instance.viewController.preferredContentSize
       let w = proposal.width.map(Double.init) ?? (pref.width > 0 ? Double(pref.width) : 240.0)
       let h = proposal.height.map(Double.init) ?? (pref.height > 0 ? Double(pref.height) : 140.0)
-      return SwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
+      return CrossSwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
     }
   }
 
@@ -690,18 +690,18 @@ public struct UIHostingSizingOptions: OptionSet, Sendable {
   public static let preferredContentSize = UIHostingSizingOptions(rawValue: 1 << 1)
 }
 
-private struct UIHostingScopeView<Content: SwiftUIRuntime.View>: SwiftUIRuntime.View {
+private struct UIHostingScopeView<Content: CrossSwiftUIRuntime.View>: CrossSwiftUIRuntime.View {
   weak var host: UIView?
   let content: Content
 
-  var body: some SwiftUIRuntime.View {
+  var body: some CrossSwiftUIRuntime.View {
     let _ = { ActiveUIHostingContext.currentHostingView = host }()
     content.environment(\._currentUIHostingView, WeakUIHostingView(view: host))
   }
 }
 
 @MainActor
-open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
+open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
   public var sizingOptions: UIHostingSizingOptions = []
   public var safeAreaRegions: SafeAreaRegions = .all
   public var rootView: Content {
@@ -755,7 +755,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     let temp = Renderer(
       backend: dummy,
       root: AnyView(rootView),
-      size: SwiftUIRuntime.Size(width: Double(proposal.width ?? 420), height: Double(proposal.height ?? 800)),
+      size: CrossSwiftUIRuntime.Size(width: Double(proposal.width ?? 420), height: Double(proposal.height ?? 800)),
       layoutEngine: engine
     )
     let sz = temp.sizeThatFits(proposal)
@@ -780,7 +780,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       }
       if let nativeRenderer {
         if bounds.width > 0 && bounds.height > 0 {
-          let sz = SwiftUIRuntime.Size(width: Double(bounds.width), height: Double(bounds.height))
+          let sz = CrossSwiftUIRuntime.Size(width: Double(bounds.width), height: Double(bounds.height))
           nativeRenderer.resize(to: sz)
           #if os(Windows)
             winuiBackend?.syncSize()
@@ -817,7 +817,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
         if !isOpaque || bg.a < 0.05 {
           winuiBackend.setBackgroundColor(nil)
         } else {
-          winuiBackend.setBackgroundColor(SwiftUIRuntime.Color(
+          winuiBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
@@ -833,7 +833,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
         if !isOpaque || bg.a < 0.05 {
           gtk4Backend.setBackgroundColor(nil)
         } else {
-          gtk4Backend.setBackgroundColor(SwiftUIRuntime.Color(
+          gtk4Backend.setBackgroundColor(CrossSwiftUIRuntime.Color(
             red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
           ))
         }
@@ -890,7 +890,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
         root: AnyView(UIHostingScopeView(host: self, content: rootView))
       )
       self.nativeRenderer = createdNative
-      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
       createdWinUI.syncSize()
       ActiveUIHostingContext.currentHostingView = nil
@@ -899,7 +899,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
       guard let createdGTK4 = GTK4Backend(
         window: nativeWin,
         title: win.rootViewController?.title ?? "",
-        size: SwiftUIRuntime.Size(width: w, height: h),
+        size: CrossSwiftUIRuntime.Size(width: w, height: h),
         frameless: false
       ) else {
         return
@@ -919,7 +919,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
         }
         createdNative.resize(to: newSize)
       }
-      createdNative.resize(to: SwiftUIRuntime.Size(width: w, height: h))
+      createdNative.resize(to: CrossSwiftUIRuntime.Size(width: w, height: h))
       createdNative.mount()
       ActiveUIHostingContext.currentHostingView = nil
     #endif
@@ -953,7 +953,7 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
 }
 
 @MainActor
-open class UIHostingController<Content: SwiftUIRuntime.View>: UIViewController {
+open class UIHostingController<Content: CrossSwiftUIRuntime.View>: UIViewController {
   public var sizingOptions: UIHostingSizingOptions = [] {
     didSet {
       hostingView.sizingOptions = sizingOptions
@@ -1041,12 +1041,12 @@ private protocol _UIHostingConfigurationUpdating {
 
 @MainActor
 public struct UIHostingConfiguration<
-  Content: SwiftUIRuntime.View,
-  Background: SwiftUIRuntime.View
+  Content: CrossSwiftUIRuntime.View,
+  Background: CrossSwiftUIRuntime.View
 >: UIContentConfiguration, _UIHostingConfigurationUpdating {
   fileprivate let content: Content
   fileprivate let backgroundView: Background
-  fileprivate var edgeInsets: SwiftUIRuntime.EdgeInsets = SwiftUIRuntime.EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
+  fileprivate var edgeInsets: CrossSwiftUIRuntime.EdgeInsets = CrossSwiftUIRuntime.EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16)
   fileprivate var minWidth: CGFloat?
   fileprivate var minHeight: CGFloat?
 
@@ -1059,7 +1059,7 @@ public struct UIHostingConfiguration<
   fileprivate init(
     content: Content,
     backgroundView: Background,
-    edgeInsets: SwiftUIRuntime.EdgeInsets,
+    edgeInsets: CrossSwiftUIRuntime.EdgeInsets,
     minWidth: CGFloat?,
     minHeight: CGFloat?
   ) {
@@ -1080,7 +1080,7 @@ public struct UIHostingConfiguration<
     return copy
   }
 
-  public func margins(_ edges: Edge.Set = .all, _ insets: SwiftUIRuntime.EdgeInsets) -> Self {
+  public func margins(_ edges: Edge.Set = .all, _ insets: CrossSwiftUIRuntime.EdgeInsets) -> Self {
     var copy = self
     if edges.contains(.top) { copy.edgeInsets.top = insets.top }
     if edges.contains(.leading) { copy.edgeInsets.leading = insets.leading }
@@ -1090,7 +1090,7 @@ public struct UIHostingConfiguration<
   }
 
   public func margins(_ edges: Edge.Set = .all, _ insets: NSDirectionalEdgeInsets) -> Self {
-    margins(edges, SwiftUIRuntime.EdgeInsets(insets))
+    margins(edges, CrossSwiftUIRuntime.EdgeInsets(insets))
   }
 
   public func minSize(width: CGFloat? = nil, height: CGFloat? = nil) -> Self {
@@ -1100,7 +1100,7 @@ public struct UIHostingConfiguration<
     return copy
   }
 
-  public func background<B: SwiftUIRuntime.View>(
+  public func background<B: CrossSwiftUIRuntime.View>(
     @ViewBuilder _ background: () -> B
   ) -> UIHostingConfiguration<Content, B> {
     UIHostingConfiguration<Content, B>(

@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 private final class Sample {
   let values: [Int32]

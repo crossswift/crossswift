@@ -4,16 +4,16 @@
 
 @_exported import Combine
 @_exported import Foundation
-@_exported import SwiftUIRuntime
+@_exported import CrossSwiftUIRuntime
 #if os(WASI)
-  @_exported import SwiftUIWeb
+  @_exported import CrossSwiftUIWeb
 
-  public typealias URLSession = SwiftUIWeb.WebURLSession
-  public typealias URLResponse = SwiftUIWeb.WebURLResponse
+  public typealias URLSession = CrossSwiftUIWeb.WebURLSession
+  public typealias URLResponse = CrossSwiftUIWeb.WebURLResponse
 #elseif os(Android)
-  @_exported import SwiftUIAndroid
+  @_exported import CrossSwiftUIAndroid
 #elseif CROSS_SWIFTUI_HARMONY
-  @_exported import SwiftUIHarmony
+  @_exported import CrossSwiftUIHarmony
   #if CROSS_SWIFTUI_HARMONY_DESKTOP
     @_exported import CrossSwiftUI
     @_exported import CrossAppKit
@@ -22,7 +22,7 @@
     @_exported import CoreGraphics
     @_exported import Combine
 
-    extension SwiftUIRuntime.Path {
+    extension CrossSwiftUIRuntime.Path {
       public var cgPath: CGPath { CGPath(commands: self.commands) }
     }
   #endif
@@ -35,11 +35,11 @@
     @_exported import CoreGraphics
     import UniformTypeIdentifiers
 
-    extension SwiftUIRuntime.Path {
+    extension CrossSwiftUIRuntime.Path {
       public var cgPath: CGPath { CGPath(commands: self.commands) }
     }
 
-    extension SwiftUIRuntime.View {
+    extension CrossSwiftUIRuntime.View {
       public func fileImporter(
         isPresented: Binding<Bool>,
         allowedContentTypes: [UTType],

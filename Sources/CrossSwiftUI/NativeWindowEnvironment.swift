@@ -1,7 +1,7 @@
 import CrossAppKit
 import Foundation
 import NativeAPI
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 private struct NativeWindowKey: EnvironmentKey {
   static let defaultValue: NativeAPI.Window? = nil

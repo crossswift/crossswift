@@ -417,7 +417,7 @@ public final class XcodeProjectLoader {
         let skippedSet = Set(skippedDarwinProducts)
         let standardModules: Set<String> = [
           "Swift", "Foundation", "Observation", "Dispatch", "Glibc", "WinSDK", "ucrt",
-          "JavaScriptKit", "NativeAPI", "CNativeAPI", "CrossSwiftUI", "SwiftUIRuntime",
+          "JavaScriptKit", "NativeAPI", "CNativeAPI", "CrossSwiftUI", "CrossSwiftUIRuntime",
         ]
         var remoteByLowerKey: [String: RemotePackageDependency] = [:]
         for r in transitive.remotes {

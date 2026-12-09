@@ -5,14 +5,14 @@
 English | [简体中文](./ANDROID-ZH.md)
 
 SwiftUI view and app sources compile for Android against CrossSwift's `SwiftUI`
-facade (`SwiftUIRuntime` + `SwiftUIAndroid`). `SwiftUIRuntime` owns view
+facade (`CrossSwiftUIRuntime` + `CrossSwiftUIAndroid`). `CrossSwiftUIRuntime` owns view
 evaluation, `@State` / `@Observable` tracking, layout, and `NodeID` identity in
-Swift, while `SwiftUIAndroid` (`AndroidHost` + `CSwiftUIAndroid`) bridges layout
+Swift, while `CrossSwiftUIAndroid` (`AndroidHost` + `CSwiftUIAndroid`) bridges layout
 snapshots and user interactions over JNI to Jetpack Compose (`SwiftUIComposeHost`
 and `AndroidStyleRenderers`).
 
 ```text
-SwiftUI view → SwiftUIRuntime → SwiftUIAndroid (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
+SwiftUI view → CrossSwiftUIRuntime → CrossSwiftUIAndroid (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
                      ↑                                                        │
                      └──────── taps, text, selection, scroll & back ──────────┘
 ```
@@ -21,7 +21,7 @@ SwiftUI view → SwiftUIRuntime → SwiftUIAndroid (AndroidHost) → JNI → Swi
 
 Because SwiftPM evaluates `Package.swift` on the build host, Android builds
 select an isolated SwiftPM graph with `CROSS_SWIFTUI_ANDROID=1` (building
-`SwiftUIRuntime`, `SwiftUIRuntimeMacros`, `CSwiftUIAndroid`, `SwiftUIAndroid`,
+`CrossSwiftUIRuntime`, `CrossSwiftUIRuntimeMacros`, `CSwiftUIAndroid`, `CrossSwiftUIAndroid`,
 and `SwiftUI` without desktop `NativeAPI` or WebAssembly dependencies) using the
 [official Swift SDK for Android][swift-sdk].
 
@@ -43,7 +43,7 @@ Two build workflows are supported:
    ```
 2. **Standalone Gradle integration**:
    Embed `AndroidHost` inside a custom Kotlin Activity by building a dynamic
-   Swift library against `CROSS_SWIFTUI_ANDROID=1`, `SwiftUIAndroid`, and
+   Swift library against `CROSS_SWIFTUI_ANDROID=1`, `CrossSwiftUIAndroid`, and
    `CSwiftUIAndroid`, and hosting it in Jetpack Compose with `SwiftUIComposeHost`.
 
 ## Dual-style rendering (`AndroidUIStyle`)
@@ -67,7 +67,7 @@ otherwise) and toggleable live when `ANDROID_STYLE_SWITCHER=YES`:
 ## Capabilities & host integration
 
 - **Typography & layout**: Compose `TextMeasurer` measures fonts using the active
-  density so `SwiftUIRuntime`'s layout frames match Compose text rendering; a
+  density so `CrossSwiftUIRuntime`'s layout frames match Compose text rendering; a
   custom Compose `Layout` positions children in pixel coordinates while keying
   composables by `NodeID`.
 - **Controls & containers**: `Text`, `Button` (plain, bordered, prominent, and
@@ -87,7 +87,7 @@ otherwise) and toggleable live when `ANDROID_STYLE_SWITCHER=YES`:
   thread-safe `JavaVM` bridge (`scheduleAsyncRender` and `openURL`) so `.task`,
   `Timer`, `AsyncImage`, and `@Observable` mutations push snapshots back to the
   Android main `Looper` automatically, while a `Choreographer` frame loop
-  drives active `SwiftUIRuntime` animations. System dark mode (`isSystemInDarkTheme`)
+  drives active `CrossSwiftUIRuntime` animations. System dark mode (`isSystemInDarkTheme`)
   synchronizes `EnvironmentValues.colorScheme`, `OpenURLAction` launches
   `ACTION_VIEW` intents, and `AndroidHost` releases the Swift `Renderer` from
   `Activity.onDestroy` (`AutoCloseable`). `@State` is scoped to the mounted host

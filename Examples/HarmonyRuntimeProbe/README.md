@@ -5,11 +5,11 @@ English | [简体中文](./README-ZH.md)
 This Stage-model HAP loads an ARM64 Node-API library from
 `EntryAbility.onCreate`. The startup checks cover Swift standard library
 collections and dynamic casts, Foundation JSON/URL/Date, a detached Swift task
-with a task group, and a SwiftUIRuntime state update. The task returns its result
+with a task group, and a CrossSwiftUIRuntime state update. The task returns its result
 to the ArkTS thread through a Node-API thread-safe function.
 
 An ArkUI `ContentSlot` hosts a native text node and button created from the
-SwiftUIRuntime tree using its layout frames. Clicking the native button sends
+CrossSwiftUIRuntime tree using its layout frames. Clicking the native button sends
 its node ID back to the Swift renderer, which updates `@State` and supplies
 the new label text.
 

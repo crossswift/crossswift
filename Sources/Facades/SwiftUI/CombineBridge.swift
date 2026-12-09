@@ -1,19 +1,19 @@
 #if !os(macOS)
   import Combine
-  import SwiftUIRuntime
+  import CrossSwiftUIRuntime
 
   private final class _CombineCancellableBox {
     var cancellable: AnyCancellable?
   }
 
-  private struct _OnReceiveView<Content: SwiftUIRuntime.View, P: Combine.Publisher>: SwiftUIRuntime.View
+  private struct _OnReceiveView<Content: CrossSwiftUIRuntime.View, P: Combine.Publisher>: CrossSwiftUIRuntime.View
   where P.Failure == Never {
     let content: Content
     let publisher: P
     let action: (P.Output) -> Void
     @State private var box = _CombineCancellableBox()
 
-    var body: some SwiftUIRuntime.View {
+    var body: some CrossSwiftUIRuntime.View {
       content
         .onAppear {
           box.cancellable = publisher.sink(receiveValue: action)
@@ -25,16 +25,16 @@
     }
   }
 
-  extension SwiftUIRuntime.View {
+  extension CrossSwiftUIRuntime.View {
     public func onReceive<P: Combine.Publisher>(
       _ publisher: P,
       perform action: @escaping (P.Output) -> Void
-    ) -> some SwiftUIRuntime.View where P.Failure == Never {
+    ) -> some CrossSwiftUIRuntime.View where P.Failure == Never {
       _OnReceiveView(content: self, publisher: publisher, action: action)
     }
   }
 
-  extension SwiftUIRuntime.Published.Publisher: Combine.Publisher {
+  extension CrossSwiftUIRuntime.Published.Publisher: Combine.Publisher {
     public typealias Output = Value
     public typealias Failure = Never
 
@@ -46,7 +46,7 @@
     }
   }
 
-  extension SwiftUIRuntime.ObservableObjectPublisher: Combine.Publisher {
+  extension CrossSwiftUIRuntime.ObservableObjectPublisher: Combine.Publisher {
     public typealias Output = Void
     public typealias Failure = Never
 

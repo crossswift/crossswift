@@ -4,7 +4,7 @@ import CrossAppKit
 import CrossUIKit
 import Foundation
 import NativeAPI
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 import WinSDK
 import XCTest
 
@@ -18,12 +18,12 @@ final class WinUIBackendTests: XCTestCase {
       WinUIBackend.prepareApplication()
       var evaluatedRows = 0
 
-      struct ProbeView: SwiftUIRuntime.View {
+      struct ProbeView: CrossSwiftUIRuntime.View {
         let onRowEval: () -> Void
         @State private var count = 0
         @State private var enabled = true
 
-        var body: some SwiftUIRuntime.View {
+        var body: some CrossSwiftUIRuntime.View {
           VStack(spacing: 8) {
             HStack(spacing: 8) {
               Text("Count: \(count)")
@@ -42,10 +42,10 @@ final class WinUIBackendTests: XCTestCase {
         }
       }
 
-      struct RowItem: SwiftUIRuntime.View {
+      struct RowItem: CrossSwiftUIRuntime.View {
         let index: Int
         let onEval: () -> Void
-        var body: some SwiftUIRuntime.View {
+        var body: some CrossSwiftUIRuntime.View {
           let _ = onEval()
           return HStack(spacing: 8) {
             Text("Item #\(index)")
@@ -166,7 +166,7 @@ final class WinUIBackendTests: XCTestCase {
 
   @MainActor
   func testSFSymbolCatalogAndStringLocalizedOnWindows() async {
-    _ = NSHostingView(rootView: SwiftUIRuntime.EmptyView())
+    _ = NSHostingView(rootView: CrossSwiftUIRuntime.EmptyView())
     let sampleSymbols = [
       "magnifyingglass", "gearshape", "sparkles", "apple.intelligence",
       "doc.on.clipboard", "macwindow", "puzzlepiece.extension", "stop.fill"
@@ -228,7 +228,7 @@ final class WinUIBackendTests: XCTestCase {
 
   @MainActor
   func testOffscreenPNGAndTemplateSVGStatusItemIconOnWindows() async throws {
-    _ = NSHostingView(rootView: SwiftUIRuntime.EmptyView())
+    _ = NSHostingView(rootView: CrossSwiftUIRuntime.EmptyView())
 
     // Verify UIGraphicsImageRenderer produces real PNG bytes via CAppKitWindows offscreen canvas.
     let gfx = UIGraphicsImageRenderer(size: CGSize(width: 48, height: 32))

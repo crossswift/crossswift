@@ -2,9 +2,9 @@
 
 [English](./README.md) | 简体中文
 
-本 Stage 模型 HAP 从 `EntryAbility.onCreate` 加载 ARM64 Node-API 原生库。启动自检覆盖 Swift 标准库集合与动态类型转换、Foundation 的 JSON / URL / Date、包含任务组（Task Group）的分离式并发任务（Detached Task），以及 `SwiftUIRuntime` 的 `@State` 状态更新；并发任务通过 Node-API 线程安全函数（Thread-Safe Function）将结果切回 ArkTS 线程。
+本 Stage 模型 HAP 从 `EntryAbility.onCreate` 加载 ARM64 Node-API 原生库。启动自检覆盖 Swift 标准库集合与动态类型转换、Foundation 的 JSON / URL / Date、包含任务组（Task Group）的分离式并发任务（Detached Task），以及 `CrossSwiftUIRuntime` 的 `@State` 状态更新；并发任务通过 Node-API 线程安全函数（Thread-Safe Function）将结果切回 ArkTS 线程。
 
-ArkUI 的 `ContentSlot` 根据 `SwiftUIRuntime` 布局树计算出的几何框承载原生文本节点与按钮：点击原生按钮会将对应的 `NodeID` 传回 Swift 渲染器，触发 `@State` 更新并刷新标签文本。
+ArkUI 的 `ContentSlot` 根据 `CrossSwiftUIRuntime` 布局树计算出的几何框承载原生文本节点与按钮：点击原生按钮会将对应的 `NodeID` 传回 Swift 渲染器，触发 `@State` 更新并刷新标签文本。
 
 同一个 HAP 还内置了画廊（Gallery）模式，直接编译真实的 DazzUI SwiftUI `AppView`、组件示例与主题面板：由 Swift 渲染器解析状态与布局，通过 JSON 桥接将元素树发布给 ArkUI，渲染原生文本、按钮、输入框、滚动容器、SVG 图标与矢量路径。宿主在 ArkTS 线程初始化 `NativeAPI` 并绑定所属 `UIAbilityContext`；DazzUI 的 Code 示例通过 `NativeAPI.Clipboard.shared.writeText` 直接写入系统剪贴板。
 

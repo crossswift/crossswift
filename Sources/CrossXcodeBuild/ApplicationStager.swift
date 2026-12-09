@@ -1,5 +1,5 @@
 import Foundation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 public struct StagedApplication: Sendable {
   public let project: ResolvedXcodeProject

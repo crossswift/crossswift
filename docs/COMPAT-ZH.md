@@ -6,7 +6,7 @@
 
 `supported` 表示该符号在 CrossSwift 已实现子集内具备对应的 API 形态；`partial` 表示存在行为简化或平台差异限制。两者均不代表与 Apple SwiftUI 完全一致。英文原表 [`COMPAT.md`](./COMPAT.md) 中的每一条 `supported` / `partial` 记录均由 `COMPATTests` 自动对照 `Sources/` 源码校验。渲染、布局与状态语义细节请参见 [DIVERGENCES-ZH.md](DIVERGENCES-ZH.md)。
 
-Windows 与 Linux 使用 `SwiftUIRuntime` 配合 `CrossSwiftUI`（Windows 纯原生 WinUI 3、Linux 纯原生 GTK 4）、`CrossAppKit`（`import AppKit`）及 `CrossFoundation` / Apple 框架垫片；WebAssembly 使用 `SwiftUIWeb`；Android 使用 `SwiftUIAndroid`（见 [ANDROID-ZH.md](ANDROID-ZH.md)）；HarmonyOS 使用 `SwiftUIHarmony` 与 `CrossXcodeBuild` 的 ArkUI Stage 模型宿主。macOS 应用直接针对 Apple 原生 SDK 编译，同时 `SwiftUIRuntime`、`CrossAppKit` 与 `CrossXcodeBuild` 在 macOS 上可直接运行各自测试套件。
+Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows 纯原生 WinUI 3、Linux 纯原生 GTK 4）、`CrossAppKit`（`import AppKit`）及 `CrossFoundation` / Apple 框架垫片；WebAssembly 使用 `CrossSwiftUIWeb`；Android 使用 `CrossSwiftUIAndroid`（见 [ANDROID-ZH.md](ANDROID-ZH.md)）；HarmonyOS 使用 `CrossSwiftUIHarmony` 与 `CrossXcodeBuild` 的 ArkUI Stage 模型宿主。macOS 应用直接针对 Apple 原生 SDK 编译，同时 `CrossSwiftUIRuntime`、`CrossAppKit` 与 `CrossXcodeBuild` 在 macOS 上可直接运行各自测试套件。
 
 ## 核心 SwiftUI 视图、状态与修饰符
 
@@ -68,7 +68,7 @@ Windows 与 Linux 使用 `SwiftUIRuntime` 配合 `CrossSwiftUI`（Windows 纯原
 | `.focused` | partial | `Bool` 与可选值焦点绑定；暂不支持焦点作用域（Focus Scope） |
 | `.help` | partial | 原生按钮悬停工具提示（Tooltip） |
 | `.id(_:)` | partial | 显式指定 diff 身份与局部状态作用域 |
-| `App` | supported | 应用入口协议，由 `CrossSwiftUI`（桌面端）、`SwiftUIWeb`、`SwiftUIAndroid` 与 `SwiftUIHarmony` 提供运行器 |
+| `App` | supported | 应用入口协议，由 `CrossSwiftUI`（桌面端）、`CrossSwiftUIWeb`、`CrossSwiftUIAndroid` 与 `CrossSwiftUIHarmony` 提供运行器 |
 | `Scene` | partial | 基于 `@SceneBuilder` 组合 `WindowGroup`、`Window`、`Settings`、`MenuBarExtra` 与 `.commands`（`CommandMenu` / `CommandGroup`） |
 | `WindowGroup`, `Window`, `Settings` | partial | 桌面端多窗口声明式场景，支持 `defaultSize`、`OpenWindowAction`、`DismissWindowAction` 及接入原生主菜单的 `.commands` |
 | `MenuBarExtra` | partial | 桌面端基于 `CrossAppKit.NSStatusItem`（`NativeAPI.TrayIcon`）的托盘/菜单栏项，支持 `.menu` 与 `.window` 浮动面板样式 |
@@ -162,12 +162,12 @@ Windows 与 Linux 使用 `SwiftUIRuntime` 配合 `CrossSwiftUI`（Windows 纯原
 | `background(_:in:)` | supported | 在内容背后填充指定形状 |
 | `FocusState.Binding.wrappedValue` | supported | 直接读写保留的焦点状态值 |
 | `textSelection`, `accessibilityIdentifier` | partial | 保留元数据；自绘文本尚未接入系统级划词选区桥接 |
-| `NSHostingView`, `NSHostingController` | partial | 在 `CrossAppKit` 窗口、面板与分栏视图中嵌入独立的 `SwiftUIRuntime` `Renderer`（由 `CrossSwiftUI` 提供） |
+| `NSHostingView`, `NSHostingController` | partial | 在 `CrossAppKit` 窗口、面板与分栏视图中嵌入独立的 `CrossSwiftUIRuntime` `Renderer`（由 `CrossSwiftUI` 提供） |
 | `NSViewRepresentable` | partial | 在 SwiftUI 布局树中挂载并更新 `CrossAppKit.NSView` 实例（由 `CrossSwiftUI` 提供） |
 | `NSApplicationDelegateAdaptor` | supported | 在 Windows 与 Linux 上从 `App` 注入 `CrossAppKit.NSApplicationDelegate`（由 `CrossSwiftUI` 提供） |
 | `UIKit` | partial | Windows 与 Linux 下的跨平台 UIKit 门面模块（`CrossUIKit` + `UIKit`） |
 | `QuartzCore` | partial | 提供 `CALayer`、`CAShapeLayer`、`CAGradientLayer`、`CATextLayer`、`CAAnimation`、`CATransaction`、`CADisplayLink` 兼容垫片 |
-| `UIHostingController`, `_UIHostingView`, `UIHostingConfiguration` | partial | 在 `CrossUIKit` 窗口、视图与单元格内容配置中嵌入独立的 `SwiftUIRuntime` `Renderer`（由 `CrossSwiftUI` 提供） |
+| `UIHostingController`, `_UIHostingView`, `UIHostingConfiguration` | partial | 在 `CrossUIKit` 窗口、视图与单元格内容配置中嵌入独立的 `CrossSwiftUIRuntime` `Renderer`（由 `CrossSwiftUI` 提供） |
 | `UIViewRepresentable`, `UIViewControllerRepresentable` | partial | 在 SwiftUI 布局树中挂载并更新 `CrossUIKit.UIView` 与 `UIViewController` 子树（由 `CrossSwiftUI` 提供） |
 | `UIApplicationDelegateAdaptor` | supported | 在 Windows 与 Linux 上从 `App` 注入 `CrossUIKit.UIApplicationDelegate`（由 `CrossSwiftUI` 提供） |
 | `UIApplication`, `UIWindowScene`, `UIWindow` | partial | 支持 `@main` `UIApplicationDelegate`、场景连接、`NativeAPI.Window` 窗口承载及 `--smoke` 冒烟退出 |

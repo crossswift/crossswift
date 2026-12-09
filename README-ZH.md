@@ -7,9 +7,9 @@
 CrossSwift（`crossswift`）是一套独立的 Apple 框架兼容层与 `xcodebuild` 兼容构建工具链，可将 SwiftUI、AppKit 与 UIKit 应用（包括未经修改的 macOS / iOS `.xcodeproj` 工程）编译到 **Windows、Linux、WebAssembly、HarmonyOS 与 Android**，同时让 Apple 平台继续直接使用 Apple 原生 SDK 编译。
 
 - **Windows 与 Linux 桌面端**：`CrossSwiftUI`、`CrossAppKit` 与 `CrossUIKit` 基于 [nativeapi](https://github.com/libnativeapi/nativeapi) 渲染视图并承载窗口、场景（Scene）、菜单、状态栏图标、Auto Layout 视图层级与原生文本输入控件，底层辅以 `CrossFoundation` 及 Apple 框架垫片。
-- **WebAssembly**：`SwiftUIWeb` 借助 JavaScriptKit 与原生 HTML 控件将应用挂载至浏览器 DOM。
-- **Android**：`SwiftUIAndroid` 通过 JNI 将共享运行时接入 Jetpack Compose，支持在 Material 3 + Navigation Compose 与 iOS 27 Liquid Glass 视觉风格之间实时切换。
-- **HarmonyOS**：`SwiftUIHarmony` 与 `CrossXcodeBuild`（`HarmonyBuilder`）基于 `NativeAPI` 交叉编译 ARM64 Swift 静态目标文件（含 `SwiftUIRuntimeMacros` 与远程 SwiftPM 包），并打包为支持 HarmonyOS 原生 / iOS Liquid Glass 双风格的 Stage 模型 ArkUI HAP。
+- **WebAssembly**：`CrossSwiftUIWeb` 借助 JavaScriptKit 与原生 HTML 控件将应用挂载至浏览器 DOM。
+- **Android**：`CrossSwiftUIAndroid` 通过 JNI 将共享运行时接入 Jetpack Compose，支持在 Material 3 + Navigation Compose 与 iOS 27 Liquid Glass 视觉风格之间实时切换。
+- **HarmonyOS**：`CrossSwiftUIHarmony` 与 `CrossXcodeBuild`（`HarmonyBuilder`）基于 `NativeAPI` 交叉编译 ARM64 Swift 静态目标文件（含 `CrossSwiftUIRuntimeMacros` 与远程 SwiftPM 包），并打包为支持 HarmonyOS 原生 / iOS Liquid Glass 双风格的 Stage 模型 ArkUI HAP。
 
 ```swift
 import SwiftUI
@@ -53,12 +53,12 @@ struct CounterView: View {
 
 | 模块 | 职责说明 |
 | --- | --- |
-| `SwiftUIRuntime` + `SwiftUIRuntimeMacros` | 平台无关的 SwiftUI 核心引擎：`View`、`@ViewBuilder`、元素树、布局引擎（含 `Spacer.minLength`、`.layoutPriority`、保留空间的 `.hidden()` 与 `Lazy*` 虚拟化）、兄弟节点 diff、`@State` / `@AppStorage` / `@SceneStorage` / `@Binding` / `@Environment` / `@FocusState` / `@FocusedValue`、`@Observable`（`@Bindable`）与 `ObservableObject`、`@Entry` 与 `#Preview` 宏、基础与扩展控件（`DisclosureGroup`、`Gauge`、`DatePicker`、`ColorPicker`、`AsyncImage`、`Table`、`ShareLink`、`.fileImporter`/`.fileExporter`）、导航（`NavigationPath`）、弹窗展示、SVG/PDF 矢量解析、内置 SF Symbols、`.xcstrings` 本地化、富 `Canvas`、线性/径向/角度渐变、定时 `LongPressGesture` 及颜色/转场/布局动画。不依赖 `NativeAPI`，因此 `SwiftUIRuntimeTests` 可在 macOS、Windows、Linux 上直接运行。 |
+| `CrossSwiftUIRuntime` + `CrossSwiftUIRuntimeMacros` | 平台无关的 SwiftUI 核心引擎：`View`、`@ViewBuilder`、元素树、布局引擎（含 `Spacer.minLength`、`.layoutPriority`、保留空间的 `.hidden()` 与 `Lazy*` 虚拟化）、兄弟节点 diff、`@State` / `@AppStorage` / `@SceneStorage` / `@Binding` / `@Environment` / `@FocusState` / `@FocusedValue`、`@Observable`（`@Bindable`）与 `ObservableObject`、`@Entry` 与 `#Preview` 宏、基础与扩展控件（`DisclosureGroup`、`Gauge`、`DatePicker`、`ColorPicker`、`AsyncImage`、`Table`、`ShareLink`、`.fileImporter`/`.fileExporter`）、导航（`NavigationPath`）、弹窗展示、SVG/PDF 矢量解析、内置 SF Symbols、`.xcstrings` 本地化、富 `Canvas`、线性/径向/角度渐变、定时 `LongPressGesture` 及颜色/转场/布局动画。不依赖 `NativeAPI`，因此 `CrossSwiftUIRuntimeTests` 可在 macOS、Windows、Linux 上直接运行。 |
 | `CrossSwiftUI`（及 `CSwiftUIWinUI` / `CSwiftUIGTK4`） | 面向 **Windows**（纯原生 **WinUI 3** / XAML Islands、`DesktopWindowXamlSource`、DirectComposition 滚动与 `ItemsRepeater` 虚拟化）与 **Linux**（纯原生 **GTK 4**，支持 GSK 渲染与 `GtkListView` 复用）的桌面端 `NativeAPI` SwiftUI 后端、多场景 `App` / `WindowGroup` / `Window` / `Settings` / `Scene.commands` / `MenuBarExtra`（`.menu` 与 `.window`）运行器，以及 AppKit / UIKit 桥接托管（`NSHostingView`、`NSHostingController`、`NSViewRepresentable`、`NSApplicationDelegateAdaptor`、`_UIHostingView`、`UIHostingController`、`UIHostingConfiguration`、`UIViewRepresentable`、`UIViewControllerRepresentable`、`UIApplicationDelegateAdaptor`）。 |
-| `SwiftUIWeb` | WebAssembly（`os(WASI)`）DOM/SVG/CSS 渲染器（深浅色同步、`openURL`、`scrollTo`、滤镜、渐变与多层矢量）、`WindowGroup` 浏览器运行器，以及 Web 端 `.xcassets` / `.xcstrings` / SF Symbols 资源加载器。 |
-| `SwiftUIAndroid`（及 `CSwiftUIAndroid`） | Android 线程安全 JNI 异步桥接层（`AndroidHost`）、`Choreographer` 动画循环、深浅色与 `openURL` 同步，以及 Jetpack Compose 宿主（`SwiftUIComposeHost`），内置 Material 3 与 iOS Liquid Glass 双风格渲染器。 |
-| `SwiftUIHarmony` | 正式 HarmonyOS 运行时后端（`HarmonyBackend`）与 ArkTS Stage 模型宿主（`CrossSwiftUIHost.ets`），支持异步刷新推送、60 Hz 动画帧、深浅色同步与 HarmonyOS / iOS Liquid Glass 双风格渲染。 |
-| `SwiftUI` | 非 Apple 平台面向用户的 `import SwiftUI` 门面模块，重导出 `SwiftUIRuntime` 与当前目标平台后端（Windows/Linux 下重导出 `CrossSwiftUI` + `CrossAppKit` + `CrossUIKit` + `CrossFoundation` + `CoreGraphics`，WASI 下重导出 `SwiftUIWeb`，Android 下重导出 `SwiftUIAndroid`，HarmonyOS 下重导出 `SwiftUIHarmony`）。 |
+| `CrossSwiftUIWeb` | WebAssembly（`os(WASI)`）DOM/SVG/CSS 渲染器（深浅色同步、`openURL`、`scrollTo`、滤镜、渐变与多层矢量）、`WindowGroup` 浏览器运行器，以及 Web 端 `.xcassets` / `.xcstrings` / SF Symbols 资源加载器。 |
+| `CrossSwiftUIAndroid`（及 `CSwiftUIAndroid`） | Android 线程安全 JNI 异步桥接层（`AndroidHost`）、`Choreographer` 动画循环、深浅色与 `openURL` 同步，以及 Jetpack Compose 宿主（`SwiftUIComposeHost`），内置 Material 3 与 iOS Liquid Glass 双风格渲染器。 |
+| `CrossSwiftUIHarmony` | 正式 HarmonyOS 运行时后端（`HarmonyBackend`）与 ArkTS Stage 模型宿主（`CrossSwiftUIHost.ets`），支持异步刷新推送、60 Hz 动画帧、深浅色同步与 HarmonyOS / iOS Liquid Glass 双风格渲染。 |
+| `SwiftUI` | 非 Apple 平台面向用户的 `import SwiftUI` 门面模块，重导出 `CrossSwiftUIRuntime` 与当前目标平台后端（Windows/Linux 下重导出 `CrossSwiftUI` + `CrossAppKit` + `CrossUIKit` + `CrossFoundation` + `CoreGraphics`，WASI 下重导出 `CrossSwiftUIWeb`，Android 下重导出 `CrossSwiftUIAndroid`，HarmonyOS 下重导出 `CrossSwiftUIHarmony`）。 |
 | `CrossAppKit` + `AppKit`（及 `CAppKitWindows`） | 跨平台 AppKit 实现（`NSApplication`、`NSWindow`、`NSPanel`、`NSView`、常用控件、TextKit 1/2、`NSMenu`、`NSStatusItem`、`NSPasteboard`、`NSWorkspace`、`NSColor`、`NSAppearance`、`NSFont`、`NSImage`、`NSBezierPath`、Carbon 全局热键桥接）。在 Windows 与 Linux 上通过 `import AppKit` 暴露；`CrossAppKit` 亦可在 macOS 上独立构建以运行 `CrossAppKitTests`。 |
 | `CrossUIKit` + `UIKit` | 跨平台 UIKit 实现（`UIApplication`、`UIApplicationDelegate`、`UIWindowScene`、`UIWindow`、`UIResponder`、`UIView` + Auto Layout 锚点求解器与 `UIStackView`、`UIControl` + `UIAction` + `UIMenu`、`UILabel` / `UIButton` / `UITextField` / `UITextView` / `UIScrollView`、`UITableView` & `UICollectionView` 与 Diffable 数据源、`UIViewController` / `UINavigationController` / `UITabBarController` / `UIAlertController`、`UITraitCollection`、动态 `UIColor`、`UIFont` 与 `UIFontMetrics`、`UIImage` + `UIGraphicsImageRenderer` + `UIBezierPath`、`UIPasteboard`、`UIScreen`、`UIDevice`、手势识别器与触觉反馈垫片）。在 Windows 与 Linux 上通过 `import UIKit` 暴露；`CrossUIKit` 亦可在 macOS 上独立构建以运行 `CrossUIKitTests`。 |
 | `CrossFoundation` 与 Apple 框架垫片 | 补齐 `swift-corelibs-foundation` 缺失的 Apple `Foundation` API，并在 `Sources/AppleShims/` 下提供 49 个系统/框架垫片模块（`CoreGraphics`、`Combine`、`CryptoKit`、`Carbon`、`UniformTypeIdentifiers`、`OSLog`、`os`、`SQLite3`、`QuartzCore`、`CoreFoundation`、`Darwin`、`ApplicationServices`、`ServiceManagement`、`Security`、`CoreText`、`ImageIO`、`JavaScriptCore`、`IOKit`、`Network`、`AVFoundation`、`AVKit`、`PDFKit` 等）。 |
@@ -88,7 +88,7 @@ CrossSwift 保留了 SwiftUI 与 AppKit 的开发模型：值类型视图、结�
 
 ## 构建与测试
 
-在 macOS 上，`swift build` 与 `swift test` 会编译 `SwiftUIRuntime`、`CrossAppKit`、`CrossXcodeBuild`（`crossxcodebuild`）及其测试套件，并直接基于 **Apple 原生 SwiftUI** 编译 `Counter` 示例（CrossSwift 自身的 `SwiftUI` 与 `AppKit` 门面仅在非 Apple 目标平台构建）：
+在 macOS 上，`swift build` 与 `swift test` 会编译 `CrossSwiftUIRuntime`、`CrossAppKit`、`CrossXcodeBuild`（`crossxcodebuild`）及其测试套件，并直接基于 **Apple 原生 SwiftUI** 编译 `Counter` 示例（CrossSwift 自身的 `SwiftUI` 与 `AppKit` 门面仅在非 Apple 目标平台构建）：
 
 ```bash
 swift build
@@ -189,7 +189,7 @@ crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
 - 在 `<CONFIGURATION_BUILD_DIR>/<ProductName>/`（默认为 `<derivedDataPath>/Build/Products/<Configuration>/<ProductName>/`）生成自包含产物目录：
   - **Windows / Linux**：原生可执行文件、`Resources/`、Windows 运行时 `.dll`（基于 PE 导入表扫描）或 Linux 运行时 `.so`（基于 `ldd` 收集并写入 `$ORIGIN/lib` RPATH）及 `.desktop` + `hicolor` 图标。
   - **Wasm**（`-destination generic/platform=Wasm` 或 `-sdk wasm`）：包含 `index.html`、`app/<Product>.wasm`、`app/index.js`、`app/node_modules/@bjorn3/browser_wasi_shim` 与 `Resources/` 的静态 Web 包。
-  - **HarmonyOS**（`-destination generic/platform=HarmonyOS` 或 `-sdk ohos`）：包含 `aarch64-swift-linux-musl` 目标文件（`NativeAPI.o`、`SwiftUIRuntime.o`、`SwiftUI.o`、`<Product>.o`）及静态 Swift/Foundation musl 归档的 `runtime/` 目录，外加可直接组装的 Stage 模型 HarmonyOS 工程（`AppScope/`、`entry/src/main/cpp/`、`entry/src/main/ets/`、`rawfile/Resources/`）。当检测到已安装 DevEco Studio（`DEVECO_STUDIO_HOME` 或 `/Applications/DevEco-Studio.app/Contents`）时，会自动调用 `ohpm` + `hvigorw` 生成 `<ProductName>.hap`。
+  - **HarmonyOS**（`-destination generic/platform=HarmonyOS` 或 `-sdk ohos`）：包含 `aarch64-swift-linux-musl` 目标文件（`NativeAPI.o`、`CrossSwiftUIRuntime.o`、`SwiftUI.o`、`<Product>.o`）及静态 Swift/Foundation musl 归档的 `runtime/` 目录，外加可直接组装的 Stage 模型 HarmonyOS 工程（`AppScope/`、`entry/src/main/cpp/`、`entry/src/main/ets/`、`rawfile/Resources/`）。当检测到已安装 DevEco Studio（`DEVECO_STUDIO_HOME` 或 `/Applications/DevEco-Studio.app/Contents`）时，会自动调用 `ohpm` + `hvigorw` 生成 `<ProductName>.hap`。
   - **Android**（`-destination generic/platform=Android` 或 `-sdk android`）：自包含 Gradle Android 工程（`app/`、`gradlew`、`jniLibs/<abi>/lib<Product>.so`、`libc++_shared.so`、`assets/Resources/`、Jetpack Compose `MainActivity.kt`）及打包完成的 `<ProductName>.apk`（可通过 `ANDROID_ABIS=arm64-v8a,x86_64` 构建多架构包）。
 
 [`Examples/XcodeDemo`](Examples/XcodeDemo/XcodeDemo.xcodeproj) 是一个未经修改的 macOS Xcode 工程，可在 macOS 上使用 Apple `xcodebuild` 构建，也可使用 CrossSwift 的 `xcodebuild` 直接构建出 Windows、Linux、WebAssembly、HarmonyOS 与 Android 版本。[`Examples/UIKitDemo`](Examples/UIKitDemo/UIKitDemo.xcodeproj) 则是一个未经修改的 iOS UIKit + SwiftUI `.xcodeproj` 工程（涵盖 `@main` `UIApplicationDelegate`、`UIWindowSceneDelegate`、`UIHostingController`、`UIViewRepresentable`、`UIViewControllerRepresentable` 与 Auto Layout），可通过 `xcodebuild` 直接编译运行于 Windows 与 Linux 桌面端。
@@ -197,8 +197,8 @@ crossxcodebuild -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
 ## 仓库目录结构
 
 ```text
-Sources/SwiftUIRuntime/       平台无关的 SwiftUI 核心引擎（视图、布局、diff、状态）
-Sources/SwiftUIRuntimeMacros/ 编译器插件宏（@Entry、#Preview；无 swift-syntax 依赖）
+Sources/CrossSwiftUIRuntime/       平台无关的 SwiftUI 核心引擎（视图、布局、diff、状态）
+Sources/CrossSwiftUIRuntimeMacros/ 编译器插件宏（@Entry、#Preview；无 swift-syntax 依赖）
 Sources/CrossSwiftUI/         桌面端 NativeAPI 后端（Windows WinUI 3 / Linux GTK 4）、场景运行器与 AppKit/UIKit 托管
 Sources/CSwiftUIWinUI/        动态加载 WinUI 3 原生宿主的 C ABI 加载器
 Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands 原生宿主（`CrossSwiftUIWinUI.dll`）
@@ -210,11 +210,11 @@ Sources/CAppKitWindows/       服务于 CrossAppKit/UIKit 与系统垫片的 Win
 Sources/CrossFoundation/      Windows 与 Linux 上的 Apple Foundation 扩展 API
 Sources/Facades/              面向非 Apple 平台的 `import SwiftUI` / `AppKit` / `UIKit` / `Cocoa` 门面模块
 Sources/AppleShims/           49 个 Apple 系统/框架兼容垫片（Combine、CoreGraphics、QuartzCore、CoreText、IOKit 等）
-Sources/SwiftUIWeb/           WebAssembly DOM 渲染器与浏览器应用运行器
+Sources/CrossSwiftUIWeb/           WebAssembly DOM 渲染器与浏览器应用运行器
 Sources/WebShims/             面向 WebAssembly 的轻量纯 Swift AppKit 与 CoreText 垫片
-Sources/SwiftUIAndroid/       Android JNI 桥接与 Jetpack Compose 宿主（Material 3 / iOS 双风格）
+Sources/CrossSwiftUIAndroid/       Android JNI 桥接与 Jetpack Compose 宿主（Material 3 / iOS 双风格）
 Sources/CSwiftUIAndroid/      Android JNI 入口 C 头文件桥接
-Sources/SwiftUIHarmony/       HarmonyOS 运行时后端与 ArkTS 宿主（`CrossSwiftUIHost.ets`）
+Sources/CrossSwiftUIHarmony/       HarmonyOS 运行时后端与 ArkTS 宿主（`CrossSwiftUIHost.ets`）
 Sources/CrossXcodeBuild/      纯 Swift .xcodeproj 解析器、包依赖适配器、资源编译器与驱动器
 Sources/CrossXcodeBuildCLI/   跨平台 `crossxcodebuild` 可执行程序入口
 Examples/Counter/             桌面与 Web 共享的最小 SwiftPM 计数器示例
@@ -226,7 +226,7 @@ Examples/{MenuBarDemo,NotesApp,MetricsDashboard,KanbanBoard}/
                               已在 macOS、Windows 与 Linux 验证的未修改 macOS .xcodeproj 应用
 Examples/HarmonyRuntimeProbe/ HarmonyOS Stage 模型 Swift 运行时与 ArkUI 画廊验证工程
 Web/                          WebAssembly 构建的 HTML 宿主模板
-Tests/SwiftUIRuntimeTests/    基于 FakeBackend 的无头布局、diff、状态与 COMPAT.md 校验测试
+Tests/CrossSwiftUIRuntimeTests/    基于 FakeBackend 的无头布局、diff、状态与 COMPAT.md 校验测试
 Tests/CrossAppKitTests/       CrossAppKit 坐标转换、外观颜色、字体与资源解析测试
 Tests/CrossUIKitTests/        CrossUIKit 特征环境、动态颜色、离屏绘图、Auto Layout 与控制器测试
 Tests/CrossXcodeBuildTests/   .xcodeproj 解析器、加载器、包适配器与 xcodebuild CLI 测试
@@ -237,7 +237,7 @@ docs/                         架构设计、Android 后端说明、API 兼容�
 
 ## 一段话设计概览
 
-一次 `SwiftUIRuntime` 渲染通道会在作用域化的环境值、`@State` 与 `@Observable` 读取追踪下求值视图 `body`，解析继承属性，执行提案式布局或原生节点树同步并提升弹窗层，最后对同级子节点进行身份 diff。各平台后端消费增量原生节点指令和/或协调后的元素树：`CrossSwiftUI` 在 Windows 上驱动纯原生 **WinUI 3** XAML Islands（`WinUIBackend` + `WinUIHost`），在 Linux 上驱动纯原生 **GTK 4**（`GTK4Backend` + `GTK4Host`），同时桥接 `CrossAppKit` 与 `CrossUIKit` 视图与窗口；`SwiftUIWeb` 在浏览器中按节点身份保留并定位 DOM 元素；`SwiftUIAndroid` 与 HarmonyOS ArkUI 宿主将语义控件与布局矩形映射至 Jetpack Compose 与 ArkUI；`FakeBackend` 则记录指令供确定性无头测试断言使用。详见 [docs/ARCHITECTURE-ZH.md](docs/ARCHITECTURE-ZH.md)。
+一次 `CrossSwiftUIRuntime` 渲染通道会在作用域化的环境值、`@State` 与 `@Observable` 读取追踪下求值视图 `body`，解析继承属性，执行提案式布局或原生节点树同步并提升弹窗层，最后对同级子节点进行身份 diff。各平台后端消费增量原生节点指令和/或协调后的元素树：`CrossSwiftUI` 在 Windows 上驱动纯原生 **WinUI 3** XAML Islands（`WinUIBackend` + `WinUIHost`），在 Linux 上驱动纯原生 **GTK 4**（`GTK4Backend` + `GTK4Host`），同时桥接 `CrossAppKit` 与 `CrossUIKit` 视图与窗口；`CrossSwiftUIWeb` 在浏览器中按节点身份保留并定位 DOM 元素；`CrossSwiftUIAndroid` 与 HarmonyOS ArkUI 宿主将语义控件与布局矩形映射至 Jetpack Compose 与 ArkUI；`FakeBackend` 则记录指令供确定性无头测试断言使用。详见 [docs/ARCHITECTURE-ZH.md](docs/ARCHITECTURE-ZH.md)。
 
 ## 兼容性说明
 

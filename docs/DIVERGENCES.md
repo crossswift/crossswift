@@ -20,7 +20,7 @@ theming, GSK/Cairo vector drawing, and `GtkListView` recycling. Window chrome
 follows light and dark appearances on both Windows and Linux.
 
 On macOS, applications compile directly against Apple's native `SwiftUI` and
-`AppKit` SDKs; `SwiftUIRuntime`, `CrossAppKit`, `CrossUIKit`, and
+`AppKit` SDKs; `CrossSwiftUIRuntime`, `CrossAppKit`, `CrossUIKit`, and
 `CrossXcodeBuild` build on macOS for unit testing and cross-platform
 `.xcodeproj` compilation.
 
@@ -34,7 +34,7 @@ compositing, multi-touch physics, and UIKit Dynamics are not implemented.
 
 ## Browser and mobile hosts
 
-`SwiftUIWeb` mounts `WindowGroup` inside `#swiftui-root` in the page. Its title
+`CrossSwiftUIWeb` mounts `WindowGroup` inside `#swiftui-root` in the page. Its title
 sets `document.title`, the host element's dimensions drive layout, `colorScheme`
 tracks `prefers-color-scheme` live, `openURL` opens browser tabs, and
 `ScrollViewProxy.scrollTo` synchronizes DOM scroll offsets. HTML controls
@@ -45,10 +45,10 @@ catalogs, and embedded SF Symbols/multi-layer SVG/PDF vectors are loaded via
 `MenuBarExtra` are desktop-only modules and are not available on WebAssembly,
 Android, or HarmonyOS.
 
-`SwiftUIAndroid` and `SwiftUIHarmony` map semantic controls (`Toggle`, `Slider`,
+`CrossSwiftUIAndroid` and `CrossSwiftUIHarmony` map semantic controls (`Toggle`, `Slider`,
 `Stepper`, `Picker`, `Menu`, `ProgressView`, `List`, `NavigationStack`,
 `TabView`, `.sheet`, `.alert`) to native Jetpack Compose / ArkUI components or
-iOS Liquid Glass renderers while `SwiftUIRuntime` evaluates state and layout in
+iOS Liquid Glass renderers while `CrossSwiftUIRuntime` evaluates state and layout in
 Swift, pushing asynchronous Swift updates and animation ticks back to the mobile
 UI loop. See [ANDROID.md](ANDROID.md).
 

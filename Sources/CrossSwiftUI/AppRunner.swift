@@ -3,12 +3,12 @@ import CrossUIKit
 import Foundation
 import NativeAPI
 import Observation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
   import CGTK4
 #elseif CROSS_SWIFTUI_HARMONY
-  import SwiftUIHarmony
+  import CrossSwiftUIHarmony
 #endif
 
 /// Collects `.commands { ... }` providers attached anywhere in the scene hierarchy.
@@ -38,7 +38,7 @@ private func evaluateDetachedTree(_ root: AnyView) -> Element? {
   let renderer = Renderer(
     backend: _HeadlessRenderBackend(),
     root: root,
-    size: SwiftUIRuntime.Size(width: 240, height: 400)
+    size: CrossSwiftUIRuntime.Size(width: 240, height: 400)
   )
   renderer.mount()
   return renderer.tree
@@ -254,14 +254,14 @@ private final class DesktopSceneCoordinator {
         }
         return nativeRenderer?.dispatchKeyPress(press) ?? false
       }
-      nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
+      nativeRenderer.resize(to: CrossSwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
       nativeRenderer.mount()
       window.show()
       winuiBackend.syncSize()
       let shownSize = window.contentSize
       if shownSize.width > 0 && shownSize.height > 0 {
         nativeRenderer.resize(
-          to: SwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
+          to: CrossSwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
         )
       }
       let managed = ManagedWindow(
@@ -284,7 +284,7 @@ private final class DesktopSceneCoordinator {
       guard let gtk4Backend = GTK4Backend(
         window: window,
         title: resolvedTitle,
-        size: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
+        size: CrossSwiftUIRuntime.Size(width: initialWidth, height: initialHeight),
         frameless: scene._hidesTitleBar
       ) else {
         fatalError("GTK 4 backend failed to initialize: \(GTK4Backend.lastError)")
@@ -303,7 +303,7 @@ private final class DesktopSceneCoordinator {
         }
         return nativeRenderer?.dispatchKeyPress(press) ?? false
       }
-      nativeRenderer.resize(to: SwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
+      nativeRenderer.resize(to: CrossSwiftUIRuntime.Size(width: initialWidth, height: initialHeight))
       nativeRenderer.mount()
       window.show()
       let managed = ManagedWindow(

@@ -2,11 +2,11 @@
   import Dispatch
 #endif
 import Foundation
-import SwiftUIRuntime
+import CrossSwiftUIRuntime
 
-public typealias ObservableObject = SwiftUIRuntime.ObservableObject
-public typealias Published = SwiftUIRuntime.Published
-public typealias ObservableObjectPublisher = SwiftUIRuntime.ObservableObjectPublisher
+public typealias ObservableObject = CrossSwiftUIRuntime.ObservableObject
+public typealias Published = CrossSwiftUIRuntime.Published
+public typealias ObservableObjectPublisher = CrossSwiftUIRuntime.ObservableObjectPublisher
 
 // MARK: - Cancellable
 
@@ -1484,7 +1484,7 @@ extension NotificationCenter {
 }
 #endif
 
-extension SwiftUIRuntime.Published.Publisher: Combine.Publisher {
+extension CrossSwiftUIRuntime.Published.Publisher: Combine.Publisher {
   public typealias Output = Value
   public typealias Failure = Never
 

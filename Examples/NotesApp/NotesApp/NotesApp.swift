@@ -64,7 +64,7 @@ struct NotesRootView: View {
     ),
     NoteItem(
       title: "Release Checklist",
-      body: "# v1.0 Release Checklist\n\n1. Verify DesktopUIGallery on macOS, Windows, Linux\n2. Check dark mode contrast\n3. Run SwiftUIRuntimeTests\n4. Tag and publish binaries",
+      body: "# v1.0 Release Checklist\n\n1. Verify DesktopUIGallery on macOS, Windows, Linux\n2. Check dark mode contrast\n3. Run CrossSwiftUIRuntimeTests\n4. Tag and publish binaries",
       folder: .work,
       updatedAt: "Today, 11:05"
     ),

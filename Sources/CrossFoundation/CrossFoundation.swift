@@ -21,10 +21,10 @@ import Carbon
   import ucrt
 #endif
 #if !os(macOS)
-  import SwiftUIRuntime
+  import CrossSwiftUIRuntime
 
-  public typealias LocalizedStringResource = SwiftUIRuntime.LocalizedStringResource
-  public typealias NSItemProvider = SwiftUIRuntime.NSItemProvider
+  public typealias LocalizedStringResource = CrossSwiftUIRuntime.LocalizedStringResource
+  public typealias NSItemProvider = CrossSwiftUIRuntime.NSItemProvider
 
   // MARK: - DateFormatter.FormattingContext
 

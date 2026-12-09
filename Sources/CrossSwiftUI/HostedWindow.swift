@@ -2,7 +2,7 @@
   import Foundation
   import NativeAPI
   import Combine
-  import SwiftUIRuntime
+  import CrossSwiftUIRuntime
 
   /// Hosts tool views in a separate window with the platform's standard title bar.
   /// Closing hides the window so its renderer and view state survive reopening.
@@ -13,13 +13,13 @@
       @Published var content: AnyView
       init(_ content: AnyView) { self.content = content }
     }
-    private struct ContentView: SwiftUIRuntime.View {
+    private struct ContentView: CrossSwiftUIRuntime.View {
       @ObservedObject var model: ContentModel
-      var body: some SwiftUIRuntime.View { model.content }
+      var body: some CrossSwiftUIRuntime.View { model.content }
     }
     private let content: ContentModel
     #if DEBUG
-      private var lastSize: SwiftUIRuntime.Size
+      private var lastSize: CrossSwiftUIRuntime.Size
     #endif
     private var nativeRenderer: NativeRenderer?
     #if os(Windows)
@@ -30,7 +30,7 @@
     private var listener: ListenerId?
     private var applicationListener: ListenerId?
 
-    public init?<Content: SwiftUIRuntime.View>(
+    public init?<Content: CrossSwiftUIRuntime.View>(
       title: String, width: Double, height: Double,
       minimumWidth: Double, minimumHeight: Double,
       resizable: Bool = true,
@@ -56,7 +56,7 @@
       if centered { window.center() }
 
       let content = ContentModel(AnyView(root.id(UUID())))
-      let initialSize = SwiftUIRuntime.Size(width: width, height: height)
+      let initialSize = CrossSwiftUIRuntime.Size(width: width, height: height)
       self.content = content
       #if DEBUG
         self.lastSize = initialSize
@@ -154,7 +154,7 @@
         winuiBackend?.syncSize()
         let shownSize = window.contentSize
         if shownSize.width > 1, shownSize.height > 1 {
-          let size = SwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
+          let size = CrossSwiftUIRuntime.Size(width: shownSize.width, height: shownSize.height)
           #if DEBUG
             lastSize = size
           #endif
@@ -163,7 +163,7 @@
       #endif
     }
 
-    public func replaceContent<Content: SwiftUIRuntime.View>(title: String, root: Content) {
+    public func replaceContent<Content: CrossSwiftUIRuntime.View>(title: String, root: Content) {
       window.setTitle(title)
       content.content = AnyView(root.id(UUID()))
       nativeRenderer?.setNeedsRender()

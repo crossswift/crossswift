@@ -9,7 +9,7 @@ extern "C" {
 
 typedef struct SuiGTK4Host SuiGTK4Host;
 
-/* Mirrors SwiftUIRuntime.NativeNodeKind */
+/* Mirrors CrossSwiftUIRuntime.NativeNodeKind */
 enum SuiGTK4NodeKind {
   SUI_GTK4_NODE_CONTAINER = 0,
   SUI_GTK4_NODE_VSTACK = 1,
@@ -33,7 +33,7 @@ enum SuiGTK4NodeKind {
   SUI_GTK4_NODE_GRADIENT = 19,
 };
 
-/* Mirrors SwiftUIRuntime.NativePropFields */
+/* Mirrors CrossSwiftUIRuntime.NativePropFields */
 #define SUI_GTK4_PROP_TEXT             (1ULL << 0)
 #define SUI_GTK4_PROP_PLACEHOLDER      (1ULL << 1)
 #define SUI_GTK4_PROP_FONT             (1ULL << 2)
