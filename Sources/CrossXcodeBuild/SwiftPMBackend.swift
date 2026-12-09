@@ -79,8 +79,13 @@ public final class SwiftPMBackend {
     let fm = FileManager.default
     let crossSwiftRoot = try Self.resolveCrossSwiftRoot(explicit: options.crossSwiftPath)
     let nativeAPISwiftRoot: URL?
-    if platform == .wasm || platform == .android {
+    if platform == .android {
       nativeAPISwiftRoot = nil
+    } else if platform == .wasm {
+      nativeAPISwiftRoot = try? Self.resolveNativeAPISwiftRoot(
+        explicit: options.nativeAPISwiftPath,
+        crossSwiftRoot: crossSwiftRoot
+      )
     } else {
       nativeAPISwiftRoot = try Self.resolveNativeAPISwiftRoot(
         explicit: options.nativeAPISwiftPath,
@@ -1430,7 +1435,7 @@ public final class SwiftPMBackend {
       if allImported.contains(normalized) && !activeImported.contains(normalized) {
         pruned.insert(prod.productName)
       }
-      if (platform == .wasm || platform == .android)
+      if platform == .android
         && (normalized == "NativeAPI" || normalized == "CNativeAPI")
       {
         pruned.insert(prod.productName)
@@ -1586,7 +1591,7 @@ public final class SwiftPMBackend {
       seenPackageIdentities.insert("javascriptkit")
     }
 
-    let needsDirectNativeAPI = platform != .wasm && platform != .android
+    let needsDirectNativeAPI = platform != .android
       && nativeAPISwiftRoot != nil
       && project.allTargets.contains {
         $0.importedModules.contains("NativeAPI") || $0.importedModules.contains("CNativeAPI")
@@ -1718,7 +1723,7 @@ public final class SwiftPMBackend {
       if platform == .wasm && target.importedModules.contains("JavaScriptKit") {
         addDep(".product(name: \"JavaScriptKit\", package: \"javascriptkit\")")
       }
-      if platform != .wasm && platform != .android && nativeAPISwiftRoot != nil {
+      if platform != .android && nativeAPISwiftRoot != nil {
         if target.importedModules.contains("NativeAPI") {
           addDep(".product(name: \"NativeAPI\", package: \(swiftStringLiteral(nativeAPIIdentity)))")
         }
