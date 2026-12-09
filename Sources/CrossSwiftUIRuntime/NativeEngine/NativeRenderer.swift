@@ -406,6 +406,7 @@ public final class NativeRenderer {
     contentSize: Size,
     containerSize: Size
   ) {
+    session.setScrollOffset(id, offset: offset)
     guard let node = session.node(for: id), !node.handlers.scrollGeometryHandlers.isEmpty else {
       return
     }

@@ -23,6 +23,7 @@ final class NativeTreeSession {
     var frame: Rect = .zero
     var hasCommittedFrame: Bool = false
     var scrollContentSize: Size? = nil
+    var scrollOffset: Point = .zero
 
     init(
       id: NativeNodeID,
@@ -68,6 +69,7 @@ final class NativeTreeSession {
   private var nextID: UInt32 = 1
   private var nodes: [NativeNodeID: MountedNode] = [:]
   private var virtualSlots: [NativeNodeID: [UInt64: VirtualRowSlot]] = [:]
+  private var slotOwnerByRootID: [NativeNodeID: (listID: NativeNodeID, slotID: UInt64)] = [:]
   private(set) var rootID: NativeNodeID?
   private(set) var overlayIDs: [NativeNodeID] = []
   private var anchorNodeIDs: [AnyHashable: NativeNodeID] = [:]
@@ -171,6 +173,7 @@ final class NativeTreeSession {
       }
     }
     virtualSlots.removeAll()
+    slotOwnerByRootID.removeAll()
     nodes.removeAll()
     rootID = nil
     overlayIDs.removeAll()
@@ -466,6 +469,10 @@ final class NativeTreeSession {
     }
     slot.lastExtent = extent
 
+    if let oldSlotRoot, oldSlotRoot != boundRootID {
+      slotOwnerByRootID.removeValue(forKey: oldSlotRoot)
+    }
+    slotOwnerByRootID[boundRootID] = (listID: listID, slotID: slotID)
     slot.rootNodeID = boundRootID
     slot.boundRowIndex = rowIndex
     slot.boundItemID = itemID
@@ -534,6 +541,7 @@ final class NativeTreeSession {
     slot.evaluationGraph.reset()
     StateRegistry.shared.removeObserver(slot.slotRootPath)
     if let root = slot.rootNodeID {
+      slotOwnerByRootID.removeValue(forKey: root)
       removeSubtree(root, emitRemove: true, into: &mutations, stats: &stats)
     }
   }
@@ -666,6 +674,7 @@ final class NativeTreeSession {
         slot.evaluationGraph.reset()
         StateRegistry.shared.removeObserver(slot.slotRootPath)
         if let slotRoot = slot.rootNodeID {
+          slotOwnerByRootID.removeValue(forKey: slotRoot)
           removeSubtree(slotRoot, emitRemove: true, into: &mutations, stats: &stats)
         }
       }
@@ -928,15 +937,106 @@ final class NativeTreeSession {
 
   // MARK: - Pointer Hit Testing (`PointerTargetScene`)
 
+  func setScrollOffset(_ id: NativeNodeID, offset: Point) {
+    nodes[id]?.scrollOffset = offset
+  }
+
+  private func virtualSlotOrigin(listNode: MountedNode, slot: VirtualRowSlot) -> Point {
+    guard let rowIndex = slot.boundRowIndex, let source = listNode.virtualListSource else {
+      return .zero
+    }
+    let spacing = source.spacing
+    let fallbackExtent: Double = {
+      if let last = slot.lastExtent, last > 0 { return last }
+      if let rid = slot.rootNodeID, let rn = nodes[rid] {
+        let ext = source.axis == .vertical ? rn.frame.height : rn.frame.width
+        if ext > 0 { return ext }
+      }
+      return 44.0
+    }()
+
+    if source.gridLanes > 1 {
+      let lanes = source.gridLanes
+      let lane = rowIndex % lanes
+      let line = rowIndex / lanes
+      if source.axis == .vertical {
+        let cellW: Double = {
+          if let rid = slot.rootNodeID, let rn = nodes[rid], rn.frame.width > 0 {
+            return rn.frame.width
+          }
+          return max(0, (listNode.frame.width - Double(lanes - 1) * spacing) / Double(lanes))
+        }()
+        return Point(
+          x: Double(lane) * (cellW + spacing) - listNode.scrollOffset.x,
+          y: Double(line) * (fallbackExtent + spacing) - listNode.scrollOffset.y
+        )
+      } else {
+        let cellH: Double = {
+          if let rid = slot.rootNodeID, let rn = nodes[rid], rn.frame.height > 0 {
+            return rn.frame.height
+          }
+          return max(0, (listNode.frame.height - Double(lanes - 1) * spacing) / Double(lanes))
+        }()
+        return Point(
+          x: Double(line) * (fallbackExtent + spacing) - listNode.scrollOffset.x,
+          y: Double(lane) * (cellH + spacing) - listNode.scrollOffset.y
+        )
+      }
+    }
+
+    var knownExtents: [Int: Double] = [:]
+    if let slots = virtualSlots[listNode.id] {
+      for other in slots.values {
+        guard let idx = other.boundRowIndex else { continue }
+        if let ext = other.lastExtent, ext > 0 {
+          knownExtents[idx] = ext
+        } else if let rid = other.rootNodeID, let rn = nodes[rid] {
+          let ext = source.axis == .vertical ? rn.frame.height : rn.frame.width
+          if ext > 0 { knownExtents[idx] = ext }
+        }
+      }
+    }
+    var offset = 0.0
+    if rowIndex > 0 {
+      for idx in 0..<rowIndex {
+        offset += (knownExtents[idx] ?? fallbackExtent) + spacing
+      }
+    }
+    if source.axis == .vertical {
+      return Point(x: -listNode.scrollOffset.x, y: offset - listNode.scrollOffset.y)
+    } else {
+      return Point(x: offset - listNode.scrollOffset.x, y: -listNode.scrollOffset.y)
+    }
+  }
+
   private func rootOrigin(of node: MountedNode) -> Point {
     var origin = node.frame.origin
+    var currentID = node.id
     var currentParent = node.parentID
     var guardDepth = 0
-    while let pid = currentParent, let parentNode = nodes[pid], guardDepth < 256 {
-      origin.x += parentNode.frame.origin.x
-      origin.y += parentNode.frame.origin.y
-      currentParent = parentNode.parentID
+    while guardDepth < 256 {
       guardDepth += 1
+      if let pid = currentParent, let parentNode = nodes[pid] {
+        if parentNode.kind == .scrollView {
+          origin.x -= parentNode.scrollOffset.x
+          origin.y -= parentNode.scrollOffset.y
+        }
+        origin.x += parentNode.frame.origin.x
+        origin.y += parentNode.frame.origin.y
+        currentID = pid
+        currentParent = parentNode.parentID
+      } else if let owner = slotOwnerByRootID[currentID],
+        let listNode = nodes[owner.listID],
+        let slot = virtualSlots[owner.listID]?[owner.slotID]
+      {
+        let slotOrigin = virtualSlotOrigin(listNode: listNode, slot: slot)
+        origin.x += slotOrigin.x + listNode.frame.origin.x
+        origin.y += slotOrigin.y + listNode.frame.origin.y
+        currentID = listNode.id
+        currentParent = listNode.parentID
+      } else {
+        break
+      }
     }
     return origin
   }
@@ -979,21 +1079,50 @@ final class NativeTreeSession {
       point.x >= absFrame.minX && point.x < absFrame.maxX
       && point.y >= absFrame.minY && point.y < absFrame.maxY
 
-    if !inside && node.props.clipped {
+    if !inside && (node.props.clipped || node.kind == .scrollView || node.kind == .virtualList) {
       return false
     }
+
+    let childOrigin: Point =
+      node.kind == .scrollView
+      ? Point(x: absFrame.minX - node.scrollOffset.x, y: absFrame.minY - node.scrollOffset.y)
+      : absFrame.origin
 
     // Visit children front-to-back (children are stored back-to-front in paint order).
     for childID in node.children.reversed() {
       if collectPointerHitChain(
         nodeID: childID,
-        parentOrigin: absFrame.origin,
+        parentOrigin: childOrigin,
         point: point,
         hover: hover,
         into: &result
       ) {
         result.append(makePointerTarget(node, rootFrame: absFrame))
         return true
+      }
+    }
+
+    if node.kind == .virtualList, let slots = virtualSlots[nodeID] {
+      let boundSlots = slots.values
+        .filter { $0.boundRowIndex != nil && $0.rootNodeID != nil }
+        .sorted { ($0.boundRowIndex ?? 0) > ($1.boundRowIndex ?? 0) }
+      for slot in boundSlots {
+        guard let slotRootID = slot.rootNodeID else { continue }
+        let slotOffset = virtualSlotOrigin(listNode: node, slot: slot)
+        let slotParentOrigin = Point(
+          x: absFrame.minX + slotOffset.x,
+          y: absFrame.minY + slotOffset.y
+        )
+        if collectPointerHitChain(
+          nodeID: slotRootID,
+          parentOrigin: slotParentOrigin,
+          point: point,
+          hover: hover,
+          into: &result
+        ) {
+          result.append(makePointerTarget(node, rootFrame: absFrame))
+          return true
+        }
       }
     }
 

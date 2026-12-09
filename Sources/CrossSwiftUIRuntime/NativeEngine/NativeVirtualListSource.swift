@@ -4,6 +4,10 @@ private enum UsesNativeVirtualizationKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
 
+private enum SupportsNativeVirtualGridKey: EnvironmentKey {
+  static let defaultValue: Bool = true
+}
+
 private enum UsesNativeScrollKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
@@ -33,6 +37,14 @@ extension EnvironmentValues {
   public var usesNativeVirtualization: Bool {
     get { self[UsesNativeVirtualizationKey.self] }
     set { self[UsesNativeVirtualizationKey.self] = newValue }
+  }
+
+  /// Whether the active host's `.virtualList` supports multi-column/multi-row grid lanes.
+  /// Hosts whose native `VirtualList` is strictly 1D set this to `false` so `LazyVGrid`
+  /// and `LazyHGrid` use `LayoutEngine`'s exact 2D `GridLayout`.
+  public var supportsNativeVirtualGrid: Bool {
+    get { self[SupportsNativeVirtualGridKey.self] }
+    set { self[SupportsNativeVirtualGridKey.self] = newValue }
   }
 
   /// When true, `ScrollView` delegates scrolling and wheel input directly to the

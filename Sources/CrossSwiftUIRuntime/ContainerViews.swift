@@ -377,11 +377,19 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
     let lazyCtx: LazyContainerContext? =
       env.lazyContainerContext
       ?? env.lazyStackKey.map { LazyContainerContext(key: $0, axis: .verticalStack, spacing: 8) }
-    let skipSmallHGridVirtualization: Bool = {
-      guard let lazyCtx, case .horizontalGrid = lazyCtx.axis else { return false }
-      return data.count <= ScrollViewportContext.virtualizationThreshold
+    let skipGridVirtualization: Bool = {
+      guard let lazyCtx else { return false }
+      switch lazyCtx.axis {
+      case .horizontalGrid:
+        return !env.supportsNativeVirtualGrid
+          || data.count <= ScrollViewportContext.virtualizationThreshold
+      case .verticalGrid:
+        return !env.supportsNativeVirtualGrid
+      case .verticalStack, .horizontalStack:
+        return false
+      }
     }()
-    if env.usesNativeVirtualization, let lazyCtx, !skipSmallHGridVirtualization {
+    if env.usesNativeVirtualization, let lazyCtx, !skipGridVirtualization {
       let axis: Axis
       let gridLanes: Int
       switch lazyCtx.axis {

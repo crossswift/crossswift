@@ -809,7 +809,7 @@ public struct LayoutEngine {
         size = Size(width: Double(offer.width ?? 0), height: Double(offer.height ?? 0))
       }
     case .virtualList:
-      size = Size(width: Double(offer.width ?? 0), height: Double(offer.height ?? 0))
+      size = measureVirtualList(e, offer: offer)
     case .padding:
       let child = ProposedViewSize(
         width: offer.width.map { max(0, $0 - p.padding.horizontal) },
@@ -1016,6 +1016,67 @@ public struct LayoutEngine {
     return Size(
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
+  }
+  private func measureVirtualList(_ e: Element, offer: ProposedViewSize) -> Size {
+    let offeredW = offer.width.flatMap { $0.isFinite ? Double($0) : nil }
+    let offeredH = offer.height.flatMap { $0.isFinite ? Double($0) : nil }
+    if let w = offeredW, let h = offeredH {
+      return Size(width: w, height: h)
+    }
+    guard let source = e.virtualListSource, source.count > 0 else {
+      return Size(width: offeredW ?? 0, height: offeredH ?? 0)
+    }
+    // Preserve O(1) zero-eager-evaluation invariant for large virtual lists (> threshold).
+    if source.count > ScrollViewportContext.virtualizationThreshold {
+      if source.axis == .horizontal {
+        let lanes = max(1, source.gridLanes)
+        let defaultCross = Double(lanes) * 44.0 + Double(max(0, lanes - 1)) * source.spacing
+        return Size(width: offeredW ?? 0, height: offeredH ?? defaultCross)
+      }
+      return Size(width: offeredW ?? 0, height: offeredH ?? 0)
+    }
+    let lanes: Int
+    if source.axis == .vertical && source.gridMinItemExtent > 0, let w = offeredW, w > 0 {
+      lanes = max(1, Int((w + source.spacing) / (source.gridMinItemExtent + source.spacing)))
+    } else {
+      lanes = max(1, source.gridLanes)
+    }
+    let sampleSize: Size = {
+      let savedEnv = EnvironmentValues.current
+      EnvironmentValues.current = source.capturedEnvironment
+      let probeRoot = ViewPath()
+      defer {
+        StateRegistry.shared.removeObserver(probeRoot)
+        EnvironmentValues.current = savedEnv
+      }
+      var sample = source.makeRowElement(at: 0, path: probeRoot.appending(id: source.key))
+      sample = normalize(sample)
+      resolveEnvironment(&sample, colorScheme: source.capturedEnvironment.colorScheme)
+      if source.axis == .vertical {
+        let laneW: Double? = offeredW.map {
+          max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
+        }
+        return measure(sample, ProposedViewSize(width: laneW.map { CGFloat($0) }, height: nil))
+      } else {
+        let laneH: Double? = offeredH.map {
+          max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
+        }
+        return measure(sample, ProposedViewSize(width: nil, height: laneH.map { CGFloat($0) }))
+      }
+    }()
+    if source.axis == .vertical {
+      let rows = (source.count + lanes - 1) / lanes
+      let naturalH = Double(rows) * sampleSize.height + Double(max(0, rows - 1)) * source.spacing
+      let naturalW =
+        Double(lanes) * sampleSize.width + Double(max(0, lanes - 1)) * source.spacing
+      return Size(width: offeredW ?? naturalW, height: offeredH ?? naturalH)
+    } else {
+      let cols = (source.count + lanes - 1) / lanes
+      let naturalW = Double(cols) * sampleSize.width + Double(max(0, cols - 1)) * source.spacing
+      let naturalH =
+        Double(lanes) * sampleSize.height + Double(max(0, lanes - 1)) * source.spacing
+      return Size(width: offeredW ?? naturalW, height: offeredH ?? naturalH)
+    }
   }
   private func gridColumns(_ e: Element, proposal: ProposedViewSize) -> [Double] {
     let rows = e.children.filter { $0.kind == .container(.horizontal) && !$0.children.isEmpty }

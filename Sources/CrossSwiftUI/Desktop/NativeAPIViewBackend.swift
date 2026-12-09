@@ -77,6 +77,7 @@
     private lazy var baseHostingEnvironment: EnvironmentValues = {
       var env = EnvironmentValues.hosting(window)
       env.usesNativeVirtualization = true
+      env.supportsNativeVirtualGrid = false
       env.usesNativeScroll = true
       return env
     }()
@@ -987,22 +988,21 @@
             vertical: props.scrollAxes.contains(.vertical)
           )
           scroll.setShowsScrollIndicators(props.showsScrollIndicators)
-          if props.hasScrollGeometryHandler {
-            scroll.setScrolledHandler { [weak self] ox, oy in
-              MainActor.assumeIsolated {
-                guard let self else { return }
-                let viewport = self.nodeFrames[id]?.size ?? .zero
-                let contentSize = self.scrollContentSizes[id] ?? viewport
-                self.onScrollGeometryChanged?(
-                  id,
-                  CrossSwiftUIRuntime.Point(x: ox, y: oy),
-                  contentSize,
-                  viewport
-                )
-              }
+          // Always forward live scroll offsets to Layer 3 so raw-pointer hit
+          // testing stays accurate inside scrolled viewports even when the
+          // SwiftUI view did not attach an explicit onScrollGeometryChange.
+          scroll.setScrolledHandler { [weak self] ox, oy in
+            MainActor.assumeIsolated {
+              guard let self else { return }
+              let viewport = self.nodeFrames[id]?.size ?? .zero
+              let contentSize = self.scrollContentSizes[id] ?? viewport
+              self.onScrollGeometryChanged?(
+                id,
+                CrossSwiftUIRuntime.Point(x: ox, y: oy),
+                contentSize,
+                viewport
+              )
             }
-          } else {
-            scroll.setScrolledHandler(nil)
           }
         }
       case .virtualList:
@@ -1061,13 +1061,18 @@
       changed: NativePropFields,
       props: NativeNodeProps
     ) {
-      if changed.contains(.font), let font = props.font {
+      if changed.contains(.font) {
+        let font = props.font ?? .body
         label.setFontFamily(font.family.isEmpty ? nil : font.family)
         label.setFontSize(Double(font.size))
         label.setFontWeight(CInt(font.weight.value.rounded()))
       }
-      if changed.contains(.foreground), let fg = props.foreground {
-        label.setTextColor(Self.nativeColor(fg))
+      if changed.contains(.foreground) {
+        if let fg = props.foreground {
+          label.setTextColor(Self.nativeColor(fg))
+        } else {
+          label.setTextColor(.transparent)
+        }
       }
       if changed.contains(.text) {
         label.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
@@ -1111,7 +1116,8 @@
       if changed.contains(.text) {
         button.setText(props.text)
       }
-      if changed.contains(.font), let font = props.font {
+      if changed.contains(.font) {
+        let font = props.font ?? .body
         button.setFontFamily(font.family.isEmpty ? nil : font.family)
         button.setFontSize(Double(font.size))
         button.setFontWeight(CInt(font.weight.value.rounded()))
@@ -1129,13 +1135,18 @@
       if changed.contains(.placeholder) {
         tf.setPlaceholder(props.placeholder.isEmpty ? nil : props.placeholder)
       }
-      if changed.contains(.font), let font = props.font {
+      if changed.contains(.font) {
+        let font = props.font ?? .body
         tf.setFontFamily(font.family.isEmpty ? nil : font.family)
         tf.setFontSize(Double(font.size))
         tf.setFontWeight(CInt(font.weight.value.rounded()))
       }
-      if changed.contains(.foreground), let fg = props.foreground {
-        tf.setTextColor(Self.nativeColor(fg))
+      if changed.contains(.foreground) {
+        if let fg = props.foreground {
+          tf.setTextColor(Self.nativeColor(fg))
+        } else {
+          tf.setTextColor(.transparent)
+        }
       }
       if changed.contains(.textFieldFlags) {
         tf.setSecure(props.secure)

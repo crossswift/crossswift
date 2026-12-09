@@ -1023,11 +1023,22 @@ enum NativeNodeCoalescer {
 
         if contentNodes.count == 1 && contentNodes[0].kind == .virtualList {
           var listNode = contentNodes[0]
-          let listW = max(listNode.frame?.width ?? 0, visibleW)
-          let listH = max(listNode.frame?.height ?? 0, visibleH)
-          listNode.frame = Rect(x: insets.leading, y: insets.top, width: listW, height: listH)
+          let rawFrame = listNode.frame
+          let padL = max(0, rawFrame?.minX ?? 0)
+          let padT = max(0, rawFrame?.minY ?? 0)
+          let padR = max(0, contentW - (rawFrame?.maxX ?? contentW))
+          let padB = max(0, contentH - (rawFrame?.maxY ?? contentH))
+          let listW = max(0, visibleW - padL - padR)
+          let listH = max(0, visibleH - padT - padB)
+          listNode.frame = Rect(
+            x: insets.leading + padL,
+            y: insets.top + padT,
+            width: listW,
+            height: listH
+          )
           listNode.key = makeKey(kind: .virtualList, explicitID: listNode.explicitID, index: 0)
           scrollChildren = [listNode]
+          contentSize = Size(width: frame.width, height: frame.height)
         } else {
           let canvasFrame = Rect(
             x: insets.leading,

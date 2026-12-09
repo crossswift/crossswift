@@ -709,4 +709,258 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     XCTAssertEqual(backend.virtualSlotExtentUpdates[0].1, 7)
     XCTAssertEqual(backend.virtualSlotExtentUpdates[0].2, updatedHeight, accuracy: 0.5)
   }
+
+  @MainActor
+  func testUnboundedVirtualListGridAndHorizontalLazyStackHaveNonZeroHeight() async throws {
+    StateRegistry.shared.reset()
+
+    struct GalleryCardFixture: View {
+      var body: some View {
+        ScrollView(.vertical) {
+          VStack(alignment: .leading, spacing: 16) {
+            LazyVGrid(
+              columns: [GridItem(.adaptive(minimum: 120), spacing: 10)],
+              spacing: 10
+            ) {
+              ForEach(0..<8, id: \.self) { idx in
+                Text("Tile \(idx)")
+                  .frame(maxWidth: .infinity)
+                  .padding(.vertical, 16)
+              }
+            }
+            .padding(16)
+
+            ScrollView(.horizontal) {
+              LazyHStack(spacing: 12) {
+                ForEach(1...10, id: \.self) { idx in
+                  VStack(alignment: .leading, spacing: 4) {
+                    Text("Card \(idx)")
+                    Text("Horizontal item")
+                  }
+                  .padding(14)
+                  .frame(width: 130, alignment: .leading)
+                }
+              }
+              .padding(16)
+            }
+
+            ScrollView(.vertical) {
+              LazyVStack(alignment: .leading, spacing: 6) {
+                ForEach(1...30, id: \.self) { row in
+                  Text("Row #\(row)").padding(.vertical, 8)
+                }
+              }
+              .padding(16)
+            }
+            .frame(height: 220)
+          }
+        }
+      }
+    }
+
+    // 1. Default backend (supportsNativeVirtualGrid == true): virtualized LazyVGrid,
+    //    horizontal LazyHStack, and bounded vertical LazyVStack all have proper non-zero bounds.
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(GalleryCardFixture()))
+    renderer.resize(to: Size(width: 800, height: 700))
+    renderer.mount()
+
+    let vLists = backend.liveNodes.filter { $0.value.kind == .virtualList }
+    XCTAssertEqual(vLists.count, 3)
+
+    // LazyVGrid virtualList (count == 8) must NOT collapse to height 0 inside outer ScrollView.
+    let gridVL = try XCTUnwrap(vLists.first { $0.value.props.virtualListCount == 8 })
+    let gridFrame = try XCTUnwrap(backend.nodeFrames[gridVL.key])
+    XCTAssertGreaterThan(gridFrame.height, 80, "Adaptive LazyVGrid must measure non-zero multi-row height")
+
+    // Horizontal ScrollView + LazyHStack (count == 10) must NOT collapse to 32pt padding-only height.
+    let hScroll = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .scrollView && $0.value.props.scrollAxes == .horizontal }
+    )
+    let hScrollFrame = try XCTUnwrap(backend.nodeFrames[hScroll.key])
+    XCTAssertGreaterThan(hScrollFrame.height, 80, "Horizontal ScrollView + LazyHStack must measure card height + padding")
+    let hVL = try XCTUnwrap(vLists.first { $0.value.props.virtualListCount == 10 })
+    let hVLFrame = try XCTUnwrap(backend.nodeFrames[hVL.key])
+    XCTAssertEqual(hVLFrame.minX, 16, accuracy: 0.5)
+    XCTAssertEqual(hVLFrame.minY, 16, accuracy: 0.5)
+    XCTAssertEqual(hVLFrame.width, hScrollFrame.width - 32, accuracy: 1.0)
+    XCTAssertGreaterThan(hVLFrame.height, 48)
+
+    // Bounded vertical ScrollView(.frame(height: 220)) + LazyVStack(30) must clamp VirtualList
+    // strictly inside the 220pt viewport with 16pt padding insets (never expanding past 220pt).
+    let boundedVL = try XCTUnwrap(vLists.first { $0.value.props.virtualListCount == 30 })
+    let boundedFrame = try XCTUnwrap(backend.nodeFrames[boundedVL.key])
+    XCTAssertEqual(boundedFrame.minX, 16, accuracy: 0.5)
+    XCTAssertEqual(boundedFrame.minY, 16, accuracy: 0.5)
+    XCTAssertEqual(boundedFrame.height, 188, accuracy: 1.0)
+
+    // 2. Host with 1D-only VirtualList (`supportsNativeVirtualGrid == false`):
+    //    LazyVGrid lowers directly via LayoutEngine's 2D GridLayout into multi-column tiles.
+    let oneDBackend = FakeNativeBackend()
+    let oneDRenderer = NativeRenderer(
+      backend: oneDBackend,
+      root: AnyView(GalleryCardFixture().environment(\.supportsNativeVirtualGrid, false))
+    )
+    oneDRenderer.resize(to: Size(width: 800, height: 700))
+    oneDRenderer.mount()
+
+    let tile0 = try XCTUnwrap(oneDBackend.liveNodes.first { $0.value.props.text == "Tile 0" }?.key)
+    let tile1 = try XCTUnwrap(oneDBackend.liveNodes.first { $0.value.props.text == "Tile 1" }?.key)
+    let tile0Frame = try XCTUnwrap(absoluteFrame(of: tile0, in: oneDBackend))
+    let tile1Frame = try XCTUnwrap(absoluteFrame(of: tile1, in: oneDBackend))
+    XCTAssertEqual(tile0Frame.minY, tile1Frame.minY, accuracy: 0.5, "Tile 0 and Tile 1 must share row 0 in 2D LazyVGrid")
+    XCTAssertGreaterThan(tile1Frame.minX, tile0Frame.maxX, "Tile 1 must sit to the right of Tile 0")
+  }
+
+  @MainActor
+  func testSelectableListRowsIncludePaddingInEngineLayoutFrames() async throws {
+    StateRegistry.shared.reset()
+
+    struct SidebarFixture: View {
+      @State var selection: String? = "buttons"
+      var body: some View {
+        List(selection: $selection) {
+          Section("Controls") {
+            HStack(spacing: 8) {
+              Color.blue.frame(width: 24, height: 24)
+              Text("Button")
+            }
+            .tag("buttons")
+            HStack(spacing: 8) {
+              Color.green.frame(width: 24, height: 24)
+              Text("Toggle")
+            }
+            .tag("toggles")
+          }
+        }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(SidebarFixture()))
+    renderer.resize(to: Size(width: 232, height: 400))
+    renderer.mount()
+
+    let rowButtons = backend.liveNodes
+      .filter { $0.value.kind == .button }
+      .compactMap { id, _ -> (NativeNodeID, Rect)? in
+        guard let f = absoluteFrame(of: id, in: backend) else { return nil }
+        return (id, f)
+      }
+      .sorted { $0.1.minY < $1.1.minY }
+
+    XCTAssertEqual(rowButtons.count, 2)
+    // 24pt icon + 5pt top + 5pt bottom padding = 34pt row height (not 24pt unpadded).
+    XCTAssertEqual(rowButtons[0].1.height, 34, accuracy: 0.5)
+    XCTAssertEqual(rowButtons[1].1.height, 34, accuracy: 0.5)
+    // Pitch = 34pt height + 2pt list spacing = 36pt.
+    XCTAssertEqual(rowButtons[1].1.minY - rowButtons[0].1.minY, 36, accuracy: 0.5)
+
+    // Leading icon inside row 0 is inset by 8pt leading and 5pt top padding.
+    let row0Kids = backend.childrenByParent[rowButtons[0].0] ?? []
+    let blueBadgeID = try XCTUnwrap(
+      row0Kids.first { backend.liveNodes[$0]?.props.background == Color.blue }
+    )
+    let badgeLocal = try XCTUnwrap(backend.nodeFrames[blueBadgeID])
+    XCTAssertEqual(badgeLocal.minX, 8, accuracy: 0.5)
+    XCTAssertEqual(badgeLocal.minY, 5, accuracy: 0.5)
+  }
+
+  @MainActor
+  func testRawPointerHitTestingRespectsScrollOffsetAndVirtualListSlots() async throws {
+    StateRegistry.shared.reset()
+
+    var tappedScrolledItems: [Int] = []
+    struct ScrolledButtonsView: View {
+      let onTap: (Int) -> Void
+      var body: some View {
+        ScrollView(.vertical) {
+          VStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<10, id: \.self) { idx in
+              Button(action: { onTap(idx) }) {
+                Text("Item \(idx)")
+                  .frame(width: 200, height: 40, alignment: .leading)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+        .frame(width: 200, height: 120)
+      }
+    }
+
+    let scrollBackend = FakeNativeBackend()
+    let scrollRenderer = NativeRenderer(
+      backend: scrollBackend,
+      root: AnyView(ScrolledButtonsView { tappedScrolledItems.append($0) })
+    )
+    scrollRenderer.resize(to: Size(width: 200, height: 120))
+    scrollRenderer.mount()
+
+    let scrollID = try XCTUnwrap(scrollBackend.liveNodes.first { $0.value.kind == .scrollView }?.key)
+    // Before scrolling, y=20 hits Item 0.
+    scrollRenderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 50, y: 20), timestamp: 1.0))
+    scrollRenderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 50, y: 20), timestamp: 1.05))
+    XCTAssertEqual(tappedScrolledItems, [0])
+
+    // Scroll down by 120pt -> Item 3 now occupies y=0..40 in viewport coordinates.
+    scrollRenderer.dispatchScrollGeometry(
+      scrollID,
+      offset: Point(x: 0, y: 120),
+      contentSize: Size(width: 200, height: 400),
+      containerSize: Size(width: 200, height: 120)
+    )
+    scrollRenderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 50, y: 20), timestamp: 2.0))
+    scrollRenderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 50, y: 20), timestamp: 2.05))
+    XCTAssertEqual(tappedScrolledItems, [0, 3])
+
+    // VirtualList raw pointer hit-testing across bound slots.
+    var tappedVirtualRows: [Int] = []
+    struct VirtualTapListView: View {
+      let onTap: (Int) -> Void
+      var body: some View {
+        ScrollView(.vertical) {
+          LazyVStack(alignment: .leading, spacing: 4) {
+            ForEach(0..<10, id: \.self) { idx in
+              Button(action: { onTap(idx) }) {
+                Text("Virtual \(idx)")
+                  .frame(width: 200, height: 36, alignment: .leading)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+        .frame(width: 200, height: 160)
+      }
+    }
+
+    let vlBackend = FakeNativeBackend()
+    let vlRenderer = NativeRenderer(
+      backend: vlBackend,
+      root: AnyView(VirtualTapListView { tappedVirtualRows.append($0) })
+    )
+    vlRenderer.resize(to: Size(width: 200, height: 160))
+    vlRenderer.mount()
+
+    let listID = try XCTUnwrap(vlBackend.liveNodes.first { $0.value.kind == .virtualList }?.key)
+    XCTAssertNotNil(vlBackend.simulateBindRow(listID: listID, slotID: 1, rowIndex: 0))
+    XCTAssertNotNil(vlBackend.simulateBindRow(listID: listID, slotID: 2, rowIndex: 1))
+    XCTAssertNotNil(vlBackend.simulateBindRow(listID: listID, slotID: 3, rowIndex: 2))
+
+    // Row 0 is y=0..36, spacing=4, Row 1 is y=40..76, Row 2 is y=80..116.
+    vlRenderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 40, y: 55), timestamp: 3.0))
+    vlRenderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 40, y: 55), timestamp: 3.05))
+    XCTAssertEqual(tappedVirtualRows, [1])
+
+    // Scroll VirtualList by 40pt -> Row 2 now sits at y=40..76.
+    vlRenderer.dispatchScrollGeometry(
+      listID,
+      offset: Point(x: 0, y: 40),
+      contentSize: Size(width: 200, height: 396),
+      containerSize: Size(width: 200, height: 160)
+    )
+    vlRenderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 40, y: 55), timestamp: 4.0))
+    vlRenderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 40, y: 55), timestamp: 4.05))
+    XCTAssertEqual(tappedVirtualRows, [1, 2])
+  }
 }

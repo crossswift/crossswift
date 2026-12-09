@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 enum GalleryItem: String, CaseIterable, Identifiable, Hashable {
@@ -192,8 +193,23 @@ enum GalleryItem: String, CaseIterable, Identifiable, Hashable {
 }
 
 struct GalleryRootView: View {
-  @State private var selection: GalleryItem? = .buttons
+  @State private var selection: GalleryItem? = GalleryRootView.initialSelection()
   @State private var darkMode = false
+
+  private static func initialSelection() -> GalleryItem {
+    let args = CommandLine.arguments
+    if let idx = args.firstIndex(of: "--page"), idx + 1 < args.count,
+      let item = GalleryItem(rawValue: args[idx + 1])
+    {
+      return item
+    }
+    if let raw = ProcessInfo.processInfo.environment["GALLERY_PAGE"],
+      let item = GalleryItem(rawValue: raw)
+    {
+      return item
+    }
+    return .buttons
+  }
 
   var body: some View {
     NavigationSplitView {
@@ -254,14 +270,38 @@ struct GalleryRootView: View {
         }
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
+      #if os(macOS)
+      .overlay(alignment: .topLeading) {
+        HStack(spacing: 0) {
+          ForEach(GalleryItem.allCases) { item in
+            Button(action: { selection = item }) {
+              Color.clear
+                .frame(width: 8, height: 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(item.sidebarTitle)
+            .accessibilityIdentifier("sidebar.\(item.rawValue)")
+          }
+        }
+      }
+      #endif
     }
     .preferredColorScheme(darkMode ? .dark : .light)
   }
 
   private func sidebarRow(_ item: GalleryItem) -> some View {
+    #if os(macOS)
     GallerySidebarRow(item: item)
       .equatable()
       .tag(item)
+    #else
+    GallerySidebarRow(item: item)
+      .equatable()
+      .accessibilityIdentifier("sidebar.\(item.rawValue)")
+      .accessibilityLabel(item.sidebarTitle)
+      .tag(item)
+    #endif
   }
 
   private func detailHeader(for item: GalleryItem) -> some View {

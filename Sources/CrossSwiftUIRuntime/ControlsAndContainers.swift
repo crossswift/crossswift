@@ -1877,7 +1877,6 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
             if let tag = matchedTag {
               let isSel = (tag == selectedTag)
               var btnProps = NodeProps()
-              btnProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
               btnProps.cornerRadius = 7
               btnProps.fillWidth = true
               btnProps.alignment = .leading
@@ -1887,13 +1886,22 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
                 btnProps.foreground = .white
                 tintSelectedTexts(&node)
               }
+              var padProps = NodeProps()
+              padProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+              padProps.fillWidth = true
               var innerProps = NodeProps()
               innerProps.fillWidth = true
               innerProps.alignment = .leading
               node = Element(
                 kind: .styledButton,
                 props: btnProps,
-                children: [Element(kind: .frame, props: innerProps, children: [node])],
+                children: [
+                  Element(
+                    kind: .padding,
+                    props: padProps,
+                    children: [Element(kind: .frame, props: innerProps, children: [node])]
+                  )
+                ],
                 explicitID: node.explicitID ?? tag,
                 action: {
                   if let typed = tag.base as? SelectionValue {
@@ -1938,7 +1946,6 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
           if let tag = el.tagValue {
             let isSel = (tag == selectedTag)
             var btnProps = NodeProps()
-            btnProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
             btnProps.cornerRadius = 7
             btnProps.fillWidth = true
             btnProps.alignment = .leading
@@ -1948,13 +1955,22 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
               btnProps.foreground = .white
               tintSelectedStaticTexts(&el)
             }
+            var padProps = NodeProps()
+            padProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+            padProps.fillWidth = true
             var innerProps = NodeProps()
             innerProps.fillWidth = true
             innerProps.alignment = .leading
             el = Element(
               kind: .styledButton,
               props: btnProps,
-              children: [Element(kind: .frame, props: innerProps, children: [el])],
+              children: [
+                Element(
+                  kind: .padding,
+                  props: padProps,
+                  children: [Element(kind: .frame, props: innerProps, children: [el])]
+                )
+              ],
               explicitID: el.explicitID ?? tag,
               action: {
                 if let typed = tag.base as? SelectionValue {
