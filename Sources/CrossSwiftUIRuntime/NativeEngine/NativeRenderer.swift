@@ -33,7 +33,23 @@ public final class NativeRenderer {
   private var previousNormalized: Element?
   private var previousResolved: Element?
   private var previousResolvedScheme: ColorScheme?
+  private var previousLaidOut: Element?
+  private var layoutRenderPass = 0
+  private var layoutEngine = LayoutEngine()
   private let coalesceCache = NativeNodeCoalescer.CoalesceCache()
+
+  /// When true, ``LayoutEngine`` (using `backend.leafMeasurer`) acts as the sole
+  /// layout authority, emitting parent-local `batchSetFrames` deltas and explicit
+  /// `setScrollContentSize` updates without relying on native flow containers.
+  public var usesEngineLayout: Bool = false {
+    didSet {
+      if oldValue != usesEngineLayout {
+        coalesceCache.removeAll()
+        previousLaidOut = nil
+        layoutEngine.invalidateMeasurements()
+      }
+    }
+  }
 
   public private(set) var lastStats = NativeRenderStats()
   /// Optional performance collector; incurs no measurement work when `nil`.
@@ -45,12 +61,37 @@ public final class NativeRenderer {
   public func firstNodeID(of kind: NativeNodeKind) -> NativeNodeID? {
     session.firstNodeID(of: kind)
   }
+  /// Returns the latest parent-local frame committed for `id` when engine layout is active.
+  public func frame(for id: NativeNodeID) -> Rect? {
+    session.node(for: id)?.frame
+  }
 
-  public init(backend: any NativeNodeBackend, root: AnyView) {
+  public init(
+    backend: any NativeNodeBackend,
+    root: AnyView,
+    usesEngineLayout: Bool = false
+  ) {
     self.backend = backend
     self.root = root
+    self.usesEngineLayout = usesEngineLayout
     self.session.coalesceCache = coalesceCache
     attach()
+  }
+
+  private func syncLeafMeasurer() {
+    let hostMeasurer = backend.leafMeasurer
+    if layoutEngine.leafMeasurer !== hostMeasurer {
+      layoutEngine.leafMeasurer = hostMeasurer
+    }
+  }
+
+  /// Clears leaf measurement caches (e.g. on system font scale, DPI, or theme change)
+  /// and schedules a single re-layout pass.
+  public func invalidateMeasurements() {
+    layoutEngine.invalidateMeasurements()
+    coalesceCache.removeAll()
+    previousLaidOut = nil
+    setNeedsRender()
   }
 
   deinit {
@@ -170,6 +211,8 @@ public final class NativeRenderer {
     previousNormalized = nil
     previousResolved = nil
     previousResolvedScheme = nil
+    previousLaidOut = nil
+    layoutEngine.invalidateMeasurements()
     coalesceCache.removeAll()
     session.reset()
     StateRegistry.shared.removeObserver(rootPath)
@@ -186,6 +229,7 @@ public final class NativeRenderer {
     previousNormalized = nil
     previousResolved = nil
     previousResolvedScheme = nil
+    previousLaidOut = nil
     coalesceCache.removeAll()
     setNeedsRender()
   }
@@ -393,7 +437,12 @@ public final class NativeRenderer {
 
   @discardableResult
   public func bindVirtualRow(listID: NativeNodeID, slotID: UInt64, rowIndex: Int) -> NativeNodeID? {
+    if usesEngineLayout {
+      syncLeafMeasurer()
+    }
     var mutations: [NativeMutation] = []
+    var frameUpdates: [(NativeNodeID, Rect)] = []
+    var scrollContentSizes: [(NativeNodeID, Size)] = []
     var stats = NativeRenderStats()
     let boundID = session.bindVirtualRow(
       listID: listID,
@@ -401,13 +450,25 @@ public final class NativeRenderer {
       rowIndex: rowIndex,
       rootPath: rootPath,
       into: &mutations,
+      frameUpdates: &frameUpdates,
+      scrollContentSizes: &scrollContentSizes,
+      engineLayout: usesEngineLayout ? layoutEngine : nil,
       stats: &stats
     )
-    if !mutations.isEmpty {
+    if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty {
       let commitStart = Date.timeIntervalSinceReferenceDate
-      backend.apply(mutations)
+      if !mutations.isEmpty {
+        backend.apply(mutations)
+      }
+      if !frameUpdates.isEmpty {
+        backend.batchSetFrames(frameUpdates)
+      }
+      for (scrollID, contentSize) in scrollContentSizes {
+        backend.setScrollContentSize(scrollID, size: contentSize)
+      }
       stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
       stats.mutationsCount = mutations.count
+      stats.frameUpdatesCount = frameUpdates.count
     }
     lastStats = stats
     return boundID
@@ -476,7 +537,12 @@ public final class NativeRenderer {
       let pending = dirtySlots
       dirtySlots.removeAll(keepingCapacity: true)
       isRendering = true
+      if usesEngineLayout {
+        syncLeafMeasurer()
+      }
       var mutations: [NativeMutation] = []
+      var frameUpdates: [(NativeNodeID, Rect)] = []
+      var scrollContentSizes: [(NativeNodeID, Size)] = []
       var stats = NativeRenderStats()
       for item in pending {
         _ = session.rebindVirtualSlot(
@@ -484,14 +550,26 @@ public final class NativeRenderer {
           slotID: item.slotID,
           rootPath: rootPath,
           into: &mutations,
+          frameUpdates: &frameUpdates,
+          scrollContentSizes: &scrollContentSizes,
+          engineLayout: usesEngineLayout ? layoutEngine : nil,
           stats: &stats
         )
       }
-      if !mutations.isEmpty {
+      if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty {
         let commitStart = Date.timeIntervalSinceReferenceDate
-        backend.apply(mutations)
+        if !mutations.isEmpty {
+          backend.apply(mutations)
+        }
+        if !frameUpdates.isEmpty {
+          backend.batchSetFrames(frameUpdates)
+        }
+        for (scrollID, contentSize) in scrollContentSizes {
+          backend.setScrollContentSize(scrollID, size: contentSize)
+        }
         stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
         stats.mutationsCount = mutations.count
+        stats.frameUpdatesCount = frameUpdates.count
       }
       lastStats = stats
       perfMonitor?.record(nativeStats: stats)
@@ -514,6 +592,8 @@ public final class NativeRenderer {
 
       var stats = NativeRenderStats()
       var mutations: [NativeMutation] = []
+      var frameUpdates: [(NativeNodeID, Rect)] = []
+      var scrollContentSizes: [(NativeNodeID, Size)] = []
 
       let savedEnv = EnvironmentValues.current
       var env = backend.environment
@@ -532,26 +612,67 @@ public final class NativeRenderer {
       let coalesceStart = Date.timeIntervalSinceReferenceDate
       raw = normalize(raw, previous: previousNormalized)
       previousNormalized = raw
-      let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousResolved : nil
-      resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
-      previousResolved = raw
-      previousResolvedScheme = env.colorScheme
-      if markHasPreferences(&raw) {
-        _ = resolvePreferences(raw)
+
+      let coalescedResult: NativeNodeCoalescer.CoalesceResult
+      if usesEngineLayout {
+        syncLeafMeasurer()
+        let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousLaidOut : nil
+        resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
+        let targetViewport: Size
+        if let vp = viewportSize {
+          targetViewport = vp
+        } else {
+          let natural = layoutEngine.measure(raw, .unspecified)
+          targetViewport = Size(
+            width: natural.width > 0 ? natural.width : 800,
+            height: natural.height > 0 ? natural.height : 600
+          )
+        }
+        layoutRenderPass += 1
+        _ = layoutEngine.layout(
+          root: &raw,
+          in: targetViewport,
+          safeAreaInsets: env.safeAreaInsets,
+          animator: nil,
+          evaluations: evaluations,
+          previous: previousLaidOut,
+          renderPass: layoutRenderPass,
+          now: Date.timeIntervalSinceReferenceDate
+        )
+        previousLaidOut = raw
+        previousResolved = raw
+        previousResolvedScheme = env.colorScheme
+        if markHasPreferences(&raw) {
+          _ = resolvePreferences(raw)
+        }
+        let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
+        coalescedResult = NativeNodeCoalescer.coalesceEngineLayoutRoot(
+          raw,
+          colorScheme: rootScheme,
+          usesNativeMenuPicker: env.usesNativeMenuPicker
+        )
+      } else {
+        let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousResolved : nil
+        resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
+        previousResolved = raw
+        previousResolvedScheme = env.colorScheme
+        if markHasPreferences(&raw) {
+          _ = resolvePreferences(raw)
+        }
+        let proposed = viewportSize.map {
+          NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
+        }
+        let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
+        coalescedResult = NativeNodeCoalescer.coalesceRoot(
+          raw,
+          proposedSize: proposed,
+          colorScheme: rootScheme,
+          measuredGeometrySizes: measuredGeometrySizes,
+          measuredGeometryFrames: measuredGeometryFrames,
+          cache: coalesceCache,
+          usesNativeMenuPicker: env.usesNativeMenuPicker
+        )
       }
-      let proposed = viewportSize.map {
-        NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
-      }
-      let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
-      let coalescedResult = NativeNodeCoalescer.coalesceRoot(
-        raw,
-        proposedSize: proposed,
-        colorScheme: rootScheme,
-        measuredGeometrySizes: measuredGeometrySizes,
-        measuredGeometryFrames: measuredGeometryFrames,
-        cache: coalesceCache,
-        usesNativeMenuPicker: env.usesNativeMenuPicker
-      )
       LifecycleRegistry.shared.activeRoot = savedActiveRoot
       StateRegistry.shared.withCommittedLiveSet(root: rootPath) {
         LifecycleRegistry.shared.commit(root: rootPath)
@@ -567,6 +688,9 @@ public final class NativeRenderer {
         coalesced,
         overlays: coalescedResult.overlays,
         into: &mutations,
+        frameUpdates: &frameUpdates,
+        scrollContentSizes: &scrollContentSizes,
+        engineLayout: usesEngineLayout ? layoutEngine : nil,
         stats: &stats
       )
       stats.reconcileMs = (Date.timeIntervalSinceReferenceDate - recStart) * 1000
@@ -577,11 +701,20 @@ public final class NativeRenderer {
         backend.setColorScheme(scheme)
       }
 
-      if !mutations.isEmpty {
+      if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty {
         let commitStart = Date.timeIntervalSinceReferenceDate
-        backend.apply(mutations)
+        if !mutations.isEmpty {
+          backend.apply(mutations)
+        }
+        if !frameUpdates.isEmpty {
+          backend.batchSetFrames(frameUpdates)
+        }
+        for (scrollID, contentSize) in scrollContentSizes {
+          backend.setScrollContentSize(scrollID, size: contentSize)
+        }
         stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
         stats.mutationsCount = mutations.count
+        stats.frameUpdatesCount = frameUpdates.count
       }
       for (hostedID, adapter) in session.drainHostedSyncs() {
         backend.syncHostedView(id: hostedID, adapter: adapter)

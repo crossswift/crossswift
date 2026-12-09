@@ -19,6 +19,9 @@ final class NativeTreeSession {
     var geometryKey: AnyHashable?
     var coalescedToken: UInt64
     var containsVirtualList: Bool
+    var frame: Rect = .zero
+    var hasCommittedFrame: Bool = false
+    var scrollContentSize: Size? = nil
 
     init(
       id: NativeNodeID,
@@ -169,12 +172,26 @@ final class NativeTreeSession {
     pendingScrollTargets.removeAll()
   }
 
+  private static func framesDiffer(_ a: Rect, _ b: Rect) -> Bool {
+    abs(a.origin.x - b.origin.x) > 1e-3
+      || abs(a.origin.y - b.origin.y) > 1e-3
+      || abs(a.size.width - b.size.width) > 1e-3
+      || abs(a.size.height - b.size.height) > 1e-3
+  }
+
+  private static func sizesDiffer(_ a: Size, _ b: Size) -> Bool {
+    abs(a.width - b.width) > 1e-3 || abs(a.height - b.height) > 1e-3
+  }
+
   /// Reconciles a newly coalesced root tree and hoisted overlays against the
   /// persistent arena, emitting only minimal structural and property-delta mutations.
   func commitRoot(
     _ next: CoalescedNativeNode,
     overlays: [CoalescedNativeNode] = [],
     into mutations: inout [NativeMutation],
+    frameUpdates: inout [(NativeNodeID, Rect)],
+    scrollContentSizes: inout [(NativeNodeID, Size)],
+    engineLayout: LayoutEngine? = nil,
     stats: inout NativeRenderStats
   ) {
     anchorNodeIDs.removeAll(keepingCapacity: true)
@@ -188,6 +205,8 @@ final class NativeTreeSession {
       index: 0,
       reuseRootByKind: false,
       into: &mutations,
+      frameUpdates: &frameUpdates,
+      scrollContentSizes: &scrollContentSizes,
       stats: &stats
     )
     if oldRootID != newRootID {
@@ -221,6 +240,8 @@ final class NativeTreeSession {
             index: index,
             reuseRootByKind: false,
             into: &mutations,
+            frameUpdates: &frameUpdates,
+            scrollContentSizes: &scrollContentSizes,
             stats: &stats
           )
         },
@@ -230,6 +251,8 @@ final class NativeTreeSession {
             parent: nil,
             index: index,
             into: &mutations,
+            frameUpdates: &frameUpdates,
+            scrollContentSizes: &scrollContentSizes,
             stats: &stats
           )
           mutations.append(.insert(id: mountedID, parent: nil, index: index))
@@ -240,7 +263,14 @@ final class NativeTreeSession {
 
     // Rebind only currently visible bound virtual-list slots whose data source updated.
     if !virtualSlots.isEmpty {
-      rebindActiveSlotsIfNeeded(under: newRootID, into: &mutations, stats: &stats)
+      rebindActiveSlotsIfNeeded(
+        under: newRootID,
+        into: &mutations,
+        frameUpdates: &frameUpdates,
+        scrollContentSizes: &scrollContentSizes,
+        engineLayout: engineLayout,
+        stats: &stats
+      )
     }
 
     // Process programmatic `ScrollViewReader.scrollTo(...)` requests.
@@ -296,6 +326,9 @@ final class NativeTreeSession {
     rowIndex: Int,
     rootPath: ViewPath,
     into mutations: inout [NativeMutation],
+    frameUpdates: inout [(NativeNodeID, Rect)],
+    scrollContentSizes: inout [(NativeNodeID, Size)],
+    engineLayout: LayoutEngine? = nil,
     stats: inout NativeRenderStats
   ) -> NativeNodeID? {
     guard let listNode = nodes[listID],
@@ -354,17 +387,63 @@ final class NativeTreeSession {
     raw = normalize(raw)
     let rowScheme = source.capturedEnvironment.colorScheme
     resolveEnvironment(&raw, colorScheme: rowScheme)
-    let rowCtx = NativeNodeCoalescer.Context(
-      cache: coalesceCache,
-      usesNativeMenuPicker: source.capturedEnvironment.usesNativeMenuPicker
-    )
-    var coalesced = NativeNodeCoalescer.coalesce(
-      raw,
-      siblingIndex: 0,
-      colorScheme: rowScheme,
-      context: rowCtx
-    )
-    NativeNodeCoalescer.normalizeRelativeOpacity(&coalesced)
+    let coalesced: CoalescedNativeNode
+    if let layoutEngine = engineLayout {
+      let viewportW = listNode.frame.width
+      let viewportH = listNode.frame.height
+      let slotSize: Size
+      if source.axis == .vertical {
+        let rowW: Double?
+        if source.gridLanes > 1 && viewportW > 0 {
+          rowW = max(
+            0,
+            (viewportW - Double(source.gridLanes - 1) * source.spacing) / Double(source.gridLanes)
+          )
+        } else if viewportW > 0 {
+          rowW = viewportW
+        } else {
+          rowW = nil
+        }
+        let proposal = ProposedViewSize(width: rowW.map { CGFloat($0) }, height: nil)
+        let measured = layoutEngine.measure(raw, proposal)
+        slotSize = Size(width: rowW ?? measured.width, height: measured.height)
+      } else {
+        let rowH: Double?
+        if source.gridLanes > 1 && viewportH > 0 {
+          rowH = max(
+            0,
+            (viewportH - Double(source.gridLanes - 1) * source.spacing) / Double(source.gridLanes)
+          )
+        } else if viewportH > 0 {
+          rowH = viewportH
+        } else {
+          rowH = nil
+        }
+        let proposal = ProposedViewSize(width: nil, height: rowH.map { CGFloat($0) })
+        let measured = layoutEngine.measure(raw, proposal)
+        slotSize = Size(width: measured.width, height: rowH ?? measured.height)
+      }
+      layoutEngine.layout(root: &raw, in: slotSize)
+      coalesced = NativeNodeCoalescer.coalesceEngineLayoutVirtualRow(
+        raw,
+        slotSize: slotSize,
+        colorScheme: rowScheme,
+        usesNativeMenuPicker: source.capturedEnvironment.usesNativeMenuPicker
+      )
+    } else {
+      let rowCtx = NativeNodeCoalescer.Context(
+        cache: coalesceCache,
+        usesNativeMenuPicker: source.capturedEnvironment.usesNativeMenuPicker
+      )
+      var legacy = NativeNodeCoalescer.coalesce(
+        raw,
+        siblingIndex: 0,
+        colorScheme: rowScheme,
+        context: rowCtx
+      )
+      NativeNodeCoalescer.normalizeRelativeOpacity(&legacy)
+      coalesced = legacy
+    }
     stats.coalesceMs += (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
     let recStart = Date.timeIntervalSinceReferenceDate
@@ -379,6 +458,8 @@ final class NativeTreeSession {
       index: 0,
       reuseRootByKind: true,
       into: &mutations,
+      frameUpdates: &frameUpdates,
+      scrollContentSizes: &scrollContentSizes,
       stats: &stats
     )
     stats.reconcileMs += (Date.timeIntervalSinceReferenceDate - recStart) * 1000
@@ -399,6 +480,9 @@ final class NativeTreeSession {
     slotID: UInt64,
     rootPath: ViewPath,
     into mutations: inout [NativeMutation],
+    frameUpdates: inout [(NativeNodeID, Rect)],
+    scrollContentSizes: inout [(NativeNodeID, Size)],
+    engineLayout: LayoutEngine? = nil,
     stats: inout NativeRenderStats
   ) -> NativeNodeID? {
     guard let slot = virtualSlots[listID]?[slotID],
@@ -412,6 +496,9 @@ final class NativeTreeSession {
       rowIndex: rowIndex,
       rootPath: rootPath,
       into: &mutations,
+      frameUpdates: &frameUpdates,
+      scrollContentSizes: &scrollContentSizes,
+      engineLayout: engineLayout,
       stats: &stats
     )
   }
@@ -455,6 +542,9 @@ final class NativeTreeSession {
   private func rebindActiveSlotsIfNeeded(
     under nodeID: NativeNodeID,
     into mutations: inout [NativeMutation],
+    frameUpdates: inout [(NativeNodeID, Rect)],
+    scrollContentSizes: inout [(NativeNodeID, Size)],
+    engineLayout: LayoutEngine?,
     stats: inout NativeRenderStats
   ) {
     guard let node = nodes[nodeID], node.containsVirtualList else { return }
@@ -469,13 +559,23 @@ final class NativeTreeSession {
           rowIndex: rowIndex,
           rootPath: ViewPath(),
           into: &mutations,
+          frameUpdates: &frameUpdates,
+          scrollContentSizes: &scrollContentSizes,
+          engineLayout: engineLayout,
           stats: &stats
         )
       }
       return
     }
     for childID in node.children {
-      rebindActiveSlotsIfNeeded(under: childID, into: &mutations, stats: &stats)
+      rebindActiveSlotsIfNeeded(
+        under: childID,
+        into: &mutations,
+        frameUpdates: &frameUpdates,
+        scrollContentSizes: &scrollContentSizes,
+        engineLayout: engineLayout,
+        stats: &stats
+      )
     }
   }
 
@@ -484,6 +584,8 @@ final class NativeTreeSession {
     parent: NativeNodeID?,
     index: Int,
     into mutations: inout [NativeMutation],
+    frameUpdates: inout [(NativeNodeID, Rect)],
+    scrollContentSizes: inout [(NativeNodeID, Size)],
     stats: inout NativeRenderStats
   ) -> NativeNodeID {
     let id = allocateID()
@@ -499,6 +601,15 @@ final class NativeTreeSession {
       coalescedToken: node.cacheToken,
       containsVirtualList: node.subtreeFlags.contains(.hasVirtualList)
     )
+    if let frame = node.frame {
+      mounted.frame = frame
+      mounted.hasCommittedFrame = true
+      frameUpdates.append((id, frame))
+    }
+    if let contentSize = node.scrollContentSize {
+      mounted.scrollContentSize = contentSize
+      scrollContentSizes.append((id, contentSize))
+    }
     nodes[id] = mounted
     if let token = node.anchorToken {
       anchorNodeIDs[token] = id
@@ -522,6 +633,8 @@ final class NativeTreeSession {
           parent: id,
           index: childIndex,
           into: &mutations,
+          frameUpdates: &frameUpdates,
+          scrollContentSizes: &scrollContentSizes,
           stats: &stats
         )
         mounted.children.append(childID)
@@ -577,10 +690,20 @@ final class NativeTreeSession {
     index: Int,
     reuseRootByKind: Bool,
     into mutations: inout [NativeMutation],
+    frameUpdates: inout [(NativeNodeID, Rect)],
+    scrollContentSizes: inout [(NativeNodeID, Size)],
     stats: inout NativeRenderStats
   ) -> NativeNodeID {
     guard let oldID, let old = nodes[oldID] else {
-      return mountNewSubtree(new, parent: parent, index: index, into: &mutations, stats: &stats)
+      return mountNewSubtree(
+        new,
+        parent: parent,
+        index: index,
+        into: &mutations,
+        frameUpdates: &frameUpdates,
+        scrollContentSizes: &scrollContentSizes,
+        stats: &stats
+      )
     }
 
     let canReuse =
@@ -588,12 +711,21 @@ final class NativeTreeSession {
       && (reuseRootByKind || old.key == new.key)
     guard canReuse else {
       removeSubtree(oldID, emitRemove: true, into: &mutations, stats: &stats)
-      return mountNewSubtree(new, parent: parent, index: index, into: &mutations, stats: &stats)
+      return mountNewSubtree(
+        new,
+        parent: parent,
+        index: index,
+        into: &mutations,
+        frameUpdates: &frameUpdates,
+        scrollContentSizes: &scrollContentSizes,
+        stats: &stats
+      )
     }
 
     // O(1) clean-subtree skip: identical coalesce cache token guarantees that
     // props, closures, keys, and descendants are bit-for-bit unchanged.
     if !reuseRootByKind,
+      new.frame == nil,
       old.coalescedToken != 0,
       old.coalescedToken == new.cacheToken,
       new.subtreeFlags.isDisjoint(with: [.hasAnchorToken, .hasScrollTarget, .hasHostedView, .hasVirtualList])
@@ -625,12 +757,34 @@ final class NativeTreeSession {
       stats.updatedCount += 1
     }
 
+    if let frame = new.frame {
+      if !old.hasCommittedFrame || Self.framesDiffer(old.frame, frame) {
+        old.frame = frame
+        old.hasCommittedFrame = true
+        frameUpdates.append((oldID, frame))
+      }
+    }
+
+    if let contentSize = new.scrollContentSize {
+      if let prev = old.scrollContentSize {
+        if Self.sizesDiffer(prev, contentSize) {
+          old.scrollContentSize = contentSize
+          scrollContentSizes.append((oldID, contentSize))
+        }
+      } else {
+        old.scrollContentSize = contentSize
+        scrollContentSizes.append((oldID, contentSize))
+      }
+    }
+
     reconcileChildren(
       parentID: oldID,
       oldChildIDs: old.children,
       newChildren: new.children,
       reuseByPosition: reuseRootByKind,
       into: &mutations,
+      frameUpdates: &frameUpdates,
+      scrollContentSizes: &scrollContentSizes,
       stats: &stats
     )
     return oldID
@@ -642,6 +796,8 @@ final class NativeTreeSession {
     newChildren: [CoalescedNativeNode],
     reuseByPosition: Bool,
     into mutations: inout [NativeMutation],
+    frameUpdates: inout [(NativeNodeID, Rect)],
+    scrollContentSizes: inout [(NativeNodeID, Size)],
     stats: inout NativeRenderStats
   ) {
     guard let parent = nodes[parentID] else { return }
@@ -671,6 +827,8 @@ final class NativeTreeSession {
             index: i,
             reuseRootByKind: reuseByPosition,
             into: &mutations,
+            frameUpdates: &frameUpdates,
+            scrollContentSizes: &scrollContentSizes,
             stats: &stats
           )
         }
@@ -703,6 +861,8 @@ final class NativeTreeSession {
           index: index,
           reuseRootByKind: false,
           into: &mutations,
+          frameUpdates: &frameUpdates,
+          scrollContentSizes: &scrollContentSizes,
           stats: &stats
         )
       },
@@ -712,6 +872,8 @@ final class NativeTreeSession {
           parent: parentID,
           index: index,
           into: &mutations,
+          frameUpdates: &frameUpdates,
+          scrollContentSizes: &scrollContentSizes,
           stats: &stats
         )
       }

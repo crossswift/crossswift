@@ -44,6 +44,10 @@ struct CoalescedNativeNode {
   var cacheToken: UInt64 = 0
   var subtreeFlags: NativeSubtreeFlags = []
   var subtreeColorSchemeOverride: ColorScheme? = nil
+  /// Parent-local frame computed by ``LayoutEngine`` when engine layout is enabled.
+  var frame: Rect? = nil
+  /// Explicit content canvas size for `.scrollView` nodes when engine layout is enabled.
+  var scrollContentSize: Size? = nil
 }
 
 /// Latest live Swift closures bound to a retained native node.
@@ -2584,5 +2588,734 @@ enum NativeNodeCoalescer {
   ) -> NativeNodeKey {
     if let explicitID { return .explicit(explicitID) }
     return .structural(kind, index)
+  }
+
+  // MARK: - Engine-Layout Coalescing (Layer 3 -> Layer 2)
+
+  /// Coalesces an `Element` tree already laid out by ``LayoutEngine`` into the
+  /// minimal Layer 2 node model (`.container` / `.scrollView` / `.virtualList`
+  /// plus interactive/graphic leaves), placing every node strictly via parent-local
+  /// `frame` rects and explicit `scrollContentSize` with zero native layout props.
+  static func coalesceEngineLayoutRoot(
+    _ element: Element,
+    colorScheme: ColorScheme = EnvironmentValues.current.colorScheme,
+    usesNativeMenuPicker: Bool = true
+  ) -> CoalesceResult {
+    var hoistedOverlays: [CoalescedNativeNode] = []
+    var root = coalesceEngineRootNode(
+      element,
+      parentOrigin: .zero,
+      colorScheme: colorScheme,
+      usesNativeMenuPicker: usesNativeMenuPicker,
+      hoistedOverlays: &hoistedOverlays
+    )
+    finalizeSubtreeMetadata(&root)
+    normalizeRelativeOpacity(&root)
+    for i in hoistedOverlays.indices {
+      finalizeSubtreeMetadata(&hoistedOverlays[i])
+      normalizeRelativeOpacity(&hoistedOverlays[i])
+    }
+    return CoalesceResult(root: root, overlays: hoistedOverlays)
+  }
+
+  /// Coalesces a single `VirtualList` row laid out by ``LayoutEngine`` into an
+  /// absolute-positioning slot root `.container` of exact `slotSize`.
+  static func coalesceEngineLayoutVirtualRow(
+    _ element: Element,
+    slotSize: Size,
+    colorScheme: ColorScheme = EnvironmentValues.current.colorScheme,
+    usesNativeMenuPicker: Bool = true
+  ) -> CoalescedNativeNode {
+    var hoistedOverlays: [CoalescedNativeNode] = []
+    let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
+    let slotFrame = Rect(origin: .zero, size: slotSize)
+
+    // If the row root is itself a layout container, hoist its chrome/handlers
+    // onto the slot root `.container` directly so the slot stays shallow.
+    if isEngineLayoutContainerKind(element.kind) && element.props.semanticControl == nil {
+      var children: [CoalescedNativeNode] = []
+      collectEngineChildren(
+        of: element,
+        parentOrigin: element.frame.origin,
+        colorScheme: effectiveScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        hoistedOverlays: &hoistedOverlays,
+        into: &children
+      )
+      assignFlattenedKeys(&children)
+      let handlers = extractHandlers(from: element)
+      var props = extractEngineLayoutProps(
+        from: element,
+        kind: .container,
+        frame: slotFrame,
+        colorScheme: effectiveScheme
+      )
+      applyHandlerFlags(handlers, onto: &props)
+      var slotRoot = CoalescedNativeNode(
+        kind: .container,
+        key: .structural(.container, 0),
+        explicitID: nil,
+        props: props,
+        children: children,
+        handlers: handlers,
+        virtualListSource: nil,
+        frame: slotFrame
+      )
+      finalizeSubtreeMetadata(&slotRoot)
+      normalizeRelativeOpacity(&slotRoot)
+      return slotRoot
+    }
+
+    var children: [CoalescedNativeNode] = []
+    emitEngineElement(
+      element,
+      parentOrigin: .zero,
+      colorScheme: effectiveScheme,
+      usesNativeMenuPicker: usesNativeMenuPicker,
+      hoistedOverlays: &hoistedOverlays,
+      into: &children
+    )
+    assignFlattenedKeys(&children)
+    var slotRoot = CoalescedNativeNode(
+      kind: .container,
+      key: .structural(.container, 0),
+      explicitID: nil,
+      props: NativeNodeProps(),
+      children: children,
+      handlers: NativeNodeHandlers(),
+      virtualListSource: nil,
+      frame: slotFrame
+    )
+    finalizeSubtreeMetadata(&slotRoot)
+    normalizeRelativeOpacity(&slotRoot)
+    return slotRoot
+  }
+
+  private static func isEngineLayoutContainerKind(_ kind: ElementKind) -> Bool {
+    switch kind {
+    case .container, .zStack, .grid, .padding, .frame, .layer, .fragment, .customLayout, .geometry:
+      return true
+    default:
+      return false
+    }
+  }
+
+  private static func needsEngineContainerNode(_ element: Element) -> Bool {
+    let p = element.props
+    if p.background != nil || p.borderWidth > 0 || p.cornerRadius > 0 || !p.shadows.isEmpty
+      || p.opacity < 0.9999 || p.clipped || p.isGlassSurface || p.alphaMaskGradient != nil
+      || element.alphaMaskBuilder != nil
+      || p.scaleX != 1 || p.scaleY != 1 || p.rotation != 0
+      || !p.visible || !p.enabled || !p.hitTesting || p.colorSchemeOverride != nil
+    {
+      return true
+    }
+    if element.action != nil || element.highPriorityAction != nil
+      || !element.simultaneousActions.isEmpty
+      || element.tapLocationAction != nil || element.doubleTapAction != nil
+      || element.doubleTapLocationAction != nil || element.hoverAction != nil
+      || element.continuousHoverAction != nil || element.secondaryAction != nil
+      || element.dragAction != nil || element.highPriorityDragAction != nil
+      || !element.simultaneousDragActions.isEmpty || element.longPressAction != nil
+      || element.keyAction != nil || element.submitAction != nil || element.pressedAction != nil
+      || p.focusable || p.focusRequested || p.keyboardShortcut != nil
+      || !p.accessibilityLabel.isEmpty || !p.help.isEmpty
+    {
+      return true
+    }
+    if element.explicitID != nil {
+      return true
+    }
+    return false
+  }
+
+  private static func localFrame(_ rect: Rect, relativeTo parentOrigin: Point) -> Rect {
+    Rect(
+      x: rect.minX - parentOrigin.x,
+      y: rect.minY - parentOrigin.y,
+      width: rect.width,
+      height: rect.height
+    )
+  }
+
+  private static func applyHandlerFlags(
+    _ handlers: NativeNodeHandlers,
+    onto props: inout NativeNodeProps
+  ) {
+    props.hasTapAction = handlers.action != nil
+    props.hasDoubleTapAction = handlers.doubleTapAction != nil
+    props.hasHoverAction = handlers.hoverAction != nil
+    props.hasSecondaryAction = handlers.secondaryAction != nil
+    props.hasDragAction = handlers.dragAction != nil
+    props.hasTextAction = handlers.textAction != nil
+    props.hasBoolAction = handlers.boolAction != nil
+    props.hasDoubleAction = handlers.doubleAction != nil
+    props.hasIntAction = handlers.intAction != nil
+    props.hasScrollGeometryHandler = !handlers.scrollGeometryHandlers.isEmpty
+  }
+
+  private static func assignFlattenedKeys(_ nodes: inout [CoalescedNativeNode]) {
+    for index in nodes.indices {
+      nodes[index].key = makeKey(
+        kind: nodes[index].kind,
+        explicitID: nodes[index].explicitID,
+        index: index
+      )
+    }
+  }
+
+  private static func coalesceEngineRootNode(
+    _ element: Element,
+    parentOrigin: Point,
+    colorScheme: ColorScheme,
+    usesNativeMenuPicker: Bool,
+    hoistedOverlays: inout [CoalescedNativeNode]
+  ) -> CoalescedNativeNode {
+    if isEngineLayoutContainerKind(element.kind) && element.props.semanticControl == nil {
+      let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
+      let frame = localFrame(element.frame, relativeTo: parentOrigin)
+      var children: [CoalescedNativeNode] = []
+      collectEngineChildren(
+        of: element,
+        parentOrigin: element.frame.origin,
+        colorScheme: effectiveScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        hoistedOverlays: &hoistedOverlays,
+        into: &children
+      )
+      assignFlattenedKeys(&children)
+      let handlers = extractHandlers(from: element)
+      var props = extractEngineLayoutProps(
+        from: element,
+        kind: .container,
+        frame: frame,
+        colorScheme: effectiveScheme
+      )
+      applyHandlerFlags(handlers, onto: &props)
+      return CoalescedNativeNode(
+        kind: .container,
+        key: makeKey(kind: .container, explicitID: element.explicitID, index: 0),
+        explicitID: element.explicitID,
+        props: props,
+        children: children,
+        handlers: handlers,
+        virtualListSource: nil,
+        frame: frame
+      )
+    }
+
+    var emitted: [CoalescedNativeNode] = []
+    emitEngineElement(
+      element,
+      parentOrigin: parentOrigin,
+      colorScheme: colorScheme,
+      usesNativeMenuPicker: usesNativeMenuPicker,
+      hoistedOverlays: &hoistedOverlays,
+      into: &emitted
+    )
+    if var first = emitted.first, emitted.count == 1 {
+      first.key = makeKey(kind: first.kind, explicitID: first.explicitID, index: 0)
+      return first
+    }
+    assignFlattenedKeys(&emitted)
+    return CoalescedNativeNode(
+      kind: .container,
+      key: .structural(.container, 0),
+      explicitID: element.explicitID,
+      props: NativeNodeProps(),
+      children: emitted,
+      handlers: NativeNodeHandlers(),
+      virtualListSource: nil,
+      frame: localFrame(element.frame, relativeTo: parentOrigin)
+    )
+  }
+
+  private static func collectEngineChildren(
+    of element: Element,
+    parentOrigin: Point,
+    colorScheme: ColorScheme,
+    usesNativeMenuPicker: Bool,
+    hoistedOverlays: inout [CoalescedNativeNode],
+    into result: inout [CoalescedNativeNode]
+  ) {
+    if element.kind == .layer && element.children.count == 2 {
+      let ordered = element.props.layerBehind
+        ? [element.children[1], element.children[0]]
+        : [element.children[0], element.children[1]]
+      for child in ordered {
+        emitEngineElement(
+          child,
+          parentOrigin: parentOrigin,
+          colorScheme: colorScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          hoistedOverlays: &hoistedOverlays,
+          into: &result
+        )
+      }
+      return
+    }
+
+    if element.kind == .zStack && element.children.count > 1
+      && element.children.contains(where: { $0.props.zIndex != 0 })
+    {
+      let sortedIndices = element.children.indices.sorted { lhs, rhs in
+        let lz = element.children[lhs].props.zIndex
+        let rz = element.children[rhs].props.zIndex
+        return lz == rz ? lhs < rhs : lz < rz
+      }
+      for idx in sortedIndices {
+        emitEngineElement(
+          element.children[idx],
+          parentOrigin: parentOrigin,
+          colorScheme: colorScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          hoistedOverlays: &hoistedOverlays,
+          into: &result
+        )
+      }
+      return
+    }
+
+    for child in element.children {
+      emitEngineElement(
+        child,
+        parentOrigin: parentOrigin,
+        colorScheme: colorScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        hoistedOverlays: &hoistedOverlays,
+        into: &result
+      )
+    }
+  }
+
+  private static func emitEngineElement(
+    _ element: Element,
+    parentOrigin: Point,
+    colorScheme: ColorScheme,
+    usesNativeMenuPicker: Bool,
+    hoistedOverlays: inout [CoalescedNativeNode],
+    into result: inout [CoalescedNativeNode]
+  ) {
+    let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
+
+    if element.kind == .empty {
+      return
+    }
+
+    if element.kind == .spacer && !needsEngineContainerNode(element) {
+      return
+    }
+
+    // Active or inactive `.presentation`: anchor stays in main tree; active panel is hoisted.
+    let bypassNativeMenuPicker =
+      (element.props.semanticControl?.kind == "menu" && !usesNativeMenuPicker)
+    if element.kind == .presentation,
+      (element.props.semanticControl == nil || bypassNativeMenuPicker),
+      !element.children.isEmpty
+    {
+      var anchorEl = element.children[0]
+      if let sec = element.secondaryAction, anchorEl.secondaryAction == nil {
+        anchorEl.secondaryAction = sec
+      }
+      emitEngineElement(
+        anchorEl,
+        parentOrigin: parentOrigin,
+        colorScheme: effectiveScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        hoistedOverlays: &hoistedOverlays,
+        into: &result
+      )
+      if element.children.count >= 2 {
+        let panelEl = element.children[1]
+        var panelNode = coalesceEngineRootNode(
+          panelEl,
+          parentOrigin: .zero,
+          colorScheme: effectiveScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          hoistedOverlays: &hoistedOverlays
+        )
+        panelNode.subtreeFlags.insert(.hasPresentation)
+        hoistedOverlays.append(panelNode)
+      }
+      return
+    }
+
+    // Semantic interactive controls (Toggle, Checkbox, Slider, Progress, native Menu Picker).
+    if let semantic = element.props.semanticControl {
+      let semanticKind: NativeNodeKind?
+      switch semantic.kind {
+      case "switch", "toggle": semanticKind = .toggle
+      case "checkbox": semanticKind = .checkbox
+      case "slider": semanticKind = .slider
+      case "progressLinear", "progress", "progressCircular": semanticKind = .progress
+      case "menu": semanticKind = usesNativeMenuPicker ? .picker : nil
+      default: semanticKind = nil
+      }
+      if let kind = semanticKind {
+        let frame = localFrame(element.frame, relativeTo: parentOrigin)
+        let handlers = extractHandlers(from: element)
+        var props = extractEngineLayoutProps(
+          from: element,
+          kind: kind,
+          frame: frame,
+          colorScheme: effectiveScheme
+        )
+        props.boolValue = semantic.boolValue
+        props.doubleValue = semantic.doubleValue
+        props.minValue = semantic.minValue
+        props.maxValue = semantic.maxValue
+        props.stepValue = semantic.stepValue
+        props.isIndeterminate = semantic.isIndeterminate || semantic.kind == "progressCircular"
+        props.pickerItems = semantic.items
+        props.selectedIndex = semantic.intValue
+        if !semantic.title.isEmpty && props.text.isEmpty {
+          props.text = semantic.title
+        }
+        if let tint = semantic.tint {
+          props.foreground = tint.resolved(in: effectiveScheme)
+        }
+        applyHandlerFlags(handlers, onto: &props)
+        result.append(
+          CoalescedNativeNode(
+            kind: kind,
+            key: .structural(kind, 0),
+            explicitID: element.explicitID,
+            props: props,
+            children: [],
+            handlers: handlers,
+            virtualListSource: nil,
+            frame: frame
+          )
+        )
+        return
+      }
+    }
+
+    // Pure layout containers: flatten when they carry no visual chrome or interaction,
+    // otherwise emit as a plain absolute-positioning `.container`.
+    if isEngineLayoutContainerKind(element.kind) {
+      if !needsEngineContainerNode(element) {
+        let beforeCount = result.count
+        collectEngineChildren(
+          of: element,
+          parentOrigin: parentOrigin,
+          colorScheme: effectiveScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          hoistedOverlays: &hoistedOverlays,
+          into: &result
+        )
+        // Propagate stack spacing onto a single unwrapped `.virtualList` child.
+        if (element.kind == .container(.vertical) || element.kind == .container(.horizontal)),
+          result.count == beforeCount + 1,
+          result[beforeCount].kind == .virtualList,
+          result[beforeCount].props.virtualListSpacing == 0,
+          element.props.spacing != 0
+        {
+          result[beforeCount].props.virtualListSpacing = element.props.spacing
+        }
+        return
+      }
+
+      let frame = localFrame(element.frame, relativeTo: parentOrigin)
+      var children: [CoalescedNativeNode] = []
+      collectEngineChildren(
+        of: element,
+        parentOrigin: element.frame.origin,
+        colorScheme: effectiveScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        hoistedOverlays: &hoistedOverlays,
+        into: &children
+      )
+      assignFlattenedKeys(&children)
+      let handlers = extractHandlers(from: element)
+      var props = extractEngineLayoutProps(
+        from: element,
+        kind: .container,
+        frame: frame,
+        colorScheme: effectiveScheme
+      )
+      applyHandlerFlags(handlers, onto: &props)
+      result.append(
+        CoalescedNativeNode(
+          kind: .container,
+          key: .structural(.container, 0),
+          explicitID: element.explicitID,
+          props: props,
+          children: children,
+          handlers: handlers,
+          virtualListSource: nil,
+          frame: frame
+        )
+      )
+      return
+    }
+
+    // Scroll viewport container: outer frame from LayoutEngine + explicit `scrollContentSize`
+    // + a single absolute-positioning content canvas `.container` (or direct `.virtualList`).
+    if element.kind == .scroll {
+      let frame = localFrame(element.frame, relativeTo: parentOrigin)
+      let insets = element.props.scrollContentInsets
+      let visibleW = max(0, frame.width - insets.leading - insets.trailing)
+      let visibleH = max(0, frame.height - insets.top - insets.bottom)
+      let handlers = extractHandlers(from: element)
+      var props = extractEngineLayoutProps(
+        from: element,
+        kind: .scrollView,
+        frame: frame,
+        colorScheme: effectiveScheme
+      )
+      applyHandlerFlags(handlers, onto: &props)
+
+      var scrollChildren: [CoalescedNativeNode] = []
+      var contentSize = Size(width: frame.width, height: frame.height)
+      if let content = element.children.first {
+        let contentW = content.frame.width
+        let contentH = content.frame.height
+        contentSize = Size(
+          width: contentW + insets.leading + insets.trailing,
+          height: contentH + insets.top + insets.bottom
+        )
+
+        var contentNodes: [CoalescedNativeNode] = []
+        emitEngineElement(
+          content,
+          parentOrigin: content.frame.origin,
+          colorScheme: effectiveScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          hoistedOverlays: &hoistedOverlays,
+          into: &contentNodes
+        )
+
+        if contentNodes.count == 1 && contentNodes[0].kind == .virtualList {
+          var listNode = contentNodes[0]
+          let listW = max(listNode.frame?.width ?? 0, visibleW)
+          let listH = max(listNode.frame?.height ?? 0, visibleH)
+          listNode.frame = Rect(x: insets.leading, y: insets.top, width: listW, height: listH)
+          listNode.key = makeKey(kind: .virtualList, explicitID: listNode.explicitID, index: 0)
+          scrollChildren = [listNode]
+        } else {
+          let canvasFrame = Rect(
+            x: insets.leading,
+            y: insets.top,
+            width: contentW,
+            height: contentH
+          )
+          assignFlattenedKeys(&contentNodes)
+          let canvas = CoalescedNativeNode(
+            kind: .container,
+            key: .structural(.container, 0),
+            explicitID: nil,
+            props: NativeNodeProps(),
+            children: contentNodes,
+            handlers: NativeNodeHandlers(),
+            virtualListSource: nil,
+            frame: canvasFrame
+          )
+          scrollChildren = [canvas]
+        }
+      }
+
+      result.append(
+        CoalescedNativeNode(
+          kind: .scrollView,
+          key: .structural(.scrollView, 0),
+          explicitID: element.explicitID,
+          props: props,
+          children: scrollChildren,
+          handlers: handlers,
+          virtualListSource: nil,
+          scrollTarget: element.scrollTarget,
+          completeScrollTarget: element.completeScrollTarget,
+          frame: frame,
+          scrollContentSize: contentSize
+        )
+      )
+      return
+    }
+
+    // Virtualized list container.
+    if element.kind == .virtualList {
+      let frame = localFrame(element.frame, relativeTo: parentOrigin)
+      let handlers = extractHandlers(from: element)
+      var props = extractEngineLayoutProps(
+        from: element,
+        kind: .virtualList,
+        frame: frame,
+        colorScheme: effectiveScheme
+      )
+      applyHandlerFlags(handlers, onto: &props)
+      result.append(
+        CoalescedNativeNode(
+          kind: .virtualList,
+          key: .structural(.virtualList, 0),
+          explicitID: element.explicitID,
+          props: props,
+          children: [],
+          handlers: handlers,
+          virtualListSource: element.virtualListSource,
+          frame: frame
+        )
+      )
+      return
+    }
+
+    // Styled button wraps its custom label subtree at exact engine-computed coordinates.
+    if element.kind == .styledButton {
+      let frame = localFrame(element.frame, relativeTo: parentOrigin)
+      var children: [CoalescedNativeNode] = []
+      collectEngineChildren(
+        of: element,
+        parentOrigin: element.frame.origin,
+        colorScheme: effectiveScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        hoistedOverlays: &hoistedOverlays,
+        into: &children
+      )
+      assignFlattenedKeys(&children)
+      let handlers = extractHandlers(from: element)
+      var props = extractEngineLayoutProps(
+        from: element,
+        kind: .button,
+        frame: frame,
+        colorScheme: effectiveScheme
+      )
+      props.isStyledButton = true
+      applyHandlerFlags(handlers, onto: &props)
+      result.append(
+        CoalescedNativeNode(
+          kind: .button,
+          key: .structural(.button, 0),
+          explicitID: element.explicitID,
+          props: props,
+          children: children,
+          handlers: handlers,
+          virtualListSource: nil,
+          frame: frame
+        )
+      )
+      return
+    }
+
+    // Concrete interactive / graphic leaves (`.text`, `.button`, `.textField`, `.image`,
+    // `.shape`, `.path`, `.gradient`, `.hostedView`, or styled `.spacer`).
+    let kind: NativeNodeKind = (element.kind == .spacer) ? .container : mapKind(element)
+    let frame = localFrame(element.frame, relativeTo: parentOrigin)
+    let handlers = extractHandlers(from: element)
+    var props = extractEngineLayoutProps(
+      from: element,
+      kind: kind,
+      frame: frame,
+      colorScheme: effectiveScheme
+    )
+    applyHandlerFlags(handlers, onto: &props)
+    result.append(
+      CoalescedNativeNode(
+        kind: kind,
+        key: .structural(kind, 0),
+        explicitID: element.explicitID,
+        props: props,
+        children: [],
+        handlers: handlers,
+        virtualListSource: nil,
+        hostedAdapter: kind == .hostedView ? element.hostedViewAdapter : nil,
+        frame: frame
+      )
+    )
+  }
+
+  /// Extracts strictly visual, content, control, scroll, and interaction properties
+  /// without setting native layout-container props (`fillWidth`, `fillHeight`,
+  /// `nonSizingLayer`, `padding`, `margin`, `spacing`, `flex`, `width`/`height`).
+  private static func extractEngineLayoutProps(
+    from element: Element,
+    kind: NativeNodeKind,
+    frame: Rect,
+    colorScheme: ColorScheme
+  ) -> NativeNodeProps {
+    let ep = element.props
+    var p = NativeNodeProps()
+
+    p.text = ep.renderedText ?? ep.text
+    p.textRuns = ep.textRuns
+    p.placeholder = ep.placeholder
+    p.font = ep.font
+    p.textAlignment = ep.textAlignment
+    p.lineLimit = ep.lineLimit
+    p.lineSpacing = ep.lineSpacing
+    p.tracking = ep.tracking
+    p.underline = ep.underline
+    p.strikethrough = ep.strikethrough
+    p.fixedWidth = ep.fixedWidth
+    p.multiline = ep.multiline
+    p.secure = ep.secure
+    p.plainTextField = ep.plainTextField
+    p.focusRequested = ep.focusRequested
+    p.focusable = ep.focusable
+    p.activatesOnPress = ep.activatesOnPress
+    p.isStyledButton = (element.kind == .styledButton)
+    p.keyboardShortcut = ep.keyboardShortcut
+
+    p.foreground = ep.foreground
+    p.background = ep.background
+    if kind == .shape && p.background == nil && ep.gradient == nil && ep.borderWidth == 0 {
+      p.background = (ep.foreground ?? .primary).resolved(in: colorScheme)
+    }
+    if ep.borderWidth > 0 {
+      p.borderColor = ep.borderColor
+      p.borderWidth = ep.borderWidth
+    }
+    p.cornerRadius = ep.cornerRadius
+    p.opacity = ep.opacity
+    p.visible = ep.visible
+    p.enabled = ep.enabled
+    p.hitTesting = ep.hitTesting
+    p.clipped = ep.clipped
+    if let shadow = ep.shadows.first {
+      p.shadowColor = shadow.color
+      p.shadowRadius = shadow.radius
+      p.shadowOffsetX = shadow.x
+      p.shadowOffsetY = shadow.y
+    }
+    p.colorSchemeOverride = ep.colorSchemeOverride
+    p.isGlassSurface = ep.isGlassSurface
+    if let maskGrad = ep.alphaMaskGradient {
+      p.alphaMaskGradient = maskGrad
+    } else if let builder = element.alphaMaskBuilder {
+      p.alphaMaskGradient = builder(CGRect(x: 0, y: 0, width: frame.width, height: frame.height))
+    }
+
+    p.scaleX = ep.scaleX
+    p.scaleY = ep.scaleY
+    p.rotationDegrees = ep.rotation
+
+    p.scrollAxes = ep.scrollAxes
+    p.showsScrollIndicators = ep.showsScrollIndicators
+    p.scrollContentInsets = ep.scrollContentInsets
+
+    p.imagePath = ep.imagePath
+    p.aspectFit = ep.aspectFit
+    p.gradient = ep.gradient
+    if kind == .path {
+      if !ep.path.commands.isEmpty {
+        p.pathCommands = ep.path.commands
+      } else if let builder = element.pathBuilder {
+        let baseRect = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
+        p.pathCommands = builder(baseRect).commands
+      }
+    }
+
+    p.accessibilityLabel = ep.accessibilityLabel
+    p.tooltip = ep.help
+
+    if kind == .virtualList, let source = element.virtualListSource {
+      p.virtualListCount = source.count
+      p.virtualListAxis = source.axis
+      p.virtualListSpacing = source.spacing
+      p.virtualListGridLanes = source.gridLanes
+      p.virtualListGridMinItemExtent = source.gridMinItemExtent
+      p.virtualListRevision = source.revision
+    }
+
+    return p
   }
 }

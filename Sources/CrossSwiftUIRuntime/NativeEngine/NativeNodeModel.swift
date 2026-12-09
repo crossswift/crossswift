@@ -417,6 +417,7 @@ public struct NativeRenderStats: Equatable, Sendable {
   public var updatedCount: Int = 0
   public var removedCount: Int = 0
   public var reusedSlotBinds: Int = 0
+  public var frameUpdatesCount: Int = 0
 
   public init() {}
 }
@@ -448,6 +449,13 @@ public protocol NativeNodeBackend: AnyObject {
   var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get set }
   var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get set }
   var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get set }
+
+  /// Same-process leaf measurer used by ``LayoutEngine`` when engine layout is enabled.
+  var leafMeasurer: (any LeafMeasurer)? { get }
+  /// Applies a compact batch of parent-local logical frame updates in one layout transaction.
+  func batchSetFrames(_ updates: [(NativeNodeID, Rect)])
+  /// Sets the explicit content canvas size of a native scroll viewport container.
+  func setScrollContentSize(_ scrollID: NativeNodeID, size: Size)
 }
 
 extension NativeNodeBackend {
@@ -484,6 +492,9 @@ extension NativeNodeBackend {
   public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
   public func setColorScheme(_ scheme: ColorScheme?) {}
   public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {}
+  public var leafMeasurer: (any LeafMeasurer)? { nil }
+  public func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) {}
+  public func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) {}
 }
 
 /// Headless retained-native backend for deterministic tests on all platforms.
@@ -495,6 +506,11 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public private(set) var childrenByParent: [NativeNodeID: [NativeNodeID]] = [:]
   public private(set) var rootID: NativeNodeID?
   public private(set) var colorScheme: ColorScheme?
+  public var leafMeasurer: (any LeafMeasurer)? = nil
+  public private(set) var frameBatches: [[(NativeNodeID, Rect)]] = []
+  public private(set) var nodeFrames: [NativeNodeID: Rect] = [:]
+  public private(set) var scrollContentSizes: [NativeNodeID: Size] = [:]
+  public private(set) var scrollContentSizeUpdates: [(NativeNodeID, Size)] = []
 
   public var onTap: ((NativeNodeID) -> Void)?
   public var onLinkTap: ((NativeNodeID, Int) -> Void)?
@@ -516,6 +532,21 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public func resetHistory() {
     batches.removeAll()
     allMutations.removeAll()
+    frameBatches.removeAll()
+    scrollContentSizeUpdates.removeAll()
+  }
+
+  public func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) {
+    guard !updates.isEmpty else { return }
+    frameBatches.append(updates)
+    for (id, rect) in updates {
+      nodeFrames[id] = rect
+    }
+  }
+
+  public func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) {
+    scrollContentSizes[scrollID] = size
+    scrollContentSizeUpdates.append((scrollID, size))
   }
 
   public func setColorScheme(_ scheme: ColorScheme?) {
@@ -555,6 +586,8 @@ public final class FakeNativeBackend: NativeNodeBackend {
             }
           }
           liveNodes.removeValue(forKey: nodeID)
+          nodeFrames.removeValue(forKey: nodeID)
+          scrollContentSizes.removeValue(forKey: nodeID)
         }
         removeSubtree(id)
         for key in Array(childrenByParent.keys) {
