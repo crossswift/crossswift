@@ -765,36 +765,66 @@ private func javaString(_ value: String, in env: SwiftUIJNIEnvironment) -> jstri
   }
 }
 
-private final class TextMeasurer {
-  struct Context {
-    let env: SwiftUIJNIEnvironment
-    let host: jobject
-    let method: jmethodID
-  }
+private struct NativeBridgeNodeWire: Encodable {
+  let id: UInt32
+  let kind: String
+  let x: Double
+  let y: Double
+  let width: Double
+  let height: Double
+  let contentWidth: Double?
+  let contentHeight: Double?
+  let text: String?
+  let placeholder: String?
+  let enabled: Bool
+  let visible: Bool
+  let opacity: Double
+  let foreground: UInt32?
+  let background: UInt32?
+  let borderColor: UInt32?
+  let borderWidth: Double?
+  let cornerRadius: Double?
+  let boolValue: Bool?
+  let doubleValue: Double?
+  let intValue: Int?
+  let items: [String]?
+  let accessibilityLabel: String?
 
-  // JNIEnv and the host reference belong to the current JNI call.
-  var context: Context?
-  var method: jmethodID?
-  private let cache = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 1024)
-
-  func measure(_ text: String, font: Font) -> Size {
-    let key = TextMetricKey(text: text, font: font)
-    if let cached = cache.value(forKey: key) {
-      return cached
-    }
-    guard let context else {
-      return Size(width: Double(text.count) * 8, height: Double(font.size))
-    }
-    let env = context.env
-    let packed = UInt64(bitPattern: swiftui_android_measure_text(
-      env, context.host, context.method, javaString(text, in: env), Double(font.size),
-      javaString(font.family, in: env), Int32(font.weight.value)))
-    let size = Size(
-      width: Double(Float(bitPattern: UInt32(packed >> 32))),
-      height: Double(Float(bitPattern: UInt32(truncatingIfNeeded: packed))))
-    cache.setValue(size, forKey: key)
-    return size
+  init(_ node: NativeBridgeNodeSnapshot) {
+    self.id = node.id.rawValue
+    self.kind = node.kind.description
+    self.x = finiteDouble(node.frame.origin.x)
+    self.y = finiteDouble(node.frame.origin.y)
+    self.width = finiteDouble(node.frame.width)
+    self.height = finiteDouble(node.frame.height)
+    self.contentWidth = node.scrollContentSize.map { finiteDouble($0.width) }
+    self.contentHeight = node.scrollContentSize.map { finiteDouble($0.height) }
+    self.text = node.props.text.isEmpty ? nil : node.props.text
+    self.placeholder = node.props.placeholder.isEmpty ? nil : node.props.placeholder
+    self.enabled = node.props.enabled
+    self.visible = node.props.visible
+    self.opacity = finiteDouble(node.props.opacity, fallback: 1)
+    self.foreground = node.props.foreground.map(encodeARGB)
+    self.background = node.props.background.map(encodeARGB)
+    self.borderColor = node.props.borderColor.map(encodeARGB)
+    self.borderWidth = node.props.borderWidth > 0 ? finiteDouble(node.props.borderWidth) : nil
+    self.cornerRadius = node.props.cornerRadius > 0 ? finiteDouble(node.props.cornerRadius) : nil
+    self.boolValue = node.props.boolValue ? true : nil
+    self.doubleValue = node.props.doubleValue != 0 ? finiteDouble(node.props.doubleValue) : nil
+    self.intValue = node.props.selectedIndex != 0 ? node.props.selectedIndex : nil
+    self.items = node.props.pickerItems.isEmpty ? nil : node.props.pickerItems
+    self.accessibilityLabel = node.props.accessibilityLabel.isEmpty ? nil : node.props.accessibilityLabel
   }
+}
+
+private struct NativeTreeDeltaWireEnvelope: Encodable {
+  let mode: SnapshotDeltaMode
+  let sessionGeneration: UInt64
+  let rootOrder: [UInt32]?
+  let upserts: [NativeBridgeNodeWire]?
+  let childOrders: [String: [UInt32]]?
+  let removes: [UInt32]?
+  let hasActiveAnimations: Bool
 }
 
 /// Owns one Android Activity's renderer. SwiftUIComposeHost takes ownership
@@ -805,7 +835,10 @@ public final class AndroidHost {
   private static var pendingOrientation: Int32?
   private let renderer: Renderer
   private let backend: AndroidBackend
-  private let textMeasurer: TextMeasurer
+  public let leafMeasurer: AndroidLeafMeasurer
+  /// Optional hook invoked when a host opts into consuming unified
+  /// ``NativeTreeDeltaBatch`` updates alongside the legacy Compose snapshot path.
+  public var onNativeTreeDelta: ((NativeTreeDeltaBatch) -> Void)?
   private let deltaTracker = SnapshotDeltaTracker<String, RenderNode>()
   private let jsonEncoder = JSONEncoder()
   private var lastHasActiveAnimations = false
@@ -823,14 +856,15 @@ public final class AndroidHost {
 
   private init(root: AnyView) {
     let backend = AndroidBackend()
-    let textMeasurer = TextMeasurer()
+    let metrics = TextMetrics(buttonHorizontalPadding: 16, buttonVerticalPadding: 16)
+    let leafMeasurer = AndroidLeafMeasurer(metrics: metrics)
     self.backend = backend
-    self.textMeasurer = textMeasurer
+    self.leafMeasurer = leafMeasurer
     renderer = Renderer(
       backend: backend, root: root, size: .zero,
       layoutEngine: LayoutEngine(
-        metrics: TextMetrics(buttonHorizontalPadding: 16, buttonVerticalPadding: 16),
-        textMeasurer: textMeasurer.measure))
+        metrics: metrics,
+        leafMeasurer: leafMeasurer))
     backend.onScheduleAsyncRender = { [weak self] in
       guard let self, let bridge = self.bridge else { return }
       swiftui_android_bridge_schedule_render(bridge)
@@ -842,6 +876,56 @@ public final class AndroidHost {
       }
       return .handled
     }
+  }
+
+  /// Clears cached text and control measurements (for density or font-scale changes).
+  public func invalidateMeasurementCaches() {
+    renderer.layoutEngine.invalidateMeasurements()
+    leafMeasurer.invalidateCaches()
+  }
+
+  /// Encodes a tri-state ``NativeTreeDeltaBatch`` (`noop`/`delta`/`full`) into compact
+  /// JSON for hosts adopting the unified `NativeTreeDeltaEncoder` wire protocol.
+  public static func encodeNativeTreeDeltaJSON(
+    _ batch: NativeTreeDeltaBatch,
+    hasActiveAnimations: Bool = false
+  ) -> Data? {
+    let rootOrder: [UInt32]? =
+      (batch.mode == .full || batch.rootOrderChanged) ? batch.rootOrder.map(\.rawValue) : nil
+    let upserts: [NativeBridgeNodeWire]? =
+      batch.upserts.isEmpty ? nil : batch.upserts.map(NativeBridgeNodeWire.init)
+    let childOrders: [String: [UInt32]]? =
+      batch.childOrders.isEmpty
+      ? nil
+      : Dictionary(
+        uniqueKeysWithValues: batch.childOrders.map {
+          (String($0.id.rawValue), $0.children.map(\.rawValue))
+        }
+      )
+    let removes: [UInt32]? = batch.removes.isEmpty ? nil : batch.removes.map(\.rawValue)
+    let envelope = NativeTreeDeltaWireEnvelope(
+      mode: batch.mode,
+      sessionGeneration: batch.sessionGeneration,
+      rootOrder: rootOrder,
+      upserts: upserts,
+      childOrders: childOrders,
+      removes: removes,
+      hasActiveAnimations: hasActiveAnimations
+    )
+    return try? JSONEncoder().encode(envelope)
+  }
+
+  /// Dispatches a ``NativeTreeDeltaBatch`` to ``onNativeTreeDelta`` and returns its
+  /// compact JSON representation (returning `nil` for `.noop` batches with no animations).
+  public func consumeNativeTreeDelta(
+    _ batch: NativeTreeDeltaBatch,
+    hasActiveAnimations: Bool = false
+  ) -> Data? {
+    onNativeTreeDelta?(batch)
+    if batch.mode == .noop && !hasActiveAnimations {
+      return nil
+    }
+    return Self.encodeNativeTreeDeltaJSON(batch, hasActiveAnimations: hasActiveAnimations)
   }
 
   public static func retain(root: AnyView) -> Int64 {
@@ -887,15 +971,15 @@ public final class AndroidHost {
     env: SwiftUIJNIEnvironment, host: jobject, change: (Renderer) -> Void
   ) -> jstring? {
     ensureBridge(env: env, host: host)
-    if textMeasurer.method == nil {
-      textMeasurer.method = swiftui_android_text_measurer(env, host)
+    if leafMeasurer.method == nil {
+      leafMeasurer.method = swiftui_android_text_measurer(env, host)
     }
-    guard let method = textMeasurer.method else { return nil }
-    textMeasurer.context = TextMeasurer.Context(env: env, host: host, method: method)
+    guard let method = leafMeasurer.method else { return nil }
+    leafMeasurer.context = AndroidLeafMeasurer.Context(env: env, host: host, method: method)
     backend.isInSynchronousUpdate = true
     defer {
       backend.isInSynchronousUpdate = false
-      textMeasurer.context = nil
+      leafMeasurer.context = nil
     }
     change(renderer)
     if let pending = backend.pendingAsyncRender {

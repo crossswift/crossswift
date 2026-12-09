@@ -184,7 +184,12 @@ public final class HarmonyBackend: RenderBackend {
     let contentHeight: Double
   }
 
-  private let textSizes = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
+  /// Structured ``LeafMeasurer`` adapter backed by `harmony_measure_text` with
+  /// bounded 2048 text / 512 control two-generation caches.
+  public let leafMeasurer: HarmonyLeafMeasurer
+  /// Optional hook invoked when a HarmonyOS host opts into consuming unified
+  /// ``NativeTreeDeltaBatch`` updates alongside the legacy `FrameEnvelope` path.
+  public var onNativeTreeDelta: ((NativeTreeDeltaBatch) -> Void)?
   private let vectorPaths = TwoGenerationCache<VectorPathCacheKey, VectorPathCacheValue>(generationLimit: 512)
   private let deltaTracker = SnapshotDeltaTracker<Int, Node>()
   private let jsonEncoder = JSONEncoder()
@@ -202,6 +207,17 @@ public final class HarmonyBackend: RenderBackend {
     self.context = context
     self.update = update
     self.pixelsPerPoint = pixelsPerPoint
+    self.leafMeasurer = HarmonyLeafMeasurer(pixelsPerPoint: pixelsPerPoint)
+  }
+
+  /// Creates a `LayoutEngine` pre-wired with ``leafMeasurer``.
+  public func makeLayoutEngine(metrics: TextMetrics = .default) -> LayoutEngine {
+    LayoutEngine(metrics: metrics, leafMeasurer: leafMeasurer)
+  }
+
+  /// Clears cached text and control measurements (for DPI, theme, or font-scale changes).
+  public func invalidateMeasurementCaches() {
+    leafMeasurer.invalidateCaches()
   }
 
   deinit {
@@ -269,36 +285,135 @@ public final class HarmonyBackend: RenderBackend {
   }
 
   public func measureText(_ text: String, _ font: Font) -> Size {
-    let key = TextMetricKey(text: text, font: font)
-    if let cached = textSizes.value(forKey: key) { return cached }
-    var width = 0.0
-    var height = 0.0
-    let measured = text.withCString { string in
-      fontFamily(font).withCString { family in
-        harmonyMeasureText(
-          string, family, font.size * pixelsPerPoint,
-          Int32(fontWeight(font) / 100 - 1), &width, &height)
-      }
-    }
-    let size = measured
-      ? Size(width: (width / pixelsPerPoint).rounded(.up) + 3, height: (height / pixelsPerPoint).rounded(.up))
-      : Size(width: Double(text.count) * font.size * 0.6 + 3, height: font.size)
-    textSizes.setValue(size, forKey: key)
-    return size
+    leafMeasurer.measureText(TextMeasureRequest(text: text, font: font))
   }
 
   private func fontFamily(_ font: Font) -> String {
-    switch font.family {
-    case "Segoe UI", "-apple-system", "system-ui": return ""
-    case "Consolas": return "monospace"
-    case "Georgia": return "serif"
-    default: return font.family
-    }
+    HarmonyLeafMeasurer.mapFontFamily(font)
   }
 
   private func fontWeight(_ font: Font) -> Int {
-    guard font.weight.value.isFinite else { return 400 }
-    return Int((min(900, max(100, font.weight.value)) / 100).rounded()) * 100
+    HarmonyLeafMeasurer.mapFontWeight(font)
+  }
+
+  private struct NativeBridgeNodeWire: Encodable {
+    let id: UInt32
+    let kind: String
+    let x: Double
+    let y: Double
+    let width: Double
+    let height: Double
+    let contentWidth: Double?
+    let contentHeight: Double?
+    let text: String?
+    let placeholder: String?
+    let enabled: Bool
+    let visible: Bool
+    let opacity: Double
+    let foreground: UInt32?
+    let background: UInt32?
+    let borderColor: UInt32?
+    let borderWidth: Double?
+    let cornerRadius: Double?
+    let boolValue: Bool?
+    let doubleValue: Double?
+    let intValue: Int?
+    let items: [String]?
+    let accessibilityLabel: String?
+
+    init(_ node: NativeBridgeNodeSnapshot) {
+      let safe: (Double, Double) -> Double = { $0.isFinite ? $0 : $1 }
+      self.id = node.id.rawValue
+      self.kind = node.kind.description
+      self.x = safe(node.frame.origin.x, 0)
+      self.y = safe(node.frame.origin.y, 0)
+      self.width = safe(node.frame.width, 0)
+      self.height = safe(node.frame.height, 0)
+      self.contentWidth = node.scrollContentSize.map { safe($0.width, 0) }
+      self.contentHeight = node.scrollContentSize.map { safe($0.height, 0) }
+      self.text = node.props.text.isEmpty ? nil : node.props.text
+      self.placeholder = node.props.placeholder.isEmpty ? nil : node.props.placeholder
+      self.enabled = node.props.enabled
+      self.visible = node.props.visible
+      self.opacity = safe(node.props.opacity, 1)
+      self.foreground = node.props.foreground?.argb
+      self.background = node.props.background?.argb
+      self.borderColor = node.props.borderColor?.argb
+      self.borderWidth = node.props.borderWidth > 0 ? safe(node.props.borderWidth, 0) : nil
+      self.cornerRadius = node.props.cornerRadius > 0 ? safe(node.props.cornerRadius, 0) : nil
+      self.boolValue = node.props.boolValue ? true : nil
+      self.doubleValue = node.props.doubleValue != 0 ? safe(node.props.doubleValue, 0) : nil
+      self.intValue = node.props.selectedIndex != 0 ? node.props.selectedIndex : nil
+      self.items = node.props.pickerItems.isEmpty ? nil : node.props.pickerItems
+      self.accessibilityLabel = node.props.accessibilityLabel.isEmpty ? nil : node.props.accessibilityLabel
+    }
+  }
+
+  private struct NativeBridgeChildOrderPatch: Encodable {
+    let id: UInt32
+    let children: [UInt32]
+  }
+
+  private struct NativeTreeDeltaFrameEnvelope: Encodable {
+    let mode: SnapshotDeltaMode
+    let sessionGeneration: UInt64
+    let isDark: Bool
+    let rootOrder: [UInt32]?
+    let hasActiveAnimations: Bool
+    let upserts: [NativeBridgeNodeWire]?
+    let childOrders: [NativeBridgeChildOrderPatch]?
+    let removes: [UInt32]?
+  }
+
+  /// Encodes a tri-state ``NativeTreeDeltaBatch`` (`noop`/`delta`/`full`) into compact
+  /// JSON for HarmonyOS ArkTS hosts adopting the unified `NativeTreeDeltaEncoder` wire protocol.
+  public static func encodeNativeTreeDeltaJSON(
+    _ batch: NativeTreeDeltaBatch,
+    isDark: Bool = false,
+    hasActiveAnimations: Bool = false
+  ) -> Data? {
+    let rootOrder: [UInt32]? =
+      (batch.mode == .full || batch.rootOrderChanged) ? batch.rootOrder.map(\.rawValue) : nil
+    let upserts: [NativeBridgeNodeWire]? =
+      batch.upserts.isEmpty ? nil : batch.upserts.map(NativeBridgeNodeWire.init)
+    let orders = batch.childOrders.map {
+      NativeBridgeChildOrderPatch(id: $0.id.rawValue, children: $0.children.map(\.rawValue))
+    }
+    let removes: [UInt32]? = batch.removes.isEmpty ? nil : batch.removes.map(\.rawValue)
+    let envelope = NativeTreeDeltaFrameEnvelope(
+      mode: batch.mode,
+      sessionGeneration: batch.sessionGeneration,
+      isDark: isDark,
+      rootOrder: rootOrder,
+      hasActiveAnimations: hasActiveAnimations,
+      upserts: upserts,
+      childOrders: orders.isEmpty ? nil : orders,
+      removes: removes
+    )
+    return try? JSONEncoder().encode(envelope)
+  }
+
+  /// Emits a ``NativeTreeDeltaBatch`` through ``onNativeTreeDelta`` and pushes its
+  /// compact JSON payload to the HarmonyOS ArkTS update callback.
+  @discardableResult
+  public func emitNativeTreeDelta(
+    _ batch: NativeTreeDeltaBatch,
+    hasActiveAnimations: Bool = false
+  ) -> Bool {
+    onNativeTreeDelta?(batch)
+    if batch.mode == .noop && !hasActiveAnimations && !lastHasActiveAnimations {
+      return false
+    }
+    lastHasActiveAnimations = hasActiveAnimations
+    guard
+      let data = Self.encodeNativeTreeDeltaJSON(
+        batch,
+        isDark: environment.colorScheme == .dark,
+        hasActiveAnimations: hasActiveAnimations
+      )
+    else { return false }
+    String(decoding: data, as: UTF8.self).withCString { update(context, $0) }
+    return true
   }
 
   public func perform(_ commands: [RenderCommand]) {}

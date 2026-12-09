@@ -31,11 +31,9 @@ final class WebBackend: RenderBackend {
 
   let document: JSObject
   let host: JSObject
-  private let measureContext: JSObject
-  private let textMeasureCache = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 1024)
+  let leafMeasurer: WebLeafMeasurer
   let styleDeduplicator = CSSStyleDeduplicator()
   private var styleElement: JSObject?
-  private var lastMeasureFontCSS: String?
   private var renderScheduled = false
   private var animationScheduled = false
   private var renderFrameID: Double?
@@ -103,7 +101,8 @@ final class WebBackend: RenderBackend {
   init(document: JSObject, host: JSObject) {
     self.document = document
     self.host = host
-    measureContext = document.createElement!("canvas").object!.getContext!("2d").object!
+    let measureContext = document.createElement!("canvas").object!.getContext!("2d").object!
+    self.leafMeasurer = WebLeafMeasurer(measureContext: measureContext)
   }
 
   var size: Size {
@@ -111,19 +110,11 @@ final class WebBackend: RenderBackend {
   }
 
   func measureText(_ text: String, _ font: Font) -> Size {
-    let key = TextMetricKey(text: text, font: font)
-    if let cached = textMeasureCache.value(forKey: key) {
-      return cached
-    }
-    let css = font.css
-    if lastMeasureFontCSS != css {
-      measureContext.font = .string(css)
-      lastMeasureFontCSS = css
-    }
-    let width = measureContext.measureText!(text).object!.width.number ?? 0
-    let size = Size(width: width, height: font.lineHeight)
-    textMeasureCache.setValue(size, forKey: key)
-    return size
+    leafMeasurer.measureText(TextMeasureRequest(text: text, font: font))
+  }
+
+  func invalidateMeasurementCaches() {
+    leafMeasurer.invalidateCaches()
   }
 
   func requestRender(_ render: @escaping () -> Void) -> Bool {

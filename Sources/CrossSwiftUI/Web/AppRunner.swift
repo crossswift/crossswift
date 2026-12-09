@@ -170,7 +170,7 @@ private struct HotReloadEnvelope: Codable {
     backend: backend,
     root: scene._makeRootView(),
     size: backend.size,
-    layoutEngine: LayoutEngine(textMeasurer: backend.measureText)
+    layoutEngine: LayoutEngine(leafMeasurer: backend.leafMeasurer)
   )
   renderer.usesCustomScrollIndicators = false
   browserBackend = backend
