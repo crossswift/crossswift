@@ -28,7 +28,7 @@ final class NativeControlPlaneAndBridgeDeltaTests: XCTestCase {
     }
 
     let backend = FakeNativeBackend()
-    let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+    let renderer = NativeRenderer(backend: backend, root: AnyView(view))
     renderer.pointerArbiter.configuration = PointerGestureArbiter.Configuration(
       doubleTapTimeout: 0.30,
       doubleTapMaxDistance: 10.0
@@ -80,7 +80,7 @@ final class NativeControlPlaneAndBridgeDeltaTests: XCTestCase {
     }
 
     let backend = FakeNativeBackend()
-    let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+    let renderer = NativeRenderer(backend: backend, root: AnyView(view))
     renderer.resize(to: Size(width: 240, height: 180))
     renderer.mount()
 
@@ -145,8 +145,7 @@ final class NativeControlPlaneAndBridgeDeltaTests: XCTestCase {
     let backend = FakeNativeBackend()
     let renderer = NativeRenderer(
       backend: backend,
-      root: AnyView(MovingDraggableView(recorder: recorder)),
-      usesEngineLayout: true
+      root: AnyView(MovingDraggableView(recorder: recorder))
     )
     renderer.resize(to: Size(width: 400, height: 400))
     renderer.mount()
@@ -212,7 +211,7 @@ final class NativeControlPlaneAndBridgeDeltaTests: XCTestCase {
 
     let backend1 = FakeNativeBackend()
     let renderer1 = NativeRenderer(
-      backend: backend1, root: AnyView(passThrough), usesEngineLayout: true)
+      backend: backend1, root: AnyView(passThrough))
     renderer1.resize(to: Size(width: 240, height: 180))
     renderer1.mount()
 
@@ -252,8 +251,7 @@ final class NativeControlPlaneAndBridgeDeltaTests: XCTestCase {
           onRoot: { rootButtonTaps += 1 },
           onPopover: { popoverButtonTaps += 1 }
         )
-      ),
-      usesEngineLayout: true
+      )
     )
     renderer2.resize(to: Size(width: 240, height: 200))
     renderer2.mount()
@@ -286,8 +284,7 @@ final class NativeControlPlaneAndBridgeDeltaTests: XCTestCase {
           Button("Act") { clicks += 1 }
             .buttonStyle(PressLabelStyle())
         }
-      ),
-      usesEngineLayout: true
+      )
     )
     renderer.pointerArbiter.onPressedNativeChange = { id, pressed in
       transitions.append((id, pressed))
@@ -346,7 +343,7 @@ final class NativeControlPlaneAndBridgeDeltaTests: XCTestCase {
 
     let backend = FakeNativeBackend()
     let renderer = NativeRenderer(
-      backend: backend, root: AnyView(BridgeTestView()), usesEngineLayout: true)
+      backend: backend, root: AnyView(BridgeTestView()))
     renderer.resize(to: Size(width: 300, height: 420))
     renderer.mount()
 

@@ -42,7 +42,7 @@ private final class CJKConformanceLeafMeasurer: LeafMeasurer {
 }
 
 /// Verifies all 7 mandatory cross-platform geometry conformance scenarios from
-/// `specs/layout.md` §6 under `NativeRenderer(usesEngineLayout: true)` with a
+/// `specs/layout.md` §6 under `NativeRenderer` with a
 /// strict `<= 1.0` logical point tolerance.
 final class LayoutConformanceTests: XCTestCase {
   private let tolerance: Double = 1.0
@@ -118,7 +118,7 @@ final class LayoutConformanceTests: XCTestCase {
     let measurer = DeterministicLeafMeasurer()
     let backend = FakeNativeBackend()
     backend.leafMeasurer = measurer
-    let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+    let renderer = NativeRenderer(backend: backend, root: AnyView(view))
     renderer.resize(to: viewport)
     renderer.mount()
 
@@ -164,7 +164,7 @@ final class LayoutConformanceTests: XCTestCase {
 
     let backend = FakeNativeBackend()
     backend.leafMeasurer = DeterministicLeafMeasurer()
-    let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+    let renderer = NativeRenderer(backend: backend, root: AnyView(view))
     renderer.resize(to: viewport)
     renderer.mount()
 
@@ -206,7 +206,7 @@ final class LayoutConformanceTests: XCTestCase {
 
     let backend = FakeNativeBackend()
     backend.leafMeasurer = DeterministicLeafMeasurer()
-    let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+    let renderer = NativeRenderer(backend: backend, root: AnyView(view))
     renderer.resize(to: viewport)
     renderer.mount()
 
@@ -266,7 +266,7 @@ final class LayoutConformanceTests: XCTestCase {
 
       let backend = FakeNativeBackend()
       backend.leafMeasurer = CJKConformanceLeafMeasurer()
-      let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+      let renderer = NativeRenderer(backend: backend, root: AnyView(view))
       renderer.resize(to: Size(width: width, height: 400))
       renderer.mount()
 
@@ -307,7 +307,7 @@ final class LayoutConformanceTests: XCTestCase {
       }
       let backend = FakeNativeBackend()
       backend.leafMeasurer = DeterministicLeafMeasurer()
-      let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+      let renderer = NativeRenderer(backend: backend, root: AnyView(view))
       renderer.resize(to: viewport)
       renderer.mount()
 
@@ -366,7 +366,7 @@ final class LayoutConformanceTests: XCTestCase {
 
     let backend = FakeNativeBackend()
     backend.leafMeasurer = DeterministicLeafMeasurer()
-    let renderer = NativeRenderer(backend: backend, root: AnyView(view), usesEngineLayout: true)
+    let renderer = NativeRenderer(backend: backend, root: AnyView(view))
     renderer.resize(to: viewport)
     renderer.mount()
 

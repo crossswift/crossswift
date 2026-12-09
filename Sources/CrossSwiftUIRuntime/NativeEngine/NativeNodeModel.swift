@@ -70,7 +70,7 @@ public enum NativeNodeKind: UInt8, Hashable, Sendable, CustomStringConvertible {
 }
 
 /// Bitmask of mutated fields on `NativeNodeProps`, so native hosts touch only
-/// the XAML / GTK properties that actually changed.
+/// the native properties that actually changed.
 public struct NativePropFields: OptionSet, Hashable, Sendable {
   public let rawValue: UInt64
 
@@ -88,33 +88,29 @@ public struct NativePropFields: OptionSet, Hashable, Sendable {
   public static let opacity = NativePropFields(rawValue: 1 << 7)
   public static let visibility = NativePropFields(rawValue: 1 << 8)
   public static let enabled = NativePropFields(rawValue: 1 << 9)
-  public static let padding = NativePropFields(rawValue: 1 << 10)
-  public static let size = NativePropFields(rawValue: 1 << 11)
-  public static let layout = NativePropFields(rawValue: 1 << 12)
-  public static let scroll = NativePropFields(rawValue: 1 << 13)
-  public static let controlValue = NativePropFields(rawValue: 1 << 14)
-  public static let image = NativePropFields(rawValue: 1 << 15)
-  public static let shadow = NativePropFields(rawValue: 1 << 16)
-  public static let clip = NativePropFields(rawValue: 1 << 17)
-  public static let accessibility = NativePropFields(rawValue: 1 << 18)
-  public static let interaction = NativePropFields(rawValue: 1 << 19)
-  public static let virtualList = NativePropFields(rawValue: 1 << 20)
-  public static let colorScheme = NativePropFields(rawValue: 1 << 21)
-  public static let textFieldFlags = NativePropFields(rawValue: 1 << 22)
-  public static let pickerItems = NativePropFields(rawValue: 1 << 23)
-  public static let gradient = NativePropFields(rawValue: 1 << 24)
-  public static let path = NativePropFields(rawValue: 1 << 25)
-  public static let alphaMask = NativePropFields(rawValue: 1 << 26)
-  public static let glass = NativePropFields(rawValue: 1 << 27)
+  public static let layout = NativePropFields(rawValue: 1 << 10)
+  public static let scroll = NativePropFields(rawValue: 1 << 11)
+  public static let controlValue = NativePropFields(rawValue: 1 << 12)
+  public static let image = NativePropFields(rawValue: 1 << 13)
+  public static let shadow = NativePropFields(rawValue: 1 << 14)
+  public static let clip = NativePropFields(rawValue: 1 << 15)
+  public static let accessibility = NativePropFields(rawValue: 1 << 16)
+  public static let interaction = NativePropFields(rawValue: 1 << 17)
+  public static let virtualList = NativePropFields(rawValue: 1 << 18)
+  public static let colorScheme = NativePropFields(rawValue: 1 << 19)
+  public static let textFieldFlags = NativePropFields(rawValue: 1 << 20)
+  public static let pickerItems = NativePropFields(rawValue: 1 << 21)
+  public static let gradient = NativePropFields(rawValue: 1 << 22)
+  public static let path = NativePropFields(rawValue: 1 << 23)
+  public static let alphaMask = NativePropFields(rawValue: 1 << 24)
+  public static let glass = NativePropFields(rawValue: 1 << 25)
+  public static let popup = NativePropFields(rawValue: 1 << 26)
 
-  public static let all = NativePropFields(rawValue: (1 << 28) - 1)
+  public static let all = NativePropFields(rawValue: (1 << 27) - 1)
 }
 
-/// Folded property bag for a single retained native control.
-///
-/// Coalesces wrapper modifiers (`.padding`, `.frame`, `.background`, `.border`,
-/// `.cornerRadius`, `.opacity`, `.shadow`, `.onTapGesture`, `.onHover`) onto the
-/// underlying control so native widget trees stay shallow and fast.
+/// Visual, content, control, and interaction property bag for a single retained
+/// native node positioned by ``LayoutEngine``.
 public struct NativeNodeProps: Equatable {
   // Text & input
   public var text: String = ""
@@ -154,41 +150,13 @@ public struct NativeNodeProps: Equatable {
   public var colorSchemeOverride: ColorScheme? = nil
   public var isGlassSurface: Bool = false
   public var alphaMaskGradient: LinearGradient.Data? = nil
-  /// When true, this child is a `.background` / `.overlay` auxiliary layer in a `.zStack`
-  /// and should never force the parent stack to expand (`fillWidth` / `fillHeight`).
-  public var nonSizingLayer: Bool = false
 
-  // Layout
-  public var padding: EdgeInsets = .zero
-  public var margin: EdgeInsets = .zero
-  public var width: Double? = nil
-  public var height: Double? = nil
-  public var minWidth: Double? = nil
-  public var minHeight: Double? = nil
-  public var maxWidth: Double? = nil
-  public var maxHeight: Double? = nil
-  public var fillWidth: Bool = false
-  public var fillHeight: Bool = false
-  public var spacing: Double = 0
-  public var columnSpacing: Double = 0
-  public var horizontalAlignment: HorizontalAlignment = .center
-  public var verticalAlignment: VerticalAlignment = .center
-  public var alignment: Alignment = .center
-  public var offsetX: Double = 0
-  public var offsetY: Double = 0
+  // Visual transforms (frames are positioned exclusively by LayoutEngine via batchSetFrames)
   public var scaleX: Double = 1
   public var scaleY: Double = 1
   public var rotationDegrees: Double = 0
-  public var gridRow: Int = -1
-  public var gridColumn: Int = -1
-  public var gridColumnSpan: Int = 1
-  public var gridColumnAlignment: HorizontalAlignment? = nil
-  public var layoutPriority: Double = 0
-  public var flex: Double = 0
-  public var spacerMinLength: Double = 0
-  public var reportsSize: Bool = false
 
-  // Anchored popup overlay positioning (0=none, 1=popover, 2=menu, 3=contextMenu)
+  // Anchored popup overlay positioning (0=modal/none, 1=popover, 2=menu, 3=contextMenu)
   public var popupAnchorID: NativeNodeID? = nil
   public var popupStyle: Int = 0
   /// 0=top, 1=bottom, 2=leading, 3=trailing
@@ -215,6 +183,7 @@ public struct NativeNodeProps: Equatable {
 
   // Image, Gradient & Vector Path
   public var imagePath: String = ""
+  public var imageData: Data? = nil
   public var aspectFit: Bool = false
   public var gradient: LinearGradient.Data? = nil
   public var pathCommands: [Double] = []
@@ -283,45 +252,21 @@ public struct NativeNodeProps: Equatable {
     if enabled != other.enabled || hitTesting != other.hitTesting {
       mask.insert(.enabled)
     }
-    if padding != other.padding || margin != other.margin {
-      mask.insert(.padding)
-    }
-    if width != other.width || height != other.height
-      || minWidth != other.minWidth || minHeight != other.minHeight
-      || maxWidth != other.maxWidth || maxHeight != other.maxHeight
-      || fillWidth != other.fillWidth || fillHeight != other.fillHeight
-      || fixedWidth != other.fixedWidth
-    {
-      mask.insert(.size)
-    }
-    if spacing != other.spacing
-      || columnSpacing != other.columnSpacing
-      || horizontalAlignment != other.horizontalAlignment
-      || verticalAlignment != other.verticalAlignment
-      || alignment != other.alignment
-      || offsetX != other.offsetX
-      || offsetY != other.offsetY
-      || scaleX != other.scaleX
+    if scaleX != other.scaleX
       || scaleY != other.scaleY
       || rotationDegrees != other.rotationDegrees
-      || gridRow != other.gridRow
-      || gridColumn != other.gridColumn
-      || gridColumnSpan != other.gridColumnSpan
-      || gridColumnAlignment != other.gridColumnAlignment
-      || layoutPriority != other.layoutPriority
-      || flex != other.flex
-      || spacerMinLength != other.spacerMinLength
       || isStyledButton != other.isStyledButton
-      || nonSizingLayer != other.nonSizingLayer
-      || reportsSize != other.reportsSize
-      || popupAnchorID != other.popupAnchorID
+    {
+      mask.insert(.layout)
+    }
+    if popupAnchorID != other.popupAnchorID
       || popupStyle != other.popupStyle
       || popupEdge != other.popupEdge
       || popupPointX != other.popupPointX
       || popupPointY != other.popupPointY
       || hasPopupPoint != other.hasPopupPoint
     {
-      mask.insert(.layout)
+      mask.insert(.popup)
     }
     if scrollAxes != other.scrollAxes
       || showsScrollIndicators != other.showsScrollIndicators
@@ -336,7 +281,7 @@ public struct NativeNodeProps: Equatable {
     {
       mask.insert(.controlValue)
     }
-    if imagePath != other.imagePath || aspectFit != other.aspectFit {
+    if imagePath != other.imagePath || imageData != other.imageData || aspectFit != other.aspectFit {
       mask.insert(.image)
     }
     if shadowColor != other.shadowColor || shadowRadius != other.shadowRadius
@@ -442,22 +387,28 @@ public protocol NativeNodeBackend: AnyObject {
   var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get set }
   var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)? { get set }
   var onTextChanged: ((NativeNodeID, String) -> Void)? { get set }
+  var onSubmit: ((NativeNodeID) -> Void)? { get set }
+  var onPopupDismiss: ((NativeNodeID) -> Void)? { get set }
   var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get set }
   var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get set }
   var onIntChanged: ((NativeNodeID, Int) -> Void)? { get set }
   var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get set }
 
-  /// Pull-based virtual list lifecycle callbacks invoked by `ItemsRepeater` / `GtkListView`.
+  /// Pull-based virtual list lifecycle callbacks invoked by `VirtualList`.
   var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get set }
   var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get set }
   var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get set }
 
-  /// Same-process leaf measurer used by ``LayoutEngine`` when engine layout is enabled.
+  /// Same-process leaf measurer used by ``LayoutEngine``.
   var leafMeasurer: (any LeafMeasurer)? { get }
   /// Applies a compact batch of parent-local logical frame updates in one layout transaction.
   func batchSetFrames(_ updates: [(NativeNodeID, Rect)])
   /// Sets the explicit content canvas size of a native scroll viewport container.
   func setScrollContentSize(_ scrollID: NativeNodeID, size: Size)
+  /// Updates the measured main-axis extent of a bound `VirtualList` slot when its content resizes.
+  func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double)
+  /// Requests a host frame timer callback for active animations; returns `true` if scheduled.
+  func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool
 }
 
 extension NativeNodeBackend {
@@ -495,12 +446,22 @@ extension NativeNodeBackend {
     get { nil }
     set {}
   }
+  public var onSubmit: ((NativeNodeID) -> Void)? {
+    get { nil }
+    set {}
+  }
+  public var onPopupDismiss: ((NativeNodeID) -> Void)? {
+    get { nil }
+    set {}
+  }
   public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
   public func setColorScheme(_ scheme: ColorScheme?) {}
   public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {}
   public var leafMeasurer: (any LeafMeasurer)? { nil }
   public func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) {}
   public func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) {}
+  public func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double) {}
+  public func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool { false }
 }
 
 /// Headless retained-native backend for deterministic tests on all platforms.
@@ -510,6 +471,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public private(set) var allMutations: [NativeMutation] = []
   public private(set) var liveNodes: [NativeNodeID: (kind: NativeNodeKind, props: NativeNodeProps)] = [:]
   public private(set) var childrenByParent: [NativeNodeID: [NativeNodeID]] = [:]
+  public private(set) var overlayRootIDs: [NativeNodeID] = []
   public private(set) var rootID: NativeNodeID?
   public private(set) var colorScheme: ColorScheme?
   public var leafMeasurer: (any LeafMeasurer)? = nil
@@ -517,6 +479,10 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public private(set) var nodeFrames: [NativeNodeID: Rect] = [:]
   public private(set) var scrollContentSizes: [NativeNodeID: Size] = [:]
   public private(set) var scrollContentSizeUpdates: [(NativeNodeID, Size)] = []
+  public private(set) var virtualSlotExtents: [NativeNodeID: [UInt64: Double]] = [:]
+  public private(set) var virtualSlotExtentUpdates: [(NativeNodeID, UInt64, Double)] = []
+  public private(set) var hostedSyncs: [NativeNodeID: AnyObject] = [:]
+  public private(set) var hostedSyncHistory: [(NativeNodeID, AnyObject?)] = []
 
   public var onTap: ((NativeNodeID) -> Void)?
   public var onLinkTap: ((NativeNodeID, Int) -> Void)?
@@ -526,6 +492,8 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public var onRawPointer: ((PointerEvent) -> Void)?
   public var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)?
   public var onTextChanged: ((NativeNodeID, String) -> Void)?
+  public var onSubmit: ((NativeNodeID) -> Void)?
+  public var onPopupDismiss: ((NativeNodeID) -> Void)?
   public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
   public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
   public var onIntChanged: ((NativeNodeID, Int) -> Void)?
@@ -541,6 +509,8 @@ public final class FakeNativeBackend: NativeNodeBackend {
     allMutations.removeAll()
     frameBatches.removeAll()
     scrollContentSizeUpdates.removeAll()
+    virtualSlotExtentUpdates.removeAll()
+    hostedSyncHistory.removeAll()
   }
 
   public func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) {
@@ -554,6 +524,20 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) {
     scrollContentSizes[scrollID] = size
     scrollContentSizeUpdates.append((scrollID, size))
+  }
+
+  public func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double) {
+    virtualSlotExtents[listID, default: [:]][slotID] = extent
+    virtualSlotExtentUpdates.append((listID, slotID, extent))
+  }
+
+  public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {
+    if let adapter {
+      hostedSyncs[id] = adapter
+    } else {
+      hostedSyncs.removeValue(forKey: id)
+    }
+    hostedSyncHistory.append((id, adapter))
   }
 
   public func setColorScheme(_ scheme: ColorScheme?) {
@@ -574,6 +558,10 @@ public final class FakeNativeBackend: NativeNodeBackend {
           let clamped = max(0, min(index, list.count))
           list.insert(id, at: clamped)
           childrenByParent[parent] = list
+        } else if id != rootID {
+          overlayRootIDs.removeAll { $0 == id }
+          let clamped = max(0, min(index, overlayRootIDs.count))
+          overlayRootIDs.insert(id, at: clamped)
         }
       case .move(let id, let parent, let index):
         if let parent {
@@ -584,6 +572,10 @@ public final class FakeNativeBackend: NativeNodeBackend {
           let clamped = max(0, min(index, list.count))
           list.insert(id, at: clamped)
           childrenByParent[parent] = list
+        } else if id != rootID {
+          overlayRootIDs.removeAll { $0 == id }
+          let clamped = max(0, min(index, overlayRootIDs.count))
+          overlayRootIDs.insert(id, at: clamped)
         }
       case .remove(let id):
         func removeSubtree(_ nodeID: NativeNodeID) {
@@ -595,6 +587,9 @@ public final class FakeNativeBackend: NativeNodeBackend {
           liveNodes.removeValue(forKey: nodeID)
           nodeFrames.removeValue(forKey: nodeID)
           scrollContentSizes.removeValue(forKey: nodeID)
+          virtualSlotExtents.removeValue(forKey: nodeID)
+          hostedSyncs.removeValue(forKey: nodeID)
+          overlayRootIDs.removeAll { $0 == nodeID }
         }
         removeSubtree(id)
         for key in Array(childrenByParent.keys) {
@@ -613,9 +608,12 @@ public final class FakeNativeBackend: NativeNodeBackend {
   }
 
   public func simulateTap(_ id: NativeNodeID) { onTap?(id) }
+  public func simulateLinkTap(_ id: NativeNodeID, linkIndex: Int) { onLinkTap?(id, linkIndex) }
   public func simulatePointer(_ event: PointerEvent) { onRawPointer?(event) }
   public func simulateHover(_ id: NativeNodeID, _ hovered: Bool) { onHover?(id, hovered) }
   public func simulateText(_ id: NativeNodeID, _ text: String) { onTextChanged?(id, text) }
+  public func simulateSubmit(_ id: NativeNodeID) { onSubmit?(id) }
+  public func simulatePopupDismiss(_ id: NativeNodeID) { onPopupDismiss?(id) }
   public func simulateBool(_ id: NativeNodeID, _ value: Bool) { onBoolChanged?(id, value) }
   public func simulateDouble(_ id: NativeNodeID, _ value: Double) { onDoubleChanged?(id, value) }
   public func simulateInt(_ id: NativeNodeID, _ value: Int) { onIntChanged?(id, value) }

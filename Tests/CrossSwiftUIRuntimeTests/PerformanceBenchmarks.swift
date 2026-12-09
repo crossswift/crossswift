@@ -446,13 +446,12 @@ final class PerformanceBenchmarks: XCTestCase {
     renderer.resize(to: Size(width: 300, height: 200))
     renderer.mount()
 
-    let geoNodeID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.reportsSize }?.key)
     XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "W=300" })
 
-    renderer.dispatchNodeSizeChanged(geoNodeID, size: Size(width: 480, height: 180))
+    renderer.resize(to: Size(width: 480, height: 180))
     XCTAssertTrue(
       backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "W=480" },
-      "GeometryReader must re-coalesce when measured geometry size updates"
+      "GeometryReader must re-layout when viewport size updates"
     )
   }
 

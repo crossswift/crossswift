@@ -62,8 +62,7 @@
       }
       let nativeRenderer = NativeRenderer(
         backend: backend,
-        root: AnyView(ContentView(model: content)),
-        usesEngineLayout: true)
+        root: AnyView(ContentView(model: content)))
       self.nativeAPIBackend = backend
       self.nativeRenderer = nativeRenderer
       backend.onResize = { [weak self, weak nativeRenderer] size in

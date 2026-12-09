@@ -62,8 +62,7 @@ final class NativeAPIViewBackendTests: XCTestCase {
 
     let renderer = NativeRenderer(
       backend: backend,
-      root: AnyView(ProbeView { evaluatedRows += 1 }),
-      usesEngineLayout: true
+      root: AnyView(ProbeView { evaluatedRows += 1 })
     )
     defer {
       renderer.unmount()
@@ -76,7 +75,6 @@ final class NativeAPIViewBackendTests: XCTestCase {
     backend.syncSize()
 
     XCTAssertNotNil(backend.leafMeasurer, "NativeAPIViewBackend must supply NativeAPILeafMeasurer")
-    XCTAssertTrue(renderer.usesEngineLayout)
     let rootID = try XCTUnwrap(renderer.rootNodeID)
     XCTAssertNotNil(backend.queryNodeBounds(rootID))
     XCTAssertLessThan(evaluatedRows, 250, "VirtualList must not materialize all 10,000 rows eagerly")
@@ -115,7 +113,6 @@ final class NativeAPIViewBackendTests: XCTestCase {
     panel.contentView = nsHosting
     XCTAssertNotNil(nsHosting.nativeAPIBackend, "NSHostingView must attach NativeAPIViewBackend")
     XCTAssertNotNil(nsHosting.nativeRenderer, "NSHostingView must attach NativeRenderer")
-    XCTAssertEqual(nsHosting.nativeRenderer?.usesEngineLayout, true)
     panel.close()
 
     let session = UISceneSession(role: .windowApplication)
@@ -132,7 +129,6 @@ final class NativeAPIViewBackendTests: XCTestCase {
     uiWindow.makeKeyAndVisible()
     XCTAssertNotNil(uiHosting.hostingView.nativeAPIBackend, "_UIHostingView must attach NativeAPIViewBackend")
     XCTAssertNotNil(uiHosting.hostingView.nativeRenderer, "_UIHostingView must attach NativeRenderer")
-    XCTAssertEqual(uiHosting.hostingView.nativeRenderer?.usesEngineLayout, true)
     uiWindow.isHidden = true
   }
 

@@ -856,8 +856,7 @@ open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
       ActiveUIHostingContext.currentHostingView = self
       let createdNative = NativeRenderer(
         backend: createdBackend,
-        root: AnyView(UIHostingScopeView(host: self, content: rootView)),
-        usesEngineLayout: true
+        root: AnyView(UIHostingScopeView(host: self, content: rootView))
       )
       self.nativeRenderer = createdNative
       createdBackend.onResize = { [weak createdNative] newSize in
@@ -877,8 +876,7 @@ open class _UIHostingView<Content: CrossSwiftUIRuntime.View>: UIView {
       ActiveUIHostingContext.currentHostingView = self
       let createdNative = NativeRenderer(
         backend: createdBackend,
-        root: AnyView(UIHostingScopeView(host: self, content: rootView)),
-        usesEngineLayout: true
+        root: AnyView(UIHostingScopeView(host: self, content: rootView))
       )
       self.nativeRenderer = createdNative
       createdBackend.onResize = { [weak self, weak createdNative] newSize in

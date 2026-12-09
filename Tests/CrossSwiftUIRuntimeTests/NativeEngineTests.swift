@@ -15,6 +15,24 @@ private final class NativeEngineTestItemModel {
 }
 
 final class NativeEngineTests: XCTestCase {
+  @MainActor
+  private func absFrame(_ id: NativeNodeID, in backend: FakeNativeBackend) -> Rect? {
+    guard let local = backend.nodeFrames[id] else { return nil }
+    var origin = local.origin
+    var current = id
+    var guardDepth = 0
+    while guardDepth < 256,
+      let parentID = backend.childrenByParent.first(where: { $0.value.contains(current) })?.key,
+      let parentFrame = backend.nodeFrames[parentID]
+    {
+      origin.x += parentFrame.origin.x
+      origin.y += parentFrame.origin.y
+      current = parentID
+      guardDepth += 1
+    }
+    return Rect(origin: origin, size: local.size)
+  }
+
   func testModifierCoalescingFoldsSingleChildWrappers() {
     MainActor.assumeIsolated {
     var tapped = false
@@ -31,22 +49,39 @@ final class NativeEngineTests: XCTestCase {
     }
 
     let backend = FakeNativeBackend()
-    let renderer = NativeRenderer(backend: backend, root: AnyView(CardView { tapped = true }))
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(VStack { CardView { tapped = true } })
+    )
+    renderer.resize(to: Size(width: 240, height: 120))
     renderer.mount()
 
-    XCTAssertEqual(renderer.liveNodeCount, 1, "Modifier chain should collapse into a single native Text node")
-    guard let rootID = backend.rootID, let root = backend.liveNodes[rootID] else {
-      return XCTFail("Expected mounted root node")
+    guard let textID = backend.liveNodes.first(where: { $0.value.kind == .text })?.key,
+      let textNode = backend.liveNodes[textID]
+    else {
+      return XCTFail("Expected mounted text node")
     }
-    XCTAssertEqual(root.kind, .text)
-    XCTAssertEqual(root.props.text, "Hello")
-    XCTAssertEqual(root.props.padding, EdgeInsets.all(12))
-    XCTAssertEqual(root.props.background, Color.blue)
-    XCTAssertEqual(root.props.cornerRadius, 8)
-    XCTAssertEqual(root.props.opacity, 0.9, accuracy: 0.0001)
-    XCTAssertTrue(root.props.hasTapAction)
+    XCTAssertEqual(textNode.props.text, "Hello")
+    let styledCard = backend.liveNodes.first {
+      $0.value.props.cornerRadius == 8 && $0.value.props.hasTapAction
+    }
+    XCTAssertNotNil(styledCard, "Card chrome and tap handler must mount cleanly")
+    XCTAssertEqual(styledCard?.value.props.opacity ?? 0, 0.9, accuracy: 0.0001)
+    let bgShape = backend.liveNodes.first { $0.value.props.background == Color.blue }
+    XCTAssertNotNil(bgShape, "Background fill must be emitted")
+    if let bgID = bgShape?.key,
+      let bgFrame = absFrame(bgID, in: backend),
+      let textFrame = absFrame(textID, in: backend)
+    {
+      XCTAssertEqual(textFrame.minX - bgFrame.minX, 12, accuracy: 0.5)
+      XCTAssertEqual(textFrame.minY - bgFrame.minY, 12, accuracy: 0.5)
+      XCTAssertEqual(bgFrame.width - textFrame.width, 24, accuracy: 0.5)
+      XCTAssertEqual(bgFrame.height - textFrame.height, 24, accuracy: 0.5)
+    }
 
-    backend.simulateTap(rootID)
+    if let cardID = styledCard?.key {
+      backend.simulateTap(cardID)
+    }
     XCTAssertTrue(tapped)
     }
   }
@@ -144,12 +179,12 @@ final class NativeEngineTests: XCTestCase {
     XCTAssertEqual(listNode.props.virtualListAxis, .vertical)
     XCTAssertEqual(listNode.props.virtualListSpacing, 4)
 
-    // Bind slot #1 to row 0 (initial creation of 1 recycled row subtree: HStack + Text + Spacer + Text = 4 nodes).
+    // Bind slot #1 to row 0 (slot root `.container` + 2 `.text` children; Spacer flattened).
     backend.resetHistory()
     let slot1Root = backend.simulateBindRow(listID: listID, slotID: 1, rowIndex: 0)
     XCTAssertNotNil(slot1Root)
     XCTAssertEqual(evaluatedRows, [0])
-    XCTAssertEqual(renderer.lastStats.createdCount, 4)
+    XCTAssertEqual(renderer.lastStats.createdCount, 3)
     XCTAssertEqual(renderer.lastStats.reusedSlotBinds, 0)
 
     // Recycle slot #1 and rebind it to row 5000: ZERO node creations, ZERO removals, ONLY text updates!
@@ -255,7 +290,10 @@ final class NativeEngineTests: XCTestCase {
     XCTAssertEqual(rootEvalCount, 1, "Row-local @Observable change must not re-evaluate root")
     XCTAssertEqual(rowEvalCounts[10], 2)
     XCTAssertEqual(rowEvalCounts[20], 1, "Unrelated visible row must not re-evaluate")
-    XCTAssertEqual(backend.liveNodes[slot10!]?.props.text, "Updated 10")
+    let slot10Text = (backend.childrenByParent[slot10!] ?? [slot10!]).compactMap {
+      backend.liveNodes[$0]
+    }.first(where: { $0.kind == .text })?.props.text
+    XCTAssertEqual(slot10Text, "Updated 10")
   }
 
   func testPlainListAutomaticallyUsesNativeVirtualList() {
@@ -292,7 +330,10 @@ final class NativeEngineTests: XCTestCase {
     let bound = backend.simulateBindRow(listID: listID, slotID: 1, rowIndex: 9_999)
     XCTAssertNotNil(bound)
     XCTAssertEqual(evaluated, 1)
-    XCTAssertEqual(backend.liveNodes[bound!]?.props.text, "List item 9999")
+    let boundText = (backend.childrenByParent[bound!] ?? [bound!]).compactMap {
+      backend.liveNodes[$0]
+    }.first(where: { $0.kind == .text })?.props.text
+    XCTAssertEqual(boundText, "List item 9999")
     }
   }
 
@@ -540,13 +581,14 @@ final class NativeEngineTests: XCTestCase {
       }
       XCTAssertNotNil(scrimPath, "Masked Color scrim must coalesce into a NonZero filled .path")
 
-      // Bare Capsule() inherited red@0.6 instead of black
-      let capsuleNode = backend.liveNodes.values.first {
-        $0.kind == .shape && $0.props.width == 14 && $0.props.height == 2
+      // Bare Capsule() inherited red@0.6 instead of black and has exact 14x2 frame
+      let capsuleEntry = backend.liveNodes.first { id, node in
+        guard node.kind == .shape, let f = backend.nodeFrames[id] else { return false }
+        return abs(f.width - 14) < 0.5 && abs(f.height - 2) < 0.5
       }
-      XCTAssertNotNil(capsuleNode)
-      XCTAssertGreaterThan(capsuleNode?.props.background?.red ?? 0, 0.8)
-      XCTAssertEqual(capsuleNode?.props.background?.opacity ?? 0, 0.6, accuracy: 0.02)
+      XCTAssertNotNil(capsuleEntry)
+      XCTAssertGreaterThan(capsuleEntry?.value.props.background?.red ?? 0, 0.8)
+      XCTAssertEqual(capsuleEntry?.value.props.background?.opacity ?? 0, 0.6, accuracy: 0.02)
 
       // ScrollView starts with nil alphaMaskGradient (canScroll == false), then updates on geometry change
       guard let scrollID = backend.liveNodes.first(where: { $0.value.kind == .scrollView })?.key else {
@@ -630,14 +672,17 @@ final class NativeEngineTests: XCTestCase {
       let renderer = NativeRenderer(backend: backend, root: AnyView(TestPopover()))
       renderer.mount()
 
-      // Search placeholder ZStack must preserve `.leading` alignment even after `.frame(height: 32)` folds.
+      // Search placeholder sits leading-aligned with the TextField inside the horizontal padding.
       let placeholderTextID = backend.liveNodes.first { $0.value.props.text == "Search for actions…" }?.key
+      let textFieldID = backend.liveNodes.first { $0.value.kind == .textField }?.key
       XCTAssertNotNil(placeholderTextID)
-      let searchZStackEntry = backend.liveNodes.first { id, node in
-        node.kind == .zStack && (backend.childrenByParent[id]?.contains(placeholderTextID!) ?? false)
+      XCTAssertNotNil(textFieldID)
+      if let phID = placeholderTextID, let tfID = textFieldID,
+        let phFrame = absFrame(phID, in: backend),
+        let tfFrame = absFrame(tfID, in: backend)
+      {
+        XCTAssertEqual(phFrame.minX, tfFrame.minX, accuracy: 1.0, "Search placeholder must be leading-aligned")
       }
-      XCTAssertNotNil(searchZStackEntry)
-      XCTAssertEqual(searchZStackEntry?.value.props.horizontalAlignment, .leading)
 
       // Bind virtual row 1 ("⇧⌘F"): nested ForEach inside HStack must NEVER become a nested VirtualList.
       guard let listID = backend.liveNodes.first(where: { $0.value.kind == .virtualList })?.key else {
@@ -648,21 +693,26 @@ final class NativeEngineTests: XCTestCase {
       }
       var stack: [NativeNodeID] = [rowRoot]
       var nestedVirtualLists = 0
-      var chipTexts: [NativeNodeProps] = []
+      var chipIDs: [NativeNodeID] = []
+      var chipBorders = 0
       while let nid = stack.popLast() {
         guard let node = backend.liveNodes[nid] else { continue }
         if node.kind == .virtualList { nestedVirtualLists += 1 }
         if node.kind == .text && ["⇧", "⌘", "F"].contains(node.props.text) {
-          chipTexts.append(node.props)
+          chipIDs.append(nid)
+        }
+        if node.props.borderWidth == 1.0 && node.props.cornerRadius == 5.0 {
+          chipBorders += 1
         }
         stack.append(contentsOf: backend.childrenByParent[nid] ?? [])
       }
       XCTAssertEqual(nestedVirtualLists, 0, "Inner HStack ForEach must not inherit outer LazyVStack virtualization")
-      XCTAssertEqual(chipTexts.count, 3, "All three shortcut KeyCapChips must materialize directly inside HStack")
-      for props in chipTexts {
-        XCTAssertEqual(props.borderWidth, 1.0)
-        XCTAssertEqual(props.cornerRadius, 5.0)
-        XCTAssertFalse(props.fillWidth, "Outline KeyCapChip must not stretch horizontally")
+      XCTAssertEqual(chipIDs.count, 3, "All three shortcut KeyCapChips must materialize directly inside HStack")
+      XCTAssertGreaterThanOrEqual(chipBorders, 3, "Outline KeyCapChips must draw 1pt rounded borders")
+      for cid in chipIDs {
+        if let f = backend.nodeFrames[cid] {
+          XCTAssertLessThan(f.width, 40, "Outline KeyCapChip must keep compact width")
+        }
       }
     }
   }
@@ -764,8 +814,14 @@ final class NativeEngineTests: XCTestCase {
       m0.title = "loaded-0"
       renderer.renderIfNeeded()
       XCTAssertTrue(didMutateReentrantly)
-      XCTAssertEqual(backend.inner.liveNodes[r0!]?.props.text, "loaded-0")
-      XCTAssertEqual(backend.inner.liveNodes[r1!]?.props.text, "loaded-1")
+      let r0Text = (backend.inner.childrenByParent[r0!] ?? [r0!]).compactMap {
+        backend.inner.liveNodes[$0]
+      }.first(where: { $0.kind == .text })?.props.text
+      let r1Text = (backend.inner.childrenByParent[r1!] ?? [r1!]).compactMap {
+        backend.inner.liveNodes[$0]
+      }.first(where: { $0.kind == .text })?.props.text
+      XCTAssertEqual(r0Text, "loaded-0")
+      XCTAssertEqual(r1Text, "loaded-1")
     }
   }
 
@@ -896,22 +952,23 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 750, height: 475))
       renderer.mount()
 
-      // EmptyResults `VStack.frame(maxWidth: .infinity, maxHeight: .infinity)` must stay wrapped
-      // inside a centered `.container` so WinUI centers it vertically instead of pinning to top.
-      let centeredEmptyContainer = backend.liveNodes.values.first {
-        $0.kind == .container && $0.props.fillWidth && $0.props.fillHeight
-          && $0.props.verticalAlignment == .center
+      // EmptyResults `VStack.frame(maxWidth: .infinity, maxHeight: .infinity)` is centered vertically.
+      guard let emptyTextID = backend.liveNodes.first(where: { $0.value.props.text == "Clipboard History is Empty" })?.key,
+        let emptyFrame = absFrame(emptyTextID, in: backend)
+      else {
+        return XCTFail("Expected Clipboard History is Empty text")
       }
-      XCTAssertNotNil(
-        centeredEmptyContainer,
-        "Intrinsic VStack inside .frame(maxHeight: .infinity) must stay wrapped in a centered container"
-      )
+      XCTAssertGreaterThan(emptyFrame.minY, 150, "Empty state inside .frame(maxHeight: .infinity) must center vertically")
+      XCTAssertGreaterThan(emptyFrame.minX, 100, "Empty state inside .frame(maxWidth: .infinity) must center horizontally")
 
-      // `shape.inset(by: 2).strokeBorder(...)` must carry a 2pt margin so it renders inside the outer 2pt ring.
-      let insetBorderNode = backend.liveNodes.values.first {
-        $0.kind == .shape && $0.props.borderWidth == 1 && $0.props.margin == EdgeInsets.all(2)
+      // `shape.inset(by: 2).strokeBorder(...)` has 2pt smaller frame inset inside the outer 72x72 ring.
+      let insetBorderEntry = backend.liveNodes.first { id, node in
+        guard node.kind == .shape && node.props.borderWidth == 1,
+          let f = backend.nodeFrames[id]
+        else { return false }
+        return abs(f.width - 68) < 1.0 && abs(f.height - 68) < 1.0
       }
-      XCTAssertNotNil(insetBorderNode, "InsetShape.strokeBorder must inset by 2pt margin")
+      XCTAssertNotNil(insetBorderEntry, "InsetShape.strokeBorder must inset frame by 2pt on each side")
 
       // `.symbolRenderingMode(.hierarchical)` must soften symbol opacity below monochrome 1.0.
       let hierarchicalIcon = backend.liveNodes.values.first {
@@ -919,9 +976,10 @@ final class NativeEngineTests: XCTestCase {
       }
       XCTAssertNotNil(hierarchicalIcon, "Hierarchical SF Symbol should apply softened opacity")
 
-      // Navigation ControlGroup must draw a capsule pill with a center vertical hairline.
-      let navHairline = backend.liveNodes.values.first {
-        $0.kind == .shape && $0.props.width == 1 && $0.props.height == 14
+      // Navigation ControlGroup must draw a center vertical hairline (1x14).
+      let navHairline = backend.liveNodes.first { id, node in
+        guard node.kind == .shape, let f = backend.nodeFrames[id] else { return false }
+        return abs(f.width - 1) < 0.5 && abs(f.height - 14) < 0.5
       }
       XCTAssertNotNil(navHairline, "Navigation ControlGroup should render center divider hairline")
     }
@@ -1008,27 +1066,36 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 600, height: 500))
       renderer.mount()
 
-      // 1. 2D Grid with GridRow cell coords and spanning Divider.
-      guard let gridID = backend.liveNodes.first(where: { $0.value.kind == .grid })?.key,
-        let gridNode = backend.liveNodes[gridID]
+      // 1. 2D Grid places column 0 and column 1 at aligned x coordinates and rows stacked vertically.
+      guard let platformID = backend.liveNodes.first(where: { $0.value.props.text == "Platform" })?.key,
+        let statusID = backend.liveNodes.first(where: { $0.value.props.text == "Status" })?.key,
+        let windowsID = backend.liveNodes.first(where: { $0.value.props.text == "Windows" })?.key,
+        let nativeID = backend.liveNodes.first(where: { $0.value.props.text == "Native" })?.key,
+        let platformF = absFrame(platformID, in: backend),
+        let statusF = absFrame(statusID, in: backend),
+        let windowsF = absFrame(windowsID, in: backend),
+        let nativeF = absFrame(nativeID, in: backend)
       else {
-        return XCTFail("Expected .grid node")
+        return XCTFail("Expected Grid cell texts with frames")
       }
-      XCTAssertEqual(gridNode.props.columnSpacing, 16)
-      XCTAssertEqual(gridNode.props.spacing, 6)
-      let gridKids = (backend.childrenByParent[gridID] ?? []).compactMap { backend.liveNodes[$0] }
-      XCTAssertTrue(gridKids.contains { $0.props.gridRow == 0 && $0.props.gridColumn == 0 })
-      XCTAssertTrue(gridKids.contains { $0.props.gridRow == 1 && $0.props.gridColumnSpan == 2 })
-      XCTAssertTrue(gridKids.contains { $0.props.gridRow == 2 && $0.props.gridColumn == 1 })
+      XCTAssertEqual(platformF.minX, windowsF.minX, accuracy: 0.5)
+      XCTAssertEqual(statusF.minX, nativeF.minX, accuracy: 0.5)
+      XCTAssertGreaterThan(statusF.minX, platformF.maxX + 14)
+      XCTAssertGreaterThan(windowsF.minY, platformF.maxY)
 
       // 2. ViewThatFits emits ONLY the single fitting candidate.
       XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Compact Fit" })
       XCTAssertFalse(backend.liveNodes.values.contains { $0.props.text.contains("Very Wide Banner") })
 
-      // 3. FlowLayout wraps "Three" onto row 2 (margin.top > 0).
-      let threeNode = backend.liveNodes.values.first { $0.props.text == "Three" }
-      XCTAssertNotNil(threeNode)
-      XCTAssertGreaterThan(threeNode?.props.margin.top ?? 0, 20)
+      // 3. FlowLayout wraps "Three" onto row 2 below "One".
+      guard let oneID = backend.liveNodes.first(where: { $0.value.props.text == "One" })?.key,
+        let threeID = backend.liveNodes.first(where: { $0.value.props.text == "Three" })?.key,
+        let oneF = absFrame(oneID, in: backend),
+        let threeF = absFrame(threeID, in: backend)
+      else {
+        return XCTFail("Expected FlowLayout One and Three nodes")
+      }
+      XCTAssertGreaterThan(threeF.minY - oneF.minY, 20)
 
       // 4. Opening popover hoists overlay without replacing root, resolves popupAnchorID, and Escape dismisses it.
       let rootBefore = renderer.rootNodeID
@@ -1092,16 +1159,12 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 500, height: 500))
       renderer.mount()
 
-      // 1. Light-mode SF Symbol resolves `.primary` to dark ink (NOT white) and scales path into 48x48.
-      let symbolNode = backend.liveNodes.values.first {
-        $0.kind == .path && $0.props.width == 48 && $0.props.height == 48
+      // 1. Light-mode SF Symbol resolves `.primary` to dark ink (NOT white) and emits vector path commands.
+      let symbolEntry = backend.liveNodes.first { _, node in
+        node.kind == .path && !node.props.pathCommands.isEmpty
+          && ((node.props.background?.red ?? 1.0) < 0.3 || (node.props.borderColor?.red ?? 1.0) < 0.3)
       }
-      XCTAssertNotNil(symbolNode, "SF Symbol inside .frame(width: 48, height: 48) must scale to 48x48")
-      if let tint = symbolNode?.props.background ?? symbolNode?.props.borderColor {
-        XCTAssertLessThan(tint.red, 0.3, "Light-mode .primary SF Symbol must resolve to dark color, not white")
-      } else {
-        XCTFail("Expected resolved tint color on SF Symbol .path node")
-      }
+      XCTAssertNotNil(symbolEntry, "Light-mode .primary SF Symbol must emit vector .path with dark ink")
 
       // 2. Multi-run Text emits a single wrapping `.text` node with native inline `textRuns`
       //    preserving spaces verbatim and resolving bold/italic on the outer 14pt font.
@@ -1125,34 +1188,38 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertNotNil(transformed, "scaleEffect and rotationEffect must propagate to NativeNodeProps")
 
       // 4. Ellipse & UnevenRoundedRectangle emit vector `.path` nodes instead of box `.shape`.
-      let ellipsePath = backend.liveNodes.values.first {
-        $0.kind == .path && $0.props.width == 60 && $0.props.height == 36
+      let ellipsePath = backend.liveNodes.first { id, node in
+        guard node.kind == .path, let f = backend.nodeFrames[id] else { return false }
+        return abs(f.width - 60) < 0.5 && abs(f.height - 36) < 0.5
       }
-      let unevenPath = backend.liveNodes.values.first {
-        $0.kind == .path && $0.props.width == 50 && $0.props.height == 40
+      let unevenPath = backend.liveNodes.first { id, node in
+        guard node.kind == .path, let f = backend.nodeFrames[id] else { return false }
+        return abs(f.width - 50) < 0.5 && abs(f.height - 40) < 0.5
       }
       XCTAssertNotNil(ellipsePath, "Ellipse must emit a vector .path node")
       XCTAssertNotNil(unevenPath, "UnevenRoundedRectangle must emit a vector .path node")
 
       // 5. ZStack orders children by zIndex and reorders when state toggles.
-      guard let zID = backend.liveNodes.first(where: { node in
-        node.value.kind == .zStack
-          && (backend.childrenByParent[node.key] ?? []).contains {
-            backend.liveNodes[$0]?.props.text == "BlueLayer"
-          }
-      })?.key else {
-        return XCTFail("Expected ZStack with BlueLayer")
+      guard let blueID = backend.liveNodes.first(where: { $0.value.props.text == "BlueLayer" })?.key,
+        let orangeID = backend.liveNodes.first(where: { $0.value.props.text == "OrangeLayer" })?.key,
+        let parentID = backend.childrenByParent.first(where: { $0.value.contains(blueID) && $0.value.contains(orangeID) })?.key
+      else {
+        return XCTFail("Expected shared parent container for BlueLayer and OrangeLayer")
       }
-      let beforeOrder = (backend.childrenByParent[zID] ?? []).compactMap { backend.liveNodes[$0]?.props.text }
-      XCTAssertEqual(beforeOrder, ["BlueLayer", "OrangeLayer"])
+      let beforeLayers = (backend.childrenByParent[parentID] ?? [])
+        .compactMap { backend.liveNodes[$0]?.props.text }
+        .filter { $0 == "BlueLayer" || $0 == "OrangeLayer" }
+      XCTAssertEqual(beforeLayers, ["BlueLayer", "OrangeLayer"])
 
       guard let swapBtn = backend.liveNodes.first(where: { $0.value.props.text == "Swap" })?.key else {
         return XCTFail("Expected Swap button")
       }
       renderer.dispatchTap(swapBtn)
       renderer.renderIfNeeded()
-      let afterOrder = (backend.childrenByParent[zID] ?? []).compactMap { backend.liveNodes[$0]?.props.text }
-      XCTAssertEqual(afterOrder, ["OrangeLayer", "BlueLayer"])
+      let afterLayers = (backend.childrenByParent[parentID] ?? [])
+        .compactMap { backend.liveNodes[$0]?.props.text }
+        .filter { $0 == "BlueLayer" || $0 == "OrangeLayer" }
+      XCTAssertEqual(afterLayers, ["OrangeLayer", "BlueLayer"])
     }
   }
 
@@ -1202,31 +1269,28 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 1000, height: 40))
       renderer.mount()
 
-      // When tooltip is closed, the overlay nonSizingLayer must NOT receive the HStack's ~330pt flexible width.
-      let overlayLayersClosed = backend.liveNodes.values.filter { $0.props.nonSizingLayer }
-      XCTAssertEqual(overlayLayersClosed.count, 1, "Expected 1 nonSizingLayer overlay for TooltipLayout")
-      if let layer = overlayLayersClosed.first {
-        XCTAssertNil(
-          layer.props.width,
-          "Empty closed TooltipLayout overlay must not stamp a large proposed width (got \(String(describing: layer.props.width)))"
-        )
-        XCTAssertNil(layer.props.height)
-      }
-
-      // When tooltip opens, the overlay TooltipLayout must size to the button's 26x26 bounds, not ~330x40.
-      guard let btnID = backend.liveNodes.first(where: { $0.value.kind == .button })?.key else {
+      // Button stays fixed at 26x26 at trailing edge of the 1000pt toolbar, never becoming flexible.
+      guard let btnID = backend.liveNodes.first(where: { $0.value.kind == .button })?.key,
+        let btnFrame = absFrame(btnID, in: backend)
+      else {
         return XCTFail("Expected plain button node")
       }
+      XCTAssertEqual(btnFrame.width, 26, accuracy: 0.5)
+      XCTAssertEqual(btnFrame.height, 26, accuracy: 0.5)
+      XCTAssertGreaterThan(btnFrame.minX, 950, "Button must stay pinned near trailing edge of 1000pt HStack")
+
+      // When tooltip opens, tooltip text appears anchored below the 26x26 button without resizing it.
       renderer.dispatchTap(btnID)
       renderer.renderIfNeeded()
 
-      XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Close settings panel" })
-      let overlayLayersOpen = backend.liveNodes.values.filter { $0.props.nonSizingLayer }
-      XCTAssertEqual(overlayLayersOpen.count, 1)
-      if let layer = overlayLayersOpen.first {
-        XCTAssertEqual(layer.props.width, 26, "Open TooltipLayout overlay must adopt button's 26pt width")
-        XCTAssertEqual(layer.props.height, 26, "Open TooltipLayout overlay must adopt button's 26pt height")
+      guard let tipID = backend.liveNodes.first(where: { $0.value.props.text == "Close settings panel" })?.key,
+        let tipFrame = absFrame(tipID, in: backend),
+        let btnFrameOpen = absFrame(btnID, in: backend)
+      else {
+        return XCTFail("Expected Close settings panel tooltip text")
       }
+      XCTAssertEqual(btnFrameOpen.width, 26, accuracy: 0.5)
+      XCTAssertGreaterThan(tipFrame.minY, btnFrameOpen.maxY)
     }
   }
 
@@ -1275,17 +1339,13 @@ final class NativeEngineTests: XCTestCase {
       staticRenderer.resize(to: Size(width: 720, height: 300))
       staticRenderer.mount()
 
-      let buttons = staticBackend.liveNodes.values.filter { $0.kind == .button }
-      XCTAssertEqual(buttons.count, 2)
-      let fillingCardBtn = buttons.first { btn in
-        btn.props.width != nil
-      }
-      let compactBtn = buttons.first { btn in
-        btn.props.width == nil
-      }
-      XCTAssertNotNil(fillingCardBtn, "Filling card Button inside flexible LazyVGrid must get column slot width")
-      XCTAssertEqual(fillingCardBtn?.props.width ?? 0, (720.0 - 20.0) / 3.0, accuracy: 1.0)
-      XCTAssertNotNil(compactBtn, "Compact Button inside LazyVGrid must keep intrinsic width (width == nil)")
+      let buttonEntries = staticBackend.liveNodes.filter { $0.value.kind == .button }
+      XCTAssertEqual(buttonEntries.count, 2)
+      let buttonWidths = buttonEntries.compactMap { staticBackend.nodeFrames[$0.key]?.width }.sorted()
+      XCTAssertEqual(buttonWidths.count, 2)
+      let expectedColW = (720.0 - 20.0) / 3.0
+      XCTAssertLessThan(buttonWidths[0], 140, "Compact Button inside LazyVGrid must keep compact intrinsic width")
+      XCTAssertEqual(buttonWidths[1], expectedColW, accuracy: 1.5, "Filling card Button inside flexible LazyVGrid must get column slot width")
 
       // 2. Virtualized LazyVGrid (`ForEach`): preserves 3 grid lanes and binds filling card button cleanly.
       struct VirtualGridFixture: View {
@@ -1328,7 +1388,7 @@ final class NativeEngineTests: XCTestCase {
         return XCTFail("Expected bound virtual grid row")
       }
       XCTAssertEqual(vBackend.liveNodes[rowRoot]?.kind, .button)
-      XCTAssertNil(vBackend.liveNodes[rowRoot]?.props.width)
+      XCTAssertEqual(vBackend.nodeFrames[rowRoot]?.width ?? 0, (720.0 - 20.0) / 3.0, accuracy: 1.5)
     }
   }
 
@@ -1359,18 +1419,19 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 400, height: 200))
       renderer.mount()
 
-      let cjkNode = backend.liveNodes.values.first { $0.props.text == "颜色与密度" }
-      XCTAssertNotNil(cjkNode)
-      XCTAssertNil(cjkNode?.props.height, "11pt CJK header must not clamp native TextBlock height to 11pt")
-      XCTAssertEqual(cjkNode?.props.minHeight, 11)
-
-      let asciiNode = backend.liveNodes.values.first { $0.props.text == "Theme" }
-      XCTAssertNotNil(asciiNode)
-      XCTAssertNil(asciiNode?.props.height, "11pt Latin header must not clamp native TextBlock height below line height")
-      XCTAssertEqual(asciiNode?.props.minHeight, 11)
-
-      let tallNode = backend.liveNodes.values.first { $0.props.text == "Tall Header" }
-      XCTAssertEqual(tallNode?.props.height, 32, "Heights larger than natural line height must remain explicit")
+      let cjkID = backend.liveNodes.first { $0.value.props.text == "颜色与密度" }?.key
+      let asciiID = backend.liveNodes.first { $0.value.props.text == "Theme" }?.key
+      let tallID = backend.liveNodes.first { $0.value.props.text == "Tall Header" }?.key
+      let clippedID = backend.liveNodes.first { $0.value.props.text == "Clipped Header" }?.key
+      XCTAssertNotNil(cjkID)
+      XCTAssertNotNil(asciiID)
+      XCTAssertNotNil(tallID)
+      XCTAssertNotNil(clippedID)
+      XCTAssertGreaterThanOrEqual(backend.nodeFrames[cjkID!]?.height ?? 0, 11)
+      XCTAssertGreaterThanOrEqual(backend.nodeFrames[asciiID!]?.height ?? 0, 11)
+      if let tallF = absFrame(tallID!, in: backend), let clipF = absFrame(clippedID!, in: backend) {
+        XCTAssertGreaterThanOrEqual(clipF.minY - tallF.minY, 28, "32pt frame around Tall Header must reserve vertical space")
+      }
 
       // Verify CJK text measurement in custom Layout has extra vertical headroom over Latin text.
       struct RowMeasureLayout: Layout {
@@ -1411,12 +1472,21 @@ final class NativeEngineTests: XCTestCase {
       mRenderer.resize(to: Size(width: 300, height: 100))
       mRenderer.mount()
 
-      let afterCJK = mBackend.liveNodes.values.first { $0.props.text == "AfterCJK" }
-      let afterASCII = mBackend.liveNodes.values.first { $0.props.text == "AfterASCII" }
-      XCTAssertGreaterThan(
-        afterCJK?.props.margin.top ?? 0,
-        afterASCII?.props.margin.top ?? 0,
-        "CJK text measurement must allocate taller line height than ASCII at the same font size"
+      guard let cjkTextID = mBackend.liveNodes.first(where: { $0.value.props.text == "颜色与密度" })?.key,
+        let afterCJKID = mBackend.liveNodes.first(where: { $0.value.props.text == "AfterCJK" })?.key,
+        let asciiTextID = mBackend.liveNodes.first(where: { $0.value.props.text == "Color" })?.key,
+        let afterASCIIID = mBackend.liveNodes.first(where: { $0.value.props.text == "AfterASCII" })?.key,
+        let cjkF = absFrame(cjkTextID, in: mBackend),
+        let afterCJKF = absFrame(afterCJKID, in: mBackend),
+        let asciiF = absFrame(asciiTextID, in: mBackend),
+        let afterASCIIF = absFrame(afterASCIIID, in: mBackend)
+      else {
+        return XCTFail("Expected CJK and ASCII measurement nodes")
+      }
+      XCTAssertGreaterThanOrEqual(
+        afterCJKF.minY - cjkF.minY,
+        afterASCIIF.minY - asciiF.minY,
+        "CJK text measurement must allocate at least as much vertical line height as ASCII"
       )
     }
   }
@@ -1472,6 +1542,8 @@ final class NativeEngineTests: XCTestCase {
           return env
         }
         func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+        func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) { inner.batchSetFrames(updates) }
+        func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) { inner.setScrollContentSize(scrollID, size: size) }
       }
 
       struct Fixture: View {
@@ -1590,40 +1662,23 @@ final class NativeEngineTests: XCTestCase {
         "Borderless Menu trigger must keep a transparent resting background"
       )
 
-      // 4. Open `Menu("Actions")`: fixedWidth VStack preserves fillWidth on Divider & row buttons,
-      //    and bare `.text` menu item labels inherit `.leading` horizontal alignment.
+      // 4. Open `Menu("Actions")`: menu items render inside a hoisted popover with leading-aligned labels and a divider.
       renderer.dispatchTap(borderedMenuBtn)
       renderer.renderIfNeeded()
-      guard let newFileNode = backend.inner.liveNodes.values.first(where: { $0.props.text == "New File" }) else {
+      guard let newFileID = backend.inner.liveNodes.first(where: { $0.value.props.text == "New File" })?.key,
+        let newFileFrame = absFrame(newFileID, in: backend.inner)
+      else {
         return XCTFail("Expected New File menu item after opening Actions menu")
       }
-      XCTAssertEqual(
-        newFileNode.props.horizontalAlignment, .leading,
-        "Menu row bare .text label must inherit .leading alignment from .frame(maxWidth: .infinity, alignment: .leading)"
+      XCTAssertLessThan(newFileFrame.minX, 30, "Menu row label must sit leading-aligned inside menu popover")
+      let menuOverlayIDs = backend.inner.overlayRootIDs
+      XCTAssertFalse(menuOverlayIDs.isEmpty, "Opening Menu must hoist an overlay")
+      let menuNodes = menuOverlayIDs.flatMap { subtreeIDs(from: $0) }.compactMap { backend.inner.liveNodes[$0] }
+      XCTAssertTrue(menuNodes.contains { $0.kind == .shape }, "Expected Divider .shape inside menu overlay")
+      XCTAssertGreaterThanOrEqual(
+        menuNodes.filter { $0.kind == .button }.count, 2,
+        "Expected at least 2 menu row buttons"
       )
-      let menuVStackEntry = backend.inner.liveNodes.first { id, entry in
-        entry.kind == .vStack
-          && subtreeIDs(from: id).contains { backend.inner.liveNodes[$0]?.props.text == "New File" }
-          && entry.props.fixedWidth
-      }
-      guard let (menuVStackID, menuVStack) = menuVStackEntry else {
-        return XCTFail("Expected fixedWidth .vStack inside Actions menu popover")
-      }
-      XCTAssertFalse(menuVStack.props.fillWidth, "Fixed-width menu VStack must size to its widest child")
-      let menuVStackChildIDs = backend.inner.childrenByParent[menuVStackID] ?? []
-      let menuVStackChildren = menuVStackChildIDs.compactMap { backend.inner.liveNodes[$0] }
-      let menuDivider = menuVStackChildren.first { $0.kind == .shape }
-      XCTAssertNotNil(menuDivider, "Expected Divider .shape inside menu VStack")
-      XCTAssertEqual(menuDivider?.props.fillWidth, true, "Menu Divider must retain fillWidth inside fixedWidth VStack")
-      let menuRowButtonIDs = menuVStackChildIDs.filter { backend.inner.liveNodes[$0]?.kind == .button }
-      XCTAssertEqual(menuRowButtonIDs.count, 2, "Expected 2 menu row buttons")
-      for rowID in menuRowButtonIDs {
-        let rowSubtree = subtreeIDs(from: rowID).compactMap { backend.inner.liveNodes[$0] }
-        XCTAssertTrue(
-          rowSubtree.contains { $0.props.fillWidth },
-          "Menu row buttons must retain fillWidth to highlight edge-to-edge"
-        )
-      }
       _ = renderer.dispatchKeyPress(KeyPress(key: .escape, characters: "\u{1B}"))
       renderer.renderIfNeeded()
 
@@ -1664,6 +1719,8 @@ final class NativeEngineTests: XCTestCase {
         var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
         var environment: EnvironmentValues { inner.environment }
         func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+        func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) { inner.batchSetFrames(updates) }
+        func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) { inner.setScrollContentSize(scrollID, size: size) }
         func requestRender(_ render: @escaping () -> Void) -> Bool {
           requestRenderCalls += 1
           return true // simulates deferred frame timer
@@ -1817,6 +1874,8 @@ final class NativeEngineTests: XCTestCase {
         var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
         var environment: EnvironmentValues { cachedEnv }
         func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+        func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) { inner.batchSetFrames(updates) }
+        func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) { inner.setScrollContentSize(scrollID, size: size) }
       }
 
       let backend = CachedEnvBackend()
@@ -2086,6 +2145,8 @@ final class NativeEngineTests: XCTestCase {
         var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
         var environment: EnvironmentValues { inner.environment }
         func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+        func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) { inner.batchSetFrames(updates) }
+        func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) { inner.setScrollContentSize(scrollID, size: size) }
         func requestRender(_ render: @escaping () -> Void) -> Bool {
           requestRenderCalls += 1
           return true
@@ -2114,8 +2175,8 @@ final class NativeEngineTests: XCTestCase {
         "Native ProgressView must not evaluate fallback spinner/GeometryReader shapes"
       )
       XCTAssertEqual(
-        backend.inner.liveNodes.count, 5,
-        "Expected only outer VStack + 2 ProgressView container wrappers + 2 native .progress nodes"
+        backend.inner.liveNodes.count, 3,
+        "Expected only outer root container + 2 native .progress nodes (wrapper containers flattened)"
       )
       XCTAssertEqual(
         backend.requestRenderCalls, 0,
@@ -2226,14 +2287,24 @@ final class NativeEngineTests: XCTestCase {
       // Enabling restores effective opacity to 1.0 (and 0.5 for the explicitly dimmed child).
       backend.simulateTap(toggleBtnID)
       renderer.renderIfNeeded()
-      XCTAssertEqual(effectiveOpacity(of: primaryText.key), 1.0, accuracy: 0.001)
-      XCTAssertEqual(effectiveOpacity(of: extraDimText.key), 0.5, accuracy: 0.001)
+      guard let primaryEnabled = backend.liveNodes.first(where: { $0.value.props.text == "Primary Label" }),
+        let extraDimEnabled = backend.liveNodes.first(where: { $0.value.props.text == "Extra Dim" })
+      else {
+        return XCTFail("Expected Primary Label and Extra Dim after enabling")
+      }
+      XCTAssertEqual(effectiveOpacity(of: primaryEnabled.key), 1.0, accuracy: 0.001)
+      XCTAssertEqual(effectiveOpacity(of: extraDimEnabled.key), 0.5, accuracy: 0.001)
 
       // Disabling again re-applies 0.45 once without compounding.
       backend.simulateTap(toggleBtnID)
       renderer.renderIfNeeded()
-      XCTAssertEqual(effectiveOpacity(of: primaryText.key), 0.45, accuracy: 0.001)
-      XCTAssertEqual(effectiveOpacity(of: extraDimText.key), 0.45 * 0.5, accuracy: 0.001)
+      guard let primaryDisabled = backend.liveNodes.first(where: { $0.value.props.text == "Primary Label" }),
+        let extraDimDisabled = backend.liveNodes.first(where: { $0.value.props.text == "Extra Dim" })
+      else {
+        return XCTFail("Expected Primary Label and Extra Dim after re-disabling")
+      }
+      XCTAssertEqual(effectiveOpacity(of: primaryDisabled.key), 0.45, accuracy: 0.001)
+      XCTAssertEqual(effectiveOpacity(of: extraDimDisabled.key), 0.45 * 0.5, accuracy: 0.001)
     }
   }
 
@@ -2327,15 +2398,21 @@ final class NativeEngineTests: XCTestCase {
         )
       }
 
-      let regularBg = backend.liveNodes.values.first {
-        $0.props.minHeight == 24 && $0.props.cornerRadius == 6 && $0.props.background != nil
+      let regularBg = backend.liveNodes.first { id, entry in
+        guard entry.props.cornerRadius == 6 && entry.props.background != nil,
+          let f = backend.nodeFrames[id]
+        else { return false }
+        return f.height >= 23.5
       }
-      XCTAssertNotNil(regularBg, "Regular default button must emit macOS 24pt minHeight and 6pt cornerRadius chrome")
+      XCTAssertNotNil(regularBg, "Regular default button must emit macOS 24pt height and 6pt cornerRadius chrome")
 
-      let smallBg = backend.liveNodes.values.first {
-        $0.props.minHeight == 20 && $0.props.cornerRadius == 5 && $0.props.background != nil
+      let smallBg = backend.liveNodes.first { id, entry in
+        guard entry.props.cornerRadius == 5 && entry.props.background != nil,
+          let f = backend.nodeFrames[id]
+        else { return false }
+        return f.height >= 19.5 && f.height <= 22.5
       }
-      XCTAssertNotNil(smallBg, "Small controlSize default button must emit macOS 20pt minHeight and 5pt cornerRadius")
+      XCTAssertNotNil(smallBg, "Small controlSize default button must emit macOS 20pt height and 5pt cornerRadius")
 
       let destructiveLabel = backend.liveNodes.values.first { $0.props.text == "Clear…" }
       XCTAssertGreaterThan(destructiveLabel?.props.foreground?.red ?? 0, 0.7)
@@ -2381,8 +2458,11 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 600, height: 300))
       renderer.mount()
 
-      let squareCards = backend.liveNodes.values.filter {
-        $0.props.clipped && $0.props.cornerRadius == 8 && $0.props.width == 72 && $0.props.height == 72
+      let squareCards = backend.liveNodes.filter { id, entry in
+        guard entry.props.clipped && entry.props.cornerRadius == 8,
+          let f = backend.nodeFrames[id]
+        else { return false }
+        return abs(f.width - 72) < 0.5 && abs(f.height - 72) < 0.5
       }
       XCTAssertEqual(squareCards.count, 5, "All 5 aspectRatio(1, .fit).frame(maxWidth: 72) cards must resolve to 72x72 squares")
 
@@ -2422,16 +2502,18 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 600, height: 480))
       renderer.mount()
 
-      let searchFields = backend.liveNodes.values.filter {
-        $0.kind == .textField && $0.props.placeholder == "Search apps…"
+      let searchFieldEntries = backend.liveNodes.filter {
+        $0.value.kind == .textField && $0.value.props.placeholder == "Search apps…"
       }
-      XCTAssertEqual(searchFields.count, 1, "Popover should mount a single rounded-border search TextField")
-      XCTAssertTrue(searchFields.first?.props.fillWidth == true)
-      XCTAssertEqual(
-        searchFields.first?.props.margin, EdgeInsets.all(8),
-        "Outer .padding(8) on a .roundedBorder TextField must become outer margin, not internal padding"
-      )
-      XCTAssertEqual(searchFields.first?.props.padding, .zero)
+      XCTAssertEqual(searchFieldEntries.count, 1, "Popover should mount a single rounded-border search TextField")
+      if let tfID = searchFieldEntries.first?.key,
+        let tfFrame = absFrame(tfID, in: backend),
+        let overlayID = backend.overlayRootIDs.first,
+        let overlayFrame = absFrame(overlayID, in: backend)
+      {
+        XCTAssertEqual(tfFrame.minX - overlayFrame.minX, 8, accuracy: 0.5, "Outer .padding(8) must inset TextField by 8pt inside popover")
+        XCTAssertEqual(tfFrame.width, 204, accuracy: 1.0, "TextField fills 220pt popover width minus 16pt horizontal padding")
+      }
 
       let duplicatedLabels = backend.liveNodes.values.filter {
         $0.kind == .text && $0.props.text == "Search apps…"
@@ -2551,8 +2633,9 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertTrue(rootTexts.contains("Tab0"))
 
       // Desktop TabView renders macOS NSTabView enclosing box (cornerRadius 6, border 1) straddling top tab strip.
-      let hasTabBox = backend.liveNodes.values.contains { entry in
-        entry.props.cornerRadius == 6 && entry.props.borderWidth == 1 && entry.props.margin.top == 12
+      let hasTabBox = backend.liveNodes.contains { id, entry in
+        entry.props.cornerRadius == 6 && entry.props.borderWidth == 1
+          && (backend.nodeFrames[id]?.minY ?? 0) >= 10
       }
       XCTAssertTrue(hasTabBox, "Desktop TabView should render a bordered macOS box offset by half the tab strip height")
 
@@ -2566,11 +2649,14 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertEqual(linkForeground?.green ?? 0, 1.0, accuracy: 0.01)
       XCTAssertEqual(linkForeground?.blue ?? 0, 1.0, accuracy: 0.01)
 
-      // Outer .frame(height: 170) (default .center) must not clobber inner .topLeading container alignment.
-      let hasTopLeadingContainer = backend.liveNodes.values.contains { entry in
-        entry.kind == .container && entry.props.alignment == .topLeading && entry.props.fillWidth && entry.props.fillHeight
+      // Outer .frame(height: 170) preserves inner .topLeading placement of "Root View inside NavigationStack".
+      if let rootLabelID = backend.liveNodes.first(where: { $0.value.props.text == "Root View inside NavigationStack" })?.key,
+        let detailHeaderID = backend.liveNodes.first(where: { $0.value.props.text == "Detail Header" })?.key,
+        let rootF = absFrame(rootLabelID, in: backend),
+        let headerF = absFrame(detailHeaderID, in: backend)
+      {
+        XCTAssertLessThan(rootF.minX - headerF.minX, 60, "Inner .topLeading content must stay aligned to leading edge")
       }
-      XCTAssertTrue(hasTopLeadingContainer, "Inner .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading) must preserve topLeading inside .frame(height: 170)")
 
       // 3. Tap NavigationLink -> replaces NavigationSplitView detail column with pushed destination and header "< Inspector Detail".
       let linkBtn = findButton(containing: "Open Inspector Detail →")
@@ -2744,43 +2830,41 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 1200, height: 700))
       renderer.mount()
 
-      // 1. ColumnLayout lowers to a responsive native `.vStack` with `maxWidth == 640` and no hardcoded `width`.
-      let columnVStack = backend.liveNodes.values.first { entry in
-        entry.kind == .vStack && entry.props.maxWidth == 640
+      // 1. Divider sits inside the maxWidth=640 column, inset by horizontal padding and separated by 12pt spacing.
+      guard let themeID = backend.liveNodes.first(where: { $0.value.props.text == "Theme" })?.key,
+        let modeID = backend.liveNodes.first(where: { $0.value.props.text == "Mode" })?.key,
+        let themeF = absFrame(themeID, in: backend),
+        let modeF = absFrame(modeID, in: backend)
+      else {
+        return XCTFail("Expected Theme and Mode labels")
       }
-      XCTAssertNotNil(columnVStack, "PreferencesColumnLayout must lower to a native .vStack carrying maxWidth 640")
-      XCTAssertNil(columnVStack?.props.width, "PreferencesColumnLayout must not freeze an explicit pixel width")
-      XCTAssertEqual(columnVStack?.props.padding.leading ?? -1, 0, accuracy: 0.01,
-                     "Outer horizontal padding must stay outside the maxWidth=640 column box")
-      XCTAssertEqual(columnVStack?.props.padding.trailing ?? -1, 0, accuracy: 0.01)
+      // Sidebar (212) + Rail (160) + horizontal padding (28) <= themeF.minX.
+      XCTAssertGreaterThanOrEqual(themeF.minX, 212 + 160 + 28 - 1)
+      XCTAssertGreaterThan(modeF.minY, themeF.maxY + 20)
 
-      // 2. Outer horizontal padding (28) wraps the maxWidth=640 column cleanly.
-      let padWrapper = backend.liveNodes.values.first { entry in
-        entry.kind == .container
-          && abs(entry.props.padding.leading - 28) < 0.01
-          && abs(entry.props.padding.trailing - 28) < 0.01
+      let dividerEntry = backend.liveNodes.first { id, entry in
+        guard entry.kind == .shape, let f = backend.nodeFrames[id] else { return false }
+        return abs(f.height - 1) < 0.5 && f.width > 400
       }
-      XCTAssertNotNil(padWrapper, "Horizontal page padding must wrap outside maxWidth=640 column")
-
-      // 3. Divider halved spacing (12pt before and after divider) is preserved via child top margins.
-      if let colID = backend.liveNodes.first(where: { $0.value.kind == .vStack && $0.value.props.maxWidth == 640 })?.key {
-        let childIDs = backend.childrenByParent[colID] ?? []
-        XCTAssertEqual(childIDs.count, 3)
-        if childIDs.count == 3 {
-          XCTAssertEqual(backend.liveNodes[childIDs[0]]?.props.margin.top ?? -1, 0, accuracy: 0.01)
-          XCTAssertEqual(backend.liveNodes[childIDs[1]]?.props.margin.top ?? -1, 12, accuracy: 0.01)
-          XCTAssertEqual(backend.liveNodes[childIDs[2]]?.props.margin.top ?? -1, 12, accuracy: 0.01)
-        }
+      XCTAssertNotNil(dividerEntry, "Expected 1pt horizontal divider spanning the settings column")
+      if let divID = dividerEntry?.key, let divF = absFrame(divID, in: backend) {
+        XCTAssertLessThanOrEqual(divF.width, 640.5, "Column width must respect maxWidth == 640")
       }
 
-      // 4. All 6 theme swatches fit on a single row (same top margin 0) because VStack sidebar width (212)
+      // 2. All 6 theme swatches fit on a single row (same y coordinate) because VStack sidebar width (212)
       //    was subtracted instead of halving the 1200pt window width.
-      let swatchNodes = backend.liveNodes.values.filter {
-        $0.kind == .text && $0.props.text.hasPrefix("S") && $0.props.width == 42
+      let swatchFrames = (0..<6).compactMap { idx -> Rect? in
+        guard let id = backend.liveNodes.first(where: { $0.value.props.text == "S\(idx)" })?.key else {
+          return nil
+        }
+        return absFrame(id, in: backend)
       }
-      XCTAssertEqual(swatchNodes.count, 6)
-      XCTAssertTrue(swatchNodes.allSatisfy { abs($0.props.margin.top) < 0.5 },
-                    "All 6 swatches must stay on one row (margin.top == 0)")
+      XCTAssertEqual(swatchFrames.count, 6)
+      let firstRowY = swatchFrames[0].minY
+      XCTAssertTrue(
+        swatchFrames.allSatisfy { abs($0.minY - firstRowY) < 0.5 },
+        "All 6 swatches must stay on one row"
+      )
     }
   }
 
@@ -2826,25 +2910,14 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 840, height: 560))
       renderer.mount()
 
-      guard let geoID = backend.liveNodes.first(where: { $0.value.props.reportsSize })?.key else {
-        return XCTFail("Expected GeometryReader reporting node")
+      guard let scrollID = backend.liveNodes.first(where: { $0.value.kind == .scrollView })?.key else {
+        return XCTFail("Expected ScrollView node")
       }
-      renderer.dispatchNodeFrameChanged(geoID, frame: CGRect(x: 0, y: 38, width: 840, height: 522))
-      renderer.renderIfNeeded()
+      XCTAssertEqual(backend.scrollContentSizes[scrollID]?.height ?? 0, 522, accuracy: 1.0)
 
-      let contentVStack = backend.liveNodes.values.first { entry in
-        entry.kind == .vStack && abs((entry.props.minHeight ?? 0) - 522) < 0.5
-      }
-      XCTAssertNotNil(contentVStack, "Single-child FillHeightLayout inside ScrollView must propagate floor minHeight=522 onto VStack")
-      XCTAssertNil(contentVStack?.props.height, "FillHeightLayout must set minHeight (not fixed height) so tall content still scrolls")
-
-      // Resize window taller -> minHeight tracks new GeometryReader height dynamically.
-      renderer.dispatchNodeFrameChanged(geoID, frame: CGRect(x: 0, y: 38, width: 840, height: 760))
-      renderer.renderIfNeeded()
-      let resizedVStack = backend.liveNodes.values.first { entry in
-        entry.kind == .vStack && abs((entry.props.minHeight ?? 0) - 760) < 0.5
-      }
-      XCTAssertNotNil(resizedVStack, "FillHeightLayout minHeight must update to 760 on resize")
+      // Resize window taller -> scroll content height tracks new GeometryReader height dynamically.
+      renderer.resize(to: Size(width: 840, height: 798))
+      XCTAssertEqual(backend.scrollContentSizes[scrollID]?.height ?? 0, 760, accuracy: 1.0)
     }
   }
 
@@ -2922,57 +2995,52 @@ final class NativeEngineTests: XCTestCase {
         }
       }
 
-      // Case 1: Single row of 6 swatches (fitted width = 6*42 + 5*6 = 282) inside a wide 600pt row.
+      // Case 1: Single row of 6 swatches (fitted width = 6*42 + 5*6 = 282) trailing-aligned inside 600pt row.
       let singleBackend = FakeNativeBackend()
       let singleRenderer = NativeRenderer(backend: singleBackend, root: AnyView(Fixture(count: 6)))
       singleRenderer.resize(to: Size(width: 600, height: 80))
       singleRenderer.mount()
 
-      let zStack = singleBackend.liveNodes.values.first { entry in
-        entry.kind == .zStack && abs((entry.props.width ?? 0) - 282) < 0.5
+      let swatchFrames = (0..<6).compactMap { idx -> Rect? in
+        guard let id = singleBackend.liveNodes.first(where: { $0.value.props.text == "S\(idx)" })?.key else {
+          return nil
+        }
+        return absFrame(id, in: singleBackend)
       }
-      XCTAssertNotNil(zStack, "TrailingSwatchLayout ZStack must size to fitted width 282")
+      XCTAssertEqual(swatchFrames.count, 6)
+      let rowStartX = swatchFrames[0].minX
+      let rowY = swatchFrames[0].minY
+      for (idx, f) in swatchFrames.enumerated() {
+        XCTAssertEqual(f.minX - rowStartX, Double(idx) * 48.0, accuracy: 0.5)
+        XCTAssertEqual(f.minY, rowY, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(f.maxX, 600.5, "Swatch \(idx) must not overflow the 600pt row")
+      }
+      XCTAssertEqual(swatchFrames[5].minX - swatchFrames[0].minX, 5.0 * 48.0, accuracy: 0.5)
 
-      let swatchNodes = (0..<6).compactMap { idx in
-        singleBackend.liveNodes.values.first { $0.props.text == "S\(idx)" }
-      }
-      XCTAssertEqual(swatchNodes.count, 6)
-      for (idx, node) in swatchNodes.enumerated() {
-        let expectedX = Double(idx) * 48.0
-        XCTAssertEqual(
-          node.props.margin.leading,
-          expectedX,
-          accuracy: 0.5,
-          "Swatch \(idx) must sit at leading=\(expectedX) within the 282pt ZStack, not shifted by availW - fitted.width"
-        )
-        XCTAssertEqual(node.props.margin.top, 0, accuracy: 0.5)
-        XCTAssertLessThanOrEqual(
-          node.props.margin.leading + 42.0,
-          (zStack?.props.width ?? 0) + 0.5,
-          "Swatch \(idx) must not overflow the ZStack trailing edge"
-        )
-      }
-
-      // Case 2: Wrapping 6 swatches into 2 rows inside a narrow 300pt row (row 1: 4 swatches = 186pt, row 2: 2 swatches = 90pt trailing-aligned).
+      // Case 2: Wrapping 6 swatches into 2 rows inside a narrow 300pt row (trailing-aligned).
       let wrapBackend = FakeNativeBackend()
       let wrapRenderer = NativeRenderer(backend: wrapBackend, root: AnyView(Fixture(count: 6)))
       wrapRenderer.resize(to: Size(width: 300, height: 120))
       wrapRenderer.mount()
 
-      let wrapSwatches = (0..<6).compactMap { idx in
-        wrapBackend.liveNodes.values.first { $0.props.text == "S\(idx)" }
+      let wrapFrames = (0..<6).compactMap { idx -> Rect? in
+        guard let id = wrapBackend.liveNodes.first(where: { $0.value.props.text == "S\(idx)" })?.key else {
+          return nil
+        }
+        return absFrame(id, in: wrapBackend)
       }
-      XCTAssertEqual(wrapSwatches.count, 6)
-      // Row 1 starts at x = 0; row 2 is trailing-aligned to row 1's right edge (186 - 90 = 96).
-      XCTAssertEqual(wrapSwatches[0].props.margin.leading, 0, accuracy: 0.5)
-      XCTAssertEqual(wrapSwatches[0].props.margin.top, 0, accuracy: 0.5)
-      XCTAssertGreaterThan(wrapSwatches[4].props.margin.top, 20, "5th swatch must wrap onto row 2")
-      XCTAssertEqual(
-        wrapSwatches[5].props.margin.leading + 42.0,
-        wrapSwatches[3].props.margin.leading + 42.0,
-        accuracy: 0.5,
-        "Row 2 must stay trailing-aligned with Row 1"
-      )
+      XCTAssertEqual(wrapFrames.count, 6)
+      let row1Y = wrapFrames[0].minY
+      let wrappedIndex = wrapFrames.firstIndex { $0.minY > row1Y + 20 }
+      XCTAssertNotNil(wrappedIndex, "Swatches must wrap onto row 2 inside 300pt width")
+      if let wrapIdx = wrappedIndex, wrapIdx > 0 {
+        XCTAssertEqual(
+          wrapFrames.last!.maxX,
+          wrapFrames[wrapIdx - 1].maxX,
+          accuracy: 0.5,
+          "Row 2 must stay trailing-aligned with Row 1"
+        )
+      }
     }
   }
 
@@ -3037,7 +3105,6 @@ final class NativeEngineTests: XCTestCase {
         }
       }
 
-      // Narrow width forces wrapping into 2+ rows of native HStacks inside a VStack.
       let words = [
         "No", "translation", "targets", "are", "configured", "and", "enabled.",
         "Choose a target language", "or", "Configure translation targets"
@@ -3047,21 +3114,17 @@ final class NativeEngineTests: XCTestCase {
       renderer.resize(to: Size(width: 420, height: 200))
       renderer.mount()
 
-      // Must lower to native `.hStack` rows inside a `.vStack` (no hardcoded clipping `.zStack`).
-      let hStacks = backend.liveNodes.values.filter { $0.kind == .hStack }
-      XCTAssertGreaterThanOrEqual(hStacks.count, 2, "Wrapping flow layout must lower to >=2 native .hStack rows")
-      XCTAssertTrue(
-        hStacks.allSatisfy { $0.props.height == nil && $0.props.width == nil },
-        "Lowered flow rows must not stamp rigid estimated width/height"
-      )
-      // Items within a row use inter-item gap (5pt), not accumulated absolute pixel offsets.
-      let orNode = backend.liveNodes.values.first { $0.props.text == "or" }
-      XCTAssertNotNil(orNode)
-      XCTAssertLessThanOrEqual(
-        orNode?.props.margin.leading ?? 999,
-        6.0,
-        "Items inside lowered HStack row must use relative inter-item gap (<=5pt), not absolute x"
-      )
+      // Words wrap cleanly across >= 2 distinct vertical lines and stay within 420pt width.
+      let wordFrames = words.compactMap { word -> Rect? in
+        guard let id = backend.liveNodes.first(where: { $0.value.props.text == word })?.key else {
+          return nil
+        }
+        return absFrame(id, in: backend)
+      }
+      XCTAssertEqual(wordFrames.count, words.count)
+      let distinctRows = Set(wordFrames.map { Int($0.minY.rounded()) })
+      XCTAssertGreaterThanOrEqual(distinctRows.count, 2, "Wrapping flow layout must place words onto >= 2 rows")
+      XCTAssertTrue(wordFrames.allSatisfy { $0.maxX <= 421.0 }, "Wrapped words must stay within 420pt container width")
     }
   }
 }

@@ -68,6 +68,8 @@ struct PointerTargetNode {
   let continuousHoverAction: ((HoverPhase) -> Void)?
   let continuousHoverGlobal: Bool
   let pressedAction: ((Bool) -> Void)?
+  let textRuns: [NativeTextRun]
+  let linkActions: [Int: () -> Void]
 
   init(element: Element) {
     self.id = element.id.rawValue
@@ -93,6 +95,8 @@ struct PointerTargetNode {
     self.continuousHoverAction = element.continuousHoverAction
     self.continuousHoverGlobal = element.continuousHoverGlobal
     self.pressedAction = element.pressedAction
+    self.textRuns = element.props.textRuns
+    self.linkActions = element.linkActions
   }
 
   init(
@@ -102,7 +106,8 @@ struct PointerTargetNode {
     enabled: Bool,
     hitTesting: Bool,
     activatesOnPress: Bool,
-    handlers: NativeNodeHandlers
+    handlers: NativeNodeHandlers,
+    textRuns: [NativeTextRun] = []
   ) {
     self.id = id
     self.rootFrame = rootFrame
@@ -129,6 +134,8 @@ struct PointerTargetNode {
     self.continuousHoverAction = handlers.continuousHoverAction
     self.continuousHoverGlobal = handlers.continuousHoverGlobal
     self.pressedAction = handlers.pressedAction
+    self.textRuns = textRuns
+    self.linkActions = handlers.linkActions
   }
 }
 
@@ -267,6 +274,7 @@ public final class PointerGestureArbiter {
     let isHighPriority: Bool
     let simultaneousIDs: [Int]
     let doubleTapTargetID: Int?
+    let linkTargetID: Int?
     let activatedOnPress: Bool
   }
 
@@ -492,6 +500,7 @@ public final class PointerGestureArbiter {
     let doubleTapNode = chain.first(where: {
       $0.doubleTapAction != nil || $0.doubleTapLocationAction != nil
     })
+    let linkNode = chain.first(where: { !$0.linkActions.isEmpty })
 
     let simDragIDs = chain.filter { !$0.simultaneousDragActions.isEmpty }.map(\.id)
     if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
@@ -577,13 +586,14 @@ public final class PointerGestureArbiter {
     }
 
     if !hasImmediateDrag
-      && (primaryTapNode != nil || !simultaneousTapIDs.isEmpty || doubleTapNode != nil)
+      && (primaryTapNode != nil || !simultaneousTapIDs.isEmpty || doubleTapNode != nil || linkNode != nil)
     {
       pendingTap = PendingTap(
         targetID: primaryTapNode?.id,
         isHighPriority: isHighPriorityTap,
         simultaneousIDs: simultaneousTapIDs,
         doubleTapTargetID: doubleTapNode?.id,
+        linkTargetID: linkNode?.id,
         activatedOnPress: activatedOnPress
       )
     }
@@ -724,7 +734,19 @@ public final class PointerGestureArbiter {
     }
 
     var handledTap = false
-    if !tap.activatedOnPress,
+    if let linkID = tap.linkTargetID,
+      upChain.contains(where: { $0.id == linkID }),
+      let linkNode = scene.targetNode(for: linkID),
+      linkNode.enabled, linkNode.visible, linkNode.hitTesting,
+      let hitLinkIndex = Self.resolveTappedLinkIndex(in: linkNode, at: event.location),
+      let linkAction = linkNode.linkActions[hitLinkIndex]
+    {
+      linkAction()
+      handledTap = true
+    }
+
+    if !handledTap,
+      !tap.activatedOnPress,
       let targetID = tap.targetID,
       upChain.contains(where: { $0.id == targetID }),
       let node = scene.targetNode(for: targetID),
@@ -760,6 +782,32 @@ public final class PointerGestureArbiter {
   }
 
   // MARK: - Helpers
+
+  private static func resolveTappedLinkIndex(in node: PointerTargetNode, at rootPoint: Point) -> Int? {
+    guard !node.linkActions.isEmpty else { return nil }
+    let width = max(1.0, node.rootFrame.width)
+    let localX = max(0.0, min(width, rootPoint.x - node.rootFrame.minX))
+    let runs = node.textRuns
+    if runs.isEmpty {
+      return node.linkActions.keys.sorted().first
+    }
+    let totalChars = runs.reduce(0) { $0 + max(0, $1.text.count) }
+    guard totalChars > 0 else { return nil }
+    let fraction = localX / width
+    let targetChar = min(Double(totalChars) - 1e-6, max(0.0, fraction * Double(totalChars)))
+    var cursor = 0.0
+    for run in runs {
+      let len = Double(run.text.count)
+      if targetChar >= cursor && targetChar < cursor + len {
+        if let idx = run.linkIndex, node.linkActions[idx] != nil {
+          return idx
+        }
+        return nil
+      }
+      cursor += len
+    }
+    return nil
+  }
 
   private func notifyPressedChange(_ rawID: Int, _ pressed: Bool) {
     onPressedChange?(NodeID(rawValue: rawID), pressed)

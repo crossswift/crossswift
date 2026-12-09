@@ -175,8 +175,7 @@ final class LeafMeasurerAndDeltaAlignmentTests: XCTestCase {
     backend.leafMeasurer = measurer
     let renderer = NativeRenderer(
       backend: backend,
-      root: makeView(),
-      usesEngineLayout: true
+      root: makeView()
     )
     renderer.resize(to: Size(width: 260, height: 140))
     renderer.mount()

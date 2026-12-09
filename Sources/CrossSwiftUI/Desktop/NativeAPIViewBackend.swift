@@ -9,13 +9,17 @@
   /// Pure-Swift Layer-2 desktop backend implementing ``NativeNodeBackend`` solely
   /// over `NativeAPI` with zero C++ host glue.
   ///
-  /// - Layout authority lives exclusively in Layer 3 (`LayoutEngine` via
-  ///   `NativeRenderer(usesEngineLayout: true)`).
+  /// - Layout authority lives exclusively in Layer 3 (`LayoutEngine` via ``NativeRenderer``).
   /// - Leaf measurements flow through ``NativeAPILeafMeasurer`` backed by
   ///   `NativeAPI.View.measureText(_:options:)` and real native `intrinsicSize`.
   /// - Geometry placement commits in a single batch call via `NativeAPI.View.setFrames`.
   /// - Root-content-relative raw pointer events forward to ``onRawPointer`` for
   ///   Layer 3 ``PointerGestureArbiter`` arbitration.
+  /// - Anchored popovers/menus/context menus present as Layer-1 owned light-dismiss
+  ///   `NativeAPI.Window` popups positioned via ``AnchoredPopupBridge``.
+  /// - Note on OS visual effects: plain Win32/GTK child views do not expose arbitrary
+  ///   per-widget backdrop blur/vibrancy (`isGlassSurface` / `blurRadius`) or arbitrary
+  ///   `alphaMaskGradient` shaders; those fall back cleanly to translucent fills/clipping.
   @MainActor
   public final class NativeAPIViewBackend: NativeNodeBackend {
     /// Ensures NativeAPI's early platform runtime setup has run before any
@@ -56,6 +60,8 @@
     public var onNodeSizeChanged: ((NativeNodeID, CrossSwiftUIRuntime.Size) -> Void)?
     public var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)?
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
+    public var onSubmit: ((NativeNodeID) -> Void)?
+    public var onPopupDismiss: ((NativeNodeID) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
     public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
     public var onIntChanged: ((NativeNodeID, Int) -> Void)?
@@ -93,6 +99,8 @@
     private var windowListener: NativeAPI.ListenerId?
     private var pendingRender: (() -> Void)?
     private var renderScheduled = false
+    private var animationTick: (() -> Bool)?
+    private var animationLoopScheduled = false
 
     private var views: [NativeNodeID: NativeAPI.View] = [:]
     private var kinds: [NativeNodeID: NativeNodeKind] = [:]
@@ -103,6 +111,11 @@
     private var childOrder: [NativeNodeID: [NativeNodeID]] = [:]
     private var viewListeners: [NativeNodeID: NativeAPI.ListenerId] = [:]
     private var activePopups: [NativeNodeID: (window: NativeAPI.Window, listener: NativeAPI.ListenerId, contentView: NativeAPI.View?, pointerListener: NativeAPI.ListenerId?)] = [:]
+    private var overlayRootIDs: Set<NativeNodeID> = []
+    private var modalOverlayViews: Set<NativeNodeID> = []
+    private var hostedMounts: [NativeNodeID: any _HostedViewMount] = [:]
+    private var hostedBridges: [NativeNodeID: any _HostedViewBackendBridge] = [:]
+    private var imageNaturalSizes: [NativeNodeID: CrossSwiftUIRuntime.Size] = [:]
     private var intrinsicChromeCache: [ControlMeasureKind: CrossSwiftUIRuntime.Size] = [:]
     private var rootNodeID: NativeNodeID?
     private var colorSchemeOverride: ColorScheme?
@@ -182,6 +195,16 @@
             height: solution.screenBounds.height
           )
         )
+        if let popupRootView = views[nodeID] {
+          popupRootView.setFrame(
+            NativeAPI.Rectangle(
+              x: 0,
+              y: 0,
+              width: solution.screenBounds.width,
+              height: solution.screenBounds.height
+            )
+          )
+        }
         return solution
       }
 
@@ -313,13 +336,110 @@
       return true
     }
 
+    public func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool {
+      animationTick = tick
+      guard !animationLoopScheduled else { return true }
+      animationLoopScheduled = true
+      scheduleNextAnimationFrame()
+      return true
+    }
+
+    private func scheduleNextAnimationFrame() {
+      DispatchQueue.main.asyncAfter(deadline: .now() + (1.0 / 60.0)) { [weak self] in
+        guard let self else { return }
+        guard let tick = self.animationTick else {
+          self.animationLoopScheduled = false
+          return
+        }
+        let keepGoing = tick()
+        if keepGoing && self.animationTick != nil {
+          self.scheduleNextAnimationFrame()
+        } else {
+          self.animationLoopScheduled = false
+          if !keepGoing {
+            self.animationTick = nil
+          }
+        }
+      }
+    }
+
     public func setColorScheme(_ scheme: ColorScheme?) {
       colorSchemeOverride = scheme
     }
 
     public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {
-      // Child native views are hosted directly via NativeAPI.View hierarchy.
-      _ = (id, adapter)
+      guard let adapter else {
+        hostedBridges.removeValue(forKey: id)
+        hostedMounts.removeValue(forKey: id)?.dismantle()
+        return
+      }
+      guard let bridge = adapter as? _HostedViewBackendBridge else { return }
+      let frame = rootCGRect(for: id)
+      if let view = views[id], let surface = bridge.materialSurface() {
+        view.setBackgroundColor(Self.nativeColor(surface.fillColor))
+        view.setBorder(Self.nativeColor(surface.borderColor), width: 1.0)
+        view.setCornerRadius(surface.cornerRadius)
+      }
+      hostedBridges[id] = bridge
+      if let existing = hostedMounts[id] {
+        bridge.updateMount(existing, frame: frame)
+      } else {
+        hostedMounts[id] = bridge.createMount(frame: frame)
+      }
+    }
+
+    private func rootCGRect(for id: NativeNodeID) -> CGRect {
+      if let measured = queryNodeBounds(id), measured.width > 0 || measured.height > 0 {
+        return CGRect(
+          x: measured.origin.x,
+          y: measured.origin.y,
+          width: measured.width,
+          height: measured.height
+        )
+      }
+      var rect = nodeFrames[id] ?? .zero
+      var parent = parentMap[id]
+      var guardDepth = 0
+      while let pid = parent, guardDepth < 256 {
+        if let pframe = nodeFrames[pid] {
+          rect.origin.x += pframe.origin.x
+          rect.origin.y += pframe.origin.y
+        }
+        parent = parentMap[pid]
+        guardDepth += 1
+      }
+      return CGRect(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
+    }
+
+    private func presentOrUpdateOverlayPopup(id: NativeNodeID) {
+      guard let props = propsCache[id], props.popupStyle > 0 else { return }
+      let frameSize = nodeFrames[id]?.size ?? CrossSwiftUIRuntime.Size(width: 240, height: 180)
+      let popupSize = CrossSwiftUIRuntime.Size(
+        width: max(1, frameSize.width),
+        height: max(1, frameSize.height)
+      )
+      let preferredEdge: CrossSwiftUIRuntime.Edge
+      switch props.popupEdge {
+      case 0: preferredEdge = .top
+      case 1: preferredEdge = .bottom
+      case 2: preferredEdge = .leading
+      case 3: preferredEdge = .trailing
+      default: preferredEdge = .bottom
+      }
+      let anchorPoint: CrossSwiftUIRuntime.Point? =
+        props.hasPopupPoint
+        ? CrossSwiftUIRuntime.Point(x: props.popupPointX, y: props.popupPointY)
+        : nil
+      _ = presentAnchoredPopup(
+        nodeID: id,
+        anchorID: props.popupAnchorID,
+        preferredEdge: preferredEdge,
+        popupSize: popupSize,
+        anchorPoint: anchorPoint,
+        onDismiss: { [weak self] in
+          self?.onPopupDismiss?(id)
+        }
+      )
     }
 
     // MARK: - NativeNodeBackend mutations & batch layout
@@ -356,19 +476,36 @@
       var nativeUpdates: [NativeAPI.ViewFrameUpdate] = []
       nativeUpdates.reserveCapacity(updates.count)
       var canvasRefreshIDs: [NativeNodeID] = []
+      var popupRefreshIDs: [NativeNodeID] = []
+      var hostedRefreshIDs: [NativeNodeID] = []
 
       for (id, rect) in updates {
         nodeFrames[id] = rect
         guard let view = views[id] else { continue }
+        if overlayRootIDs.contains(id), (propsCache[id]?.popupStyle ?? 0) > 0 {
+          popupRefreshIDs.append(id)
+          continue
+        }
+        let effectiveRect: CrossSwiftUIRuntime.Rect
+        if kinds[id] == .image, propsCache[id]?.aspectFit == true,
+          let natural = imageNaturalSizes[id], natural.width > 0 && natural.height > 0
+        {
+          effectiveRect = Self.aspectFitRect(natural: natural, inside: rect)
+        } else {
+          effectiveRect = rect
+        }
         let nativeRect = NativeAPI.Rectangle(
-          x: rect.origin.x,
-          y: rect.origin.y,
-          width: max(0, rect.width),
-          height: max(0, rect.height)
+          x: effectiveRect.origin.x,
+          y: effectiveRect.origin.y,
+          width: max(0, effectiveRect.width),
+          height: max(0, effectiveRect.height)
         )
         nativeUpdates.append(NativeAPI.ViewFrameUpdate(viewId: view.id, frame: nativeRect))
         if let kind = kinds[id], kind == .gradient || kind == .shape || kind == .path {
           canvasRefreshIDs.append(id)
+        }
+        if hostedMounts[id] != nil {
+          hostedRefreshIDs.append(id)
         }
       }
 
@@ -381,6 +518,16 @@
           applyCanvasDrawing(canvas, kind: kinds[id] ?? .shape, props: props, frame: nodeFrames[id])
         }
       }
+
+      for id in popupRefreshIDs {
+        presentOrUpdateOverlayPopup(id: id)
+      }
+
+      for id in hostedRefreshIDs {
+        if let mount = hostedMounts[id], let bridge = hostedBridges[id] {
+          bridge.updateMount(mount, frame: rootCGRect(for: id))
+        }
+      }
     }
 
     public func setScrollContentSize(_ scrollID: NativeNodeID, size: CrossSwiftUIRuntime.Size) {
@@ -388,6 +535,11 @@
       if let scroll = views[scrollID] as? NativeAPI.ScrollView {
         scroll.setContentSize(NativeAPI.Size(width: max(0, size.width), height: max(0, size.height)))
       }
+    }
+
+    public func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double) {
+      guard extent > 0, let list = views[listID] as? NativeAPI.VirtualList else { return }
+      list.setSlotExtent(Int64(bitPattern: slotID), extent: extent)
     }
 
     // MARK: - Root & window listeners
@@ -519,8 +671,13 @@
         guard let tf = NativeAPI.TextField.create(props.text) else { return nil }
         viewListeners[id] = tf.addListener { [weak self] event in
           MainActor.assumeIsolated {
-            if case .textFieldChanged(_, let text) = event {
+            switch event {
+            case .textFieldChanged(_, let text):
               self?.onTextChanged?(id, text ?? "")
+            case .textFieldSubmitted:
+              self?.onSubmit?(id)
+            default:
+              break
             }
           }
         }
@@ -597,6 +754,22 @@
         }
       } else {
         parentMap.removeValue(forKey: id)
+        if id != rootNodeID {
+          overlayRootIDs.insert(id)
+          if (propsCache[id]?.popupStyle ?? 0) > 0 {
+            if modalOverlayViews.remove(id) != nil {
+              _ = hostView.removeSubview(child)
+            }
+            if let frame = nodeFrames[id], frame.width > 0 || frame.height > 0 {
+              presentOrUpdateOverlayPopup(id: id)
+            }
+          } else {
+            dismissAnchoredPopup(nodeID: id)
+            if modalOverlayViews.insert(id).inserted {
+              hostView.addSubview(child)
+            }
+          }
+        }
       }
     }
 
@@ -611,6 +784,10 @@
 
     private func removeNode(id: NativeNodeID) {
       dismissAnchoredPopup(nodeID: id)
+      overlayRootIDs.remove(id)
+      hostedBridges.removeValue(forKey: id)
+      hostedMounts.removeValue(forKey: id)?.dismantle()
+      imageNaturalSizes.removeValue(forKey: id)
       if let children = childOrder[id] {
         for childID in children {
           parentMap.removeValue(forKey: childID)
@@ -643,6 +820,8 @@
         } else if rootNodeID == id {
           _ = hostView.removeSubview(view)
           rootNodeID = nil
+        } else if modalOverlayViews.remove(id) != nil {
+          _ = hostView.removeSubview(view)
         }
         view.dispose()
       }
@@ -685,6 +864,19 @@
       propsCache[id] = props
       guard let view = views[id], let kind = kinds[id] else { return }
       applyProps(id: id, view: view, kind: kind, changed: changed, props: props)
+      if changed.contains(.popup), overlayRootIDs.contains(id) {
+        if props.popupStyle > 0 {
+          if modalOverlayViews.remove(id) != nil {
+            _ = hostView.removeSubview(view)
+          }
+          presentOrUpdateOverlayPopup(id: id)
+        } else {
+          dismissAnchoredPopup(nodeID: id)
+          if modalOverlayViews.insert(id).inserted {
+            hostView.addSubview(view)
+          }
+        }
+      }
     }
 
     private func applyProps(
@@ -822,9 +1014,32 @@
         }
       case .image:
         if let iv = view as? NativeAPI.ImageView, changed.contains(.image) {
-          if !props.imagePath.isEmpty, let img = NativeAPI.Image.fromFile(props.imagePath) {
+          if let img = Self.loadNativeImage(props: props) {
+            let natural = img.size
+            if natural.width > 0 && natural.height > 0 {
+              imageNaturalSizes[id] = CrossSwiftUIRuntime.Size(
+                width: natural.width,
+                height: natural.height
+              )
+            } else {
+              imageNaturalSizes.removeValue(forKey: id)
+            }
             iv.setImage(img)
+            if props.aspectFit, let frame = nodeFrames[id],
+              let nat = imageNaturalSizes[id]
+            {
+              let fitted = Self.aspectFitRect(natural: nat, inside: frame)
+              iv.setFrame(
+                NativeAPI.Rectangle(
+                  x: fitted.origin.x,
+                  y: fitted.origin.y,
+                  width: max(0, fitted.width),
+                  height: max(0, fitted.height)
+                )
+              )
+            }
           } else {
+            imageNaturalSizes.removeValue(forKey: id)
             iv.setImage(nil)
           }
         }
@@ -939,8 +1154,8 @@
       frame: CrossSwiftUIRuntime.Rect?
     ) {
       canvas.clearDrawing()
-      let w = max(0, frame?.width ?? props.width ?? 0)
-      let h = max(0, frame?.height ?? props.height ?? 0)
+      let w = max(0, frame?.width ?? 0)
+      let h = max(0, frame?.height ?? 0)
 
       if !props.pathCommands.isEmpty {
         let cmds = Self.decodePathCommands(props.pathCommands)
@@ -1070,6 +1285,43 @@
     }
 
     // MARK: - Conversion helpers
+
+    private static func loadNativeImage(props: NativeNodeProps) -> NativeAPI.Image? {
+      if let data = props.imageData, !data.isEmpty {
+        return NativeAPI.Image.fromBase64(data.base64EncodedString())
+      }
+      if props.imagePath.hasPrefix("data:"),
+        let comma = props.imagePath.firstIndex(of: ",")
+      {
+        let payload = String(props.imagePath[props.imagePath.index(after: comma)...])
+        if !payload.isEmpty {
+          return NativeAPI.Image.fromBase64(payload)
+        }
+      }
+      if !props.imagePath.isEmpty {
+        return NativeAPI.Image.fromFile(props.imagePath)
+      }
+      return nil
+    }
+
+    private static func aspectFitRect(
+      natural: CrossSwiftUIRuntime.Size,
+      inside container: CrossSwiftUIRuntime.Rect
+    ) -> CrossSwiftUIRuntime.Rect {
+      guard natural.width > 0 && natural.height > 0 && container.width > 0 && container.height > 0
+      else {
+        return container
+      }
+      let scale = min(container.width / natural.width, container.height / natural.height)
+      let w = natural.width * scale
+      let h = natural.height * scale
+      return CrossSwiftUIRuntime.Rect(
+        x: container.origin.x + (container.width - w) * 0.5,
+        y: container.origin.y + (container.height - h) * 0.5,
+        width: w,
+        height: h
+      )
+    }
 
     private static func nativeColor(_ color: CrossSwiftUIRuntime.Color) -> NativeAPI.Color {
       func byte(_ v: Double) -> UInt8 {

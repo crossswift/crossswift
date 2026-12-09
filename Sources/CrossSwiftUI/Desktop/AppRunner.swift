@@ -6,7 +6,9 @@ import Observation
 import CrossSwiftUIRuntime
 
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-  import CGTK4
+  #if canImport(CGTK4)
+    import CGTK4
+  #endif
 #endif
 
 /// Collects `.commands { ... }` providers attached anywhere in the scene hierarchy.
@@ -243,8 +245,7 @@ private final class DesktopSceneCoordinator {
     }
     let nativeRenderer = NativeRenderer(
       backend: nativeBackend,
-      root: rootView,
-      usesEngineLayout: true
+      root: rootView
     )
     nativeBackend.onResize = { [weak nativeRenderer] size in
       nativeRenderer?.resize(to: size)
@@ -496,7 +497,7 @@ public func runApp<A: App>(_ app: A) {
 
   let application = NativeAPI.Application.shared
   _ = application.isRunning()
-  #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+  #if os(Linux) && !CROSS_SWIFTUI_HARMONY && canImport(CGTK4)
     if let gtkApplication = g_application_get_default() {
       if let identifier = primaryWindowScene?._applicationIdentifier {
         precondition(g_application_id_is_valid(identifier) != 0, "Invalid application identifier")

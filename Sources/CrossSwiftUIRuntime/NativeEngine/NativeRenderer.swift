@@ -1,15 +1,13 @@
 import Foundation
 
-/// High-performance pure-native SwiftUI driver backed by `NativeTreeSession`.
+/// Pure-native SwiftUI driver backed by ``LayoutEngine`` and ``NativeTreeSession``.
 ///
-/// Designed for GPU-composited native widget toolkits (WinUI 3 on Windows,
-/// GTK 4 on Linux):
-/// - Native containers own layout and compositor-thread scrolling.
-/// - `LazyVStack` / `LazyHStack` / `LazyVGrid` / `LazyHGrid` / `List` use
-///   pull-based native recycling (`ItemsRepeater` / `GtkListView`), evaluating
-///   only single visible rows on demand.
-/// - Modifier chains are folded into shallow retained nodes and patched via
-///   field-level `NativePropFields` deltas.
+/// - ``LayoutEngine`` (using `backend.leafMeasurer`) is the sole layout authority,
+///   emitting parent-local `batchSetFrames` deltas and explicit `setScrollContentSize`
+///   updates across all desktop hosts.
+/// - `LazyVStack` / `LazyHStack` / `LazyVGrid` / `LazyHGrid` / `List` use pull-based
+///   native recycling (`VirtualList`), evaluating only visible rows on demand.
+/// - `LayoutAnimator` drives `withAnimation` and `.animation(_:value:)` frame updates.
 @MainActor @preconcurrency
 public final class NativeRenderer {
   public let backend: any NativeNodeBackend
@@ -27,29 +25,22 @@ public final class NativeRenderer {
   private var dirtySlots: [(listID: NativeNodeID, slotID: UInt64)] = []
   private var appliedColorScheme: ColorScheme?
   private var viewportSize: Size?
-  private var measuredGeometrySizes: [AnyHashable: Size] = [:]
-  private var measuredGeometryFrames: [AnyHashable: CGRect] = [:]
   private var activeDragExceeded: Set<NativeNodeID> = []
   private var previousNormalized: Element?
-  private var previousResolved: Element?
   private var previousResolvedScheme: ColorScheme?
   private var previousLaidOut: Element?
+  private var elementIDAllocator = NodeIDAllocator()
   private var layoutRenderPass = 0
   private var layoutEngine = LayoutEngine()
+  private let layoutAnimations = LayoutAnimator()
+  private var pendingAnimation: Animation?
+  private var pendingAnimationExplicit = false
+  private var pendingDisablesAnimations = false
+  private var animationLoopActive = false
   private let coalesceCache = NativeNodeCoalescer.CoalesceCache()
 
-  /// When true, ``LayoutEngine`` (using `backend.leafMeasurer`) acts as the sole
-  /// layout authority, emitting parent-local `batchSetFrames` deltas and explicit
-  /// `setScrollContentSize` updates without relying on native flow containers.
-  public var usesEngineLayout: Bool = false {
-    didSet {
-      if oldValue != usesEngineLayout {
-        coalesceCache.removeAll()
-        previousLaidOut = nil
-        layoutEngine.invalidateMeasurements()
-      }
-    }
-  }
+  /// Clock used for animation interpolation and pointer gesture timestamps; override in tests.
+  public var clock: () -> TimeInterval = { Date.timeIntervalSinceReferenceDate }
 
   public private(set) var lastStats = NativeRenderStats()
   /// Optional performance collector; incurs no measurement work when `nil`.
@@ -62,22 +53,22 @@ public final class NativeRenderer {
 
   public var rootNodeID: NativeNodeID? { session.rootID }
   public var liveNodeCount: Int { session.liveNodeCount }
+  /// True while layout or color animations are still interpolating across frames.
+  public var hasActiveAnimations: Bool { layoutAnimations.hasActiveMotions }
   public func firstNodeID(of kind: NativeNodeKind) -> NativeNodeID? {
     session.firstNodeID(of: kind)
   }
-  /// Returns the latest parent-local frame committed for `id` when engine layout is active.
+  /// Returns the latest parent-local frame committed for `id`.
   public func frame(for id: NativeNodeID) -> Rect? {
     session.node(for: id)?.frame
   }
 
   public init(
     backend: any NativeNodeBackend,
-    root: AnyView,
-    usesEngineLayout: Bool = false
+    root: AnyView
   ) {
     self.backend = backend
     self.root = root
-    self.usesEngineLayout = usesEngineLayout
     self.session.coalesceCache = coalesceCache
     attach()
   }
@@ -156,6 +147,12 @@ public final class NativeRenderer {
     backend.onTextChanged = { [weak self] id, text in
       self?.dispatchTextChanged(id, text: text)
     }
+    backend.onSubmit = { [weak self] id in
+      self?.dispatchSubmit(id)
+    }
+    backend.onPopupDismiss = { [weak self] id in
+      self?.dispatchPopupDismiss(id)
+    }
     backend.onBoolChanged = { [weak self] id, value in
       self?.dispatchBoolChanged(id, value: value)
     }
@@ -201,6 +198,8 @@ public final class NativeRenderer {
     backend.onNodeSizeChanged = nil
     backend.onNodeFrameChanged = nil
     backend.onTextChanged = nil
+    backend.onSubmit = nil
+    backend.onPopupDismiss = nil
     backend.onBoolChanged = nil
     backend.onDoubleChanged = nil
     backend.onIntChanged = nil
@@ -215,13 +214,16 @@ public final class NativeRenderer {
     if !removals.isEmpty {
       backend.apply(removals)
     }
-    measuredGeometrySizes.removeAll()
-    measuredGeometryFrames.removeAll()
     activeDragExceeded.removeAll()
     previousNormalized = nil
-    previousResolved = nil
     previousResolvedScheme = nil
     previousLaidOut = nil
+    elementIDAllocator = NodeIDAllocator()
+    layoutAnimations.reset()
+    pendingAnimation = nil
+    pendingAnimationExplicit = false
+    pendingDisablesAnimations = false
+    animationLoopActive = false
     layoutEngine.invalidateMeasurements()
     coalesceCache.removeAll()
     session.reset()
@@ -237,9 +239,10 @@ public final class NativeRenderer {
   public func setRoot(_ newRoot: AnyView) {
     root = newRoot
     previousNormalized = nil
-    previousResolved = nil
     previousResolvedScheme = nil
     previousLaidOut = nil
+    elementIDAllocator = NodeIDAllocator()
+    layoutAnimations.reset()
     coalesceCache.removeAll()
     setNeedsRender()
   }
@@ -350,45 +353,31 @@ public final class NativeRenderer {
   }
 
   public func dispatchNodeSizeChanged(_ id: NativeNodeID, size: Size) {
-    guard size.width > 1, size.height > 1,
-      let node = session.node(for: id),
-      let geoKey = node.geometryKey
-    else { return }
-    if let prev = measuredGeometrySizes[geoKey],
-      abs(prev.width - size.width) <= 1.0 && abs(prev.height - size.height) <= 1.0
-    {
-      return
-    }
-    measuredGeometrySizes[geoKey] = size
-    if let existing = measuredGeometryFrames[geoKey] {
-      measuredGeometryFrames[geoKey] = CGRect(
-        x: existing.minX, y: existing.minY, width: size.width, height: size.height)
-    } else {
-      measuredGeometryFrames[geoKey] = CGRect(x: 0, y: 0, width: size.width, height: size.height)
-    }
-    scheduleRender()
+    _ = (id, size)
   }
 
   public func dispatchNodeFrameChanged(_ id: NativeNodeID, frame: CGRect) {
-    guard frame.width > 1, frame.height > 1,
-      let node = session.node(for: id),
-      let geoKey = node.geometryKey
-    else { return }
-    if let prev = measuredGeometryFrames[geoKey],
-      abs(prev.minX - frame.minX) <= 1.0 && abs(prev.minY - frame.minY) <= 1.0
-        && abs(prev.width - frame.width) <= 1.0 && abs(prev.height - frame.height) <= 1.0
-    {
-      return
-    }
-    measuredGeometryFrames[geoKey] = frame
-    measuredGeometrySizes[geoKey] = Size(width: Double(frame.width), height: Double(frame.height))
-    scheduleRender()
+    _ = (id, frame)
   }
 
   public func dispatchTextChanged(_ id: NativeNodeID, text: String) {
     guard let node = session.node(for: id), node.props.enabled else { return }
     performInteractiveAction {
       node.handlers.textAction?(text)
+    }
+  }
+
+  public func dispatchSubmit(_ id: NativeNodeID) {
+    guard let node = session.node(for: id), node.props.enabled else { return }
+    performInteractiveAction {
+      node.handlers.submitAction?()
+    }
+  }
+
+  public func dispatchPopupDismiss(_ id: NativeNodeID) {
+    guard let node = session.node(for: id) else { return }
+    performInteractiveAction {
+      node.handlers.dismissAction?()
     }
   }
 
@@ -444,24 +433,44 @@ public final class NativeRenderer {
   }
 
   /// Dispatches a raw root-content-relative ``PointerEvent`` through ``pointerArbiter``
-  /// over the mounted `NativeTreeSession` (overlays topmost-first, then root tree)
-  /// when `usesEngineLayout == true`.
+  /// over the mounted `NativeTreeSession` (overlays topmost-first, then root tree).
   @discardableResult
   public func dispatchPointer(_ event: PointerEvent) -> Bool {
-    guard usesEngineLayout else { return false }
-    return performInteractiveAction {
+    performInteractiveAction {
       pointerArbiter.handle(event, scene: session)
     }
   }
 
-  /// Evaluates any pending long-press in ``pointerArbiter`` at `timestamp` when
-  /// `usesEngineLayout == true`.
+  /// Evaluates any pending long-press in ``pointerArbiter`` at `timestamp`.
   @discardableResult
   public func checkPointerLongPressTimeout(at timestamp: TimeInterval) -> Bool {
-    guard usesEngineLayout else { return false }
-    return performInteractiveAction {
+    performInteractiveAction {
       pointerArbiter.checkLongPressTimeout(at: timestamp, scene: session)
     }
+  }
+
+  /// Advances active layout/color animations to `clock()`.
+  /// Returns `true` if animations remain in flight after this frame.
+  @discardableResult
+  public func stepAnimations() -> Bool {
+    guard isAttached else {
+      animationLoopActive = false
+      return false
+    }
+    if needsRender {
+      renderNow()
+      let active = layoutAnimations.hasActiveMotions
+      if !active { animationLoopActive = false }
+      return active
+    }
+    guard layoutAnimations.hasActiveMotions else {
+      animationLoopActive = false
+      return false
+    }
+    renderNow()
+    let active = layoutAnimations.hasActiveMotions
+    if !active { animationLoopActive = false }
+    return active
   }
 
   /// Encodes the current retained tree into a tri-state (`noop` / `delta` / `full`)
@@ -489,12 +498,11 @@ public final class NativeRenderer {
 
   @discardableResult
   public func bindVirtualRow(listID: NativeNodeID, slotID: UInt64, rowIndex: Int) -> NativeNodeID? {
-    if usesEngineLayout {
-      syncLeafMeasurer()
-    }
+    syncLeafMeasurer()
     var mutations: [NativeMutation] = []
     var frameUpdates: [(NativeNodeID, Rect)] = []
     var scrollContentSizes: [(NativeNodeID, Size)] = []
+    var slotExtentUpdates: [(NativeNodeID, UInt64, Double)] = []
     var stats = NativeRenderStats()
     let boundID = session.bindVirtualRow(
       listID: listID,
@@ -504,10 +512,13 @@ public final class NativeRenderer {
       into: &mutations,
       frameUpdates: &frameUpdates,
       scrollContentSizes: &scrollContentSizes,
-      engineLayout: usesEngineLayout ? layoutEngine : nil,
+      slotExtentUpdates: &slotExtentUpdates,
+      engineLayout: layoutEngine,
       stats: &stats
     )
-    if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty {
+    if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty
+      || !slotExtentUpdates.isEmpty
+    {
       let commitStart = Date.timeIntervalSinceReferenceDate
       if !mutations.isEmpty {
         backend.apply(mutations)
@@ -517,6 +528,9 @@ public final class NativeRenderer {
       }
       for (scrollID, contentSize) in scrollContentSizes {
         backend.setScrollContentSize(scrollID, size: contentSize)
+      }
+      for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
+        backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
       }
       stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
       stats.mutationsCount = mutations.count
@@ -545,8 +559,33 @@ public final class NativeRenderer {
 
   // MARK: - Scheduling & Render pass
 
+  private func capturePendingAnimationContext() {
+    if AnimationContext.disablesAnimations {
+      pendingDisablesAnimations = true
+      pendingAnimation = nil
+      pendingAnimationExplicit = true
+    } else if AnimationContext.isExplicit {
+      pendingAnimation = AnimationContext.current
+      pendingAnimationExplicit = true
+    } else if let animation = AnimationContext.current {
+      pendingAnimation = animation
+    }
+  }
+
+  private func scheduleAnimationLoopIfNeeded() {
+    guard isAttached, layoutAnimations.hasActiveMotions, !animationLoopActive else { return }
+    animationLoopActive = true
+    if !backend.requestAnimationFrame({ [weak self] in
+      guard let self else { return false }
+      return self.stepAnimations()
+    }) {
+      animationLoopActive = false
+    }
+  }
+
   private func scheduleRender() {
     guard isAttached else { return }
+    capturePendingAnimationContext()
     needsRender = true
     if isRendering || interactiveDepth > 0 { return }
     if !backend.requestRender({ [weak self] in
@@ -558,6 +597,7 @@ public final class NativeRenderer {
 
   private func scheduleObservableRender() {
     guard isAttached else { return }
+    capturePendingAnimationContext()
     needsRender = true
     if isRendering || interactiveDepth > 0 || observableWakeupScheduled { return }
     observableWakeupScheduled = true
@@ -589,12 +629,11 @@ public final class NativeRenderer {
       let pending = dirtySlots
       dirtySlots.removeAll(keepingCapacity: true)
       isRendering = true
-      if usesEngineLayout {
-        syncLeafMeasurer()
-      }
+      syncLeafMeasurer()
       var mutations: [NativeMutation] = []
       var frameUpdates: [(NativeNodeID, Rect)] = []
       var scrollContentSizes: [(NativeNodeID, Size)] = []
+      var slotExtentUpdates: [(NativeNodeID, UInt64, Double)] = []
       var stats = NativeRenderStats()
       for item in pending {
         _ = session.rebindVirtualSlot(
@@ -604,11 +643,14 @@ public final class NativeRenderer {
           into: &mutations,
           frameUpdates: &frameUpdates,
           scrollContentSizes: &scrollContentSizes,
-          engineLayout: usesEngineLayout ? layoutEngine : nil,
+          slotExtentUpdates: &slotExtentUpdates,
+          engineLayout: layoutEngine,
           stats: &stats
         )
       }
-      if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty {
+      if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty
+        || !slotExtentUpdates.isEmpty
+      {
         let commitStart = Date.timeIntervalSinceReferenceDate
         if !mutations.isEmpty {
           backend.apply(mutations)
@@ -618,6 +660,9 @@ public final class NativeRenderer {
         }
         for (scrollID, contentSize) in scrollContentSizes {
           backend.setScrollContentSize(scrollID, size: contentSize)
+        }
+        for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
+          backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
         }
         stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
         stats.mutationsCount = mutations.count
@@ -646,6 +691,7 @@ public final class NativeRenderer {
       var mutations: [NativeMutation] = []
       var frameUpdates: [(NativeNodeID, Rect)] = []
       var scrollContentSizes: [(NativeNodeID, Size)] = []
+      var slotExtentUpdates: [(NativeNodeID, UInt64, Double)] = []
 
       let savedEnv = EnvironmentValues.current
       var env = backend.environment
@@ -665,66 +711,96 @@ public final class NativeRenderer {
       raw = normalize(raw, previous: previousNormalized)
       previousNormalized = raw
 
-      let coalescedResult: NativeNodeCoalescer.CoalesceResult
-      if usesEngineLayout {
-        syncLeafMeasurer()
-        let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousLaidOut : nil
-        resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
-        let targetViewport: Size
-        if let vp = viewportSize {
-          targetViewport = vp
-        } else {
-          let natural = layoutEngine.measure(raw, .unspecified)
-          targetViewport = Size(
-            width: natural.width > 0 ? natural.width : 800,
-            height: natural.height > 0 ? natural.height : 600
-          )
-        }
-        layoutRenderPass += 1
-        _ = layoutEngine.layout(
-          root: &raw,
-          in: targetViewport,
-          safeAreaInsets: env.safeAreaInsets,
-          animator: nil,
-          evaluations: evaluations,
-          previous: previousLaidOut,
-          renderPass: layoutRenderPass,
-          now: Date.timeIntervalSinceReferenceDate
-        )
-        previousLaidOut = raw
-        previousResolved = raw
-        previousResolvedScheme = env.colorScheme
-        if markHasPreferences(&raw) {
-          _ = resolvePreferences(raw)
-        }
-        let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
-        coalescedResult = NativeNodeCoalescer.coalesceEngineLayoutRoot(
-          raw,
-          colorScheme: rootScheme,
-          usesNativeMenuPicker: env.usesNativeMenuPicker
-        )
+      syncLeafMeasurer()
+      layoutRenderPass += 1
+      let now = clock()
+      let transactionAnimation = pendingAnimation
+      let explicitTransaction = pendingAnimationExplicit
+      let disablesAnimations = pendingDisablesAnimations
+      pendingAnimation = nil
+      pendingAnimationExplicit = false
+      pendingDisablesAnimations = false
+      if let animation = transactionAnimation {
+        raw.props.animation = animation
+        raw.props.animationDisabled = false
+        raw.props.animationPass = layoutRenderPass
+      } else if explicitTransaction {
+        raw.props.animation = nil
+        raw.props.animationDisabled = true
+        raw.props.animationPass = layoutRenderPass
+      }
+
+      let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousLaidOut : nil
+      resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
+      layoutAnimations.beginPass()
+      layoutAnimations.apply(
+        to: &raw,
+        previous: previousLaidOut,
+        inheritedAnimation: nil,
+        renderPass: layoutRenderPass,
+        now: now,
+        transactionDisabled: disablesAnimations
+      )
+      let targetViewport: Size
+      if let vp = viewportSize {
+        targetViewport = vp
       } else {
-        let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousResolved : nil
-        resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
-        previousResolved = raw
-        previousResolvedScheme = env.colorScheme
-        if markHasPreferences(&raw) {
-          _ = resolvePreferences(raw)
-        }
-        let proposed = viewportSize.map {
-          NativeNodeCoalescer.OptionalSize(width: $0.width, height: $0.height)
-        }
-        let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
-        coalescedResult = NativeNodeCoalescer.coalesceRoot(
-          raw,
-          proposedSize: proposed,
-          colorScheme: rootScheme,
-          measuredGeometrySizes: measuredGeometrySizes,
-          measuredGeometryFrames: measuredGeometryFrames,
-          cache: coalesceCache,
-          usesNativeMenuPicker: env.usesNativeMenuPicker
+        let natural = layoutEngine.measure(raw, .unspecified)
+        targetViewport = Size(
+          width: max(800, natural.width),
+          height: max(600, natural.height)
         )
       }
+      _ = layoutEngine.layout(
+        root: &raw,
+        in: targetViewport,
+        safeAreaInsets: env.safeAreaInsets,
+        animator: layoutAnimations,
+        evaluations: evaluations,
+        previous: previousLaidOut,
+        renderPass: layoutRenderPass,
+        now: now
+      )
+      assignKeys(&raw)
+      var noCommands: [RenderCommand]? = nil
+      let isInitialMount = (previousLaidOut == nil)
+      if let prev = previousLaidOut {
+        reconcile(
+          old: prev,
+          new: &raw,
+          parent: nil,
+          index: 0,
+          commands: &noCommands,
+          allocator: &elementIDAllocator
+        )
+      } else {
+        mountSubtree(
+          &raw,
+          parent: nil,
+          index: 0,
+          commands: &noCommands,
+          allocator: &elementIDAllocator
+        )
+      }
+      if isInitialMount {
+        layoutAnimations.seed(raw)
+      } else {
+        layoutAnimations.finishPass(mounted: raw)
+        layoutAnimations.seed(raw)
+      }
+      previousLaidOut = raw
+      previousResolvedScheme = env.colorScheme
+      if markHasPreferences(&raw) {
+        _ = resolvePreferences(raw)
+      }
+      let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
+      let coalescedResult = NativeNodeCoalescer.coalesceEngineLayoutRoot(
+        raw,
+        viewportSize: targetViewport,
+        colorScheme: rootScheme,
+        usesNativeMenuPicker: env.usesNativeMenuPicker,
+        cache: coalesceCache
+      )
       LifecycleRegistry.shared.activeRoot = savedActiveRoot
       StateRegistry.shared.withCommittedLiveSet(root: rootPath) {
         LifecycleRegistry.shared.commit(root: rootPath)
@@ -742,7 +818,8 @@ public final class NativeRenderer {
         into: &mutations,
         frameUpdates: &frameUpdates,
         scrollContentSizes: &scrollContentSizes,
-        engineLayout: usesEngineLayout ? layoutEngine : nil,
+        slotExtentUpdates: &slotExtentUpdates,
+        engineLayout: layoutEngine,
         stats: &stats
       )
       stats.reconcileMs = (Date.timeIntervalSinceReferenceDate - recStart) * 1000
@@ -753,7 +830,9 @@ public final class NativeRenderer {
         backend.setColorScheme(scheme)
       }
 
-      if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty {
+      if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty
+        || !slotExtentUpdates.isEmpty
+      {
         let commitStart = Date.timeIntervalSinceReferenceDate
         if !mutations.isEmpty {
           backend.apply(mutations)
@@ -763,6 +842,9 @@ public final class NativeRenderer {
         }
         for (scrollID, contentSize) in scrollContentSizes {
           backend.setScrollContentSize(scrollID, size: contentSize)
+        }
+        for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
+          backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
         }
         stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
         stats.mutationsCount = mutations.count
@@ -780,6 +862,10 @@ public final class NativeRenderer {
 
     if !dirtySlots.isEmpty {
       flushDirtySlots()
+    }
+
+    if layoutAnimations.hasActiveMotions {
+      scheduleAnimationLoopIfNeeded()
     }
 
     onDidFinishRenderPasses?()

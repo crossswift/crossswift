@@ -1612,7 +1612,7 @@ public struct LayoutEngine {
           scroll?(next)
         }
       }
-      if !e.scrollGeometryHandlers.isEmpty {
+      if !e.scrollGeometryHandlers.isEmpty && !EnvironmentValues.current.usesNativeScroll {
         let geo = ScrollGeometry(
           contentOffset: CGPoint(x: finalOffset.x, y: finalOffset.y),
           contentSize: CGSize(width: size.width, height: size.height),
