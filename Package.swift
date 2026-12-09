@@ -24,7 +24,7 @@ import PackageDescription
 //                   Android (`Android/` JNI bridge via `CSwiftUIAndroid` + Compose),
 //                   and HarmonyOS (`Harmony/` backend + ArkTS host).
 //   CrossAppKit     cross-platform AppKit implementation (re-exported as `AppKit`
-//                   on Windows/Linux, backed by NativeAPI and `CAppKitWindows`).
+//                   on Windows/Linux, backed by NativeAPI and direct `WinSDK`).
 //   CrossFoundation Apple Foundation extensions plus `Sources/AppleShims/*`
 //                   (49 Apple system/framework shims, including `CoreGraphics`,
 //                   `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`,
@@ -104,35 +104,13 @@ if buildCrossAppKit {
 if buildDesktopNative {
   targets.append(
     .target(
-      name: "CAppKitWindows",
-      publicHeadersPath: "include",
-      linkerSettings: [
-        .linkedLibrary("user32"),
-        .linkedLibrary("shell32"),
-        .linkedLibrary("ole32"),
-        .linkedLibrary("oleaut32"),
-        .linkedLibrary("uuid"),
-        .linkedLibrary("dwmapi"),
-        .linkedLibrary("gdi32"),
-        .linkedLibrary("gdiplus"),
-        .linkedLibrary("imm32"),
-        .linkedLibrary("bcrypt"),
-        .linkedLibrary("advapi32"),
-        .linkedLibrary("shlwapi"),
-      ]
-    )
-  )
-  targets.append(
-    .target(
       name: "SQLite3",
       path: "Sources/AppleShims/SQLite3",
       publicHeadersPath: "include",
       linkerSettings: [.linkedLibrary("winsqlite3")]
     )
   )
-  products.append(.library(name: "CAppKitWindows", targets: ["CAppKitWindows"]))
   products.append(.library(name: "SQLite3", targets: ["SQLite3"]))
-  crossAppKitDependencies.append("CAppKitWindows")
 
   targets.append(
     .testTarget(
@@ -145,10 +123,8 @@ if buildDesktopNative {
         .product(name: "NativeAPI", package: "NativeAPI"),
       ]))
 }
-let nativeHostDependencies: [Target.Dependency] = ["CAppKitWindows"]
 #elseif !os(macOS)
 #if os(Linux)
-let nativeHostDependencies: [Target.Dependency] = []
 if buildDesktopNative {
   targets.append(
     .target(
@@ -172,8 +148,6 @@ if buildDesktopNative {
     )
   )
 }
-#else
-let nativeHostDependencies: [Target.Dependency] = []
 #endif
 #endif
 
@@ -255,36 +229,39 @@ if buildDesktopNative {
   crossAppKitDependencies.append("Combine")
   crossAppKitDependencies.append("Carbon")
 
-  let winGlueDependencies: [Target.Dependency]
-  #if os(Windows)
-    winGlueDependencies = ["CAppKitWindows"]
-  #else
-    winGlueDependencies = []
-  #endif
-
   let crossFoundationDeps: [Target.Dependency] = [
     "CrossSwiftUIRuntime", "CoreFoundation", "CoreServices", "ApplicationServices", "Darwin", "CoreGraphics", "Carbon",
-  ] + winGlueDependencies
-  let darwinDeps: [Target.Dependency] = ["CoreFoundation", "CDarwinShims"] + winGlueDependencies
-  let appServicesDeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics"] + winGlueDependencies
-  let imageIODeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics"] + winGlueDependencies
-  let qlThumbDeps: [Target.Dependency] = ["CrossAppKit", "CrossUIKit", "CoreGraphics"] + winGlueDependencies
-  let coreGraphicsDeps: [Target.Dependency] = ["CoreFoundation", "Carbon"] + winGlueDependencies
+  ]
+  let darwinDeps: [Target.Dependency] = ["CoreFoundation", "CDarwinShims"]
+  let appServicesDeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics"]
+  let imageIODeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics"]
+  let qlThumbDeps: [Target.Dependency] = ["CrossAppKit", "CrossUIKit", "CoreGraphics"]
+  let coreGraphicsDeps: [Target.Dependency] = ["CoreFoundation", "Carbon"]
   let crossSwiftUIDeps: [Target.Dependency] = [
     "CrossSwiftUIRuntime",
     .product(name: "NativeAPI", package: "NativeAPI"),
     "CrossAppKit",
     "CrossUIKit",
-  ] + nativeHostDependencies
+  ]
 
   let desktopTargets: [Target] = [
     .target(name: "CrossFoundation", dependencies: crossFoundationDeps),
     .target(name: "CoreFoundation", path: "Sources/AppleShims/CoreFoundation"),
     .target(name: "CDarwinShims", path: "Sources/AppleShims/CDarwinShims", publicHeadersPath: "include"),
-    .target(name: "Darwin", dependencies: darwinDeps, path: "Sources/AppleShims/Darwin"),
+    .target(
+      name: "Darwin",
+      dependencies: darwinDeps,
+      path: "Sources/AppleShims/Darwin",
+      linkerSettings: [.linkedLibrary("user32", .when(platforms: [.windows]))]
+    ),
     .target(name: "ApplicationServices", dependencies: appServicesDeps, path: "Sources/AppleShims/ApplicationServices"),
     .target(name: "ServiceManagement", dependencies: [.product(name: "NativeAPI", package: "NativeAPI")], path: "Sources/AppleShims/ServiceManagement"),
-    .target(name: "Security", dependencies: ["CoreFoundation"] + winGlueDependencies, path: "Sources/AppleShims/Security"),
+    .target(
+      name: "Security",
+      dependencies: ["CoreFoundation"],
+      path: "Sources/AppleShims/Security",
+      linkerSettings: [.linkedLibrary("advapi32", .when(platforms: [.windows]))]
+    ),
     .target(name: "CloudKit", path: "Sources/AppleShims/CloudKit"),
     .target(name: "EventKit", dependencies: ["CoreGraphics"], path: "Sources/AppleShims/EventKit"),
     .target(name: "AVFoundation", dependencies: ["CoreGraphics", "CrossAppKit", "CoreMedia"], path: "Sources/AppleShims/AVFoundation"),
@@ -299,7 +276,17 @@ if buildDesktopNative {
     .target(name: "ColorSync", path: "Sources/AppleShims/ColorSync"),
     .target(name: "PDFKit", dependencies: ["CrossAppKit", "CoreGraphics"], path: "Sources/AppleShims/PDFKit"),
     .target(name: "QuickLookUI", dependencies: ["CrossAppKit"], path: "Sources/AppleShims/QuickLookUI"),
-    .target(name: "QuickLookThumbnailing", dependencies: qlThumbDeps, path: "Sources/AppleShims/QuickLookThumbnailing"),
+    .target(
+      name: "QuickLookThumbnailing",
+      dependencies: qlThumbDeps,
+      path: "Sources/AppleShims/QuickLookThumbnailing",
+      linkerSettings: [
+        .linkedLibrary("ole32", .when(platforms: [.windows])),
+        .linkedLibrary("shell32", .when(platforms: [.windows])),
+        .linkedLibrary("gdi32", .when(platforms: [.windows])),
+        .linkedLibrary("user32", .when(platforms: [.windows])),
+      ]
+    ),
     .target(name: "Network", path: "Sources/AppleShims/Network"),
     .target(name: "SystemConfiguration", dependencies: ["CoreFoundation"], path: "Sources/AppleShims/SystemConfiguration"),
     .target(name: "AuthenticationServices", dependencies: ["CrossAppKit"], path: "Sources/AppleShims/AuthenticationServices"),
@@ -332,7 +319,7 @@ if buildDesktopNative {
     .target(name: "AppleArchive", dependencies: ["System"], path: "Sources/AppleShims/AppleArchive"),
     .target(name: "Accelerate", path: "Sources/AppleShims/Accelerate"),
     .target(name: "notify", path: "Sources/AppleShims/notify"),
-    .target(name: "CommonCrypto", dependencies: winGlueDependencies, path: "Sources/AppleShims/CommonCrypto"),
+    .target(name: "CommonCrypto", path: "Sources/AppleShims/CommonCrypto"),
     .target(name: "FoundationModels", path: "Sources/AppleShims/FoundationModels"),
     .target(name: "NaturalLanguage", path: "Sources/AppleShims/NaturalLanguage"),
     .target(name: "Translation", path: "Sources/AppleShims/Translation"),
@@ -348,12 +335,17 @@ if buildDesktopNative {
       path: "Sources/AppleShims/SwiftData"
     ),
     .target(name: "Carbon", path: "Sources/AppleShims/Carbon", publicHeadersPath: "include"),
-    .target(name: "CoreGraphics", dependencies: coreGraphicsDeps, path: "Sources/AppleShims/CoreGraphics"),
+    .target(
+      name: "CoreGraphics",
+      dependencies: coreGraphicsDeps,
+      path: "Sources/AppleShims/CoreGraphics",
+      linkerSettings: [.linkedLibrary("user32", .when(platforms: [.windows]))]
+    ),
     .target(name: "UniformTypeIdentifiers", path: "Sources/AppleShims/UniformTypeIdentifiers"),
     .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
     .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
     .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
-    .target(name: "CryptoKit", dependencies: winGlueDependencies, path: "Sources/AppleShims/CryptoKit"),
+    .target(name: "CryptoKit", path: "Sources/AppleShims/CryptoKit"),
     .target(name: "AppKit", dependencies: ["CrossAppKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "ApplicationServices"], path: "Sources/Facades/AppKit"),
     .target(name: "UIKit", dependencies: ["CrossUIKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "QuartzCore"], path: "Sources/Facades/UIKit"),
     .target(
@@ -455,7 +447,14 @@ if buildCrossAppKit {
   targets += [
     .target(
       name: "CrossAppKit",
-      dependencies: crossAppKitDependencies
+      dependencies: crossAppKitDependencies,
+      linkerSettings: [
+        .linkedLibrary("user32", .when(platforms: [.windows])),
+        .linkedLibrary("shell32", .when(platforms: [.windows])),
+        .linkedLibrary("gdi32", .when(platforms: [.windows])),
+        .linkedLibrary("ole32", .when(platforms: [.windows])),
+        .linkedLibrary("advapi32", .when(platforms: [.windows])),
+      ]
     ),
     .target(
       name: "CrossUIKit",

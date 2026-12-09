@@ -3,7 +3,7 @@ import CrossAppKit
 import CrossUIKit
 import CoreGraphics
 #if os(Windows)
-  import CAppKitWindows
+  import WinSDK
 #endif
 
 #if !os(macOS)
@@ -136,33 +136,23 @@ import CoreGraphics
         let maxH = max(1, Int((request.size.height * effectiveScale).rounded(.up)))
         let requestedTypes = request.representationTypes
         let rep: QLThumbnailRepresentation? = await Task.detached(priority: .userInitiated) {
-          var outW: Int32 = 0
-          var outH: Int32 = 0
-          var outIsIcon: Int32 = 0
-          var outLen: Int = 0
-          guard let ptr = cak_shell_thumbnail_png_ex(
-            path,
-            Int32(maxW),
-            Int32(maxH),
-            modeFlags,
-            &outW,
-            &outH,
-            &outIsIcon,
-            &outLen
-          ), outLen > 0 else {
+          guard let result = _WinShellThumbnail.generate(
+            path: path,
+            maxW: maxW,
+            maxH: maxH,
+            modeFlags: modeFlags
+          ) else {
             return nil
           }
-          let png = Data(bytes: ptr, count: outLen)
-          cak_free(ptr)
-          guard let image = NSImage(data: png) else { return nil }
-          let pxW = outW > 0 ? Int(outW) : max(Int(image.size.width), 1)
-          let pxH = outH > 0 ? Int(outH) : max(Int(image.size.height), 1)
+          guard let image = NSImage(data: result.png) else { return nil }
+          let pxW = result.width > 0 ? result.width : max(Int(image.size.width), 1)
+          let pxH = result.height > 0 ? result.height : max(Int(image.size.height), 1)
           image.size = NSSize(
             width: CGFloat(pxW) / effectiveScale,
             height: CGFloat(pxH) / effectiveScale
           )
           let repType: QLThumbnailRepresentation.RepresentationType
-          if outIsIcon != 0 {
+          if result.isIcon {
             repType = .icon
           } else if requestedTypes.contains(.thumbnail) {
             repType = .thumbnail
@@ -215,4 +205,226 @@ import CoreGraphics
 
     public func cancel(_ request: Request) {}
   }
+
+  #if os(Windows)
+    private enum _WinShellThumbnail {
+      struct Result {
+        let png: Data
+        let width: Int
+        let height: Int
+        let isIcon: Bool
+      }
+
+      // IShellItemImageFactory COM vtable ({bcc18b79-ba16-442f-80c4-8a59c30c463b})
+      private struct _IShellItemImageFactoryVtbl {
+        var QueryInterface: UnsafeMutableRawPointer?
+        var AddRef: UnsafeMutableRawPointer?
+        var Release: @convention(c) (UnsafeMutableRawPointer?) -> ULONG
+        var GetImage: @convention(c) (
+          UnsafeMutableRawPointer?,
+          SIZE,
+          Int32,
+          UnsafeMutablePointer<HBITMAP?>?
+        ) -> HRESULT
+      }
+
+      private struct _IShellItemImageFactoryObj {
+        var lpVtbl: UnsafePointer<_IShellItemImageFactoryVtbl>?
+      }
+
+      private typealias _SHCreateItemFromParsingNameFn = @convention(c) (
+        UnsafePointer<WCHAR>?,
+        UnsafeMutableRawPointer?,
+        UnsafePointer<GUID>?,
+        UnsafeMutablePointer<UnsafeMutableRawPointer?>?
+      ) -> HRESULT
+
+      private static let iidShellItemImageFactory = GUID(
+        Data1: 0xbcc1_8b79,
+        Data2: 0xba16,
+        Data3: 0x442f,
+        Data4: (0x80, 0xc4, 0x8a, 0x59, 0xc3, 0x0c, 0x46, 0x3b)
+      )
+
+      private static func normalizePath(_ utf8: String) -> [WCHAR] {
+        var s = utf8.replacingOccurrences(of: "/", with: "\\")
+        if s.count >= 3 {
+          let chars = Array(s)
+          if chars[0] == "\\", chars[1].isASCII, chars[1].isLetter, chars[2] == ":" {
+            s.removeFirst()
+          }
+        }
+        return Array(s.utf16) + [0]
+      }
+
+      private static func resolveSHCreateItemFromParsingName() -> _SHCreateItemFromParsingNameFn? {
+        let modName = Array("shell32.dll".utf16) + [0]
+        let mod = modName.withUnsafeBufferPointer { buf in
+          GetModuleHandleW(buf.baseAddress) ?? LoadLibraryW(buf.baseAddress)
+        }
+        guard let mod, let proc = GetProcAddress(mod, "SHCreateItemFromParsingName") else {
+          return nil
+        }
+        return unsafeBitCast(proc, to: _SHCreateItemFromParsingNameFn.self)
+      }
+
+      private static func extractBGRA(from hbmp: HBITMAP) -> (bgra: [UInt8], width: Int, height: Int)? {
+        var bm = BITMAP()
+        guard GetObjectW(hbmp, Int32(MemoryLayout<BITMAP>.size), &bm) != 0 else { return nil }
+        let w = Int(bm.bmWidth)
+        let h = Int(abs(bm.bmHeight))
+        guard w > 0, h > 0 else { return nil }
+        var bmi = BITMAPINFO()
+        bmi.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+        bmi.bmiHeader.biWidth = Int32(w)
+        bmi.bmiHeader.biHeight = -Int32(h) // top-down
+        bmi.bmiHeader.biPlanes = 1
+        bmi.bmiHeader.biBitCount = 32
+        bmi.bmiHeader.biCompression = DWORD(BI_RGB)
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        let hdc = CreateCompatibleDC(nil)
+        guard let hdc else { return nil }
+        defer { _ = DeleteDC(hdc) }
+        let rows = pixels.withUnsafeMutableBufferPointer { buf in
+          GetDIBits(hdc, hbmp, 0, UINT(h), buf.baseAddress, &bmi, UINT(DIB_RGB_COLORS))
+        }
+        guard rows > 0 else { return nil }
+        // If all alpha bytes are zero (opaque GDI bitmap), promote to opaque alpha 255.
+        var anyAlpha = false
+        for i in stride(from: 3, to: pixels.count, by: 4) where pixels[i] != 0 {
+          anyAlpha = true
+          break
+        }
+        if !anyAlpha {
+          for i in stride(from: 3, to: pixels.count, by: 4) { pixels[i] = 255 }
+        }
+        return (pixels, w, h)
+      }
+
+      private static func extractBGRA(from hicon: HICON) -> (bgra: [UInt8], width: Int, height: Int)? {
+        var ii = ICONINFO()
+        guard GetIconInfo(hicon, &ii) else { return nil }
+        defer {
+          if let c = ii.hbmColor { _ = DeleteObject(c) }
+          if let m = ii.hbmMask { _ = DeleteObject(m) }
+        }
+        if let colorBmp = ii.hbmColor {
+          return extractBGRA(from: colorBmp)
+        }
+        return nil
+      }
+
+      private static func scaleAndEncodePNG(
+        bgra: [UInt8],
+        width: Int,
+        height: Int,
+        maxW: Int,
+        maxH: Int,
+        isIcon: Bool
+      ) -> Result? {
+        guard width > 0, height > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: width * height * 4)
+        for i in stride(from: 0, to: bgra.count, by: 4) {
+          rgba[i] = bgra[i + 2]
+          rgba[i + 1] = bgra[i + 1]
+          rgba[i + 2] = bgra[i]
+          rgba[i + 3] = bgra[i + 3]
+        }
+        var outW = width
+        var outH = height
+        if width > maxW || height > maxH {
+          let sx = Double(maxW) / Double(width)
+          let sy = Double(maxH) / Double(height)
+          let s = min(sx, sy)
+          outW = max(1, Int((Double(width) * s).rounded()))
+          outH = max(1, Int((Double(height) * s).rounded()))
+          rgba = CrossImageCodec.resizeRGBA(rgba, width: width, height: height, toWidth: outW, toHeight: outH)
+        }
+        let png = CrossImageCodec.encodePNG(rgba: rgba, width: outW, height: outH)
+        guard !png.isEmpty else { return nil }
+        return Result(png: png, width: outW, height: outH, isIcon: isIcon)
+      }
+
+      static func generate(path: String, maxW: Int, maxH: Int, modeFlags: UInt32) -> Result? {
+        let allowIcon = (modeFlags & 1) != 0
+        let allowThumb = (modeFlags & 2) != 0
+        guard !path.isEmpty, maxW > 0, maxH > 0, (allowIcon || allowThumb) else { return nil }
+
+        let widePath = normalizePath(path)
+        let attrs = widePath.withUnsafeBufferPointer { GetFileAttributesW($0.baseAddress) }
+        guard attrs != INVALID_FILE_ATTRIBUTES else { return nil }
+        let isDir = (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0
+
+        let hrInit = CoInitializeEx(nil, DWORD(COINIT_APARTMENTTHREADED.rawValue | COINIT_DISABLE_OLE1DDE.rawValue))
+        let shouldUninit = (hrInit == S_OK || hrInit == S_FALSE)
+        defer { if shouldUninit { CoUninitialize() } }
+
+        var factoryPtr: UnsafeMutableRawPointer? = nil
+        if let createItem = resolveSHCreateItemFromParsingName() {
+          var iid = iidShellItemImageFactory
+          _ = widePath.withUnsafeBufferPointer { buf in
+            createItem(buf.baseAddress, nil, &iid, &factoryPtr)
+          }
+        }
+        defer {
+          if let factoryPtr {
+            let obj = factoryPtr.assumingMemoryBound(to: _IShellItemImageFactoryObj.self)
+            _ = obj.pointee.lpVtbl?.pointee.Release(factoryPtr)
+          }
+        }
+
+        func tryFactory(flags: Int32, isIcon: Bool) -> Result? {
+          guard let factoryPtr else { return nil }
+          let obj = factoryPtr.assumingMemoryBound(to: _IShellItemImageFactoryObj.self)
+          guard let vtbl = obj.pointee.lpVtbl else { return nil }
+          var hbmp: HBITMAP? = nil
+          let req = SIZE(cx: LONG(maxW), cy: LONG(maxH))
+          let hr = vtbl.pointee.GetImage(factoryPtr, req, flags, &hbmp)
+          guard hr >= 0, let hbmp else { return nil }
+          defer { _ = DeleteObject(hbmp) }
+          guard let (bgra, w, h) = extractBGRA(from: hbmp) else { return nil }
+          return scaleAndEncodePNG(bgra: bgra, width: w, height: h, maxW: maxW, maxH: maxH, isIcon: isIcon)
+        }
+
+        // SIIGBF_BIGGERSIZEOK = 0x01, SIIGBF_ICONONLY = 0x04, SIIGBF_THUMBNAILONLY = 0x08
+        if allowThumb {
+          if let r = tryFactory(flags: 0x08 | 0x01, isIcon: false) { return r }
+          if !isDir,
+            let rawData = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe),
+            let decoded = CrossImageCodec.decodePNG(rawData)
+          {
+            var rgba = decoded.rgba
+            var outW = decoded.width
+            var outH = decoded.height
+            if outW > maxW || outH > maxH {
+              let s = min(Double(maxW) / Double(outW), Double(maxH) / Double(outH))
+              outW = max(1, Int((Double(outW) * s).rounded()))
+              outH = max(1, Int((Double(outH) * s).rounded()))
+              rgba = CrossImageCodec.resizeRGBA(rgba, width: decoded.width, height: decoded.height, toWidth: outW, toHeight: outH)
+            }
+            let png = CrossImageCodec.encodePNG(rgba: rgba, width: outW, height: outH)
+            if !png.isEmpty {
+              return Result(png: png, width: outW, height: outH, isIcon: false)
+            }
+          }
+        }
+
+        if allowIcon {
+          if let r = tryFactory(flags: 0x04 | 0x01, isIcon: true) { return r }
+          var sfi = SHFILEINFOW()
+          let sfiFlags = UINT(SHGFI_ICON) | UINT(max(maxW, maxH) > 20 ? SHGFI_LARGEICON : SHGFI_SMALLICON)
+          let ok = widePath.withUnsafeBufferPointer { buf in
+            SHGetFileInfoW(buf.baseAddress, attrs, &sfi, UINT(MemoryLayout<SHFILEINFOW>.size), sfiFlags)
+          }
+          if ok != 0, let hicon = sfi.hIcon {
+            defer { _ = DestroyIcon(hicon) }
+            if let (bgra, w, h) = extractBGRA(from: hicon) {
+              return scaleAndEncodePNG(bgra: bgra, width: w, height: h, maxW: maxW, maxH: maxH, isIcon: true)
+            }
+          }
+        }
+        return nil
+      }
+    }
+  #endif
 #endif

@@ -150,7 +150,6 @@ final class ArchitectureGovernanceTests: XCTestCase {
       "CrossUIKit",
       "CrossSwiftUI",
       "JavaScriptKit",
-      "CAppKitWindows",
       "CGTK4",
     ]
     let importRegex = try NSRegularExpression(

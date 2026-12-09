@@ -4,9 +4,6 @@ import NativeAPI
 #if !os(macOS)
   import CoreGraphics
 #endif
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 // MARK: - UIImage
 
@@ -246,13 +243,10 @@ open class UIImage: NSObject, NSCopying, @unchecked Sendable {
     self.renderingMode = .automatic
     var w = 0
     var h = 0
-    #if os(Windows)
-      var cw: Int32 = 0, ch: Int32 = 0
-      _ = cak_image_file_dimensions(path, &cw, &ch)
-      w = Int(cw)
-      h = Int(ch)
-    #endif
-    if (w <= 0 || h <= 0), let loaded, let dims = _crossParsePNGHeaderDimensions(loaded) {
+    if let loaded, let dims = CrossImageCodec.parseDimensions(loaded) {
+      w = dims.width
+      h = dims.height
+    } else if let dims = CrossImageCodec.parseFileDimensions(path) {
       w = dims.width
       h = dims.height
     }

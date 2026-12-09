@@ -7,9 +7,7 @@ import Foundation
 import NativeAPI
 import Observation
 import CrossSwiftUIRuntime
-#if os(Windows)
-  import CAppKitWindows
-#elseif CROSS_SWIFTUI_HARMONY
+#if CROSS_SWIFTUI_HARMONY
   @_silgen_name("harmony_offscreen_create")
   private func harmony_offscreen_create(_ width: Int32, _ height: Int32) -> UnsafeMutableRawPointer?
 
@@ -1269,12 +1267,12 @@ internal func installAssetResolversOnce() {
   CrossUIKit.UIApplication._hostBootstrapHook = {
     installAssetResolversOnce()
   }
-  #if os(Windows)
+  #if !os(macOS) && !CROSS_SWIFTUI_HARMONY
     CrossAppKit.NSImage.offscreenRenderer = { size, flipped, ops in
       let scale = 2.0
-      let pxW = Int32(max(1, Int(ceil(Double(size.width) * scale))))
-      let pxH = Int32(max(1, Int(ceil(Double(size.height) * scale))))
-      guard let canvas = cak_offscreen_create(pxW, pxH) else { return nil }
+      let pxW = max(1, Int(ceil(Double(size.width) * scale)))
+      let pxH = max(1, Int(ceil(Double(size.height) * scale)))
+      guard let canvas = CrossOffscreenCanvas(width: pxW, height: pxH) else { return nil }
 
       func mapRect(_ r: NSRect) -> CGRect {
         let y = flipped ? Double(r.origin.y) : Double(size.height - r.origin.y - r.size.height)
@@ -1306,18 +1304,16 @@ internal func installAssetResolversOnce() {
         switch op {
         case .shape(let rect, let radius, let fillARGB, let strokeARGB, let strokeWidth):
           let mr = mapRect(rect)
-          cak_offscreen_shape(
-            canvas, mr.minX, mr.minY, mr.width, mr.height,
-            Double(radius) * scale, fillARGB, strokeARGB, Double(strokeWidth) * scale
+          canvas.drawShape(
+            x: mr.minX, y: mr.minY, width: mr.width, height: mr.height,
+            radius: Double(radius) * scale,
+            fillARGB: fillARGB, strokeARGB: strokeARGB, strokeWidth: Double(strokeWidth) * scale
           )
         case .path(let commands, let fillARGB, let strokeARGB, let strokeWidth):
-          let mapped = mapCommands(commands)
-          mapped.withUnsafeBufferPointer { buf in
-            cak_offscreen_path(
-              canvas, buf.baseAddress, Int32(buf.count),
-              fillARGB, strokeARGB, Double(strokeWidth) * scale
-            )
-          }
+          canvas.drawPath(
+            commands: mapCommands(commands),
+            fillARGB: fillARGB, strokeARGB: strokeARGB, strokeWidth: Double(strokeWidth) * scale
+          )
         case .symbol(let name, let rect, let colorARGB, _, let weight):
           guard let vec = VectorImage.loadSymbol(name), vec.bounds.width > 0, vec.bounds.height > 0
           else { continue }
@@ -1329,41 +1325,72 @@ internal func installAssetResolversOnce() {
           let ty = mr.minY + (mr.height - vec.bounds.height * s) / 2 - vec.bounds.minY * s
           for p in vec.paths {
             let tp = p.transformed(x: tx, y: ty, sx: s, sy: s)
-            tp.commands.withUnsafeBufferPointer { buf in
-              cak_offscreen_path(
-                canvas, buf.baseAddress, Int32(buf.count),
-                sw > 0 ? 0 : colorARGB, sw > 0 ? colorARGB : 0, sw
-              )
-            }
+            canvas.drawPath(
+              commands: tp.commands,
+              fillARGB: sw > 0 ? 0 : colorARGB,
+              strokeARGB: sw > 0 ? colorARGB : 0,
+              strokeWidth: sw
+            )
           }
         case .image:
           break
         case .text(let string, let rect, let fontSize, let colorARGB):
           let mr = mapRect(rect)
-          cak_offscreen_text(
-            canvas, mr.minX, mr.minY, mr.width, mr.height,
-            string, Double(fontSize) * scale, colorARGB
+          canvas.drawText(
+            string,
+            x: mr.minX, y: mr.minY, width: mr.width, height: mr.height,
+            fontSize: Double(fontSize) * scale,
+            colorARGB: colorARGB
           )
         }
       }
 
-      var outLen: Int32 = 0
-      guard let ptr = cak_offscreen_finish_png(canvas, &outLen), outLen > 0 else { return nil }
-      let data = Data(bytes: ptr, count: Int(outLen))
-      cak_free(ptr)
-      return data
+      let data = canvas.finishPNG()
+      return data.isEmpty ? nil : data
     }
     CrossUIKit.UIImage.offscreenRenderer = CrossAppKit.NSImage.offscreenRenderer
     CrossAppKit.NSImage.vectorRasterizer = { spec, size in
-      let pxSide = Int32(max(64, Int(ceil(Double(max(size.width, size.height)) * 2.0))))
-      return _rasterizeVectorToPNG(
-        spec: spec,
-        pxSide: pxSide,
-        create: { cak_offscreen_create($0, $1) },
-        drawPath: { cak_offscreen_path($0, $1, $2, $3, $4, $5) },
-        finishPNG: { cak_offscreen_finish_png($0, $1) },
-        freeBytes: { cak_free($0) }
-      )
+      let pxSide = max(64, Int(ceil(Double(max(size.width, size.height)) * 2.0)))
+      guard let vec = VectorImage.load(spec), vec.bounds.width > 0, vec.bounds.height > 0,
+        let canvas = CrossOffscreenCanvas(width: pxSide, height: pxSide)
+      else { return nil }
+      let box = Double(pxSide)
+      let pad = box * 0.08
+      let avail = max(1.0, box - pad * 2.0)
+      let s = min(avail / vec.bounds.width, avail / vec.bounds.height)
+      let tx = pad + (avail - vec.bounds.width * s) * 0.5 - vec.bounds.minX * s
+      let ty = pad + (avail - vec.bounds.height * s) * 0.5 - vec.bounds.minY * s
+      for layer in vec.layers {
+        let tp = layer.path.transformed(x: tx, y: ty, sx: s, sy: s)
+        let fillARGB: UInt32
+        if let f = layer.fill, f.opacity > 0 {
+          fillARGB = f.argb
+        } else if layer.stroke == nil && vec.strokeWidth == 0 {
+          fillARGB = 0xFF000000
+        } else {
+          fillARGB = 0
+        }
+        let strokeARGB: UInt32
+        let strokeW: Double
+        if let st = layer.stroke, st.opacity > 0 {
+          strokeARGB = st.argb
+          strokeW = max(1.5, layer.strokeWidth * s)
+        } else if vec.strokeWidth > 0 && fillARGB == 0 {
+          strokeARGB = 0xFF000000
+          strokeW = max(1.5, vec.strokeWidth * s)
+        } else {
+          strokeARGB = 0
+          strokeW = 0
+        }
+        canvas.drawPath(
+          commands: tp.commands,
+          fillARGB: fillARGB,
+          strokeARGB: strokeARGB,
+          strokeWidth: strokeW
+        )
+      }
+      let data = canvas.finishPNG()
+      return data.isEmpty ? nil : data
     }
   #elseif CROSS_SWIFTUI_HARMONY
     MainActor.assumeIsolated {
@@ -1400,7 +1427,7 @@ internal func installAssetResolversOnce() {
   #endif
 }
 
-#if os(Windows) || CROSS_SWIFTUI_HARMONY
+#if CROSS_SWIFTUI_HARMONY
   private func _rasterizeVectorToPNG(
     spec: String,
     pxSide: Int32,

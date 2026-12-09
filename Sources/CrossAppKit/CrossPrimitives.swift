@@ -1,8 +1,5 @@
 import Foundation
 import NativeAPI
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 /// Shared package-internal primitives used by both `CrossAppKit` and `CrossUIKit`.
 
@@ -15,7 +12,7 @@ package struct _CrossWeakBox<Object: AnyObject> {
 
 package func _crossCurrentThreadKey() -> UInt64 {
   #if os(Windows)
-    return UInt64(cak_current_thread_id())
+    return UInt64(_Win32AppKit.currentThreadID())
   #else
     return UInt64(UInt(bitPattern: ObjectIdentifier(Thread.current)))
   #endif
@@ -73,14 +70,13 @@ package func _crossCachedFontMetrics(
 
   let computed: _CrossFontMetrics
   #if os(Windows)
-    var asc = 0.0, desc = 0.0, cap = 0.0, xh = 0.0, lead = 0.0
-    cak_font_metrics(familyName, Double(pointSize), cssWeight, &asc, &desc, &cap, &xh, &lead)
+    let m = _Win32AppKit.fontMetrics(family: familyName, size: Double(pointSize), weight: cssWeight)
     computed = _CrossFontMetrics(
-      ascender: CGFloat(asc),
-      descender: CGFloat(desc),
-      capHeight: CGFloat(cap),
-      xHeight: CGFloat(xh),
-      leading: CGFloat(lead)
+      ascender: CGFloat(m.ascender),
+      descender: CGFloat(m.descender),
+      capHeight: CGFloat(m.capHeight),
+      xHeight: CGFloat(m.xHeight),
+      leading: CGFloat(m.leading)
     )
   #else
     computed = _CrossFontMetrics(
@@ -129,16 +125,7 @@ package func _crossParsePNGHeaderDimensions(_ data: Data) -> (width: Int, height
 }
 
 package func _crossImageDataDimensions(_ data: Data) -> (width: Int, height: Int)? {
-  #if os(Windows)
-    var w: Int32 = 0, h: Int32 = 0
-    let ok = data.withUnsafeBytes { raw in
-      cak_image_dimensions(raw.bindMemory(to: UInt8.self).baseAddress, data.count, &w, &h)
-    }
-    if ok != 0 && w > 0 && h > 0 {
-      return (Int(w), Int(h))
-    }
-  #endif
-  return _crossParsePNGHeaderDimensions(data)
+  CrossImageCodec.parseDimensions(data) ?? _crossParsePNGHeaderDimensions(data)
 }
 
 package func _crossNormalizeDialogFileExtensions(

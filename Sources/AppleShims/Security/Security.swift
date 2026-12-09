@@ -1,7 +1,7 @@
 import Foundation
 @_exported import CoreFoundation
 #if os(Windows)
-  import CAppKitWindows
+  import WinSDK
 #elseif canImport(Glibc)
   import Glibc
 #elseif canImport(Musl)
@@ -178,11 +178,9 @@ import Foundation
 
     let foundData: Data?
     #if os(Windows)
-      if cak_cred_available() != 0 {
-        var len: Int = 0
-        if let ptr = cak_cred_read(q.targetKey, &len) {
-          foundData = len > 0 ? Data(bytes: ptr, count: len) : Data()
-          cak_free(ptr)
+      if _WinCred.isAvailable() {
+        if let credData = _WinCred.read(target: q.targetKey) {
+          foundData = credData
         } else {
           foundData = _FileKeychainStore.shared.read(key: q.targetKey)
         }
@@ -232,13 +230,11 @@ import Foundation
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
     #if os(Windows)
-      if cak_cred_available() != 0 {
-        if cak_cred_exists(q.targetKey) != 0 {
+      if _WinCred.isAvailable() {
+        if _WinCred.exists(target: q.targetKey) {
           return errSecDuplicateItem
         }
-        let status = data.withUnsafeBytes { raw -> Int32 in
-          cak_cred_write(q.targetKey, q.account, raw.bindMemory(to: UInt8.self).baseAddress, data.count)
-        }
+        let status = _WinCred.write(target: q.targetKey, user: q.account, secret: data)
         if status > 0 {
           if let result, q.returnData { result.pointee = data as AnyObject }
           return errSecSuccess
@@ -278,10 +274,8 @@ import Foundation
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
     #if os(Windows)
-      if cak_cred_available() != 0, cak_cred_exists(q.targetKey) != 0 {
-        let status = newData.withUnsafeBytes { raw -> Int32 in
-          cak_cred_write(q.targetKey, q.account, raw.bindMemory(to: UInt8.self).baseAddress, newData.count)
-        }
+      if _WinCred.isAvailable(), _WinCred.exists(target: q.targetKey) {
+        let status = _WinCred.write(target: q.targetKey, user: q.account, secret: newData)
         if status > 0 { return errSecSuccess }
         if status == 0 { return errSecParam }
       }
@@ -300,7 +294,7 @@ import Foundation
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
     #if os(Windows)
-      let deletedCred = cak_cred_available() != 0 && cak_cred_delete(q.targetKey) != 0
+      let deletedCred = _WinCred.isAvailable() && _WinCred.delete(target: q.targetKey)
       let deletedFile = _FileKeychainStore.shared.delete(key: q.targetKey)
       return (deletedCred || deletedFile) ? errSecSuccess : errSecItemNotFound
     #elseif os(Linux)
@@ -314,14 +308,114 @@ import Foundation
   public let kSecRandomDefault: SecRandom? = nil
   public func SecRandomCopyBytes(_ rnd: SecRandom?, _ count: Int, _ bytes: UnsafeMutableRawPointer) -> Int32 {
     let ptr = bytes.assumingMemoryBound(to: UInt8.self)
-    #if os(Windows)
-      if cak_random_bytes(ptr, count) != 0 {
-        return errSecSuccess
-      }
-    #endif
-    for i in 0..<count { ptr[i] = UInt8.random(in: 0...255) }
+    var rng = SystemRandomNumberGenerator()
+    for i in 0..<count { ptr[i] = UInt8.random(in: 0...255, using: &rng) }
     return errSecSuccess
   }
+
+  #if os(Windows)
+    private enum _WinCred {
+      private static let credTypeGeneric: DWORD = 1
+      private static let credPersistLocalMachine: DWORD = 2
+
+      private static func toWide(_ str: String) -> [WCHAR] {
+        Array(str.utf16) + [0]
+      }
+
+      static func isAvailable() -> Bool {
+        var cred: PCREDENTIALW? = nil
+        let probe = toWide("crossswift:__session_probe__")
+        let ok = probe.withUnsafeBufferPointer { buf in
+          CredReadW(buf.baseAddress, credTypeGeneric, 0, &cred)
+        }
+        if ok {
+          if let cred { CredFree(cred) }
+          return true
+        }
+        let err = GetLastError()
+        if err == DWORD(ERROR_NO_SUCH_LOGON_SESSION)
+          || err == DWORD(ERROR_NOT_SUPPORTED)
+          || err == DWORD(ERROR_ACCESS_DENIED)
+        {
+          return false
+        }
+        return true
+      }
+
+      static func write(target: String, user: String, secret: Data) -> Int32 {
+        guard !target.isEmpty else { return 0 }
+        var targetWide = toWide(target)
+        var userWide = user.isEmpty ? [] : toWide(user)
+        var secretBytes = Array(secret)
+        return targetWide.withUnsafeMutableBufferPointer { tBuf in
+          let tPtr = tBuf.baseAddress
+          return secretBytes.withUnsafeMutableBufferPointer { sBuf in
+            let sPtr = sBuf.isEmpty ? nil : sBuf.baseAddress
+            let sCount = DWORD(sBuf.count)
+            func performWrite(_ uPtr: UnsafeMutablePointer<WCHAR>?) -> Int32 {
+              var cred = CREDENTIALW()
+              cred.Type = credTypeGeneric
+              cred.TargetName = tPtr
+              cred.UserName = uPtr
+              cred.CredentialBlobSize = sCount
+              cred.CredentialBlob = sPtr
+              cred.Persist = credPersistLocalMachine
+              if CredWriteW(&cred, 0) {
+                return 1
+              }
+              let err = GetLastError()
+              if err == DWORD(ERROR_NO_SUCH_LOGON_SESSION) || err == DWORD(ERROR_NOT_SUPPORTED) {
+                return -1
+              }
+              return 0
+            }
+            if userWide.isEmpty {
+              return performWrite(nil)
+            }
+            return userWide.withUnsafeMutableBufferPointer { uBuf in
+              performWrite(uBuf.baseAddress)
+            }
+          }
+        }
+      }
+
+      static func read(target: String) -> Data? {
+        guard !target.isEmpty else { return nil }
+        let targetWide = toWide(target)
+        var cred: PCREDENTIALW? = nil
+        let ok = targetWide.withUnsafeBufferPointer { buf in
+          CredReadW(buf.baseAddress, credTypeGeneric, 0, &cred)
+        }
+        guard ok, let cred else { return nil }
+        defer { CredFree(cred) }
+        let count = Int(cred.pointee.CredentialBlobSize)
+        if count > 0, let blob = cred.pointee.CredentialBlob {
+          return Data(bytes: blob, count: count)
+        }
+        return Data()
+      }
+
+      static func delete(target: String) -> Bool {
+        guard !target.isEmpty else { return false }
+        let targetWide = toWide(target)
+        return targetWide.withUnsafeBufferPointer { buf in
+          CredDeleteW(buf.baseAddress, credTypeGeneric, 0)
+        }
+      }
+
+      static func exists(target: String) -> Bool {
+        guard !target.isEmpty else { return false }
+        let targetWide = toWide(target)
+        var cred: PCREDENTIALW? = nil
+        let ok = targetWide.withUnsafeBufferPointer { buf in
+          CredReadW(buf.baseAddress, credTypeGeneric, 0, &cred)
+        }
+        guard ok, let cred else { return false }
+        CredFree(cred)
+        return true
+      }
+    }
+  #endif
 
   public final class SecStaticCode: @unchecked Sendable {}
   public final class SecCode: @unchecked Sendable {}

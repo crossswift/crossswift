@@ -4,9 +4,6 @@ import NativeAPI
 #if !os(macOS)
   import CoreGraphics
 #endif
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 // MARK: - UILayoutGuide
 

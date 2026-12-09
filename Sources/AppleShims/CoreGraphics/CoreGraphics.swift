@@ -5,7 +5,7 @@
   @_exported import typealias Carbon.UniChar
 #endif
 #if os(Windows)
-  import CAppKitWindows
+  import WinSDK
 #endif
 
 #if !os(macOS)
@@ -399,43 +399,43 @@
         let performSend = { [unicodeChars, virtualKey, flags] in
           if !unicodeChars.isEmpty {
             let text = String(utf16CodeUnits: unicodeChars, count: unicodeChars.count)
-            _ = cak_send_unicode_text(text)
+            _ = _WinSyntheticInput.sendUnicodeText(text)
             return
           }
           let code = Int(virtualKey)
           if flags.contains(.maskCommand) {
             if code == Int(kVK_ANSI_V) {
               if let pid = targetPid, pid > 0 {
-                _ = cak_send_paste_chord_to_pid(UInt32(pid))
+                _ = _WinSyntheticInput.sendPasteChordToPid(UInt32(pid))
               } else {
-                _ = cak_send_paste_chord()
+                _ = _WinSyntheticInput.sendPasteChord()
               }
             } else if code == Int(kVK_ANSI_C) {
-              _ = cak_send_copy_chord()
+              _ = _WinSyntheticInput.sendCopyChord()
             }
             return
           }
           switch code {
           case Int(kVK_Delete):
-            _ = cak_send_backspaces(1)
+            _ = _WinSyntheticInput.sendBackspaces(1)
           case Int(kVK_ForwardDelete):
-            _ = cak_send_vk_key(0x2E)
+            _ = _WinSyntheticInput.sendVKKey(0x2E)
           case Int(kVK_Return), Int(kVK_ANSI_KeypadEnter):
-            _ = cak_send_vk_key(0x0D)
+            _ = _WinSyntheticInput.sendVKKey(0x0D)
           case Int(kVK_Tab):
-            _ = cak_send_vk_key(0x09)
+            _ = _WinSyntheticInput.sendVKKey(0x09)
           case Int(kVK_Escape):
-            _ = cak_send_vk_key(0x1B)
+            _ = _WinSyntheticInput.sendVKKey(0x1B)
           case Int(kVK_Space):
-            _ = cak_send_vk_key(0x20)
+            _ = _WinSyntheticInput.sendVKKey(0x20)
           case Int(kVK_LeftArrow):
-            _ = cak_send_vk_key(0x25)
+            _ = _WinSyntheticInput.sendVKKey(0x25)
           case Int(kVK_UpArrow):
-            _ = cak_send_vk_key(0x26)
+            _ = _WinSyntheticInput.sendVKKey(0x26)
           case Int(kVK_RightArrow):
-            _ = cak_send_vk_key(0x27)
+            _ = _WinSyntheticInput.sendVKKey(0x27)
           case Int(kVK_DownArrow):
-            _ = cak_send_vk_key(0x28)
+            _ = _WinSyntheticInput.sendVKKey(0x28)
           default:
             break
           }
@@ -444,7 +444,7 @@
           if _cgPostToPidHook?(pid, performSend) == true {
             return
           }
-          _ = cak_activate_pid(UInt32(bitPattern: pid))
+          _ = _crossActivatePID(UInt32(bitPattern: pid))
         }
         performSend()
       #endif
@@ -528,16 +528,11 @@
     _ relativeToWindow: CGWindowID
   ) -> CFArray? {
     #if os(Windows)
-      var count: Int32 = 0
-      guard let entries = cak_enum_top_windows(&count), count > 0 else {
-        return [] as NSArray
-      }
-      defer { cak_free(entries) }
+      let entries = _crossEnumTopWindows()
       var result: [[String: Any]] = []
-      result.reserveCapacity(Int(count))
-      for i in 0..<Int(count) {
-        let entry = entries[i]
-        if option.contains(.optionOnScreenOnly) && entry.is_minimized != 0 {
+      result.reserveCapacity(entries.count)
+      for entry in entries {
+        if option.contains(.optionOnScreenOnly) && entry.isMinimized {
           continue
         }
         let winID = UInt32(truncatingIfNeeded: entry.hwnd)
@@ -545,7 +540,7 @@
           kCGWindowNumber as String: winID,
           kCGWindowOwnerPID as String: Int32(bitPattern: entry.pid),
           kCGWindowLayer as String: 0,
-          kCGWindowIsOnscreen as String: entry.is_minimized == 0,
+          kCGWindowIsOnscreen as String: !entry.isMinimized,
           kCGWindowAlpha as String: 1.0,
         ])
       }
@@ -590,4 +585,374 @@
     default: key.rawValue
     }
   }
+
+  #if os(Windows)
+    package struct _CrossWinTopEntry: Sendable {
+      package let hwnd: UInt64
+      package let pid: UInt32
+      package let x: Int32
+      package let y: Int32
+      package let width: Int32
+      package let height: Int32
+      package let isMaximized: Bool
+      package let isMinimized: Bool
+    }
+
+    private final class _WinBackgroundPasteState: @unchecked Sendable {
+      static let shared = _WinBackgroundPasteState()
+      private let lock = NSLock()
+      private var active = false
+      func set(_ value: Bool) {
+        lock.lock()
+        active = value
+        lock.unlock()
+      }
+      func get() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return active
+      }
+    }
+
+    package func _crossIsBackgroundPasting() -> Bool {
+      _WinBackgroundPasteState.shared.get()
+    }
+
+    private typealias _DwmGetWindowAttributeFn = @convention(c) (
+      HWND?, DWORD, UnsafeMutableRawPointer?, DWORD
+    ) -> HRESULT
+
+    private func _dwmGetWindowAttribute(
+      _ hwnd: HWND,
+      _ attr: DWORD,
+      _ outPtr: UnsafeMutableRawPointer,
+      _ size: DWORD
+    ) -> Bool {
+      let modName = Array("dwmapi.dll".utf16) + [0]
+      let mod = modName.withUnsafeBufferPointer { buf in
+        GetModuleHandleW(buf.baseAddress) ?? LoadLibraryW(buf.baseAddress)
+      }
+      guard let mod, let proc = GetProcAddress(mod, "DwmGetWindowAttribute") else { return false }
+      let fn = unsafeBitCast(proc, to: _DwmGetWindowAttributeFn.self)
+      return fn(hwnd, attr, outPtr, size) >= 0
+    }
+
+    private func _isRealAppWindow(_ hwnd: HWND) -> Bool {
+      guard IsWindowVisible(hwnd) else { return false }
+      let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
+      if (ex & LONG_PTR(WS_EX_TOOLWINDOW)) != 0 { return false }
+      if GetWindow(hwnd, UINT(GW_OWNER)) != nil && (ex & LONG_PTR(WS_EX_APPWINDOW)) == 0 {
+        return false
+      }
+      var cloaked: Int32 = 0
+      // DWMWA_CLOAKED = 14
+      if _dwmGetWindowAttribute(hwnd, 14, &cloaked, DWORD(MemoryLayout<Int32>.size)), cloaked != 0 {
+        return false
+      }
+      var clsBuf = [WCHAR](repeating: 0, count: 64)
+      let len = GetClassNameW(hwnd, &clsBuf, 63)
+      if len > 0 {
+        let cls = String(decoding: clsBuf.prefix(Int(len)), as: UTF16.self)
+        if cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd" {
+          return false
+        }
+      }
+      return true
+    }
+
+    private final class _EnumTopBox {
+      var list: [_CrossWinTopEntry] = []
+    }
+
+    package func _crossEnumTopWindows() -> [_CrossWinTopEntry] {
+      let box = _EnumTopBox()
+      let rawPtr = Unmanaged.passUnretained(box).toOpaque()
+      _ = EnumWindows({ hwnd, lparam -> WindowsBool in
+        guard let hwnd, let ptr = UnsafeMutableRawPointer(bitPattern: Int(lparam)) else {
+          return WindowsBool(true)
+        }
+        guard _isRealAppWindow(hwnd) else { return WindowsBool(true) }
+        var r = RECT()
+        // DWMWA_EXTENDED_FRAME_BOUNDS = 9
+        if !_dwmGetWindowAttribute(hwnd, 9, &r, DWORD(MemoryLayout<RECT>.size)) {
+          _ = GetWindowRect(hwnd, &r)
+        }
+        if r.right <= r.left || r.bottom <= r.top { return WindowsBool(true) }
+        var pid: DWORD = 0
+        _ = GetWindowThreadProcessId(hwnd, &pid)
+        let entry = _CrossWinTopEntry(
+          hwnd: UInt64(UInt(bitPattern: hwnd)),
+          pid: UInt32(pid),
+          x: Int32(r.left),
+          y: Int32(r.top),
+          width: Int32(r.right - r.left),
+          height: Int32(r.bottom - r.top),
+          isMaximized: IsZoomed(hwnd),
+          isMinimized: IsIconic(hwnd)
+        )
+        Unmanaged<_EnumTopBox>.fromOpaque(ptr).takeUnretainedValue().list.append(entry)
+        return WindowsBool(true)
+      }, LPARAM(Int(bitPattern: rawPtr)))
+      return box.list
+    }
+
+    package func _crossWindowTitle(_ rawHWND: UInt64) -> String? {
+      guard rawHWND != 0, let hwnd = HWND(bitPattern: UInt(truncatingIfNeeded: rawHWND)) else {
+        return nil
+      }
+      guard IsWindow(hwnd) else { return nil }
+      let len = GetWindowTextLengthW(hwnd)
+      if len <= 0 { return "" }
+      var buf = [WCHAR](repeating: 0, count: Int(len) + 1)
+      let got = GetWindowTextW(hwnd, &buf, Int32(buf.count))
+      if got <= 0 { return "" }
+      return String(decoding: buf.prefix(Int(got)), as: UTF16.self)
+    }
+
+    package func _crossSetWindowRect(_ rawHWND: UInt64, x: Int32, y: Int32, width: Int32, height: Int32) -> Bool {
+      guard rawHWND != 0, let hwnd = HWND(bitPattern: UInt(truncatingIfNeeded: rawHWND)) else {
+        return false
+      }
+      guard IsWindow(hwnd) else { return false }
+      if IsZoomed(hwnd) { _ = ShowWindow(hwnd, SW_RESTORE) }
+      var fx = x
+      var fy = y
+      var fw = width
+      var fh = height
+      var winRect = RECT()
+      var extRect = RECT()
+      if GetWindowRect(hwnd, &winRect),
+        _dwmGetWindowAttribute(hwnd, 9, &extRect, DWORD(MemoryLayout<RECT>.size))
+      {
+        let leftPad = Int32(extRect.left - winRect.left)
+        let topPad = Int32(extRect.top - winRect.top)
+        let rightPad = Int32(winRect.right - extRect.right)
+        let bottomPad = Int32(winRect.bottom - extRect.bottom)
+        fx -= leftPad
+        fy -= topPad
+        fw += leftPad + rightPad
+        fh += topPad + bottomPad
+      }
+      return SetWindowPos(hwnd, nil, fx, fy, fw, fh, UINT(SWP_NOZORDER | SWP_NOACTIVATE))
+    }
+
+    package func _crossControlWindow(_ rawHWND: UInt64, action: Int32) -> Bool {
+      guard rawHWND != 0, let hwnd = HWND(bitPattern: UInt(truncatingIfNeeded: rawHWND)) else {
+        return false
+      }
+      guard IsWindow(hwnd) else { return false }
+      switch action {
+      case 1:
+        _ = ShowWindow(hwnd, SW_MINIMIZE)
+        return true
+      case 2:
+        _ = ShowWindow(hwnd, SW_MAXIMIZE)
+        return true
+      case 3:
+        _ = ShowWindow(hwnd, SW_RESTORE)
+        return true
+      case 4:
+        return PostMessageW(hwnd, UINT(WM_CLOSE), 0, 0)
+      case 5:
+        if IsIconic(hwnd) { _ = ShowWindow(hwnd, SW_RESTORE) }
+        return SetForegroundWindow(hwnd)
+      default:
+        return false
+      }
+    }
+
+    private final class _FindPidBox {
+      let targetPID: DWORD
+      var found: HWND? = nil
+      init(_ pid: DWORD) { self.targetPID = pid }
+    }
+
+    package func _crossActivatePID(_ pid: UInt32) -> Bool {
+      guard pid != 0 else { return false }
+      let box = _FindPidBox(DWORD(pid))
+      let rawPtr = Unmanaged.passUnretained(box).toOpaque()
+      _ = EnumWindows({ hwnd, lparam -> WindowsBool in
+        guard let hwnd, let ptr = UnsafeMutableRawPointer(bitPattern: Int(lparam)) else {
+          return WindowsBool(true)
+        }
+        let b = Unmanaged<_FindPidBox>.fromOpaque(ptr).takeUnretainedValue()
+        var wpid: DWORD = 0
+        _ = GetWindowThreadProcessId(hwnd, &wpid)
+        if wpid == b.targetPID && _isRealAppWindow(hwnd) {
+          b.found = hwnd
+          return WindowsBool(false)
+        }
+        return WindowsBool(true)
+      }, LPARAM(Int(bitPattern: rawPtr)))
+      guard let target = box.found else { return false }
+      if IsIconic(target) { _ = ShowWindow(target, SW_RESTORE) }
+      let fg = GetForegroundWindow()
+      if fg == target { return true }
+      let fgThread: DWORD = fg != nil ? GetWindowThreadProcessId(fg, nil) : 0
+      let targetThread = GetWindowThreadProcessId(target, nil)
+      let curThread = GetCurrentThreadId()
+      if fgThread != 0 && fgThread != curThread { _ = AttachThreadInput(curThread, fgThread, true) }
+      if targetThread != 0 && targetThread != curThread && targetThread != fgThread {
+        _ = AttachThreadInput(curThread, targetThread, true)
+      }
+      var unlock = INPUT()
+      unlock.type = DWORD(INPUT_KEYBOARD)
+      unlock.ki = KEYBDINPUT(wVk: 0xFF, wScan: 0, dwFlags: DWORD(KEYEVENTF_KEYUP), time: 0, dwExtraInfo: 0)
+      _ = SendInput(1, &unlock, Int32(MemoryLayout<INPUT>.size))
+      _ = BringWindowToTop(target)
+      let ok = SetForegroundWindow(target)
+      _ = SetActiveWindow(target)
+      if targetThread != 0 && targetThread != curThread && targetThread != fgThread {
+        _ = AttachThreadInput(curThread, targetThread, false)
+      }
+      if fgThread != 0 && fgThread != curThread { _ = AttachThreadInput(curThread, fgThread, false) }
+      return ok || GetForegroundWindow() == target
+    }
+
+    private final class _HidePidBox {
+      let targetPID: DWORD
+      var count: Int = 0
+      init(_ pid: DWORD) { self.targetPID = pid }
+    }
+
+    package func _crossHidePID(_ pid: UInt32) -> Bool {
+      guard pid != 0 else { return false }
+      let box = _HidePidBox(DWORD(pid))
+      let rawPtr = Unmanaged.passUnretained(box).toOpaque()
+      _ = EnumWindows({ hwnd, lparam -> WindowsBool in
+        guard let hwnd, let ptr = UnsafeMutableRawPointer(bitPattern: Int(lparam)) else {
+          return WindowsBool(true)
+        }
+        let b = Unmanaged<_HidePidBox>.fromOpaque(ptr).takeUnretainedValue()
+        var wpid: DWORD = 0
+        _ = GetWindowThreadProcessId(hwnd, &wpid)
+        if wpid == b.targetPID && _isRealAppWindow(hwnd) {
+          _ = ShowWindow(hwnd, SW_MINIMIZE)
+          b.count += 1
+        }
+        return WindowsBool(true)
+      }, LPARAM(Int(bitPattern: rawPtr)))
+      return box.count > 0
+    }
+
+    private enum _WinSyntheticInput {
+      private static func makeKeyInput(vk: WORD, scan: WORD = 0, flags: DWORD = 0) -> INPUT {
+        var inp = INPUT()
+        inp.type = DWORD(INPUT_KEYBOARD)
+        inp.ki = KEYBDINPUT(wVk: vk, wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0)
+        return inp
+      }
+
+      private static func send(_ inputs: inout [INPUT]) -> Bool {
+        guard !inputs.isEmpty else { return true }
+        let sent = inputs.withUnsafeMutableBufferPointer { buf in
+          SendInput(UINT(buf.count), buf.baseAddress, Int32(MemoryLayout<INPUT>.size))
+        }
+        return Int(sent) == inputs.count
+      }
+
+      static func sendCtrlLetterChord(_ letter: WORD) -> Bool {
+        var inputs: [INPUT] = []
+        inputs.reserveCapacity(12)
+        let modsToClear: [WORD] = [
+          WORD(VK_MENU), WORD(VK_LMENU), WORD(VK_RMENU),
+          WORD(VK_SHIFT), WORD(VK_LSHIFT), WORD(VK_RSHIFT),
+          WORD(VK_LWIN), WORD(VK_RWIN),
+        ]
+        for m in modsToClear {
+          if (GetAsyncKeyState(Int32(m)) & -32768) != 0 {
+            inputs.append(makeKeyInput(vk: m, flags: DWORD(KEYEVENTF_KEYUP)))
+          }
+        }
+        inputs.append(makeKeyInput(vk: WORD(VK_CONTROL)))
+        inputs.append(makeKeyInput(vk: letter))
+        inputs.append(makeKeyInput(vk: letter, flags: DWORD(KEYEVENTF_KEYUP)))
+        inputs.append(makeKeyInput(vk: WORD(VK_CONTROL), flags: DWORD(KEYEVENTF_KEYUP)))
+        return send(&inputs)
+      }
+
+      static func sendPasteChord() -> Bool {
+        guard let fg = GetForegroundWindow() else { return false }
+        var fgPid: DWORD = 0
+        _ = GetWindowThreadProcessId(fg, &fgPid)
+        if fgPid == GetCurrentProcessId() {
+          if !IsWindowVisible(fg) || (GetWindowLongPtrW(fg, GWL_EXSTYLE) & LONG_PTR(WS_EX_TOOLWINDOW)) != 0 {
+            return false
+          }
+        }
+        return sendCtrlLetterChord(WORD(UnicodeScalar("V").value))
+      }
+
+      static func sendPasteChordToPid(_ pid: UInt32) -> Bool {
+        guard pid != 0 && DWORD(pid) != GetCurrentProcessId() else { return false }
+        let prevFg = GetForegroundWindow()
+        let prevFocus = GetFocus()
+        _WinBackgroundPasteState.shared.set(true)
+        defer { _WinBackgroundPasteState.shared.set(false) }
+        var ok = false
+        if _crossActivatePID(pid) {
+          Sleep(25)
+          if let nowFg = GetForegroundWindow() {
+            var nowPid: DWORD = 0
+            _ = GetWindowThreadProcessId(nowFg, &nowPid)
+            if nowPid == DWORD(pid) {
+              ok = sendCtrlLetterChord(WORD(UnicodeScalar("V").value))
+              Sleep(25)
+            }
+          }
+        }
+        if let prevFg, IsWindow(prevFg), IsWindowVisible(prevFg) {
+          _ = AllowSetForegroundWindow(GetCurrentProcessId())
+          _ = BringWindowToTop(prevFg)
+          _ = SetForegroundWindow(prevFg)
+          _ = SetActiveWindow(prevFg)
+          if let prevFocus, IsWindow(prevFocus) {
+            _ = SetFocus(prevFocus)
+          }
+        }
+        return ok
+      }
+
+      static func sendCopyChord() -> Bool {
+        sendCtrlLetterChord(WORD(UnicodeScalar("C").value))
+      }
+
+      static func sendVKKey(_ vk: UInt16) -> Bool {
+        var inputs = [
+          makeKeyInput(vk: WORD(vk)),
+          makeKeyInput(vk: WORD(vk), flags: DWORD(KEYEVENTF_KEYUP)),
+        ]
+        return send(&inputs)
+      }
+
+      static func sendBackspaces(_ count: Int) -> Bool {
+        guard count > 0 else { return true }
+        var inputs: [INPUT] = []
+        inputs.reserveCapacity(count * 2)
+        for _ in 0..<count {
+          inputs.append(makeKeyInput(vk: WORD(VK_BACK)))
+          inputs.append(makeKeyInput(vk: WORD(VK_BACK), flags: DWORD(KEYEVENTF_KEYUP)))
+        }
+        return send(&inputs)
+      }
+
+      static func sendUnicodeText(_ text: String) -> Bool {
+        let units = Array(text.utf16)
+        guard !units.isEmpty else { return true }
+        var inputs: [INPUT] = []
+        inputs.reserveCapacity(units.count * 2)
+        for ch in units {
+          if ch == 0x000D { continue }
+          if ch == 0x000A {
+            inputs.append(makeKeyInput(vk: WORD(VK_RETURN)))
+            inputs.append(makeKeyInput(vk: WORD(VK_RETURN), flags: DWORD(KEYEVENTF_KEYUP)))
+            continue
+          }
+          inputs.append(makeKeyInput(vk: 0, scan: ch, flags: DWORD(KEYEVENTF_UNICODE)))
+          inputs.append(makeKeyInput(vk: 0, scan: ch, flags: DWORD(KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)))
+        }
+        return send(&inputs)
+      }
+    }
+  #endif
 #endif

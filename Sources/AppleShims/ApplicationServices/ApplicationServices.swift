@@ -1,9 +1,6 @@
 import Foundation
 import CoreFoundation
 import CoreGraphics
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 #if !os(macOS)
   private let _axUIElementTypeID: CFTypeID = 101
@@ -140,16 +137,10 @@ import CoreGraphics
   public func AXUIElementCreateSystemWide() -> AXUIElement { AXUIElement(pid: 0, hwnd: 0) }
 
   #if os(Windows)
-    private func findWindowEntry(hwnd: Int64) -> cak_win_entry? {
+    private func findWindowEntry(hwnd: Int64) -> _CrossWinTopEntry? {
       guard hwnd != 0 else { return nil }
-      var count: Int32 = 0
-      guard let ptr = cak_enum_top_windows(&count), count > 0 else { return nil }
-      defer { cak_free(ptr) }
       let target = UInt64(bitPattern: hwnd)
-      for i in 0..<Int(count) where ptr[i].hwnd == target {
-        return ptr[i]
-      }
-      return nil
+      return _crossEnumTopWindows().first { $0.hwnd == target }
     }
   #endif
 
@@ -166,24 +157,16 @@ import CoreGraphics
         let targetPID = UInt32(bitPattern: element.pid)
         switch attr {
         case kAXWindowsAttribute:
-          var count: Int32 = 0
-          guard let ptr = cak_enum_top_windows(&count), count > 0 else {
-            value.pointee = [] as NSArray
-            return .success
-          }
-          defer { cak_free(ptr) }
+          let entries = _crossEnumTopWindows()
           var windows: [AXUIElement] = []
-          for i in 0..<Int(count) where ptr[i].pid == targetPID {
-            windows.append(AXUIElement(pid: element.pid, hwnd: Int64(bitPattern: ptr[i].hwnd)))
+          for entry in entries where entry.pid == targetPID {
+            windows.append(AXUIElement(pid: element.pid, hwnd: Int64(bitPattern: entry.hwnd)))
           }
           value.pointee = windows as NSArray
           return .success
         case kAXFocusedWindowAttribute, kAXMainWindowAttribute:
-          var count: Int32 = 0
-          guard let ptr = cak_enum_top_windows(&count), count > 0 else { return .noValue }
-          defer { cak_free(ptr) }
-          for i in 0..<Int(count) where ptr[i].pid == targetPID && ptr[i].is_minimized == 0 {
-            value.pointee = AXUIElement(pid: element.pid, hwnd: Int64(bitPattern: ptr[i].hwnd))
+          for entry in _crossEnumTopWindows() where entry.pid == targetPID && !entry.isMinimized {
+            value.pointee = AXUIElement(pid: element.pid, hwnd: Int64(bitPattern: entry.hwnd))
             return .success
           }
           return .noValue
@@ -206,15 +189,14 @@ import CoreGraphics
         value.pointee = element
         return .success
       case kAXTitleAttribute:
-        if let raw = cak_hwnd_title(UInt64(bitPattern: element.hwnd)) {
-          defer { cak_free(raw) }
-          value.pointee = String(cString: raw) as NSString
+        if let title = _crossWindowTitle(UInt64(bitPattern: element.hwnd)) {
+          value.pointee = title as NSString
           return .success
         }
         return .noValue
       case kAXMinimizedAttribute:
         guard let entry = findWindowEntry(hwnd: element.hwnd) else { return .invalidUIElement }
-        value.pointee = (entry.is_minimized != 0) ? kCFBooleanTrue : kCFBooleanFalse
+        value.pointee = entry.isMinimized ? kCFBooleanTrue : kCFBooleanFalse
         return .success
       case kAXPositionAttribute:
         guard let entry = findWindowEntry(hwnd: element.hwnd) else { return .invalidUIElement }
@@ -299,13 +281,13 @@ import CoreGraphics
         switch attr {
         case kAXFrontmostAttribute:
           if (value as? NSNumber)?.boolValue == true {
-            return cak_activate_pid(targetPID) != 0 ? .success : .cannotComplete
+            return _crossActivatePID(targetPID) ? .success : .cannotComplete
           }
           return .success
         case kAXHiddenAttribute:
           let hidden = (value as? NSNumber)?.boolValue ?? false
-          let ok = hidden ? cak_hide_pid(targetPID) : cak_activate_pid(targetPID)
-          return ok != 0 ? .success : .cannotComplete
+          let ok = hidden ? _crossHidePID(targetPID) : _crossActivatePID(targetPID)
+          return ok ? .success : .cannotComplete
         case "AXManualAccessibility", "AXEnhancedUserInterface":
           return .success
         default:
@@ -317,29 +299,29 @@ import CoreGraphics
       switch attr {
       case kAXMinimizedAttribute:
         let minimized = (value as? NSNumber)?.boolValue ?? false
-        return cak_control_window(rawHWND, minimized ? 1 : 3) != 0 ? .success : .cannotComplete
+        return _crossControlWindow(rawHWND, action: minimized ? 1 : 3) ? .success : .cannotComplete
       case kAXPositionAttribute:
         guard let axVal = value as? AXValue, axVal.valueType == .cgPoint,
           let current = findWindowEntry(hwnd: element.hwnd)
         else { return .illegalArgument }
-        let ok = cak_set_window_rect(
+        let ok = _crossSetWindowRect(
           rawHWND,
-          Int32(axVal.point.x.rounded()),
-          Int32(axVal.point.y.rounded()),
-          current.width,
-          current.height)
-        return ok != 0 ? .success : .cannotComplete
+          x: Int32(axVal.point.x.rounded()),
+          y: Int32(axVal.point.y.rounded()),
+          width: current.width,
+          height: current.height)
+        return ok ? .success : .cannotComplete
       case kAXSizeAttribute:
         guard let axVal = value as? AXValue, axVal.valueType == .cgSize,
           let current = findWindowEntry(hwnd: element.hwnd)
         else { return .illegalArgument }
-        let ok = cak_set_window_rect(
+        let ok = _crossSetWindowRect(
           rawHWND,
-          current.x,
-          current.y,
-          Int32(axVal.size.width.rounded()),
-          Int32(axVal.size.height.rounded()))
-        return ok != 0 ? .success : .cannotComplete
+          x: current.x,
+          y: current.y,
+          width: Int32(axVal.size.width.rounded()),
+          height: Int32(axVal.size.height.rounded()))
+        return ok ? .success : .cannotComplete
       default:
         return .attributeUnsupported
       }
@@ -352,7 +334,7 @@ import CoreGraphics
   public func AXUIElementPerformAction(_ element: AXUIElement, _ action: CFString) -> AXError {
     #if os(Windows)
       if element.hwnd != 0 && (action as String) == kAXRaiseAction {
-        return cak_control_window(UInt64(bitPattern: element.hwnd), 5) != 0 ? .success : .cannotComplete
+        return _crossControlWindow(UInt64(bitPattern: element.hwnd), action: 5) ? .success : .cannotComplete
       }
       return .actionUnsupported
     #else

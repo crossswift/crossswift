@@ -1,8 +1,5 @@
 import Foundation
 import NativeAPI
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 public protocol NSPasteboardWriting: NSObjectProtocol {}
 public protocol NSPasteboardReading: NSObjectProtocol {}
@@ -203,17 +200,10 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
           return writeSystemFiles([string])
         }
         if dataType == .string || dataType == .URL || dataType == .html {
-          return cak_clipboard_add_text(string) != 0
+          return _Win32AppKit.clipboardAddText(string)
         }
         knownCustomTypes.insert(dataType)
-        let utf8 = Data(string.utf8)
-        return utf8.withUnsafeBytes { raw in
-          cak_clipboard_add_custom(
-            dataType.rawValue,
-            raw.bindMemory(to: UInt8.self).baseAddress,
-            utf8.count
-          ) != 0
-        }
+        return _Win32AppKit.clipboardAddCustom(format: dataType.rawValue, data: Data(string.utf8))
       }
     #elseif os(Linux)
       if isSystemGeneral {
@@ -269,9 +259,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     #if os(Windows)
       if isSystemGeneral {
         if dataType == .png || dataType == .tiff {
-          return data.withUnsafeBytes { raw in
-            cak_clipboard_add_png(raw.bindMemory(to: UInt8.self).baseAddress, data.count) != 0
-          }
+          return _Win32AppKit.clipboardAddPNG(data)
         }
         if dataType == .fileURL {
           guard let url = Self.decodeFileURL(from: data) else { return false }
@@ -279,16 +267,10 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
         }
         if dataType == .string || dataType == .URL {
           guard let str = String(data: data, encoding: .utf8) else { return false }
-          return cak_clipboard_add_text(str) != 0
+          return _Win32AppKit.clipboardAddText(str)
         }
         knownCustomTypes.insert(dataType)
-        return data.withUnsafeBytes { raw in
-          cak_clipboard_add_custom(
-            dataType.rawValue,
-            raw.bindMemory(to: UInt8.self).baseAddress,
-            data.count
-          ) != 0
-        }
+        return _Win32AppKit.clipboardAddCustom(format: dataType.rawValue, data: data)
       }
     #elseif os(Linux)
       if isSystemGeneral {
@@ -577,23 +559,13 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
 
   #if os(Windows)
     private func writeSystemFiles(_ paths: [String]) -> Bool {
-      guard !paths.isEmpty else { return false }
-      let cStrings = paths.map { _strdup($0) }
-      defer { for p in cStrings { free(p) } }
-      let ptrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
-      return ptrs.withUnsafeBufferPointer { buf in
-        cak_clipboard_add_files(buf.baseAddress, Int32(buf.count)) != 0
-      }
+      _Win32AppKit.clipboardAddFiles(paths)
     }
 
     fileprivate func readSystemString(forType dataType: PasteboardType) -> String? {
       switch dataType {
       case .string, .URL:
-        if let cstr = cak_clipboard_get_text() {
-          defer { cak_free(cstr) }
-          return String(cString: cstr)
-        }
-        return nil
+        return _Win32AppKit.clipboardGetText()
       case .fileURL:
         return readSystemFileURLs().first?.absoluteString
       case .html, .rtf:
@@ -608,41 +580,22 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     fileprivate func readSystemData(forType dataType: PasteboardType) -> Data? {
       switch dataType {
       case .png, .tiff:
-        var len: Int = 0
-        guard let ptr = cak_clipboard_get_png(&len), len > 0 else { return nil }
-        let d = Data(bytes: ptr, count: len)
-        cak_free(ptr)
-        return d
+        return _Win32AppKit.clipboardGetPNG()
       case .fileURL:
         return readSystemFileURLs().first?.dataRepresentation
       case .string, .URL:
         return readSystemString(forType: dataType).map { Data($0.utf8) }
       case .rtf:
-        var len: Int = 0
-        guard let ptr = cak_clipboard_get_rtf(&len), len > 0 else { return nil }
-        let d = Data(bytes: ptr, count: len)
-        cak_free(ptr)
-        return d
+        return _Win32AppKit.clipboardGetRTF()
       case .html:
-        var len: Int = 0
-        guard let ptr = cak_clipboard_get_html(&len), len > 0 else { return nil }
-        let d = Data(bytes: ptr, count: len)
-        cak_free(ptr)
-        return d
+        return _Win32AppKit.clipboardGetHTML()
       default:
-        var len: Int = 0
-        guard let ptr = cak_clipboard_get_custom(dataType.rawValue, &len) else { return nil }
-        let d = len > 0 ? Data(bytes: ptr, count: len) : Data()
-        cak_free(ptr)
-        return d
+        return _Win32AppKit.clipboardGetCustom(format: dataType.rawValue)
       }
     }
 
     private func readSystemFileURLs() -> [URL] {
-      guard let cstr = cak_clipboard_get_files_newline() else { return [] }
-      defer { cak_free(cstr) }
-      let raw = String(cString: cstr)
-      return raw.split(separator: "\n").map { URL(fileURLWithPath: String($0)) }
+      _Win32AppKit.clipboardGetFiles().map { URL(fileURLWithPath: $0) }
     }
   #endif
 }

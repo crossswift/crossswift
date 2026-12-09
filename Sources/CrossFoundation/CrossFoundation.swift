@@ -16,7 +16,6 @@ import Carbon
   @_exported import Dispatch
 #endif
 #if os(Windows)
-  import CAppKitWindows
   import WinSDK
   import ucrt
 #endif
@@ -529,15 +528,36 @@ import Carbon
   extension Locale {
     public static var crossSystemPreferredLanguages: [String] {
       #if os(Windows)
-        if let raw = cak_preferred_ui_languages_newline() {
-          defer { cak_free(raw) }
-          let list = String(cString: raw)
-            .split(whereSeparator: \.isNewline)
-            .map(String.init)
-            .filter { !$0.isEmpty }
-          if !list.isEmpty {
-            return list
+        var numLangs: ULONG = 0
+        var bufLen: ULONG = 0
+        var winLangs: [String] = []
+        if GetUserPreferredUILanguages(0x0008 /* MUI_LANGUAGE_NAME */, &numLangs, nil, &bufLen),
+          bufLen > 0
+        {
+          var buf = [WCHAR](repeating: 0, count: Int(bufLen))
+          if GetUserPreferredUILanguages(0x0008 /* MUI_LANGUAGE_NAME */, &numLangs, &buf, &bufLen) {
+            var idx = 0
+            while idx < buf.count && buf[idx] != 0 {
+              var end = idx
+              while end < buf.count && buf[end] != 0 { end += 1 }
+              let item = String(decoding: buf[idx..<end], as: UTF16.self)
+              if !item.isEmpty { winLangs.append(item) }
+              idx = end + 1
+            }
           }
+        }
+        if winLangs.isEmpty {
+          let maxLen = 85  // LOCALE_NAME_MAX_LENGTH
+          var loc = [WCHAR](repeating: 0, count: maxLen)
+          if GetUserDefaultLocaleName(&loc, Int32(maxLen)) > 0, loc[0] != 0 {
+            let s = loc.withUnsafeBufferPointer { buf in
+              buf.baseAddress.map { String(decodingCString: $0, as: UTF16.self) } ?? ""
+            }
+            if !s.isEmpty { winLangs.append(s) }
+          }
+        }
+        if !winLangs.isEmpty {
+          return winLangs
         }
       #endif
       var languages = Locale.preferredLanguages

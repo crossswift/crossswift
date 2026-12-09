@@ -1,7 +1,7 @@
 import Foundation
 import NativeAPI
 #if os(Windows)
-  import CAppKitWindows
+  import CoreGraphics
 #endif
 
 #if CROSS_SWIFTUI_HARMONY
@@ -599,7 +599,7 @@ open class NSWindow: NSResponder {
           // nativeapi's setIgnoreMouseEvents enables WS_EX_LAYERED, which breaks DirectComposition
           // transparency on WinUI 3 frameless panels. Toggle WS_EX_TRANSPARENT + WM_NCHITTEST instead.
           if let hwnd = nativeWindow?.nativeObject {
-            cak_window_set_click_through(hwnd, ignoresMouseEvents ? 1 : 0)
+            _Win32AppKit.windowSetClickThrough(hwnd, clickThrough: ignoresMouseEvents)
           }
           return
         }
@@ -692,7 +692,7 @@ open class NSWindow: NSResponder {
   public var firstResponder: NSResponder? {
     #if os(Windows)
       if let explicit = explicitFirstResponder { return explicit }
-      if let focused = cak_focused_hwnd(), cak_is_edit_hwnd(focused) != 0 {
+      if let focused = _Win32AppKit.focusedHwnd(), _Win32AppKit.isEditHwnd(focused) {
         return sharedFieldEditor
       }
       return self
@@ -801,12 +801,12 @@ open class NSWindow: NSResponder {
     guard style.contains(.titled) else { return (0, 0, 0, 0) }
     #if os(Windows)
       let scale = Double(max(1.0, dpiScale ?? NSScreen.main?.backingScaleFactor ?? 1.0))
-      var l: Double = 0
-      var t: Double = 0
-      var r: Double = 0
-      var b: Double = 0
-      cak_window_frame_insets(hwnd, UInt32(style.rawValue & 0xFFFFFFFF), scale, &l, &t, &r, &b)
-      return (CGFloat(l), CGFloat(t), CGFloat(r), CGFloat(b))
+      let insets = _Win32AppKit.windowFrameInsets(
+        hwndPtr: hwnd,
+        styleMask: UInt32(style.rawValue & 0xFFFFFFFF),
+        dpiScale: scale
+      )
+      return (CGFloat(insets.left), CGFloat(insets.top), CGFloat(insets.right), CGFloat(insets.bottom))
     #else
       return (0, 0, 0, 0)
     #endif
@@ -1052,7 +1052,7 @@ open class NSWindow: NSResponder {
     }
     #if os(Windows)
       if let hwnd = nw.nativeObject {
-        cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
+        _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: isFrameless)
       }
       if isFrameless && isTransparent {
         applyWindowsBackdrop(.none)
@@ -1071,7 +1071,7 @@ open class NSWindow: NSResponder {
       nw.setBackgroundColor(NativeAPI.Color(r: 0, g: 0, b: 0, a: 0))
       #if os(Windows)
         if let hwnd = nw.nativeObject {
-          cak_window_apply_frameless(hwnd, 1)
+          _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: true)
         }
       #endif
       applyWindowsBackdrop(.none)
@@ -1112,7 +1112,7 @@ open class NSWindow: NSResponder {
       becomeKey()
     case .blurred:
       #if os(Windows)
-        let bgPasting = cak_is_background_pasting() != 0
+        let bgPasting = _crossIsBackgroundPasting()
       #else
         let bgPasting = false
       #endif
@@ -1400,7 +1400,7 @@ open class NSWindow: NSResponder {
         }
         hasPendingNativeBounds = false
       }
-      if !flag && isVisible && toolbar?._pendingSelectedItemIdentifier != nil, let nw = nativeWindow {
+      if !flag && isVisible && toolbar?._pendingSelectedItemIdentifier != nil, nativeWindow != nil {
         let top = CrossAppKitCoordinates.rectToNativeTopLeft(frameRect)
         let r = NativeAPI.Rectangle(x: top.x, y: top.y, width: max(1, top.width), height: max(1, top.height))
         let insets = currentFrameInsets()
@@ -1510,7 +1510,7 @@ open class NSWindow: NSResponder {
         #if os(Windows)
           if let hwnd = nativeWindow?.nativeObject {
             let isFrameless = !styleMask.contains(.titled)
-            cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
+            _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: isFrameless)
           }
         #endif
       }
@@ -1566,7 +1566,7 @@ open class NSWindow: NSResponder {
     #else
       #if os(Windows)
         if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
-          cak_window_apply_frameless(hwnd, 1)
+          _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: true)
         }
       #endif
       contentView?.layoutSubtreeIfNeeded()
@@ -1604,7 +1604,7 @@ open class NSWindow: NSResponder {
     #else
       #if os(Windows)
         if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
-          cak_window_apply_frameless(hwnd, 1)
+          _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: true)
         }
       #endif
       contentView?.layoutSubtreeIfNeeded()
@@ -1669,7 +1669,7 @@ open class NSWindow: NSResponder {
       #endif
       #if os(Windows)
         if let hwnd = nativeWindow?.nativeObject {
-          cak_window_relinquish_focus(hwnd)
+          _Win32AppKit.windowRelinquishFocus(hwnd)
         }
       #endif
     }
@@ -1791,7 +1791,7 @@ open class NSWindow: NSResponder {
     } else if target == nil {
       #if os(Windows)
         if let hostHwnd = nativeWindow?.contentView?.nativeObject ?? nativeWindow?.nativeObject {
-          cak_focus_hwnd(hostHwnd)
+          _Win32AppKit.focusHwnd(hostHwnd)
         }
       #endif
       if let prevTV = previous as? NSTextView, !prevTV.isFieldEditorProxy {
@@ -1860,11 +1860,8 @@ open class NSWindow: NSResponder {
       let deadline = timeout.isFinite && timeout < 1e9 ? (startTime + max(0, timeout)) : Double.greatestFiniteMagnitude
       var stop = ObjCBool(false)
       while !stop.boolValue && Date.timeIntervalSinceReferenceDate < deadline {
-        var evKind: Int32 = 0
-        var sx: Double = 0
-        var sy: Double = 0
-        let got = cak_pump_mouse_tracking_step(&evKind, &sx, &sy)
-        if got == 0 { continue }
+        guard let step = _Win32AppKit.pumpMouseTrackingStep() else { continue }
+        let evKind = step.eventKind
         let screenPt = NSEvent.mouseLocation
         let winPt = convertPoint(fromScreen: screenPt)
         let mods = NSEvent.modifierFlags

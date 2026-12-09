@@ -3,9 +3,6 @@ import NativeAPI
 #if !os(macOS)
   import CoreGraphics
 #endif
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 public struct CACornerMask: OptionSet, Hashable, Sendable {
   public let rawValue: UInt
@@ -1392,9 +1389,8 @@ open class NSTextView: NSText {
   public var string: String {
     get {
       #if os(Windows)
-        if isFieldEditorProxy, let hwnd = cak_focused_hwnd(), let cstr = cak_hwnd_get_text(hwnd) {
-          defer { cak_free(cstr) }
-          return String(cString: cstr)
+        if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
+          return _Win32AppKit.hwndGetText(hwnd)
         }
       #endif
       if !isFieldEditorProxy, let raw = standaloneEditor?.text {
@@ -1416,11 +1412,9 @@ open class NSTextView: NSText {
       return NSRange(location: Int(range.start), length: Int(range.length))
     }
     #if os(Windows)
-      if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
-        var start: Int32 = 0
-        var length: Int32 = 0
-        cak_edit_get_selection(hwnd, &start, &length)
-        return NSRange(location: max(0, Int(start)), length: max(0, Int(length)))
+      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
+        let sel = _Win32AppKit.editGetSelection(hwnd)
+        return NSRange(location: max(0, sel.start), length: max(0, sel.length))
       }
     #endif
     return localSelection
@@ -1436,8 +1430,8 @@ open class NSTextView: NSText {
       return
     }
     #if os(Windows)
-      if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
-        cak_edit_set_selection(hwnd, Int32(charRange.location), Int32(charRange.length))
+      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
+        _Win32AppKit.editSetSelection(hwnd, start: charRange.location, length: charRange.length)
       }
     #endif
   }
@@ -1450,8 +1444,8 @@ open class NSTextView: NSText {
       return
     }
     #if os(Windows)
-      if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
-        cak_edit_set_selection(hwnd, 0, -1)
+      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
+        _Win32AppKit.editSetSelection(hwnd, start: 0, length: -1)
         return
       }
     #endif
@@ -1473,8 +1467,8 @@ open class NSTextView: NSText {
       return editor.isComposing
     }
     #if os(Windows)
-      if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
-        return cak_edit_has_ime_composition(hwnd) != 0
+      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
+        return _Win32AppKit.editHasIMEComposition(hwnd)
       }
     #endif
     return false

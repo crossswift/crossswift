@@ -45,14 +45,14 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   `Color`/`Font`/`Image`/`EdgeInsets` ↔ `NSColor`/`UIColor`, `NSFont`/`UIFont`,
   `NSImage`/`UIImage`, `UIEdgeInsets`/`NSDirectionalEdgeInsets` conversions and
   `CombineBridge` `Published`/`ObservableObjectPublisher` bridging).
-- `CrossAppKit` + `AppKit` + `CAppKitWindows`: cross-platform AppKit views,
+- `CrossAppKit` + `AppKit`: cross-platform AppKit views,
   controls, windows/panels, menus, status items, TextKit 1/2, pasteboard,
-  workspace (`/proc` and `xdg-open` on Linux, Shell/Win32 on Windows),
-  colors/appearances, fonts, images, shared cross-kit primitives
+  workspace (`/proc` and `xdg-open` on Linux, direct Swift `WinSDK` on Windows),
+  colors/appearances, fonts, images (including a pure-Swift PNG codec and 2D
+  offscreen software rasterizer), shared cross-kit primitives
   (`CrossPrimitives`: weak boxes, thread keys, font metrics cache, PNG/image
   header parsing, file-dialog extension normalization), and Carbon global
-  hotkeys over `NativeAPI` (with Win32/DWM/Shell/COM/Credential
-  Manager/Accessibility glue in `CAppKitWindows` on Windows). `CrossAppKit`
+  hotkeys over `NativeAPI`. `CrossAppKit`
   compiles standalone on macOS for unit tests; `AppKit` is the `import AppKit`
   facade on Windows and Linux.
 - `CrossUIKit` + `UIKit`: cross-platform UIKit application & scene lifecycle
@@ -169,8 +169,9 @@ with `NativeRenderer(usesEngineLayout: true)` and `NativeTreeSession`:
   `Window.setLightDismiss(true)`).
 - **App initialization & offscreen helpers**: `NativeAPIViewBackend.prepareApplication()`
   and `NativeAPIViewBackend.setApplicationIdentifier(_:)` configure DPI awareness
-  and Windows AppUserModelID; offscreen `NSImage`/`UIImage` PNG rasterization
-  for tray icons and `UIGraphicsImageRenderer` lives in `CAppKitWindows`.
+  and Windows AppUserModelID via `WinSDK`; offscreen `NSImage`/`UIImage` PNG
+  rasterization for tray icons and `UIGraphicsImageRenderer` runs in `CrossAppKit`'s
+  pure-Swift software rasterizer on both Windows and Linux.
   See [DIVERGENCES.md](DIVERGENCES.md) for platform limits.
 
 ## State, layout and testing

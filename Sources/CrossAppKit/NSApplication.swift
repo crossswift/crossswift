@@ -1,8 +1,5 @@
 import Foundation
 import NativeAPI
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 @MainActor
 public protocol NSApplicationDelegate: AnyObject {
@@ -133,7 +130,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
           if keepPanelOpen {
             NSWindow._suppressResignKeyCount += 1
           }
-          _ = cak_activate_pid(UInt32(bitPattern: pid))
+          _ = _Win32AppKit.activatePID(UInt32(bitPattern: pid))
           DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
             sendAction()
             if keepPanelOpen {
@@ -287,15 +284,9 @@ open class NSApplication: NSResponder, @unchecked Sendable {
 
   nonisolated public static var _systemPreferredLanguages: [String] {
     #if os(Windows)
-      if let raw = cak_preferred_ui_languages_newline() {
-        defer { cak_free(raw) }
-        let list = String(cString: raw)
-          .split(whereSeparator: \.isNewline)
-          .map(String.init)
-          .filter { !$0.isEmpty }
-        if !list.isEmpty {
-          return list
-        }
+      let list = _Win32AppKit.preferredUILanguages()
+      if !list.isEmpty {
+        return list
       }
     #endif
     var languages = Locale.preferredLanguages
@@ -618,7 +609,7 @@ open class NSAppleScript: NSObject {
         return desc
       }
       if script.contains("empty trash") {
-        _ = cak_empty_recycle_bin()
+        _ = _Win32AppKit.emptyRecycleBin()
         errorInfo?.pointee = nil
         return desc
       }

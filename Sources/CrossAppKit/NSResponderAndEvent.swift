@@ -1,8 +1,5 @@
 import Foundation
 import NativeAPI
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 @MainActor
 open class NSResponder: NSObject {
@@ -323,7 +320,7 @@ open class NSEvent: NSObject, @unchecked Sendable {
 
   public static var modifierFlags: ModifierFlags {
     #if os(Windows)
-      return ModifierFlags(rawValue: UInt(cak_modifier_flags()))
+      return ModifierFlags(rawValue: UInt(_Win32AppKit.modifierFlags()))
     #else
       return []
     #endif
@@ -761,37 +758,26 @@ open class NSEvent: NSObject, @unchecked Sendable {
 
     #if os(Windows)
       let modBits = UInt32(modifierFlags.rawValue & 0xFFFFFFFF)
-      var buf = [CChar](repeating: 0, count: 64)
-      var deadChars: Int32 = 0
-      let lenChars = cak_translate_vk_to_utf8(
-        UInt32(clamping: vk),
-        scanCode,
-        modBits,
-        keyboardLayout,
-        0,
-        &buf,
-        Int32(buf.count),
-        &deadChars
+      let trChars = _Win32AppKit.translateVKToUTF8(
+        vk: UInt32(clamping: vk),
+        scanCode: scanCode,
+        modifierFlags: modBits,
+        hkl: keyboardLayout,
+        ignoreMode: 0
       )
-      let rawChars = lenChars > 0 ? String(cString: buf) : ""
-      let isDead = deadChars != 0
-      let chars = isDead ? "" : rawChars
+      let isDead = trChars.isDead
+      let chars = isDead ? "" : trChars.text
 
-      var ignBuf = [CChar](repeating: 0, count: 64)
-      var deadIgn: Int32 = 0
-      let lenIgn = cak_translate_vk_to_utf8(
-        UInt32(clamping: vk),
-        scanCode,
-        modBits,
-        keyboardLayout,
-        1,
-        &ignBuf,
-        Int32(ignBuf.count),
-        &deadIgn
+      let trIgn = _Win32AppKit.translateVKToUTF8(
+        vk: UInt32(clamping: vk),
+        scanCode: scanCode,
+        modifierFlags: modBits,
+        hkl: keyboardLayout,
+        ignoreMode: 1
       )
-      let ignChars = lenIgn > 0 ? String(cString: ignBuf) : rawChars
-      if !chars.isEmpty || !ignChars.isEmpty || isDead || deadIgn != 0 {
-        return (chars, ignChars, isDead || deadIgn != 0)
+      let ignChars = !trIgn.text.isEmpty ? trIgn.text : trChars.text
+      if !chars.isEmpty || !ignChars.isEmpty || isDead || trIgn.isDead {
+        return (chars, ignChars, isDead || trIgn.isDead)
       }
     #endif
 
@@ -971,7 +957,7 @@ open class NSCursor: NSObject, @unchecked Sendable {
   public func set() {
     Self.current = self
     #if os(Windows)
-      cak_set_cursor(Int32(kind))
+      _Win32AppKit.setCursor(kind: kind)
     #endif
   }
 

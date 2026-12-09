@@ -3,9 +3,6 @@ import NativeAPI
 #if !os(macOS)
   import CoreGraphics
 #endif
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 public struct NSColorSpaceName: RawRepresentable, Equatable, Hashable, ExpressibleByStringLiteral, Sendable {
   public let rawValue: String
@@ -490,17 +487,14 @@ open class NSImage: NSObject, @unchecked Sendable {
     }
     var w = 0
     var h = 0
-    #if os(Windows)
-      if !isVectorFile {
-        var cw: Int32 = 0, ch: Int32 = 0
-        _ = cak_image_file_dimensions(fileName, &cw, &ch)
-        w = Int(cw)
-        h = Int(ch)
+    if !isVectorFile {
+      if let data = imageData, let dims = CrossImageCodec.parseDimensions(data) {
+        w = dims.width
+        h = dims.height
+      } else if let dims = CrossImageCodec.parseFileDimensions(fileName) {
+        w = dims.width
+        h = dims.height
       }
-    #endif
-    if (w <= 0 || h <= 0), let data = imageData, let dims = _crossParsePNGHeaderDimensions(data) {
-      w = dims.width
-      h = dims.height
     }
     let resolvedW = w > 0 ? w : 32
     let resolvedH = h > 0 ? h : 32

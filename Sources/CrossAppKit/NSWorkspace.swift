@@ -3,9 +3,7 @@ import NativeAPI
 #if !os(macOS)
   import UniformTypeIdentifiers
 #endif
-#if os(Windows)
-  import CAppKitWindows
-#elseif canImport(Glibc)
+#if canImport(Glibc)
   import Glibc
 #elseif canImport(Musl)
   import Musl
@@ -28,7 +26,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
   public private(set) var isHidden: Bool = false
   public var isActive: Bool {
     #if os(Windows)
-      return Int32(cak_frontmost_pid()) == processIdentifier
+      return Int32(_Win32AppKit.frontmostPID()) == processIdentifier
     #else
       return false
     #endif
@@ -58,14 +56,13 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
   public convenience init?(processIdentifier pid: Int32) {
     guard pid > 0 else { return nil }
     #if os(Windows)
-      var exeBuf = [CChar](repeating: 0, count: 1024)
-      var titleBuf = [CChar](repeating: 0, count: 512)
-      guard cak_process_info(UInt32(pid), &exeBuf, 1024, &titleBuf, 512) != 0 else { return nil }
-      let exePath = String(cString: exeBuf)
-      guard !exePath.isEmpty else { return nil }
+      guard let info = _Win32AppKit.processInfo(pid: UInt32(pid)), !info.exePath.isEmpty else {
+        return nil
+      }
+      let exePath = info.exePath
       let url = URL(fileURLWithPath: exePath)
       let stem = url.deletingPathExtension().lastPathComponent
-      let winTitle = String(cString: titleBuf)
+      let winTitle = info.title
       let id = exePath.lowercased()
       self.init(
         processIdentifier: pid,
@@ -104,7 +101,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
 
   public static var current: NSRunningApplication {
     #if os(Windows)
-      let winPID = Int32(cak_current_pid())
+      let winPID = Int32(_Win32AppKit.currentPID())
       if let app = NSRunningApplication(processIdentifier: winPID) { return app }
     #endif
     let fallbackPID = ProcessInfo.processInfo.processIdentifier
@@ -133,7 +130,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
   @discardableResult
   public func activate(options: ActivationOptions = []) -> Bool {
     #if os(Windows)
-      return cak_activate_pid(UInt32(processIdentifier)) != 0
+      return _Win32AppKit.activatePID(UInt32(processIdentifier))
     #else
       return true
     #endif
@@ -148,7 +145,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
   public func hide() -> Bool {
     isHidden = true
     #if os(Windows)
-      return cak_hide_pid(UInt32(processIdentifier)) != 0
+      return _Win32AppKit.hidePID(UInt32(processIdentifier))
     #else
       return true
     #endif
@@ -163,7 +160,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
   @discardableResult
   public func terminate() -> Bool {
     #if os(Windows)
-      let ok = cak_terminate_pid(UInt32(processIdentifier), 0) != 0
+      let ok = _Win32AppKit.terminatePID(UInt32(processIdentifier), force: false)
       if ok { isTerminated = true }
       return ok
     #elseif os(Linux)
@@ -178,7 +175,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
   @discardableResult
   public func forceTerminate() -> Bool {
     #if os(Windows)
-      let ok = cak_terminate_pid(UInt32(processIdentifier), 1) != 0
+      let ok = _Win32AppKit.terminatePID(UInt32(processIdentifier), force: true)
       if ok { isTerminated = true }
       return ok
     #elseif os(Linux)
@@ -222,7 +219,7 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
   public var frontmostApplication: NSRunningApplication? {
     #if os(Windows)
-      let pid = Int32(cak_frontmost_real_pid())
+      let pid = Int32(_Win32AppKit.frontmostRealPID())
       guard pid > 0 else { return nil }
       return NSRunningApplication(processIdentifier: pid)
     #else
@@ -236,18 +233,8 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
   public var runningApplications: [NSRunningApplication] {
     #if os(Windows)
-      var count: Int32 = 0
-      guard let raw = cak_enum_gui_pids(&count), count > 0 else { return [] }
-      defer { cak_free(raw) }
-      var result: [NSRunningApplication] = []
-      result.reserveCapacity(Int(count))
-      for i in 0..<Int(count) {
-        let pid = Int32(raw[i])
-        if let app = NSRunningApplication(processIdentifier: pid) {
-          result.append(app)
-        }
-      }
-      return result
+      let pids = _Win32AppKit.enumGUIPids()
+      return pids.compactMap { NSRunningApplication(processIdentifier: Int32($0)) }
     #elseif os(Linux)
       guard let entries = try? FileManager.default.contentsOfDirectory(atPath: "/proc") else {
         return [NSRunningApplication.current]
@@ -288,7 +275,7 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
         var ok = true
         for u in urls {
           let arg = u.isFileURL ? u.path : u.absoluteString
-          if cak_open_with_app(appPath, arg) == 0 { ok = false }
+          if !_Win32AppKit.openWithApp(appPath, argument: arg) { ok = false }
         }
         completionHandler?(ok ? frontmostApplication : nil, nil)
       }
@@ -339,7 +326,7 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
       } else {
         for u in urls {
           let arg = u.isFileURL ? u.path : u.absoluteString
-          guard cak_open_with_app(appPath, arg) != 0 else {
+          guard _Win32AppKit.openWithApp(appPath, argument: arg) else {
             throw NSError(domain: "CrossAppKit", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to open URL with application"])
           }
         }
@@ -402,14 +389,11 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
   public func icon(forFile fullPath: String) -> NSImage {
     #if os(Windows)
-      var len: Int = 0
-      if let ptr = cak_file_icon_png(fullPath, 64, &len), len > 0 {
-        let data = Data(bytes: ptr, count: len)
-        cak_free(ptr)
-        if let img = NSImage(data: data) {
-          img.size = NSSize(width: 32, height: 32)
-          return img
-        }
+      if let data = _Win32AppKit.fileIconPNG(path: fullPath, sizePx: 64),
+        let img = NSImage(data: data)
+      {
+        img.size = NSSize(width: 32, height: 32)
+        return img
       }
     #endif
     return NSImage(size: NSSize(width: 32, height: 32))
