@@ -193,11 +193,8 @@ For a standalone SwiftPM Web package (without an `.xcodeproj`), depend on the
 Unmodified `.xcodeproj` apps (such as [`Examples/MobileUIGallery`](Examples/MobileUIGallery/MobileUIGallery.xcodeproj)
 and [`Examples/XcodeDemo`](Examples/XcodeDemo/XcodeDemo.xcodeproj)) can be built
 directly into an APK with CrossSwift's `crossxcodebuild` CLI (`-destination generic/platform=Android`;
-see below). For standalone Gradle integration, the
-[Android Counter example](Examples/AndroidCounter/README.md) builds a multi-ABI
-APK using `CROSS_SWIFTUI_ANDROID=1`, `SwiftUIAndroid`, and Jetpack Compose. See
-[docs/ANDROID.md](docs/ANDROID.md) for the Android architecture, dual Material 3 /
-iOS Liquid Glass rendering modes, and build settings.
+see below). See [docs/ANDROID.md](docs/ANDROID.md) for the Android architecture,
+dual Material 3 / iOS Liquid Glass rendering modes, and build settings.
 
 ## Build an `.xcodeproj` for Windows, Linux, Wasm, HarmonyOS & Android
 
@@ -314,14 +311,13 @@ Sources/CSwiftUIAndroid/      C header glue for Android JNI entry points
 Sources/SwiftUI/              `import SwiftUI` facade selecting the target platform backend
 Sources/CrossXcodeBuild/      pure-Swift .xcodeproj parser, package adapter, asset compiler & driver
 Sources/CrossXcodeBuildCLI/   cross-platform `crossxcodebuild` executable
-Examples/Counter/             minimal SwiftPM counter shared across desktop, Web, and Android
+Examples/Counter/             minimal SwiftPM counter shared across desktop and Web
 Examples/XcodeDemo/           unmodified macOS .xcodeproj built for all five non-Apple targets
 Examples/UIKitDemo/           unmodified iOS UIKit + UIHostingController .xcodeproj for Windows & Linux
 Examples/DesktopUIGallery/    desktop SwiftUI component, layout, graphics & navigation gallery
 Examples/MobileUIGallery/     mobile SwiftUI gallery (iOS, Android, HarmonyOS dual-style showcase)
 Examples/{MenuBarDemo,NotesApp,MetricsDashboard,KanbanBoard}/
                               unmodified macOS .xcodeproj apps verified on macOS, Windows & Linux
-Examples/AndroidCounter/      standalone Gradle + Swift Android SDK Activity example & smoke test
 Examples/HarmonyRuntimeProbe/ HarmonyOS Stage-model Swift runtime & ArkUI gallery probe
 Web/                          HTML host template for WebAssembly builds
 Tests/SwiftUIRuntimeTests/    headless FakeBackend tests for layout, diff, state & COMPAT.md

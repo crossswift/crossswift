@@ -42,9 +42,9 @@ Two build workflows are supported:
      -derivedDataPath build clean build
    ```
 2. **Standalone Gradle integration**:
-   Embed `AndroidHost` inside a custom Kotlin Activity, as demonstrated in
-   [`Examples/AndroidCounter`](../Examples/AndroidCounter/README.md) (including
-   its `verify-counter.py` UI Automator smoke test).
+   Embed `AndroidHost` inside a custom Kotlin Activity by building a dynamic
+   Swift library against `CROSS_SWIFTUI_ANDROID=1`, `SwiftUIAndroid`, and
+   `CSwiftUIAndroid`, and hosting it in Jetpack Compose with `SwiftUIComposeHost`.
 
 ## Dual-style rendering (`AndroidUIStyle`)
 

@@ -29,7 +29,7 @@ SwiftUI 视图 → SwiftUIRuntime → SwiftUIAndroid (AndroidHost) → JNI → S
      -derivedDataPath build clean build
    ```
 2. **独立 Gradle 工程集成**：
-   在自定义 Kotlin `Activity` 中直接嵌入 `AndroidHost`，具体构建命令与 `verify-counter.py` UI Automator 冒烟测试详见 [`Examples/AndroidCounter`](../Examples/AndroidCounter/README-ZH.md)。
+   使用 `CROSS_SWIFTUI_ANDROID=1`、`SwiftUIAndroid` 与 `CSwiftUIAndroid` 编译动态库，并在自定义 Kotlin `Activity` 中通过 `SwiftUIComposeHost` 嵌入 `AndroidHost`。
 
 ## 双风格实时渲染（`AndroidUIStyle`）
 

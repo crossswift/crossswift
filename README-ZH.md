@@ -140,7 +140,7 @@ python3 -m http.server 8000 --directory build/Build/Products/Release/XcodeDemo
 
 ## 构建 Android 版本
 
-未经修改的 `.xcodeproj` 应用（如 [`Examples/MobileUIGallery`](Examples/MobileUIGallery/MobileUIGallery.xcodeproj) 与 [`Examples/XcodeDemo`](Examples/XcodeDemo/XcodeDemo.xcodeproj)）可直接通过 CrossSwift 的 `crossxcodebuild` CLI（`-destination generic/platform=Android`，见下文）一键构建出 APK。若需在独立 Gradle 工程中集成，可参考 [Android Counter 示例](Examples/AndroidCounter/README-ZH.md)，该示例基于 `CROSS_SWIFTUI_ANDROID=1`、`SwiftUIAndroid` 与 Jetpack Compose 构建多 ABI APK。有关 Android 架构、Material 3 / iOS Liquid Glass 双风格渲染模式及构建配置，请参见 [docs/ANDROID-ZH.md](docs/ANDROID-ZH.md)。
+未经修改的 `.xcodeproj` 应用（如 [`Examples/MobileUIGallery`](Examples/MobileUIGallery/MobileUIGallery.xcodeproj) 与 [`Examples/XcodeDemo`](Examples/XcodeDemo/XcodeDemo.xcodeproj)）可直接通过 CrossSwift 的 `crossxcodebuild` CLI（`-destination generic/platform=Android`，见下文）一键构建出 APK。有关 Android 架构、Material 3 / iOS Liquid Glass 双风格渲染模式及构建配置，请参见 [docs/ANDROID-ZH.md](docs/ANDROID-ZH.md)。
 
 ## 将 `.xcodeproj` 编译至 Windows、Linux、Wasm、HarmonyOS 与 Android
 
@@ -219,14 +219,13 @@ Sources/CSwiftUIAndroid/      Android JNI 入口 C 头文件桥接
 Sources/SwiftUI/              按目标平台选择后端的 `import SwiftUI` 门面模块
 Sources/CrossXcodeBuild/      纯 Swift .xcodeproj 解析器、包依赖适配器、资源编译器与驱动器
 Sources/CrossXcodeBuildCLI/   跨平台 `crossxcodebuild` 可执行程序入口
-Examples/Counter/             桌面、Web 与 Android 共享的最小 SwiftPM 计数器示例
+Examples/Counter/             桌面与 Web 共享的最小 SwiftPM 计数器示例
 Examples/XcodeDemo/           可编译至全部五个非 Apple 平台的未修改 macOS .xcodeproj 示例
 Examples/UIKitDemo/           面向 Windows 与 Linux 的未修改 iOS UIKit + UIHostingController .xcodeproj 示例
 Examples/DesktopUIGallery/    桌面端 SwiftUI 组件、布局、图形与导航示例画廊
 Examples/MobileUIGallery/     移动端 SwiftUI 示例画廊（展示 iOS、Android、HarmonyOS 双风格切换）
 Examples/{MenuBarDemo,NotesApp,MetricsDashboard,KanbanBoard}/
                               已在 macOS、Windows 与 Linux 验证的未修改 macOS .xcodeproj 应用
-Examples/AndroidCounter/      独立 Gradle + Swift Android SDK Activity 示例与冒烟测试
 Examples/HarmonyRuntimeProbe/ HarmonyOS Stage 模型 Swift 运行时与 ArkUI 画廊验证工程
 Web/                          WebAssembly 构建的 HTML 宿主模板
 Tests/SwiftUIRuntimeTests/    基于 FakeBackend 的无头布局、diff、状态与 COMPAT.md 校验测试

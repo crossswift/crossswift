@@ -193,16 +193,12 @@ if buildForAndroid {
   targets += [
     .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
     .target(name: "CSwiftUIAndroid"),
-    .target(name: "SwiftUIAndroid", dependencies: ["SwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin"]),
+    .target(name: "SwiftUIAndroid", dependencies: ["SwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin", "GradleWrapper"]),
     .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIAndroid", "Combine"]),
-    .target(
-      name: "AndroidCounter", dependencies: ["SwiftUI", "CSwiftUIAndroid"],
-      path: "Examples/Counter", exclude: ["CounterApp.swift"])
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
     .library(name: "SwiftUI", targets: ["SwiftUI"]),
-    .library(name: "AndroidCounter", type: .dynamic, targets: ["AndroidCounter"]),
   ]
 }
 if buildForHarmony {
@@ -508,7 +504,6 @@ if buildCounter {
       name: "Counter",
       dependencies: counterDependencies,
       path: "Examples/Counter",
-      exclude: ["AndroidCounterHost.swift"],
       linkerSettings: [
         // The WASI linker defaults to a 64 KiB stack. Debug view evaluation can
         // exceed it before the first frame has been mounted.

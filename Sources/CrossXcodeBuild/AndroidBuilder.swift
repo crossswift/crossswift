@@ -473,8 +473,8 @@ public enum AndroidBuilder {
       try fm.copyItem(at: iconSource, to: resMipmapDir.appendingPathComponent("ic_launcher.png"))
     }
 
-    // Copy Gradle wrapper from Examples/AndroidCounter
-    let templateRoot = crossSwiftRoot.appendingPathComponent("Examples/AndroidCounter")
+    // Copy Gradle wrapper from Sources/SwiftUIAndroid/GradleWrapper
+    let templateRoot = crossSwiftRoot.appendingPathComponent("Sources/SwiftUIAndroid/GradleWrapper")
     for rel in ["gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.jar", "gradle/wrapper/gradle-wrapper.properties"] {
       let src = templateRoot.appendingPathComponent(rel)
       let dst = destinationDir.appendingPathComponent(rel)
