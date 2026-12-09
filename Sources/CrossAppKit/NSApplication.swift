@@ -1,7 +1,5 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 #if os(Windows)
   import CAppKitWindows
 #endif
@@ -89,14 +87,12 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   public var appearance: NSAppearance? {
     didSet {
       NSAppearance._appAppearanceOverride = appearance
-      #if !os(macOS)
-        if let app = appearance {
-          let dark = app.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-          _ = NativeAPI.Application.shared.setBrightness(dark ? .dark : .light)
-        } else {
-          _ = NativeAPI.Application.shared.setBrightness(.system)
-        }
-      #endif
+      if let app = appearance {
+        let dark = app.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        _ = NativeAPI.Application.shared.setBrightness(dark ? .dark : .light)
+      } else {
+        _ = NativeAPI.Application.shared.setBrightness(.system)
+      }
       notifyAppearanceObservers()
       for win in windows { win.contentView?.viewDidChangeEffectiveAppearance() }
     }
@@ -111,10 +107,8 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   private var didEnsureSingleInstance = false
   private var didCompleteFinishLaunching = false
   private var pendingSingleInstancePayloads: [String] = []
-  #if !os(macOS)
-    public weak var _primarySceneWindow: NativeAPI.Window?
-    private var singleInstanceListenerID: NativeAPI.ListenerId?
-  #endif
+  public weak var _primarySceneWindow: NativeAPI.Window?
+  private var singleInstanceListenerID: NativeAPI.ListenerId?
 
   public var windows: [NSWindow] {
     trackedWindows.compactMap(\.value)
@@ -209,9 +203,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   @discardableResult
   public func setActivationPolicy(_ activationPolicy: ActivationPolicy) -> Bool {
     currentActivationPolicy = activationPolicy
-    #if !os(macOS)
-      _ = NativeAPI.Application.shared.setDockIconVisible(activationPolicy == .regular)
-    #endif
+    _ = NativeAPI.Application.shared.setDockIconVisible(activationPolicy == .regular)
     return true
   }
 
@@ -222,9 +214,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   public func activate(ignoringOtherApps flag: Bool = true) {
     let wasActive = isActive
     isActive = true
-    #if !os(macOS)
-      _ = NativeAPI.Application.shared.show()
-    #endif
+    _ = NativeAPI.Application.shared.show()
     if let target = modalWindow ?? keyWindow ?? mainWindow, target.isVisible {
       target.makeKeyAndOrderFront(nil)
     }
@@ -242,9 +232,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   public func hide(_ sender: Any?) {
     let wasActive = isActive
     isActive = false
-    #if !os(macOS)
-      _ = NativeAPI.Application.shared.hide()
-    #endif
+    _ = NativeAPI.Application.shared.hide()
     if wasActive {
       let note = Notification(name: Self.didResignActiveNotification, object: self)
       NotificationCenter.default.post(note)
@@ -420,13 +408,11 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   }
 
   public func releaseSingleInstanceLock() {
-    #if !os(macOS)
-      if let listenerID = singleInstanceListenerID {
-        _ = NativeAPI.Application.shared.removeListener(listenerID)
-        singleInstanceListenerID = nil
-      }
-      NativeAPI.Application.shared.releaseSingleInstanceLock()
-    #endif
+    if let listenerID = singleInstanceListenerID {
+      _ = NativeAPI.Application.shared.removeListener(listenerID)
+      singleInstanceListenerID = nil
+    }
+    NativeAPI.Application.shared.releaseSingleInstanceLock()
   }
 
   internal func _receiveSingleInstancePayload(_ payload: String) {
@@ -444,41 +430,29 @@ open class NSApplication: NSResponder, @unchecked Sendable {
       if let delegate {
         delegate.application(self, open: urls)
       } else {
-        #if !os(macOS)
-          if let win = _primarySceneWindow {
-            if win.isMinimized { win.restore() }
-            win.show()
-            win.focus()
-          }
-        #endif
+        if let win = _primarySceneWindow {
+          if win.isMinimized { win.restore() }
+          win.show()
+          win.focus()
+        }
       }
       return
     }
 
-    #if !os(macOS)
-      let primaryVisible = _primarySceneWindow?.isVisible == true
-    #else
-      let primaryVisible = false
-    #endif
+    let primaryVisible = _primarySceneWindow?.isVisible == true
     let hadVisible = windows.contains { $0.isVisible } || primaryVisible
     let shouldPerformNormalReopen =
       delegate?.applicationShouldHandleReopen(self, hasVisibleWindows: hadVisible) ?? true
     if shouldPerformNormalReopen {
-      #if !os(macOS)
-        let primaryVisibleNow = _primarySceneWindow?.isVisible == true
-      #else
-        let primaryVisibleNow = false
-      #endif
+      let primaryVisibleNow = _primarySceneWindow?.isVisible == true
       let hasVisibleNow = windows.contains { $0.isVisible } || primaryVisibleNow
       if !hasVisibleNow {
-        #if !os(macOS)
-          if let win = _primarySceneWindow {
-            if win.isMinimized { win.restore() }
-            win.show()
-            win.focus()
-            return
-          }
-        #endif
+        if let win = _primarySceneWindow {
+          if win.isMinimized { win.restore() }
+          win.show()
+          win.focus()
+          return
+        }
         if let win = mainWindow ?? windows.first {
           if win.isMiniaturized { win.deminiaturize(nil) }
           win.makeKeyAndOrderFront(nil)
@@ -486,12 +460,10 @@ open class NSApplication: NSResponder, @unchecked Sendable {
       } else if let win = keyWindow ?? mainWindow {
         win.makeKeyAndOrderFront(nil)
       } else {
-        #if !os(macOS)
-          if let win = _primarySceneWindow, win.isVisible {
-            if win.isMinimized { win.restore() }
-            win.focus()
-          }
-        #endif
+        if let win = _primarySceneWindow, win.isVisible {
+          if win.isMinimized { win.restore() }
+          win.focus()
+        }
       }
     }
   }
@@ -526,27 +498,25 @@ open class NSApplication: NSResponder, @unchecked Sendable {
     ensureSingleInstance()
     guard !isRunning else { return }
     isRunning = true
-    #if !os(macOS)
-      NativeAPI.Application.shared.installMainQueue()
+    NativeAPI.Application.shared.installMainQueue()
+    #if os(Windows)
       var syncTickCounter = 0
-      let runLoopPump = NativeAPI.RunLoopTimer(milliseconds: 25) {
-        _ = RunLoop.main.limitDate(forMode: .default)
-        #if os(Windows)
-          syncTickCounter += 1
-          if syncTickCounter >= 40 {
-            syncTickCounter = 0
-            _ = UserDefaults.standard.synchronize()
-          }
-        #endif
-      }
     #endif
-    finishLaunching()
-    #if !os(macOS)
-      _ = NativeAPI.Application.shared.run()
-      runLoopPump.invalidate()
+    let runLoopPump = NativeAPI.RunLoopTimer(milliseconds: 25) {
+      _ = RunLoop.main.limitDate(forMode: .default)
       #if os(Windows)
-        _ = UserDefaults.standard.synchronize()
+        syncTickCounter += 1
+        if syncTickCounter >= 40 {
+          syncTickCounter = 0
+          _ = UserDefaults.standard.synchronize()
+        }
       #endif
+    }
+    finishLaunching()
+    _ = NativeAPI.Application.shared.run()
+    runLoopPump.invalidate()
+    #if os(Windows)
+      _ = UserDefaults.standard.synchronize()
     #endif
     isRunning = false
   }
@@ -585,9 +555,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
       _ = UserDefaults.standard.synchronize()
     #endif
     releaseSingleInstanceLock()
-    #if !os(macOS)
-      NativeAPI.Application.shared.quit(0)
-    #endif
+    NativeAPI.Application.shared.quit(0)
   }
 }
 

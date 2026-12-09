@@ -1,7 +1,7 @@
 import Foundation
+import NativeAPI
 #if !os(macOS)
   import CoreGraphics
-  import NativeAPI
 #endif
 
 open class NSAppearance: NSObject, @unchecked Sendable {
@@ -81,12 +81,8 @@ open class NSAppearance: NSObject, @unchecked Sendable {
   }
 
   public static var systemAppearance: NSAppearance {
-    #if !os(macOS)
-      let brightness = NativeAPI.Application.shared.getSystemBrightness()
-      return NSAppearance(named: brightness == .light ? .aqua : .darkAqua)!
-    #else
-      return NSAppearance(named: .darkAqua)!
-    #endif
+    let brightness = NativeAPI.Application.shared.getSystemBrightness()
+    return NSAppearance(named: brightness == .light ? .aqua : .darkAqua)!
   }
 }
 

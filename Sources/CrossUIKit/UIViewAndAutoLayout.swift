@@ -1,8 +1,8 @@
 import CrossAppKit
 import Foundation
+import NativeAPI
 #if !os(macOS)
   import CoreGraphics
-  import NativeAPI
 #endif
 #if os(Windows)
   import CAppKitWindows
@@ -212,9 +212,7 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
   open var isHidden: Bool = false {
     didSet {
       layer.isHidden = isHidden
-      #if !os(macOS)
-        ownedNativeView?.setVisible(!isHidden)
-      #endif
+      ownedNativeView?.setVisible(!isHidden)
     }
   }
 
@@ -322,9 +320,7 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
   public var accessibilityIdentifier: String?
   public var accessibilityLabel: String? {
     didSet {
-      #if !os(macOS)
-        ownedNativeView?.setAccessibilityLabel(accessibilityLabel)
-      #endif
+      ownedNativeView?.setAccessibilityLabel(accessibilityLabel)
     }
   }
   public var accessibilityValue: String?
@@ -342,67 +338,61 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
   private var needsLayoutFlag = true
   private var traitObservers: [UUID: (UIView, UITraitCollection) -> Void] = [:]
 
-  #if !os(macOS)
-    public var ownedNativeView: NativeAPI.View?
+  public var ownedNativeView: NativeAPI.View?
 
-    open var prefersNativeBacking: Bool {
-      ownedNativeView != nil || backgroundColor != nil || subviews.contains(where: { $0.prefersNativeBacking })
+  open var prefersNativeBacking: Bool {
+    ownedNativeView != nil || backgroundColor != nil || subviews.contains(where: { $0.prefersNativeBacking })
+  }
+
+  @discardableResult
+  open func ensureNativeView() -> NativeAPI.View? {
+    if let existing = ownedNativeView { return existing }
+    guard let created = NativeAPI.View.create() else { return nil }
+    created.setLayout(.absolute)
+    ownedNativeView = created
+    syncNativeFrame()
+    syncNativeAppearance()
+    created.setVisible(!isHidden)
+    if let label = accessibilityLabel {
+      created.setAccessibilityLabel(label)
     }
+    return created
+  }
 
-    @discardableResult
-    open func ensureNativeView() -> NativeAPI.View? {
-      if let existing = ownedNativeView { return existing }
-      guard let created = NativeAPI.View.create() else { return nil }
-      created.setLayout(.absolute)
-      ownedNativeView = created
-      syncNativeFrame()
-      syncNativeAppearance()
-      created.setVisible(!isHidden)
-      if let label = accessibilityLabel {
-        created.setAccessibilityLabel(label)
-      }
-      return created
-    }
-
-    /// Recursively materializes NativeAPI views for this subtree when hosted inside SwiftUI or UIWindow.
-    @discardableResult
-    public func ensureNativeSubtree() -> NativeAPI.View? {
-      guard let rootNV = ensureNativeView() else { return nil }
-      for child in subviews {
-        if let childNV = child.ensureNativeSubtree() {
-          if childNV.parent?.nativeHandle != rootNV.nativeHandle {
-            rootNV.addSubview(childNV)
-          }
-          child.syncNativeFrame()
-          child.syncNativeAppearance()
+  /// Recursively materializes NativeAPI views for this subtree when hosted inside SwiftUI or UIWindow.
+  @discardableResult
+  public func ensureNativeSubtree() -> NativeAPI.View? {
+    guard let rootNV = ensureNativeView() else { return nil }
+    for child in subviews {
+      if let childNV = child.ensureNativeSubtree() {
+        if childNV.parent?.nativeHandle != rootNV.nativeHandle {
+          rootNV.addSubview(childNV)
         }
+        child.syncNativeFrame()
+        child.syncNativeAppearance()
       }
-      return rootNV
     }
-  #endif
+    return rootNV
+  }
 
   internal func syncNativeFrame() {
-    #if !os(macOS)
-      guard !(self is UIWindow), let nv = ownedNativeView else { return }
-      nv.setFrame(NativeAPI.Rectangle(
-        x: Double(frame.origin.x),
-        y: Double(frame.origin.y),
-        width: Double(max(0, frame.size.width)),
-        height: Double(max(0, frame.size.height))
-      ))
-    #endif
+    guard !(self is UIWindow), let nv = ownedNativeView else { return }
+    nv.setFrame(NativeAPI.Rectangle(
+      x: Double(frame.origin.x),
+      y: Double(frame.origin.y),
+      width: Double(max(0, frame.size.width)),
+      height: Double(max(0, frame.size.height))
+    ))
   }
 
   internal func syncNativeAppearance() {
-    #if !os(macOS)
-      guard let nv = ownedNativeView else { return }
-      if let bg = backgroundColor {
-        let c = bg.resolved(for: traitCollection)
-        nv.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
-      } else {
-        nv.setBackgroundColor(.transparent)
-      }
-    #endif
+    guard let nv = ownedNativeView else { return }
+    if let bg = backgroundColor {
+      let c = bg.resolved(for: traitCollection)
+      nv.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
+    } else {
+      nv.setBackgroundColor(.transparent)
+    }
   }
 
   // MARK: - Initializers
@@ -496,11 +486,9 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
     if let w = self.window {
       view._propagateWindow(w)
     }
-    #if !os(macOS)
-      if let parentNV = ownedNativeView, let childNV = view.ownedNativeView ?? view.ensureNativeSubtree() {
-        parentNV.addSubview(childNV)
-      }
-    #endif
+    if let parentNV = ownedNativeView, let childNV = view.ownedNativeView ?? view.ensureNativeSubtree() {
+      parentNV.addSubview(childNV)
+    }
     didAddSubview(view)
     view.didMoveToSuperview()
     setNeedsLayout()
@@ -517,11 +505,9 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
     if let w = self.window {
       view._propagateWindow(w)
     }
-    #if !os(macOS)
-      if let parentNV = ownedNativeView, let childNV = view.ownedNativeView ?? view.ensureNativeSubtree() {
-        parentNV.insertSubview(CUnsignedLong(clamped), subview: childNV)
-      }
-    #endif
+    if let parentNV = ownedNativeView, let childNV = view.ownedNativeView ?? view.ensureNativeSubtree() {
+      parentNV.insertSubview(CUnsignedLong(clamped), subview: childNV)
+    }
     didAddSubview(view)
     view.didMoveToSuperview()
     setNeedsLayout()
@@ -565,11 +551,9 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
     guard let parent = superview else { return }
     willMove(toSuperview: nil)
     parent.willRemoveSubview(self)
-    #if !os(macOS)
-      if let parentNV = parent.ownedNativeView, let childNV = ownedNativeView {
-        _ = parentNV.removeSubview(childNV)
-      }
-    #endif
+    if let parentNV = parent.ownedNativeView, let childNV = ownedNativeView {
+      _ = parentNV.removeSubview(childNV)
+    }
     layer.removeFromSuperlayer()
     parent.subviews.removeAll { $0 === self }
     superview = nil

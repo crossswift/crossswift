@@ -1,7 +1,5 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 #if os(Windows)
   import CAppKitWindows
 #endif
@@ -160,18 +158,16 @@ package func _crossNormalizeDialogFileExtensions(
   return result
 }
 
-#if !os(macOS)
-  package func _crossNativeColor(
-    r: CGFloat,
-    g: CGFloat,
-    b: CGFloat,
-    a: CGFloat
-  ) -> NativeAPI.Color {
-    NativeAPI.Color(
-      r: UInt8(clamping: Int((r * 255).rounded())),
-      g: UInt8(clamping: Int((g * 255).rounded())),
-      b: UInt8(clamping: Int((b * 255).rounded())),
-      a: UInt8(clamping: Int((a * 255).rounded()))
-    )
-  }
-#endif
+package func _crossNativeColor(
+  r: CGFloat,
+  g: CGFloat,
+  b: CGFloat,
+  a: CGFloat
+) -> NativeAPI.Color {
+  NativeAPI.Color(
+    r: UInt8(clamping: Int((r * 255).rounded())),
+    g: UInt8(clamping: Int((g * 255).rounded())),
+    b: UInt8(clamping: Int((b * 255).rounded())),
+    a: UInt8(clamping: Int((a * 255).rounded()))
+  )
+}

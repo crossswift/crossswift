@@ -1,7 +1,5 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 #if os(Windows)
   import CAppKitWindows
 #endif
@@ -131,15 +129,13 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   public var changeCount: Int {
     lock.lock()
     defer { lock.unlock() }
-    #if !os(macOS)
-      if isSystemGeneral {
-        let count = Int(NativeAPI.Clipboard.shared.getChangeCount())
-        if count > 0 { return count }
-        #if os(Windows)
-          return count
-        #endif
-      }
-    #endif
+    if isSystemGeneral {
+      let count = Int(NativeAPI.Clipboard.shared.getChangeCount())
+      if count > 0 { return count }
+      #if os(Windows)
+        return count
+      #endif
+    }
     return localChangeCount
   }
 
@@ -148,14 +144,12 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     localItems.removeAll()
-    #if !os(macOS)
-      if isSystemGeneral {
-        _ = NativeAPI.Clipboard.shared.clear()
-        #if os(Windows)
-          return changeCount
-        #endif
-      }
-    #endif
+    if isSystemGeneral {
+      _ = NativeAPI.Clipboard.shared.clear()
+      #if os(Windows)
+        return changeCount
+      #endif
+    }
     localChangeCount += 1
     return localChangeCount
   }

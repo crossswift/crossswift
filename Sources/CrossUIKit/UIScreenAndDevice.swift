@@ -1,7 +1,5 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 
 // MARK: - UICoordinateSpace
 
@@ -87,39 +85,35 @@ open class UIScreen: NSObject, UITraitEnvironment, @unchecked Sendable {
   }
 
   public static var screens: [UIScreen] {
-    #if !os(macOS)
-      let displays = NativeAPI.DisplayManager.shared.getAll()
-      if !displays.isEmpty {
-        return displays.map { d in
-          let pos = d.position
-          let sz = d.size
-          let sf = CGFloat(max(d.scaleFactor, 1.0))
-          let refresh = Int(d.refreshRate) > 0 ? Int(d.refreshRate) : 60
-          return UIScreen(
-            bounds: CGRect(x: CGFloat(pos.x), y: CGFloat(pos.y), width: CGFloat(sz.width), height: CGFloat(sz.height)),
-            scale: sf,
-            maximumFramesPerSecond: refresh
-          )
-        }
-      }
-    #endif
-    return [UIScreen(bounds: CGRect(x: 0, y: 0, width: 1280, height: 800), scale: 2.0)]
-  }
-
-  public static var main: UIScreen {
-    #if !os(macOS)
-      if let primary = NativeAPI.DisplayManager.shared.getPrimary() {
-        let pos = primary.position
-        let sz = primary.size
-        let sf = CGFloat(max(primary.scaleFactor, 1.0))
-        let refresh = Int(primary.refreshRate) > 0 ? Int(primary.refreshRate) : 60
+    let displays = NativeAPI.DisplayManager.shared.getAll()
+    if !displays.isEmpty {
+      return displays.map { d in
+        let pos = d.position
+        let sz = d.size
+        let sf = CGFloat(max(d.scaleFactor, 1.0))
+        let refresh = Int(d.refreshRate) > 0 ? Int(d.refreshRate) : 60
         return UIScreen(
           bounds: CGRect(x: CGFloat(pos.x), y: CGFloat(pos.y), width: CGFloat(sz.width), height: CGFloat(sz.height)),
           scale: sf,
           maximumFramesPerSecond: refresh
         )
       }
-    #endif
+    }
+    return [UIScreen(bounds: CGRect(x: 0, y: 0, width: 1280, height: 800), scale: 2.0)]
+  }
+
+  public static var main: UIScreen {
+    if let primary = NativeAPI.DisplayManager.shared.getPrimary() {
+      let pos = primary.position
+      let sz = primary.size
+      let sf = CGFloat(max(primary.scaleFactor, 1.0))
+      let refresh = Int(primary.refreshRate) > 0 ? Int(primary.refreshRate) : 60
+      return UIScreen(
+        bounds: CGRect(x: CGFloat(pos.x), y: CGFloat(pos.y), width: CGFloat(sz.width), height: CGFloat(sz.height)),
+        scale: sf,
+        maximumFramesPerSecond: refresh
+      )
+    }
     return screens.first ?? UIScreen(bounds: CGRect(x: 0, y: 0, width: 1280, height: 800), scale: 2.0)
   }
 }

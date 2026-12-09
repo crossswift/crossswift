@@ -1,6 +1,6 @@
 import Foundation
+import NativeAPI
 #if !os(macOS)
-  import NativeAPI
   import UniformTypeIdentifiers
 #endif
 #if os(Windows)
@@ -267,14 +267,10 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
   @discardableResult
   public func open(_ url: URL) -> Bool {
-    #if !os(macOS)
-      if url.isFileURL {
-        return NativeAPI.FileManager.shared.openPath(url.path)
-      }
-      return NativeAPI.UrlOpener.shared.open(url.absoluteString).success
-    #else
-      return false
-    #endif
+    if url.isFileURL {
+      return NativeAPI.FileManager.shared.openPath(url.path)
+    }
+    return NativeAPI.UrlOpener.shared.open(url.absoluteString).success
   }
 
   public func open(
@@ -376,18 +372,12 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
 
   public func activateFileViewerSelecting(_ fileURLs: [URL]) {
     guard let first = fileURLs.first else { return }
-    #if !os(macOS)
-      _ = NativeAPI.FileManager.shared.reveal(first.path)
-    #endif
+    _ = NativeAPI.FileManager.shared.reveal(first.path)
   }
 
   public func selectFile(_ fullPath: String?, inFileViewerRootedAtPath rootFullPath: String) -> Bool {
     guard let fullPath else { return false }
-    #if !os(macOS)
-      return NativeAPI.FileManager.shared.reveal(fullPath)
-    #else
-      return false
-    #endif
+    return NativeAPI.FileManager.shared.reveal(fullPath)
   }
 
   public func urlForApplication(withBundleIdentifier bundleIdentifier: String) -> URL? {

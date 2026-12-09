@@ -1,8 +1,8 @@
 import CrossAppKit
 import Foundation
+import NativeAPI
 #if !os(macOS)
   import CoreGraphics
-  import NativeAPI
 #endif
 #if os(Windows)
   import CAppKitWindows
@@ -461,17 +461,15 @@ open class UIImage: NSObject, NSCopying, @unchecked Sendable {
     return file.path
   }
 
-  #if !os(macOS)
-    public func toNativeImage() -> NativeAPI.Image? {
-      if let path = ensureTemporaryFilePath() {
-        return NativeAPI.Image.fromFile(path)
-      }
-      if let data = imageData {
-        return NativeAPI.Image.fromBase64(data.base64EncodedString())
-      }
-      return nil
+  public func toNativeImage() -> NativeAPI.Image? {
+    if let path = ensureTemporaryFilePath() {
+      return NativeAPI.Image.fromFile(path)
     }
-  #endif
+    if let data = imageData {
+      return NativeAPI.Image.fromBase64(data.base64EncodedString())
+    }
+    return nil
+  }
 
   internal static func encodeMinimalSolidPNG(width: Int, height: Int, argb: UInt32) -> Data {
     // 1x1 valid RGBA PNG header+IDAT+IEND fallback for headless tests when native rasterizer isn't attached.

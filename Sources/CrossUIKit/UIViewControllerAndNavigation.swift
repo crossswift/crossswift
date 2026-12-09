@@ -1,9 +1,7 @@
 import CrossAppKit
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-  import UniformTypeIdentifiers
-#endif
+import NativeAPI
+import UniformTypeIdentifiers
 
 // MARK: - Bar Items & Appearances
 
@@ -1138,33 +1136,29 @@ open class UIAlertController: UIViewController {
     guard Self.usesNativeModalDialogs,
           !CommandLine.arguments.contains("--smoke")
     else { return false }
-    #if !os(macOS)
-      let enabledActions = actions.filter(\.isEnabled)
-      guard let dialog = NativeAPI.MessageDialog.create(title ?? "", message: message ?? "") else {
-        return false
-      }
-      dialog.setModality(.application)
-      let primaryTitle = enabledActions.indices.contains(0) ? (enabledActions[0].title ?? "OK") : "OK"
-      let secondaryTitle = enabledActions.indices.contains(1) ? (enabledActions[1].title ?? "") : ""
-      let closeTitle = enabledActions.indices.contains(2) ? (enabledActions[2].title ?? "") : ""
-      _ = dialog.setButtons(primaryTitle, secondary: secondaryTitle, close: closeTitle)
-      _ = dialog.open()
-      switch dialog.result {
-      case .primary:
-        if enabledActions.indices.contains(0) { enabledActions[0]._trigger() }
-      case .secondary:
-        if enabledActions.indices.contains(1) { enabledActions[1]._trigger() }
-      case .close:
-        if enabledActions.indices.contains(2) { enabledActions[2]._trigger() }
-      case .none:
-        if let cancel = enabledActions.first(where: { $0.style == .cancel }) {
-          cancel._trigger()
-        }
-      }
-      return true
-    #else
+    let enabledActions = actions.filter(\.isEnabled)
+    guard let dialog = NativeAPI.MessageDialog.create(title ?? "", message: message ?? "") else {
       return false
-    #endif
+    }
+    dialog.setModality(.application)
+    let primaryTitle = enabledActions.indices.contains(0) ? (enabledActions[0].title ?? "OK") : "OK"
+    let secondaryTitle = enabledActions.indices.contains(1) ? (enabledActions[1].title ?? "") : ""
+    let closeTitle = enabledActions.indices.contains(2) ? (enabledActions[2].title ?? "") : ""
+    _ = dialog.setButtons(primaryTitle, secondary: secondaryTitle, close: closeTitle)
+    _ = dialog.open()
+    switch dialog.result {
+    case .primary:
+      if enabledActions.indices.contains(0) { enabledActions[0]._trigger() }
+    case .secondary:
+      if enabledActions.indices.contains(1) { enabledActions[1]._trigger() }
+    case .close:
+      if enabledActions.indices.contains(2) { enabledActions[2]._trigger() }
+    case .none:
+      if let cancel = enabledActions.first(where: { $0.style == .cancel }) {
+        cancel._trigger()
+      }
+    }
+    return true
   }
 }
 
@@ -1205,14 +1199,12 @@ open class UIDocumentPickerViewController: UIViewController {
   private let exportURLs: [URL]
   private let allowedExtensions: [String]
 
-  #if !os(macOS)
-    public init(forOpeningContentTypes contentTypes: [UTType], asCopy: Bool = false) {
-      self.isExporting = false
-      self.exportURLs = []
-      self.allowedExtensions = contentTypes.compactMap(\.preferredFilenameExtension)
-      super.init(nibName: nil, bundle: nil)
-    }
-  #endif
+  public init(forOpeningContentTypes contentTypes: [UTType], asCopy: Bool = false) {
+    self.isExporting = false
+    self.exportURLs = []
+    self.allowedExtensions = contentTypes.compactMap(\.preferredFilenameExtension)
+    super.init(nibName: nil, bundle: nil)
+  }
 
   public init(forExporting urls: [URL], asCopy: Bool = false) {
     self.isExporting = true
@@ -1230,32 +1222,28 @@ open class UIDocumentPickerViewController: UIViewController {
 
   internal func _presentNativeFileDialog() -> Bool {
     guard !CommandLine.arguments.contains("--smoke") else { return false }
-    #if !os(macOS)
-      let mode: NativeAPI.FileDialogMode = isExporting
-        ? .saveFile
-        : (allowsMultipleSelection ? .openFiles : .openFile)
-      guard let dialog = NativeAPI.FileDialog.create(mode) else { return false }
-      dialog.setModality(.window)
-      if let owner = UIApplication.shared.keyWindow?.nativeWindow {
-        _ = dialog.setParentWindow(owner)
-      }
-      let dotted = _crossNormalizeDialogFileExtensions(allowedExtensions, allowWildcard: true)
-      if !dotted.isEmpty {
-        _ = dialog.setFileTypes(dotted)
-      }
-      if isExporting, let first = exportURLs.first {
-        _ = dialog.setSuggestedFileName(first.lastPathComponent)
-      }
-      if dialog.open(), dialog.result == .accepted, !dialog.paths.isEmpty {
-        let picked = dialog.paths.map { URL(filePath: $0) }
-        delegate?.documentPicker(self, didPickDocumentsAt: picked)
-      } else {
-        delegate?.documentPickerWasCancelled(self)
-      }
-      return true
-    #else
-      return false
-    #endif
+    let mode: NativeAPI.FileDialogMode = isExporting
+      ? .saveFile
+      : (allowsMultipleSelection ? .openFiles : .openFile)
+    guard let dialog = NativeAPI.FileDialog.create(mode) else { return false }
+    dialog.setModality(.window)
+    if let owner = UIApplication.shared.keyWindow?.nativeWindow {
+      _ = dialog.setParentWindow(owner)
+    }
+    let dotted = _crossNormalizeDialogFileExtensions(allowedExtensions, allowWildcard: true)
+    if !dotted.isEmpty {
+      _ = dialog.setFileTypes(dotted)
+    }
+    if isExporting, let first = exportURLs.first {
+      _ = dialog.setSuggestedFileName(first.lastPathComponent)
+    }
+    if dialog.open(), dialog.result == .accepted, !dialog.paths.isEmpty {
+      let picked = dialog.paths.map { URL(filePath: $0) }
+      delegate?.documentPicker(self, didPickDocumentsAt: picked)
+    } else {
+      delegate?.documentPickerWasCancelled(self)
+    }
+    return true
   }
 }
 

@@ -27,6 +27,16 @@ jobs:
         with:
           path: crossswift
 
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NATIVEAPI_REPOSITORY }}
+          ref: ${{ env.NATIVEAPI_REF }}
+          path: nativeapi
+
+      - name: Initialise the nativeapi core submodule
+        working-directory: nativeapi
+        run: git submodule update --init core
+
       - name: Show Swift version
         run: swift --version
 

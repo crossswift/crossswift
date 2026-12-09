@@ -1,8 +1,6 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-  import UniformTypeIdentifiers
-#endif
+import NativeAPI
+import UniformTypeIdentifiers
 
 @MainActor
 public protocol NSMenuDelegate: AnyObject {
@@ -21,9 +19,7 @@ extension NSMenuDelegate {
 open class NSMenuItem: NSObject {
   public var title: String {
     didSet {
-      #if !os(macOS)
-        nativeItem?.setLabel(title)
-      #endif
+      nativeItem?.setLabel(title)
     }
   }
   public weak var target: AnyObject?
@@ -39,24 +35,18 @@ open class NSMenuItem: NSObject {
   }
   public var image: NSImage? {
     didSet {
-      #if !os(macOS)
-        nativeItem?.setIcon(image?.toNativeImage())
-      #endif
+      nativeItem?.setIcon(image?.toNativeImage())
     }
   }
   public var state: NSControl.StateValue = .off {
     didSet {
-      #if !os(macOS)
-        let s: NativeAPI.MenuItemState = state == .on ? .checked : (state == .mixed ? .mixed : .unchecked)
-        nativeItem?.setState(s)
-      #endif
+      let s: NativeAPI.MenuItemState = state == .on ? .checked : (state == .mixed ? .mixed : .unchecked)
+      nativeItem?.setState(s)
     }
   }
   public var isEnabled: Bool = true {
     didSet {
-      #if !os(macOS)
-        nativeItem?.setEnabled(isEnabled)
-      #endif
+      nativeItem?.setEnabled(isEnabled)
     }
   }
   public var isHidden: Bool = false
@@ -77,16 +67,12 @@ open class NSMenuItem: NSObject {
   public var toolTip: String?
   public var submenu: NSMenu? {
     didSet {
-      #if !os(macOS)
-        nativeItem?.setSubmenu(submenu?.nativeMenu)
-      #endif
+      nativeItem?.setSubmenu(submenu?.nativeMenu)
     }
   }
 
-  #if !os(macOS)
-    public private(set) var nativeItem: NativeAPI.MenuItem?
-    private var listenerId: ListenerId?
-  #endif
+  public private(set) var nativeItem: NativeAPI.MenuItem?
+  private var listenerId: ListenerId?
 
   public init(title string: String, action selector: Selector?, keyEquivalent charCode: String) {
     self.title = string
@@ -111,7 +97,7 @@ open class NSMenuItem: NSObject {
   }
 
   private func syncNativeAccelerator() {
-    #if !os(macOS) && !CROSS_SWIFTUI_HARMONY
+    #if !CROSS_SWIFTUI_HARMONY
       guard let item = nativeItem, !keyEquivalent.isEmpty else { return }
       var mods: NativeAPI.ModifierKey = []
       if keyEquivalentModifierMask.contains(.command) { mods.insert(.ctrl) }
@@ -128,33 +114,31 @@ open class NSMenuItem: NSObject {
   }
 
   private func setupNativeItem(isSeparator: Bool) {
-    #if !os(macOS)
-      let kind: NativeAPI.MenuItemType = isSeparator ? .separator : .normal
-      if let item = NativeAPI.MenuItem.createWithLabelAndType(title, type: kind) {
-        self.nativeItem = item
-        syncNativeAccelerator()
-        listenerId = item.addListener { [weak self] event in
-          if case .itemClicked = event {
-            #if CROSS_SWIFTUI_HARMONY
-              let boxSelf = self
-              _performOnMainActor {
-                boxSelf?.invoke()
-              }
-            #elseif os(Linux)
+    let kind: NativeAPI.MenuItemType = isSeparator ? .separator : .normal
+    if let item = NativeAPI.MenuItem.createWithLabelAndType(title, type: kind) {
+      self.nativeItem = item
+      syncNativeAccelerator()
+      listenerId = item.addListener { [weak self] event in
+        if case .itemClicked = event {
+          #if CROSS_SWIFTUI_HARMONY
+            let boxSelf = self
+            _performOnMainActor {
+              boxSelf?.invoke()
+            }
+          #elseif os(Linux)
+            MainActor.assumeIsolated {
+              self?.invoke()
+            }
+          #else
+            DispatchQueue.main.async {
               MainActor.assumeIsolated {
                 self?.invoke()
               }
-            #else
-              DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                  self?.invoke()
-                }
-              }
-            #endif
-          }
+            }
+          #endif
         }
       }
-    #endif
+    }
   }
 
   public func invoke() {
@@ -195,16 +179,12 @@ open class NSMenu: NSObject {
   public var font: NSFont?
   public private(set) var items: [NSMenuItem] = []
 
-  #if !os(macOS)
-    public private(set) var nativeMenu: NativeAPI.Menu?
-  #endif
+  public private(set) var nativeMenu: NativeAPI.Menu?
 
   public init(title: String = "") {
     self.title = title
     super.init()
-    #if !os(macOS)
-      self.nativeMenu = NativeAPI.Menu.create()
-    #endif
+    self.nativeMenu = NativeAPI.Menu.create()
   }
 
   public convenience override init() {
@@ -214,13 +194,11 @@ open class NSMenu: NSObject {
   public func addItem(_ newItem: NSMenuItem) {
     newItem.menu = self
     items.append(newItem)
-    #if !os(macOS)
-      if newItem.isSeparatorItem {
-        nativeMenu?.addSeparator()
-      } else if let ni = newItem.nativeItem {
-        nativeMenu?.addItem(ni)
-      }
-    #endif
+    if newItem.isSeparatorItem {
+      nativeMenu?.addSeparator()
+    } else if let ni = newItem.nativeItem {
+      nativeMenu?.addItem(ni)
+    }
   }
 
   @discardableResult
@@ -234,11 +212,9 @@ open class NSMenu: NSObject {
     let idx = min(max(0, index), items.count)
     newItem.menu = self
     items.insert(newItem, at: idx)
-    #if !os(macOS)
-      if let ni = newItem.nativeItem {
-        nativeMenu?.insertItem(CUnsignedLong(idx), item: ni)
-      }
-    #endif
+    if let ni = newItem.nativeItem {
+      nativeMenu?.insertItem(CUnsignedLong(idx), item: ni)
+    }
   }
 
   public func index(of item: NSMenuItem) -> Int {
@@ -248,11 +224,9 @@ open class NSMenu: NSObject {
   public func removeItem(_ item: NSMenuItem) {
     if item.menu === self { item.menu = nil }
     items.removeAll { $0 === item }
-    #if !os(macOS)
-      if let ni = item.nativeItem {
-        _ = nativeMenu?.removeItem(ni)
-      }
-    #endif
+    if let ni = item.nativeItem {
+      _ = nativeMenu?.removeItem(ni)
+    }
   }
 
   public func removeItem(at index: Int) {
@@ -264,9 +238,7 @@ open class NSMenu: NSObject {
 
   public func removeAllItems() {
     items.removeAll()
-    #if !os(macOS)
-      nativeMenu?.clear()
-    #endif
+    nativeMenu?.clear()
   }
 
   open func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -291,22 +263,18 @@ open class NSMenu: NSObject {
     delegate?.menuNeedsUpdate(self)
     delegate?.menuWillOpen(self)
     defer { delegate?.menuDidClose(self) }
-    #if !os(macOS)
-      guard let nm = nativeMenu else { return false }
-      if let view, let win = view.window {
-        let winPt = view.convert(location, to: nil)
-        let screenPt = win.convertPoint(toScreen: winPt)
-        let top = CrossAppKitCoordinates.pointToNativeTopLeft(screenPt)
-        guard let strat = NativeAPI.PositioningStrategy.absolute(NativeAPI.Point(x: top.x, y: top.y)) else {
-          return false
-        }
-        return nm.open(strat, placement: .bottomStart)
+    guard let nm = nativeMenu else { return false }
+    if let view, let win = view.window {
+      let winPt = view.convert(location, to: nil)
+      let screenPt = win.convertPoint(toScreen: winPt)
+      let top = CrossAppKitCoordinates.pointToNativeTopLeft(screenPt)
+      guard let strat = NativeAPI.PositioningStrategy.absolute(NativeAPI.Point(x: top.x, y: top.y)) else {
+        return false
       }
-      guard let strat = NativeAPI.PositioningStrategy.cursorPosition() else { return false }
       return nm.open(strat, placement: .bottomStart)
-    #else
-      return false
-    #endif
+    }
+    guard let strat = NativeAPI.PositioningStrategy.cursorPosition() else { return false }
+    return nm.open(strat, placement: .bottomStart)
   }
 }
 
@@ -359,154 +327,140 @@ open class NSStatusItem: NSObject {
   public var behavior: Behavior = []
   public var onLeftClick: (() -> Void)? {
     didSet {
-      #if !os(macOS)
-        syncContextMenuTrigger()
-      #endif
+      syncContextMenuTrigger()
     }
   }
   public var isVisible: Bool = true {
     didSet {
-      #if !os(macOS)
-        _ = nativeTrayIcon?.setVisible(isVisible)
-      #endif
+      _ = nativeTrayIcon?.setVisible(isVisible)
     }
   }
   public var menu: NSMenu? {
     didSet {
-      #if !os(macOS)
-        nativeTrayIcon?.setContextMenu(menu?.nativeMenu)
-        syncContextMenuTrigger()
-      #endif
+      nativeTrayIcon?.setContextMenu(menu?.nativeMenu)
+      syncContextMenuTrigger()
     }
   }
 
-  #if !os(macOS)
-    public private(set) var nativeTrayIcon: NativeAPI.TrayIcon?
-    private var listenerId: ListenerId?
-    private weak var lastAppliedImage: NSImage?
-    private var lastAppliedTemplate: Bool = false
-    private var lastAppliedTooltip: String?
+  public private(set) var nativeTrayIcon: NativeAPI.TrayIcon?
+  private var listenerId: ListenerId?
+  private weak var lastAppliedImage: NSImage?
+  private var lastAppliedTemplate: Bool = false
+  private var lastAppliedTooltip: String?
 
-    private func syncContextMenuTrigger() {
-      #if CROSS_SWIFTUI_HARMONY
-        if menu != nil {
-          nativeTrayIcon?.setContextMenuTrigger(.rightClicked)
-        } else {
-          nativeTrayIcon?.setContextMenuTrigger(.none)
-        }
-      #elseif os(Linux)
-        if menu == nil {
-          nativeTrayIcon?.setContextMenuTrigger(.none)
-        } else if onLeftClick != nil {
-          nativeTrayIcon?.setContextMenuTrigger(.rightClicked)
-        } else {
-          nativeTrayIcon?.setContextMenuTrigger(.clicked)
-        }
-      #else
+  private func syncContextMenuTrigger() {
+    #if CROSS_SWIFTUI_HARMONY
+      if menu != nil {
+        nativeTrayIcon?.setContextMenuTrigger(.rightClicked)
+      } else {
         nativeTrayIcon?.setContextMenuTrigger(.none)
-      #endif
-    }
-  #endif
+      }
+    #elseif os(Linux)
+      if menu == nil {
+        nativeTrayIcon?.setContextMenuTrigger(.none)
+      } else if onLeftClick != nil {
+        nativeTrayIcon?.setContextMenuTrigger(.rightClicked)
+      } else {
+        nativeTrayIcon?.setContextMenuTrigger(.clicked)
+      }
+    #else
+      nativeTrayIcon?.setContextMenuTrigger(.none)
+    #endif
+  }
 
   public init(length: CGFloat) {
     self.length = length
     super.init()
     self.button?.ownerStatusItem = self
-    #if !os(macOS)
-      if let tray = NativeAPI.TrayIcon.create() {
-        self.nativeTrayIcon = tray
-        let defaultTooltip = (Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String)
-          ?? (Bundle.main.infoDictionary?["CFBundleName"] as? String)
-          ?? Bundle.main.executableURL?.deletingPathExtension().lastPathComponent
-          ?? ProcessInfo.processInfo.processName
-        if !defaultTooltip.isEmpty {
-          tray.setTooltip(defaultTooltip)
-          self.lastAppliedTooltip = defaultTooltip
-        }
-        #if !CROSS_SWIFTUI_HARMONY
-          _ = tray.setVisible(true)
-        #endif
-        listenerId = tray.addListener { [weak self] event in
-          let boxSelf = self
-          nonisolated(unsafe) let boxEvent = event
-          _performOnMainActor {
-            guard let self = boxSelf else { return }
-            switch boxEvent {
-            case .clicked:
-              if let onLeftClick = self.onLeftClick {
-                onLeftClick()
-              } else if let menu = self.menu {
-                #if CROSS_SWIFTUI_HARMONY
-                  _harmonyPresentMainWindow()
-                  let hasVisibleWindows = NSApplication.shared.windows.contains { $0.isVisible }
-                  _ = NSApplication.shared.delegate?.applicationShouldHandleReopen(
-                    NSApplication.shared, hasVisibleWindows: hasVisibleWindows)
-                #else
-                  menu.delegate?.menuNeedsUpdate(menu)
-                  #if !os(Linux)
-                    _ = self.nativeTrayIcon?.openContextMenu()
-                  #endif
-                #endif
-              } else {
-                _ = self.button?.sendAction(self.button?.action, to: self.button?.target)
-              }
-            case .rightClicked:
-              if let menu = self.menu {
+    if let tray = NativeAPI.TrayIcon.create() {
+      self.nativeTrayIcon = tray
+      let defaultTooltip = (Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String)
+        ?? (Bundle.main.infoDictionary?["CFBundleName"] as? String)
+        ?? Bundle.main.executableURL?.deletingPathExtension().lastPathComponent
+        ?? ProcessInfo.processInfo.processName
+      if !defaultTooltip.isEmpty {
+        tray.setTooltip(defaultTooltip)
+        self.lastAppliedTooltip = defaultTooltip
+      }
+      #if !CROSS_SWIFTUI_HARMONY
+        _ = tray.setVisible(true)
+      #endif
+      listenerId = tray.addListener { [weak self] event in
+        let boxSelf = self
+        nonisolated(unsafe) let boxEvent = event
+        _performOnMainActor {
+          guard let self = boxSelf else { return }
+          switch boxEvent {
+          case .clicked:
+            if let onLeftClick = self.onLeftClick {
+              onLeftClick()
+            } else if let menu = self.menu {
+              #if CROSS_SWIFTUI_HARMONY
+                _harmonyPresentMainWindow()
+                let hasVisibleWindows = NSApplication.shared.windows.contains { $0.isVisible }
+                _ = NSApplication.shared.delegate?.applicationShouldHandleReopen(
+                  NSApplication.shared, hasVisibleWindows: hasVisibleWindows)
+              #else
                 menu.delegate?.menuNeedsUpdate(menu)
                 #if !os(Linux)
                   _ = self.nativeTrayIcon?.openContextMenu()
                 #endif
-              }
-            default:
-              break
+              #endif
+            } else {
+              _ = self.button?.sendAction(self.button?.action, to: self.button?.target)
             }
+          case .rightClicked:
+            if let menu = self.menu {
+              menu.delegate?.menuNeedsUpdate(menu)
+              #if !os(Linux)
+                _ = self.nativeTrayIcon?.openContextMenu()
+              #endif
+            }
+          default:
+            break
           }
         }
       }
-    #endif
+    }
   }
 
   public func syncButtonAppearance() {
-    #if !os(macOS)
-      if let tip = button?.toolTip, !tip.isEmpty {
-        if tip != lastAppliedTooltip {
-          nativeTrayIcon?.setTooltip(tip)
-          lastAppliedTooltip = tip
-        }
-      } else if let title = button?.title, !title.isEmpty {
-        nativeTrayIcon?.setTitle(title)
-        if title != lastAppliedTooltip {
-          nativeTrayIcon?.setTooltip(title)
-          lastAppliedTooltip = title
+    if let tip = button?.toolTip, !tip.isEmpty {
+      if tip != lastAppliedTooltip {
+        nativeTrayIcon?.setTooltip(tip)
+        lastAppliedTooltip = tip
+      }
+    } else if let title = button?.title, !title.isEmpty {
+      nativeTrayIcon?.setTitle(title)
+      if title != lastAppliedTooltip {
+        nativeTrayIcon?.setTooltip(title)
+        lastAppliedTooltip = title
+      }
+    }
+    if let nsImg = button?.image {
+      if nsImg !== lastAppliedImage || nsImg.isTemplate != lastAppliedTemplate {
+        if let img = nsImg.toNativeImage() {
+          nativeTrayIcon?.setIconTemplate(nsImg.isTemplate)
+          nativeTrayIcon?.setIcon(img)
+          lastAppliedImage = nsImg
+          lastAppliedTemplate = nsImg.isTemplate
         }
       }
-      if let nsImg = button?.image {
-        if nsImg !== lastAppliedImage || nsImg.isTemplate != lastAppliedTemplate {
-          if let img = nsImg.toNativeImage() {
-            nativeTrayIcon?.setIconTemplate(nsImg.isTemplate)
-            nativeTrayIcon?.setIcon(img)
-            lastAppliedImage = nsImg
-            lastAppliedTemplate = nsImg.isTemplate
-          }
+      #if CROSS_SWIFTUI_HARMONY
+        if isVisible, lastAppliedImage != nil, nativeTrayIcon?.isVisible() == false {
+          _ = nativeTrayIcon?.setVisible(true)
         }
-        #if CROSS_SWIFTUI_HARMONY
-          if isVisible, lastAppliedImage != nil, nativeTrayIcon?.isVisible() == false {
-            _ = nativeTrayIcon?.setVisible(true)
-          }
-        #endif
-      }
-    #endif
+      #endif
+    }
   }
 
   internal func _disposeNativeTrayIcon() {
-    #if !os(macOS)
-      if let lid = listenerId {
-        _ = nativeTrayIcon?.removeListener(lid)
-        listenerId = nil
-      }
-      nativeTrayIcon?.dispose()
-      nativeTrayIcon = nil
-    #endif
+    if let lid = listenerId {
+      _ = nativeTrayIcon?.removeListener(lid)
+      listenerId = nil
+    }
+    nativeTrayIcon?.dispose()
+    nativeTrayIcon = nil
   }
 }
 
@@ -549,9 +503,7 @@ open class NSSavePanel: NSPanel {
   public var canCreateDirectories: Bool = true
   public var showsHiddenFiles: Bool = false
   public var isExtensionHidden: Bool = false
-  #if !os(macOS)
-    public var allowedContentTypes: [UTType] = []
-  #endif
+  public var allowedContentTypes: [UTType] = []
   public internal(set) var url: URL?
 
   public convenience init() {
@@ -563,77 +515,71 @@ open class NSSavePanel: NSPanel {
     )
   }
 
-  #if !os(macOS)
-    @MainActor
-    fileprivate static func _attachActiveParentWindow(
-      _ dialog: NativeAPI.FileDialog, excluding panel: NSWindow
-    ) {
-      dialog.setModality(.window)
-      let owner =
-        NSApplication.shared.keyWindow
-        ?? NSApplication.shared.mainWindow
-        ?? NSApplication.shared.windows.first(where: { $0 !== panel && $0.isVisible })
-      if let ownerWindow = owner?.nativeWindow {
-        _ = dialog.setParentWindow(ownerWindow)
-      }
+  @MainActor
+  fileprivate static func _attachActiveParentWindow(
+    _ dialog: NativeAPI.FileDialog, excluding panel: NSWindow
+  ) {
+    dialog.setModality(.window)
+    let owner =
+      NSApplication.shared.keyWindow
+      ?? NSApplication.shared.mainWindow
+      ?? NSApplication.shared.windows.first(where: { $0 !== panel && $0.isVisible })
+    if let ownerWindow = owner?.nativeWindow {
+      _ = dialog.setParentWindow(ownerWindow)
     }
+  }
 
-    internal static func _normalizeDialogExtensions(
-      _ types: [UTType], allowAppBundleShortcuts: Bool
-    ) -> [String] {
-      var raw: [String] = []
-      for ut in types {
-        #if os(Windows)
-          if allowAppBundleShortcuts && ut == .applicationBundle {
-            raw.append("exe")
-            raw.append("lnk")
-            continue
-          }
-        #endif
-        if ut.conforms(to: .directory) { continue }
-        if let ext = ut.preferredFilenameExtension {
-          raw.append(ext)
+  internal static func _normalizeDialogExtensions(
+    _ types: [UTType], allowAppBundleShortcuts: Bool
+  ) -> [String] {
+    var raw: [String] = []
+    for ut in types {
+      #if os(Windows)
+        if allowAppBundleShortcuts && ut == .applicationBundle {
+          raw.append("exe")
+          raw.append("lnk")
+          continue
         }
+      #endif
+      if ut.conforms(to: .directory) { continue }
+      if let ext = ut.preferredFilenameExtension {
+        raw.append(ext)
       }
-      return _crossNormalizeDialogFileExtensions(raw)
     }
+    return _crossNormalizeDialogFileExtensions(raw)
+  }
 
-    internal func _withModalPanelScope<T>(_ body: () -> T) -> T {
-      let previousKey = NSApplication.shared.keyWindow
-      let previousModal = NSApplication.shared.modalWindow
-      NSApplication.shared.modalWindow = self
-      defer {
-        NSApplication.shared.modalWindow = previousModal
-        if let previousKey, previousKey !== self, previousKey.isVisible, previousKey.canBecomeKey,
-          NSApplication.shared.keyWindow == nil
-        {
-          previousKey.makeKey()
-        }
+  internal func _withModalPanelScope<T>(_ body: () -> T) -> T {
+    let previousKey = NSApplication.shared.keyWindow
+    let previousModal = NSApplication.shared.modalWindow
+    NSApplication.shared.modalWindow = self
+    defer {
+      NSApplication.shared.modalWindow = previousModal
+      if let previousKey, previousKey !== self, previousKey.isVisible, previousKey.canBecomeKey,
+        NSApplication.shared.keyWindow == nil
+      {
+        previousKey.makeKey()
       }
-      return body()
     }
-  #endif
+    return body()
+  }
 
   open func runModal() -> NSModalResponse {
-    #if !os(macOS)
-      guard let dialog = NativeAPI.FileDialog.create(.saveFile) else { return .cancel }
-      return _withModalPanelScope {
-        Self._attachActiveParentWindow(dialog, excluding: self)
-        if !nameFieldStringValue.isEmpty {
-          _ = dialog.setSuggestedFileName(nameFieldStringValue)
-        }
-        let exts = Self._normalizeDialogExtensions(
-          allowedContentTypes, allowAppBundleShortcuts: false)
-        if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
-        guard dialog.open(), dialog.result == .accepted, let first = dialog.paths.first else {
-          return .cancel
-        }
-        self.url = URL(filePath: first)
-        return .OK
+    guard let dialog = NativeAPI.FileDialog.create(.saveFile) else { return .cancel }
+    return _withModalPanelScope {
+      Self._attachActiveParentWindow(dialog, excluding: self)
+      if !nameFieldStringValue.isEmpty {
+        _ = dialog.setSuggestedFileName(nameFieldStringValue)
       }
-    #else
-      return .cancel
-    #endif
+      let exts = Self._normalizeDialogExtensions(
+        allowedContentTypes, allowAppBundleShortcuts: false)
+      if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
+      guard dialog.open(), dialog.result == .accepted, let first = dialog.paths.first else {
+        return .cancel
+      }
+      self.url = URL(filePath: first)
+      return .OK
+    }
   }
 
   open func begin(completionHandler handler: @escaping (NSModalResponse) -> Void) {
@@ -655,36 +601,32 @@ open class NSOpenPanel: NSSavePanel {
   public private(set) var urls: [URL] = []
 
   open override func runModal() -> NSModalResponse {
-    #if !os(macOS)
-      let onlyDirectoryTypes =
-        !allowedContentTypes.isEmpty
-        && allowedContentTypes.allSatisfy { $0.conforms(to: .directory) }
-      let mode: NativeAPI.FileDialogMode
-      if canChooseDirectories && (!canChooseFiles || onlyDirectoryTypes) {
-        mode = .selectFolder
-      } else if allowsMultipleSelection {
-        mode = .openFiles
-      } else {
-        mode = .openFile
+    let onlyDirectoryTypes =
+      !allowedContentTypes.isEmpty
+      && allowedContentTypes.allSatisfy { $0.conforms(to: .directory) }
+    let mode: NativeAPI.FileDialogMode
+    if canChooseDirectories && (!canChooseFiles || onlyDirectoryTypes) {
+      mode = .selectFolder
+    } else if allowsMultipleSelection {
+      mode = .openFiles
+    } else {
+      mode = .openFile
+    }
+    guard let dialog = NativeAPI.FileDialog.create(mode) else { return .cancel }
+    return _withModalPanelScope {
+      Self._attachActiveParentWindow(dialog, excluding: self)
+      if mode != .selectFolder {
+        let exts = Self._normalizeDialogExtensions(
+          allowedContentTypes, allowAppBundleShortcuts: true)
+        if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
       }
-      guard let dialog = NativeAPI.FileDialog.create(mode) else { return .cancel }
-      return _withModalPanelScope {
-        Self._attachActiveParentWindow(dialog, excluding: self)
-        if mode != .selectFolder {
-          let exts = Self._normalizeDialogExtensions(
-            allowedContentTypes, allowAppBundleShortcuts: true)
-          if !exts.isEmpty { _ = dialog.setFileTypes(exts) }
-        }
-        guard dialog.open(), dialog.result == .accepted, !dialog.paths.isEmpty else {
-          return .cancel
-        }
-        self.urls = dialog.paths.map { URL(filePath: $0) }
-        self.url = self.urls.first
-        return .OK
+      guard dialog.open(), dialog.result == .accepted, !dialog.paths.isEmpty else {
+        return .cancel
       }
-    #else
-      return .cancel
-    #endif
+      self.urls = dialog.paths.map { URL(filePath: $0) }
+      self.url = self.urls.first
+      return .OK
+    }
   }
 }
 
@@ -717,25 +659,21 @@ open class NSAlert: NSObject {
   }
 
   public func runModal() -> NSModalResponse {
-    #if !os(macOS)
-      guard let dialog = NativeAPI.MessageDialog.create(messageText, message: informativeText) else {
-        return .alertFirstButtonReturn
-      }
-      dialog.setModality(.application)
-      let primary = buttonTitles.indices.contains(0) ? buttonTitles[0] : "OK"
-      let secondary = buttonTitles.indices.contains(1) ? buttonTitles[1] : ""
-      let close = buttonTitles.indices.contains(2) ? buttonTitles[2] : ""
-      _ = dialog.setButtons(primary, secondary: secondary, close: close)
-      _ = dialog.open()
-      switch dialog.result {
-      case .primary: return .alertFirstButtonReturn
-      case .secondary: return .alertSecondButtonReturn
-      case .close: return .alertThirdButtonReturn
-      case .none: return .cancel
-      }
-    #else
+    guard let dialog = NativeAPI.MessageDialog.create(messageText, message: informativeText) else {
       return .alertFirstButtonReturn
-    #endif
+    }
+    dialog.setModality(.application)
+    let primary = buttonTitles.indices.contains(0) ? buttonTitles[0] : "OK"
+    let secondary = buttonTitles.indices.contains(1) ? buttonTitles[1] : ""
+    let close = buttonTitles.indices.contains(2) ? buttonTitles[2] : ""
+    _ = dialog.setButtons(primary, secondary: secondary, close: close)
+    _ = dialog.open()
+    switch dialog.result {
+    case .primary: return .alertFirstButtonReturn
+    case .secondary: return .alertSecondButtonReturn
+    case .close: return .alertThirdButtonReturn
+    case .none: return .cancel
+    }
   }
 }
 

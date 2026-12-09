@@ -1,8 +1,8 @@
 import CrossAppKit
 import Foundation
+import NativeAPI
 #if !os(macOS)
   import CoreGraphics
-  import NativeAPI
 #endif
 #if os(Windows)
   import CAppKitWindows
@@ -75,9 +75,7 @@ open class UIControl: UIView {
 
   open var isEnabled: Bool = true {
     didSet {
-      #if !os(macOS)
-        ownedNativeView?.setEnabled(isEnabled)
-      #endif
+      ownedNativeView?.setEnabled(isEnabled)
     }
   }
   open var isSelected: Bool = false
@@ -88,9 +86,7 @@ open class UIControl: UIView {
   public var isContextMenuInteractionEnabled: Bool = false
   public var toolTip: String? {
     didSet {
-      #if !os(macOS)
-        ownedNativeView?.setTooltip(toolTip)
-      #endif
+      ownedNativeView?.setTooltip(toolTip)
     }
   }
 
@@ -277,40 +273,36 @@ open class UILabel: UIView {
     return CGSize(width: widest + 2, height: CGFloat(max(1, totalLines)) * lineH)
   }
 
-  #if !os(macOS)
-    open override var prefersNativeBacking: Bool { true }
+  open override var prefersNativeBacking: Bool { true }
 
-    @discardableResult
-    open override func ensureNativeView() -> NativeAPI.View? {
-      if let existing = ownedNativeView { return existing }
-      guard let lbl = NativeAPI.Label.create(text ?? "") else { return nil }
-      ownedNativeView = lbl
-      syncNativeFrame()
-      syncNativeAppearance()
-      syncNativeLabel()
-      lbl.setVisible(!isHidden)
-      return lbl
-    }
-  #endif
+  @discardableResult
+  open override func ensureNativeView() -> NativeAPI.View? {
+    if let existing = ownedNativeView { return existing }
+    guard let lbl = NativeAPI.Label.create(text ?? "") else { return nil }
+    ownedNativeView = lbl
+    syncNativeFrame()
+    syncNativeAppearance()
+    syncNativeLabel()
+    lbl.setVisible(!isHidden)
+    return lbl
+  }
 
   internal func syncNativeLabel() {
-    #if !os(macOS)
-      guard let lbl = ownedNativeView as? NativeAPI.Label else { return }
-      lbl.setText(text ?? "")
-      if let f = font {
-        lbl.setFontSize(Double(f.pointSize))
-        lbl.setFontWeight(CInt(f.fontDescriptor.weight.cssWeight))
-      }
-      if let tc = textColor {
-        let c = tc.resolved(for: traitCollection)
-        lbl.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
-      }
-      switch textAlignment {
-      case .center: lbl.setTextAlignment(.center)
-      case .right: lbl.setTextAlignment(.end)
-      default: lbl.setTextAlignment(.start)
-      }
-    #endif
+    guard let lbl = ownedNativeView as? NativeAPI.Label else { return }
+    lbl.setText(text ?? "")
+    if let f = font {
+      lbl.setFontSize(Double(f.pointSize))
+      lbl.setFontWeight(CInt(f.fontDescriptor.weight.cssWeight))
+    }
+    if let tc = textColor {
+      let c = tc.resolved(for: traitCollection)
+      lbl.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
+    }
+    switch textAlignment {
+    case .center: lbl.setTextAlignment(.center)
+    case .right: lbl.setTextAlignment(.end)
+    default: lbl.setTextAlignment(.start)
+    }
   }
 
   open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -417,10 +409,8 @@ open class UIButton: UIControl {
   private var titleColorsByState: [UInt: UIColor] = [:]
   private var imagesByState: [UInt: UIImage] = [:]
   private var backgroundImagesByState: [UInt: UIImage] = [:]
-  #if !os(macOS)
-    private var nativeListener: ListenerId?
-    private var activeMenuRetainBag: [AnyObject] = []
-  #endif
+  private var nativeListener: ListenerId?
+  private var activeMenuRetainBag: [AnyObject] = []
 
   public init(type buttonType: ButtonType) {
     self.buttonType = buttonType
@@ -571,58 +561,54 @@ open class UIButton: UIControl {
     intrinsicContentSize
   }
 
-  #if !os(macOS)
-    open override var prefersNativeBacking: Bool { true }
+  open override var prefersNativeBacking: Bool { true }
 
-    @discardableResult
-    open override func ensureNativeView() -> NativeAPI.View? {
-      if let existing = ownedNativeView { return existing }
-      guard let btn = NativeAPI.Button.create(currentTitle ?? "") else { return nil }
-      ownedNativeView = btn
-      syncNativeFrame()
-      syncNativeButton()
-      btn.setVisible(!isHidden)
-      btn.setEnabled(isEnabled)
-      nativeListener = btn.addListener { [weak self] event in
-        guard case .buttonClicked = event else { return }
-        DispatchQueue.main.async {
-          MainActor.assumeIsolated {
-            self?.handleNativeButtonClicked()
-          }
+  @discardableResult
+  open override func ensureNativeView() -> NativeAPI.View? {
+    if let existing = ownedNativeView { return existing }
+    guard let btn = NativeAPI.Button.create(currentTitle ?? "") else { return nil }
+    ownedNativeView = btn
+    syncNativeFrame()
+    syncNativeButton()
+    btn.setVisible(!isHidden)
+    btn.setEnabled(isEnabled)
+    nativeListener = btn.addListener { [weak self] event in
+      guard case .buttonClicked = event else { return }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          self?.handleNativeButtonClicked()
         }
       }
-      return btn
     }
+    return btn
+  }
 
-    private func handleNativeButtonClicked() {
-      guard isEnabled else { return }
-      if changesSelectionAsPrimaryAction {
-        isSelected.toggle()
-      }
-      if showsMenuAsPrimaryAction, let menu {
-        activeMenuRetainBag.removeAll()
-        if let nativeMenu = menu.buildNativeMenu(sender: self, retainBag: &activeMenuRetainBag),
-           let strat = NativeAPI.PositioningStrategy.cursorPosition()
-        {
-          sendActions(for: .menuActionTriggered)
-          _ = nativeMenu.open(strat, placement: .bottomStart)
-          return
-        }
-      }
-      sendActions(for: [.touchUpInside, .primaryActionTriggered])
+  private func handleNativeButtonClicked() {
+    guard isEnabled else { return }
+    if changesSelectionAsPrimaryAction {
+      isSelected.toggle()
     }
-  #endif
+    if showsMenuAsPrimaryAction, let menu {
+      activeMenuRetainBag.removeAll()
+      if let nativeMenu = menu.buildNativeMenu(sender: self, retainBag: &activeMenuRetainBag),
+         let strat = NativeAPI.PositioningStrategy.cursorPosition()
+      {
+        sendActions(for: .menuActionTriggered)
+        _ = nativeMenu.open(strat, placement: .bottomStart)
+        return
+      }
+    }
+    sendActions(for: [.touchUpInside, .primaryActionTriggered])
+  }
 
   private func syncNativeButton() {
-    #if !os(macOS)
-      guard let btn = ownedNativeView as? NativeAPI.Button else { return }
-      btn.setText(currentTitle ?? "")
-      if let f = titleLabel?.font {
-        btn.setFontSize(Double(f.pointSize))
-        btn.setFontWeight(CInt(f.fontDescriptor.weight.cssWeight))
-      }
-      btn.setEnabled(isEnabled)
-    #endif
+    guard let btn = ownedNativeView as? NativeAPI.Button else { return }
+    btn.setText(currentTitle ?? "")
+    if let f = titleLabel?.font {
+      btn.setFontSize(Double(f.pointSize))
+      btn.setFontWeight(CInt(f.fontDescriptor.weight.cssWeight))
+    }
+    btn.setEnabled(isEnabled)
   }
 }
 
@@ -804,9 +790,7 @@ open class UITextField: UIControl {
     didSet { syncNativeTextField() }
   }
 
-  #if !os(macOS)
-    private var nativeListener: ListenerId?
-  #endif
+  private var nativeListener: ListenerId?
 
   open override var canBecomeFirstResponder: Bool { isEnabled }
 
@@ -816,9 +800,7 @@ open class UITextField: UIControl {
     guard super.becomeFirstResponder() else { return false }
     isEditing = true
     if clearsOnBeginEditing { text = "" }
-    #if !os(macOS)
-      (ownedNativeView as? NativeAPI.TextField)?.focus()
-    #endif
+    (ownedNativeView as? NativeAPI.TextField)?.focus()
     delegate?.textFieldDidBeginEditing(self)
     sendActions(for: .editingDidBegin)
     NotificationCenter.default.post(name: Self.textDidBeginEditingNotification, object: self)
@@ -849,91 +831,87 @@ open class UITextField: UIControl {
     )
   }
 
-  #if !os(macOS)
-    open override var prefersNativeBacking: Bool { true }
+  open override var prefersNativeBacking: Bool { true }
 
-    @discardableResult
-    open override func ensureNativeView() -> NativeAPI.View? {
-      if let existing = ownedNativeView { return existing }
-      guard let tf = NativeAPI.TextField.create(text ?? "") else { return nil }
-      ownedNativeView = tf
-      syncNativeFrame()
-      syncNativeAppearance()
-      syncNativeTextField()
-      tf.setVisible(!isHidden)
-      tf.setEnabled(isEnabled)
-      nativeListener = tf.addListener { [weak self] event in
-        guard let self else { return }
-        switch event {
-        case .textFieldChanged(_, let raw):
-          let newText = raw ?? ""
-          MainActor.assumeIsolated {
-            guard !self.isSyncingNativeText else { return }
-            let oldText = self.text ?? ""
-            if let delegate = self.delegate {
-              let fullRange = NSRange(location: 0, length: (oldText as NSString).length)
-              if !delegate.textField(self, shouldChangeCharactersIn: fullRange, replacementString: newText) {
-                self.syncNativeTextField()
-                return
-              }
-            }
-            self.isSyncingNativeText = true
-            self.text = newText
-            self.isSyncingNativeText = false
-            self.sendActions(for: [.editingChanged, .valueChanged])
-            NotificationCenter.default.post(name: Self.textDidChangeNotification, object: self)
-          }
-        case .textFieldSubmitted:
-          MainActor.assumeIsolated {
-            let allow = self.delegate?.textFieldShouldReturn(self) ?? true
-            if allow {
-              self.sendActions(for: [.editingDidEndOnExit, .primaryActionTriggered])
+  @discardableResult
+  open override func ensureNativeView() -> NativeAPI.View? {
+    if let existing = ownedNativeView { return existing }
+    guard let tf = NativeAPI.TextField.create(text ?? "") else { return nil }
+    ownedNativeView = tf
+    syncNativeFrame()
+    syncNativeAppearance()
+    syncNativeTextField()
+    tf.setVisible(!isHidden)
+    tf.setEnabled(isEnabled)
+    nativeListener = tf.addListener { [weak self] event in
+      guard let self else { return }
+      switch event {
+      case .textFieldChanged(_, let raw):
+        let newText = raw ?? ""
+        MainActor.assumeIsolated {
+          guard !self.isSyncingNativeText else { return }
+          let oldText = self.text ?? ""
+          if let delegate = self.delegate {
+            let fullRange = NSRange(location: 0, length: (oldText as NSString).length)
+            if !delegate.textField(self, shouldChangeCharactersIn: fullRange, replacementString: newText) {
+              self.syncNativeTextField()
+              return
             }
           }
-        case .focused:
-          MainActor.assumeIsolated {
-            self.isEditing = true
-            self.isFirstResponder = true
-            self.delegate?.textFieldDidBeginEditing(self)
-            self.sendActions(for: .editingDidBegin)
-          }
-        case .blurred:
-          MainActor.assumeIsolated {
-            self.isEditing = false
-            self.isFirstResponder = false
-            self.delegate?.textFieldDidEndEditing(self)
-            self.sendActions(for: .editingDidEnd)
-          }
-        default:
-          break
+          self.isSyncingNativeText = true
+          self.text = newText
+          self.isSyncingNativeText = false
+          self.sendActions(for: [.editingChanged, .valueChanged])
+          NotificationCenter.default.post(name: Self.textDidChangeNotification, object: self)
         }
+      case .textFieldSubmitted:
+        MainActor.assumeIsolated {
+          let allow = self.delegate?.textFieldShouldReturn(self) ?? true
+          if allow {
+            self.sendActions(for: [.editingDidEndOnExit, .primaryActionTriggered])
+          }
+        }
+      case .focused:
+        MainActor.assumeIsolated {
+          self.isEditing = true
+          self.isFirstResponder = true
+          self.delegate?.textFieldDidBeginEditing(self)
+          self.sendActions(for: .editingDidBegin)
+        }
+      case .blurred:
+        MainActor.assumeIsolated {
+          self.isEditing = false
+          self.isFirstResponder = false
+          self.delegate?.textFieldDidEndEditing(self)
+          self.sendActions(for: .editingDidEnd)
+        }
+      default:
+        break
       }
-      return tf
     }
-  #endif
+    return tf
+  }
 
   private func syncNativeTextField() {
-    #if !os(macOS)
-      guard let tf = ownedNativeView as? NativeAPI.TextField else { return }
-      let desired = text ?? ""
-      if tf.text != desired {
-        isSyncingNativeText = true
-        tf.setText(desired)
-        isSyncingNativeText = false
-      }
-      tf.setPlaceholder(placeholder)
-      tf.setBordered(borderStyle != .none)
-      tf.setSecure(isSecureTextEntry)
-      tf.setEditable(isEnabled)
-      tf.setEnabled(isEnabled)
-      if let f = font {
-        tf.setFontSize(Double(f.pointSize))
-      }
-      if let tc = textColor {
-        let c = tc.resolved(for: traitCollection)
-        tf.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
-      }
-    #endif
+    guard let tf = ownedNativeView as? NativeAPI.TextField else { return }
+    let desired = text ?? ""
+    if tf.text != desired {
+      isSyncingNativeText = true
+      tf.setText(desired)
+      isSyncingNativeText = false
+    }
+    tf.setPlaceholder(placeholder)
+    tf.setBordered(borderStyle != .none)
+    tf.setSecure(isSecureTextEntry)
+    tf.setEditable(isEnabled)
+    tf.setEnabled(isEnabled)
+    if let f = font {
+      tf.setFontSize(Double(f.pointSize))
+    }
+    if let tc = textColor {
+      let c = tc.resolved(for: traitCollection)
+      tf.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
+    }
   }
 
   open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {
@@ -1158,9 +1136,7 @@ open class UITextView: UIScrollView {
   public var keyboardType: UIKeyboardType = .default
   public var returnKeyType: UIReturnKeyType = .default
 
-  #if !os(macOS)
-    private var nativeListener: ListenerId?
-  #endif
+  private var nativeListener: ListenerId?
 
   public init(frame: CGRect, textContainer: NSTextContainer?) {
     let resolvedContainer = textContainer ?? NSTextContainer(size: CGSize(width: max(frame.width, 100), height: 1e7))
@@ -1200,65 +1176,61 @@ open class UITextView: UIScrollView {
     CGSize(width: UIView.noIntrinsicMetric, height: 96)
   }
 
-  #if !os(macOS)
-    open override var prefersNativeBacking: Bool { true }
+  open override var prefersNativeBacking: Bool { true }
 
-    @discardableResult
-    open override func ensureNativeView() -> NativeAPI.View? {
-      if let existing = ownedNativeView { return existing }
-      let initial = textStorage.string.replacingOccurrences(of: "\n", with: "\r\n")
-      guard let tf = NativeAPI.TextField.create(initial) else { return nil }
-      tf.setMultiline(true)
-      tf.setBordered(true)
-      ownedNativeView = tf
-      syncNativeFrame()
-      syncNativeAppearance()
-      syncNativeTextView()
-      tf.setVisible(!isHidden)
-      nativeListener = tf.addListener { [weak self] event in
-        guard let self else { return }
-        if case let .textFieldChanged(_, raw) = event {
-          let normalized = (raw ?? "").replacingOccurrences(of: "\r\n", with: "\n")
-          MainActor.assumeIsolated {
-            guard !self.isSyncingNativeEditor else { return }
-            if self.textStorage.string != normalized {
-              self.isSyncingNativeEditor = true
-              self.textStorage.replaceCharacters(
-                in: NSRange(location: 0, length: self.textStorage.length),
-                with: normalized
-              )
-              self.isSyncingNativeEditor = false
-              self.textDelegate?.textViewDidChange(self)
-              NotificationCenter.default.post(name: Self.textDidChangeNotification, object: self)
-            }
+  @discardableResult
+  open override func ensureNativeView() -> NativeAPI.View? {
+    if let existing = ownedNativeView { return existing }
+    let initial = textStorage.string.replacingOccurrences(of: "\n", with: "\r\n")
+    guard let tf = NativeAPI.TextField.create(initial) else { return nil }
+    tf.setMultiline(true)
+    tf.setBordered(true)
+    ownedNativeView = tf
+    syncNativeFrame()
+    syncNativeAppearance()
+    syncNativeTextView()
+    tf.setVisible(!isHidden)
+    nativeListener = tf.addListener { [weak self] event in
+      guard let self else { return }
+      if case let .textFieldChanged(_, raw) = event {
+        let normalized = (raw ?? "").replacingOccurrences(of: "\r\n", with: "\n")
+        MainActor.assumeIsolated {
+          guard !self.isSyncingNativeEditor else { return }
+          if self.textStorage.string != normalized {
+            self.isSyncingNativeEditor = true
+            self.textStorage.replaceCharacters(
+              in: NSRange(location: 0, length: self.textStorage.length),
+              with: normalized
+            )
+            self.isSyncingNativeEditor = false
+            self.textDelegate?.textViewDidChange(self)
+            NotificationCenter.default.post(name: Self.textDidChangeNotification, object: self)
           }
         }
       }
-      return tf
     }
-  #endif
+    return tf
+  }
 
   private func syncNativeTextView() {
-    #if !os(macOS)
-      guard let tf = ownedNativeView as? NativeAPI.TextField else { return }
-      let desired = textStorage.string.replacingOccurrences(of: "\n", with: "\r\n")
-      if tf.text != desired {
-        isSyncingNativeEditor = true
-        tf.setText(desired)
-        isSyncingNativeEditor = false
+    guard let tf = ownedNativeView as? NativeAPI.TextField else { return }
+    let desired = textStorage.string.replacingOccurrences(of: "\n", with: "\r\n")
+    if tf.text != desired {
+      isSyncingNativeEditor = true
+      tf.setText(desired)
+      isSyncingNativeEditor = false
+    }
+    tf.setEditable(isEditable)
+    if let f = font {
+      tf.setFontSize(Double(f.pointSize))
+      if f.fontName.lowercased().contains("mono") || f.fontName.lowercased().contains("cascadia") {
+        tf.setFontFamily("Consolas")
       }
-      tf.setEditable(isEditable)
-      if let f = font {
-        tf.setFontSize(Double(f.pointSize))
-        if f.fontName.lowercased().contains("mono") || f.fontName.lowercased().contains("cascadia") {
-          tf.setFontFamily("Consolas")
-        }
-      }
-      if let tc = textColor {
-        let c = tc.resolved(for: traitCollection)
-        tf.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
-      }
-    #endif
+    }
+    if let tc = textColor {
+      let c = tc.resolved(for: traitCollection)
+      tf.setTextColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
+    }
   }
 
   open override func traitCollectionDidChange(_ previousTraitCollection: UITraitCollection?) {

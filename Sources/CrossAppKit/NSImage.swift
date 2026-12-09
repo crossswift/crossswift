@@ -1,7 +1,7 @@
 import Foundation
+import NativeAPI
 #if !os(macOS)
   import CoreGraphics
-  import NativeAPI
 #endif
 #if os(Windows)
   import CAppKitWindows
@@ -760,51 +760,49 @@ open class NSImage: NSObject, @unchecked Sendable {
     return nil
   }
 
-  #if !os(macOS)
-    private var cachedRasterizedPNG: Data?
+  private var cachedRasterizedPNG: Data?
 
-    public func toNativeImage() -> NativeAPI.Image? {
-      if let cached = cachedRasterizedPNG {
-        return NativeAPI.Image.fromBase64(cached.base64EncodedString())
+  public func toNativeImage() -> NativeAPI.Image? {
+    if let cached = cachedRasterizedPNG {
+      return NativeAPI.Image.fromBase64(cached.base64EncodedString())
+    }
+    if let sym = symbolName {
+      let targetSide = max(32.0, max(size.width, size.height))
+      if let png = Self.vectorRasterizer?(
+        "sf://" + sym, NSSize(width: targetSide, height: targetSide)),
+        !png.isEmpty
+      {
+        cachedRasterizedPNG = png
+        return NativeAPI.Image.fromBase64(png.base64EncodedString())
       }
-      if let sym = symbolName {
+    }
+    if let fp = filePath {
+      let lower = fp.lowercased()
+      if lower.hasSuffix(".svg") || lower.hasSuffix(".pdf") {
         let targetSide = max(32.0, max(size.width, size.height))
         if let png = Self.vectorRasterizer?(
-          "sf://" + sym, NSSize(width: targetSide, height: targetSide)),
+          fp, NSSize(width: targetSide, height: targetSide)),
           !png.isEmpty
         {
           cachedRasterizedPNG = png
           return NativeAPI.Image.fromBase64(png.base64EncodedString())
         }
-      }
-      if let fp = filePath {
-        let lower = fp.lowercased()
-        if lower.hasSuffix(".svg") || lower.hasSuffix(".pdf") {
-          let targetSide = max(32.0, max(size.width, size.height))
-          if let png = Self.vectorRasterizer?(
-            fp, NSSize(width: targetSide, height: targetSide)),
-            !png.isEmpty
-          {
-            cachedRasterizedPNG = png
-            return NativeAPI.Image.fromBase64(png.base64EncodedString())
+        #if os(Linux)
+          if lower.hasSuffix(".svg"), FileManager.default.fileExists(atPath: fp) {
+            return NativeAPI.Image.fromFile(fp)
           }
-          #if os(Linux)
-            if lower.hasSuffix(".svg"), FileManager.default.fileExists(atPath: fp) {
-              return NativeAPI.Image.fromFile(fp)
-            }
-          #endif
-          return nil
-        }
+        #endif
+        return nil
       }
-      if let path = ensureTemporaryFilePath() {
-        return NativeAPI.Image.fromFile(path)
-      }
-      if let data = imageData {
-        return NativeAPI.Image.fromBase64(data.base64EncodedString())
-      }
-      return nil
     }
-  #endif
+    if let path = ensureTemporaryFilePath() {
+      return NativeAPI.Image.fromFile(path)
+    }
+    if let data = imageData {
+      return NativeAPI.Image.fromBase64(data.base64EncodedString())
+    }
+    return nil
+  }
 }
 
 public extension Bundle {

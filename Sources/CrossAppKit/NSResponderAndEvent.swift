@@ -1,7 +1,5 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 #if os(Windows)
   import CAppKitWindows
 #endif
@@ -319,12 +317,8 @@ open class NSEvent: NSObject, @unchecked Sendable {
   }
 
   public static var mouseLocation: NSPoint {
-    #if !os(macOS)
-      let pt = NativeAPI.DisplayManager.shared.getCursorPosition()
-      return CrossAppKitCoordinates.pointFromNativeTopLeft(x: pt.x, y: pt.y)
-    #else
-      return .zero
-    #endif
+    let pt = NativeAPI.DisplayManager.shared.getCursorPosition()
+    return CrossAppKitCoordinates.pointFromNativeTopLeft(x: pt.x, y: pt.y)
   }
 
   public static var modifierFlags: ModifierFlags {

@@ -1,7 +1,5 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 
 @MainActor
 open class NSScreen: NSObject, @unchecked Sendable {
@@ -29,31 +27,29 @@ open class NSScreen: NSObject, @unchecked Sendable {
   }
 
   public static var screens: [NSScreen] {
-    #if !os(macOS)
-      let displays = NativeAPI.DisplayManager.shared.getAll()
-      if !displays.isEmpty {
-        let primaryHeight = displays.first(where: { $0.isPrimary }).map { CGFloat($0.size.height) }
-          ?? CGFloat(displays[0].size.height)
-        return displays.enumerated().map { idx, d in
-          let pos = d.position
-          let sz = d.size
-          let wa = d.workArea
-          let appKitFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
-            x: pos.x, y: pos.y, width: sz.width, height: sz.height, primaryHeight: primaryHeight
-          )
-          let appKitVisible = CrossAppKitCoordinates.rectFromNativeTopLeft(
-            x: wa.x, y: wa.y, width: wa.width, height: wa.height, primaryHeight: primaryHeight
-          )
-          return NSScreen(
-            frame: appKitFrame,
-            visibleFrame: appKitVisible,
-            backingScaleFactor: CGFloat(max(d.scaleFactor, 1.0)),
-            localizedName: d.name ?? "Display \(idx + 1)",
-            screenNumber: UInt32(idx + 1)
-          )
-        }
+    let displays = NativeAPI.DisplayManager.shared.getAll()
+    if !displays.isEmpty {
+      let primaryHeight = displays.first(where: { $0.isPrimary }).map { CGFloat($0.size.height) }
+        ?? CGFloat(displays[0].size.height)
+      return displays.enumerated().map { idx, d in
+        let pos = d.position
+        let sz = d.size
+        let wa = d.workArea
+        let appKitFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
+          x: pos.x, y: pos.y, width: sz.width, height: sz.height, primaryHeight: primaryHeight
+        )
+        let appKitVisible = CrossAppKitCoordinates.rectFromNativeTopLeft(
+          x: wa.x, y: wa.y, width: wa.width, height: wa.height, primaryHeight: primaryHeight
+        )
+        return NSScreen(
+          frame: appKitFrame,
+          visibleFrame: appKitVisible,
+          backingScaleFactor: CGFloat(max(d.scaleFactor, 1.0)),
+          localizedName: d.name ?? "Display \(idx + 1)",
+          screenNumber: UInt32(idx + 1)
+        )
       }
-    #endif
+    }
     let fallback = NSRect(x: 0, y: 0, width: 1920, height: 1080)
     return [NSScreen(frame: fallback, visibleFrame: NSRect(x: 0, y: 48, width: 1920, height: 1032))]
   }

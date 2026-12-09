@@ -2,9 +2,7 @@ import Foundation
 #if canImport(CoreGraphics)
   @_exported import CoreGraphics
 #endif
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 #if !canImport(ObjectiveC)
   public struct ObjCBool: ExpressibleByBooleanLiteral, Sendable {
     public var boolValue: Bool
@@ -96,14 +94,12 @@ public enum CrossAppKitCoordinates {
   /// Primary display height in logical points, used to convert between AppKit's
   /// bottom-left Y-up screen coordinates and NativeAPI/Win32 top-left Y-down coordinates.
   public static var primaryScreenHeight: CGFloat {
-    #if !os(macOS)
-      if let primary = NativeAPI.DisplayManager.shared.getPrimary() {
-        return CGFloat(primary.size.height)
-      }
-      if let first = NativeAPI.DisplayManager.shared.getAll().first {
-        return CGFloat(first.size.height)
-      }
-    #endif
+    if let primary = NativeAPI.DisplayManager.shared.getPrimary() {
+      return CGFloat(primary.size.height)
+    }
+    if let first = NativeAPI.DisplayManager.shared.getAll().first {
+      return CGFloat(first.size.height)
+    }
     return 1080
   }
 

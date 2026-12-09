@@ -1,8 +1,8 @@
 import CrossAppKit
 import Foundation
+import NativeAPI
 #if !os(macOS)
   import CoreGraphics
-  import NativeAPI
 #endif
 
 // MARK: - UITraitCollection & Trait Environment
@@ -94,12 +94,8 @@ open class UITraitCollection: NSObject, NSCopying, @unchecked Sendable {
     if appOverride != .unspecified {
       style = appOverride
     } else {
-      #if !os(macOS)
-        let brightness = NativeAPI.Application.shared.getSystemBrightness()
-        style = brightness == .dark ? .dark : .light
-      #else
-        style = .light
-      #endif
+      let brightness = NativeAPI.Application.shared.getSystemBrightness()
+      style = brightness == .dark ? .dark : .light
     }
     return UITraitCollection(
       userInterfaceStyle: style,

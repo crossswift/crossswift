@@ -1,7 +1,5 @@
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 #if os(Windows)
   import CAppKitWindows
 #endif
@@ -541,26 +539,20 @@ open class NSWindow: NSResponder {
   }
   public var title: String = "" {
     didSet {
-      #if !os(macOS)
-        nativeWindow?.setTitle(title)
-      #endif
+      nativeWindow?.setTitle(title)
     }
   }
   public var subtitle: String = ""
   public var level: Level = .normal {
     didSet {
-      #if !os(macOS)
-        nativeWindow?.setAlwaysOnTop(level.rawValue > Level.normal.rawValue)
-      #endif
+      nativeWindow?.setAlwaysOnTop(level.rawValue > Level.normal.rawValue)
     }
   }
   public var collectionBehavior: CollectionBehavior = [] {
     didSet {
-      #if !os(macOS)
-        if collectionBehavior.contains(.canJoinAllSpaces) {
-          nativeWindow?.setVisibleOnAllWorkspaces(true)
-        }
-      #endif
+      if collectionBehavior.contains(.canJoinAllSpaces) {
+        nativeWindow?.setVisibleOnAllWorkspaces(true)
+      }
     }
   }
   public var titleVisibility: TitleVisibility = .visible
@@ -581,12 +573,10 @@ open class NSWindow: NSResponder {
   }
   public var hasShadow: Bool = true {
     didSet {
-      #if !os(macOS)
-        let isFrameless = !styleMask.contains(.titled)
-        let isTransparent = !isOpaque || backgroundColor.resolved(for: effectiveAppearance).a < 0.05
-        nativeWindow?.setHasShadow(isFrameless && isTransparent ? false : hasShadow)
-        contentView?.viewDidChangeEffectiveAppearance()
-      #endif
+      let isFrameless = !styleMask.contains(.titled)
+      let isTransparent = !isOpaque || backgroundColor.resolved(for: effectiveAppearance).a < 0.05
+      nativeWindow?.setHasShadow(isFrameless && isTransparent ? false : hasShadow)
+      contentView?.viewDidChangeEffectiveAppearance()
     }
   }
   public var alphaValue: CGFloat = 1.0 {
@@ -599,9 +589,7 @@ open class NSWindow: NSResponder {
           return
         }
       #endif
-      #if !os(macOS)
-        nativeWindow?.setOpacity(Float(min(max(alphaValue, 0), 1)))
-      #endif
+      nativeWindow?.setOpacity(Float(min(max(alphaValue, 0), 1)))
     }
   }
   public var ignoresMouseEvents: Bool = false {
@@ -616,9 +604,7 @@ open class NSWindow: NSResponder {
           return
         }
       #endif
-      #if !os(macOS)
-        _ = nativeWindow?.setIgnoreMouseEvents(ignoresMouseEvents, forward: true)
-      #endif
+      _ = nativeWindow?.setIgnoreMouseEvents(ignoresMouseEvents, forward: true)
     }
   }
   public var acceptsMouseMovedEvents: Bool = true
@@ -628,9 +614,7 @@ open class NSWindow: NSResponder {
   #endif
   open var isMovable: Bool = true {
     didSet {
-      #if !os(macOS)
-        nativeWindow?.setMovable(isMovable)
-      #endif
+      nativeWindow?.setMovable(isMovable)
     }
   }
   public var isMovableByWindowBackground: Bool = false
@@ -642,17 +626,13 @@ open class NSWindow: NSResponder {
   public var minSize: NSSize = .zero {
     didSet {
       storedContentMinSize = nil
-      #if !os(macOS)
-        nativeWindow?.setMinimumSize(NativeAPI.Size(width: Double(minSize.width), height: Double(minSize.height)))
-      #endif
+      nativeWindow?.setMinimumSize(NativeAPI.Size(width: Double(minSize.width), height: Double(minSize.height)))
     }
   }
   public var maxSize: NSSize = NSSize(width: 10000, height: 10000) {
     didSet {
       storedContentMaxSize = nil
-      #if !os(macOS)
-        nativeWindow?.setMaximumSize(NativeAPI.Size(width: Double(maxSize.width), height: Double(maxSize.height)))
-      #endif
+      nativeWindow?.setMaximumSize(NativeAPI.Size(width: Double(maxSize.width), height: Double(maxSize.height)))
     }
   }
   public var contentMinSize: NSSize {
@@ -681,9 +661,7 @@ open class NSWindow: NSResponder {
 
   open func deminiaturize(_ sender: Any?) {
     isMiniaturized = false
-    #if !os(macOS)
-      nativeWindow?.restore()
-    #endif
+    nativeWindow?.restore()
   }
 
   open func toggleFullScreen(_ sender: Any?) {
@@ -757,10 +735,8 @@ open class NSWindow: NSResponder {
 
   nonisolated(unsafe) private static var nextWindowNumber: Int = 100
 
-  #if !os(macOS)
-    nonisolated(unsafe) public private(set) var nativeWindow: NativeAPI.Window?
-    nonisolated(unsafe) private var nativeListenerId: ListenerId?
-  #endif
+  nonisolated(unsafe) public private(set) var nativeWindow: NativeAPI.Window?
+  nonisolated(unsafe) private var nativeListenerId: ListenerId?
 
   /// Hook invoked whenever `contentView` is assigned or resized so `NSHostingView` attaches cleanly.
   public var onContentViewChanged: ((NSView?) -> Void)?
@@ -802,16 +778,14 @@ open class NSWindow: NSResponder {
           return storedFrame
         }
       #endif
-      #if !os(macOS)
-        if let nw = nativeWindow {
-          let b = nw.bounds
-          if b.width > 0 && b.height > 0 {
-            return CrossAppKitCoordinates.rectFromNativeTopLeft(
-              x: b.x, y: b.y, width: b.width, height: b.height
-            )
-          }
+      if let nw = nativeWindow {
+        let b = nw.bounds
+        if b.width > 0 && b.height > 0 {
+          return CrossAppKitCoordinates.rectFromNativeTopLeft(
+            x: b.x, y: b.y, width: b.width, height: b.height
+          )
         }
-      #endif
+      }
       return storedFrame
     }
     set {
@@ -867,7 +841,13 @@ open class NSWindow: NSResponder {
         dpiScale: scale
       )
     #else
-      return (0, 0, 0, 0)
+      guard styleMask.contains(.titled), let nw = nativeWindow else { return (0, 0, 0, 0) }
+      let b = nw.bounds
+      let cs = nw.contentSize
+      guard b.width > 0 && b.height > 0 && cs.width > 0 && cs.height > 0 else { return (0, 0, 0, 0) }
+      let dw = max(0, CGFloat(b.width - cs.width))
+      let dh = max(0, CGFloat(b.height - cs.height))
+      return (left: dw / 2, top: dh, right: dw / 2, bottom: 0)
     #endif
   }
 
@@ -931,14 +911,12 @@ open class NSWindow: NSResponder {
         height: max(0, storedFrame.height - insets.top - insets.bottom)
       )
     #else
-      #if !os(macOS)
-        if let nw = nativeWindow {
-          let cs = nw.contentSize
-          if cs.width > 0 && cs.height > 0 {
-            return NSRect(x: 0, y: 0, width: CGFloat(cs.width), height: CGFloat(cs.height))
-          }
+      if let nw = nativeWindow {
+        let cs = nw.contentSize
+        if cs.width > 0 && cs.height > 0 {
+          return NSRect(x: 0, y: 0, width: CGFloat(cs.width), height: CGFloat(cs.height))
         }
-      #endif
+      }
       return NSRect(origin: .zero, size: storedFrame.size)
     #endif
   }
@@ -964,7 +942,7 @@ open class NSWindow: NSResponder {
     self.windowNumber = Self.nextWindowNumber
     super.init()
 
-    #if !os(macOS) && !CROSS_SWIFTUI_HARMONY
+    #if !CROSS_SWIFTUI_HARMONY
       _ = NativeAPI.Application.shared.isRunning()
       if let nw = NativeAPI.Window.create() {
         self.nativeWindow = nw
@@ -974,7 +952,7 @@ open class NSWindow: NSResponder {
         let top = CrossAppKitCoordinates.rectToNativeTopLeft(actualFrame)
         nw.setBounds(NativeAPI.Rectangle(x: top.x, y: top.y, width: top.width, height: top.height))
         nativeListenerId = nw.addListener { [weak self] event in
-          nonisolated(unsafe) let boxSelf = self
+          let boxSelf = self
           nonisolated(unsafe) let boxEvent = event
           _performOnMainActor {
             boxSelf?.handleNativeWindowEvent(boxEvent)
@@ -1002,104 +980,93 @@ open class NSWindow: NSResponder {
     )
   }
 
-  #if !os(macOS)
-    nonisolated private static let pendingTransitionLock = NSLock()
-    nonisolated(unsafe) private static var pendingTransitionBoundsByWindow: [ObjectIdentifier: NativeAPI.Rectangle] = [:]
+  nonisolated private static let pendingTransitionLock = NSLock()
+  nonisolated(unsafe) private static var pendingTransitionBoundsByWindow: [ObjectIdentifier: NativeAPI.Rectangle] = [:]
 
-    public final var _hasPendingTransitionFrame: Bool {
-      Self.pendingTransitionLock.lock()
-      defer { Self.pendingTransitionLock.unlock() }
-      return Self.pendingTransitionBoundsByWindow[ObjectIdentifier(self)] != nil
-    }
+  public final var _hasPendingTransitionFrame: Bool {
+    Self.pendingTransitionLock.lock()
+    defer { Self.pendingTransitionLock.unlock() }
+    return Self.pendingTransitionBoundsByWindow[ObjectIdentifier(self)] != nil
+  }
 
-    public final func _commitPendingTransitionFrameIfNeeded() {
-      Self.pendingTransitionLock.lock()
-      let rect = Self.pendingTransitionBoundsByWindow.removeValue(forKey: ObjectIdentifier(self))
-      Self.pendingTransitionLock.unlock()
-      guard let rect else {
-        return
-      }
-      hasPendingNativeBounds = false
-      let prevSuppress = suppressMoveCallbacks
-      let prevCommitting = isCommittingNativeBounds
-      suppressMoveCallbacks = true
-      isCommittingNativeBounds = true
-      defer {
-        suppressMoveCallbacks = prevSuppress
-        isCommittingNativeBounds = prevCommitting
-      }
-      nativeWindow?.setBounds(rect)
+  public final func _commitPendingTransitionFrameIfNeeded() {
+    Self.pendingTransitionLock.lock()
+    let rect = Self.pendingTransitionBoundsByWindow.removeValue(forKey: ObjectIdentifier(self))
+    Self.pendingTransitionLock.unlock()
+    guard let rect else {
+      return
     }
-  #else
-    public final var _hasPendingTransitionFrame: Bool { false }
-    public final func _commitPendingTransitionFrameIfNeeded() {}
-  #endif
+    hasPendingNativeBounds = false
+    let prevSuppress = suppressMoveCallbacks
+    let prevCommitting = isCommittingNativeBounds
+    suppressMoveCallbacks = true
+    isCommittingNativeBounds = true
+    defer {
+      suppressMoveCallbacks = prevSuppress
+      isCommittingNativeBounds = prevCommitting
+    }
+    nativeWindow?.setBounds(rect)
+  }
 
   deinit {
-    #if !os(macOS)
-      Self.pendingTransitionLock.lock()
-      Self.pendingTransitionBoundsByWindow.removeValue(forKey: ObjectIdentifier(self))
-      Self.pendingTransitionLock.unlock()
-      if let id = nativeListenerId {
-        _ = nativeWindow?.removeListener(id)
-      }
-    #endif
+    Self.pendingTransitionLock.lock()
+    Self.pendingTransitionBoundsByWindow.removeValue(forKey: ObjectIdentifier(self))
+    Self.pendingTransitionLock.unlock()
+    if let id = nativeListenerId {
+      _ = nativeWindow?.removeListener(id)
+    }
   }
 
   private func syncStyleToNative() {
-    #if !os(macOS)
-      guard let nw = nativeWindow else { return }
-      let isFrameless = !styleMask.contains(.titled)
-      _ = nw.setFrameless(isFrameless)
-      nw.setResizable(styleMask.contains(.resizable))
-      nw.setMinimizable(styleMask.contains(.miniaturizable))
-      nw.setMaximizable(styleMask.contains(.resizable))
-      nw.setClosable(styleMask.contains(.closable))
-      let isNonActivating = !canBecomeKey
-      nw.setNonActivating(isNonActivating)
-      let hideFromTaskbar = isFrameless || styleMask.contains(.nonactivatingPanel)
-      let isTransparent = !isOpaque || backgroundColor.resolved(for: effectiveAppearance).a < 0.05
-      if hideFromTaskbar {
-        nw.setVisibleInTaskbar(false)
-        _ = nw.setCornerPreference(isFrameless && isTransparent ? .doNotRound : .round)
-      } else {
-        nw.setVisibleInTaskbar(true)
+    guard let nw = nativeWindow else { return }
+    let isFrameless = !styleMask.contains(.titled)
+    _ = nw.setFrameless(isFrameless)
+    nw.setResizable(styleMask.contains(.resizable))
+    nw.setMinimizable(styleMask.contains(.miniaturizable))
+    nw.setMaximizable(styleMask.contains(.resizable))
+    nw.setClosable(styleMask.contains(.closable))
+    let isNonActivating = !canBecomeKey
+    nw.setNonActivating(isNonActivating)
+    let hideFromTaskbar = isFrameless || styleMask.contains(.nonactivatingPanel)
+    let isTransparent = !isOpaque || backgroundColor.resolved(for: effectiveAppearance).a < 0.05
+    if hideFromTaskbar {
+      nw.setVisibleInTaskbar(false)
+      _ = nw.setCornerPreference(isFrameless && isTransparent ? .doNotRound : .round)
+    } else {
+      nw.setVisibleInTaskbar(true)
+    }
+    if isFrameless && isTransparent {
+      nw.setHasShadow(false)
+    }
+    #if os(Windows)
+      if let hwnd = nw.nativeObject {
+        cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
+        cak_window_set_tool_style(hwnd, hideFromTaskbar ? 1 : 0, isNonActivating ? 1 : 0)
       }
       if isFrameless && isTransparent {
-        nw.setHasShadow(false)
+        applyWindowsBackdrop(.none)
       }
-      #if os(Windows)
-        if let hwnd = nw.nativeObject {
-          cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
-          cak_window_set_tool_style(hwnd, hideFromTaskbar ? 1 : 0, isNonActivating ? 1 : 0)
-        }
-        if isFrameless && isTransparent {
-          applyWindowsBackdrop(.none)
-        }
-      #endif
     #endif
   }
 
   public func syncBackgroundToNative() {
-    #if !os(macOS)
-      guard let nw = nativeWindow else { return }
-      let c = backgroundColor.resolved(for: effectiveAppearance)
-      let isFrameless = !styleMask.contains(.titled)
-      let isTransparent = !isOpaque || c.a < 0.05
-      if isFrameless && isTransparent {
-        nw.setHasShadow(false)
-        _ = nw.setCornerPreference(.doNotRound)
-        nw.setBackgroundColor(NativeAPI.Color(r: 0, g: 0, b: 0, a: 0))
-        #if os(Windows)
-          if let hwnd = nw.nativeObject {
-            cak_window_apply_frameless(hwnd, 1)
-          }
-        #endif
-        applyWindowsBackdrop(.none)
-        return
-      }
-      nw.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
-    #endif
+    guard let nw = nativeWindow else { return }
+    let c = backgroundColor.resolved(for: effectiveAppearance)
+    let isFrameless = !styleMask.contains(.titled)
+    let isTransparent = !isOpaque || c.a < 0.05
+    if isFrameless && isTransparent {
+      nw.setHasShadow(false)
+      _ = nw.setCornerPreference(.doNotRound)
+      nw.setBackgroundColor(NativeAPI.Color(r: 0, g: 0, b: 0, a: 0))
+      #if os(Windows)
+        if let hwnd = nw.nativeObject {
+          cak_window_apply_frameless(hwnd, 1)
+        }
+      #endif
+      applyWindowsBackdrop(.none)
+      return
+    }
+    nw.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
   }
 
   public func applyWindowsBackdrop(_ kind: WindowsBackdropKind) {
@@ -1117,93 +1084,91 @@ open class NSWindow: NSResponder {
 
   @MainActor internal static var _suppressResignKeyCount: Int = 0
 
-  #if !os(macOS)
-    private func handleNativeWindowEvent(_ event: NativeAPI.WindowEvent) {
-      switch event {
-      case .focused:
-        becomeKey()
-      case .blurred:
-        #if os(Windows)
-          let bgPasting = cak_is_background_pasting() != 0
-        #else
-          let bgPasting = false
-        #endif
-        if isKeyWindow && Self._suppressResignKeyCount == 0 && !bgPasting { resignKey() }
-      case .moved(_, let newPos):
-        let currentSize = storedFrame.size
-        #if os(Windows)
-          if let env = nativeEnvelopeTopLeft {
-            nativeEnvelopeTopLeft = (newPos.x, newPos.y, env.width, env.height)
-            storedFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
-              x: newPos.x + Double(nativeContentOffset.x),
-              y: newPos.y + Double(nativeContentOffset.y),
-              width: Double(currentSize.width),
-              height: Double(currentSize.height)
-            )
-          } else {
-            storedFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
-              x: newPos.x, y: newPos.y, width: Double(currentSize.width), height: Double(currentSize.height)
-            )
-          }
-        #else
+  private func handleNativeWindowEvent(_ event: NativeAPI.WindowEvent) {
+    switch event {
+    case .focused:
+      becomeKey()
+    case .blurred:
+      #if os(Windows)
+        let bgPasting = cak_is_background_pasting() != 0
+      #else
+        let bgPasting = false
+      #endif
+      if isKeyWindow && Self._suppressResignKeyCount == 0 && !bgPasting { resignKey() }
+    case .moved(_, let newPos):
+      let currentSize = storedFrame.size
+      #if os(Windows)
+        if let env = nativeEnvelopeTopLeft {
+          nativeEnvelopeTopLeft = (newPos.x, newPos.y, env.width, env.height)
+          storedFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
+            x: newPos.x + Double(nativeContentOffset.x),
+            y: newPos.y + Double(nativeContentOffset.y),
+            width: Double(currentSize.width),
+            height: Double(currentSize.height)
+          )
+        } else {
           storedFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
             x: newPos.x, y: newPos.y, width: Double(currentSize.width), height: Double(currentSize.height)
           )
-        #endif
-        if !suppressMoveCallbacks {
-          let note = Notification(name: Self.didMoveNotification, object: self)
-          NotificationCenter.default.post(note)
-          delegate?.windowDidMove(note)
         }
-      case .resized(_, let newSize):
-        #if os(Windows)
-          let usesEnv = nativeEnvelopeTopLeft != nil
-        #else
-          let usesEnv = false
-        #endif
-        if !usesEnv {
-          storedFrame.size = NSSize(width: CGFloat(newSize.width), height: CGFloat(newSize.height))
-          if !isCommittingNativeBounds {
-            let cs = contentLayoutRect.size
-            contentView?.frame = NSRect(origin: .zero, size: cs)
-          }
-        }
-        let note = Notification(name: Self.didResizeNotification, object: self)
+      #else
+        storedFrame = CrossAppKitCoordinates.rectFromNativeTopLeft(
+          x: newPos.x, y: newPos.y, width: Double(currentSize.width), height: Double(currentSize.height)
+        )
+      #endif
+      if !suppressMoveCallbacks {
+        let note = Notification(name: Self.didMoveNotification, object: self)
         NotificationCenter.default.post(note)
-        delegate?.windowDidResize(note)
-      case .closeRequested(_, let req):
-        if let should = delegate?.windowShouldClose(self), !should {
-          _ = req?.cancel()
-          return
-        }
-        if !isReleasedWhenClosed {
-          _ = req?.cancel()
-          close()
-        }
-      case .closed:
-        let wasKey = isKeyWindow
-        let restoreTarget = wasKey ? preferredFocusRestorationTarget() : nil
-        isVisible = false
-        if isKeyWindow { resignKey() }
-        if isMainWindow { resignMain() }
-        if !didNotifyWillClose {
-          didNotifyWillClose = true
-          let note = Notification(name: Self.willCloseNotification, object: self)
-          NotificationCenter.default.post(note)
-          delegate?.windowWillClose(note)
-        }
-        if let target = restoreTarget {
-          target.makeKey()
-        }
-      case .occlusionChanged:
-        let note = Notification(name: Self.didChangeOcclusionStateNotification, object: self)
-        NotificationCenter.default.post(note)
-        delegate?.windowDidChangeOcclusionState(note)
-      default:
-        break
+        delegate?.windowDidMove(note)
       }
+    case .resized(_, let newSize):
+      #if os(Windows)
+        let usesEnv = nativeEnvelopeTopLeft != nil
+      #else
+        let usesEnv = false
+      #endif
+      if !usesEnv {
+        storedFrame.size = NSSize(width: CGFloat(newSize.width), height: CGFloat(newSize.height))
+        if !isCommittingNativeBounds {
+          let cs = contentLayoutRect.size
+          contentView?.frame = NSRect(origin: .zero, size: cs)
+        }
+      }
+      let note = Notification(name: Self.didResizeNotification, object: self)
+      NotificationCenter.default.post(note)
+      delegate?.windowDidResize(note)
+    case .closeRequested(_, let req):
+      if let should = delegate?.windowShouldClose(self), !should {
+        _ = req?.cancel()
+        return
+      }
+      if !isReleasedWhenClosed {
+        _ = req?.cancel()
+        close()
+      }
+    case .closed:
+      let wasKey = isKeyWindow
+      let restoreTarget = wasKey ? preferredFocusRestorationTarget() : nil
+      isVisible = false
+      if isKeyWindow { resignKey() }
+      if isMainWindow { resignMain() }
+      if !didNotifyWillClose {
+        didNotifyWillClose = true
+        let note = Notification(name: Self.willCloseNotification, object: self)
+        NotificationCenter.default.post(note)
+        delegate?.windowWillClose(note)
+      }
+      if let target = restoreTarget {
+        target.makeKey()
+      }
+    case .occlusionChanged:
+      let note = Notification(name: Self.didChangeOcclusionStateNotification, object: self)
+      NotificationCenter.default.post(note)
+      delegate?.windowDidChangeOcclusionState(note)
+    default:
+      break
     }
-  #endif
+  }
 
   #if os(Windows)
     private var usesTransparentNativeEnvelope: Bool {
@@ -1434,7 +1399,7 @@ open class NSWindow: NSResponder {
     defer { suppressMoveCallbacks = false }
     #if CROSS_SWIFTUI_HARMONY
       HarmonyWindowBridge.syncFrame(for: self)
-    #elseif !os(macOS)
+    #else
       if let nw = nativeWindow {
         let top = CrossAppKitCoordinates.rectToNativeTopLeft(frameRect)
         let r = NativeAPI.Rectangle(x: top.x, y: top.y, width: max(1, top.width), height: max(1, top.height))
@@ -1471,16 +1436,14 @@ open class NSWindow: NSResponder {
     storedFrame.size = frameSize
     #if CROSS_SWIFTUI_HARMONY
       HarmonyWindowBridge.syncFrame(for: self)
-    #elseif !os(macOS)
+    #else
       nativeWindow?.setContentSize(NativeAPI.Size(width: Double(max(1, clientSize.width)), height: Double(max(1, clientSize.height))))
     #endif
     contentView?.frame = NSRect(origin: .zero, size: clientSize)
   }
 
   open func center() {
-    #if !os(macOS)
-      nativeWindow?.center()
-    #endif
+    nativeWindow?.center()
     if let scr = NSScreen.main {
       let vf = scr.visibleFrame
       let origin = NSPoint(
@@ -1520,31 +1483,29 @@ open class NSWindow: NSResponder {
         becomeKey()
       }
     #else
-      #if !os(macOS)
-        if canBecomeKey {
-          nativeWindow?.setNonActivating(false)
-          #if os(Windows)
-            if let hwnd = nativeWindow?.nativeObject {
-              let isFrameless = !styleMask.contains(.titled)
-              let hideFromTaskbar = isFrameless || styleMask.contains(.nonactivatingPanel)
-              cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
-              cak_window_set_tool_style(hwnd, hideFromTaskbar ? 1 : 0, 0)
-            }
-          #endif
-        }
-        contentView?.layoutSubtreeIfNeeded()
-        if canBecomeKey {
-          nativeWindow?.show()
-        } else {
-          nativeWindow?.showInactive()
-        }
+      if canBecomeKey {
+        nativeWindow?.setNonActivating(false)
         #if os(Windows)
-          if !wasVisible {
-            contentView?.flushNativeWindowPaint()
+          if let hwnd = nativeWindow?.nativeObject {
+            let isFrameless = !styleMask.contains(.titled)
+            let hideFromTaskbar = isFrameless || styleMask.contains(.nonactivatingPanel)
+            cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
+            cak_window_set_tool_style(hwnd, hideFromTaskbar ? 1 : 0, 0)
           }
         #endif
-        if canBecomeKey { nativeWindow?.focus() }
+      }
+      contentView?.layoutSubtreeIfNeeded()
+      if canBecomeKey {
+        nativeWindow?.show()
+      } else {
+        nativeWindow?.showInactive()
+      }
+      #if os(Windows)
+        if !wasVisible {
+          contentView?.flushNativeWindowPaint()
+        }
       #endif
+      if canBecomeKey { nativeWindow?.focus() }
       if canBecomeKey {
         becomeKey()
       }
@@ -1560,7 +1521,7 @@ open class NSWindow: NSResponder {
     }
     #if CROSS_SWIFTUI_HARMONY
       HarmonyWindowBridge.focusWindow(self)
-    #elseif !os(macOS)
+    #else
       nativeWindow?.focus()
     #endif
     becomeKey()
@@ -1583,23 +1544,21 @@ open class NSWindow: NSResponder {
       onDidOrderFront?()
       HarmonyWindowBridge.openOrShow(self, focus: false)
     #else
-      #if !os(macOS)
-        #if os(Windows)
-          if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
-            cak_window_apply_frameless(hwnd, 1)
-          }
-        #endif
-        contentView?.layoutSubtreeIfNeeded()
-        if shouldOrderFrontInactively {
-          nativeWindow?.showInactive()
-        } else {
-          nativeWindow?.show()
+      #if os(Windows)
+        if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
+          cak_window_apply_frameless(hwnd, 1)
         }
-        #if os(Windows)
-          if !wasVisible {
-            contentView?.flushNativeWindowPaint()
-          }
-        #endif
+      #endif
+      contentView?.layoutSubtreeIfNeeded()
+      if shouldOrderFrontInactively {
+        nativeWindow?.showInactive()
+      } else {
+        nativeWindow?.show()
+      }
+      #if os(Windows)
+        if !wasVisible {
+          contentView?.flushNativeWindowPaint()
+        }
       #endif
       onDidOrderFront?()
     #endif
@@ -1623,23 +1582,21 @@ open class NSWindow: NSResponder {
         }
       }
     #else
-      #if !os(macOS)
-        #if os(Windows)
-          if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
-            cak_window_apply_frameless(hwnd, 1)
-          }
-        #endif
-        contentView?.layoutSubtreeIfNeeded()
-        if canBecomeKey && isKeyWindow {
-          nativeWindow?.show()
-        } else {
-          nativeWindow?.showInactive()
+      #if os(Windows)
+        if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
+          cak_window_apply_frameless(hwnd, 1)
         }
-        #if os(Windows)
-          if !wasVisible {
-            contentView?.flushNativeWindowPaint()
-          }
-        #endif
+      #endif
+      contentView?.layoutSubtreeIfNeeded()
+      if canBecomeKey && isKeyWindow {
+        nativeWindow?.show()
+      } else {
+        nativeWindow?.showInactive()
+      }
+      #if os(Windows)
+        if !wasVisible {
+          contentView?.flushNativeWindowPaint()
+        }
       #endif
       onDidOrderFront?()
     #endif
@@ -1687,7 +1644,7 @@ open class NSWindow: NSResponder {
       resignMain()
     }
     if wasKey && restoreTarget == nil {
-      #if !os(macOS) && !CROSS_SWIFTUI_HARMONY
+      #if !CROSS_SWIFTUI_HARMONY
         nativeWindow?.blur()
       #endif
       #if os(Windows)
@@ -1698,7 +1655,7 @@ open class NSWindow: NSResponder {
     }
     #if CROSS_SWIFTUI_HARMONY
       HarmonyWindowBridge.hideWindow(self)
-    #elseif !os(macOS)
+    #else
       nativeWindow?.hide()
     #endif
     if let target = restoreTarget {
@@ -1718,9 +1675,7 @@ open class NSWindow: NSResponder {
       HarmonyWindowBridge.destroyWindowIfSecondary(self)
     #endif
     if isReleasedWhenClosed {
-      #if !os(macOS)
-        _ = nativeWindow?.close()
-      #endif
+      _ = nativeWindow?.close()
       NSApplication.shared.unregisterWindow(self)
     }
   }
@@ -1806,11 +1761,9 @@ open class NSWindow: NSResponder {
     let target = (responder === self) ? nil : responder
     let previous = explicitFirstResponder
     if previous === target, target != nil {
-      #if !os(macOS)
-        if let tv = target as? NSTextView, !tv.isFieldEditorProxy {
-          tv.focusStandaloneNativeEditor()
-        }
-      #endif
+      if let tv = target as? NSTextView, !tv.isFieldEditorProxy {
+        tv.focusStandaloneNativeEditor()
+      }
       return true
     }
     if let prev = previous, !prev.resignFirstResponder() {
@@ -1821,20 +1774,18 @@ open class NSWindow: NSResponder {
       explicitFirstResponder = previous
       return false
     }
-    #if !os(macOS)
-      if let tv = target as? NSTextView, !tv.isFieldEditorProxy {
-        tv.focusStandaloneNativeEditor()
-      } else if target == nil {
-        #if os(Windows)
-          if let hostHwnd = nativeWindow?.contentView?.nativeObject ?? nativeWindow?.nativeObject {
-            cak_focus_hwnd(hostHwnd)
-          }
-        #endif
-        if let prevTV = previous as? NSTextView, !prevTV.isFieldEditorProxy {
-          prevTV.handleStandaloneFocusLoss()
+    if let tv = target as? NSTextView, !tv.isFieldEditorProxy {
+      tv.focusStandaloneNativeEditor()
+    } else if target == nil {
+      #if os(Windows)
+        if let hostHwnd = nativeWindow?.contentView?.nativeObject ?? nativeWindow?.nativeObject {
+          cak_focus_hwnd(hostHwnd)
         }
+      #endif
+      if let prevTV = previous as? NSTextView, !prevTV.isFieldEditorProxy {
+        prevTV.handleStandaloneFocusLoss()
       }
-    #endif
+    }
     return true
   }
 
@@ -1880,9 +1831,7 @@ open class NSWindow: NSResponder {
   }
 
   open func performDrag(with event: NSEvent) {
-    #if !os(macOS)
-      nativeWindow?.startDragging()
-    #endif
+    nativeWindow?.startDragging()
   }
 
   open func display() {}
@@ -1936,7 +1885,7 @@ open class NSWindow: NSResponder {
           break
         }
       }
-    #elseif !os(macOS)
+    #else
       nativeWindow?.startDragging()
     #endif
   }
@@ -1946,18 +1895,14 @@ open class NSWindow: NSResponder {
       childWindows?.append(childWin)
     }
     childWin.parent = self
-    #if !os(macOS)
-      _ = childWin.nativeWindow?.setParentWindow(self.nativeWindow)
-    #endif
+    _ = childWin.nativeWindow?.setParentWindow(self.nativeWindow)
     childWin.orderFront(nil)
   }
 
   public func removeChildWindow(_ childWin: NSWindow) {
     childWindows?.removeAll { $0 === childWin }
     childWin.parent = nil
-    #if !os(macOS)
-      _ = childWin.nativeWindow?.setParentWindow(nil)
-    #endif
+    _ = childWin.nativeWindow?.setParentWindow(nil)
   }
 
   public func convertToScreen(_ rect: NSRect) -> NSRect {

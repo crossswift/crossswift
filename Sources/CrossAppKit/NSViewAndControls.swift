@@ -1,7 +1,7 @@
 import Foundation
+import NativeAPI
 #if !os(macOS)
   import CoreGraphics
-  import NativeAPI
 #endif
 #if os(Windows)
   import CAppKitWindows
@@ -414,16 +414,14 @@ open class NSView: NSResponder {
   public var frame: NSRect {
     didSet {
       bounds.size = frame.size
-      #if !os(macOS)
-        if !managesNativeFrameExternally, let nv = ownedNativeView {
-          nv.setFrame(NativeAPI.Rectangle(
-            x: Double(frame.origin.x),
-            y: Double(frame.origin.y),
-            width: Double(frame.size.width),
-            height: Double(frame.size.height)
-          ))
-        }
-      #endif
+      if !managesNativeFrameExternally, let nv = ownedNativeView {
+        nv.setFrame(NativeAPI.Rectangle(
+          x: Double(frame.origin.x),
+          y: Double(frame.origin.y),
+          width: Double(frame.size.width),
+          height: Double(frame.size.height)
+        ))
+      }
       if oldValue.size != frame.size {
         viewDidChangeFrameSize(from: oldValue.size)
       }
@@ -452,9 +450,7 @@ open class NSView: NSResponder {
   public var clipsToBounds: Bool = false
   public var isHidden: Bool = false {
     didSet {
-      #if !os(macOS)
-        ownedNativeView?.setVisible(!isHidden)
-      #endif
+      ownedNativeView?.setVisible(!isHidden)
     }
   }
   public var alphaValue: CGFloat = 1.0
@@ -542,19 +538,17 @@ open class NSView: NSResponder {
     return nil
   }
 
-  #if !os(macOS)
-    /// Underlying NativeAPI view when this NSView wraps or creates a real native HWND.
-    public var ownedNativeView: NativeAPI.View?
-    open func ensureNativeView() -> NativeAPI.View? {
-      if let existing = ownedNativeView { return existing }
-      if let created = NativeAPI.View.create() {
-        created.setLayout(.absolute)
-        ownedNativeView = created
-        return created
-      }
-      return nil
+  /// Underlying NativeAPI view when this NSView wraps or creates a real native HWND.
+  public var ownedNativeView: NativeAPI.View?
+  open func ensureNativeView() -> NativeAPI.View? {
+    if let existing = ownedNativeView { return existing }
+    if let created = NativeAPI.View.create() {
+      created.setLayout(.absolute)
+      ownedNativeView = created
+      return created
     }
-  #endif
+    return nil
+  }
 
   public init(frame frameRect: NSRect) {
     self.frame = frameRect
@@ -579,21 +573,17 @@ open class NSView: NSResponder {
     view.superview = self
     view.nextResponder = self
     view.window = self.window
-    #if !os(macOS)
-      if let parentNV = ownedNativeView, let childNV = view.ownedNativeView {
-        parentNV.addSubview(childNV)
-      }
-    #endif
+    if let parentNV = ownedNativeView, let childNV = view.ownedNativeView {
+      parentNV.addSubview(childNV)
+    }
     view.viewDidMoveToSuperview()
   }
 
   open func removeFromSuperview() {
     guard let parent = superview else { return }
-    #if !os(macOS)
-      if let parentNV = parent.ownedNativeView, let childNV = ownedNativeView {
-        _ = parentNV.removeSubview(childNV)
-      }
-    #endif
+    if let parentNV = parent.ownedNativeView, let childNV = ownedNativeView {
+      _ = parentNV.removeSubview(childNV)
+    }
     parent.subviews.removeAll { $0 === self }
     superview = nil
     window = nil
@@ -779,61 +769,59 @@ open class NSView: NSResponder {
   @discardableResult
   public func beginDraggingSession(with items: [NSDraggingItem], event: NSEvent, source: any NSDraggingSource) -> NSDraggingSession {
     let session = NSDraggingSession()
-    #if !os(macOS)
-      guard !items.isEmpty, let dragSource = NativeAPI.DragSource.create() else {
-        return session
-      }
-      var filePaths: [String] = []
-      var texts: [String] = []
-      for item in items {
-        let writer = item.pasteboardWriter
-        if let nsurl = writer as? NSURL, let u = nsurl as URL? {
-          if u.isFileURL { filePaths.append(u.path) }
-          else { texts.append(u.absoluteString) }
-        } else if let nsstr = writer as? NSString {
-          texts.append(nsstr as String)
-        } else if let pbItem = writer as? NSPasteboardItem {
-          if let s = pbItem.string(forType: .string) ?? pbItem.string(forType: .URL) {
-            texts.append(s)
-          }
-          if let f = pbItem.string(forType: .fileURL), let u = URL(string: f), u.isFileURL {
-            filePaths.append(u.path)
-          }
+    guard !items.isEmpty, let dragSource = NativeAPI.DragSource.create() else {
+      return session
+    }
+    var filePaths: [String] = []
+    var texts: [String] = []
+    for item in items {
+      let writer = item.pasteboardWriter
+      if let nsurl = writer as? NSURL, let u = nsurl as URL? {
+        if u.isFileURL { filePaths.append(u.path) }
+        else { texts.append(u.absoluteString) }
+      } else if let nsstr = writer as? NSString {
+        texts.append(nsstr as String)
+      } else if let pbItem = writer as? NSPasteboardItem {
+        if let s = pbItem.string(forType: .string) ?? pbItem.string(forType: .URL) {
+          texts.append(s)
+        }
+        if let f = pbItem.string(forType: .fileURL), let u = URL(string: f), u.isFileURL {
+          filePaths.append(u.path)
         }
       }
-      if !filePaths.isEmpty {
-        dragSource.setFilePaths(filePaths)
-      }
-      if let firstText = texts.first {
-        dragSource.setText(firstText)
-      }
-      if let img = items.first?.draggingContents as? NSImage, let nativeImg = img.toNativeImage() {
-        dragSource.setImage(nativeImg)
-      }
-      let mask = source.draggingSession(session, sourceOperationMaskFor: .outsideApplication)
-      if mask.contains(.copy) {
-        dragSource.setDragOperation(.copy)
-      } else if mask.contains(.move) {
-        dragSource.setDragOperation(.move)
-      } else if mask.contains(.link) {
-        dragSource.setDragOperation(.link)
-      }
-      _ = dragSource.addListener { [weak source] dragEvent in
-        guard case let .ended(_, _, operation) = dragEvent else { return }
-        MainActor.assumeIsolated {
-          let nsOp: NSDragOperation
-          switch operation {
-          case .copy: nsOp = .copy
-          case .move: nsOp = .move
-          case .link: nsOp = .link
-          case .none: nsOp = []
-          }
-          source?.draggingSession(session, endedAt: NSEvent.mouseLocation, operation: nsOp)
-          dragSource.dispose()
+    }
+    if !filePaths.isEmpty {
+      dragSource.setFilePaths(filePaths)
+    }
+    if let firstText = texts.first {
+      dragSource.setText(firstText)
+    }
+    if let img = items.first?.draggingContents as? NSImage, let nativeImg = img.toNativeImage() {
+      dragSource.setImage(nativeImg)
+    }
+    let mask = source.draggingSession(session, sourceOperationMaskFor: .outsideApplication)
+    if mask.contains(.copy) {
+      dragSource.setDragOperation(.copy)
+    } else if mask.contains(.move) {
+      dragSource.setDragOperation(.move)
+    } else if mask.contains(.link) {
+      dragSource.setDragOperation(.link)
+    }
+    _ = dragSource.addListener { [weak source] dragEvent in
+      guard case let .ended(_, _, operation) = dragEvent else { return }
+      MainActor.assumeIsolated {
+        let nsOp: NSDragOperation
+        switch operation {
+        case .copy: nsOp = .copy
+        case .move: nsOp = .move
+        case .link: nsOp = .link
+        case .none: nsOp = []
         }
+        source?.draggingSession(session, endedAt: NSEvent.mouseLocation, operation: nsOp)
+        dragSource.dispose()
       }
-      _ = dragSource.startDragging(window?.nativeWindow)
-    #endif
+    }
+    _ = dragSource.startDragging(window?.nativeWindow)
     return session
   }
 
@@ -1206,143 +1194,139 @@ open class NSTextView: NSText {
   public private(set) var textContentStorage: NSTextContentStorage?
   public private(set) var textLayoutManager: NSTextLayoutManager?
   private var localSelection: NSRange = NSRange(location: 0, length: 0)
-  #if !os(macOS)
-    private var standaloneEditor: NativeAPI.TextField?
-    private var standaloneEditorListener: NativeAPI.ListenerId?
-    private var isSyncingStandaloneText = false
-    private var isEditingStandalone = false
+  private var standaloneEditor: NativeAPI.TextField?
+  private var standaloneEditorListener: NativeAPI.ListenerId?
+  private var isSyncingStandaloneText = false
+  private var isEditingStandalone = false
 
-    @discardableResult
-    public func ensureStandaloneNativeEditor() -> NativeAPI.View? {
-      guard !isFieldEditorProxy else { return nil }
-      if let existing = standaloneEditor {
-        syncStandaloneNativeEditor()
-        return existing
-      }
-      guard let tf = NativeAPI.TextField.create(textStorage?.string ?? "") else { return nil }
-      let wantMultiline = !isSingleLineEditor
-      if tf.isMultiline != wantMultiline {
-        tf.setMultiline(wantMultiline)
-      }
-      tf.setBordered(false)
-      standaloneEditor = tf
-      ownedNativeView = tf
+  @discardableResult
+  public func ensureStandaloneNativeEditor() -> NativeAPI.View? {
+    guard !isFieldEditorProxy else { return nil }
+    if let existing = standaloneEditor {
       syncStandaloneNativeEditor()
-      standaloneEditorListener = tf.addListener { [weak self] event in
-        guard let self else { return }
-        switch event {
-        case let .textFieldChanged(_, rawText):
-          let newText = rawText ?? ""
-          _performOnMainActor { [weak self] in
-            guard let self, !self.isSyncingStandaloneText else { return }
-            let normalized = newText.replacingOccurrences(of: "\r\n", with: "\n")
-            let current = self.textStorage?.string ?? ""
-            guard current != normalized else { return }
-            let fullRange = NSRange(location: 0, length: (current as NSString).length)
-            if let delegate = self.delegate,
-              !delegate.textView(self, shouldChangeTextIn: fullRange, replacementString: normalized)
-            {
-              self.syncStandaloneTextFromStorage()
-              return
-            }
-            self.isSyncingStandaloneText = true
-            if let storage = self.textStorage {
-              storage.replaceCharacters(
-                in: NSRange(location: 0, length: storage.length),
-                with: normalized
-              )
-            }
-            self.didChangeText()
-            self.isSyncingStandaloneText = false
+      return existing
+    }
+    guard let tf = NativeAPI.TextField.create(textStorage?.string ?? "") else { return nil }
+    let wantMultiline = !isSingleLineEditor
+    if tf.isMultiline != wantMultiline {
+      tf.setMultiline(wantMultiline)
+    }
+    tf.setBordered(false)
+    standaloneEditor = tf
+    ownedNativeView = tf
+    syncStandaloneNativeEditor()
+    standaloneEditorListener = tf.addListener { [weak self] event in
+      guard let self else { return }
+      switch event {
+      case let .textFieldChanged(_, rawText):
+        let newText = rawText ?? ""
+        _performOnMainActor { [weak self] in
+          guard let self, !self.isSyncingStandaloneText else { return }
+          let normalized = newText.replacingOccurrences(of: "\r\n", with: "\n")
+          let current = self.textStorage?.string ?? ""
+          guard current != normalized else { return }
+          let fullRange = NSRange(location: 0, length: (current as NSString).length)
+          if let delegate = self.delegate,
+            !delegate.textView(self, shouldChangeTextIn: fullRange, replacementString: normalized)
+          {
+            self.syncStandaloneTextFromStorage()
+            return
           }
-        case .focused:
-          _performOnMainActor { [weak self] in
-            self?.handleStandaloneFocusGain()
+          self.isSyncingStandaloneText = true
+          if let storage = self.textStorage {
+            storage.replaceCharacters(
+              in: NSRange(location: 0, length: storage.length),
+              with: normalized
+            )
           }
-        case .blurred:
-          _performOnMainActor { [weak self] in
-            self?.handleStandaloneFocusLoss()
-          }
-        default:
-          break
+          self.didChangeText()
+          self.isSyncingStandaloneText = false
         }
-      }
-      return tf
-    }
-
-    public func syncStandaloneNativeEditor() {
-      guard !isFieldEditorProxy, let tf = standaloneEditor else { return }
-      let wantMultiline = !isSingleLineEditor
-      if tf.isMultiline != wantMultiline {
-        tf.setMultiline(wantMultiline)
-      }
-      tf.setEditable(isEditable)
-      tf.setEnabled(isEditable || isSelectable)
-      if let font {
-        tf.setFontSize(Double(font.pointSize))
-        tf.setFontWeight(CInt(font.fontDescriptor.weight.cssWeight.rounded()))
-        let lower = font.fontName.lowercased()
-        if font.isFixedPitch || lower.contains("mono") || lower.contains("consolas") {
-          tf.setFontFamily("Consolas")
-        } else if !font.fontName.isEmpty,
-          font.fontName != NSFont.defaultFamilyName,
-          !lower.hasPrefix(".apple")
-        {
-          tf.setFontFamily(font.fontName)
+      case .focused:
+        _performOnMainActor { [weak self] in
+          self?.handleStandaloneFocusGain()
         }
-      }
-      let app = window?.effectiveAppearance ?? NSAppearance.systemAppearance
-      let fallbackTc: NSColor = isEditable ? .labelColor : .disabledControlTextColor
-      let tc = (textColor ?? fallbackTc).resolved(for: app)
-      tf.setTextColor(_crossNativeColor(r: tc.r, g: tc.g, b: tc.b, a: tc.a))
-      if drawsBackground {
-        let bg = backgroundColor.resolved(for: app)
-        if bg.a >= 0.999 {
-          tf.setBackgroundColor(_crossNativeColor(r: bg.r, g: bg.g, b: bg.b, a: bg.a))
+      case .blurred:
+        _performOnMainActor { [weak self] in
+          self?.handleStandaloneFocusLoss()
         }
+      default:
+        break
       }
     }
+    return tf
+  }
 
-    internal func syncStandaloneTextFromStorage() {
-      guard !isFieldEditorProxy, !isSyncingStandaloneText, let tf = standaloneEditor else { return }
-      let desired = isSingleLineEditor
-        ? (textStorage?.string ?? "")
-        : (textStorage?.string ?? "").replacingOccurrences(of: "\n", with: "\r\n")
-      if tf.text != desired {
-        isSyncingStandaloneText = true
-        tf.setText(desired)
-        isSyncingStandaloneText = false
+  public func syncStandaloneNativeEditor() {
+    guard !isFieldEditorProxy, let tf = standaloneEditor else { return }
+    let wantMultiline = !isSingleLineEditor
+    if tf.isMultiline != wantMultiline {
+      tf.setMultiline(wantMultiline)
+    }
+    tf.setEditable(isEditable)
+    tf.setEnabled(isEditable || isSelectable)
+    if let font {
+      tf.setFontSize(Double(font.pointSize))
+      tf.setFontWeight(CInt(font.fontDescriptor.weight.cssWeight.rounded()))
+      let lower = font.fontName.lowercased()
+      if font.isFixedPitch || lower.contains("mono") || lower.contains("consolas") {
+        tf.setFontFamily("Consolas")
+      } else if !font.fontName.isEmpty,
+        font.fontName != NSFont.defaultFamilyName,
+        !lower.hasPrefix(".apple")
+      {
+        tf.setFontFamily(font.fontName)
       }
     }
-
-    internal func focusStandaloneNativeEditor() {
-      _ = ensureStandaloneNativeEditor()
-      standaloneEditor?.focus()
-      if standaloneEditor?.isFocused != true {
-        handleStandaloneFocusGain()
+    let app = window?.effectiveAppearance ?? NSAppearance.systemAppearance
+    let fallbackTc: NSColor = isEditable ? .labelColor : .disabledControlTextColor
+    let tc = (textColor ?? fallbackTc).resolved(for: app)
+    tf.setTextColor(_crossNativeColor(r: tc.r, g: tc.g, b: tc.b, a: tc.a))
+    if drawsBackground {
+      let bg = backgroundColor.resolved(for: app)
+      if bg.a >= 0.999 {
+        tf.setBackgroundColor(_crossNativeColor(r: bg.r, g: bg.g, b: bg.b, a: bg.a))
       }
     }
+  }
 
-    internal func handleStandaloneFocusGain() {
-      window?.adoptFirstResponderFromNative(self)
-      guard !isEditingStandalone else { return }
-      isEditingStandalone = true
-      let note = Notification(name: Self.didBeginEditingNotification, object: self)
-      delegate?.textDidBeginEditing(note)
-      NotificationCenter.default.post(note)
+  internal func syncStandaloneTextFromStorage() {
+    guard !isFieldEditorProxy, !isSyncingStandaloneText, let tf = standaloneEditor else { return }
+    let desired = isSingleLineEditor
+      ? (textStorage?.string ?? "")
+      : (textStorage?.string ?? "").replacingOccurrences(of: "\n", with: "\r\n")
+    if tf.text != desired {
+      isSyncingStandaloneText = true
+      tf.setText(desired)
+      isSyncingStandaloneText = false
     }
+  }
 
-    internal func handleStandaloneFocusLoss() {
-      window?.releaseFirstResponderFromNative(self)
-      guard isEditingStandalone else { return }
-      isEditingStandalone = false
-      let note = Notification(name: Self.didEndEditingNotification, object: self)
-      delegate?.textDidEndEditing(note)
-      NotificationCenter.default.post(note)
+  internal func focusStandaloneNativeEditor() {
+    _ = ensureStandaloneNativeEditor()
+    standaloneEditor?.focus()
+    if standaloneEditor?.isFocused != true {
+      handleStandaloneFocusGain()
     }
-  #else
-    internal func syncStandaloneNativeEditor() {}
-  #endif
+  }
+
+  internal func handleStandaloneFocusGain() {
+    window?.adoptFirstResponderFromNative(self)
+    guard !isEditingStandalone else { return }
+    isEditingStandalone = true
+    let note = Notification(name: Self.didBeginEditingNotification, object: self)
+    delegate?.textDidBeginEditing(note)
+    NotificationCenter.default.post(note)
+  }
+
+  internal func handleStandaloneFocusLoss() {
+    window?.releaseFirstResponderFromNative(self)
+    guard isEditingStandalone else { return }
+    isEditingStandalone = false
+    let note = Notification(name: Self.didEndEditingNotification, object: self)
+    delegate?.textDidEndEditing(note)
+    NotificationCenter.default.post(note)
+  }
 
   public var textContainerOrigin: NSPoint {
     NSPoint(x: textContainerInset.width, y: textContainerInset.height)
@@ -1413,30 +1397,24 @@ open class NSTextView: NSText {
           return String(cString: cstr)
         }
       #endif
-      #if !os(macOS)
-        if !isFieldEditorProxy, let raw = standaloneEditor?.text {
-          return raw.replacingOccurrences(of: "\r\n", with: "\n")
-        }
-      #endif
+      if !isFieldEditorProxy, let raw = standaloneEditor?.text {
+        return raw.replacingOccurrences(of: "\r\n", with: "\n")
+      }
       return textStorage?.string ?? ""
     }
     set {
       if let storage = textStorage {
         storage.replaceCharacters(in: NSRange(location: 0, length: storage.length), with: newValue)
       }
-      #if !os(macOS)
-        syncStandaloneTextFromStorage()
-      #endif
+      syncStandaloneTextFromStorage()
     }
   }
 
   public func selectedRange() -> NSRange {
-    #if !os(macOS)
-      if let editor = standaloneEditor {
-        let range = editor.selection
-        return NSRange(location: Int(range.start), length: Int(range.length))
-      }
-    #endif
+    if let editor = standaloneEditor {
+      let range = editor.selection
+      return NSRange(location: Int(range.start), length: Int(range.length))
+    }
     #if os(Windows)
       if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
         var start: Int32 = 0
@@ -1450,15 +1428,13 @@ open class NSTextView: NSText {
 
   public func setSelectedRange(_ charRange: NSRange) {
     localSelection = charRange
-    #if !os(macOS)
-      if let editor = standaloneEditor {
-        editor.setSelection(NativeAPI.TextRange(
-          start: CUnsignedLong(max(0, charRange.location)),
-          length: CUnsignedLong(max(0, charRange.length))
-        ))
-        return
-      }
-    #endif
+    if let editor = standaloneEditor {
+      editor.setSelection(NativeAPI.TextRange(
+        start: CUnsignedLong(max(0, charRange.location)),
+        length: CUnsignedLong(max(0, charRange.length))
+      ))
+      return
+    }
     #if os(Windows)
       if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
         cak_edit_set_selection(hwnd, Int32(charRange.location), Int32(charRange.length))
@@ -1467,14 +1443,12 @@ open class NSTextView: NSText {
   }
 
   public func selectAll(_ sender: Any?) {
-    #if !os(macOS)
-      if let editor = standaloneEditor {
-        let len = ((editor.text ?? "") as NSString).length
-        editor.setSelection(NativeAPI.TextRange(start: 0, length: CUnsignedLong(len)))
-        localSelection = NSRange(location: 0, length: len)
-        return
-      }
-    #endif
+    if let editor = standaloneEditor {
+      let len = ((editor.text ?? "") as NSString).length
+      editor.setSelection(NativeAPI.TextRange(start: 0, length: CUnsignedLong(len)))
+      localSelection = NSRange(location: 0, length: len)
+      return
+    }
     #if os(Windows)
       if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
         cak_edit_set_selection(hwnd, 0, -1)
@@ -1495,11 +1469,9 @@ open class NSTextView: NSText {
   open func scrollRangeToVisible(_ range: NSRange) {}
 
   public func hasMarkedText() -> Bool {
-    #if !os(macOS)
-      if let editor = standaloneEditor {
-        return editor.isComposing
-      }
-    #endif
+    if let editor = standaloneEditor {
+      return editor.isComposing
+    }
     #if os(Windows)
       if isFieldEditorProxy, let hwnd = cak_focused_hwnd() {
         return cak_edit_has_ime_composition(hwnd) != 0
@@ -1515,9 +1487,7 @@ open class NSTextView: NSText {
   }
 
   open func didChangeText() {
-    #if !os(macOS)
-      syncStandaloneTextFromStorage()
-    #endif
+    syncStandaloneTextFromStorage()
     let note = Notification(name: Self.didChangeNotification, object: self)
     delegate?.textDidChange(note)
     NotificationCenter.default.post(note)

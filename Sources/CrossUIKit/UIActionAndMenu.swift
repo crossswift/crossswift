@@ -1,8 +1,6 @@
 import CrossAppKit
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 
 // MARK: - UIMenuElement, UIAction, UICommand, UIMenu
 
@@ -255,74 +253,72 @@ open class UIMenu: UIMenuElement, @unchecked Sendable {
     )
   }
 
-  #if !os(macOS)
-    @MainActor
-    internal func buildNativeMenu(sender: Any?, retainBag: inout [AnyObject]) -> NativeAPI.Menu? {
-      guard let nativeMenu = NativeAPI.Menu.create() else { return nil }
-      var addedCount = 0
-      populateNativeMenu(nativeMenu, elements: children, sender: sender, retainBag: &retainBag, addedCount: &addedCount)
-      return nativeMenu
-    }
+  @MainActor
+  internal func buildNativeMenu(sender: Any?, retainBag: inout [AnyObject]) -> NativeAPI.Menu? {
+    guard let nativeMenu = NativeAPI.Menu.create() else { return nil }
+    var addedCount = 0
+    populateNativeMenu(nativeMenu, elements: children, sender: sender, retainBag: &retainBag, addedCount: &addedCount)
+    return nativeMenu
+  }
 
-    @MainActor
-    private func populateNativeMenu(
-      _ nativeMenu: NativeAPI.Menu,
-      elements: [UIMenuElement],
-      sender: Any?,
-      retainBag: inout [AnyObject],
-      addedCount: inout Int
-    ) {
-      for element in elements {
-        if let deferred = element as? UIDeferredMenuElement {
-          let sub = deferred.resolveSynchronously()
-          populateNativeMenu(nativeMenu, elements: sub, sender: sender, retainBag: &retainBag, addedCount: &addedCount)
-          continue
-        }
-        if let submenu = element as? UIMenu {
-          if submenu.options.contains(.displayInline) {
-            if addedCount > 0 {
-              nativeMenu.addSeparator()
-            }
-            populateNativeMenu(nativeMenu, elements: submenu.children, sender: sender, retainBag: &retainBag, addedCount: &addedCount)
-          } else if let item = NativeAPI.MenuItem.createWithLabelAndType(submenu.title, type: .submenu),
-                    let subNative = submenu.buildNativeMenu(sender: sender, retainBag: &retainBag)
-          {
-            item.setSubmenu(subNative)
-            nativeMenu.addItem(item)
-            addedCount += 1
-            retainBag.append(item)
-            retainBag.append(subNative)
+  @MainActor
+  private func populateNativeMenu(
+    _ nativeMenu: NativeAPI.Menu,
+    elements: [UIMenuElement],
+    sender: Any?,
+    retainBag: inout [AnyObject],
+    addedCount: inout Int
+  ) {
+    for element in elements {
+      if let deferred = element as? UIDeferredMenuElement {
+        let sub = deferred.resolveSynchronously()
+        populateNativeMenu(nativeMenu, elements: sub, sender: sender, retainBag: &retainBag, addedCount: &addedCount)
+        continue
+      }
+      if let submenu = element as? UIMenu {
+        if submenu.options.contains(.displayInline) {
+          if addedCount > 0 {
+            nativeMenu.addSeparator()
           }
-          continue
-        }
-        if let act = element as? UIAction {
-          if act.attributes.contains(.hidden) { continue }
-          let itemType: NativeAPI.MenuItemType = (act.state != .off || options.contains(.singleSelection)) ? .checkbox : .normal
-          guard let item = NativeAPI.MenuItem.createWithLabelAndType(act.title, type: itemType) else { continue }
-          item.setEnabled(!act.attributes.contains(.disabled))
-          if act.state == .on {
-            item.setState(.checked)
-          } else if act.state == .mixed {
-            item.setState(.mixed)
-          }
-          if let icon = act.image?.toNativeImage() {
-            item.setIcon(icon)
-          }
-          let weakSender = _CrossWeakBox(sender as AnyObject?)
-          _ = item.addListener { event in
-            if case .itemClicked = event {
-              DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                  act.performWithSender(weakSender.value, target: nil)
-                }
-              }
-            }
-          }
+          populateNativeMenu(nativeMenu, elements: submenu.children, sender: sender, retainBag: &retainBag, addedCount: &addedCount)
+        } else if let item = NativeAPI.MenuItem.createWithLabelAndType(submenu.title, type: .submenu),
+                  let subNative = submenu.buildNativeMenu(sender: sender, retainBag: &retainBag)
+        {
+          item.setSubmenu(subNative)
           nativeMenu.addItem(item)
           addedCount += 1
           retainBag.append(item)
+          retainBag.append(subNative)
         }
+        continue
+      }
+      if let act = element as? UIAction {
+        if act.attributes.contains(.hidden) { continue }
+        let itemType: NativeAPI.MenuItemType = (act.state != .off || options.contains(.singleSelection)) ? .checkbox : .normal
+        guard let item = NativeAPI.MenuItem.createWithLabelAndType(act.title, type: itemType) else { continue }
+        item.setEnabled(!act.attributes.contains(.disabled))
+        if act.state == .on {
+          item.setState(.checked)
+        } else if act.state == .mixed {
+          item.setState(.mixed)
+        }
+        if let icon = act.image?.toNativeImage() {
+          item.setIcon(icon)
+        }
+        let weakSender = _CrossWeakBox(sender as AnyObject?)
+        _ = item.addListener { event in
+          if case .itemClicked = event {
+            DispatchQueue.main.async {
+              MainActor.assumeIsolated {
+                act.performWithSender(weakSender.value, target: nil)
+              }
+            }
+          }
+        }
+        nativeMenu.addItem(item)
+        addedCount += 1
+        retainBag.append(item)
       }
     }
-  #endif
+  }
 }

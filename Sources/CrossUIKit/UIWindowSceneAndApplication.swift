@@ -1,8 +1,6 @@
 import CrossAppKit
 import Foundation
-#if !os(macOS)
-  import NativeAPI
-#endif
+import NativeAPI
 #if os(Windows)
   import CAppKitWindows
 #endif
@@ -216,21 +214,17 @@ open class UIWindowScene: UIScene {
 
   internal func _syncSceneTitle() {
     guard let t = title, !t.isEmpty else { return }
-    #if !os(macOS)
-      for w in windows {
-        w.nativeWindow?.setTitle(t)
-      }
-    #endif
+    for w in windows {
+      w.nativeWindow?.setTitle(t)
+    }
   }
 
   private func _syncSizeRestrictions() {
-    #if !os(macOS)
-      guard let sr = sizeRestrictions else { return }
-      for w in windows {
-        w.nativeWindow?.setMinimumSize(NativeAPI.Size(width: Double(sr.minimumSize.width), height: Double(sr.minimumSize.height)))
-        w.nativeWindow?.setMaximumSize(NativeAPI.Size(width: Double(sr.maximumSize.width), height: Double(sr.maximumSize.height)))
-      }
-    #endif
+    guard let sr = sizeRestrictions else { return }
+    for w in windows {
+      w.nativeWindow?.setMinimumSize(NativeAPI.Size(width: Double(sr.minimumSize.width), height: Double(sr.minimumSize.height)))
+      w.nativeWindow?.setMaximumSize(NativeAPI.Size(width: Double(sr.maximumSize.width), height: Double(sr.maximumSize.height)))
+    }
   }
 }
 
@@ -278,9 +272,7 @@ open class UIWindow: UIView {
 
   public var windowLevel: Level = .normal {
     didSet {
-      #if !os(macOS)
-        nativeWindow?.setAlwaysOnTop(windowLevel > .normal)
-      #endif
+      nativeWindow?.setAlwaysOnTop(windowLevel > .normal)
     }
   }
 
@@ -305,30 +297,24 @@ open class UIWindow: UIView {
         addSubview(vc.view)
         vc.view.layoutIfNeeded()
         vc.viewDidAppear(false)
-        #if !os(macOS)
-          if let t = vc.title ?? vc.navigationItem.title, !t.isEmpty,
-             (windowScene?.title ?? "").isEmpty
-          {
-            nativeWindow?.setTitle(t)
-          }
-        #endif
+        if let t = vc.title ?? vc.navigationItem.title, !t.isEmpty,
+           (windowScene?.title ?? "").isEmpty
+        {
+          nativeWindow?.setTitle(t)
+        }
       }
       onRootContentChanged?(rootViewController)
     }
   }
 
-  #if !os(macOS)
-    nonisolated(unsafe) public private(set) var nativeWindow: NativeAPI.Window?
-    nonisolated(unsafe) private var nativeListenerId: ListenerId?
-    private var isApplyingNativeResize = false
-  #endif
+  nonisolated(unsafe) public private(set) var nativeWindow: NativeAPI.Window?
+  nonisolated(unsafe) private var nativeListenerId: ListenerId?
+  private var isApplyingNativeResize = false
 
   open override var frame: CGRect {
     didSet {
-      #if !os(macOS)
-        guard !isApplyingNativeResize, frame.size != oldValue.size, frame.width > 0, frame.height > 0 else { return }
-        nativeWindow?.setContentSize(NativeAPI.Size(width: Double(frame.width), height: Double(frame.height)))
-      #endif
+      guard !isApplyingNativeResize, frame.size != oldValue.size, frame.width > 0, frame.height > 0 else { return }
+      nativeWindow?.setContentSize(NativeAPI.Size(width: Double(frame.width), height: Double(frame.height)))
     }
   }
 
@@ -356,40 +342,34 @@ open class UIWindow: UIView {
   }
 
   deinit {
-    #if !os(macOS)
-      if let id = nativeListenerId {
-        _ = nativeWindow?.removeListener(id)
-      }
-    #endif
+    if let id = nativeListenerId {
+      _ = nativeWindow?.removeListener(id)
+    }
   }
 
   private func createNativeWindowIfPossible(initialSize: CGSize) {
-    #if !os(macOS)
-      _ = NativeAPI.Application.shared.isRunning()
-      guard let nw = NativeAPI.Window.create() else { return }
-      self.nativeWindow = nw
-      self.ownedNativeView = nw.contentView
-      nw.contentView?.setLayout(.absolute)
-      let defaultTitle = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-        ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
-        ?? "CrossUIKit"
-      nw.setTitle(defaultTitle)
-      nw.setContentSize(NativeAPI.Size(width: Double(initialSize.width), height: Double(initialSize.height)))
-      syncWindowBackgroundToNative()
-      nativeListenerId = nw.addListener { [weak self] event in
-        MainActor.assumeIsolated {
-          self?.handleNativeWindowEvent(event)
-        }
+    _ = NativeAPI.Application.shared.isRunning()
+    guard let nw = NativeAPI.Window.create() else { return }
+    self.nativeWindow = nw
+    self.ownedNativeView = nw.contentView
+    nw.contentView?.setLayout(.absolute)
+    let defaultTitle = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
+      ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
+      ?? "CrossUIKit"
+    nw.setTitle(defaultTitle)
+    nw.setContentSize(NativeAPI.Size(width: Double(initialSize.width), height: Double(initialSize.height)))
+    syncWindowBackgroundToNative()
+    nativeListenerId = nw.addListener { [weak self] event in
+      MainActor.assumeIsolated {
+        self?.handleNativeWindowEvent(event)
       }
-    #endif
+    }
   }
 
   internal func syncWindowBackgroundToNative() {
-    #if !os(macOS)
-      guard let nw = nativeWindow else { return }
-      let c = (backgroundColor ?? .systemBackground).resolved(for: traitCollection)
-      nw.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
-    #endif
+    guard let nw = nativeWindow else { return }
+    let c = (backgroundColor ?? .systemBackground).resolved(for: traitCollection)
+    nw.setBackgroundColor(_crossNativeColor(r: c.r, g: c.g, b: c.b, a: c.a))
   }
 
   open override var backgroundColor: UIColor? {
@@ -399,13 +379,11 @@ open class UIWindow: UIView {
   open override var isHidden: Bool {
     didSet {
       guard isHidden != oldValue else { return }
-      #if !os(macOS)
-        if isHidden {
-          nativeWindow?.hide()
-        } else {
-          nativeWindow?.show()
-        }
-      #endif
+      if isHidden {
+        nativeWindow?.hide()
+      } else {
+        nativeWindow?.show()
+      }
       NotificationCenter.default.post(
         name: isHidden ? Self.didBecomeHiddenNotification : Self.didBecomeVisibleNotification,
         object: self
@@ -421,26 +399,22 @@ open class UIWindow: UIView {
       isKeyWindow = true
       becomeKey()
     }
-    #if !os(macOS)
-      nativeWindow?.focus()
-    #endif
+    nativeWindow?.focus()
   }
 
   open func makeKeyAndVisible() {
     isHidden = false
-    #if !os(macOS)
-      if let nw = nativeWindow {
-        nw.show()
-        let cs = nw.contentSize
-        if cs.width > 0 && cs.height > 0 {
-          isApplyingNativeResize = true
-          bounds.size = CGSize(width: CGFloat(cs.width), height: CGFloat(cs.height))
-          isApplyingNativeResize = false
-          rootViewController?.viewIfLoaded?.frame = bounds
-          layoutIfNeeded()
-        }
+    if let nw = nativeWindow {
+      nw.show()
+      let cs = nw.contentSize
+      if cs.width > 0 && cs.height > 0 {
+        isApplyingNativeResize = true
+        bounds.size = CGSize(width: CGFloat(cs.width), height: CGFloat(cs.height))
+        isApplyingNativeResize = false
+        rootViewController?.viewIfLoaded?.frame = bounds
+        layoutIfNeeded()
       }
-    #endif
+    }
     makeKey()
   }
 
@@ -478,32 +452,30 @@ open class UIWindow: UIView {
     }
   }
 
-  #if !os(macOS)
-    private func handleNativeWindowEvent(_ event: NativeAPI.WindowEvent) {
-      switch event {
-      case .focused:
-        if !isKeyWindow {
-          isKeyWindow = true
-          becomeKey()
-        }
-      case .blurred:
-        if isKeyWindow {
-          resignKey()
-        }
-      case .resized(_, let newSize):
-        let sz = CGSize(width: CGFloat(max(1, newSize.width)), height: CGFloat(max(1, newSize.height)))
-        if abs(bounds.width - sz.width) > 0.5 || abs(bounds.height - sz.height) > 0.5 {
-          isApplyingNativeResize = true
-          bounds.size = sz
-          isApplyingNativeResize = false
-          rootViewController?.viewIfLoaded?.frame = bounds
-          layoutIfNeeded()
-        }
-      default:
-        break
+  private func handleNativeWindowEvent(_ event: NativeAPI.WindowEvent) {
+    switch event {
+    case .focused:
+      if !isKeyWindow {
+        isKeyWindow = true
+        becomeKey()
       }
+    case .blurred:
+      if isKeyWindow {
+        resignKey()
+      }
+    case .resized(_, let newSize):
+      let sz = CGSize(width: CGFloat(max(1, newSize.width)), height: CGFloat(max(1, newSize.height)))
+      if abs(bounds.width - sz.width) > 0.5 || abs(bounds.height - sz.height) > 0.5 {
+        isApplyingNativeResize = true
+        bounds.size = sz
+        isApplyingNativeResize = false
+        rootViewController?.viewIfLoaded?.frame = bounds
+        layoutIfNeeded()
+      }
+    default:
+      break
     }
-  #endif
+  }
 }
 
 // MARK: - UIApplication & UIApplicationDelegate
@@ -786,10 +758,8 @@ open class UIApplication: UIResponder, @unchecked Sendable {
     let delegate = delegateType.init()
     app._installRetainedDelegate(delegate)
 
-    #if !os(macOS)
-      _ = NativeAPI.Application.shared.isRunning()
-      NativeAPI.Application.shared.installMainQueue()
-    #endif
+    _ = NativeAPI.Application.shared.isRunning()
+    NativeAPI.Application.shared.installMainQueue()
 
     let initialURLs = Self._parseLaunchOpenURLs(from: CommandLine.arguments.dropFirst())
     var launchOptions: [LaunchOptionsKey: Any] = [:]
@@ -832,39 +802,39 @@ open class UIApplication: UIResponder, @unchecked Sendable {
     delegate.applicationDidBecomeActive(app)
     NotificationCenter.default.post(name: Self.didBecomeActiveNotification, object: app)
 
-    #if !os(macOS)
-      if CommandLine.arguments.contains("--smoke") {
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-          NativeAPI.Application.shared.quit(0)
-        }
+    if CommandLine.arguments.contains("--smoke") {
+      DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+        NativeAPI.Application.shared.quit(0)
       }
+    }
 
+    #if os(Windows)
       var syncTickCounter = 0
-      let runLoopPump = NativeAPI.RunLoopTimer(milliseconds: 25) {
-        _ = RunLoop.main.limitDate(forMode: .default)
-        #if os(Windows)
-          syncTickCounter += 1
-          if syncTickCounter >= 40 {
-            syncTickCounter = 0
-            _ = UserDefaults.standard.synchronize()
-          }
-        #endif
-      }
-
-      if let primaryNativeWin = (windowScene.keyWindow ?? app.keyWindow ?? app.windows.first)?.nativeWindow {
-        CrossAppKit.NSApplication.shared._primarySceneWindow = primaryNativeWin
-        _ = NativeAPI.Application.shared.runWithWindow(primaryNativeWin)
-      } else {
-        _ = NativeAPI.Application.shared.run()
-      }
-
-      runLoopPump.invalidate()
-      app._notifyWillTerminate()
-      #if os(Windows)
-        _ = UserDefaults.standard.synchronize()
-      #endif
-      CrossAppKit.NSApplication.shared.releaseSingleInstanceLock()
     #endif
+    let runLoopPump = NativeAPI.RunLoopTimer(milliseconds: 25) {
+      _ = RunLoop.main.limitDate(forMode: .default)
+      #if os(Windows)
+        syncTickCounter += 1
+        if syncTickCounter >= 40 {
+          syncTickCounter = 0
+          _ = UserDefaults.standard.synchronize()
+        }
+      #endif
+    }
+
+    if let primaryNativeWin = (windowScene.keyWindow ?? app.keyWindow ?? app.windows.first)?.nativeWindow {
+      CrossAppKit.NSApplication.shared._primarySceneWindow = primaryNativeWin
+      _ = NativeAPI.Application.shared.runWithWindow(primaryNativeWin)
+    } else {
+      _ = NativeAPI.Application.shared.run()
+    }
+
+    runLoopPump.invalidate()
+    app._notifyWillTerminate()
+    #if os(Windows)
+      _ = UserDefaults.standard.synchronize()
+    #endif
+    CrossAppKit.NSApplication.shared.releaseSingleInstanceLock()
   }
 }
 
@@ -881,8 +851,6 @@ public func UIApplicationMain(
     cls.main()
     return 0
   }
-  #if !os(macOS)
-    _ = NativeAPI.Application.shared.run()
-  #endif
+  _ = NativeAPI.Application.shared.run()
   return 0
 }

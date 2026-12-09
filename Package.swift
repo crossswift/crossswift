@@ -50,16 +50,17 @@ let buildForHarmony = !buildForAndroid && ProcessInfo.processInfo.environment["C
 let buildForWeb = !buildForAndroid && !buildForHarmony && ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WEB"] == "1"
 let buildForDesktop = !buildForWeb && !buildForAndroid && !buildForHarmony
 let explicitNativeAPIPath = ProcessInfo.processInfo.environment["NATIVEAPI_SWIFT_PATH"]
-#if os(macOS)
-let buildDesktopNative = false
-#else
 let defaultNativeAPIManifest = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent()
   .deletingLastPathComponent()
   .appendingPathComponent("nativeapi/bindings/swift/Package.swift")
   .path
-let buildDesktopNative = buildForDesktop
+let hasNativeAPI = buildForDesktop
   && (explicitNativeAPIPath != nil || FileManager.default.fileExists(atPath: defaultNativeAPIManifest))
+#if os(macOS)
+let buildDesktopNative = false
+#else
+let buildDesktopNative = hasNativeAPI
 #endif
 
 var packageDependencies: [Package.Dependency] = []
@@ -67,16 +68,13 @@ if buildForWeb {
   packageDependencies = [
     .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", exact: "0.63.0")
   ]
-}
-#if !os(macOS)
-if buildDesktopNative {
+} else if hasNativeAPI {
   packageDependencies = [
     .package(
       name: "NativeAPI",
       path: explicitNativeAPIPath ?? "../nativeapi/bindings/swift")
   ]
 }
-#endif
 
 var targets: [Target] = [
   .macro(name: "SwiftUIRuntimeMacros"),
@@ -93,12 +91,10 @@ var products: [Product] = [
   .library(name: "SwiftUIRuntime", targets: ["SwiftUIRuntime"])
 ]
 
-var crossAppKitDependencies: [Target.Dependency] = []
-#if os(macOS)
-let buildCrossAppKit = buildForDesktop
-#else
-let buildCrossAppKit = buildDesktopNative
-#endif
+let buildCrossAppKit = hasNativeAPI
+var crossAppKitDependencies: [Target.Dependency] = hasNativeAPI
+  ? [.product(name: "NativeAPI", package: "NativeAPI")]
+  : []
 if buildCrossAppKit {
   products.append(.library(name: "CrossAppKit", targets: ["CrossAppKit"]))
   products.append(.library(name: "CrossUIKit", targets: ["CrossUIKit"]))
@@ -258,7 +254,6 @@ if buildForWeb {
 
 #if !os(macOS)
 if buildDesktopNative {
-  crossAppKitDependencies.append(.product(name: "NativeAPI", package: "NativeAPI"))
   crossAppKitDependencies.append("CrossFoundation")
   crossAppKitDependencies.append("CoreGraphics")
   crossAppKitDependencies.append("UniformTypeIdentifiers")
