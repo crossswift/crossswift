@@ -833,6 +833,18 @@ open class NSWindow: NSResponder {
   }
 
   private func currentFrameInsets() -> (left: CGFloat, top: CGFloat, right: CGFloat, bottom: CGFloat) {
+    guard styleMask.contains(.titled) else { return (0, 0, 0, 0) }
+    if let nw = nativeWindow {
+      let insets = nw.frameInsets
+      if insets.left > 0 || insets.top > 0 || insets.right > 0 || insets.bottom > 0 {
+        return (
+          left: CGFloat(insets.left),
+          top: CGFloat(insets.top),
+          right: CGFloat(insets.right),
+          bottom: CGFloat(insets.bottom)
+        )
+      }
+    }
     #if os(Windows)
       let scale = CGFloat(snappedWindowScale())
       return Self._frameInsets(
@@ -841,7 +853,7 @@ open class NSWindow: NSResponder {
         dpiScale: scale
       )
     #else
-      guard styleMask.contains(.titled), let nw = nativeWindow else { return (0, 0, 0, 0) }
+      guard let nw = nativeWindow else { return (0, 0, 0, 0) }
       let b = nw.bounds
       let cs = nw.contentSize
       guard b.width > 0 && b.height > 0 && cs.width > 0 && cs.height > 0 else { return (0, 0, 0, 0) }
@@ -1041,7 +1053,6 @@ open class NSWindow: NSResponder {
     #if os(Windows)
       if let hwnd = nw.nativeObject {
         cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
-        cak_window_set_tool_style(hwnd, hideFromTaskbar ? 1 : 0, isNonActivating ? 1 : 0)
       }
       if isFrameless && isTransparent {
         applyWindowsBackdrop(.none)
@@ -1070,16 +1081,27 @@ open class NSWindow: NSResponder {
   }
 
   public func applyWindowsBackdrop(_ kind: WindowsBackdropKind) {
+    guard let nw = nativeWindow else { return }
+    let effectiveKind: WindowsBackdropKind
     #if os(Windows)
-      guard let hwnd = nativeWindow?.nativeObject else { return }
       // Never apply a whole-HWND DWM backdrop (Mica/Acrylic) to a transparent frameless
       // panel: it paints an opaque gray rectangle across the transparent shadow bleed and
       // outside clipped capsule/rounded shapes. Per-view glass is drawn inside WinUI.
-      let effectiveKind: WindowsBackdropKind =
-        (usesTransparentNativeEnvelope && kind != .none) ? .none : kind
-      let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      cak_window_set_backdrop(hwnd, Int32(effectiveKind.rawValue), isDark ? 1 : 0)
+      effectiveKind = (usesTransparentNativeEnvelope && kind != .none) ? .none : kind
+    #else
+      effectiveKind = kind
     #endif
+    let effect: NativeAPI.VisualEffect
+    switch effectiveKind {
+    case .none: effect = .none
+    case .mica: effect = .mica
+    case .acrylic: effect = .acrylic
+    case .micaAlt: effect = .micaAlt
+    }
+    _ = nw.setVisualEffect(effect)
+    if effectiveKind == .none {
+      _ = nw.setCornerPreference(.doNotRound)
+    }
   }
 
   @MainActor internal static var _suppressResignKeyCount: Int = 0
@@ -1488,9 +1510,7 @@ open class NSWindow: NSResponder {
         #if os(Windows)
           if let hwnd = nativeWindow?.nativeObject {
             let isFrameless = !styleMask.contains(.titled)
-            let hideFromTaskbar = isFrameless || styleMask.contains(.nonactivatingPanel)
             cak_window_apply_frameless(hwnd, isFrameless ? 1 : 0)
-            cak_window_set_tool_style(hwnd, hideFromTaskbar ? 1 : 0, 0)
           }
         #endif
       }
@@ -1687,19 +1707,11 @@ open class NSWindow: NSResponder {
 
   open func miniaturize(_ sender: Any?) {
     isMiniaturized = true
-    #if os(Windows)
-      if let hwnd = nativeWindow?.nativeObject {
-        _ = cak_control_window(UInt64(UInt(bitPattern: hwnd)), 1)
-      }
-    #endif
+    nativeWindow?.minimize()
   }
 
   open func zoom(_ sender: Any?) {
-    #if os(Windows)
-      if let hwnd = nativeWindow?.nativeObject {
-        _ = cak_control_window(UInt64(UInt(bitPattern: hwnd)), 2)
-      }
-    #endif
+    nativeWindow?.maximize()
   }
 
   open func becomeKey() {

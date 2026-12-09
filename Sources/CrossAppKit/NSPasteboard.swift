@@ -198,9 +198,9 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
       if isSystemGeneral {
         if dataType == .fileURL {
           if let url = URL(string: string), url.isFileURL {
-            return writeSystemFiles([url.path], clearFirst: false)
+            return writeSystemFiles([url.path])
           }
-          return writeSystemFiles([string], clearFirst: false)
+          return writeSystemFiles([string])
         }
         if dataType == .string || dataType == .URL || dataType == .html {
           return cak_clipboard_add_text(string) != 0
@@ -275,7 +275,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
         }
         if dataType == .fileURL {
           guard let url = Self.decodeFileURL(from: data) else { return false }
-          return writeSystemFiles([url.path], clearFirst: false)
+          return writeSystemFiles([url.path])
         }
         if dataType == .string || dataType == .URL {
           guard let str = String(data: data, encoding: .utf8) else { return false }
@@ -365,7 +365,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
         _ = clearContents()
         var wroteAny = false
         if !urls.isEmpty {
-          if writeSystemFiles(urls.map(\.path), clearFirst: false) { wroteAny = true }
+          if writeSystemFiles(urls.map(\.path)) { wroteAny = true }
         }
         if let firstImg = images.first, let data = firstImg.imageData {
           if setData(data, forType: .png) { wroteAny = true }
@@ -576,17 +576,13 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   #endif
 
   #if os(Windows)
-    private func writeSystemFiles(_ paths: [String], clearFirst: Bool) -> Bool {
+    private func writeSystemFiles(_ paths: [String]) -> Bool {
       guard !paths.isEmpty else { return false }
       let cStrings = paths.map { _strdup($0) }
       defer { for p in cStrings { free(p) } }
       let ptrs: [UnsafePointer<CChar>?] = cStrings.map { UnsafePointer($0) }
       return ptrs.withUnsafeBufferPointer { buf in
-        if clearFirst {
-          return cak_clipboard_set_files(buf.baseAddress, Int32(buf.count)) != 0
-        } else {
-          return cak_clipboard_add_files(buf.baseAddress, Int32(buf.count)) != 0
-        }
+        cak_clipboard_add_files(buf.baseAddress, Int32(buf.count)) != 0
       }
     }
 

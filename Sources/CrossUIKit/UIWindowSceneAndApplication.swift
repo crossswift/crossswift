@@ -1,9 +1,6 @@
 import CrossAppKit
 import Foundation
 import NativeAPI
-#if os(Windows)
-  import CAppKitWindows
-#endif
 
 // MARK: - UIScene, UIWindowScene & Scene Lifecycle
 
@@ -625,7 +622,7 @@ open class UIApplication: UIResponder, @unchecked Sendable {
 
   private override init() {
     #if os(Windows)
-      cak_enable_per_monitor_dpi()
+      _ = NativeAPI.Application.shared.isRunning()
     #endif
     super.init()
   }

@@ -8,15 +8,12 @@ extern "C" {
 
 void cak_free(void *ptr);
 
-// Clipboard (write/read payload helpers; sequence/clear/probing/concealed use NativeAPI.Clipboard)
+// Clipboard (additive format writes & sync payload reads; sequence/clear/probing/concealed use NativeAPI.Clipboard)
 char *cak_clipboard_get_text(void);
-int cak_clipboard_set_text(const char *utf8_text);
 int cak_clipboard_add_text(const char *utf8_text);
 char *cak_clipboard_get_files_newline(void);
-int cak_clipboard_set_files(const char *const *utf8_paths, int count);
 int cak_clipboard_add_files(const char *const *utf8_paths, int count);
 uint8_t *cak_clipboard_get_png(size_t *out_len);
-int cak_clipboard_set_png(const uint8_t *png_data, size_t len);
 int cak_clipboard_add_png(const uint8_t *png_data, size_t len);
 int cak_clipboard_add_custom(const char *utf8_format, const uint8_t *data, size_t len);
 uint8_t *cak_clipboard_get_custom(const char *utf8_format, size_t *out_len);
@@ -34,7 +31,6 @@ int cak_hide_pid(uint32_t pid);
 int cak_terminate_pid(uint32_t pid, int force);
 uint32_t *cak_enum_gui_pids(int *out_count);
 uint8_t *cak_file_icon_png(const char *utf8_path, int size_px, size_t *out_len);
-uint8_t *cak_shell_thumbnail_png(const char *utf8_path, int max_px, int *out_w, int *out_h, size_t *out_len);
 // mode_flags bitmask: bit 0 (1) = allow icon, bit 1 (2) = allow thumbnail.
 // Returns NULL if the path does not exist or no permitted representation is available.
 // out_is_icon receives 1 when an icon fallback/representation was produced, 0 for a thumbnail.
@@ -48,20 +44,10 @@ uint8_t *cak_shell_thumbnail_png_ex(
     int *out_is_icon,
     size_t *out_len
 );
-int cak_resolve_lnk(
-    const char *utf8_lnk_path,
-    char *target_buf, int target_cap,
-    char *args_buf, int args_cap,
-    char *icon_buf, int icon_cap,
-    int *out_icon_index,
-    char *desc_buf, int desc_cap
-);
-char *cak_known_start_menu_dirs_newline(void);
 
 // Graphics, Font & Theme
 int cak_image_dimensions(const uint8_t *data, size_t len, int *out_w, int *out_h);
 int cak_image_file_dimensions(const char *utf8_path, int *out_w, int *out_h);
-uint8_t *cak_image_resize_png(const uint8_t *data, size_t len, int max_px, size_t *out_len);
 uint8_t *cak_image_resize_png_dims(const uint8_t *data, size_t len, int max_px, int *out_w, int *out_h, size_t *out_len);
 void cak_font_metrics(
     const char *family,
@@ -73,11 +59,8 @@ void cak_font_metrics(
     double *out_x_height,
     double *out_leading
 );
-void cak_enable_per_monitor_dpi(void);
 
 // Window & FieldEditor & Cursor & Synthetic Input
-void cak_window_set_backdrop(void *hwnd, int backdrop_kind, int is_dark);
-void cak_window_set_tool_style(void *hwnd, int hide_from_taskbar, int non_activating);
 void cak_window_apply_frameless(void *hwnd, int is_frameless);
 void cak_window_set_click_through(void *hwnd, int click_through);
 void cak_window_frame_insets(
@@ -104,9 +87,6 @@ int cak_translate_vk_to_utf8(
     int out_cap,
     int *out_is_dead
 );
-uint32_t cak_map_vk_to_scancode(uint32_t vk, uint64_t hkl);
-uint32_t cak_map_scancode_to_vk(uint32_t scan_code, uint64_t hkl);
-uint64_t cak_current_keyboard_layout(void);
 void cak_set_cursor(int cursor_kind);
 void *cak_focused_hwnd(void);
 int cak_is_edit_hwnd(void *hwnd);
@@ -163,11 +143,6 @@ int cak_aes_crypt(
     const uint8_t *data, size_t data_len,
     uint8_t *out_buf, size_t out_cap,
     size_t *out_written
-);
-int cak_hmac_sha256(
-    const uint8_t *key, size_t key_len,
-    const uint8_t *data, size_t data_len,
-    uint8_t out_mac[32]
 );
 int cak_aes_gcm_decrypt(
     const uint8_t *key, size_t key_len,

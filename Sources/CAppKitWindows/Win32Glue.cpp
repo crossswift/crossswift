@@ -296,11 +296,10 @@ char *cak_clipboard_get_text(void) {
   return result;
 }
 
-static int WriteClipboardTextImpl(const char *utf8_text, bool clear_first) {
+int cak_clipboard_add_text(const char *utf8_text) {
   if (!utf8_text) return 0;
   std::wstring wide = ToWide(utf8_text);
   if (!OpenClipboardRetry()) return 0;
-  if (clear_first) EmptyClipboard();
   size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
   HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE, bytes);
   int ok = 0;
@@ -320,14 +319,6 @@ static int WriteClipboardTextImpl(const char *utf8_text, bool clear_first) {
   }
   CloseClipboard();
   return ok;
-}
-
-int cak_clipboard_set_text(const char *utf8_text) {
-  return WriteClipboardTextImpl(utf8_text, true);
-}
-
-int cak_clipboard_add_text(const char *utf8_text) {
-  return WriteClipboardTextImpl(utf8_text, false);
 }
 
 char *cak_clipboard_get_files_newline(void) {
@@ -352,7 +343,7 @@ char *cak_clipboard_get_files_newline(void) {
   return joined.empty() ? nullptr : DupString(joined);
 }
 
-static int WriteClipboardFilesImpl(const char *const *utf8_paths, int count, bool clear_first) {
+int cak_clipboard_add_files(const char *const *utf8_paths, int count) {
   if (!utf8_paths || count <= 0) return 0;
   std::vector<wchar_t> multi;
   for (int i = 0; i < count; ++i) {
@@ -371,7 +362,6 @@ static int WriteClipboardFilesImpl(const char *const *utf8_paths, int count, boo
   multi.push_back(L'\0');
   size_t total = sizeof(DROPFILES) + multi.size() * sizeof(wchar_t);
   if (!OpenClipboardRetry()) return 0;
-  if (clear_first) EmptyClipboard();
   HGLOBAL hMem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total);
   int ok = 0;
   if (hMem) {
@@ -389,14 +379,6 @@ static int WriteClipboardFilesImpl(const char *const *utf8_paths, int count, boo
   }
   CloseClipboard();
   return ok;
-}
-
-int cak_clipboard_set_files(const char *const *utf8_paths, int count) {
-  return WriteClipboardFilesImpl(utf8_paths, count, true);
-}
-
-int cak_clipboard_add_files(const char *const *utf8_paths, int count) {
-  return WriteClipboardFilesImpl(utf8_paths, count, false);
 }
 
 static Gdiplus::Bitmap *BitmapFromHBitmapPreservingAlpha(HBITMAP hbmp) {
@@ -525,14 +507,13 @@ uint8_t *cak_clipboard_get_png(size_t *out_len) {
   return result;
 }
 
-static int WriteClipboardPngImpl(const uint8_t *png_data, size_t len, bool clear_first) {
+int cak_clipboard_add_png(const uint8_t *png_data, size_t len) {
   Gdiplus::Bitmap *bmp = DecodeBitmapFromMemory(png_data, len);
   if (!bmp) return 0;
   if (!OpenClipboardRetry()) {
     delete bmp;
     return 0;
   }
-  if (clear_first) EmptyClipboard();
   int ok = 0;
   UINT png_fmt = RegisterClipboardFormatW(L"PNG");
   HGLOBAL hPng = GlobalAlloc(GMEM_MOVEABLE, len);
@@ -585,14 +566,6 @@ static int WriteClipboardPngImpl(const uint8_t *png_data, size_t len, bool clear
   CloseClipboard();
   delete bmp;
   return ok;
-}
-
-int cak_clipboard_set_png(const uint8_t *png_data, size_t len) {
-  return WriteClipboardPngImpl(png_data, len, true);
-}
-
-int cak_clipboard_add_png(const uint8_t *png_data, size_t len) {
-  return WriteClipboardPngImpl(png_data, len, false);
 }
 
 int cak_clipboard_add_custom(const char *utf8_format, const uint8_t *data, size_t len) {
@@ -1211,82 +1184,6 @@ uint8_t *cak_shell_thumbnail_png_ex(
   return png;
 }
 
-uint8_t *cak_shell_thumbnail_png(const char *utf8_path, int max_px, int *out_w, int *out_h, size_t *out_len) {
-  return cak_shell_thumbnail_png_ex(utf8_path, max_px, max_px, 3u, out_w, out_h, nullptr, out_len);
-}
-
-int cak_resolve_lnk(
-    const char *utf8_lnk_path,
-    char *target_buf, int target_cap,
-    char *args_buf, int args_cap,
-    char *icon_buf, int icon_cap,
-    int *out_icon_index,
-    char *desc_buf, int desc_cap
-) {
-  if (target_buf && target_cap > 0) target_buf[0] = '\0';
-  if (args_buf && args_cap > 0) args_buf[0] = '\0';
-  if (icon_buf && icon_cap > 0) icon_buf[0] = '\0';
-  if (desc_buf && desc_cap > 0) desc_buf[0] = '\0';
-  if (out_icon_index) *out_icon_index = 0;
-
-  std::wstring wpath = ToWide(utf8_lnk_path);
-  if (wpath.empty()) return 0;
-
-  int ok = 0;
-  RunInSTA([&]() {
-    IShellLinkW *psl = nullptr;
-    HRESULT hr = CoCreateInstance(CLSID_ShellLink, nullptr, CLSCTX_INPROC_SERVER, IID_IShellLinkW, reinterpret_cast<void **>(&psl));
-    if (FAILED(hr) || !psl) return;
-    IPersistFile *ppf = nullptr;
-    if (SUCCEEDED(psl->QueryInterface(IID_IPersistFile, reinterpret_cast<void **>(&ppf))) && ppf) {
-      if (SUCCEEDED(ppf->Load(wpath.c_str(), STGM_READ))) {
-        wchar_t target[MAX_PATH * 2] = {};
-        if (SUCCEEDED(psl->GetPath(target, MAX_PATH * 2, nullptr, SLGP_RAWPATH))) {
-          wchar_t expanded[MAX_PATH * 2] = {};
-          if (ExpandEnvironmentStringsW(target, expanded, MAX_PATH * 2) > 0) {
-            CopyToBuf(ToUtf8(expanded), target_buf, target_cap);
-          } else {
-            CopyToBuf(ToUtf8(target), target_buf, target_cap);
-          }
-        }
-        wchar_t args[1024] = {};
-        if (SUCCEEDED(psl->GetArguments(args, 1024))) CopyToBuf(ToUtf8(args), args_buf, args_cap);
-        wchar_t icon[MAX_PATH * 2] = {};
-        int icon_idx = 0;
-        if (SUCCEEDED(psl->GetIconLocation(icon, MAX_PATH * 2, &icon_idx))) {
-          wchar_t expanded[MAX_PATH * 2] = {};
-          if (icon[0] && ExpandEnvironmentStringsW(icon, expanded, MAX_PATH * 2) > 0) {
-            CopyToBuf(ToUtf8(expanded), icon_buf, icon_cap);
-          } else {
-            CopyToBuf(ToUtf8(icon), icon_buf, icon_cap);
-          }
-          if (out_icon_index) *out_icon_index = icon_idx;
-        }
-        wchar_t desc[1024] = {};
-        if (SUCCEEDED(psl->GetDescription(desc, 1024))) CopyToBuf(ToUtf8(desc), desc_buf, desc_cap);
-        ok = 1;
-      }
-      ppf->Release();
-    }
-    psl->Release();
-  });
-  return ok;
-}
-
-char *cak_known_start_menu_dirs_newline(void) {
-  std::string joined;
-  const KNOWNFOLDERID ids[] = {FOLDERID_CommonPrograms, FOLDERID_Programs};
-  for (const auto &fid : ids) {
-    PWSTR p = nullptr;
-    if (SUCCEEDED(SHGetKnownFolderPath(fid, 0, nullptr, &p)) && p) {
-      if (!joined.empty()) joined.push_back('\n');
-      joined += ToUtf8(p);
-      CoTaskMemFree(p);
-    }
-  }
-  return joined.empty() ? nullptr : DupString(joined);
-}
-
 int cak_image_dimensions(const uint8_t *data, size_t len, int *out_w, int *out_h) {
   Gdiplus::Bitmap *bmp = DecodeBitmapFromMemory(data, len);
   if (!bmp) return 0;
@@ -1350,10 +1247,6 @@ uint8_t *cak_image_resize_png_dims(const uint8_t *data, size_t len, int max_px, 
   return png;
 }
 
-uint8_t *cak_image_resize_png(const uint8_t *data, size_t len, int max_px, size_t *out_len) {
-  return cak_image_resize_png_dims(data, len, max_px, nullptr, nullptr, out_len);
-}
-
 void cak_font_metrics(
     const char *family,
     double size,
@@ -1379,35 +1272,6 @@ void cak_font_metrics(
   if (out_cap_height) *out_cap_height = size * 0.70;
   if (out_x_height) *out_x_height = size * 0.50;
   if (out_leading) *out_leading = std::max(0.0, line - (asc - desc));
-}
-
-void cak_enable_per_monitor_dpi(void) {
-  SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-}
-
-void cak_window_set_backdrop(void *hwnd_ptr, int backdrop_kind, int is_dark) {
-  HWND hwnd = static_cast<HWND>(hwnd_ptr);
-  if (!hwnd) return;
-  BOOL dark = is_dark ? TRUE : FALSE;
-  DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof(dark));
-  int backdrop = backdrop_kind; // 1=None, 2=Mica, 3=Acrylic, 4=Tabbed
-  DwmSetWindowAttribute(hwnd, 38 /* DWMWA_SYSTEMBACKDROP_TYPE */, &backdrop, sizeof(backdrop));
-  if (backdrop_kind == 1) {
-    COLORREF none_border = 0xFFFFFFFEu; // DWMWA_COLOR_NONE
-    DwmSetWindowAttribute(hwnd, 34 /* DWMWA_BORDER_COLOR */, &none_border, sizeof(none_border));
-    int dont_round = 1; // DWMWCP_DONOTROUND
-    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &dont_round, sizeof(dont_round));
-  }
-}
-
-void cak_window_set_tool_style(void *hwnd_ptr, int hide_from_taskbar, int non_activating) {
-  HWND hwnd = static_cast<HWND>(hwnd_ptr);
-  if (!hwnd) return;
-  LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-  if (hide_from_taskbar) ex = (ex | WS_EX_TOOLWINDOW) & ~WS_EX_APPWINDOW;
-  if (non_activating) ex |= WS_EX_NOACTIVATE;
-  else ex &= ~WS_EX_NOACTIVATE;
-  SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex);
 }
 
 static LRESULT CALLBACK FramelessSubclassProc(
@@ -1579,24 +1443,6 @@ uint32_t cak_modifier_flags(void) {
   if ((GetAsyncKeyState(VK_LWIN) | GetAsyncKeyState(VK_RWIN)) & 0x8000) flags |= (1u << 20); // .command
   if (GetKeyState(VK_CAPITAL) & 0x0001) flags |= (1u << 16);      // .capsLock
   return flags;
-}
-
-uint64_t cak_current_keyboard_layout(void) {
-  return static_cast<uint64_t>(reinterpret_cast<uintptr_t>(GetKeyboardLayout(0)));
-}
-
-uint32_t cak_map_vk_to_scancode(uint32_t vk, uint64_t hkl) {
-  HKL layout = hkl != 0 ? reinterpret_cast<HKL>(static_cast<uintptr_t>(hkl)) : GetKeyboardLayout(0);
-  UINT sc = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC_EX, layout);
-  if (sc == 0) sc = MapVirtualKeyExW(vk, MAPVK_VK_TO_VSC, layout);
-  return static_cast<uint32_t>(sc);
-}
-
-uint32_t cak_map_scancode_to_vk(uint32_t scan_code, uint64_t hkl) {
-  HKL layout = hkl != 0 ? reinterpret_cast<HKL>(static_cast<uintptr_t>(hkl)) : GetKeyboardLayout(0);
-  UINT vk = MapVirtualKeyExW(scan_code, MAPVK_VSC_TO_VK_EX, layout);
-  if (vk == 0) vk = MapVirtualKeyExW(scan_code, MAPVK_VSC_TO_VK, layout);
-  return static_cast<uint32_t>(vk);
 }
 
 int cak_translate_vk_to_utf8(
@@ -2117,14 +1963,6 @@ int cak_aes_crypt(
   }
   BCryptCloseAlgorithmProvider(hAlg, 0);
   return ok;
-}
-
-int cak_hmac_sha256(
-    const uint8_t *key, size_t key_len,
-    const uint8_t *data, size_t data_len,
-    uint8_t out_mac[32]
-) {
-  return HashBCrypt(BCRYPT_SHA256_ALGORITHM, key, key_len, data, data_len, out_mac, 32);
 }
 
 int cak_aes_gcm_decrypt(

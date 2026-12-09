@@ -124,7 +124,7 @@ open class NSApplication: NSResponder, @unchecked Sendable {
 
   private override init() {
     #if os(Windows)
-      cak_enable_per_monitor_dpi()
+      _ = NativeAPI.Application.shared.isRunning()
       _cgPostToPidHook = { pid, sendAction in
         guard pid > 0 else { return false }
         MainActor.assumeIsolated {
