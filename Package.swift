@@ -150,10 +150,10 @@ if buildDesktopNative {
         .product(name: "NativeAPI", package: "NativeAPI"),
       ]))
 }
-let drawingDependencies: [Target.Dependency] = ["CSwiftUIWinUI", "CAppKitWindows"]
+let nativeHostDependencies: [Target.Dependency] = ["CSwiftUIWinUI", "CAppKitWindows"]
 #elseif !os(macOS)
 #if os(Linux)
-let drawingDependencies: [Target.Dependency] = ["CSwiftUIGTK4"]
+let nativeHostDependencies: [Target.Dependency] = ["CSwiftUIGTK4"]
 if buildDesktopNative {
   targets.append(
     .target(
@@ -184,7 +184,7 @@ if buildDesktopNative {
   )
 }
 #else
-let drawingDependencies: [Target.Dependency] = []
+let nativeHostDependencies: [Target.Dependency] = []
 #endif
 #endif
 
@@ -284,7 +284,7 @@ if buildDesktopNative {
     .product(name: "NativeAPI", package: "NativeAPI"),
     "CrossAppKit",
     "CrossUIKit",
-  ] + drawingDependencies
+  ] + nativeHostDependencies
 
   let desktopTargets: [Target] = [
     .target(name: "CrossFoundation", dependencies: crossFoundationDeps),

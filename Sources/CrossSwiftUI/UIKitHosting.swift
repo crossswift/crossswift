@@ -856,28 +856,27 @@ open class _UIHostingView<Content: SwiftUIRuntime.View>: UIView {
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       guard nativeRenderer == nil, let win = window, let nativeWin = win.nativeWindow else { return }
     #endif
-    let targetView: NativeAPI.View
     let isWindowRootHost = (win.rootViewController?.viewIfLoaded === self)
       || (superview === win && win.subviews.count == 1)
-    if isWindowRootHost, let cv = nativeWin.contentView {
-      self.ownedNativeView = cv
-      targetView = cv
-    } else if let subNV = ensureNativeView() {
-      if let parentNV = superview?.ownedNativeView ?? nativeWin.contentView {
-        if subNV.parent?.nativeHandle != parentNV.nativeHandle {
-          parentNV.addSubview(subNV)
-        }
-      }
-      targetView = subNV
-    } else {
-      return
-    }
-
     let initialSize = bounds.width > 0 && bounds.height > 0 ? bounds.size : win.bounds.size
     let w = Double(max(1, initialSize.width))
     let h = Double(max(1, initialSize.height))
 
     #if os(Windows)
+      let targetView: NativeAPI.View
+      if isWindowRootHost, let cv = nativeWin.contentView {
+        self.ownedNativeView = cv
+        targetView = cv
+      } else if let subNV = ensureNativeView() {
+        if let parentNV = superview?.ownedNativeView ?? nativeWin.contentView {
+          if subNV.parent?.nativeHandle != parentNV.nativeHandle {
+            parentNV.addSubview(subNV)
+          }
+        }
+        targetView = subNV
+      } else {
+        return
+      }
       WinUIBackend.prepareApplication()
       guard let createdWinUI = WinUIBackend(
         view: targetView,

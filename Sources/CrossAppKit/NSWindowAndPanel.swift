@@ -764,10 +764,8 @@ open class NSWindow: NSResponder {
 
   /// Hook invoked whenever `contentView` is assigned or resized so `NSHostingView` attaches cleanly.
   public var onContentViewChanged: ((NSView?) -> Void)?
-  /// Hook invoked when the window orders to the front (used by surface-hosted backends like HarmonyOS and GTK 4).
+  /// Hook invoked when the window orders to the front (used to sync hosted surface appearance/content).
   public var onDidOrderFront: (() -> Void)?
-  /// Hook invoked when the window orders out (used by externally-hosted surfaces such as GTK 4).
-  public var onDidOrderOut: (() -> Void)?
   #if CROSS_SWIFTUI_HARMONY
     internal var _harmonyAssignedSurfaceId: Int?
     public var harmonySurfaceId: Int {
@@ -1703,7 +1701,6 @@ open class NSWindow: NSResponder {
     #elseif !os(macOS)
       nativeWindow?.hide()
     #endif
-    onDidOrderOut?()
     if let target = restoreTarget {
       target.makeKey()
     }

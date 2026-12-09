@@ -320,7 +320,7 @@ enum NativeNodeCoalescer {
   }
 
   /// Converts cumulative opacities produced by `resolveEnvironment` (which
-  /// pre-multiplies `inheritedOpacity` for the legacy flat draw-list renderer)
+  /// pre-multiplies `inheritedOpacity` for flat `Renderer` backends)
   /// into local per-node opacities for native scene graphs (WinUI 3 / GTK 4),
   /// where parent and child `Opacity` properties composite multiplicatively.
   @discardableResult

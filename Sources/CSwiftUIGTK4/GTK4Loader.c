@@ -17,19 +17,11 @@ typedef const char *(*fn_gtk4_last_error)(void);
 typedef void *(*fn_gtk4_host_create)(
     void *, const char *, int32_t, int32_t, int32_t, const SuiGTK4Callbacks *, void *);
 typedef void (*fn_gtk4_host_destroy)(void *);
-typedef void (*fn_gtk4_host_set_title)(void *, const char *);
 typedef void (*fn_gtk4_host_resize)(void *, int32_t, int32_t);
 typedef void (*fn_gtk4_host_show)(void *);
-typedef void (*fn_gtk4_host_hide)(void *);
 typedef void (*fn_gtk4_host_set_root)(void *, uint32_t);
 typedef void (*fn_gtk4_host_set_theme)(void *, int32_t);
 typedef void (*fn_gtk4_host_set_background)(void *, int32_t, uint32_t);
-typedef void (*fn_gtk4_host_set_frameless)(void *, int32_t);
-typedef void (*fn_gtk4_host_set_min_size)(void *, int32_t, int32_t);
-typedef void (*fn_gtk4_host_minimize)(void *);
-typedef void (*fn_gtk4_host_set_maximized)(void *, int32_t);
-typedef void (*fn_gtk4_host_close)(void *);
-typedef void (*fn_gtk4_host_start_dragging)(void *);
 typedef void (*fn_gtk4_node_create)(void *, uint32_t, uint8_t);
 typedef void (*fn_gtk4_node_remove)(void *, uint32_t);
 typedef void (*fn_gtk4_node_insert)(void *, uint32_t, uint32_t, int32_t);
@@ -51,19 +43,11 @@ static fn_gtk4_shutdown p_shutdown = NULL;
 static fn_gtk4_last_error p_last_error = NULL;
 static fn_gtk4_host_create p_host_create = NULL;
 static fn_gtk4_host_destroy p_host_destroy = NULL;
-static fn_gtk4_host_set_title p_host_set_title = NULL;
 static fn_gtk4_host_resize p_host_resize = NULL;
 static fn_gtk4_host_show p_host_show = NULL;
-static fn_gtk4_host_hide p_host_hide = NULL;
 static fn_gtk4_host_set_root p_host_set_root = NULL;
 static fn_gtk4_host_set_theme p_host_set_theme = NULL;
 static fn_gtk4_host_set_background p_host_set_background = NULL;
-static fn_gtk4_host_set_frameless p_host_set_frameless = NULL;
-static fn_gtk4_host_set_min_size p_host_set_min_size = NULL;
-static fn_gtk4_host_minimize p_host_minimize = NULL;
-static fn_gtk4_host_set_maximized p_host_set_maximized = NULL;
-static fn_gtk4_host_close p_host_close = NULL;
-static fn_gtk4_host_start_dragging p_host_start_dragging = NULL;
 static fn_gtk4_node_create p_node_create = NULL;
 static fn_gtk4_node_remove p_node_remove = NULL;
 static fn_gtk4_node_insert p_node_insert = NULL;
@@ -161,19 +145,11 @@ static int load_library(const char *path) {
   LOAD_SYM(p_last_error, "gtk4_impl_last_error", fn_gtk4_last_error);
   LOAD_SYM(p_host_create, "gtk4_impl_host_create", fn_gtk4_host_create);
   LOAD_SYM(p_host_destroy, "gtk4_impl_host_destroy", fn_gtk4_host_destroy);
-  LOAD_SYM(p_host_set_title, "gtk4_impl_host_set_title", fn_gtk4_host_set_title);
   LOAD_SYM(p_host_resize, "gtk4_impl_host_resize", fn_gtk4_host_resize);
   LOAD_SYM(p_host_show, "gtk4_impl_host_show", fn_gtk4_host_show);
-  LOAD_SYM(p_host_hide, "gtk4_impl_host_hide", fn_gtk4_host_hide);
   LOAD_SYM(p_host_set_root, "gtk4_impl_host_set_root", fn_gtk4_host_set_root);
   LOAD_SYM(p_host_set_theme, "gtk4_impl_host_set_theme", fn_gtk4_host_set_theme);
   LOAD_SYM(p_host_set_background, "gtk4_impl_host_set_background", fn_gtk4_host_set_background);
-  LOAD_SYM(p_host_set_frameless, "gtk4_impl_host_set_frameless", fn_gtk4_host_set_frameless);
-  LOAD_SYM(p_host_set_min_size, "gtk4_impl_host_set_min_size", fn_gtk4_host_set_min_size);
-  LOAD_SYM(p_host_minimize, "gtk4_impl_host_minimize", fn_gtk4_host_minimize);
-  LOAD_SYM(p_host_set_maximized, "gtk4_impl_host_set_maximized", fn_gtk4_host_set_maximized);
-  LOAD_SYM(p_host_close, "gtk4_impl_host_close", fn_gtk4_host_close);
-  LOAD_SYM(p_host_start_dragging, "gtk4_impl_host_start_dragging", fn_gtk4_host_start_dragging);
   LOAD_SYM(p_node_create, "gtk4_impl_node_create", fn_gtk4_node_create);
   LOAD_SYM(p_node_remove, "gtk4_impl_node_remove", fn_gtk4_node_remove);
   LOAD_SYM(p_node_insert, "gtk4_impl_node_insert", fn_gtk4_node_insert);
@@ -261,11 +237,6 @@ void sui_gtk4_host_destroy(SuiGTK4Host *host) {
   free(host);
 }
 
-void sui_gtk4_host_set_title(SuiGTK4Host *host, const char *title) {
-  if (!host || !host->impl) return;
-  p_host_set_title(host->impl, title);
-}
-
 void sui_gtk4_host_resize(SuiGTK4Host *host, int32_t width_px, int32_t height_px) {
   if (!host || !host->impl) return;
   p_host_resize(host->impl, width_px, height_px);
@@ -274,11 +245,6 @@ void sui_gtk4_host_resize(SuiGTK4Host *host, int32_t width_px, int32_t height_px
 void sui_gtk4_host_show(SuiGTK4Host *host) {
   if (!host || !host->impl) return;
   p_host_show(host->impl);
-}
-
-void sui_gtk4_host_hide(SuiGTK4Host *host) {
-  if (!host || !host->impl) return;
-  p_host_hide(host->impl);
 }
 
 void sui_gtk4_host_set_root(SuiGTK4Host *host, uint32_t root_node_id) {
@@ -294,36 +260,6 @@ void sui_gtk4_host_set_theme(SuiGTK4Host *host, int32_t is_dark) {
 void sui_gtk4_host_set_background(SuiGTK4Host *host, int32_t has_bg, uint32_t argb) {
   if (!host || !host->impl) return;
   p_host_set_background(host->impl, has_bg, argb);
-}
-
-void sui_gtk4_host_set_frameless(SuiGTK4Host *host, int32_t frameless) {
-  if (!host || !host->impl) return;
-  p_host_set_frameless(host->impl, frameless);
-}
-
-void sui_gtk4_host_set_min_size(SuiGTK4Host *host, int32_t min_width, int32_t min_height) {
-  if (!host || !host->impl) return;
-  p_host_set_min_size(host->impl, min_width, min_height);
-}
-
-void sui_gtk4_host_minimize(SuiGTK4Host *host) {
-  if (!host || !host->impl) return;
-  p_host_minimize(host->impl);
-}
-
-void sui_gtk4_host_set_maximized(SuiGTK4Host *host, int32_t maximized) {
-  if (!host || !host->impl) return;
-  p_host_set_maximized(host->impl, maximized);
-}
-
-void sui_gtk4_host_close(SuiGTK4Host *host) {
-  if (!host || !host->impl) return;
-  p_host_close(host->impl);
-}
-
-void sui_gtk4_host_start_dragging(SuiGTK4Host *host) {
-  if (!host || !host->impl) return;
-  p_host_start_dragging(host->impl);
 }
 
 void sui_gtk4_node_create(SuiGTK4Host *host, uint32_t id, uint8_t kind) {
@@ -397,19 +333,11 @@ SuiGTK4Host *sui_gtk4_host_create(
   return NULL;
 }
 void sui_gtk4_host_destroy(SuiGTK4Host *host) { (void)host; }
-void sui_gtk4_host_set_title(SuiGTK4Host *host, const char *title) { (void)host; (void)title; }
 void sui_gtk4_host_resize(SuiGTK4Host *host, int32_t w, int32_t h) { (void)host; (void)w; (void)h; }
 void sui_gtk4_host_show(SuiGTK4Host *host) { (void)host; }
-void sui_gtk4_host_hide(SuiGTK4Host *host) { (void)host; }
 void sui_gtk4_host_set_root(SuiGTK4Host *host, uint32_t r) { (void)host; (void)r; }
 void sui_gtk4_host_set_theme(SuiGTK4Host *host, int32_t d) { (void)host; (void)d; }
 void sui_gtk4_host_set_background(SuiGTK4Host *host, int32_t h, uint32_t a) { (void)host; (void)h; (void)a; }
-void sui_gtk4_host_set_frameless(SuiGTK4Host *host, int32_t f) { (void)host; (void)f; }
-void sui_gtk4_host_set_min_size(SuiGTK4Host *host, int32_t w, int32_t h) { (void)host; (void)w; (void)h; }
-void sui_gtk4_host_minimize(SuiGTK4Host *host) { (void)host; }
-void sui_gtk4_host_set_maximized(SuiGTK4Host *host, int32_t m) { (void)host; (void)m; }
-void sui_gtk4_host_close(SuiGTK4Host *host) { (void)host; }
-void sui_gtk4_host_start_dragging(SuiGTK4Host *host) { (void)host; }
 void sui_gtk4_node_create(SuiGTK4Host *host, uint32_t id, uint8_t k) { (void)host; (void)id; (void)k; }
 void sui_gtk4_node_remove(SuiGTK4Host *host, uint32_t id) { (void)host; (void)id; }
 void sui_gtk4_node_insert(SuiGTK4Host *host, uint32_t p, uint32_t c, int32_t i) { (void)host; (void)p; (void)c; (void)i; }

@@ -243,7 +243,6 @@ final class GTK4BackendTests: XCTestCase {
       window.contentView = hosting
       XCTAssertFalse(window.isVisible)
       XCTAssertNotNil(window.onDidOrderFront, "GTK 4 NSHostingView must hook NSWindow.onDidOrderFront")
-      XCTAssertNotNil(window.onDidOrderOut, "GTK 4 NSHostingView must hook NSWindow.onDidOrderOut")
 
       window.makeKeyAndOrderFront(nil)
       XCTAssertTrue(window.isVisible)

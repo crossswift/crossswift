@@ -600,7 +600,6 @@ struct Gtk4HostImpl {
   GtkWidget *root_box = nullptr;
   GtkEventController *key_ctrl = nullptr;
   GtkGesture *bg_click_ctrl = nullptr;
-  GtkGesture *capture_press_ctrl = nullptr;
   GtkCssProvider *css_provider = nullptr;
   bool css_dirty = true;
   bool is_dark = false;
@@ -609,11 +608,6 @@ struct Gtk4HostImpl {
   bool frameless = false;
   int32_t last_width = 0;
   int32_t last_height = 0;
-  GdkDevice *last_pointer_device = nullptr;
-  int last_pointer_button = 1;
-  double last_pointer_x = 0.0;
-  double last_pointer_y = 0.0;
-  uint32_t last_pointer_time = GDK_CURRENT_TIME;
 
   SuiGTK4Callbacks callbacks{};
   void *context = nullptr;
@@ -2241,40 +2235,6 @@ static gboolean OnWindowKeyPressed(
   return host->callbacks.on_key_down(host->context, static_cast<uint32_t>(keyval), mods) ? TRUE : FALSE;
 }
 
-static gboolean OnWindowCloseRequest(GtkWindow *, gpointer user_data) {
-  auto *host = static_cast<Gtk4HostImpl *>(user_data);
-  if (host && host->callbacks.on_window_closed) {
-    host->callbacks.on_window_closed(host->context);
-  }
-  return TRUE; /* Let Swift decide destroy/quit cleanly */
-}
-
-static void OnWindowCapturePressed(
-    GtkGestureClick *gesture,
-    int,
-    double x,
-    double y,
-    gpointer user_data) {
-  auto *host = static_cast<Gtk4HostImpl *>(user_data);
-  if (!host) return;
-  GdkEvent *event = gtk_event_controller_get_current_event(GTK_EVENT_CONTROLLER(gesture));
-  host->last_pointer_device = event ? gdk_event_get_device(event) : nullptr;
-  host->last_pointer_button = static_cast<int>(gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture)));
-  host->last_pointer_x = x;
-  host->last_pointer_y = y;
-  host->last_pointer_time = event ? gdk_event_get_time(event) : GDK_CURRENT_TIME;
-}
-
-static void OnWindowStateChanged(GObject *, GParamSpec *, gpointer user_data) {
-  auto *host = static_cast<Gtk4HostImpl *>(user_data);
-  if (!host || !host->window || !host->callbacks.on_window_state_changed) return;
-  GtkWindow *win = GTK_WINDOW(host->window);
-  int32_t is_max = gtk_window_is_maximized(win) ? 1 : 0;
-  int32_t is_fs = gtk_window_is_fullscreen(win) ? 1 : 0;
-  int32_t is_focused = gtk_window_is_active(win) ? 1 : 0;
-  host->callbacks.on_window_state_changed(host->context, is_max, is_fs, is_focused);
-}
-
 static void DrawPopoverArrowCallback(
     GtkDrawingArea *,
     cairo_t *cr,
@@ -2774,21 +2734,8 @@ GTK4_EXPORT void *gtk4_impl_host_create(
   gtk_widget_add_controller(host->window, GTK_EVENT_CONTROLLER(bg_click));
   host->bg_click_ctrl = bg_click;
 
-  GtkGesture *capture_press = gtk_gesture_click_new();
-  gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(capture_press), 0);
-  gtk_event_controller_set_propagation_phase(GTK_EVENT_CONTROLLER(capture_press), GTK_PHASE_CAPTURE);
-  g_signal_connect(capture_press, "pressed", G_CALLBACK(OnWindowCapturePressed), host.get());
-  gtk_widget_add_controller(host->window, GTK_EVENT_CONTROLLER(capture_press));
-  host->capture_press_ctrl = capture_press;
-
-  if (host->owns_window) {
-    g_signal_connect(host->window, "close-request", G_CALLBACK(OnWindowCloseRequest), host.get());
-  }
   g_signal_connect(host->window, "notify::default-width", G_CALLBACK(OnWindowSizeChanged), host.get());
   g_signal_connect(host->window, "notify::default-height", G_CALLBACK(OnWindowSizeChanged), host.get());
-  g_signal_connect(host->window, "notify::maximized", G_CALLBACK(OnWindowStateChanged), host.get());
-  g_signal_connect(host->window, "notify::fullscreened", G_CALLBACK(OnWindowStateChanged), host.get());
-  g_signal_connect(host->window, "notify::is-active", G_CALLBACK(OnWindowStateChanged), host.get());
 
   DebugLog("host_create ok");
   return host.release();
@@ -2821,13 +2768,6 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
       gtk_widget_remove_controller(host->window, GTK_EVENT_CONTROLLER(host->bg_click_ctrl));
     }
     host->bg_click_ctrl = nullptr;
-  }
-  if (host->capture_press_ctrl) {
-    g_signal_handlers_disconnect_by_data(host->capture_press_ctrl, host);
-    if (!host->owns_window && host->window) {
-      gtk_widget_remove_controller(host->window, GTK_EVENT_CONTROLLER(host->capture_press_ctrl));
-    }
-    host->capture_press_ctrl = nullptr;
   }
   if (host->window) {
     g_signal_handlers_disconnect_by_data(host->window, host);
@@ -2888,12 +2828,6 @@ GTK4_EXPORT void gtk4_impl_host_destroy(void *host_ptr) {
   host->nodes.clear();
 
   delete host;
-}
-
-GTK4_EXPORT void gtk4_impl_host_set_title(void *host_ptr, const char *title) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  gtk_window_set_title(GTK_WINDOW(host->window), (title && *title) ? title : "CrossSwiftUI");
 }
 
 GTK4_EXPORT void gtk4_impl_host_resize(void *host_ptr, int32_t width_px, int32_t height_px) {
@@ -2974,88 +2908,6 @@ GTK4_EXPORT void gtk4_impl_host_show(void *host_ptr) {
   if (dump_path && *dump_path) {
     g_timeout_add(2500, DumpWindowPngTimer, host);
   }
-}
-
-GTK4_EXPORT void gtk4_impl_host_hide(void *host_ptr) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  gtk_widget_set_visible(host->window, FALSE);
-}
-
-GTK4_EXPORT void gtk4_impl_host_set_frameless(void *host_ptr, int32_t frameless) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  const bool next = (frameless != 0);
-  host->frameless = next;
-  GtkWindow *win = GTK_WINDOW(host->window);
-  if (next) {
-    if (gtk_window_get_titlebar(win) != nullptr) {
-      gtk_window_set_titlebar(win, nullptr);
-    }
-    gtk_window_set_decorated(win, FALSE);
-  } else {
-    gtk_window_set_decorated(win, TRUE);
-    if (g_has_adwaita && gtk_window_get_titlebar(win) == nullptr) {
-      GtkWidget *hb = gtk_header_bar_new();
-      gtk_window_set_titlebar(win, hb);
-    }
-  }
-}
-
-GTK4_EXPORT void gtk4_impl_host_set_min_size(void *host_ptr, int32_t min_width, int32_t min_height) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  gtk_widget_set_size_request(
-      host->window,
-      min_width > 0 ? min_width : -1,
-      min_height > 0 ? min_height : -1);
-}
-
-GTK4_EXPORT void gtk4_impl_host_minimize(void *host_ptr) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  gtk_window_minimize(GTK_WINDOW(host->window));
-}
-
-GTK4_EXPORT void gtk4_impl_host_set_maximized(void *host_ptr, int32_t maximized) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  GtkWindow *win = GTK_WINDOW(host->window);
-  if (maximized) {
-    gtk_window_maximize(win);
-  } else {
-    gtk_window_unmaximize(win);
-  }
-}
-
-GTK4_EXPORT void gtk4_impl_host_close(void *host_ptr) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  gtk_window_close(GTK_WINDOW(host->window));
-}
-
-GTK4_EXPORT void gtk4_impl_host_start_dragging(void *host_ptr) {
-  auto *host = static_cast<Gtk4HostImpl *>(host_ptr);
-  if (!host || !host->window) return;
-  GdkSurface *surface = gtk_native_get_surface(GTK_NATIVE(host->window));
-  if (!surface || !GDK_IS_TOPLEVEL(surface)) return;
-  GdkDevice *device = host->last_pointer_device;
-  if (!device) {
-    if (GdkDisplay *display = gtk_widget_get_display(host->window)) {
-      if (GdkSeat *seat = gdk_display_get_default_seat(display)) {
-        device = gdk_seat_get_pointer(seat);
-      }
-    }
-  }
-  if (!device) return;
-  int button = host->last_pointer_button > 0 ? host->last_pointer_button : 1;
-  gdk_toplevel_begin_move(
-      GDK_TOPLEVEL(surface),
-      device,
-      button,
-      host->last_pointer_x,
-      host->last_pointer_y,
-      host->last_pointer_time);
 }
 
 GTK4_EXPORT void gtk4_impl_host_set_root(void *host_ptr, uint32_t root_node_id) {

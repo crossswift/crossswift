@@ -42,25 +42,7 @@
     public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?
     public var onPreKeyDown: ((UInt32, EventModifiers) -> Bool)?
-    private final class WeakBox {
-      weak var value: GTK4Backend?
-      init(_ value: GTK4Backend) { self.value = value }
-    }
-
-    private static var hostsByWindowId: [WindowId: WeakBox] = [:]
-    public static weak var primaryHost: GTK4Backend?
-
-    public static func host(for windowId: WindowId) -> GTK4Backend? {
-      hostsByWindowId[windowId]?.value
-    }
-
     public var onResize: ((SwiftUIRuntime.Size) -> Void)?
-    public var onClose: (() -> Void)?
-    public var onWindowStateChanged: ((Bool, Bool, Bool) -> Void)?
-
-    public private(set) var isMaximized = false
-    public private(set) var isFullScreen = false
-    public private(set) var isFocused = true
 
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     private lazy var baseHostingEnvironment: EnvironmentValues = {
@@ -229,26 +211,6 @@
           MainActor.assumeIsolated {
             backend.onResize?(SwiftUIRuntime.Size(width: Double(w), height: Double(h)))
           }
-        },
-        on_window_closed: { ctx in
-          guard let ctx else { return }
-          let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
-          MainActor.assumeIsolated {
-            backend.onClose?()
-          }
-        },
-        on_window_state_changed: { ctx, isMax, isFs, isFocused in
-          guard let ctx else { return }
-          let backend = Unmanaged<GTK4Backend>.fromOpaque(ctx).takeUnretainedValue()
-          MainActor.assumeIsolated {
-            let maxBool = isMax != 0
-            let fsBool = isFs != 0
-            let focusBool = isFocused != 0
-            backend.isMaximized = maxBool
-            backend.isFullScreen = fsBool
-            backend.isFocused = focusBool
-            backend.onWindowStateChanged?(maxBool, fsBool, focusBool)
-          }
         }
       )
 
@@ -262,12 +224,6 @@
         return nil
       }
       self.host = created
-      if let window {
-        Self.hostsByWindowId[window.id] = WeakBox(self)
-      }
-      if Self.primaryHost == nil {
-        Self.primaryHost = self
-      }
     }
 
     deinit {
@@ -285,11 +241,6 @@
       }
     }
 
-    public func setTitle(_ title: String) {
-      guard let host else { return }
-      title.withCString { sui_gtk4_host_set_title(host, $0) }
-    }
-
     public func resize(width: Double, height: Double) {
       guard let host else { return }
       sui_gtk4_host_resize(host, Int32(max(1, width.rounded())), Int32(max(1, height.rounded())))
@@ -298,49 +249,6 @@
     public func show() {
       guard let host else { return }
       sui_gtk4_host_show(host)
-    }
-
-    public func hide() {
-      guard let host else { return }
-      sui_gtk4_host_hide(host)
-    }
-
-    public func setFrameless(_ frameless: Bool) {
-      guard let host else { return }
-      sui_gtk4_host_set_frameless(host, frameless ? 1 : 0)
-    }
-
-    public func setMinimumSize(width: Double, height: Double) {
-      guard let host else { return }
-      sui_gtk4_host_set_min_size(
-        host,
-        Int32(max(0, width.rounded())),
-        Int32(max(0, height.rounded()))
-      )
-    }
-
-    public func minimize() {
-      guard let host else { return }
-      sui_gtk4_host_minimize(host)
-    }
-
-    public func setMaximized(_ maximized: Bool) {
-      guard let host else { return }
-      sui_gtk4_host_set_maximized(host, maximized ? 1 : 0)
-    }
-
-    public func toggleMaximize() {
-      setMaximized(!isMaximized)
-    }
-
-    public func close() {
-      guard let host else { return }
-      sui_gtk4_host_close(host)
-    }
-
-    public func startDragging() {
-      guard let host else { return }
-      sui_gtk4_host_start_dragging(host)
     }
 
     @discardableResult

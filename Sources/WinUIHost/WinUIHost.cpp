@@ -3965,8 +3965,8 @@ void EnsureDirectCompositionHwnd(
     SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
   }
-  // Disable any ACCENT_ENABLE_TRANSPARENTGRADIENT (alpha=0) previously set by nativeapi
-  // for legacy GDI+ layered rendering, which would otherwise make DirectComposition invisible.
+  // Disable any ACCENT_ENABLE_TRANSPARENTGRADIENT (alpha=0) set on the HWND by nativeapi,
+  // which would otherwise make DirectComposition invisible.
   struct AccentPolicy { int AccentState; int AccentFlags; uint32_t GradientColor; int AnimationId; };
   struct WindowCompAttrData { int Attribute; void *Data; size_t SizeOfData; };
   using FnSetWCA = BOOL(WINAPI *)(HWND, WindowCompAttrData *);

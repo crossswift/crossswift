@@ -935,11 +935,12 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
     let w = Double(max(1, initialSize.width))
     let h = Double(max(1, initialSize.height))
 
-    let targetView: NativeAPI.View
     let isDirectWindowContent = (win.contentView === self)
     let isContainerTabChild = !isDirectWindowContent
       && (superview === win.contentView && superview?.ownedNativeView == nil)
+
     #if os(Windows)
+      let targetView: NativeAPI.View
       let useTopLevelWinUIHost = isDirectWindowContent
         || (isContainerTabChild
           && (!win.isOpaque || !win.styleMask.contains(.titled))
@@ -963,23 +964,6 @@ open class NSHostingView<Content: SwiftUIRuntime.View>: NSView {
       } else {
         return
       }
-    #else
-      let isWindowRootHost = isDirectWindowContent
-        || (isContainerTabChild && superview?.subviews.count == 1)
-      if isWindowRootHost, let cv = nativeWin.contentView {
-        self.ownedNativeView = cv
-        targetView = cv
-      } else if let subNV = ensureNativeView() {
-        if let parentNV = superview?.ownedNativeView ?? nativeWin.contentView {
-          parentNV.addSubview(subNV)
-        }
-        targetView = subNV
-      } else {
-        return
-      }
-    #endif
-
-    #if os(Windows)
       WinUIBackend.prepareApplication()
       guard let createdWinUI = WinUIBackend(
         view: targetView,
