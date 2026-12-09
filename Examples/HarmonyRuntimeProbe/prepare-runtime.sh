@@ -41,9 +41,10 @@ compile() {
     -emit-module-path "$inputs/$module.swiftmodule" -o "$inputs/$output.o" "$@" ${sdk_args[@]+"${sdk_args[@]}"}
 }
 
+probe_only="${CROSS_PROBE_ONLY:-0}"
 dazzui="${DAZZUI_SWIFT_PATH:-$PWD/../../../../dazzlabs/dazzui/packages/swift/DazzUI}"
 nativeapi="${NATIVEAPI_SWIFT_PATH:-$PWD/../../../nativeapi/bindings/swift}"
-if [[ ! -f "$dazzui/Example/Sources/Example/App.swift" ]]; then
+if [[ "$probe_only" != 1 && ! -f "$dazzui/Example/Sources/Example/App.swift" ]]; then
   echo "Set DAZZUI_SWIFT_PATH to the DazzUI Swift package directory." >&2
   exit 1
 fi
@@ -53,22 +54,33 @@ if [[ ! -f "$nativeapi/scripts/build-ohos.sh" ]]; then
 fi
 nativeapi_headers="$nativeapi/Sources/CNativeAPI/include"
 bash "$nativeapi/scripts/build-ohos.sh" "$sdk" "$inputs"
-compile SwiftUIRuntime SwiftUIRuntime -package-name CrossSwiftUI ../../Sources/SwiftUIRuntime/*.swift
-compile SwiftUI SwiftUI ../../Sources/SwiftUI/SwiftUI.swift
-compile FluentIcons FluentIcons "$dazzui/Windows/FluentIcons/FluentIcon.swift"
+observation="$sdk/usr/lib/swift_static/linux-static/libswiftObservation.a"
+if [[ -f "$observation" ]]; then cp "$observation" "$inputs/"; fi
+runtime_sources=()
+while IFS= read -r -d '' source; do runtime_sources+=("$source"); done \
+  < <(find ../../Sources/SwiftUIRuntime -name '*.swift' -print0)
+compile SwiftUIRuntime SwiftUIRuntime -package-name CrossSwiftUI "${runtime_sources[@]}"
 
-swift_sources() {
-  local source
-  while IFS= read -r -d '' source; do sources+=("$source"); done \
-    < <(find "$1" -name '*.swift' ! -name Main.swift -print0)
-}
-sources=()
-swift_sources "$dazzui/Sources/DazzUI"
-compile DazzUI DazzUI -I "$nativeapi_headers" "${sources[@]}"
-sources=()
-swift_sources "$dazzui/Example/Sources/Example"
-compile HarmonyRuntimeProbe Probe -I "$nativeapi_headers" \
-  entry/src/main/cpp/{Probe,HarmonyBackend,GalleryHost}.swift "${sources[@]}"
+if [[ "$probe_only" == 1 ]]; then
+  compile HarmonyRuntimeProbe Probe -I "$nativeapi_headers" \
+    entry/src/main/cpp/{Probe,HarmonyBackend,GalleryHostStub}.swift
+else
+  compile SwiftUI SwiftUI ../../Sources/SwiftUI/SwiftUI.swift
+  compile FluentIcons FluentIcons "$dazzui/Windows/FluentIcons/FluentIcon.swift"
 
-mkdir -p entry/src/main/resources/rawfile/fluent
-cp "$dazzui/Windows/FluentIcons/Resources/"*.svg entry/src/main/resources/rawfile/fluent/
+  swift_sources() {
+    local source
+    while IFS= read -r -d '' source; do sources+=("$source"); done \
+      < <(find "$1" -name '*.swift' ! -name Main.swift -print0)
+  }
+  sources=()
+  swift_sources "$dazzui/Sources/DazzUI"
+  compile DazzUI DazzUI -I "$nativeapi_headers" "${sources[@]}"
+  sources=()
+  swift_sources "$dazzui/Example/Sources/Example"
+  compile HarmonyRuntimeProbe Probe -I "$nativeapi_headers" \
+    entry/src/main/cpp/{Probe,HarmonyBackend,GalleryHost}.swift "${sources[@]}"
+
+  mkdir -p entry/src/main/resources/rawfile/fluent
+  cp "$dazzui/Windows/FluentIcons/Resources/"*.svg entry/src/main/resources/rawfile/fluent/
+fi

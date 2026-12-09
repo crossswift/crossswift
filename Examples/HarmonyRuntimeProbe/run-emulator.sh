@@ -16,10 +16,11 @@ expected=(
 property() {
   "${hdc[@]}" shell param get "$1" | tr -d '[:space:]'
 }
+device_type=$(property const.product.devicetype)
 if [[ $(property const.product.model) != emulator ||
-      $(property const.product.devicetype) != 2in1 ||
+      ( "$device_type" != 2in1 && "$device_type" != phone ) ||
       $(property const.product.cpu.abilist) != arm64-v8a ]]; then
-  echo "Select a connected ARM64 HarmonyOS PC emulator with HARMONY_DEVICE." >&2
+  echo "Select a connected ARM64 HarmonyOS PC or phone emulator with HARMONY_DEVICE." >&2
   exit 1
 fi
 

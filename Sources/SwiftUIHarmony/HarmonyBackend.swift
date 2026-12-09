@@ -628,6 +628,7 @@ public final class HarmonyBackend: RenderBackend {
       "switch", "checkbox", "slider", "segmented", "stepper",
       "progressLinear", "progressCircular", "button",
       "navBar", "tabBar", "alert", "menu", "divider",
+      "nativeSurface",
     ]
     #endif
     var kind: String

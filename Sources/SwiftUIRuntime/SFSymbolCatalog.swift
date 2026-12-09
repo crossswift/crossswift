@@ -661,6 +661,119 @@ internal func ensureBuiltinSFSymbolsRegistered() {
       "M2 9c2-2 4-2 6 0s4 2 6 0 4-2 6 0",
       "M2 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0",
     ],
+    // Symbols used by shared SwiftUI editors on mobile (tool rail, adjust
+    // categories, filter families). Without these, loadSymbol falls back to
+    // the plain `circle` outline and every such glyph renders as an empty ring.
+    "camera.filters": [
+      "M4 8h3l1.5-2h7L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z",
+      "M9 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
+      "M12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
+      "M15 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z",
+    ],
+    "crop.rotate": [
+      "M7 3v12a2 2 0 0 0 2 2h12",
+      "M3 7h12a2 2 0 0 1 2 2v12",
+      "M13 5a5 5 0 0 1 8 3",
+      "M21 3v5h-5",
+    ],
+    "rectangle.dashed": [
+      "M5 3h4M15 3h4M21 5v4M21 15v4M19 21h-4M9 21H5M3 19v-4M3 9V5",
+    ],
+    "eraser": [
+      "M14.5 3a2 2 0 0 1 1.4.6l4.5 4.5a2 2 0 0 1 0 2.8l-9.2 9.2a2 2 0 0 1-1.4.6H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 .6-1.4l9.3-9.3A2 2 0 0 1 14.5 3Z",
+      "M7 10l7 7",
+    ],
+    "rectangle.on.rectangle": [
+      "M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2",
+      "M3 9a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z",
+    ],
+    "scribble": ["M3 15c2-4 4 4 6 0s4 4 6 0 4 4 6 0"],
+    "camera.aperture": [
+      "M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16Z",
+      "M9 7h6l3 5-3 5H9l-3-5Z",
+    ],
+    "thermometer": [
+      "M14 14.76V5a2 2 0 1 0-4 0v9.76a4 4 0 1 0 4 0Z",
+      "M12 8v7",
+    ],
+    "eyedropper.halffull": [
+      "M17.5 3a2.5 2.5 0 0 1 3.5 3.5L9 18.5 3.5 20.5 5.5 15Z",
+      "M6 15l3 3",
+    ],
+    "chart.xyaxis.line": [
+      "M3 3v18h18",
+      "M6 15l4-4 3 3 6-7",
+    ],
+    "circle.circle": [
+      circle,
+      "M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z",
+    ],
+    "circle.grid.cross": [
+      circle, "M8 3v18M16 3v18", "M3 12h18",
+    ],
+    "circle.lefthalf.filled.stripe": [
+      circle, "M12 2v20",
+      "M12 6H7M12 10H5M12 14H5M12 18H7",
+    ],
+    "dot.square": ["M4 4h16v16H4Z", "M12 12h.01"],
+    "random": [
+      "M2 6h4l12 12h4",
+      "M18 4l4 4-4 4",
+      "M2 18h4l4-4",
+      "M14 10l4-4h4",
+      "M18 16l4 4-4 4",
+    ],
+    "rectangle.badge.xmark": [
+      "M21 11V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7",
+      "M18 15a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z",
+      "M16.5 16.5l3 3M19.5 16.5l-3 3",
+    ],
+    "ripple.wave": [
+      "M12 20h.01",
+      "M8 17a6 6 0 0 1 8 0",
+      "M5 14a10 10 0 0 1 14 0",
+      "M2 11a14 14 0 0 1 20 0",
+    ],
+    "rotate.left": [
+      "M3 12a9 9 0 1 0 2.64-6.36L3 8",
+      "M3 3v5h5",
+    ],
+    "sharp.points": [
+      "M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2Z",
+      "M5 5l1.5 1.5M19 5l-1.5 1.5M5 19l1.5-1.5M19 19l-1.5-1.5",
+    ],
+    "snowflake": [
+      "M12 2v20M4 7l16 10M20 7 4 17",
+      "M9 4l3 2 3-2M9 20l3-2 3 2",
+    ],
+    "square.dashed": [
+      "M9 3h6M21 9v6M15 21H9M3 15V9",
+      "M6 3H5a2 2 0 0 0-2 2v1M18 3h1a2 2 0 0 1 2 2v1M21 18v1a2 2 0 0 1-2 2h-1M6 21H5a2 2 0 0 1-2-2v-1",
+    ],
+    "square.max": ["M4 4h16v16H4Z", "M9 9h6v6H9Z"],
+    "square.min": ["M9 9h6v6H9Z"],
+    "square.on.circle": [
+      circle,
+      "M8 8h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z",
+    ],
+    "squeeze": [
+      "M4 12h6M14 12h6",
+      "M8 8l-4 4 4 4M16 8l4 4-4 4",
+      "M9 4v16M15 4v16",
+    ],
+    "tornado": [
+      "M4 5h16M6 9h12M8 13h8M10 17h4",
+      "M12 21h.01",
+    ],
+    "waveform.path": [
+      "M2 12h20",
+      "M4 9v6M8 6v12M12 3v18M16 7v10M20 10v4",
+    ],
+    "wind": [
+      "M3 8h11a3 3 0 1 0-3-3",
+      "M3 12h16a3 3 0 1 1-3 3",
+      "M3 16h8",
+    ],
   ]
 
   for (name, paths) in outlineSymbols {
@@ -845,6 +958,18 @@ internal func ensureBuiltinSFSymbolsRegistered() {
       "M4.5 3h15A1.5 1.5 0 0 1 21 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19.5v-15A1.5 1.5 0 0 1 4.5 3Z",
       "M16.9 8.2a1 1 0 0 1 0 1.4l-5.6 5.6a1 1 0 0 1-1.4 0l-2.8-2.8a1 1 0 1 1 1.4-1.4l2.1 2.1 4.9-4.9a1 1 0 0 1 1.4 0Z",
     ],
+    // Filled variants used by shared SwiftUI panels (compare/adjust tiles).
+    "circle.circle.fill": [
+      circle,
+      "M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z",
+    ],
+    "circle.righthalf.filled": [
+      circle, "M12 2v20", "M12 7h5M12 10h7M12 14h7M12 17h5",
+    ],
+    "sharp.points.fill": [
+      "M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2Z",
+    ],
+    "square.fill": ["M2 2h20v20H2Z"],
   ]
 
   for (name, paths) in filledSymbols {

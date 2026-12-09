@@ -784,14 +784,32 @@ public enum HarmonyBuilder {
         allowCache: true
       )
     } else {
-      // 4. Compile SwiftUI facade
+      // 4. Compile the Combine shim: the SwiftUI facade re-exports it, and the
+      // desktop path gets it from the Apple-framework shim list.
+      let combineSrcDir = crossSwiftRoot.appendingPathComponent("Sources/Combine")
+      let combineSources = collectSwiftFiles(in: combineSrcDir)
+      var facadeDependencies = [runtimeModURL, harmonyModURL]
+      if !combineSources.isEmpty {
+        _ = try compileSwiftModule(
+          moduleName: "Combine",
+          outputStem: "Combine",
+          sources: combineSources,
+          extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
+          dependencyOutputs: [runtimeModURL],
+          allowCache: true
+        )
+        internalObjectNames.append("Combine.o")
+        compiledModules.insert("Combine")
+        facadeDependencies.append(runtimeDir.appendingPathComponent("Combine.swiftmodule"))
+      }
+      // 4b. Compile SwiftUI facade
       let swiftUISrc = crossSwiftRoot.appendingPathComponent("Sources/SwiftUI/SwiftUI.swift")
       _ = try compileSwiftModule(
         moduleName: "SwiftUI",
         outputStem: "SwiftUI",
         sources: [swiftUISrc],
         extraFlags: ["-swift-version", "5"],
-        dependencyOutputs: [runtimeModURL, harmonyModURL],
+        dependencyOutputs: facadeDependencies,
         allowCache: true
       )
     }
@@ -1880,6 +1898,11 @@ public enum HarmonyBuilder {
     let initialUIStyle = (target.buildSettings["HARMONY_UI_STYLE"]
       ?? ProcessRunner.environmentValue("HARMONY_UI_STYLE")
       ?? defaultStyle).lowercased() == "harmony" ? "harmony" : "ios"
+    // A native surface hosts an XComponent whose library registers the surface
+    // with the app's engine. Empty keeps a plain, module-less surface.
+    let nativeSurfaceLibrary = target.buildSettings["HARMONY_SURFACE_LIBRARY"]
+      ?? ProcessRunner.environmentValue("HARMONY_SURFACE_LIBRARY")
+      ?? ""
 
     let hostTemplate = crossSwiftRoot.appendingPathComponent(
       "Sources/SwiftUIHarmony/ArkTS/CrossSwiftUIHost.ets"
@@ -1891,6 +1914,7 @@ public enum HarmonyBuilder {
     }
     let adapted = rawEts
       .replacingOccurrences(of: "{{NATIVE_LIB_NAME}}", with: nativeLibName)
+      .replacingOccurrences(of: "{{NATIVE_SURFACE_LIB_NAME}}", with: nativeSurfaceLibrary)
       .replacingOccurrences(of: "{{INITIAL_UI_STYLE}}", with: initialUIStyle)
       .replacingOccurrences(of: "{{IS_DESKTOP}}", with: isDesktopApp ? "true" : "false")
     try writeText(adapted, to: etsPagesDir.appendingPathComponent("Index.ets"))

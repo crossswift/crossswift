@@ -15,3 +15,18 @@ export const mountGallery: (update: (tree: string) => void, width: number, heigh
 export const resizeGallery: (width: number, height: number) => void;
 export const galleryEvent: (id: number, event: number, text: string) => void;
 export const unmountGallery: () => void;
+export const canvasPaint: (revision: number) => number;
+export const canvasReady: () => boolean;
+export const setOpenPhotoHandler: (handler: (() => void) | null) => void;
+export const setOpenFileHandler: (handler: (() => void) | null) => void;
+export const setHistoryHandlers: (refresh: (() => void) | null, jump: ((index: number) => void) | null) => void;
+export const swiftUpdateHistory: (text: string) => void;
+export const setFilterHandlers: (load: (() => void) | null, apply: ((id: string) => void) | null) => void;
+export const swiftUpdateFilters: (text: string) => void;
+export const engineImport: (path: string) => number;
+export const engineImportFd: (fd: number) => number;
+export const engineHistory: () => string;
+export const engineExecute: (command: string, params: string) => string;
+export const enginePresent: () => number;
+export const engineDiag: () => number;
+export const enginePerf: () => number;

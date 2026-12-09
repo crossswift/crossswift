@@ -41,6 +41,9 @@ struct GalleryHomeView: View {
           navRow("Siri", icon: "waveform", color: .pink) {
             SiriGalleryView()
           }
+          navRow("Native Surface", icon: "rectangle.dashed", color: .gray) {
+            NativeSurfaceGalleryView()
+          }
         }
 
         Section("Bars & Presentation") {

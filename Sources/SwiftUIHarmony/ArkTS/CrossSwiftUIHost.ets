@@ -3,6 +3,10 @@ import { LengthMetrics, PathShape } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import nativeApp from 'lib{{NATIVE_LIB_NAME}}.so';
 
+// Empty unless the app opts in with HARMONY_SURFACE_LIBRARY. The named module
+// must register an XComponent surface with the engine.
+const NATIVE_SURFACE_LIBRARY: string = '{{NATIVE_SURFACE_LIB_NAME}}';
+
 interface AlertActionNode {
   title: string;
   role: string;
@@ -787,6 +791,28 @@ struct GalleryElement {
   }
 
   @Builder
+  private renderNativeSurface() {
+    if (NATIVE_SURFACE_LIBRARY.length > 0) {
+      XComponent({
+        id: 'swift-native-surface-' + String(this.surfaceId) + '-' + String(this.model.snapshot.id),
+        type: XComponentType.SURFACE,
+        libraryname: NATIVE_SURFACE_LIBRARY
+      })
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+    } else {
+      XComponent({
+        id: 'swift-native-surface-' + String(this.surfaceId) + '-' + String(this.model.snapshot.id),
+        type: XComponentType.SURFACE
+      })
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
   private content() {
     if (this.model.snapshot.kind === 'navStack') {
       NavStackHost({ model: this.model })
@@ -806,6 +832,8 @@ struct GalleryElement {
       this.renderStepper()
     } else if (this.model.snapshot.kind === 'semanticButton') {
       this.renderSemanticButton()
+    } else if (this.model.snapshot.kind === 'nativeSurface') {
+      this.renderNativeSurface()
     } else if (this.model.snapshot.kind === 'divider') {
       Divider().color(this.isIOS() ? '#1e3c3c43' : '#14000000').strokeWidth(0.5)
     } else if (this.model.snapshot.kind === 'checkbox') {

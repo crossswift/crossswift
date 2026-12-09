@@ -149,6 +149,7 @@ final class HarmonyBackend: RenderBackend {
       "switch", "checkbox", "slider", "segmented", "stepper",
       "progressLinear", "progressCircular", "button",
       "navBar", "tabBar", "alert", "menu", "divider",
+      "nativeSurface",
     ]
     var kind: String
     var path = ""
