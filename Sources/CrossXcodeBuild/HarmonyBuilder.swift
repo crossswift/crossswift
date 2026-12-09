@@ -778,14 +778,14 @@ public enum HarmonyBuilder {
       _ = try compileSwiftModule(
         moduleName: "SwiftUI",
         outputStem: "SwiftUI",
-        sources: [crossSwiftRoot.appendingPathComponent("Sources/SwiftUI/SwiftUI.swift")],
+        sources: [crossSwiftRoot.appendingPathComponent("Sources/Facades/SwiftUI/SwiftUI.swift")],
         extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
         dependencyOutputs: compiledModURLs,
         allowCache: true
       )
     } else {
       // 4. Compile SwiftUI facade
-      let swiftUISrc = crossSwiftRoot.appendingPathComponent("Sources/SwiftUI/SwiftUI.swift")
+      let swiftUISrc = crossSwiftRoot.appendingPathComponent("Sources/Facades/SwiftUI/SwiftUI.swift")
       _ = try compileSwiftModule(
         moduleName: "SwiftUI",
         outputStem: "SwiftUI",

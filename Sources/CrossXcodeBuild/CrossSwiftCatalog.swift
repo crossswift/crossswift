@@ -160,30 +160,30 @@ public enum CrossSwiftCatalog {
   /// C shim include directories exposed to `swiftc` when compiling HarmonyOS desktop shims.
   public static let harmonyDesktopCShimIncludePaths: [String] = [
     "Sources/AppleShims/CDarwinShims/include",
-    "Sources/Carbon/include",
+    "Sources/AppleShims/Carbon/include",
     "Sources/AppleShims/IOKit/include",
-    "Sources/SQLite3/include",
+    "Sources/AppleShims/SQLite3/include",
     "Sources/CQuickJS/include",
   ]
 
   /// C shim sources compiled into the HarmonyOS native shared library.
   public static let harmonyDesktopCShims: [HarmonyCShimSpec] = [
     HarmonyCShimSpec(name: "CDarwinShims", relativeDirectory: "Sources/AppleShims/CDarwinShims", cFile: "CDarwinShims.c"),
-    HarmonyCShimSpec(name: "Carbon", relativeDirectory: "Sources/Carbon", cFile: "Carbon.c"),
+    HarmonyCShimSpec(name: "Carbon", relativeDirectory: "Sources/AppleShims/Carbon", cFile: "Carbon.c"),
     HarmonyCShimSpec(name: "IOKit", relativeDirectory: "Sources/AppleShims/IOKit", cFile: "IOKit.c"),
-    HarmonyCShimSpec(name: "SQLite3", relativeDirectory: "Sources/SQLite3", cFile: "SQLite3.c"),
+    HarmonyCShimSpec(name: "SQLite3", relativeDirectory: "Sources/AppleShims/SQLite3", cFile: "SQLite3.c"),
   ]
 
   /// Topological compilation order for HarmonyOS desktop Swift compatibility shims.
   public static let harmonyDesktopSwiftShims: [HarmonySwiftShimSpec] = [
     HarmonySwiftShimSpec(name: "CoreFoundation", relativePath: "Sources/AppleShims/CoreFoundation"),
-    HarmonySwiftShimSpec(name: "Combine", relativePath: "Sources/Combine"),
-    HarmonySwiftShimSpec(name: "UniformTypeIdentifiers", relativePath: "Sources/UniformTypeIdentifiers"),
-    HarmonySwiftShimSpec(name: "OSLog", relativePath: "Sources/OSLog"),
-    HarmonySwiftShimSpec(name: "os", relativePath: "Sources/os"),
-    HarmonySwiftShimSpec(name: "CryptoKit", relativePath: "Sources/CryptoKit"),
+    HarmonySwiftShimSpec(name: "Combine", relativePath: "Sources/AppleShims/Combine"),
+    HarmonySwiftShimSpec(name: "UniformTypeIdentifiers", relativePath: "Sources/AppleShims/UniformTypeIdentifiers"),
+    HarmonySwiftShimSpec(name: "OSLog", relativePath: "Sources/AppleShims/OSLog"),
+    HarmonySwiftShimSpec(name: "os", relativePath: "Sources/AppleShims/os"),
+    HarmonySwiftShimSpec(name: "CryptoKit", relativePath: "Sources/AppleShims/CryptoKit"),
     HarmonySwiftShimSpec(name: "Darwin", relativePath: "Sources/AppleShims/Darwin"),
-    HarmonySwiftShimSpec(name: "CoreGraphics", relativePath: "Sources/CoreGraphics"),
+    HarmonySwiftShimSpec(name: "CoreGraphics", relativePath: "Sources/AppleShims/CoreGraphics"),
     HarmonySwiftShimSpec(name: "CoreServices", relativePath: "Sources/AppleShims/CoreServices"),
     HarmonySwiftShimSpec(name: "ApplicationServices", relativePath: "Sources/AppleShims/ApplicationServices"),
     HarmonySwiftShimSpec(name: "CrossFoundation", relativePath: "Sources/CrossFoundation"),
@@ -224,9 +224,9 @@ public enum CrossSwiftCatalog {
     HarmonySwiftShimSpec(name: "Sparkle", relativePath: "Sources/AppleShims/Sparkle"),
     HarmonySwiftShimSpec(name: "AppIntents", relativePath: "Sources/AppleShims/AppIntents"),
     HarmonySwiftShimSpec(name: "SwiftData", relativePath: "Sources/AppleShims/SwiftData"),
-    HarmonySwiftShimSpec(name: "AppKit", relativePath: "Sources/AppKit"),
-    HarmonySwiftShimSpec(name: "Cocoa", relativePath: "Sources/AppleShims/Cocoa"),
-    HarmonySwiftShimSpec(name: "UIKit", relativePath: "Sources/UIKit"),
+    HarmonySwiftShimSpec(name: "AppKit", relativePath: "Sources/Facades/AppKit"),
+    HarmonySwiftShimSpec(name: "Cocoa", relativePath: "Sources/Facades/Cocoa"),
+    HarmonySwiftShimSpec(name: "UIKit", relativePath: "Sources/Facades/UIKit"),
     HarmonySwiftShimSpec(
       name: "CrossSwiftUI",
       relativePath: "Sources/CrossSwiftUI",

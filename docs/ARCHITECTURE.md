@@ -73,11 +73,11 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   on macOS for unit tests; `UIKit` is the `import UIKit` facade on Windows and
   Linux.
 - `CrossFoundation` + framework shims: Apple `Foundation` extensions missing
-  from `swift-corelibs-foundation` on Windows/Linux, standalone framework
-  targets (`CoreGraphics`, full `Combine` publishers/operators/schedulers,
-  `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`, `OSLog`, `os`, `SQLite3`),
-  and 42 system/framework shim modules under `Sources/AppleShims/` (41 Swift
-  framework shims plus `CDarwinShims`, including `QuartzCore`, real `Security`
+  from `swift-corelibs-foundation` on Windows/Linux and 49 system/framework shim
+  modules under `Sources/AppleShims/` (45 Swift framework shims plus 4 C targets:
+  `CDarwinShims`, `Carbon`, `IOKit`, `SQLite3`; including `CoreGraphics`, full
+  `Combine` publishers/operators/schedulers, `CryptoKit`,
+  `UniformTypeIdentifiers`, `OSLog`, `os`, `QuartzCore`, real `Security`
   Keychain persistence via Win32 Credential Manager / Linux 0600 XDG keystore,
   and `ServiceManagement` login items on Windows and Linux XDG).
 - `SwiftUIWeb`: WebAssembly (`os(WASI)`) `WindowGroup` hosting, DOM/SVG/CSS
@@ -93,11 +93,12 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   parameterized ArkTS host (`CrossSwiftUIHost.ets`) with async render push,
   60 Hz animation ticks, dark-mode sync, `rawfile/Resources` extraction, and
   HarmonyOS Native / iOS Liquid Glass dual-style rendering.
-- `SwiftUI`: user-facing `import SwiftUI` facade on non-Apple targets,
-  re-exporting `Foundation` and `SwiftUIRuntime` together with `CrossSwiftUI`
-  (+ `CrossAppKit`, `CrossUIKit`, `CrossFoundation`, `CoreGraphics`) on Windows/Linux,
-  `SwiftUIWeb` on WASI, `SwiftUIAndroid` on Android, or `SwiftUIHarmony` under
-  `CROSS_SWIFTUI_HARMONY` for HarmonyOS.
+- `Facades` (`Sources/Facades/`): user-facing `import SwiftUI`, `import AppKit`,
+  `import UIKit`, and `import Cocoa` facade modules on non-Apple targets.
+  `SwiftUI` re-exports `Foundation` and `SwiftUIRuntime` together with
+  `CrossSwiftUI` (+ `CrossAppKit`, `CrossUIKit`, `CrossFoundation`,
+  `CoreGraphics`) on Windows/Linux, `SwiftUIWeb` on WASI, `SwiftUIAndroid` on
+  Android, or `SwiftUIHarmony` under `CROSS_SWIFTUI_HARMONY` for HarmonyOS.
 - `CrossXcodeBuild` + `CrossXcodeBuildCLI`: pure-Swift `.xcodeproj` /
   `.xcworkspace` parser (`ScalarTextScanner`, `OpenStepPlistParser`,
   `XCProjParser`), canonical CrossSwift module & shim catalog

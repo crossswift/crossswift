@@ -89,9 +89,9 @@ final class COMPATTests: XCTestCase {
 
       // The facade's name is the target name, not an identifier in a file.
       let moduleFacades: [String: String] = [
-        "SwiftUI": "Sources/SwiftUI/SwiftUI.swift",
-        "AppKit": "Sources/AppKit/AppKit.swift",
-        "UIKit": "Sources/UIKit/UIKit.swift",
+        "SwiftUI": "Sources/Facades/SwiftUI/SwiftUI.swift",
+        "AppKit": "Sources/Facades/AppKit/AppKit.swift",
+        "UIKit": "Sources/Facades/UIKit/UIKit.swift",
         "QuartzCore": "Sources/AppleShims/QuartzCore/QuartzCore.swift",
       ]
       if let relPath = moduleFacades[identifier] {

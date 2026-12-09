@@ -79,7 +79,7 @@ responsibilities are split cleanly across distinct modules:
 | `SwiftUI` | User-facing `import SwiftUI` facade on non-Apple targets, re-exporting `SwiftUIRuntime` together with the active platform backend (`CrossSwiftUI` + `CrossAppKit` + `CrossUIKit` + `CrossFoundation` + `CoreGraphics` on Windows/Linux, `SwiftUIWeb` on WASI, `SwiftUIAndroid` on Android, or `SwiftUIHarmony` on HarmonyOS). |
 | `CrossAppKit` + `AppKit` (+ `CAppKitWindows`) | Cross-platform AppKit implementation (`NSApplication`, `NSWindow`, `NSPanel`, `NSView`, controls, TextKit 1/2, `NSMenu`, `NSStatusItem`, `NSPasteboard`, `NSWorkspace`, `NSColor`, `NSAppearance`, `NSFont`, `NSImage`, `NSBezierPath`, Carbon hotkey bridge). Re-exported as `import AppKit` on Windows and Linux; `CrossAppKit` also builds standalone on macOS for `CrossAppKitTests`. |
 | `CrossUIKit` + `UIKit` | Cross-platform UIKit implementation (`UIApplication`, `UIApplicationDelegate`, `UIWindowScene`, `UIWindow`, `UIResponder`, `UIView` + Auto Layout anchor solver & `UIStackView`, `UIControl` + `UIAction` + `UIMenu`, `UILabel` / `UIButton` / `UITextField` / `UITextView` / `UIScrollView`, `UITableView` & `UICollectionView` + diffable data sources, `UIViewController` / `UINavigationController` / `UITabBarController` / `UIAlertController`, `UITraitCollection`, dynamic `UIColor`, `UIFont` & `UIFontMetrics`, `UIImage` + `UIGraphicsImageRenderer` + `UIBezierPath`, `UIPasteboard`, `UIScreen`, `UIDevice`, gesture recognizers, and haptic feedback shims). Re-exported as `import UIKit` on Windows and Linux; `CrossUIKit` also builds standalone on macOS for `CrossUIKitTests`. |
-| `CrossFoundation` & Apple shims | Apple `Foundation` extensions missing from `swift-corelibs-foundation`, standalone framework shims (`CoreGraphics`, `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`, `OSLog`, `os`, `SQLite3`), and 35 system/framework shims under `Sources/AppleShims/` (`QuartzCore`, `CoreFoundation`, `Darwin`, `ApplicationServices`, `ServiceManagement`, `Security`, `CoreText`, `ImageIO`, `JavaScriptCore`, `IOKit`, `Network`, `AVFoundation`, `AVKit`, `PDFKit`, etc.). |
+| `CrossFoundation` & Apple shims | Apple `Foundation` extensions missing from `swift-corelibs-foundation` and 49 system/framework shims under `Sources/AppleShims/` (`CoreGraphics`, `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`, `OSLog`, `os`, `SQLite3`, `QuartzCore`, `CoreFoundation`, `Darwin`, `ApplicationServices`, `ServiceManagement`, `Security`, `CoreText`, `ImageIO`, `JavaScriptCore`, `IOKit`, `Network`, `AVFoundation`, `AVKit`, `PDFKit`, etc.). |
 | `CrossXcodeBuild` + `CrossXcodeBuildCLI` | Pure-Swift `.xcodeproj` / `.xcworkspace` parser, Apple-framework & SwiftPM dependency adapter, `.xcassets` / `.xcstrings` / icon compiler, and the cross-platform `crossxcodebuild` executable targeting Windows, Linux, WebAssembly, HarmonyOS, and Android. |
 
 ## What this is
@@ -297,18 +297,16 @@ Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands host (`CrossSwiftUI
 Sources/CSwiftUIGTK4/         C ABI loader for the dynamically-loaded GTK 4 native host
 Sources/GTK4Host/             C++/GTK 4 native host (`libCrossSwiftUIGTK4.so`)
 Sources/CrossAppKit/          cross-platform AppKit views, windows, menus, TextKit & pasteboard
-Sources/AppKit/               `import AppKit` facade for Windows and Linux
 Sources/CrossUIKit/           cross-platform UIKit scenes, windows, views, Auto Layout & controls
-Sources/UIKit/                `import UIKit` facade for Windows and Linux
 Sources/CAppKitWindows/       Win32/DWM/Shell/COM/Accessibility C++ glue for CrossAppKit/UIKit & shims
 Sources/CrossFoundation/      Apple Foundation extensions on Windows and Linux
-Sources/AppleShims/           35 Apple system/framework compatibility modules (QuartzCore, CoreText, …)
-Sources/{CoreGraphics,Combine,CryptoKit,Carbon,UniformTypeIdentifiers,OSLog,os,SQLite3}/
-                              standalone Apple framework shims
+Sources/Facades/              user-facing `import SwiftUI` / `AppKit` / `UIKit` / `Cocoa` facades on non-Apple targets
+Sources/AppleShims/           49 Apple system/framework compatibility shims (Combine, CoreGraphics, QuartzCore, CoreText, IOKit, …)
 Sources/SwiftUIWeb/           WebAssembly DOM renderer and browser app runner
+Sources/WebShims/             lightweight pure-Swift AppKit & CoreText shims for WebAssembly
 Sources/SwiftUIAndroid/       Android JNI bridge and Jetpack Compose host (Material 3 / iOS style)
 Sources/CSwiftUIAndroid/      C header glue for Android JNI entry points
-Sources/SwiftUI/              `import SwiftUI` facade selecting the target platform backend
+Sources/SwiftUIHarmony/       HarmonyOS runtime backend and ArkTS host (`CrossSwiftUIHost.ets`)
 Sources/CrossXcodeBuild/      pure-Swift .xcodeproj parser, package adapter, asset compiler & driver
 Sources/CrossXcodeBuildCLI/   cross-platform `crossxcodebuild` executable
 Examples/Counter/             minimal SwiftPM counter shared across desktop and Web

@@ -23,12 +23,14 @@ import PackageDescription
 //                   hosting (`NSHostingView`, `_UIHostingView`).
 //   CrossAppKit     cross-platform AppKit implementation (re-exported as `AppKit`
 //                   on Windows/Linux, backed by NativeAPI and `CAppKitWindows`).
-//   CrossFoundation Apple Foundation extensions plus `Sources/AppleShims/*` and
-//                   standalone shims (`CoreGraphics`, `Combine`, `CryptoKit`,
-//                   `Carbon`, `UniformTypeIdentifiers`, `OSLog`, `os`, `SQLite3`).
+//   CrossFoundation Apple Foundation extensions plus `Sources/AppleShims/*`
+//                   (49 Apple system/framework shims, including `CoreGraphics`,
+//                   `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`,
+//                   `OSLog`, `os`, and `SQLite3`).
 //   SwiftUIWeb      WebAssembly (`os(WASI)`) DOM backend and browser runner.
 //   SwiftUIAndroid  Android JNI bridge (`CSwiftUIAndroid`) and Jetpack Compose host.
-//   SwiftUI         user-facing `import SwiftUI` facade on non-Apple targets.
+//   Facades         user-facing `import SwiftUI` / `AppKit` / `UIKit` / `Cocoa`
+//                   facades on non-Apple targets (`Sources/Facades/*`).
 //   CrossXcodeBuild pure-Swift `.xcodeproj`/`.xcworkspace` parser, adapter, and
 //                   multi-platform builder powering `CrossXcodeBuildCLI` (`crossxcodebuild`).
 //
@@ -127,6 +129,7 @@ if buildDesktopNative {
   targets.append(
     .target(
       name: "SQLite3",
+      path: "Sources/AppleShims/SQLite3",
       publicHeadersPath: "include",
       linkerSettings: [.linkedLibrary("winsqlite3")]
     )
@@ -165,6 +168,7 @@ if buildDesktopNative {
   targets.append(
     .target(
       name: "SQLite3",
+      path: "Sources/AppleShims/SQLite3",
       publicHeadersPath: "include",
       linkerSettings: [.linkedLibrary("sqlite3")]
     )
@@ -191,10 +195,10 @@ let nativeHostDependencies: [Target.Dependency] = []
 var counterDependencies: [Target.Dependency] = []
 if buildForAndroid {
   targets += [
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(name: "CSwiftUIAndroid"),
     .target(name: "SwiftUIAndroid", dependencies: ["SwiftUIRuntime", "CSwiftUIAndroid"], exclude: ["Kotlin", "GradleWrapper"]),
-    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIAndroid", "Combine"]),
+    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIAndroid", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
@@ -203,7 +207,7 @@ if buildForAndroid {
 }
 if buildForHarmony {
   targets += [
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(
       name: "SwiftUIHarmony",
       dependencies: ["SwiftUIRuntime"],
@@ -213,6 +217,7 @@ if buildForHarmony {
     .target(
       name: "SwiftUI",
       dependencies: ["SwiftUIRuntime", "SwiftUIHarmony", "Combine"],
+      path: "Sources/Facades/SwiftUI",
       swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")]
     ),
   ]
@@ -224,9 +229,9 @@ if buildForHarmony {
 }
 if buildForWeb {
   targets += [
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
-    .target(name: "OSLog"),
-    .target(name: "os", dependencies: ["OSLog"]),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
+    .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
     .target(name: "AppKit", path: "Sources/WebShims/AppKit"),
     .target(name: "CoreText", dependencies: ["AppKit"], path: "Sources/WebShims/CoreText"),
     .target(
@@ -238,7 +243,7 @@ if buildForWeb {
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
       ]
     ),
-    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIWeb", "Combine"]),
+    .target(name: "SwiftUI", dependencies: ["SwiftUIRuntime", "SwiftUIWeb", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
@@ -341,7 +346,7 @@ if buildDesktopNative {
     .target(name: "FoundationModels", path: "Sources/AppleShims/FoundationModels"),
     .target(name: "NaturalLanguage", path: "Sources/AppleShims/NaturalLanguage"),
     .target(name: "Translation", path: "Sources/AppleShims/Translation"),
-    .target(name: "Cocoa", dependencies: ["CrossFoundation", "AppKit"], path: "Sources/AppleShims/Cocoa"),
+    .target(name: "Cocoa", dependencies: ["CrossFoundation", "AppKit"], path: "Sources/Facades/Cocoa"),
     .target(name: "Sparkle", dependencies: ["CrossFoundation"], path: "Sources/AppleShims/Sparkle"),
     .target(name: "Vision", dependencies: ["CoreGraphics"], path: "Sources/AppleShims/Vision"),
     .target(name: "StoreKit", path: "Sources/AppleShims/StoreKit"),
@@ -352,15 +357,15 @@ if buildDesktopNative {
       dependencies: ["CrossFoundation", "SwiftUIRuntime", "SwiftUIRuntimeMacros"],
       path: "Sources/AppleShims/SwiftData"
     ),
-    .target(name: "Carbon", publicHeadersPath: "include"),
-    .target(name: "CoreGraphics", dependencies: coreGraphicsDeps),
-    .target(name: "UniformTypeIdentifiers"),
-    .target(name: "OSLog"),
-    .target(name: "os", dependencies: ["OSLog"]),
-    .target(name: "Combine", dependencies: ["SwiftUIRuntime"]),
-    .target(name: "CryptoKit", dependencies: winGlueDependencies),
-    .target(name: "AppKit", dependencies: ["CrossAppKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "ApplicationServices"]),
-    .target(name: "UIKit", dependencies: ["CrossUIKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "QuartzCore"]),
+    .target(name: "Carbon", path: "Sources/AppleShims/Carbon", publicHeadersPath: "include"),
+    .target(name: "CoreGraphics", dependencies: coreGraphicsDeps, path: "Sources/AppleShims/CoreGraphics"),
+    .target(name: "UniformTypeIdentifiers", path: "Sources/AppleShims/UniformTypeIdentifiers"),
+    .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
+    .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
+    .target(name: "Combine", dependencies: ["SwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(name: "CryptoKit", dependencies: winGlueDependencies, path: "Sources/AppleShims/CryptoKit"),
+    .target(name: "AppKit", dependencies: ["CrossAppKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "ApplicationServices"], path: "Sources/Facades/AppKit"),
+    .target(name: "UIKit", dependencies: ["CrossUIKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "QuartzCore"], path: "Sources/Facades/UIKit"),
     .target(name: "CrossSwiftUI", dependencies: crossSwiftUIDeps),
     .target(
       name: "SwiftUI",
@@ -373,7 +378,8 @@ if buildDesktopNative {
         "CoreGraphics",
         "Combine",
         "UniformTypeIdentifiers",
-      ]
+      ],
+      path: "Sources/Facades/SwiftUI"
     ),
     .testTarget(
       name: "CrossShimsTests",

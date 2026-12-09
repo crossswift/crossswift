@@ -61,7 +61,7 @@ struct CounterView: View {
 | `SwiftUI` | 非 Apple 平台面向用户的 `import SwiftUI` 门面模块，重导出 `SwiftUIRuntime` 与当前目标平台后端（Windows/Linux 下重导出 `CrossSwiftUI` + `CrossAppKit` + `CrossUIKit` + `CrossFoundation` + `CoreGraphics`，WASI 下重导出 `SwiftUIWeb`，Android 下重导出 `SwiftUIAndroid`，HarmonyOS 下重导出 `SwiftUIHarmony`）。 |
 | `CrossAppKit` + `AppKit`（及 `CAppKitWindows`） | 跨平台 AppKit 实现（`NSApplication`、`NSWindow`、`NSPanel`、`NSView`、常用控件、TextKit 1/2、`NSMenu`、`NSStatusItem`、`NSPasteboard`、`NSWorkspace`、`NSColor`、`NSAppearance`、`NSFont`、`NSImage`、`NSBezierPath`、Carbon 全局热键桥接）。在 Windows 与 Linux 上通过 `import AppKit` 暴露；`CrossAppKit` 亦可在 macOS 上独立构建以运行 `CrossAppKitTests`。 |
 | `CrossUIKit` + `UIKit` | 跨平台 UIKit 实现（`UIApplication`、`UIApplicationDelegate`、`UIWindowScene`、`UIWindow`、`UIResponder`、`UIView` + Auto Layout 锚点求解器与 `UIStackView`、`UIControl` + `UIAction` + `UIMenu`、`UILabel` / `UIButton` / `UITextField` / `UITextView` / `UIScrollView`、`UITableView` & `UICollectionView` 与 Diffable 数据源、`UIViewController` / `UINavigationController` / `UITabBarController` / `UIAlertController`、`UITraitCollection`、动态 `UIColor`、`UIFont` 与 `UIFontMetrics`、`UIImage` + `UIGraphicsImageRenderer` + `UIBezierPath`、`UIPasteboard`、`UIScreen`、`UIDevice`、手势识别器与触觉反馈垫片）。在 Windows 与 Linux 上通过 `import UIKit` 暴露；`CrossUIKit` 亦可在 macOS 上独立构建以运行 `CrossUIKitTests`。 |
-| `CrossFoundation` 与 Apple 框架垫片 | 补齐 `swift-corelibs-foundation` 缺失的 Apple `Foundation` API，提供顶层独立框架垫片（`CoreGraphics`、`Combine`、`CryptoKit`、`Carbon`、`UniformTypeIdentifiers`、`OSLog`、`os`、`SQLite3`）以及 `Sources/AppleShims/` 下的 35 个系统/框架模块（`QuartzCore`、`CoreFoundation`、`Darwin`、`ApplicationServices`、`ServiceManagement`、`Security`、`CoreText`、`ImageIO`、`JavaScriptCore`、`IOKit`、`Network`、`AVFoundation`、`AVKit`、`PDFKit` 等）。 |
+| `CrossFoundation` 与 Apple 框架垫片 | 补齐 `swift-corelibs-foundation` 缺失的 Apple `Foundation` API，并在 `Sources/AppleShims/` 下提供 49 个系统/框架垫片模块（`CoreGraphics`、`Combine`、`CryptoKit`、`Carbon`、`UniformTypeIdentifiers`、`OSLog`、`os`、`SQLite3`、`QuartzCore`、`CoreFoundation`、`Darwin`、`ApplicationServices`、`ServiceManagement`、`Security`、`CoreText`、`ImageIO`、`JavaScriptCore`、`IOKit`、`Network`、`AVFoundation`、`AVKit`、`PDFKit` 等）。 |
 | `CrossXcodeBuild` + `CrossXcodeBuildCLI` | 纯 Swift 实现的 `.xcodeproj` / `.xcworkspace` 解析器、Apple 框架与 SwiftPM 依赖适配器、`.xcassets` / `.xcstrings` / 图标资源编译器，以及支持编译到 Windows、Linux、WebAssembly、HarmonyOS 与 Android 的跨平台 `crossxcodebuild` 命令行工具。 |
 
 ## 项目定位
@@ -205,18 +205,16 @@ Sources/WinUIHost/            C++/WinRT WinUI 3 XAML Islands 原生宿主（`Cro
 Sources/CSwiftUIGTK4/         动态加载 GTK 4 原生宿主的 C ABI 加载器
 Sources/GTK4Host/             C++/GTK 4 原生宿主（`libCrossSwiftUIGTK4.so`）
 Sources/CrossAppKit/          跨平台 AppKit 视图、窗口、菜单、TextKit 与剪贴板实现
-Sources/AppKit/               面向 Windows 与 Linux 的 `import AppKit` 门面模块
 Sources/CrossUIKit/           跨平台 UIKit 场景、窗口、视图、Auto Layout 与原生控件实现
-Sources/UIKit/                面向 Windows 与 Linux 的 `import UIKit` 门面模块
 Sources/CAppKitWindows/       服务于 CrossAppKit/UIKit 与系统垫片的 Win32/DWM/Shell/COM/无障碍 C++ 胶水层
 Sources/CrossFoundation/      Windows 与 Linux 上的 Apple Foundation 扩展 API
-Sources/AppleShims/           35 个 Apple 系统/框架兼容模块（QuartzCore、CoreText、IOKit 等）
-Sources/{CoreGraphics,Combine,CryptoKit,Carbon,UniformTypeIdentifiers,OSLog,os,SQLite3}/
-                              顶层独立 Apple 框架兼容垫片
+Sources/Facades/              面向非 Apple 平台的 `import SwiftUI` / `AppKit` / `UIKit` / `Cocoa` 门面模块
+Sources/AppleShims/           49 个 Apple 系统/框架兼容垫片（Combine、CoreGraphics、QuartzCore、CoreText、IOKit 等）
 Sources/SwiftUIWeb/           WebAssembly DOM 渲染器与浏览器应用运行器
+Sources/WebShims/             面向 WebAssembly 的轻量纯 Swift AppKit 与 CoreText 垫片
 Sources/SwiftUIAndroid/       Android JNI 桥接与 Jetpack Compose 宿主（Material 3 / iOS 双风格）
 Sources/CSwiftUIAndroid/      Android JNI 入口 C 头文件桥接
-Sources/SwiftUI/              按目标平台选择后端的 `import SwiftUI` 门面模块
+Sources/SwiftUIHarmony/       HarmonyOS 运行时后端与 ArkTS 宿主（`CrossSwiftUIHost.ets`）
 Sources/CrossXcodeBuild/      纯 Swift .xcodeproj 解析器、包依赖适配器、资源编译器与驱动器
 Sources/CrossXcodeBuildCLI/   跨平台 `crossxcodebuild` 可执行程序入口
 Examples/Counter/             桌面与 Web 共享的最小 SwiftPM 计数器示例
