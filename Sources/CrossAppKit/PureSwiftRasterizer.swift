@@ -1,4 +1,9 @@
 import Foundation
+#if os(Windows)
+  import WinSDK
+#elseif os(Linux)
+  import Glibc
+#endif
 
 /// Pure-Swift image header parser, PNG encoder/decoder, RGBA resizer, and 2D
 /// software rasterizer shared across macOS, Windows, and Linux with zero C/C++
@@ -127,7 +132,7 @@ package enum CrossImageCodec {
     return nil
   }
 
-  // MARK: - Pure-Swift PNG Encoder (8-bit RGBA, RFC 1950/1951 stored blocks)
+  // MARK: - Pure-Swift PNG Encoder (8-bit RGBA, PNG Sub filter + RFC 1951 DEFLATE)
 
   package static func encodePNG(bgra: [UInt8], width: Int, height: Int) -> Data {
     guard width > 0, height > 0, bgra.count >= width * height * 4 else { return Data() }
@@ -151,12 +156,18 @@ package enum CrossImageCodec {
     var raw = [UInt8]()
     raw.reserveCapacity(height * (1 + rowBytes))
     for y in 0..<height {
-      raw.append(0)  // Filter type 0 (None)
+      raw.append(1)  // Filter type 1 (Sub) for high LZ77 compressibility
       let start = y * rowBytes
-      raw.append(contentsOf: rgba[start..<(start + rowBytes)])
+      for x in 0..<rowBytes {
+        let cur = rgba[start + x]
+        let left: UInt8 = x >= 4 ? rgba[start + x - 4] : 0
+        raw.append(cur &- left)
+      }
     }
 
-    let zlibData = zlibStore(raw)
+    let deflated = zlibDeflateFixed(raw)
+    let stored = zlibStore(raw)
+    let zlibData = deflated.count < stored.count ? deflated : stored
     var out = Data()
     out.reserveCapacity(64 + zlibData.count)
     out.append(contentsOf: [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
@@ -465,6 +476,158 @@ package enum CrossImageCodec {
     } while offset < raw.count
     appendUInt32BE(&out, adler32(raw))
     return out
+  }
+
+  private struct BitWriter {
+    var out: [UInt8] = []
+    var bitBuf: UInt64 = 0
+    var bitCount: Int = 0
+
+    mutating func writeBits(_ value: UInt32, count: Int) {
+      guard count > 0 else { return }
+      bitBuf |= UInt64(value & ((1 << count) - 1)) << UInt64(bitCount)
+      bitCount += count
+      while bitCount >= 8 {
+        out.append(UInt8(bitBuf & 0xFF))
+        bitBuf >>= 8
+        bitCount -= 8
+      }
+    }
+
+    mutating func flushToByte() {
+      if bitCount > 0 {
+        out.append(UInt8(bitBuf & 0xFF))
+        bitBuf = 0
+        bitCount = 0
+      }
+    }
+  }
+
+  private static func reverseBits(_ code: UInt32, length: Int) -> UInt32 {
+    var src = code
+    var dst: UInt32 = 0
+    for _ in 0..<length {
+      dst = (dst << 1) | (src & 1)
+      src >>= 1
+    }
+    return dst
+  }
+
+  private static let fixedLitCodes: [(code: UInt32, bits: Int)] = {
+    var table = [(code: UInt32, bits: Int)](repeating: (0, 0), count: 288)
+    for s in 0...143 { table[s] = (reverseBits(UInt32(0x30 + s), length: 8), 8) }
+    for s in 144...255 { table[s] = (reverseBits(UInt32(0x190 + (s - 144)), length: 9), 9) }
+    for s in 256...279 { table[s] = (reverseBits(UInt32(s - 256), length: 7), 7) }
+    for s in 280...287 { table[s] = (reverseBits(UInt32(0xC0 + (s - 280)), length: 8), 8) }
+    return table
+  }()
+
+  private static let fixedDistCodes: [UInt32] = {
+    (0..<32).map { reverseBits(UInt32($0), length: 5) }
+  }()
+
+  private static func zlibDeflateFixed(_ raw: [UInt8]) -> [UInt8] {
+    var writer = BitWriter()
+    writer.out.reserveCapacity(max(32, raw.count / 3))
+    writer.out.append(0x78)
+    writer.out.append(0x01)
+
+    // Single RFC 1951 fixed-Huffman block: BFINAL = 1, BTYPE = 01
+    writer.writeBits(1, count: 1)
+    writer.writeBits(1, count: 2)
+
+    let count = raw.count
+    let hashSize = 4096
+    let hashMask = hashSize - 1
+    var head = [Int](repeating: -1, count: hashSize)
+    var prev = [Int](repeating: -1, count: 32768)
+
+    @inline(__always)
+    func hash3(_ i: Int) -> Int {
+      let h = (Int(raw[i]) << 8) ^ (Int(raw[i + 1]) << 4) ^ Int(raw[i + 2])
+      return (h &* 2654435761) & hashMask
+    }
+
+    @inline(__always)
+    func insertHash(_ i: Int) {
+      guard i + 2 < count else { return }
+      let h = hash3(i)
+      prev[i & 32767] = head[h]
+      head[h] = i
+    }
+
+    var pos = 0
+    while pos < count {
+      var bestLen = 0
+      var bestDist = 0
+      if pos + 2 < count {
+        let h = hash3(pos)
+        var candidate = head[h]
+        var chain = 0
+        let maxLen = min(258, count - pos)
+        while candidate >= 0 && chain < 32 {
+          let dist = pos - candidate
+          if dist <= 0 || dist > 32768 { break }
+          if raw[candidate] == raw[pos] && raw[candidate + 1] == raw[pos + 1]
+            && raw[candidate + 2] == raw[pos + 2]
+          {
+            var len = 3
+            while len < maxLen && raw[candidate + len] == raw[pos + len] {
+              len += 1
+            }
+            if len > bestLen {
+              bestLen = len
+              bestDist = dist
+              if bestLen == maxLen { break }
+            }
+          }
+          let next = prev[candidate & 32767]
+          if next >= candidate { break }
+          candidate = next
+          chain += 1
+        }
+      }
+
+      if bestLen >= 3 {
+        var lenIdx = 0
+        while lenIdx + 1 < lenBase.count && lenBase[lenIdx + 1] <= bestLen {
+          lenIdx += 1
+        }
+        let litSym = 257 + lenIdx
+        let lit = fixedLitCodes[litSym]
+        writer.writeBits(lit.code, count: lit.bits)
+        let lExtra = lenExtra[lenIdx]
+        if lExtra > 0 {
+          writer.writeBits(UInt32(bestLen - lenBase[lenIdx]), count: lExtra)
+        }
+
+        var distIdx = 0
+        while distIdx + 1 < distBase.count && distBase[distIdx + 1] <= bestDist {
+          distIdx += 1
+        }
+        writer.writeBits(fixedDistCodes[distIdx], count: 5)
+        let dExtra = distExtra[distIdx]
+        if dExtra > 0 {
+          writer.writeBits(UInt32(bestDist - distBase[distIdx]), count: dExtra)
+        }
+
+        for k in 0..<bestLen {
+          insertHash(pos + k)
+        }
+        pos += bestLen
+      } else {
+        insertHash(pos)
+        let lit = fixedLitCodes[Int(raw[pos])]
+        writer.writeBits(lit.code, count: lit.bits)
+        pos += 1
+      }
+    }
+
+    let eob = fixedLitCodes[256]
+    writer.writeBits(eob.code, count: eob.bits)
+    writer.flushToByte()
+    appendUInt32BE(&writer.out, adler32(raw))
+    return writer.out
   }
 
   private static func paethPredictor(_ a: UInt8, _ b: UInt8, _ c: UInt8) -> UInt8 {
@@ -1017,7 +1180,9 @@ package final class CrossOffscreenCanvas {
     }
   }
 
-  /// Renders crisp bitmap text into the offscreen canvas (ASCII 5x7 font scaled to `fontSize`).
+  /// Renders text into the offscreen canvas using native system fonts on Windows
+  /// (GDI `DrawTextW`) and Linux (dynamically loaded Pango/Cairo), falling back
+  /// to the built-in 5x7 bitmap font when system text rendering is unavailable.
   package func drawText(
     _ text: String,
     x: Double,
@@ -1029,6 +1194,271 @@ package final class CrossOffscreenCanvas {
   ) {
     let color = RGBA(argb: colorARGB)
     guard color.a > 0, !text.isEmpty, maxW > 0, maxH > 0 else { return }
+
+    #if os(Windows)
+      if drawTextWindowsGDI(text, x: x, y: y, width: maxW, height: maxH, fontSize: fontSize, color: color) {
+        return
+      }
+    #elseif os(Linux)
+      if drawTextLinuxPangoCairo(text, x: x, y: y, width: maxW, height: maxH, fontSize: fontSize, color: color) {
+        return
+      }
+    #endif
+
+    drawTextBitmapFallback(text, x: x, y: y, width: maxW, height: maxH, fontSize: fontSize, color: color)
+  }
+
+  #if os(Windows)
+    private func drawTextWindowsGDI(
+      _ text: String,
+      x: Double,
+      y: Double,
+      width maxW: Double,
+      height maxH: Double,
+      fontSize: Double,
+      color: RGBA
+    ) -> Bool {
+      let bx = Int(floor(x))
+      let by = Int(floor(y))
+      let bw = max(1, min(width, Int(ceil(maxW))))
+      let bh = max(1, min(height, Int(ceil(maxH))))
+      guard let hdc = CreateCompatibleDC(nil) else { return false }
+      defer { _ = DeleteDC(hdc) }
+
+      var bmi = BITMAPINFO()
+      bmi.bmiHeader.biSize = DWORD(MemoryLayout<BITMAPINFOHEADER>.size)
+      bmi.bmiHeader.biWidth = Int32(bw)
+      bmi.bmiHeader.biHeight = -Int32(bh)  // top-down
+      bmi.bmiHeader.biPlanes = 1
+      bmi.bmiHeader.biBitCount = 32
+      bmi.bmiHeader.biCompression = DWORD(BI_RGB)
+
+      var bitsPtr: UnsafeMutableRawPointer?
+      guard let dib = CreateDIBSection(hdc, &bmi, UINT(DIB_RGB_COLORS), &bitsPtr, nil, 0),
+        let rawBits = bitsPtr
+      else { return false }
+      defer { _ = DeleteObject(dib) }
+
+      let oldBmp = SelectObject(hdc, dib)
+      defer { _ = SelectObject(hdc, oldBmp) }
+      _ = memset(rawBits, 0, bw * bh * 4)
+
+      let fontName = Array("Segoe UI".utf16) + [0]
+      let pixelHeight = -max(8, Int32(fontSize.rounded()))
+      let hfont: HFONT? = fontName.withUnsafeBufferPointer { buf in
+        CreateFontW(
+          pixelHeight, 0, 0, 0, FW_NORMAL, 0, 0, 0,
+          DWORD(DEFAULT_CHARSET),
+          DWORD(OUT_DEFAULT_PRECIS),
+          DWORD(CLIP_DEFAULT_PRECIS),
+          DWORD(ANTIALIASED_QUALITY),
+          DWORD(DEFAULT_PITCH | FF_SWISS),
+          buf.baseAddress
+        )
+      }
+      let oldFont = hfont.map { SelectObject(hdc, $0) }
+      defer {
+        if let oldFont { _ = SelectObject(hdc, oldFont) }
+        if let hfont { _ = DeleteObject(hfont) }
+      }
+
+      _ = SetBkMode(hdc, TRANSPARENT)
+      _ = SetTextColor(hdc, 0x00FF_FFFF)
+
+      var rect = RECT(left: 0, top: 0, right: Int32(bw), bottom: Int32(bh))
+      var wideText = Array(text.utf16)
+      let flags = UINT(DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX)
+      let drawn = wideText.withUnsafeMutableBufferPointer { buf in
+        DrawTextW(hdc, buf.baseAddress, Int32(buf.count), &rect, flags)
+      }
+      guard drawn > 0 else { return false }
+      _ = GdiFlush()
+
+      let pxBytes = rawBits.assumingMemoryBound(to: UInt8.self)
+      for py in 0..<bh {
+        let rowOff = py * bw * 4
+        for px in 0..<bw {
+          let i = rowOff + px * 4
+          let lum = max(pxBytes[i], max(pxBytes[i + 1], pxBytes[i + 2]))
+          if lum > 0 {
+            blendPixel(x: bx + px, y: by + py, color: color, coverage: Double(lum) / 255.0)
+          }
+        }
+      }
+      return true
+    }
+  #endif
+
+  #if os(Linux)
+    private enum _LinuxPangoCairo {
+      typealias CairoCreateForDataFn = @convention(c) (
+        UnsafeMutablePointer<UInt8>?, Int32, Int32, Int32, Int32
+      ) -> UnsafeMutableRawPointer?
+      typealias CairoCreateFn = @convention(c) (UnsafeMutableRawPointer?) -> UnsafeMutableRawPointer?
+      typealias CairoDestroyFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+      typealias CairoSurfaceFlushFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+      typealias CairoSetSourceRGBAFn = @convention(c) (
+        UnsafeMutableRawPointer?, Double, Double, Double, Double
+      ) -> Void
+      typealias CairoMoveToFn = @convention(c) (UnsafeMutableRawPointer?, Double, Double) -> Void
+      typealias PangoCairoCreateLayoutFn = @convention(c) (
+        UnsafeMutableRawPointer?
+      ) -> UnsafeMutableRawPointer?
+      typealias PangoCairoShowLayoutFn = @convention(c) (
+        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+      ) -> Void
+      typealias PangoFontDescFromStringFn = @convention(c) (
+        UnsafePointer<CChar>?
+      ) -> UnsafeMutableRawPointer?
+      typealias PangoFontDescFreeFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+      typealias PangoLayoutSetFontDescFn = @convention(c) (
+        UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+      ) -> Void
+      typealias PangoLayoutSetTextFn = @convention(c) (
+        UnsafeMutableRawPointer?, UnsafePointer<CChar>?, Int32
+      ) -> Void
+      typealias PangoLayoutSetWidthFn = @convention(c) (UnsafeMutableRawPointer?, Int32) -> Void
+      typealias PangoLayoutGetPixelSizeFn = @convention(c) (
+        UnsafeMutableRawPointer?, UnsafeMutablePointer<Int32>?, UnsafeMutablePointer<Int32>?
+      ) -> Void
+      typealias GObjectUnrefFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+
+      final class Loaded: @unchecked Sendable {
+        let surfaceForData: CairoCreateForDataFn?
+        let cairoCreate: CairoCreateFn?
+        let cairoDestroy: CairoDestroyFn?
+        let surfaceDestroy: CairoDestroyFn?
+        let surfaceFlush: CairoSurfaceFlushFn?
+        let setSourceRGBA: CairoSetSourceRGBAFn?
+        let moveTo: CairoMoveToFn?
+        let createLayout: PangoCairoCreateLayoutFn?
+        let showLayout: PangoCairoShowLayoutFn?
+        let fontDescFromString: PangoFontDescFromStringFn?
+        let fontDescFree: PangoFontDescFreeFn?
+        let layoutSetFontDesc: PangoLayoutSetFontDescFn?
+        let layoutSetText: PangoLayoutSetTextFn?
+        let layoutSetWidth: PangoLayoutSetWidthFn?
+        let layoutGetPixelSize: PangoLayoutGetPixelSizeFn?
+        let objectUnref: GObjectUnrefFn?
+
+        init() {
+          let pc = dlopen("libpangocairo-1.0.so.0", RTLD_LAZY)
+          let cr = dlopen("libcairo.so.2", RTLD_LAZY) ?? pc
+          let pg = dlopen("libpango-1.0.so.0", RTLD_LAZY) ?? pc
+          let go = dlopen("libgobject-2.0.so.0", RTLD_LAZY) ?? pc
+          func sym<T>(_ h: UnsafeMutableRawPointer?, _ name: String, as type: T.Type) -> T? {
+            guard let h, let raw = dlsym(h, name) else { return nil }
+            return unsafeBitCast(raw, to: type)
+          }
+          surfaceForData = sym(cr, "cairo_image_surface_create_for_data", as: CairoCreateForDataFn.self)
+          cairoCreate = sym(cr, "cairo_create", as: CairoCreateFn.self)
+          cairoDestroy = sym(cr, "cairo_destroy", as: CairoDestroyFn.self)
+          surfaceDestroy = sym(cr, "cairo_surface_destroy", as: CairoDestroyFn.self)
+          surfaceFlush = sym(cr, "cairo_surface_flush", as: CairoSurfaceFlushFn.self)
+          setSourceRGBA = sym(cr, "cairo_set_source_rgba", as: CairoSetSourceRGBAFn.self)
+          moveTo = sym(cr, "cairo_move_to", as: CairoMoveToFn.self)
+          createLayout = sym(pc, "pango_cairo_create_layout", as: PangoCairoCreateLayoutFn.self)
+          showLayout = sym(pc, "pango_cairo_show_layout", as: PangoCairoShowLayoutFn.self)
+          fontDescFromString = sym(pg, "pango_font_description_from_string", as: PangoFontDescFromStringFn.self)
+          fontDescFree = sym(pg, "pango_font_description_free", as: PangoFontDescFreeFn.self)
+          layoutSetFontDesc = sym(pg, "pango_layout_set_font_description", as: PangoLayoutSetFontDescFn.self)
+          layoutSetText = sym(pg, "pango_layout_set_text", as: PangoLayoutSetTextFn.self)
+          layoutSetWidth = sym(pg, "pango_layout_set_width", as: PangoLayoutSetWidthFn.self)
+          layoutGetPixelSize = sym(pg, "pango_layout_get_pixel_size", as: PangoLayoutGetPixelSizeFn.self)
+          objectUnref = sym(go, "g_object_unref", as: GObjectUnrefFn.self)
+        }
+      }
+
+      static let shared = Loaded()
+    }
+
+    private func drawTextLinuxPangoCairo(
+      _ text: String,
+      x: Double,
+      y: Double,
+      width maxW: Double,
+      height maxH: Double,
+      fontSize: Double,
+      color: RGBA
+    ) -> Bool {
+      let api = _LinuxPangoCairo.shared
+      guard let surfaceForData = api.surfaceForData,
+        let cairoCreate = api.cairoCreate,
+        let cairoDestroy = api.cairoDestroy,
+        let surfaceDestroy = api.surfaceDestroy,
+        let surfaceFlush = api.surfaceFlush,
+        let setSourceRGBA = api.setSourceRGBA,
+        let moveTo = api.moveTo,
+        let createLayout = api.createLayout,
+        let showLayout = api.showLayout,
+        let fontDescFromString = api.fontDescFromString,
+        let fontDescFree = api.fontDescFree,
+        let layoutSetFontDesc = api.layoutSetFontDesc,
+        let layoutSetText = api.layoutSetText,
+        let layoutSetWidth = api.layoutSetWidth,
+        let layoutGetPixelSize = api.layoutGetPixelSize,
+        let objectUnref = api.objectUnref
+      else { return false }
+
+      let bx = Int(floor(x))
+      let by = Int(floor(y))
+      let bw = max(1, min(width, Int(ceil(maxW))))
+      let bh = max(1, min(height, Int(ceil(maxH))))
+      var scratch = [UInt8](repeating: 0, count: bw * bh * 4)
+
+      let ok: Bool = scratch.withUnsafeMutableBufferPointer { buf in
+        // CAIRO_FORMAT_ARGB32 = 0 (premultiplied BGRA on little-endian)
+        guard let surface = surfaceForData(buf.baseAddress, 0, Int32(bw), Int32(bh), Int32(bw * 4))
+        else { return false }
+        defer { surfaceDestroy(surface) }
+        guard let cr = cairoCreate(surface) else { return false }
+        defer { cairoDestroy(cr) }
+        guard let layout = createLayout(cr) else { return false }
+        defer { objectUnref(layout) }
+
+        let descStr = "Sans \(max(6, Int(fontSize.rounded())))px"
+        if let desc = descStr.withCString({ fontDescFromString($0) }) {
+          layoutSetFontDesc(layout, desc)
+          fontDescFree(desc)
+        }
+        layoutSetWidth(layout, Int32(bw) * 1024)  // PANGO_SCALE = 1024
+        text.withCString { cstr in
+          layoutSetText(layout, cstr, -1)
+        }
+        var tw: Int32 = 0
+        var th: Int32 = 0
+        layoutGetPixelSize(layout, &tw, &th)
+        let offsetY = max(0.0, (Double(bh) - Double(th)) * 0.5)
+        moveTo(cr, 0.0, offsetY)
+        setSourceRGBA(cr, 1.0, 1.0, 1.0, 1.0)
+        showLayout(cr, layout)
+        surfaceFlush(surface)
+        return true
+      }
+      guard ok else { return false }
+
+      for py in 0..<bh {
+        let rowOff = py * bw * 4
+        for px in 0..<bw {
+          let a = scratch[rowOff + px * 4 + 3]
+          if a > 0 {
+            blendPixel(x: bx + px, y: by + py, color: color, coverage: Double(a) / 255.0)
+          }
+        }
+      }
+      return true
+    }
+  #endif
+
+  private func drawTextBitmapFallback(
+    _ text: String,
+    x: Double,
+    y: Double,
+    width maxW: Double,
+    height maxH: Double,
+    fontSize: Double,
+    color: RGBA
+  ) {
     let scale = max(1.0, fontSize / 7.0)
     let advance = 6.0 * scale
     let glyphH = 7.0 * scale

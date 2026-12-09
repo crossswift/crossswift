@@ -395,9 +395,96 @@ open class NSWorkspace: NSObject, @unchecked Sendable {
         img.size = NSSize(width: 32, height: 32)
         return img
       }
+    #elseif os(Linux)
+      if let iconPath = Self.resolveLinuxFreedesktopIconPath(forFile: fullPath),
+        let img = NSImage(contentsOfFile: iconPath)
+      {
+        img.size = NSSize(width: 32, height: 32)
+        return img
+      }
     #endif
     return NSImage(size: NSSize(width: 32, height: 32))
   }
+
+  #if os(Linux)
+    private static func resolveLinuxFreedesktopIconPath(forFile fullPath: String) -> String? {
+      let fm = FileManager.default
+      var iconNames: [String] = []
+      if fullPath.hasSuffix(".desktop"),
+        let text = try? String(contentsOfFile: fullPath, encoding: .utf8)
+      {
+        var inDesktopEntry = false
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+          let line = rawLine.trimmingCharacters(in: .whitespaces)
+          if line.hasPrefix("[") {
+            inDesktopEntry = (line == "[Desktop Entry]")
+            continue
+          }
+          if inDesktopEntry, line.hasPrefix("Icon=") {
+            let val = String(line.dropFirst(5)).trimmingCharacters(in: .whitespaces)
+            if !val.isEmpty {
+              if val.hasPrefix("/"), fm.fileExists(atPath: val) { return val }
+              iconNames.append(val)
+              break
+            }
+          }
+        }
+      }
+
+      if iconNames.isEmpty {
+        var isDir = false
+        if fm.fileExists(atPath: fullPath, isDirectory: &isDir), isDir {
+          iconNames = ["folder", "inode-directory"]
+        } else {
+          let ext = URL(fileURLWithPath: fullPath).pathExtension.lowercased()
+          switch ext {
+          case "png", "jpg", "jpeg", "gif", "webp", "bmp", "svg":
+            iconNames = ["image-x-generic"]
+          case "mp3", "wav", "flac", "ogg", "m4a", "aac":
+            iconNames = ["audio-x-generic"]
+          case "mp4", "mkv", "mov", "avi", "webm":
+            iconNames = ["video-x-generic"]
+          case "pdf":
+            iconNames = ["application-pdf", "x-office-document"]
+          case "zip", "tar", "gz", "xz", "7z", "bz2", "zst":
+            iconNames = ["package-x-generic", "application-x-archive"]
+          case "txt", "md", "swift", "c", "cpp", "h", "py", "js", "ts", "json", "yaml", "yml", "xml", "html", "css", "sh":
+            iconNames = ["text-x-generic"]
+          default:
+            if fm.isExecutableFile(atPath: fullPath) {
+              iconNames = ["application-x-executable", "application-octet-stream"]
+            } else {
+              iconNames = ["application-octet-stream", "text-x-generic"]
+            }
+          }
+        }
+      }
+
+      let home = fm.homeDirectoryForCurrentUser.path
+      let themeRoots = [
+        "\(home)/.local/share/icons/hicolor",
+        "/usr/share/icons/Adwaita",
+        "/usr/share/icons/hicolor",
+        "/usr/share/icons/Papirus",
+      ]
+      let sizes = ["64x64", "48x48", "32x32", "128x128"]
+      let categories = ["apps", "mimetypes", "places", "devices"]
+
+      for name in iconNames {
+        for root in themeRoots {
+          for size in sizes {
+            for cat in categories {
+              let png = "\(root)/\(size)/\(cat)/\(name).png"
+              if fm.fileExists(atPath: png) { return png }
+            }
+          }
+        }
+        let pixmap = "/usr/share/pixmaps/\(name).png"
+        if fm.fileExists(atPath: pixmap) { return pixmap }
+      }
+      return nil
+    }
+  #endif
 
   #if !os(macOS)
     public func icon(for contentType: UTType) -> NSImage {

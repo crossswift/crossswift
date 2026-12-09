@@ -358,6 +358,19 @@ public final class SwiftPMBackend {
     if let nativeAPISwiftRoot {
       envOverrides["NATIVEAPI_SWIFT_PATH"] = nativeAPISwiftRoot.path
     }
+    let adaptedPackageImports = Self.collectExternalPackageImports(
+      project: project,
+      adaptedRemotePackages: adaptedPackages.remote,
+      adaptedLocalPackages: adaptedPackages.local,
+      platform: platform
+    )
+    if let filter = Self.resolveNativeAPIModuleFilter(
+      for: project,
+      platform: platform,
+      additionalImports: adaptedPackageImports
+    ) {
+      envOverrides[filter.key] = filter.value
+    }
     if platform == .windows,
        let devDir = ProcessRunner.environmentValue("DEVELOPER_DIR"),
        !devDir.isEmpty
@@ -1400,12 +1413,180 @@ public final class SwiftPMBackend {
     return out
   }
 
-  /// Returns product names whose imports appear only in platform-excluded
-  /// Swift source files (for example `*.macOS.swift` when building for Windows
-  /// or Linux), so Apple-only packages are neither adapted nor linked.
-  private static func prunedProductNames(
+  /// Resolves the `NATIVEAPI_INCLUDE_MODULES` / `NATIVEAPI_EXCLUDE_MODULES`
+  /// environment override to pass to `swift build`.
+  ///
+  /// Precedence:
+  /// 1. Explicit caller environment (`NATIVEAPI_INCLUDE_MODULES` or
+  ///    `NATIVEAPI_EXCLUDE_MODULES`) — returns `nil` so the caller's environment
+  ///    is inherited untouched.
+  /// 2. Explicit main-target build setting (`NATIVEAPI_EXCLUDE_MODULES`, then
+  ///    `NATIVEAPI_INCLUDE_MODULES`).
+  /// 3. Automatic pruning via `inferredNativeAPIExcludeModules(...)`.
+  public static func resolveNativeAPIModuleFilter(
+    for project: ResolvedXcodeProject,
+    platform: TargetPlatform,
+    environment: [String: String]? = nil,
+    additionalImports: Set<String> = []
+  ) -> (key: String, value: String)? {
+    func envValue(_ key: String) -> String? {
+      if let environment {
+        return environment[key]
+      }
+      return ProcessRunner.environmentValue(key)
+    }
+    if let envInclude = envValue("NATIVEAPI_INCLUDE_MODULES"), !envInclude.isEmpty {
+      return nil
+    }
+    if let envExclude = envValue("NATIVEAPI_EXCLUDE_MODULES"), !envExclude.isEmpty {
+      return nil
+    }
+    if let explicitExclude = project.mainTarget.buildSettings["NATIVEAPI_EXCLUDE_MODULES"],
+       !explicitExclude.isEmpty
+    {
+      return (key: "NATIVEAPI_EXCLUDE_MODULES", value: explicitExclude)
+    }
+    if let explicitInclude = project.mainTarget.buildSettings["NATIVEAPI_INCLUDE_MODULES"],
+       !explicitInclude.isEmpty
+    {
+      return (key: "NATIVEAPI_INCLUDE_MODULES", value: explicitInclude)
+    }
+    let excluded = inferredNativeAPIExcludeModules(
+      for: project,
+      platform: platform,
+      environment: environment,
+      additionalImports: additionalImports
+    )
+    guard !excluded.isEmpty else { return nil }
+    return (key: "NATIVEAPI_EXCLUDE_MODULES", value: excluded.joined(separator: ","))
+  }
+
+  /// Computes the list of standalone `NativeAPI` C++/Swift module stems that are
+  /// not referenced by `CrossSwiftUI`, `CrossAppKit`, `CrossFoundation`, or the
+  /// project's active imported shims, so `nativeapi/bindings/swift/Package.swift`
+  /// skips compiling and linking unused native modules.
+  public static func inferredNativeAPIExcludeModules(
+    for project: ResolvedXcodeProject,
+    platform: TargetPlatform,
+    environment: [String: String]? = nil,
+    additionalImports: Set<String> = []
+  ) -> [String] {
+    guard platform == .linux || platform == .windows else { return [] }
+    let pruned = prunedProductNames(
+      project: project,
+      platform: platform,
+      environment: environment
+    )
+    let explicitExcludes = explicitExcludedProducts(project: project, environment: environment)
+    var activeImports = Set<String>()
+    for target in project.allTargets {
+      if !target.swiftSources.isEmpty {
+        let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
+        let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+        activeImports.formUnion(analysis.unconditionalImports)
+        activeImports.formUnion(analysis.conditionalImports)
+      } else {
+        activeImports.formUnion(target.importedModules)
+      }
+    }
+    activeImports.subtract(pruned)
+    activeImports.formUnion(additionalImports.subtracting(explicitExcludes))
+    // If the app or its dependencies directly import NativeAPI/CNativeAPI, keep the full surface.
+    if activeImports.contains("NativeAPI") || activeImports.contains("CNativeAPI") {
+      return []
+    }
+    var excluded: [String] = [
+      "accessibility_manager",
+      "capture_source",
+      "drop_target",
+      "keyboard_monitor",
+      "notification_manager",
+      "preferences",
+      "protocol_handler",
+      "screen_capture",
+      "screen_capture_common",
+      "screen_capturer",
+      "screen_recorder",
+    ]
+    if !activeImports.contains("ServiceManagement") {
+      excluded.append("launch_at_login")
+    }
+    if !activeImports.contains("Security") {
+      excluded.append("secure_storage")
+    }
+    return excluded.sorted()
+  }
+
+  private static func explicitExcludedProducts(
     project: ResolvedXcodeProject,
+    environment: [String: String]? = nil
+  ) -> Set<String> {
+    var excluded = Set<String>()
+    func addExcludedList(_ raw: String?) {
+      guard let raw, !raw.isEmpty else { return }
+      for item in raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }) {
+        let name = item.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !name.isEmpty {
+          excluded.insert(name)
+        }
+      }
+    }
+    let envRaw = environment != nil
+      ? environment?["CROSS_SWIFT_EXCLUDE_PRODUCTS"]
+      : ProcessRunner.environmentValue("CROSS_SWIFT_EXCLUDE_PRODUCTS")
+    addExcludedList(envRaw)
+    for target in project.allTargets {
+      addExcludedList(target.buildSettings["CROSS_SWIFT_EXCLUDE_PRODUCTS"])
+    }
+    return excluded
+  }
+
+  private static func collectExternalPackageImports(
+    project: ResolvedXcodeProject,
+    adaptedRemotePackages: [String: URL],
+    adaptedLocalPackages: [String: URL],
     platform: TargetPlatform
+  ) -> Set<String> {
+    var packageRoots: [URL] = []
+    var seen = Set<String>()
+    for url in adaptedRemotePackages.values {
+      if seen.insert(url.standardizedFileURL.path).inserted {
+        packageRoots.append(url)
+      }
+    }
+    for local in project.localPackages {
+      let url = adaptedLocalPackages[local.id] ?? local.path
+      if seen.insert(url.standardizedFileURL.path).inserted {
+        packageRoots.append(url)
+      }
+    }
+    guard !packageRoots.isEmpty else { return [] }
+    var swiftFiles: [URL] = []
+    for root in packageRoots {
+      DirectoryWalker.walk(at: root, skipsHiddenFiles: true) { fileURL, _ in
+        let name = fileURL.lastPathComponent
+        if name == ".build" || name == ".git" || name == "Tests" || name == "node_modules" {
+          return .skipDescendants
+        }
+        if fileURL.pathExtension.lowercased() == "swift" {
+          swiftFiles.append(fileURL)
+        }
+        return .descend
+      }
+    }
+    let activeSources = SwiftSourceUtilities.filterSources(swiftFiles, for: platform)
+    let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+    return analysis.unconditionalImports.union(analysis.conditionalImports)
+  }
+
+  /// Returns product and shim names explicitly excluded via
+  /// `CROSS_SWIFT_EXCLUDE_PRODUCTS` or imported only in platform-excluded
+  /// Swift source files (for example `*.macOS.swift` when building for Windows
+  /// or Linux), so unused packages and shims are neither adapted nor linked.
+  internal static func prunedProductNames(
+    project: ResolvedXcodeProject,
+    platform: TargetPlatform,
+    environment: [String: String]? = nil
   ) -> Set<String> {
     var allImported = Set<String>()
     var activeImported = Set<String>()
@@ -1413,21 +1594,25 @@ public final class SwiftPMBackend {
       for mod in target.importedModules {
         allImported.insert(mod.replacingOccurrences(of: "-", with: "_"))
       }
-      let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
-      let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
-      for mod in analysis.unconditionalImports.union(analysis.conditionalImports) {
-        activeImported.insert(mod.replacingOccurrences(of: "-", with: "_"))
+      if !target.swiftSources.isEmpty {
+        let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
+        let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+        for mod in analysis.unconditionalImports.union(analysis.conditionalImports) {
+          activeImported.insert(mod.replacingOccurrences(of: "-", with: "_"))
+        }
+      } else {
+        for mod in target.importedModules {
+          activeImported.insert(mod.replacingOccurrences(of: "-", with: "_"))
+        }
       }
     }
-    var pruned = Set<String>()
-    for target in project.allTargets {
-      if let raw = target.buildSettings["CROSS_SWIFT_EXCLUDE_PRODUCTS"], !raw.isEmpty {
-        for item in raw.split(whereSeparator: { $0 == "," || $0.isWhitespace }) {
-          let name = item.trimmingCharacters(in: .whitespacesAndNewlines)
-          if !name.isEmpty {
-            pruned.insert(name)
-          }
-        }
+    var pruned = explicitExcludedProducts(project: project, environment: environment)
+    for mod in project.inferredCrossSwiftModules
+      where mod != "SwiftUI" && mod != "CrossFoundation" && mod != "CrossSwiftUI"
+    {
+      let normalized = mod.replacingOccurrences(of: "-", with: "_")
+      if allImported.contains(normalized) && !activeImported.contains(normalized) {
+        pruned.insert(mod)
       }
     }
     for prod in project.productDependencies {
@@ -1706,6 +1891,7 @@ public final class SwiftPMBackend {
       let allowedPlatformModules = CrossSwiftCatalog.allowedModules(for: platform)
       for mod in project.inferredCrossSwiftModules {
         guard allowedPlatformModules.contains(mod) else { continue }
+        guard !prunedProducts.contains(mod) else { continue }
         if mod == "SQLite3" && platform != .windows && platform != .linux { continue }
         if target.importedModules.contains(mod)
           || (isMain && mod == "SwiftUI" && project.inferredCrossSwiftModules.contains("SwiftUI"))

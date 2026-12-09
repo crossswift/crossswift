@@ -1,4 +1,5 @@
 #if os(Windows)
+  import CoreGraphics
   import Foundation
   import WinSDK
 
@@ -103,16 +104,6 @@
 
     // MARK: - Windows & Processes
 
-    private static func dwmGetWindowAttribute(
-      _ hwnd: HWND, _ attr: DWORD, _ pv: UnsafeMutableRawPointer, _ cb: DWORD
-    ) -> HRESULT {
-      typealias DwmGetFn = @convention(c) (HWND?, DWORD, UnsafeMutableRawPointer?, DWORD) -> HRESULT
-      guard let fn = loadProc("dwmapi.dll", "DwmGetWindowAttribute", as: DwmGetFn.self) else {
-        return HRESULT(bitPattern: 0x80004005)
-      }
-      return fn(hwnd, attr, pv, cb)
-    }
-
     private static func dwmSetWindowAttribute(
       _ hwnd: HWND, _ attr: DWORD, _ pv: UnsafeRawPointer, _ cb: DWORD
     ) -> HRESULT {
@@ -123,30 +114,6 @@
       return fn(hwnd, attr, pv, cb)
     }
 
-    private static func isRealAppWindow(_ hwnd: HWND) -> Bool {
-      guard IsWindowVisible(hwnd) else { return false }
-      let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
-      if (ex & LONG_PTR(WS_EX_TOOLWINDOW)) != 0 { return false }
-      let owner = GetWindow(hwnd, UINT(GW_OWNER))
-      if owner != nil && (ex & LONG_PTR(WS_EX_APPWINDOW)) == 0 { return false }
-      var cloaked: Int32 = 0
-      let hr = withUnsafeMutableBytes(of: &cloaked) { raw in
-        dwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */, raw.baseAddress!, DWORD(MemoryLayout<Int32>.size))
-      }
-      if hr >= 0 && cloaked != 0 { return false }
-      var cls = [WCHAR](repeating: 0, count: 64)
-      let n = GetClassNameW(hwnd, &cls, 63)
-      if n > 0 {
-        let name = String(decoding: cls[0..<Int(n)], as: UTF16.self)
-        if name == "Progman" || name == "WorkerW" || name == "Shell_TrayWnd"
-          || name == "Shell_SecondaryTrayWnd"
-        {
-          return false
-        }
-      }
-      return true
-    }
-
     package static func frontmostPID() -> UInt32 {
       guard let fg = GetForegroundWindow() else { return 0 }
       var pid: DWORD = 0
@@ -155,45 +122,23 @@
     }
 
     package static func frontmostRealPID() -> UInt32 {
-      if let fg = GetForegroundWindow(), isRealAppWindow(fg) {
+      if let fg = GetForegroundWindow(), _crossIsRealAppWindow(fg) {
         var pid: DWORD = 0
         _ = GetWindowThreadProcessId(fg, &pid)
         if pid != 0 { return UInt32(pid) }
       }
-      var found: DWORD = 0
-      withUnsafeMutablePointer(to: &found) { ptr in
-        _ = EnumWindows({ hwnd, lp -> WindowsBool in
-          guard let hwnd else { return true }
-          if !_Win32AppKit.isRealAppWindow(hwnd) || IsIconic(hwnd) { return true }
-          var pid: DWORD = 0
-          _ = GetWindowThreadProcessId(hwnd, &pid)
-          if pid != 0, let out = UnsafeMutablePointer<DWORD>(bitPattern: Int(lp)) {
-            out.pointee = pid
-            return false
-          }
-          return true
-        }, LPARAM(Int(bitPattern: ptr)))
+      for entry in _crossEnumTopWindows() where !entry.isMinimized && entry.pid != 0 {
+        return entry.pid
       }
-      return UInt32(found)
+      return 0
     }
 
     package static func enumGUIPids() -> [UInt32] {
-      final class Box { var pids: [UInt32] = [] }
-      let box = Box()
-      let raw = Unmanaged.passUnretained(box).toOpaque()
-      _ = EnumWindows({ hwnd, lp -> WindowsBool in
-        guard let hwnd, let p = UnsafeRawPointer(bitPattern: Int(lp)) else { return true }
-        guard _Win32AppKit.isRealAppWindow(hwnd) else { return true }
-        var pid: DWORD = 0
-        _ = GetWindowThreadProcessId(hwnd, &pid)
-        if pid != 0 {
-          let b = Unmanaged<Box>.fromOpaque(p).takeUnretainedValue()
-          let u = UInt32(pid)
-          if !b.pids.contains(u) { b.pids.append(u) }
-        }
-        return true
-      }, LPARAM(Int(bitPattern: raw)))
-      return box.pids
+      var pids: [UInt32] = []
+      for entry in _crossEnumTopWindows() where entry.pid != 0 {
+        if !pids.contains(entry.pid) { pids.append(entry.pid) }
+      }
+      return pids
     }
 
     package static func processInfo(pid: UInt32) -> (exePath: String, title: String)? {
@@ -207,105 +152,22 @@
       guard QueryFullProcessImageNameW(hProc, 0, &buf, &sz) else { return nil }
       let exePath = String(decoding: buf[0..<Int(sz)], as: UTF16.self)
 
-      final class TitleCtx {
-        let targetPID: DWORD
-        var title: String = ""
-        init(_ pid: DWORD) { self.targetPID = pid }
-      }
-      let ctx = TitleCtx(DWORD(pid))
-      let raw = Unmanaged.passUnretained(ctx).toOpaque()
-      _ = EnumWindows({ hwnd, lp -> WindowsBool in
-        guard let hwnd, let p = UnsafeRawPointer(bitPattern: Int(lp)) else { return true }
-        let c = Unmanaged<TitleCtx>.fromOpaque(p).takeUnretainedValue()
-        var wpid: DWORD = 0
-        _ = GetWindowThreadProcessId(hwnd, &wpid)
-        guard wpid == c.targetPID && _Win32AppKit.isRealAppWindow(hwnd) else { return true }
-        let len = GetWindowTextLengthW(hwnd)
-        if len > 0 {
-          var tbuf = [WCHAR](repeating: 0, count: Int(len) + 1)
-          let got = GetWindowTextW(hwnd, &tbuf, len + 1)
-          if got > 0 {
-            c.title = String(decoding: tbuf[0..<Int(got)], as: UTF16.self)
-            return false
-          }
+      var title = ""
+      for entry in _crossEnumTopWindows() where entry.pid == pid {
+        if let t = _crossWindowTitle(entry.hwnd), !t.isEmpty {
+          title = t
+          break
         }
-        return true
-      }, LPARAM(Int(bitPattern: raw)))
-      return (exePath, ctx.title)
+      }
+      return (exePath, title)
     }
 
     package static func activatePID(_ pid: UInt32) -> Bool {
-      guard pid != 0 else { return false }
-      final class FindCtx {
-        let targetPID: DWORD
-        var found: HWND?
-        init(_ pid: DWORD) { self.targetPID = pid }
-      }
-      let ctx = FindCtx(DWORD(pid))
-      let raw = Unmanaged.passUnretained(ctx).toOpaque()
-      _ = EnumWindows({ hwnd, lp -> WindowsBool in
-        guard let hwnd, let p = UnsafeRawPointer(bitPattern: Int(lp)) else { return true }
-        let c = Unmanaged<FindCtx>.fromOpaque(p).takeUnretainedValue()
-        var wpid: DWORD = 0
-        _ = GetWindowThreadProcessId(hwnd, &wpid)
-        if wpid == c.targetPID && _Win32AppKit.isRealAppWindow(hwnd) {
-          c.found = hwnd
-          return false
-        }
-        return true
-      }, LPARAM(Int(bitPattern: raw)))
-      guard let target = ctx.found else { return false }
-      if IsIconic(target) { _ = ShowWindow(target, SW_RESTORE) }
-      let fg = GetForegroundWindow()
-      if fg == target { return true }
-      let fgThread = fg.map { GetWindowThreadProcessId($0, nil) } ?? 0
-      let targetThread = GetWindowThreadProcessId(target, nil)
-      let curThread = GetCurrentThreadId()
-      if fgThread != 0 && fgThread != curThread { _ = AttachThreadInput(curThread, fgThread, true) }
-      if targetThread != 0 && targetThread != curThread && targetThread != fgThread {
-        _ = AttachThreadInput(curThread, targetThread, true)
-      }
-      var unlock = INPUT()
-      unlock.type = DWORD(INPUT_KEYBOARD)
-      unlock.ki = KEYBDINPUT(
-        wVk: 0xFF,
-        wScan: 0,
-        dwFlags: DWORD(KEYEVENTF_KEYUP),
-        time: 0,
-        dwExtraInfo: 0
-      )
-      _ = SendInput(1, &unlock, Int32(MemoryLayout<INPUT>.size))
-      _ = BringWindowToTop(target)
-      let ok = SetForegroundWindow(target)
-      _ = SetActiveWindow(target)
-      if targetThread != 0 && targetThread != curThread && targetThread != fgThread {
-        _ = AttachThreadInput(curThread, targetThread, false)
-      }
-      if fgThread != 0 && fgThread != curThread { _ = AttachThreadInput(curThread, fgThread, false) }
-      return ok || GetForegroundWindow() == target
+      _crossActivatePID(pid)
     }
 
     package static func hidePID(_ pid: UInt32) -> Bool {
-      guard pid != 0 else { return false }
-      final class HideCtx {
-        let targetPID: DWORD
-        var count = 0
-        init(_ pid: DWORD) { self.targetPID = pid }
-      }
-      let ctx = HideCtx(DWORD(pid))
-      let raw = Unmanaged.passUnretained(ctx).toOpaque()
-      _ = EnumWindows({ hwnd, lp -> WindowsBool in
-        guard let hwnd, let p = UnsafeRawPointer(bitPattern: Int(lp)) else { return true }
-        let c = Unmanaged<HideCtx>.fromOpaque(p).takeUnretainedValue()
-        var wpid: DWORD = 0
-        _ = GetWindowThreadProcessId(hwnd, &wpid)
-        if wpid == c.targetPID && _Win32AppKit.isRealAppWindow(hwnd) {
-          _ = ShowWindow(hwnd, SW_MINIMIZE)
-          c.count += 1
-        }
-        return true
-      }, LPARAM(Int(bitPattern: raw)))
-      return ctx.count > 0
+      _crossHidePID(pid)
     }
 
     package static func terminatePID(_ pid: UInt32, force: Bool) -> Bool {

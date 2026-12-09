@@ -179,4 +179,58 @@ final class PureSwiftRasterizerTests: XCTestCase {
       XCTAssertEqual(cgImg.height, 64)
     #endif
   }
+
+  func testPNGDeflateCompressesSubstantiallyAndDecodesInImageIO() throws {
+    let w = 128
+    let h = 128
+    let rawSize = w * h * 4  // 65,536 bytes
+    let canvas = try XCTUnwrap(CrossOffscreenCanvas(width: w, height: h))
+    canvas.drawShape(
+      x: 8, y: 8, width: 112, height: 112, radius: 16,
+      fillARGB: 0xFF3366CC, strokeARGB: 0xFFFFFFFF, strokeWidth: 3
+    )
+    canvas.drawText("HELLO", x: 24, y: 48, width: 80, height: 32, fontSize: 16, colorARGB: 0xFFFFFFFF)
+
+    let png = canvas.finishPNG()
+    // RFC 1951 Sub-filtered LZ77 + fixed-Huffman deflate should shrink 65 KB UI graphics >10x.
+    XCTAssertLessThan(png.count, rawSize / 8, "Expected compressed PNG to be much smaller than raw RGBA (\(png.count) vs \(rawSize))")
+
+    let decoded = try XCTUnwrap(CrossImageCodec.decodePNG(png))
+    XCTAssertEqual(decoded.width, w)
+    XCTAssertEqual(decoded.height, h)
+    XCTAssertEqual(decoded.rgba.count, rawSize)
+
+    #if canImport(ImageIO)
+      let src = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
+      let cgImg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
+      XCTAssertEqual(cgImg.width, w)
+      XCTAssertEqual(cgImg.height, h)
+    #endif
+  }
+
+  func testLinuxKeyvalTranslationCoversASCIIUnicodeControlAndNavigation() {
+    let a = CrossAppKit.NSEvent.linuxKeyEvent(keyval: 0x0061)
+    XCTAssertEqual(a.characters, "a")
+    XCTAssertEqual(a.charactersIgnoringModifiers, "a")
+    XCTAssertEqual(a.keyCode, 0x00)
+
+    let ctrlC = CrossAppKit.NSEvent.linuxKeyEvent(keyval: 0x0063, modifierFlags: [.control])
+    XCTAssertEqual(ctrlC.characters, "\u{0003}")
+    XCTAssertEqual(ctrlC.charactersIgnoringModifiers, "c")
+
+    let cjk = CrossAppKit.NSEvent.linuxKeyEvent(keyval: 0x0100_4E2D)  // '中'
+    XCTAssertEqual(cjk.characters, "中")
+
+    let up = CrossAppKit.NSEvent.linuxKeyEvent(keyval: 0xFF52)
+    XCTAssertEqual(up.specialKey, .upArrow)
+    XCTAssertEqual(up.keyCode, 0x7E)
+
+    let ret = CrossAppKit.NSEvent.linuxKeyEvent(keyval: 0xFF0D)
+    XCTAssertEqual(ret.specialKey, .carriageReturn)
+    XCTAssertEqual(ret.keyCode, 0x24)
+
+    let f5 = CrossAppKit.NSEvent.linuxKeyEvent(keyval: 0xFFC2)
+    XCTAssertEqual(f5.specialKey, .f5)
+    XCTAssertEqual(f5.keyCode, 0x60)
+  }
 }

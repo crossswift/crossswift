@@ -1,5 +1,8 @@
 import Foundation
 import NativeAPI
+#if os(Linux)
+  import Glibc
+#endif
 
 @MainActor
 open class NSResponder: NSObject {
@@ -847,6 +850,132 @@ open class NSEvent: NSObject, @unchecked Sendable {
     )
   }
 
+  /// Translates a Linux GDK/XKB keyval into AppKit `characters`,
+  /// `charactersIgnoringModifiers`, and Carbon virtual keycode.
+  public static func translateLinuxKeyval(
+    _ keyval: UInt32,
+    modifierFlags: ModifierFlags = []
+  ) -> (characters: String, charactersIgnoringModifiers: String, keyCode: UInt16) {
+    // Control/navigation/function keysyms -> AppKit SpecialKey scalars + Carbon keycodes
+    switch keyval {
+    case 0xFF08: return ("\u{007F}", "\u{007F}", 0x33)  // BackSpace -> Delete
+    case 0xFF09: return ("\t", "\t", 0x30)  // Tab
+    case 0xFE20: return ("\u{0019}", "\u{0019}", 0x30)  // ISO_Left_Tab -> BackTab
+    case 0xFF0D: return ("\r", "\r", 0x24)  // Return
+    case 0xFF8D: return ("\u{0003}", "\u{0003}", 0x4C)  // KP_Enter
+    case 0xFF1B: return ("\u{001B}", "\u{001B}", 0x35)  // Escape
+    case 0xFFFF: return ("\u{F728}", "\u{F728}", 0x75)  // DeleteForward
+    case 0xFF50: return ("\u{F729}", "\u{F729}", 0x73)  // Home
+    case 0xFF57: return ("\u{F72B}", "\u{F72B}", 0x77)  // End
+    case 0xFF55: return ("\u{F72C}", "\u{F72C}", 0x74)  // Page_Up
+    case 0xFF56: return ("\u{F72D}", "\u{F72D}", 0x79)  // Page_Down
+    case 0xFF52: return ("\u{F700}", "\u{F700}", 0x7E)  // Up
+    case 0xFF54: return ("\u{F701}", "\u{F701}", 0x7D)  // Down
+    case 0xFF51: return ("\u{F702}", "\u{F702}", 0x7B)  // Left
+    case 0xFF53: return ("\u{F703}", "\u{F703}", 0x7C)  // Right
+    case 0xFFBE...0xFFC9:  // F1..F12
+      let idx = Int(keyval - 0xFFBE)
+      let fCodes: [UInt16] = [0x7A, 0x78, 0x63, 0x76, 0x60, 0x61, 0x62, 0x64, 0x65, 0x6D, 0x67, 0x6F]
+      let scalar = UnicodeScalar(0xF704 + idx).map { String($0) } ?? ""
+      return (scalar, scalar, fCodes[idx])
+    default:
+      break
+    }
+
+    var unicodeValue: UInt32 = 0
+    if (0x0020...0x007E).contains(keyval) || (0x00A0...0x00FF).contains(keyval) {
+      unicodeValue = keyval
+    } else if (keyval & 0xFF00_0000) == 0x0100_0000 {
+      unicodeValue = keyval & 0x00FF_FFFF
+    } else {
+      #if os(Linux)
+        unicodeValue = _LinuxAppKitBridge.gdkKeyvalToUnicode(keyval)
+      #endif
+    }
+
+    guard unicodeValue != 0, let scalar = UnicodeScalar(unicodeValue) else {
+      return ("", "", 0)
+    }
+    let ch = String(scalar)
+    let ign = modifierFlags.contains(.shift) ? ch : ch.lowercased()
+    var outChars = ch
+    if modifierFlags.contains(.control) && !modifierFlags.contains(.option),
+      (0x41...0x5A).contains(unicodeValue) || (0x61...0x7A).contains(unicodeValue)
+    {
+      if let ctrlScalar = UnicodeScalar(unicodeValue & 0x1F) {
+        outChars = String(ctrlScalar)
+      }
+    }
+    let carbonCode = Self.carbonKeyCode(fromUnicodeScalar: scalar)
+    return (outChars, ign, carbonCode)
+  }
+
+  /// Constructs an `NSEvent` from a Linux GDK/XKB key event.
+  public static func linuxKeyEvent(
+    type: EventType = .keyDown,
+    keyval: UInt32,
+    modifierFlags: ModifierFlags = [],
+    location: NSPoint = .zero,
+    timestamp: TimeInterval = ProcessInfo.processInfo.systemUptime,
+    windowNumber: Int = 0,
+    window: NSWindow? = nil,
+    isARepeat: Bool = false
+  ) -> NSEvent {
+    let translated = translateLinuxKeyval(keyval, modifierFlags: modifierFlags)
+    if type == .flagsChanged {
+      return NSEvent(
+        type: .flagsChanged,
+        locationInWindow: location,
+        modifierFlags: modifierFlags,
+        timestamp: timestamp,
+        windowNumber: windowNumber,
+        window: window,
+        characters: nil,
+        charactersIgnoringModifiers: nil,
+        isARepeat: false,
+        keyCode: translated.keyCode
+      )
+    }
+    return NSEvent(
+      type: type,
+      locationInWindow: location,
+      modifierFlags: modifierFlags,
+      timestamp: timestamp,
+      windowNumber: windowNumber,
+      window: window,
+      characters: translated.characters,
+      charactersIgnoringModifiers: translated.charactersIgnoringModifiers,
+      isARepeat: isARepeat,
+      keyCode: translated.keyCode
+    )
+  }
+
+  private static func carbonKeyCode(fromUnicodeScalar scalar: UnicodeScalar) -> UInt16 {
+    let upper = String(scalar).uppercased()
+    guard let u = upper.unicodeScalars.first else { return 0 }
+    if (0x41...0x5A).contains(u.value) {
+      return carbonKeyCode(fromWin32VK: Int(u.value))
+    }
+    if (0x30...0x39).contains(u.value) {
+      return carbonKeyCode(fromWin32VK: Int(u.value))
+    }
+    switch scalar.value {
+    case 0x20: return 0x31
+    case 0x2D, 0x5F: return 0x1B
+    case 0x3D, 0x2B: return 0x18
+    case 0x5B, 0x7B: return 0x21
+    case 0x5D, 0x7D: return 0x1E
+    case 0x5C, 0x7C: return 0x2A
+    case 0x3B, 0x3A: return 0x29
+    case 0x27, 0x22: return 0x27
+    case 0x2C, 0x3C: return 0x2B
+    case 0x2E, 0x3E: return 0x2F
+    case 0x2F, 0x3F: return 0x2C
+    case 0x60, 0x7E: return 0x32
+    default: return 0
+    }
+  }
+
   /// Returns the characters generated by this key event as if the specified modifier flags
   /// were applied under the current keyboard layout (macOS 10.15+ AppKit API).
   public func characters(byApplyingModifiers modifiers: ModifierFlags) -> String? {
@@ -958,12 +1087,96 @@ open class NSCursor: NSObject, @unchecked Sendable {
     Self.current = self
     #if os(Windows)
       _Win32AppKit.setCursor(kind: kind)
+    #elseif os(Linux)
+      _LinuxAppKitBridge.setCursor(kind: kind)
     #endif
   }
 
   public func push() { set() }
   public static func pop() { arrow.set() }
 }
+
+#if os(Linux)
+  private enum _LinuxAppKitBridge {
+    private typealias GdkKeyvalToUnicodeFn = @convention(c) (UInt32) -> UInt32
+    private typealias GdkCursorNewFromNameFn = @convention(c) (
+      UnsafePointer<CChar>?, UnsafeMutableRawPointer?
+    ) -> UnsafeMutableRawPointer?
+    private typealias GtkWindowGetToplevelsFn = @convention(c) () -> UnsafeMutableRawPointer?
+    private typealias GListModelGetNItemsFn = @convention(c) (UnsafeMutableRawPointer?) -> UInt32
+    private typealias GListModelGetItemFn = @convention(c) (
+      UnsafeMutableRawPointer?, UInt32
+    ) -> UnsafeMutableRawPointer?
+    private typealias GtkWidgetSetCursorFn = @convention(c) (
+      UnsafeMutableRawPointer?, UnsafeMutableRawPointer?
+    ) -> Void
+    private typealias GObjectUnrefFn = @convention(c) (UnsafeMutableRawPointer?) -> Void
+
+    private final class LoadedGTK: @unchecked Sendable {
+      let keyvalToUnicode: GdkKeyvalToUnicodeFn?
+      let cursorNewFromName: GdkCursorNewFromNameFn?
+      let windowGetToplevels: GtkWindowGetToplevelsFn?
+      let listModelGetNItems: GListModelGetNItemsFn?
+      let listModelGetItem: GListModelGetItemFn?
+      let widgetSetCursor: GtkWidgetSetCursorFn?
+      let objectUnref: GObjectUnrefFn?
+
+      init() {
+        let handle = dlopen("libgtk-4.so.1", RTLD_LAZY | RTLD_NOLOAD)
+          ?? dlopen("libgtk-4.so", RTLD_LAZY | RTLD_NOLOAD)
+        func sym<T>(_ name: String, as type: T.Type) -> T? {
+          guard let handle, let raw = dlsym(handle, name) else { return nil }
+          return unsafeBitCast(raw, to: type)
+        }
+        keyvalToUnicode = sym("gdk_keyval_to_unicode", as: GdkKeyvalToUnicodeFn.self)
+        cursorNewFromName = sym("gdk_cursor_new_from_name", as: GdkCursorNewFromNameFn.self)
+        windowGetToplevels = sym("gtk_window_get_toplevels", as: GtkWindowGetToplevelsFn.self)
+        listModelGetNItems = sym("g_list_model_get_n_items", as: GListModelGetNItemsFn.self)
+        listModelGetItem = sym("g_list_model_get_item", as: GListModelGetItemFn.self)
+        widgetSetCursor = sym("gtk_widget_set_cursor", as: GtkWidgetSetCursorFn.self)
+        objectUnref = sym("g_object_unref", as: GObjectUnrefFn.self)
+      }
+    }
+
+    private static let gtk = LoadedGTK()
+
+    static func gdkKeyvalToUnicode(_ keyval: UInt32) -> UInt32 {
+      gtk.keyvalToUnicode?(keyval) ?? 0
+    }
+
+    static func setCursor(kind: Int) {
+      guard let newCursor = gtk.cursorNewFromName,
+        let getToplevels = gtk.windowGetToplevels,
+        let getNItems = gtk.listModelGetNItems,
+        let getItem = gtk.listModelGetItem,
+        let setWidgetCursor = gtk.widgetSetCursor,
+        let unref = gtk.objectUnref
+      else { return }
+
+      let name: String
+      switch kind {
+      case 1: name = "text"
+      case 2: name = "pointer"
+      case 3: name = "crosshair"
+      case 4: name = "ew-resize"
+      case 5: name = "ns-resize"
+      default: name = "default"
+      }
+
+      guard let cursor = name.withCString({ newCursor($0, nil) }) else { return }
+      defer { unref(cursor) }
+
+      guard let toplevels = getToplevels() else { return }
+      let count = getNItems(toplevels)
+      for i in 0..<count {
+        if let widget = getItem(toplevels, i) {
+          setWidgetCursor(widget, cursor)
+          unref(widget)
+        }
+      }
+    }
+  }
+#endif
 
 public protocol NSHapticFeedbackPerformer {
   func perform(_ pattern: NSHapticFeedbackManager.FeedbackPattern, performanceTime: NSHapticFeedbackManager.PerformanceTime)

@@ -1,8 +1,9 @@
 import Foundation
 @_exported import CoreFoundation
-#if os(Windows)
-  import WinSDK
-#elseif canImport(Glibc)
+#if canImport(NativeAPI)
+  import NativeAPI
+#endif
+#if canImport(Glibc)
   import Glibc
 #elseif canImport(Musl)
   import Musl
@@ -177,18 +178,12 @@ import Foundation
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
     let foundData: Data?
-    #if os(Windows)
-      if _WinCred.isAvailable() {
-        if let credData = _WinCred.read(target: q.targetKey) {
-          foundData = credData
-        } else {
-          foundData = _FileKeychainStore.shared.read(key: q.targetKey)
-        }
+    #if os(Windows) || os(Linux)
+      if let nativeData = _NativeKeychainStore.read(key: q.targetKey) {
+        foundData = nativeData
       } else {
         foundData = _FileKeychainStore.shared.read(key: q.targetKey)
       }
-    #elseif os(Linux)
-      foundData = _FileKeychainStore.shared.read(key: q.targetKey)
     #else
       foundData = nil
     #endif
@@ -229,27 +224,16 @@ import Foundation
     }
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
-    #if os(Windows)
-      if _WinCred.isAvailable() {
-        if _WinCred.exists(target: q.targetKey) {
+    #if os(Windows) || os(Linux)
+      if _NativeKeychainStore.isAvailable {
+        if _NativeKeychainStore.exists(key: q.targetKey) {
           return errSecDuplicateItem
         }
-        let status = _WinCred.write(target: q.targetKey, user: q.account, secret: data)
-        if status > 0 {
+        if _NativeKeychainStore.write(key: q.targetKey, data: data) {
           if let result, q.returnData { result.pointee = data as AnyObject }
           return errSecSuccess
         }
-        if status == 0 { return errSecParam }
       }
-      if _FileKeychainStore.shared.exists(key: q.targetKey) {
-        return errSecDuplicateItem
-      }
-      guard _FileKeychainStore.shared.write(key: q.targetKey, data: data) else {
-        return errSecParam
-      }
-      if let result, q.returnData { result.pointee = data as AnyObject }
-      return errSecSuccess
-    #elseif os(Linux)
       if _FileKeychainStore.shared.exists(key: q.targetKey) {
         return errSecDuplicateItem
       }
@@ -273,15 +257,12 @@ import Foundation
     else { return errSecParam }
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
-    #if os(Windows)
-      if _WinCred.isAvailable(), _WinCred.exists(target: q.targetKey) {
-        let status = _WinCred.write(target: q.targetKey, user: q.account, secret: newData)
-        if status > 0 { return errSecSuccess }
-        if status == 0 { return errSecParam }
+    #if os(Windows) || os(Linux)
+      if _NativeKeychainStore.isAvailable, _NativeKeychainStore.exists(key: q.targetKey) {
+        if _NativeKeychainStore.write(key: q.targetKey, data: newData) {
+          return errSecSuccess
+        }
       }
-      guard _FileKeychainStore.shared.exists(key: q.targetKey) else { return errSecItemNotFound }
-      return _FileKeychainStore.shared.write(key: q.targetKey, data: newData) ? errSecSuccess : errSecParam
-    #elseif os(Linux)
       guard _FileKeychainStore.shared.exists(key: q.targetKey) else { return errSecItemNotFound }
       return _FileKeychainStore.shared.write(key: q.targetKey, data: newData) ? errSecSuccess : errSecParam
     #else
@@ -293,12 +274,10 @@ import Foundation
     guard let q = _KeychainLookup.parse(query) else { return errSecParam }
     guard !q.service.isEmpty || !q.account.isEmpty else { return errSecParam }
 
-    #if os(Windows)
-      let deletedCred = _WinCred.isAvailable() && _WinCred.delete(target: q.targetKey)
+    #if os(Windows) || os(Linux)
+      let deletedNative = _NativeKeychainStore.isAvailable && _NativeKeychainStore.delete(key: q.targetKey)
       let deletedFile = _FileKeychainStore.shared.delete(key: q.targetKey)
-      return (deletedCred || deletedFile) ? errSecSuccess : errSecItemNotFound
-    #elseif os(Linux)
-      return _FileKeychainStore.shared.delete(key: q.targetKey) ? errSecSuccess : errSecItemNotFound
+      return (deletedNative || deletedFile) ? errSecSuccess : errSecItemNotFound
     #else
       return errSecItemNotFound
     #endif
@@ -313,106 +292,67 @@ import Foundation
     return errSecSuccess
   }
 
-  #if os(Windows)
-    private enum _WinCred {
-      private static let credTypeGeneric: DWORD = 1
-      private static let credPersistLocalMachine: DWORD = 2
+  #if os(Windows) || os(Linux)
+    private enum _NativeKeychainStore {
+      private static let scope = "crossswift"
 
-      private static func toWide(_ str: String) -> [WCHAR] {
-        Array(str.utf16) + [0]
-      }
-
-      static func isAvailable() -> Bool {
-        var cred: PCREDENTIALW? = nil
-        let probe = toWide("crossswift:__session_probe__")
-        let ok = probe.withUnsafeBufferPointer { buf in
-          CredReadW(buf.baseAddress, credTypeGeneric, 0, &cred)
-        }
-        if ok {
-          if let cred { CredFree(cred) }
-          return true
-        }
-        let err = GetLastError()
-        if err == DWORD(ERROR_NO_SUCH_LOGON_SESSION)
-          || err == DWORD(ERROR_NOT_SUPPORTED)
-          || err == DWORD(ERROR_ACCESS_DENIED)
-        {
+      static var isAvailable: Bool {
+        #if canImport(NativeAPI)
+          return NativeAPI.SecureStorage.isAvailable()
+        #else
           return false
-        }
-        return true
+        #endif
       }
 
-      static func write(target: String, user: String, secret: Data) -> Int32 {
-        guard !target.isEmpty else { return 0 }
-        var targetWide = toWide(target)
-        var userWide = user.isEmpty ? [] : toWide(user)
-        var secretBytes = Array(secret)
-        return targetWide.withUnsafeMutableBufferPointer { tBuf in
-          let tPtr = tBuf.baseAddress
-          return secretBytes.withUnsafeMutableBufferPointer { sBuf in
-            let sPtr = sBuf.isEmpty ? nil : sBuf.baseAddress
-            let sCount = DWORD(sBuf.count)
-            func performWrite(_ uPtr: UnsafeMutablePointer<WCHAR>?) -> Int32 {
-              var cred = CREDENTIALW()
-              cred.Type = credTypeGeneric
-              cred.TargetName = tPtr
-              cred.UserName = uPtr
-              cred.CredentialBlobSize = sCount
-              cred.CredentialBlob = sPtr
-              cred.Persist = credPersistLocalMachine
-              if CredWriteW(&cred, 0) {
-                return 1
-              }
-              let err = GetLastError()
-              if err == DWORD(ERROR_NO_SUCH_LOGON_SESSION) || err == DWORD(ERROR_NOT_SUPPORTED) {
-                return -1
-              }
-              return 0
-            }
-            if userWide.isEmpty {
-              return performWrite(nil)
-            }
-            return userWide.withUnsafeMutableBufferPointer { uBuf in
-              performWrite(uBuf.baseAddress)
-            }
+      static func exists(key: String) -> Bool {
+        #if canImport(NativeAPI)
+          guard !key.isEmpty, isAvailable,
+            let storage = NativeAPI.SecureStorage.createWithScope(scope)
+          else { return false }
+          defer { storage.dispose() }
+          return storage.contains(key)
+        #else
+          return false
+        #endif
+      }
+
+      static func read(key: String) -> Data? {
+        #if canImport(NativeAPI)
+          guard !key.isEmpty, isAvailable,
+            let storage = NativeAPI.SecureStorage.createWithScope(scope)
+          else { return nil }
+          defer { storage.dispose() }
+          guard storage.contains(key), let encoded = storage.get(key, defaultValue: "") else {
+            return nil
           }
-        }
+          return Data(base64Encoded: encoded)
+        #else
+          return nil
+        #endif
       }
 
-      static func read(target: String) -> Data? {
-        guard !target.isEmpty else { return nil }
-        let targetWide = toWide(target)
-        var cred: PCREDENTIALW? = nil
-        let ok = targetWide.withUnsafeBufferPointer { buf in
-          CredReadW(buf.baseAddress, credTypeGeneric, 0, &cred)
-        }
-        guard ok, let cred else { return nil }
-        defer { CredFree(cred) }
-        let count = Int(cred.pointee.CredentialBlobSize)
-        if count > 0, let blob = cred.pointee.CredentialBlob {
-          return Data(bytes: blob, count: count)
-        }
-        return Data()
+      static func write(key: String, data: Data) -> Bool {
+        #if canImport(NativeAPI)
+          guard !key.isEmpty, isAvailable,
+            let storage = NativeAPI.SecureStorage.createWithScope(scope)
+          else { return false }
+          defer { storage.dispose() }
+          return storage.set(key, value: data.base64EncodedString())
+        #else
+          return false
+        #endif
       }
 
-      static func delete(target: String) -> Bool {
-        guard !target.isEmpty else { return false }
-        let targetWide = toWide(target)
-        return targetWide.withUnsafeBufferPointer { buf in
-          CredDeleteW(buf.baseAddress, credTypeGeneric, 0)
-        }
-      }
-
-      static func exists(target: String) -> Bool {
-        guard !target.isEmpty else { return false }
-        let targetWide = toWide(target)
-        var cred: PCREDENTIALW? = nil
-        let ok = targetWide.withUnsafeBufferPointer { buf in
-          CredReadW(buf.baseAddress, credTypeGeneric, 0, &cred)
-        }
-        guard ok, let cred else { return false }
-        CredFree(cred)
-        return true
+      static func delete(key: String) -> Bool {
+        #if canImport(NativeAPI)
+          guard !key.isEmpty, isAvailable,
+            let storage = NativeAPI.SecureStorage.createWithScope(scope)
+          else { return false }
+          defer { storage.dispose() }
+          return storage.remove(key)
+        #else
+          return false
+        #endif
       }
     }
   #endif

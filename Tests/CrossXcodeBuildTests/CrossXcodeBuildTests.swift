@@ -1942,6 +1942,203 @@ final class CrossXcodeBuildTests: XCTestCase {
     )
   }
 
+  func testDesktopModulePruningExcludesUnusedAppleShimsAndNativeAPIModules() throws {
+    let exampleProject = repositoryRoot
+      .appendingPathComponent("Examples/NotesApp/NotesApp.xcodeproj")
+    let resolved = try XcodeProjectLoader().load(
+      from: exampleProject,
+      configuration: .debug,
+      schemeName: "NotesApp"
+    )
+
+    let backend = SwiftPMBackend()
+    let manifest = backend.generatePackageManifest(
+      project: resolved,
+      platform: .linux,
+      configuration: .debug,
+      consoleSubsystem: false,
+      crossSwiftRoot: repositoryRoot,
+      nativeAPISwiftRoot: nil,
+      compiledResourceURL: nil
+    )
+
+    // Plain SwiftUI desktop app must not link heavy unused AppleShims products.
+    XCTAssertTrue(manifest.contains(".product(name: \"SwiftUI\""))
+    XCTAssertFalse(manifest.contains(".product(name: \"JavaScriptCore\""))
+    XCTAssertFalse(manifest.contains(".product(name: \"PDFKit\""))
+    XCTAssertFalse(manifest.contains(".product(name: \"Security\""))
+    XCTAssertFalse(manifest.contains(".product(name: \"SwiftData\""))
+
+    let excludedLinux = SwiftPMBackend.inferredNativeAPIExcludeModules(for: resolved, platform: .linux)
+    XCTAssertTrue(excludedLinux.contains("screen_recorder"))
+    XCTAssertTrue(excludedLinux.contains("screen_capturer"))
+    XCTAssertTrue(excludedLinux.contains("launch_at_login"))
+    XCTAssertTrue(excludedLinux.contains("secure_storage"))
+    // Core modules required by CrossSwiftUI / NativeAPI+Convenience must never be excluded.
+    XCTAssertFalse(excludedLinux.contains("window_taskbar"))
+    XCTAssertFalse(excludedLinux.contains("app_info"))
+    XCTAssertFalse(excludedLinux.contains("device_info"))
+    XCTAssertTrue(SwiftPMBackend.inferredNativeAPIExcludeModules(for: resolved, platform: .wasm).isEmpty)
+  }
+
+  func testCrossSwiftExcludeProductsAndPlatformOnlyImportsPruneDesktopShims() throws {
+    let fm = FileManager.default
+    let tmpDir = fm.temporaryDirectory.appendingPathComponent("crossswift-prune-\(UUID().uuidString)")
+    try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmpDir) }
+
+    let appSwift = tmpDir.appendingPathComponent("App.swift")
+    let macOnlySwift = tmpDir.appendingPathComponent("MacOnly.macOS.swift")
+    try "import SwiftUI\nimport Security\n".write(to: appSwift, atomically: true, encoding: .utf8)
+    try "import JavaScriptCore\nimport PDFKit\nimport ServiceManagement\n".write(
+      to: macOnlySwift,
+      atomically: true,
+      encoding: .utf8
+    )
+
+    func makeProject(buildSettings: [String: String]) -> ResolvedXcodeProject {
+      let target = ResolvedTarget(
+        name: "PruneDemo",
+        productName: "PruneDemo",
+        executableName: "PruneDemo",
+        bundleIdentifier: "com.example.PruneDemo",
+        marketingVersion: "1.0",
+        buildVersion: "1",
+        productType: "com.apple.product-type.application",
+        swiftVersion: "5.9",
+        defaultActorIsolation: nil,
+        activeCompilationConditions: [],
+        preprocessorDefinitions: [],
+        infoPlistFile: nil,
+        infoPlistKeys: [:],
+        copyright: nil,
+        categoryType: nil,
+        isAccessoryApp: false,
+        generateAssetSymbols: false,
+        appIconName: "AppIcon",
+        swiftSources: [appSwift, macOnlySwift],
+        cSources: [],
+        assetCatalogs: [],
+        stringCatalogs: [],
+        otherResources: [],
+        buildSettings: buildSettings,
+        importedModules: ["SwiftUI", "Security", "JavaScriptCore", "PDFKit", "ServiceManagement"]
+      )
+      return ResolvedXcodeProject(
+        projectURL: tmpDir.appendingPathComponent("PruneDemo.xcodeproj"),
+        projectRootURL: tmpDir,
+        projectName: "PruneDemo",
+        configuration: .debug,
+        mainTarget: target,
+        internalTargets: [],
+        remotePackages: [],
+        localPackages: [],
+        productDependencies: [],
+        inferredCrossSwiftModules: ["SwiftUI", "Security", "JavaScriptCore", "PDFKit", "ServiceManagement"],
+        skippedDarwinOnlyProducts: []
+      )
+    }
+
+    let backend = SwiftPMBackend()
+
+    // Case 1: Active Security stays; macOS-only JavaScriptCore/PDFKit/ServiceManagement are pruned.
+    let activeProject = makeProject(buildSettings: [:])
+    let activeManifest = backend.generatePackageManifest(
+      project: activeProject,
+      platform: .linux,
+      configuration: .debug,
+      consoleSubsystem: false,
+      crossSwiftRoot: repositoryRoot,
+      nativeAPISwiftRoot: nil,
+      compiledResourceURL: nil
+    )
+    XCTAssertTrue(activeManifest.contains(".product(name: \"SwiftUI\""))
+    XCTAssertTrue(activeManifest.contains(".product(name: \"Security\""))
+    XCTAssertFalse(activeManifest.contains(".product(name: \"JavaScriptCore\""))
+    XCTAssertFalse(activeManifest.contains(".product(name: \"PDFKit\""))
+    XCTAssertFalse(activeManifest.contains(".product(name: \"ServiceManagement\""))
+
+    let activeExcluded = SwiftPMBackend.inferredNativeAPIExcludeModules(
+      for: activeProject,
+      platform: .linux
+    )
+    XCTAssertFalse(activeExcluded.contains("secure_storage"))
+    XCTAssertTrue(activeExcluded.contains("launch_at_login"))
+    XCTAssertTrue(activeExcluded.contains("screen_recorder"))
+
+    // Additional imports from adapted external packages keep their required NativeAPI modules.
+    let withPkgServiceMgmt = SwiftPMBackend.inferredNativeAPIExcludeModules(
+      for: activeProject,
+      platform: .windows,
+      additionalImports: ["ServiceManagement"]
+    )
+    XCTAssertFalse(withPkgServiceMgmt.contains("launch_at_login"))
+    let withPkgNativeAPI = SwiftPMBackend.inferredNativeAPIExcludeModules(
+      for: activeProject,
+      platform: .windows,
+      additionalImports: ["NativeAPI"]
+    )
+    XCTAssertTrue(withPkgNativeAPI.isEmpty)
+
+    // Case 2: CROSS_SWIFT_EXCLUDE_PRODUCTS explicitly prunes Security and its NativeAPI module.
+    let excludedProject = makeProject(buildSettings: ["CROSS_SWIFT_EXCLUDE_PRODUCTS": "Security"])
+    let excludedManifest = backend.generatePackageManifest(
+      project: excludedProject,
+      platform: .windows,
+      configuration: .debug,
+      consoleSubsystem: false,
+      crossSwiftRoot: repositoryRoot,
+      nativeAPISwiftRoot: nil,
+      compiledResourceURL: nil
+    )
+    XCTAssertFalse(excludedManifest.contains(".product(name: \"Security\""))
+    let excludedNative = SwiftPMBackend.inferredNativeAPIExcludeModules(
+      for: excludedProject,
+      platform: .windows
+    )
+    XCTAssertTrue(excludedNative.contains("secure_storage"))
+
+    // Case 3: resolveNativeAPIModuleFilter precedence (env > buildSettings > inferred).
+    XCTAssertNil(
+      SwiftPMBackend.resolveNativeAPIModuleFilter(
+        for: makeProject(buildSettings: ["NATIVEAPI_EXCLUDE_MODULES": "preferences"]),
+        platform: .linux,
+        environment: ["NATIVEAPI_EXCLUDE_MODULES": "screen_recorder"]
+      )
+    )
+    XCTAssertNil(
+      SwiftPMBackend.resolveNativeAPIModuleFilter(
+        for: excludedProject,
+        platform: .linux,
+        environment: ["NATIVEAPI_INCLUDE_MODULES": "window,view"]
+      )
+    )
+    let fromSettingExclude = SwiftPMBackend.resolveNativeAPIModuleFilter(
+      for: makeProject(buildSettings: ["NATIVEAPI_EXCLUDE_MODULES": "preferences,protocol_handler"]),
+      platform: .linux,
+      environment: [:]
+    )
+    XCTAssertEqual(fromSettingExclude?.key, "NATIVEAPI_EXCLUDE_MODULES")
+    XCTAssertEqual(fromSettingExclude?.value, "preferences,protocol_handler")
+
+    let fromSettingInclude = SwiftPMBackend.resolveNativeAPIModuleFilter(
+      for: makeProject(buildSettings: ["NATIVEAPI_INCLUDE_MODULES": "window,view"]),
+      platform: .windows,
+      environment: [:]
+    )
+    XCTAssertEqual(fromSettingInclude?.key, "NATIVEAPI_INCLUDE_MODULES")
+    XCTAssertEqual(fromSettingInclude?.value, "window,view")
+
+    let inferredFilter = SwiftPMBackend.resolveNativeAPIModuleFilter(
+      for: excludedProject,
+      platform: .linux,
+      environment: [:]
+    )
+    XCTAssertEqual(inferredFilter?.key, "NATIVEAPI_EXCLUDE_MODULES")
+    XCTAssertTrue(inferredFilter?.value.contains("screen_recorder") == true)
+    XCTAssertTrue(inferredFilter?.value.contains("secure_storage") == true)
+  }
+
   private func makeMinimalPNG(width: Int, height: Int) -> Data {
     var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     data.append(contentsOf: [0, 0, 0, 13]) // IHDR length

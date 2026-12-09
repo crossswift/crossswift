@@ -234,7 +234,7 @@ if buildDesktopNative {
   ]
   let darwinDeps: [Target.Dependency] = ["CoreFoundation", "CDarwinShims"]
   let appServicesDeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics"]
-  let imageIODeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics"]
+  let imageIODeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics", "CrossAppKit"]
   let qlThumbDeps: [Target.Dependency] = ["CrossAppKit", "CrossUIKit", "CoreGraphics"]
   let coreGraphicsDeps: [Target.Dependency] = ["CoreFoundation", "Carbon"]
   let crossSwiftUIDeps: [Target.Dependency] = [
@@ -258,9 +258,8 @@ if buildDesktopNative {
     .target(name: "ServiceManagement", dependencies: [.product(name: "NativeAPI", package: "NativeAPI")], path: "Sources/AppleShims/ServiceManagement"),
     .target(
       name: "Security",
-      dependencies: ["CoreFoundation"],
-      path: "Sources/AppleShims/Security",
-      linkerSettings: [.linkedLibrary("advapi32", .when(platforms: [.windows]))]
+      dependencies: ["CoreFoundation", .product(name: "NativeAPI", package: "NativeAPI")],
+      path: "Sources/AppleShims/Security"
     ),
     .target(name: "CloudKit", path: "Sources/AppleShims/CloudKit"),
     .target(name: "EventKit", dependencies: ["CoreGraphics"], path: "Sources/AppleShims/EventKit"),

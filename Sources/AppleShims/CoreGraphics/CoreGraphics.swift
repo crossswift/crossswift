@@ -622,7 +622,7 @@
       HWND?, DWORD, UnsafeMutableRawPointer?, DWORD
     ) -> HRESULT
 
-    private func _dwmGetWindowAttribute(
+    package func _crossDwmGetWindowAttribute(
       _ hwnd: HWND,
       _ attr: DWORD,
       _ outPtr: UnsafeMutableRawPointer,
@@ -637,7 +637,7 @@
       return fn(hwnd, attr, outPtr, size) >= 0
     }
 
-    private func _isRealAppWindow(_ hwnd: HWND) -> Bool {
+    package func _crossIsRealAppWindow(_ hwnd: HWND) -> Bool {
       guard IsWindowVisible(hwnd) else { return false }
       let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
       if (ex & LONG_PTR(WS_EX_TOOLWINDOW)) != 0 { return false }
@@ -646,7 +646,7 @@
       }
       var cloaked: Int32 = 0
       // DWMWA_CLOAKED = 14
-      if _dwmGetWindowAttribute(hwnd, 14, &cloaked, DWORD(MemoryLayout<Int32>.size)), cloaked != 0 {
+      if _crossDwmGetWindowAttribute(hwnd, 14, &cloaked, DWORD(MemoryLayout<Int32>.size)), cloaked != 0 {
         return false
       }
       var clsBuf = [WCHAR](repeating: 0, count: 64)
@@ -671,10 +671,10 @@
         guard let hwnd, let ptr = UnsafeMutableRawPointer(bitPattern: Int(lparam)) else {
           return WindowsBool(true)
         }
-        guard _isRealAppWindow(hwnd) else { return WindowsBool(true) }
+        guard _crossIsRealAppWindow(hwnd) else { return WindowsBool(true) }
         var r = RECT()
         // DWMWA_EXTENDED_FRAME_BOUNDS = 9
-        if !_dwmGetWindowAttribute(hwnd, 9, &r, DWORD(MemoryLayout<RECT>.size)) {
+        if !_crossDwmGetWindowAttribute(hwnd, 9, &r, DWORD(MemoryLayout<RECT>.size)) {
           _ = GetWindowRect(hwnd, &r)
         }
         if r.right <= r.left || r.bottom <= r.top { return WindowsBool(true) }
@@ -722,7 +722,7 @@
       var winRect = RECT()
       var extRect = RECT()
       if GetWindowRect(hwnd, &winRect),
-        _dwmGetWindowAttribute(hwnd, 9, &extRect, DWORD(MemoryLayout<RECT>.size))
+        _crossDwmGetWindowAttribute(hwnd, 9, &extRect, DWORD(MemoryLayout<RECT>.size))
       {
         let leftPad = Int32(extRect.left - winRect.left)
         let topPad = Int32(extRect.top - winRect.top)
@@ -778,7 +778,7 @@
         let b = Unmanaged<_FindPidBox>.fromOpaque(ptr).takeUnretainedValue()
         var wpid: DWORD = 0
         _ = GetWindowThreadProcessId(hwnd, &wpid)
-        if wpid == b.targetPID && _isRealAppWindow(hwnd) {
+        if wpid == b.targetPID && _crossIsRealAppWindow(hwnd) {
           b.found = hwnd
           return WindowsBool(false)
         }
@@ -826,7 +826,7 @@
         let b = Unmanaged<_HidePidBox>.fromOpaque(ptr).takeUnretainedValue()
         var wpid: DWORD = 0
         _ = GetWindowThreadProcessId(hwnd, &wpid)
-        if wpid == b.targetPID && _isRealAppWindow(hwnd) {
+        if wpid == b.targetPID && _crossIsRealAppWindow(hwnd) {
           _ = ShowWindow(hwnd, SW_MINIMIZE)
           b.count += 1
         }
