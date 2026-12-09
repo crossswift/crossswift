@@ -39,607 +39,120 @@ public struct PointerEvent: Equatable, Sendable {
   }
 }
 
-/// Unified Layer 3 pointer & gesture arbiter.
-///
-/// Consumes raw root-content-relative logical ``PointerEvent``s from any platform
-/// host and arbitrates hit-testing (including overlay pass-through), tap,
-/// double-tap, long-press (duration + max-movement cancel), drag (minimum
-/// distance threshold + root-relative translation immune to target widget movement),
-/// hover tracking, secondary clicks, and pressed-state transitions for custom-styled
-/// tappable nodes.
-@MainActor @preconcurrency
-public final class PointerGestureArbiter {
-  public struct Configuration: Equatable, Sendable {
-    /// Maximum elapsed time between two taps to recognize a double-tap.
-    public var doubleTapTimeout: TimeInterval
-    /// Maximum Euclidean distance in logical points between two taps for double-tap.
-    public var doubleTapMaxDistance: Double
-    /// Default minimum drag threshold in logical points.
-    public var defaultDragMinimumDistance: Double
+/// Lightweight target descriptor projected from either an `Element` tree or a
+/// retained `NativeTreeSession` so ``PointerGestureArbiter`` runs a single
+/// gesture state machine across both engines.
+@MainActor
+struct PointerTargetNode {
+  let id: Int
+  let rootFrame: Rect
+  let visible: Bool
+  let enabled: Bool
+  let hitTesting: Bool
+  let activatesOnPress: Bool
 
-    public init(
-      doubleTapTimeout: TimeInterval = 0.35,
-      doubleTapMaxDistance: Double = 12.0,
-      defaultDragMinimumDistance: Double = 10.0
-    ) {
-      self.doubleTapTimeout = doubleTapTimeout
-      self.doubleTapMaxDistance = doubleTapMaxDistance
-      self.defaultDragMinimumDistance = defaultDragMinimumDistance
-    }
+  let action: (() -> Void)?
+  let highPriorityAction: (() -> Void)?
+  let simultaneousActions: [() -> Void]
+  let tapLocationAction: ((CGPoint) -> Void)?
+  let doubleTapAction: (() -> Void)?
+  let doubleTapLocationAction: ((CGPoint) -> Void)?
+  let dragAction: ((DragGesture.Value, Bool) -> Void)?
+  let dragMinimumDistance: Double
+  let highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)?
+  let highPriorityDragMinimumDistance: Double
+  let simultaneousDragActions: [(DragGesture.Value, Bool) -> Void]
+  let longPressAction: Element.LongPressConfig?
+  let secondaryAction: ((CGPoint) -> Void)?
+  let hoverAction: ((Bool) -> Void)?
+  let continuousHoverAction: ((HoverPhase) -> Void)?
+  let continuousHoverGlobal: Bool
+  let pressedAction: ((Bool) -> Void)?
+
+  init(element: Element) {
+    self.id = element.id.rawValue
+    self.rootFrame = element.frame
+    self.visible = element.props.visible
+    self.enabled = element.props.enabled
+    self.hitTesting = element.props.hitTesting
+    self.activatesOnPress = element.props.activatesOnPress
+    self.action = element.action
+    self.highPriorityAction = element.highPriorityAction
+    self.simultaneousActions = element.simultaneousActions
+    self.tapLocationAction = element.tapLocationAction
+    self.doubleTapAction = element.doubleTapAction
+    self.doubleTapLocationAction = element.doubleTapLocationAction
+    self.dragAction = element.dragAction
+    self.dragMinimumDistance = element.dragMinimumDistance
+    self.highPriorityDragAction = element.highPriorityDragAction
+    self.highPriorityDragMinimumDistance = element.highPriorityDragMinimumDistance
+    self.simultaneousDragActions = element.simultaneousDragActions
+    self.longPressAction = element.longPressAction
+    self.secondaryAction = element.secondaryAction
+    self.hoverAction = element.hoverAction
+    self.continuousHoverAction = element.continuousHoverAction
+    self.continuousHoverGlobal = element.continuousHoverGlobal
+    self.pressedAction = element.pressedAction
   }
 
-  private struct PendingTap {
-    let targetID: NodeID?
-    let isHighPriority: Bool
-    let simultaneousIDs: [NodeID]
-    let doubleTapTargetID: NodeID?
-    let activatedOnPress: Bool
-  }
-
-  private struct LastTap {
-    let nodeID: NodeID
-    let location: Point
-    let timestamp: TimeInterval
-  }
-
-  private struct PendingLongPress {
-    let nodeID: NodeID
-    let startLocation: Point
-    let startTime: TimeInterval
-    let config: Element.LongPressConfig
-    var fired: Bool
-  }
-
-  private struct PendingDrag {
-    let nodeID: NodeID
-    let isHighPriority: Bool
-    let simultaneousIDs: [NodeID]
-    let startRoot: Point
-    let initialNodeOrigin: Point
-    let minimumDistance: Double
-    var active: Bool
-  }
-
-  public var configuration: Configuration
-
-  /// Optional observer invoked whenever a tappable/styled node's pressed visual
-  /// state transitions (`true` on press/re-enter, `false` on exit/up/cancel/drag).
-  public var onPressedChange: ((NodeID, Bool) -> Void)?
-
-  private var pendingTap: PendingTap?
-  private var lastTap: LastTap?
-  private var pendingLongPress: PendingLongPress?
-  private var pendingDrag: PendingDrag?
-
-  private var pressedTargetID: NodeID?
-  private var pressedActive = false
-
-  public private(set) var hoveredNodeIDs: [NodeID] = []
-  private var hoverActions: [NodeID: (Bool) -> Void] = [:]
-  private var continuousHoverActions: [NodeID: (HoverPhase) -> Void] = [:]
-  private var lastContinuousHoverPoints: [NodeID: CGPoint] = [:]
-
-  /// The node currently in the visual pressed state, if any.
-  public var pressedNodeID: NodeID? {
-    pressedActive ? pressedTargetID : nil
-  }
-
-  /// The node owning the currently active drag gesture, if any.
-  public var activeDragNodeID: NodeID? {
-    guard let drag = pendingDrag, drag.active else { return nil }
-    return drag.nodeID
-  }
-
-  /// Whether a long-press recognition is currently pending (waiting for duration).
-  public var isLongPressPending: Bool {
-    guard let lp = pendingLongPress else { return false }
-    return !lp.fired
-  }
-
-  public init(configuration: Configuration = Configuration()) {
-    self.configuration = configuration
-  }
-
-  /// Resets all active gesture, press, tap-window, and hover state.
-  public func reset(in root: Element? = nil) {
-    releasePressed(in: root)
-    if let lp = pendingLongPress, !lp.fired {
-      lp.config.onPressingChanged?(false)
-    }
-    pendingLongPress = nil
-    pendingTap = nil
-    pendingDrag = nil
-    lastTap = nil
-    clearHover()
-  }
-
-  /// Clears hover state and notifies all currently hovered nodes of exit.
-  public func clearHover() {
-    updateHover([], point: nil)
-  }
-
-  /// Performs leaf-first hit testing in root-content-relative logical coordinates,
-  /// honoring `visible`, `enabled`, `hitTesting == false` pass-through, transparent
-  /// non-interactive overlay pass-through, `zIndex`, `layerBehind`, and clipping.
-  public func hitTest(_ root: Element, at point: Point, hover: Bool = false) -> [Element] {
-    var result: [Element] = []
-    _ = collectHitChain(root, point: point, hover: hover, into: &result)
-    return result
-  }
-
-  /// Evaluates whether a pending long-press has reached its `minimumDuration` at
-  /// timestamp `now` and fires its completion if so.
-  @discardableResult
-  public func checkLongPressTimeout(at now: TimeInterval, in root: Element? = nil) -> Bool {
-    guard var lp = pendingLongPress, !lp.fired else { return false }
-    guard now - lp.startTime >= lp.config.minimumDuration else { return false }
-    lp.fired = true
-    pendingLongPress = lp
-    pendingTap = nil
-    pendingDrag = nil
-    releasePressed(in: root)
-    lp.config.onEnded()
-    lp.config.onPressingChanged?(false)
-    return true
-  }
-
-  /// Processes a single raw root-coordinate pointer event against the mounted tree.
-  @discardableResult
-  public func handle(_ event: PointerEvent, in root: Element?) -> Bool {
-    switch event.kind {
-    case .hover:
-      guard let root else {
-        clearHover()
-        return false
-      }
-      let chain = hitTest(root, at: event.location, hover: true)
-      updateHover(chain, point: event.location)
-      return !chain.isEmpty
-
-    case .secondaryDown:
-      guard let root else { return false }
-      let chain = hitTest(root, at: event.location, hover: false)
-      guard let node = chain.first(where: { $0.secondaryAction != nil }) else {
-        return false
-      }
-      let local = CGPoint(
-        x: event.location.x - node.frame.minX,
-        y: event.location.y - node.frame.minY
-      )
-      node.secondaryAction?(local)
-      return true
-
-    case .cancel:
-      let hadActive =
-        pressedTargetID != nil || pendingTap != nil || pendingLongPress != nil || pendingDrag != nil
-      releasePressed(in: root)
-      if let lp = pendingLongPress, !lp.fired {
-        lp.config.onPressingChanged?(false)
-      }
-      pendingLongPress = nil
-      pendingTap = nil
-      pendingDrag = nil
-      lastTap = nil
-      return hadActive
-
-    case .down:
-      return handleDown(event, in: root)
-
-    case .move:
-      return handleMove(event, in: root)
-
-    case .up:
-      return handleUp(event, in: root)
-    }
-  }
-
-  // MARK: - Event Handlers
-
-  private func handleDown(_ event: PointerEvent, in root: Element?) -> Bool {
-    // Clear any stale in-flight gesture from a previous pointer sequence.
-    releasePressed(in: root)
-    if let lp = pendingLongPress, !lp.fired {
-      lp.config.onPressingChanged?(false)
-    }
-    pendingLongPress = nil
-    pendingTap = nil
-    pendingDrag = nil
-
-    guard let root else { return false }
-    let chain = hitTest(root, at: event.location, hover: false)
-    guard !chain.isEmpty else {
-      lastTap = nil
-      return false
-    }
-
-    // 1. Identify tap & double-tap targets.
-    let highPriorityTap = chain.reversed().first(where: { $0.highPriorityAction != nil })
-    let standardTap = chain.first(where: { $0.action != nil || $0.tapLocationAction != nil })
-    let primaryTapNode = highPriorityTap ?? standardTap
-    let isHighPriorityTap = highPriorityTap != nil
-    let simultaneousTapIDs = chain.filter { !$0.simultaneousActions.isEmpty }.map(\.id)
-    let doubleTapNode = chain.first(where: {
-      $0.doubleTapAction != nil || $0.doubleTapLocationAction != nil
-    })
-
-    // 2. Identify drag target (captures fixed root start & frozen initial node origin).
-    let simDragIDs = chain.filter { !$0.simultaneousDragActions.isEmpty }.map(\.id)
-    if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
-      let minDist = highDrag.highPriorityDragMinimumDistance
-      pendingDrag = PendingDrag(
-        nodeID: highDrag.id,
-        isHighPriority: true,
-        simultaneousIDs: simDragIDs,
-        startRoot: event.location,
-        initialNodeOrigin: highDrag.frame.origin,
-        minimumDistance: minDist,
-        active: minDist <= 0
-      )
-    } else if let dragNode = chain.first(where: { $0.dragAction != nil }) {
-      let minDist = dragNode.dragMinimumDistance
-      pendingDrag = PendingDrag(
-        nodeID: dragNode.id,
-        isHighPriority: false,
-        simultaneousIDs: simDragIDs,
-        startRoot: event.location,
-        initialNodeOrigin: dragNode.frame.origin,
-        minimumDistance: minDist,
-        active: minDist <= 0
-      )
-    } else if let firstSimID = simDragIDs.first, let simNode = find(firstSimID, in: root) {
-      pendingDrag = PendingDrag(
-        nodeID: simNode.id,
-        isHighPriority: false,
-        simultaneousIDs: simDragIDs,
-        startRoot: event.location,
-        initialNodeOrigin: simNode.frame.origin,
-        minimumDistance: 0,
-        active: true
-      )
-    }
-
-    // 3. Identify long-press target.
-    if let lpNode = chain.first(where: { $0.longPressAction != nil }),
-      let lpConfig = lpNode.longPressAction
-    {
-      pendingLongPress = PendingLongPress(
-        nodeID: lpNode.id,
-        startLocation: event.location,
-        startTime: event.timestamp,
-        config: lpConfig,
-        fired: false
-      )
-      lpConfig.onPressingChanged?(true)
-      if lpConfig.minimumDuration <= 0 {
-        _ = checkLongPressTimeout(at: event.timestamp, in: root)
-        return true
-      }
-    }
-
-    // 4. Pressed state for custom-styled tappable nodes.
-    let pressNode = chain.first(where: { $0.pressedAction != nil }) ?? primaryTapNode
-    let hasImmediateDrag = pendingDrag?.active == true
-    if !hasImmediateDrag, let pressNode, pressNode.props.enabled {
-      pressedTargetID = pressNode.id
-      pressedActive = true
-      pressNode.pressedAction?(true)
-      onPressedChange?(pressNode.id, true)
-    }
-
-    // 5. Immediate activation (`activatesOnPress`, e.g., sidebar navigation items).
-    var activatedOnPress = false
-    if !hasImmediateDrag,
-      pendingLongPress == nil,
-      doubleTapNode == nil,
-      let primaryTapNode,
-      primaryTapNode.props.activatesOnPress
-    {
-      activatedOnPress = true
-      if isHighPriorityTap, let high = primaryTapNode.highPriorityAction {
-        high()
-      } else if let locAction = primaryTapNode.tapLocationAction {
-        locAction(
-          CGPoint(
-            x: event.location.x - primaryTapNode.frame.minX,
-            y: event.location.y - primaryTapNode.frame.minY
-          )
-        )
-      } else {
-        primaryTapNode.action?()
-      }
-    }
-
-    if !hasImmediateDrag
-      && (primaryTapNode != nil || !simultaneousTapIDs.isEmpty || doubleTapNode != nil)
-    {
-      pendingTap = PendingTap(
-        targetID: primaryTapNode?.id,
-        isHighPriority: isHighPriorityTap,
-        simultaneousIDs: simultaneousTapIDs,
-        doubleTapTargetID: doubleTapNode?.id,
-        activatedOnPress: activatedOnPress
-      )
-    }
-
-    // 6. If drag has minimumDistance <= 0, emit initial changed immediately.
-    if let drag = pendingDrag, drag.active {
-      pendingTap = nil
-      releasePressed(in: root)
-      emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: false, in: root)
-      return true
-    }
-
-    return pendingTap != nil || pendingLongPress != nil || pendingDrag != nil || pressedTargetID != nil
-  }
-
-  private func handleMove(_ event: PointerEvent, in root: Element?) -> Bool {
-    var handled = false
-
-    // 1. Update pending long-press: cancel on exceeding maximumDistance or fire on duration.
-    if let lp = pendingLongPress, !lp.fired {
-      let moved = hypot(
-        event.location.x - lp.startLocation.x,
-        event.location.y - lp.startLocation.y
-      )
-      if moved > lp.config.maximumDistance {
-        pendingLongPress = nil
-        lp.config.onPressingChanged?(false)
-      } else if event.timestamp - lp.startTime >= lp.config.minimumDuration {
-        if checkLongPressTimeout(at: event.timestamp, in: root) {
-          return true
-        }
-      }
-    }
-
-    // 2. Drag activation & root-relative movement (immune to target widget moving).
-    if var drag = pendingDrag {
-      if !drag.active {
-        let distance = hypot(
-          event.location.x - drag.startRoot.x,
-          event.location.y - drag.startRoot.y
-        )
-        if distance >= drag.minimumDistance {
-          drag.active = true
-          pendingDrag = drag
-          pendingTap = nil
-          lastTap = nil
-          releasePressed(in: root)
-          if let lp = pendingLongPress, !lp.fired {
-            pendingLongPress = nil
-            lp.config.onPressingChanged?(false)
-          }
-        }
-      }
-      if drag.active {
-        emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: false, in: root)
-        return true
-      }
-    }
-
-    // 3. Track pressed state while pointer moves in/out of the captured tappable node.
-    if let pressID = pressedTargetID {
-      let inside = isPoint(event.location, insideTarget: pressID, in: root)
-      if inside != pressedActive {
-        pressedActive = inside
-        if let node = find(pressID, in: root) {
-          node.pressedAction?(inside && node.props.enabled)
-        }
-        onPressedChange?(pressID, inside)
-      }
-      handled = true
-    }
-
-    return handled
-  }
-
-  private func handleUp(_ event: PointerEvent, in root: Element?) -> Bool {
-    // 1. Always release pressed state on pointer up.
-    releasePressed(in: root)
-
-    // 2. Finalize active drag first.
-    if let drag = pendingDrag {
-      pendingDrag = nil
-      if drag.active {
-        pendingTap = nil
-        if let lp = pendingLongPress, !lp.fired {
-          pendingLongPress = nil
-          lp.config.onPressingChanged?(false)
-        } else {
-          pendingLongPress = nil
-        }
-        emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: true, in: root)
-        return true
-      }
-    }
-
-    // 3. Finalize pending long-press.
-    if let lp = pendingLongPress {
-      pendingLongPress = nil
-      if lp.fired {
-        pendingTap = nil
-        return true
-      }
-      let moved = hypot(
-        event.location.x - lp.startLocation.x,
-        event.location.y - lp.startLocation.y
-      )
-      if moved <= lp.config.maximumDistance && event.timestamp - lp.startTime >= lp.config.minimumDuration {
-        pendingTap = nil
-        lp.config.onEnded()
-        lp.config.onPressingChanged?(false)
-        return true
-      }
-      lp.config.onPressingChanged?(false)
-    }
-
-    // 4. Arbitrate double-tap and single-tap.
-    guard let tap = pendingTap else { return false }
-    pendingTap = nil
-
-    guard let root else { return false }
-    let upChain = hitTest(root, at: event.location, hover: false)
-
-    // Check double-tap window if a double-tap target was hit on both down and up.
-    if let doubleID = tap.doubleTapTargetID,
-      upChain.contains(where: { $0.id == doubleID }),
-      let doubleNode = find(doubleID, in: root)
-    {
-      if let prev = lastTap,
-        prev.nodeID == doubleID,
-        event.timestamp >= prev.timestamp,
-        event.timestamp - prev.timestamp <= configuration.doubleTapTimeout,
-        hypot(event.location.x - prev.location.x, event.location.y - prev.location.y)
-          <= configuration.doubleTapMaxDistance
-      {
-        lastTap = nil
-        let local = CGPoint(
-          x: event.location.x - doubleNode.frame.minX,
-          y: event.location.y - doubleNode.frame.minY
-        )
-        doubleNode.doubleTapAction?()
-        doubleNode.doubleTapLocationAction?(local)
-        return true
-      }
-      lastTap = LastTap(nodeID: doubleID, location: event.location, timestamp: event.timestamp)
-    } else {
-      lastTap = nil
-    }
-
-    var handledTap = false
-    if !tap.activatedOnPress,
-      let targetID = tap.targetID,
-      upChain.contains(where: { $0.id == targetID }),
-      let node = find(targetID, in: root),
-      node.props.enabled, node.props.visible, node.props.hitTesting
-    {
-      if tap.isHighPriority, let highAction = node.highPriorityAction {
-        highAction()
-      } else if let locAction = node.tapLocationAction {
-        locAction(
-          CGPoint(
-            x: event.location.x - node.frame.minX,
-            y: event.location.y - node.frame.minY
-          )
-        )
-      } else {
-        node.action?()
-      }
-      handledTap = true
-    }
-
-    for simID in tap.simultaneousIDs where upChain.contains(where: { $0.id == simID }) {
-      if let simNode = find(simID, in: root),
-        simNode.props.enabled, simNode.props.visible, simNode.props.hitTesting
-      {
-        for cb in simNode.simultaneousActions {
-          cb()
-        }
-        handledTap = true
-      }
-    }
-
-    return handledTap || (tap.doubleTapTargetID != nil && lastTap != nil)
-  }
-
-  // MARK: - Helpers
-
-  private func emitDrag(
-    _ drag: PendingDrag,
-    point: Point,
-    timestamp: TimeInterval,
-    ended: Bool,
-    in root: Element?
+  init(
+    id: Int,
+    rootFrame: Rect,
+    visible: Bool,
+    enabled: Bool,
+    hitTesting: Bool,
+    activatesOnPress: Bool,
+    handlers: NativeNodeHandlers
   ) {
-    // Translation and start/current positions are computed strictly from the
-    // root-coordinate pointer and the frozen initial node origin captured at
-    // pointer down, preventing feedback jitter when the dragged widget moves.
-    let translation = CGSize(
-      width: point.x - drag.startRoot.x,
-      height: point.y - drag.startRoot.y
-    )
-    let startLocal = CGPoint(
-      x: drag.startRoot.x - drag.initialNodeOrigin.x,
-      y: drag.startRoot.y - drag.initialNodeOrigin.y
-    )
-    let currentLocal = CGPoint(
-      x: point.x - drag.initialNodeOrigin.x,
-      y: point.y - drag.initialNodeOrigin.y
-    )
-    let value = DragGesture.Value(
-      location: currentLocal,
-      startLocation: startLocal,
-      translation: translation,
-      time: Date(timeIntervalSinceReferenceDate: timestamp)
-    )
+    self.id = id
+    self.rootFrame = rootFrame
+    self.visible = visible
+    self.enabled = enabled
+    self.hitTesting = hitTesting
+    self.activatesOnPress = activatesOnPress
+    self.action = handlers.action
+    self.highPriorityAction = handlers.highPriorityAction
+    self.simultaneousActions = handlers.simultaneousActions
+    self.tapLocationAction = handlers.tapLocationAction
+    self.doubleTapAction = handlers.doubleTapAction
+    self.doubleTapLocationAction = handlers.doubleTapLocationAction
+    self.dragAction = handlers.dragAction
+    self.dragMinimumDistance = handlers.dragMinimumDistance
+    self.highPriorityDragAction = handlers.highPriorityDragAction
+    self.highPriorityDragMinimumDistance = handlers.highPriorityDragMinimumDistance
+    self.simultaneousDragActions = handlers.simultaneousDragActions
+    self.longPressAction = handlers.longPressAction
+    self.secondaryAction = handlers.secondaryAction.map { fn in
+      { pt in fn(Point(x: Double(pt.x), y: Double(pt.y))) }
+    }
+    self.hoverAction = handlers.hoverAction
+    self.continuousHoverAction = handlers.continuousHoverAction
+    self.continuousHoverGlobal = handlers.continuousHoverGlobal
+    self.pressedAction = handlers.pressedAction
+  }
+}
 
-    if let node = find(drag.nodeID, in: root) {
-      if drag.isHighPriority {
-        node.highPriorityDragAction?(value, ended)
-      } else {
-        node.dragAction?(value, ended)
-      }
-    }
-    for simID in drag.simultaneousIDs {
-      if let simNode = find(simID, in: root) {
-        for handler in simNode.simultaneousDragActions {
-          handler(value, ended)
-        }
-      }
-    }
+@MainActor
+protocol PointerTargetScene {
+  func hitTestTargets(at point: Point, hover: Bool) -> [PointerTargetNode]
+  func targetNode(for id: Int) -> PointerTargetNode?
+}
+
+@MainActor
+private struct ElementPointerScene: PointerTargetScene {
+  let root: Element
+
+  func hitTestTargets(at point: Point, hover: Bool) -> [PointerTargetNode] {
+    var elements: [Element] = []
+    _ = Self.collectHitChain(root, point: point, hover: hover, into: &elements)
+    return elements.map(PointerTargetNode.init(element:))
   }
 
-  private func releasePressed(in root: Element?) {
-    guard let id = pressedTargetID else { return }
-    let wasPressed = pressedActive
-    pressedTargetID = nil
-    pressedActive = false
-    if wasPressed {
-      find(id, in: root)?.pressedAction?(false)
-      onPressedChange?(id, false)
-    }
+  func targetNode(for id: Int) -> PointerTargetNode? {
+    Self.find(NodeID(rawValue: id), in: root).map(PointerTargetNode.init(element:))
   }
 
-  private func isPoint(_ point: Point, insideTarget targetID: NodeID, in root: Element?) -> Bool {
-    guard let root else { return false }
-    let chain = hitTest(root, at: point, hover: false)
-    return chain.contains(where: { $0.id == targetID })
-  }
-
-  private func updateHover(_ chain: [Element], point: Point?) {
-    let ids = chain.map(\.id)
-    if hoveredNodeIDs != ids {
-      let previous = Set(hoveredNodeIDs)
-      let next = Set(ids)
-      let old = hoveredNodeIDs
-      hoveredNodeIDs = ids
-      for id in old where !next.contains(id) {
-        hoverActions.removeValue(forKey: id)?(false)
-        lastContinuousHoverPoints.removeValue(forKey: id)
-        continuousHoverActions.removeValue(forKey: id)?(.ended)
-      }
-      for node in chain where !previous.contains(node.id) {
-        if let action = node.hoverAction {
-          hoverActions[node.id] = action
-          action(true)
-        }
-      }
-    }
-    if let point {
-      for node in chain {
-        guard let cont = node.continuousHoverAction else { continue }
-        let reported = node.continuousHoverGlobal
-          ? CGPoint(x: point.x, y: point.y)
-          : CGPoint(x: point.x - node.frame.minX, y: point.y - node.frame.minY)
-        if lastContinuousHoverPoints[node.id] != reported {
-          lastContinuousHoverPoints[node.id] = reported
-          continuousHoverActions[node.id] = cont
-          cont(.active(reported))
-        }
-      }
-    }
-  }
-
-  private func find(_ id: NodeID, in node: Element?) -> Element? {
+  static func find(_ id: NodeID, in node: Element?) -> Element? {
     guard let node else { return nil }
     if node.id == id { return node }
     for child in node.children {
@@ -648,7 +161,7 @@ public final class PointerGestureArbiter {
     return nil
   }
 
-  private func collectHitChain(
+  static func collectHitChain(
     _ node: Element,
     point: Point,
     hover: Bool,
@@ -717,5 +230,638 @@ public final class PointerGestureArbiter {
       return true
     }
     return false
+  }
+}
+
+/// Unified Layer 3 pointer & gesture arbiter.
+///
+/// Consumes raw root-content-relative logical ``PointerEvent``s from any platform
+/// host and arbitrates hit-testing (including overlay pass-through), tap,
+/// double-tap, long-press (duration + max-movement cancel), drag (minimum
+/// distance threshold + root-relative translation immune to target widget movement),
+/// hover tracking, secondary clicks, and pressed-state transitions for custom-styled
+/// tappable nodes.
+@MainActor @preconcurrency
+public final class PointerGestureArbiter {
+  public struct Configuration: Equatable, Sendable {
+    /// Maximum elapsed time between two taps to recognize a double-tap.
+    public var doubleTapTimeout: TimeInterval
+    /// Maximum Euclidean distance in logical points between two taps for double-tap.
+    public var doubleTapMaxDistance: Double
+    /// Default minimum drag threshold in logical points.
+    public var defaultDragMinimumDistance: Double
+
+    public init(
+      doubleTapTimeout: TimeInterval = 0.35,
+      doubleTapMaxDistance: Double = 12.0,
+      defaultDragMinimumDistance: Double = 10.0
+    ) {
+      self.doubleTapTimeout = doubleTapTimeout
+      self.doubleTapMaxDistance = doubleTapMaxDistance
+      self.defaultDragMinimumDistance = defaultDragMinimumDistance
+    }
+  }
+
+  private struct PendingTap {
+    let targetID: Int?
+    let isHighPriority: Bool
+    let simultaneousIDs: [Int]
+    let doubleTapTargetID: Int?
+    let activatedOnPress: Bool
+  }
+
+  private struct LastTap {
+    let nodeID: Int
+    let location: Point
+    let timestamp: TimeInterval
+  }
+
+  private struct PendingLongPress {
+    let nodeID: Int
+    let startLocation: Point
+    let startTime: TimeInterval
+    let config: Element.LongPressConfig
+    var fired: Bool
+  }
+
+  private struct PendingDrag {
+    let nodeID: Int
+    let isHighPriority: Bool
+    let simultaneousIDs: [Int]
+    let startRoot: Point
+    let initialNodeOrigin: Point
+    let minimumDistance: Double
+    var active: Bool
+  }
+
+  public var configuration: Configuration
+
+  /// Optional observer invoked whenever a tappable/styled node's pressed visual
+  /// state transitions (`true` on press/re-enter, `false` on exit/up/cancel/drag).
+  public var onPressedChange: ((NodeID, Bool) -> Void)?
+
+  /// Optional observer for retained native nodes when driven through `NativeRenderer`.
+  public var onPressedNativeChange: ((NativeNodeID, Bool) -> Void)?
+
+  private var pendingTap: PendingTap?
+  private var lastTap: LastTap?
+  private var pendingLongPress: PendingLongPress?
+  private var pendingDrag: PendingDrag?
+
+  private var pressedTargetID: Int?
+  private var pressedActive = false
+
+  private var hoveredRawIDs: [Int] = []
+  private var hoverActions: [Int: (Bool) -> Void] = [:]
+  private var continuousHoverActions: [Int: (HoverPhase) -> Void] = [:]
+  private var lastContinuousHoverPoints: [Int: CGPoint] = [:]
+
+  public var hoveredNodeIDs: [NodeID] {
+    hoveredRawIDs.map(NodeID.init(rawValue:))
+  }
+
+  public var hoveredNativeNodeIDs: [NativeNodeID] {
+    hoveredRawIDs.compactMap { $0 >= 0 ? NativeNodeID(rawValue: UInt32($0)) : nil }
+  }
+
+  /// The node currently in the visual pressed state, if any.
+  public var pressedNodeID: NodeID? {
+    pressedActive ? pressedTargetID.map(NodeID.init(rawValue:)) : nil
+  }
+
+  /// The retained native node currently in the visual pressed state, if any.
+  public var pressedNativeNodeID: NativeNodeID? {
+    guard pressedActive, let raw = pressedTargetID, raw >= 0 else { return nil }
+    return NativeNodeID(rawValue: UInt32(raw))
+  }
+
+  /// The node owning the currently active drag gesture, if any.
+  public var activeDragNodeID: NodeID? {
+    guard let drag = pendingDrag, drag.active else { return nil }
+    return NodeID(rawValue: drag.nodeID)
+  }
+
+  /// The retained native node owning the currently active drag gesture, if any.
+  public var activeDragNativeNodeID: NativeNodeID? {
+    guard let drag = pendingDrag, drag.active, drag.nodeID >= 0 else { return nil }
+    return NativeNodeID(rawValue: UInt32(drag.nodeID))
+  }
+
+  /// Whether a long-press recognition is currently pending (waiting for duration).
+  public var isLongPressPending: Bool {
+    guard let lp = pendingLongPress else { return false }
+    return !lp.fired
+  }
+
+  public init(configuration: Configuration = Configuration()) {
+    self.configuration = configuration
+  }
+
+  /// Resets all active gesture, press, tap-window, and hover state.
+  public func reset(in root: Element? = nil) {
+    reset(scene: root.map(ElementPointerScene.init(root:)))
+  }
+
+  func reset(scene: (any PointerTargetScene)?) {
+    releasePressed(in: scene)
+    if let lp = pendingLongPress, !lp.fired {
+      lp.config.onPressingChanged?(false)
+    }
+    pendingLongPress = nil
+    pendingTap = nil
+    pendingDrag = nil
+    lastTap = nil
+    clearHover()
+  }
+
+  /// Clears hover state and notifies all currently hovered nodes of exit.
+  public func clearHover() {
+    updateHover([], point: nil)
+  }
+
+  /// Performs leaf-first hit testing in root-content-relative logical coordinates,
+  /// honoring `visible`, `enabled`, `hitTesting == false` pass-through, transparent
+  /// non-interactive overlay pass-through, `zIndex`, `layerBehind`, and clipping.
+  public func hitTest(_ root: Element, at point: Point, hover: Bool = false) -> [Element] {
+    var result: [Element] = []
+    _ = ElementPointerScene.collectHitChain(root, point: point, hover: hover, into: &result)
+    return result
+  }
+
+  /// Evaluates whether a pending long-press has reached its `minimumDuration` at
+  /// timestamp `now` and fires its completion if so.
+  @discardableResult
+  public func checkLongPressTimeout(at now: TimeInterval, in root: Element? = nil) -> Bool {
+    checkLongPressTimeout(at: now, scene: root.map(ElementPointerScene.init(root:)))
+  }
+
+  @discardableResult
+  func checkLongPressTimeout(at now: TimeInterval, scene: (any PointerTargetScene)?) -> Bool {
+    guard var lp = pendingLongPress, !lp.fired else { return false }
+    guard now - lp.startTime >= lp.config.minimumDuration else { return false }
+    lp.fired = true
+    pendingLongPress = lp
+    pendingTap = nil
+    pendingDrag = nil
+    releasePressed(in: scene)
+    lp.config.onEnded()
+    lp.config.onPressingChanged?(false)
+    return true
+  }
+
+  /// Processes a single raw root-coordinate pointer event against the mounted `Element` tree.
+  @discardableResult
+  public func handle(_ event: PointerEvent, in root: Element?) -> Bool {
+    handle(event, scene: root.map(ElementPointerScene.init(root:)))
+  }
+
+  /// Processes a single raw root-coordinate pointer event against any `PointerTargetScene`
+  /// (`Element` tree or retained `NativeTreeSession`).
+  @discardableResult
+  func handle(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
+    switch event.kind {
+    case .hover:
+      guard let scene else {
+        clearHover()
+        return false
+      }
+      let chain = scene.hitTestTargets(at: event.location, hover: true)
+      updateHover(chain, point: event.location)
+      return !chain.isEmpty
+
+    case .secondaryDown:
+      guard let scene else { return false }
+      let chain = scene.hitTestTargets(at: event.location, hover: false)
+      guard let node = chain.first(where: { $0.secondaryAction != nil }) else {
+        return false
+      }
+      let local = CGPoint(
+        x: event.location.x - node.rootFrame.minX,
+        y: event.location.y - node.rootFrame.minY
+      )
+      node.secondaryAction?(local)
+      return true
+
+    case .cancel:
+      let hadActive =
+        pressedTargetID != nil || pendingTap != nil || pendingLongPress != nil || pendingDrag != nil
+      releasePressed(in: scene)
+      if let lp = pendingLongPress, !lp.fired {
+        lp.config.onPressingChanged?(false)
+      }
+      pendingLongPress = nil
+      pendingTap = nil
+      pendingDrag = nil
+      lastTap = nil
+      return hadActive
+
+    case .down:
+      return handleDown(event, scene: scene)
+
+    case .move:
+      return handleMove(event, scene: scene)
+
+    case .up:
+      return handleUp(event, scene: scene)
+    }
+  }
+
+  // MARK: - Event Handlers
+
+  private func handleDown(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
+    releasePressed(in: scene)
+    if let lp = pendingLongPress, !lp.fired {
+      lp.config.onPressingChanged?(false)
+    }
+    pendingLongPress = nil
+    pendingTap = nil
+    pendingDrag = nil
+
+    guard let scene else { return false }
+    let chain = scene.hitTestTargets(at: event.location, hover: false)
+    guard !chain.isEmpty else {
+      lastTap = nil
+      return false
+    }
+
+    let highPriorityTap = chain.reversed().first(where: { $0.highPriorityAction != nil })
+    let standardTap = chain.first(where: { $0.action != nil || $0.tapLocationAction != nil })
+    let primaryTapNode = highPriorityTap ?? standardTap
+    let isHighPriorityTap = highPriorityTap != nil
+    let simultaneousTapIDs = chain.filter { !$0.simultaneousActions.isEmpty }.map(\.id)
+    let doubleTapNode = chain.first(where: {
+      $0.doubleTapAction != nil || $0.doubleTapLocationAction != nil
+    })
+
+    let simDragIDs = chain.filter { !$0.simultaneousDragActions.isEmpty }.map(\.id)
+    if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
+      let minDist = highDrag.highPriorityDragMinimumDistance
+      pendingDrag = PendingDrag(
+        nodeID: highDrag.id,
+        isHighPriority: true,
+        simultaneousIDs: simDragIDs,
+        startRoot: event.location,
+        initialNodeOrigin: highDrag.rootFrame.origin,
+        minimumDistance: minDist,
+        active: minDist <= 0
+      )
+    } else if let dragNode = chain.first(where: { $0.dragAction != nil }) {
+      let minDist = dragNode.dragMinimumDistance
+      pendingDrag = PendingDrag(
+        nodeID: dragNode.id,
+        isHighPriority: false,
+        simultaneousIDs: simDragIDs,
+        startRoot: event.location,
+        initialNodeOrigin: dragNode.rootFrame.origin,
+        minimumDistance: minDist,
+        active: minDist <= 0
+      )
+    } else if let firstSimID = simDragIDs.first, let simNode = scene.targetNode(for: firstSimID) {
+      pendingDrag = PendingDrag(
+        nodeID: simNode.id,
+        isHighPriority: false,
+        simultaneousIDs: simDragIDs,
+        startRoot: event.location,
+        initialNodeOrigin: simNode.rootFrame.origin,
+        minimumDistance: 0,
+        active: true
+      )
+    }
+
+    if let lpNode = chain.first(where: { $0.longPressAction != nil }),
+      let lpConfig = lpNode.longPressAction
+    {
+      pendingLongPress = PendingLongPress(
+        nodeID: lpNode.id,
+        startLocation: event.location,
+        startTime: event.timestamp,
+        config: lpConfig,
+        fired: false
+      )
+      lpConfig.onPressingChanged?(true)
+      if lpConfig.minimumDuration <= 0 {
+        _ = checkLongPressTimeout(at: event.timestamp, scene: scene)
+        return true
+      }
+    }
+
+    let pressNode = chain.first(where: { $0.pressedAction != nil }) ?? primaryTapNode
+    let hasImmediateDrag = pendingDrag?.active == true
+    if !hasImmediateDrag, let pressNode, pressNode.enabled {
+      pressedTargetID = pressNode.id
+      pressedActive = true
+      pressNode.pressedAction?(true)
+      notifyPressedChange(pressNode.id, true)
+    }
+
+    var activatedOnPress = false
+    if !hasImmediateDrag,
+      pendingLongPress == nil,
+      doubleTapNode == nil,
+      let primaryTapNode,
+      primaryTapNode.activatesOnPress
+    {
+      activatedOnPress = true
+      if isHighPriorityTap, let high = primaryTapNode.highPriorityAction {
+        high()
+      } else if let locAction = primaryTapNode.tapLocationAction {
+        locAction(
+          CGPoint(
+            x: event.location.x - primaryTapNode.rootFrame.minX,
+            y: event.location.y - primaryTapNode.rootFrame.minY
+          )
+        )
+      } else {
+        primaryTapNode.action?()
+      }
+    }
+
+    if !hasImmediateDrag
+      && (primaryTapNode != nil || !simultaneousTapIDs.isEmpty || doubleTapNode != nil)
+    {
+      pendingTap = PendingTap(
+        targetID: primaryTapNode?.id,
+        isHighPriority: isHighPriorityTap,
+        simultaneousIDs: simultaneousTapIDs,
+        doubleTapTargetID: doubleTapNode?.id,
+        activatedOnPress: activatedOnPress
+      )
+    }
+
+    if let drag = pendingDrag, drag.active {
+      pendingTap = nil
+      releasePressed(in: scene)
+      emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: false, scene: scene)
+      return true
+    }
+
+    return pendingTap != nil || pendingLongPress != nil || pendingDrag != nil || pressedTargetID != nil
+  }
+
+  private func handleMove(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
+    var handled = false
+
+    if let lp = pendingLongPress, !lp.fired {
+      let moved = hypot(
+        event.location.x - lp.startLocation.x,
+        event.location.y - lp.startLocation.y
+      )
+      if moved > lp.config.maximumDistance {
+        pendingLongPress = nil
+        lp.config.onPressingChanged?(false)
+      } else if event.timestamp - lp.startTime >= lp.config.minimumDuration {
+        if checkLongPressTimeout(at: event.timestamp, scene: scene) {
+          return true
+        }
+      }
+    }
+
+    if var drag = pendingDrag {
+      if !drag.active {
+        let distance = hypot(
+          event.location.x - drag.startRoot.x,
+          event.location.y - drag.startRoot.y
+        )
+        if distance >= drag.minimumDistance {
+          drag.active = true
+          pendingDrag = drag
+          pendingTap = nil
+          lastTap = nil
+          releasePressed(in: scene)
+          if let lp = pendingLongPress, !lp.fired {
+            pendingLongPress = nil
+            lp.config.onPressingChanged?(false)
+          }
+        }
+      }
+      if drag.active {
+        emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: false, scene: scene)
+        return true
+      }
+    }
+
+    if let pressID = pressedTargetID {
+      let inside = isPoint(event.location, insideTarget: pressID, scene: scene)
+      if inside != pressedActive {
+        pressedActive = inside
+        if let node = scene?.targetNode(for: pressID) {
+          node.pressedAction?(inside && node.enabled)
+        }
+        notifyPressedChange(pressID, inside)
+      }
+      handled = true
+    }
+
+    return handled
+  }
+
+  private func handleUp(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
+    releasePressed(in: scene)
+
+    if let drag = pendingDrag {
+      pendingDrag = nil
+      if drag.active {
+        pendingTap = nil
+        if let lp = pendingLongPress, !lp.fired {
+          pendingLongPress = nil
+          lp.config.onPressingChanged?(false)
+        } else {
+          pendingLongPress = nil
+        }
+        emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: true, scene: scene)
+        return true
+      }
+    }
+
+    if let lp = pendingLongPress {
+      pendingLongPress = nil
+      if lp.fired {
+        pendingTap = nil
+        return true
+      }
+      let moved = hypot(
+        event.location.x - lp.startLocation.x,
+        event.location.y - lp.startLocation.y
+      )
+      if moved <= lp.config.maximumDistance && event.timestamp - lp.startTime >= lp.config.minimumDuration {
+        pendingTap = nil
+        lp.config.onEnded()
+        lp.config.onPressingChanged?(false)
+        return true
+      }
+      lp.config.onPressingChanged?(false)
+    }
+
+    guard let tap = pendingTap else { return false }
+    pendingTap = nil
+
+    guard let scene else { return false }
+    let upChain = scene.hitTestTargets(at: event.location, hover: false)
+
+    if let doubleID = tap.doubleTapTargetID,
+      upChain.contains(where: { $0.id == doubleID }),
+      let doubleNode = scene.targetNode(for: doubleID)
+    {
+      if let prev = lastTap,
+        prev.nodeID == doubleID,
+        event.timestamp >= prev.timestamp,
+        event.timestamp - prev.timestamp <= configuration.doubleTapTimeout,
+        hypot(event.location.x - prev.location.x, event.location.y - prev.location.y)
+          <= configuration.doubleTapMaxDistance
+      {
+        lastTap = nil
+        let local = CGPoint(
+          x: event.location.x - doubleNode.rootFrame.minX,
+          y: event.location.y - doubleNode.rootFrame.minY
+        )
+        doubleNode.doubleTapAction?()
+        doubleNode.doubleTapLocationAction?(local)
+        return true
+      }
+      lastTap = LastTap(nodeID: doubleID, location: event.location, timestamp: event.timestamp)
+    } else {
+      lastTap = nil
+    }
+
+    var handledTap = false
+    if !tap.activatedOnPress,
+      let targetID = tap.targetID,
+      upChain.contains(where: { $0.id == targetID }),
+      let node = scene.targetNode(for: targetID),
+      node.enabled, node.visible, node.hitTesting
+    {
+      if tap.isHighPriority, let highAction = node.highPriorityAction {
+        highAction()
+      } else if let locAction = node.tapLocationAction {
+        locAction(
+          CGPoint(
+            x: event.location.x - node.rootFrame.minX,
+            y: event.location.y - node.rootFrame.minY
+          )
+        )
+      } else {
+        node.action?()
+      }
+      handledTap = true
+    }
+
+    for simID in tap.simultaneousIDs where upChain.contains(where: { $0.id == simID }) {
+      if let simNode = scene.targetNode(for: simID),
+        simNode.enabled, simNode.visible, simNode.hitTesting
+      {
+        for cb in simNode.simultaneousActions {
+          cb()
+        }
+        handledTap = true
+      }
+    }
+
+    return handledTap || (tap.doubleTapTargetID != nil && lastTap != nil)
+  }
+
+  // MARK: - Helpers
+
+  private func notifyPressedChange(_ rawID: Int, _ pressed: Bool) {
+    onPressedChange?(NodeID(rawValue: rawID), pressed)
+    if rawID >= 0 {
+      onPressedNativeChange?(NativeNodeID(rawValue: UInt32(rawID)), pressed)
+    }
+  }
+
+  private func emitDrag(
+    _ drag: PendingDrag,
+    point: Point,
+    timestamp: TimeInterval,
+    ended: Bool,
+    scene: (any PointerTargetScene)?
+  ) {
+    let translation = CGSize(
+      width: point.x - drag.startRoot.x,
+      height: point.y - drag.startRoot.y
+    )
+    let startLocal = CGPoint(
+      x: drag.startRoot.x - drag.initialNodeOrigin.x,
+      y: drag.startRoot.y - drag.initialNodeOrigin.y
+    )
+    let currentLocal = CGPoint(
+      x: point.x - drag.initialNodeOrigin.x,
+      y: point.y - drag.initialNodeOrigin.y
+    )
+    let value = DragGesture.Value(
+      location: currentLocal,
+      startLocation: startLocal,
+      translation: translation,
+      time: Date(timeIntervalSinceReferenceDate: timestamp)
+    )
+
+    if let node = scene?.targetNode(for: drag.nodeID) {
+      if drag.isHighPriority {
+        node.highPriorityDragAction?(value, ended)
+      } else {
+        node.dragAction?(value, ended)
+      }
+    }
+    for simID in drag.simultaneousIDs {
+      if let simNode = scene?.targetNode(for: simID) {
+        for handler in simNode.simultaneousDragActions {
+          handler(value, ended)
+        }
+      }
+    }
+  }
+
+  private func releasePressed(in scene: (any PointerTargetScene)?) {
+    guard let id = pressedTargetID else { return }
+    let wasPressed = pressedActive
+    pressedTargetID = nil
+    pressedActive = false
+    if wasPressed {
+      scene?.targetNode(for: id)?.pressedAction?(false)
+      notifyPressedChange(id, false)
+    }
+  }
+
+  private func isPoint(
+    _ point: Point,
+    insideTarget targetID: Int,
+    scene: (any PointerTargetScene)?
+  ) -> Bool {
+    guard let scene else { return false }
+    let chain = scene.hitTestTargets(at: point, hover: false)
+    return chain.contains(where: { $0.id == targetID })
+  }
+
+  private func updateHover(_ chain: [PointerTargetNode], point: Point?) {
+    let ids = chain.map(\.id)
+    if hoveredRawIDs != ids {
+      let previous = Set(hoveredRawIDs)
+      let next = Set(ids)
+      let old = hoveredRawIDs
+      hoveredRawIDs = ids
+      for id in old where !next.contains(id) {
+        hoverActions.removeValue(forKey: id)?(false)
+        lastContinuousHoverPoints.removeValue(forKey: id)
+        continuousHoverActions.removeValue(forKey: id)?(.ended)
+      }
+      for node in chain where !previous.contains(node.id) {
+        if let action = node.hoverAction {
+          hoverActions[node.id] = action
+          action(true)
+        }
+      }
+    }
+    if let point {
+      for node in chain {
+        guard let cont = node.continuousHoverAction else { continue }
+        let reported = node.continuousHoverGlobal
+          ? CGPoint(x: point.x, y: point.y)
+          : CGPoint(x: point.x - node.rootFrame.minX, y: point.y - node.rootFrame.minY)
+        if lastContinuousHoverPoints[node.id] != reported {
+          lastContinuousHoverPoints[node.id] = reported
+          continuousHoverActions[node.id] = cont
+          cont(.active(reported))
+        }
+      }
+    }
   }
 }

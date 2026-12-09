@@ -53,11 +53,22 @@ struct CoalescedNativeNode {
 /// Latest live Swift closures bound to a retained native node.
 struct NativeNodeHandlers {
   var action: (() -> Void)?
+  var highPriorityAction: (() -> Void)? = nil
+  var simultaneousActions: [() -> Void] = []
+  var tapLocationAction: ((CGPoint) -> Void)? = nil
   var doubleTapAction: (() -> Void)?
+  var doubleTapLocationAction: ((CGPoint) -> Void)? = nil
   var hoverAction: ((Bool) -> Void)?
+  var continuousHoverAction: ((HoverPhase) -> Void)? = nil
+  var continuousHoverGlobal: Bool = false
   var secondaryAction: ((Point) -> Void)?
   var dragAction: ((DragGesture.Value, Bool) -> Void)?
   var dragMinimumDistance: Double = 10
+  var highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)? = nil
+  var highPriorityDragMinimumDistance: Double = 10
+  var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
+  var longPressAction: Element.LongPressConfig? = nil
+  var pressedAction: ((Bool) -> Void)? = nil
   var textAction: ((String) -> Void)?
   var boolAction: ((Bool) -> Void)?
   var doubleAction: ((Double, Bool) -> Void)?
@@ -69,13 +80,32 @@ struct NativeNodeHandlers {
 
   mutating func mergeOuter(_ outer: NativeNodeHandlers) {
     if action == nil { action = outer.action }
+    if highPriorityAction == nil { highPriorityAction = outer.highPriorityAction }
+    if !outer.simultaneousActions.isEmpty {
+      simultaneousActions.append(contentsOf: outer.simultaneousActions)
+    }
+    if tapLocationAction == nil { tapLocationAction = outer.tapLocationAction }
     if doubleTapAction == nil { doubleTapAction = outer.doubleTapAction }
+    if doubleTapLocationAction == nil { doubleTapLocationAction = outer.doubleTapLocationAction }
     if hoverAction == nil { hoverAction = outer.hoverAction }
+    if continuousHoverAction == nil {
+      continuousHoverAction = outer.continuousHoverAction
+      continuousHoverGlobal = outer.continuousHoverGlobal
+    }
     if secondaryAction == nil { secondaryAction = outer.secondaryAction }
     if dragAction == nil {
       dragAction = outer.dragAction
       dragMinimumDistance = outer.dragMinimumDistance
     }
+    if highPriorityDragAction == nil {
+      highPriorityDragAction = outer.highPriorityDragAction
+      highPriorityDragMinimumDistance = outer.highPriorityDragMinimumDistance
+    }
+    if !outer.simultaneousDragActions.isEmpty {
+      simultaneousDragActions.append(contentsOf: outer.simultaneousDragActions)
+    }
+    if longPressAction == nil { longPressAction = outer.longPressAction }
+    if pressedAction == nil { pressedAction = outer.pressedAction }
     if textAction == nil { textAction = outer.textAction }
     if boolAction == nil { boolAction = outer.boolAction }
     if doubleAction == nil { doubleAction = outer.doubleAction }
@@ -2532,11 +2562,22 @@ enum NativeNodeCoalescer {
     }
     return NativeNodeHandlers(
       action: element.action,
+      highPriorityAction: element.highPriorityAction,
+      simultaneousActions: element.simultaneousActions,
+      tapLocationAction: element.tapLocationAction,
       doubleTapAction: element.doubleTapAction,
+      doubleTapLocationAction: element.doubleTapLocationAction,
       hoverAction: element.hoverAction,
+      continuousHoverAction: element.continuousHoverAction,
+      continuousHoverGlobal: element.continuousHoverGlobal,
       secondaryAction: secAction,
       dragAction: element.dragAction,
       dragMinimumDistance: element.dragMinimumDistance,
+      highPriorityDragAction: element.highPriorityDragAction,
+      highPriorityDragMinimumDistance: element.highPriorityDragMinimumDistance,
+      simultaneousDragActions: element.simultaneousDragActions,
+      longPressAction: element.longPressAction,
+      pressedAction: element.pressedAction,
       textAction: element.textAction,
       boolAction: element.semanticBoolAction,
       doubleAction: element.semanticDoubleAction,
@@ -2723,7 +2764,7 @@ enum NativeNodeCoalescer {
     {
       return true
     }
-    if element.explicitID != nil {
+    if element.explicitID != nil && element.children.count != 1 {
       return true
     }
     return false
@@ -2742,11 +2783,17 @@ enum NativeNodeCoalescer {
     _ handlers: NativeNodeHandlers,
     onto props: inout NativeNodeProps
   ) {
-    props.hasTapAction = handlers.action != nil
-    props.hasDoubleTapAction = handlers.doubleTapAction != nil
-    props.hasHoverAction = handlers.hoverAction != nil
+    props.hasTapAction =
+      handlers.action != nil || handlers.highPriorityAction != nil
+      || !handlers.simultaneousActions.isEmpty || handlers.tapLocationAction != nil
+    props.hasDoubleTapAction =
+      handlers.doubleTapAction != nil || handlers.doubleTapLocationAction != nil
+    props.hasHoverAction =
+      handlers.hoverAction != nil || handlers.continuousHoverAction != nil
     props.hasSecondaryAction = handlers.secondaryAction != nil
-    props.hasDragAction = handlers.dragAction != nil
+    props.hasDragAction =
+      handlers.dragAction != nil || handlers.highPriorityDragAction != nil
+      || !handlers.simultaneousDragActions.isEmpty
     props.hasTextAction = handlers.textAction != nil
     props.hasBoolAction = handlers.boolAction != nil
     props.hasDoubleAction = handlers.doubleAction != nil
@@ -2926,7 +2973,13 @@ enum NativeNodeCoalescer {
         into: &result
       )
       if element.children.count >= 2 {
-        let panelEl = element.children[1]
+        let overlaySeq = hoistedOverlays.count
+        let overlayKey: AnyHashable = element.presentationID.map { AnyHashable($0) }
+          ?? AnyHashable("engine-overlay-\(overlaySeq)")
+        var panelEl = element.children[1]
+        if element.dismissOnAction, let dismiss = element.dismissPresentation {
+          wrapActionsWithDismiss(&panelEl, dismiss: dismiss)
+        }
         var panelNode = coalesceEngineRootNode(
           panelEl,
           parentOrigin: .zero,
@@ -2934,6 +2987,8 @@ enum NativeNodeCoalescer {
           usesNativeMenuPicker: usesNativeMenuPicker,
           hoistedOverlays: &hoistedOverlays
         )
+        panelNode.key = .explicit(overlayKey)
+        panelNode.explicitID = overlayKey
         panelNode.subtreeFlags.insert(.hasPresentation)
         hoistedOverlays.append(panelNode)
       }
@@ -3004,6 +3059,12 @@ enum NativeNodeCoalescer {
           hoistedOverlays: &hoistedOverlays,
           into: &result
         )
+        if let eid = element.explicitID,
+          result.count == beforeCount + 1,
+          result[beforeCount].explicitID == nil
+        {
+          result[beforeCount].explicitID = eid
+        }
         // Propagate stack spacing onto a single unwrapped `.virtualList` child.
         if (element.kind == .container(.vertical) || element.kind == .container(.horizontal)),
           result.count == beforeCount + 1,

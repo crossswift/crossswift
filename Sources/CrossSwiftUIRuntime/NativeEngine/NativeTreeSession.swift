@@ -19,6 +19,7 @@ final class NativeTreeSession {
     var geometryKey: AnyHashable?
     var coalescedToken: UInt64
     var containsVirtualList: Bool
+    var parentID: NativeNodeID? = nil
     var frame: Rect = .zero
     var hasCommittedFrame: Bool = false
     var scrollContentSize: Size? = nil
@@ -601,6 +602,7 @@ final class NativeTreeSession {
       coalescedToken: node.cacheToken,
       containsVirtualList: node.subtreeFlags.contains(.hasVirtualList)
     )
+    mounted.parentID = parent
     if let frame = node.frame {
       mounted.frame = frame
       mounted.hasCommittedFrame = true
@@ -734,6 +736,7 @@ final class NativeTreeSession {
     }
 
     old.key = new.key
+    old.parentID = parent
     old.handlers = new.handlers
     old.virtualListSource = new.virtualListSource
     old.geometryKey = new.geometryKey
@@ -878,5 +881,174 @@ final class NativeTreeSession {
         )
       }
     )
+  }
+
+  // MARK: - Unified Bridge Snapshot Export
+
+  func collectSnapshotTree() -> (
+    rootOrder: [NativeNodeID],
+    items: [SnapshotTreeItem<NativeNodeID, NativeBridgeNodeSnapshot>]
+  ) {
+    var rootOrder: [NativeNodeID] = []
+    if let rootID {
+      rootOrder.append(rootID)
+    }
+    rootOrder.append(contentsOf: overlayIDs)
+
+    var items: [SnapshotTreeItem<NativeNodeID, NativeBridgeNodeSnapshot>] = []
+    items.reserveCapacity(nodes.count)
+
+    func visit(_ id: NativeNodeID) {
+      guard let node = nodes[id] else { return }
+      let payload = NativeBridgeNodeSnapshot(
+        id: node.id,
+        kind: node.kind,
+        frame: node.frame,
+        scrollContentSize: node.scrollContentSize,
+        props: NativeBridgePropsSummary(props: node.props)
+      )
+      items.append(SnapshotTreeItem(key: node.id, payload: payload, childKeys: node.children))
+      for childID in node.children {
+        visit(childID)
+      }
+    }
+
+    for topID in rootOrder {
+      visit(topID)
+    }
+    return (rootOrder, items)
+  }
+
+  // MARK: - Pointer Hit Testing (`PointerTargetScene`)
+
+  private func rootOrigin(of node: MountedNode) -> Point {
+    var origin = node.frame.origin
+    var currentParent = node.parentID
+    var guardDepth = 0
+    while let pid = currentParent, let parentNode = nodes[pid], guardDepth < 256 {
+      origin.x += parentNode.frame.origin.x
+      origin.y += parentNode.frame.origin.y
+      currentParent = parentNode.parentID
+      guardDepth += 1
+    }
+    return origin
+  }
+
+  private func makePointerTarget(_ node: MountedNode, rootFrame: Rect) -> PointerTargetNode {
+    PointerTargetNode(
+      id: Int(node.id.rawValue),
+      rootFrame: rootFrame,
+      visible: node.props.visible,
+      enabled: node.props.enabled,
+      hitTesting: node.props.hitTesting,
+      activatesOnPress: node.props.activatesOnPress,
+      handlers: node.handlers
+    )
+  }
+
+  private func collectPointerHitChain(
+    nodeID: NativeNodeID,
+    parentOrigin: Point,
+    point: Point,
+    hover: Bool,
+    into result: inout [PointerTargetNode]
+  ) -> Bool {
+    guard let node = nodes[nodeID],
+      node.props.visible,
+      node.props.enabled,
+      node.props.hitTesting
+    else {
+      return false
+    }
+
+    let absFrame = Rect(
+      x: parentOrigin.x + node.frame.minX,
+      y: parentOrigin.y + node.frame.minY,
+      width: node.frame.width,
+      height: node.frame.height
+    )
+    let inside =
+      point.x >= absFrame.minX && point.x < absFrame.maxX
+      && point.y >= absFrame.minY && point.y < absFrame.maxY
+
+    if !inside && node.props.clipped {
+      return false
+    }
+
+    // Visit children front-to-back (children are stored back-to-front in paint order).
+    for childID in node.children.reversed() {
+      if collectPointerHitChain(
+        nodeID: childID,
+        parentOrigin: absFrame.origin,
+        point: point,
+        hover: hover,
+        into: &result
+      ) {
+        result.append(makePointerTarget(node, rootFrame: absFrame))
+        return true
+      }
+    }
+
+    guard inside else { return false }
+
+    let h = node.handlers
+    let interactive =
+      h.action != nil || h.highPriorityAction != nil || !h.simultaneousActions.isEmpty
+      || h.tapLocationAction != nil || h.doubleTapAction != nil || h.doubleTapLocationAction != nil
+      || h.dragAction != nil || h.highPriorityDragAction != nil || !h.simultaneousDragActions.isEmpty
+      || h.longPressAction != nil || h.secondaryAction != nil
+      || h.hoverAction != nil || h.continuousHoverAction != nil || h.pressedAction != nil
+      || h.textAction != nil || h.boolAction != nil || h.doubleAction != nil || h.intAction != nil
+      || node.props.focusable
+    let painted: Bool
+    switch node.kind {
+    case .text, .button, .textField, .toggle, .checkbox, .slider, .picker, .progress,
+      .image, .gradient, .hostedView:
+      painted = true
+    default:
+      painted = (node.props.background?.opacity ?? 0) > 0
+    }
+
+    if interactive || (!hover && painted) {
+      result.append(makePointerTarget(node, rootFrame: absFrame))
+      return true
+    }
+    return false
+  }
+}
+
+extension NativeTreeSession: PointerTargetScene {
+  func hitTestTargets(at point: Point, hover: Bool) -> [PointerTargetNode] {
+    var result: [PointerTargetNode] = []
+    // Overlays take priority topmost-first before falling through to the main root tree.
+    for overlayID in overlayIDs.reversed() {
+      if collectPointerHitChain(
+        nodeID: overlayID,
+        parentOrigin: .zero,
+        point: point,
+        hover: hover,
+        into: &result
+      ) {
+        return result
+      }
+    }
+    if let rootID {
+      _ = collectPointerHitChain(
+        nodeID: rootID,
+        parentOrigin: .zero,
+        point: point,
+        hover: hover,
+        into: &result
+      )
+    }
+    return result
+  }
+
+  func targetNode(for id: Int) -> PointerTargetNode? {
+    guard id >= 0 else { return nil }
+    let nid = NativeNodeID(rawValue: UInt32(id))
+    guard let node = nodes[nid] else { return nil }
+    let frame = Rect(origin: rootOrigin(of: node), size: node.frame.size)
+    return makePointerTarget(node, rootFrame: frame)
   }
 }

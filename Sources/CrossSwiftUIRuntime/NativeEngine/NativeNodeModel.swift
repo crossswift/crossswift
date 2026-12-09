@@ -437,6 +437,8 @@ public protocol NativeNodeBackend: AnyObject {
   var onHover: ((NativeNodeID, Bool) -> Void)? { get set }
   var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get set }
   var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get set }
+  /// Unified root-content-relative raw pointer callback routed through Layer 3 ``PointerGestureArbiter``.
+  var onRawPointer: ((PointerEvent) -> Void)? { get set }
   var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get set }
   var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)? { get set }
   var onTextChanged: ((NativeNodeID, String) -> Void)? { get set }
@@ -481,6 +483,10 @@ extension NativeNodeBackend {
     get { nil }
     set {}
   }
+  public var onRawPointer: ((PointerEvent) -> Void)? {
+    get { nil }
+    set {}
+  }
   public var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? {
     get { nil }
     set {}
@@ -517,6 +523,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public var onHover: ((NativeNodeID, Bool) -> Void)?
   public var onSecondaryTap: ((NativeNodeID, Point) -> Void)?
   public var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)?
+  public var onRawPointer: ((PointerEvent) -> Void)?
   public var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)?
   public var onTextChanged: ((NativeNodeID, String) -> Void)?
   public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
@@ -606,6 +613,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   }
 
   public func simulateTap(_ id: NativeNodeID) { onTap?(id) }
+  public func simulatePointer(_ event: PointerEvent) { onRawPointer?(event) }
   public func simulateHover(_ id: NativeNodeID, _ hovered: Bool) { onHover?(id, hovered) }
   public func simulateText(_ id: NativeNodeID, _ text: String) { onTextChanged?(id, text) }
   public func simulateBool(_ id: NativeNodeID, _ value: Bool) { onBoolChanged?(id, value) }

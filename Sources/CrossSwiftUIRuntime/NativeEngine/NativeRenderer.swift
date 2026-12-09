@@ -55,6 +55,10 @@ public final class NativeRenderer {
   /// Optional performance collector; incurs no measurement work when `nil`.
   public var perfMonitor: PerfMonitor?
   public var onDidFinishRenderPasses: (() -> Void)?
+  /// Unified Layer 3 root-coordinate pointer and gesture arbiter.
+  public let pointerArbiter = PointerGestureArbiter()
+  /// Stateful tri-state incremental bridge emitter (`noop` / `delta` / `full`).
+  public let deltaEncoder = NativeTreeDeltaEncoder()
 
   public var rootNodeID: NativeNodeID? { session.rootID }
   public var liveNodeCount: Int { session.liveNodeCount }
@@ -140,6 +144,9 @@ public final class NativeRenderer {
     backend.onDrag = { [weak self] id, phase, start, current in
       self?.dispatchDrag(id, phase: phase, start: start, current: current)
     }
+    backend.onRawPointer = { [weak self] event in
+      _ = self?.dispatchPointer(event)
+    }
     backend.onNodeSizeChanged = { [weak self] id, size in
       self?.dispatchNodeSizeChanged(id, size: size)
     }
@@ -188,6 +195,9 @@ public final class NativeRenderer {
     backend.onHover = nil
     backend.onSecondaryTap = nil
     backend.onDrag = nil
+    backend.onRawPointer = nil
+    pointerArbiter.reset(scene: session)
+    deltaEncoder.bumpSessionGeneration()
     backend.onNodeSizeChanged = nil
     backend.onNodeFrameChanged = nil
     backend.onTextChanged = nil
@@ -431,6 +441,48 @@ public final class NativeRenderer {
     performInteractiveAction {
       session.dispatchKeyPress(press)
     }
+  }
+
+  /// Dispatches a raw root-content-relative ``PointerEvent`` through ``pointerArbiter``
+  /// over the mounted `NativeTreeSession` (overlays topmost-first, then root tree)
+  /// when `usesEngineLayout == true`.
+  @discardableResult
+  public func dispatchPointer(_ event: PointerEvent) -> Bool {
+    guard usesEngineLayout else { return false }
+    return performInteractiveAction {
+      pointerArbiter.handle(event, scene: session)
+    }
+  }
+
+  /// Evaluates any pending long-press in ``pointerArbiter`` at `timestamp` when
+  /// `usesEngineLayout == true`.
+  @discardableResult
+  public func checkPointerLongPressTimeout(at timestamp: TimeInterval) -> Bool {
+    guard usesEngineLayout else { return false }
+    return performInteractiveAction {
+      pointerArbiter.checkLongPressTimeout(at: timestamp, scene: session)
+    }
+  }
+
+  /// Encodes the current retained tree into a tri-state (`noop` / `delta` / `full`)
+  /// cross-boundary bridge batch carrying node handles, kinds, frames, prop summaries,
+  /// and child orders.
+  public func encodeTreeDelta(
+    acknowledgedGeneration: UInt64? = nil,
+    forceFull: Bool = false
+  ) -> NativeTreeDeltaBatch {
+    deltaEncoder.encode(
+      session: session,
+      acknowledgedGeneration: acknowledgedGeneration,
+      forceFull: forceFull
+    )
+  }
+
+  /// Advances the bridge session generation and resets the delta baseline so the
+  /// next ``encodeTreeDelta(acknowledgedGeneration:forceFull:)`` emits a `.full` snapshot.
+  @discardableResult
+  public func bumpBridgeSessionGeneration() -> UInt64 {
+    deltaEncoder.bumpSessionGeneration()
   }
 
   // MARK: - Pull-based virtual list lifecycle
