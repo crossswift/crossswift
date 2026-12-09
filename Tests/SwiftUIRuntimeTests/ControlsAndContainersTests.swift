@@ -1179,4 +1179,55 @@ final class ControlsAndContainersTests: XCTestCase {
       "Segmented Picker should center horizontally inside VStack"
     )
   }
+
+  /// A button whose label draws a card must not be reduced to its title. The
+  /// runtime used to treat any childless kind as "text only", so a shape label
+  /// looked like a plain word: the push button took the native-title shortcut
+  /// and the card vanished on Android and Harmony, where the default style asks
+  /// for a native button. `Element.hasOnlyTextContent` answers false for kinds
+  /// that paint on their own.
+  @MainActor
+  func testCompositeLabelButtonKeepsItsPaintedCard() async throws {
+    struct Palette: View {
+      var body: some View {
+        VStack(spacing: 8) {
+          Button(action: {}) {
+            ZStack {
+              RoundedRectangle(cornerRadius: 10).fill(Color.blue)
+              Text("滤镜")
+            }
+            .frame(width: 60, height: 54)
+          }
+          Button("标题") {}
+        }
+      }
+    }
+
+    let backend = FakeBackend()
+    let renderer = Renderer(backend: backend, root: AnyView(Palette()), size: Size(width: 320, height: 480))
+    renderer.mount()
+    let tree = try XCTUnwrap(renderer.tree)
+
+    func all(_ el: Element) -> [Element] {
+      [el] + el.children.flatMap(all)
+    }
+    let elements = all(tree)
+
+    // The card label keeps a styled button, and the card itself is still drawn.
+    let styled = try XCTUnwrap(
+      elements.first { $0.kind == .styledButton },
+      "A label that draws a card must stay a styled button, not a native title"
+    )
+    let card = try XCTUnwrap(
+      all(styled).first { $0.kind == .shape },
+      "The label's rounded rectangle must remain in the tree"
+    )
+    XCTAssertGreaterThan(card.frame.width, 40, "The card keeps the width its label frame gives it")
+    XCTAssertTrue(all(styled).contains { $0.kind == .text && $0.props.text == "滤镜" })
+
+    // A real title still takes the native push-button path: no chrome invented.
+    let titled = try XCTUnwrap(elements.first { $0.kind == .button })
+    XCTAssertEqual(titled.props.text, "标题")
+    XCTAssertEqual(titled.action != nil, true)
+  }
 }

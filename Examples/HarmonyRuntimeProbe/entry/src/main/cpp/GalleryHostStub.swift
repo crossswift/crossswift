@@ -206,6 +206,44 @@ private struct GateSliderRow: View {
   }
 }
 
+/// A copy of `PanelTile` from PhotoCraftMobile/PanelChrome.swift: the tile every
+/// second-level panel is built from. Kept as its own type so the gate keeps
+/// measuring the product's shape — symbol over a small caption, selection as
+/// accent ink plus an underline, a plain-styled button with a rectangular
+/// `contentShape`.
+private struct GatePanelTile: View {
+  let title: String
+  let symbol: String
+  let isSelected: Bool
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      VStack(spacing: 4) {
+        Image(systemName: symbol)
+          .font(.system(size: 18, weight: isSelected ? .semibold : .regular))
+          .frame(height: 22)
+        Text(title)
+          .font(.system(size: 10, weight: isSelected ? .semibold : .regular))
+          .lineLimit(1)
+      }
+      .foregroundColor(isSelected ? gateAccent : gateInk)
+      .frame(minWidth: 54, minHeight: 52)
+      .contentShape(Rectangle())
+      .overlay(alignment: .bottom) {
+        if isSelected {
+          RoundedRectangle(cornerRadius: 1)
+            .fill(gateAccent)
+            .frame(width: 18, height: 2)
+            .padding(.bottom, 2)
+        }
+      }
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(title)
+  }
+}
+
 private struct ComponentGateView: View {
   @State private var dockIndex = -1
   @State private var gridIndex = -1
@@ -241,18 +279,18 @@ private struct ComponentGateView: View {
   }
 
   /// Case A: a horizontal scroll view (the dock) inside the vertical page
-  /// scroll. Ten tiles, each one its own tap target at the product size.
+  /// scroll. The tiles mirror `PanelTile` in PhotoCraftMobile/PanelChrome.swift
+  /// — a symbol over a caption in a plain-styled button with a `contentShape`
+  /// — because that is the component every second-level panel is built from.
+  /// A default-styled composite button would have measured the wrong thing: the
+  /// product writes `.buttonStyle(.plain)` here.
   private func dockTile(_ index: Int) -> some View {
-    let selected = index == dockIndex
-    let fill = selected ? gateAccent : gateTile
-    let ink = selected ? gateOnAccent : gateInk
-    return Button(action: { dockIndex = index }) {
-      ZStack {
-        RoundedRectangle(cornerRadius: 10).fill(fill)
-        Text("\(index)").font(.system(size: 12)).foregroundColor(ink)
-      }
-      .frame(width: 46, height: 54)
-    }
+    GatePanelTile(
+      title: "\(index)",
+      symbol: "slider.horizontal.3",
+      isSelected: index == dockIndex,
+      action: { dockIndex = index }
+    )
   }
 
   private var dock: some View {
@@ -319,6 +357,7 @@ private struct ComponentGateView: View {
       }
       .frame(width: 150, height: 40)
     }
+    .buttonStyle(.plain)
   }
 
   /// Case C and D: the parameter surface — a two-column tile grid inside the

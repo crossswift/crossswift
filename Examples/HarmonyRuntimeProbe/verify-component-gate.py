@@ -49,10 +49,27 @@ def controls(node):
         yield from controls(child)
 
 
+def tap_targets(node, parent=None):
+    """Yield (control, nearest Button ancestor) so a caption's tap region can be
+    measured instead of the glyph's own bounds."""
+    attributes = node.get("attributes")
+    owner = attributes if attributes and attributes.get("type") == "Button" else parent
+    if attributes:
+        yield attributes, owner
+    for child in node.get("children", []):
+        yield from tap_targets(child, owner)
+
+
 def layout(local):
     run("shell", f"uitest dumpLayout -b {bundle} -p {guest_layout}")
     run("file", "recv", guest_layout, str(local))
     return list(controls(json.loads(local.read_text())))
+
+
+def layout_with_targets(local):
+    run("shell", f"uitest dumpLayout -b {bundle} -p {guest_layout}")
+    run("file", "recv", guest_layout, str(local))
+    return list(tap_targets(json.loads(local.read_text())))
 
 
 def bounds(node):
@@ -128,9 +145,22 @@ def main():
                        key=lambda node: bounds(node)[0])
         if len(tiles) < 6:
             raise SystemExit(f"FAIL dock shows {len(tiles)} tiles, expected at least 6 visible")
-        widths = {bounds(node)[2] - bounds(node)[0] for node in tiles[:10]}
-        heights = {bounds(node)[3] - bounds(node)[1] for node in tiles[:10]}
-        print(f"INFO dock tiles: {len(tiles)} visible, width {sorted(widths)}, height {sorted(heights)}")
+
+        # Measure the tap region, not the caption glyph. `PanelTile` asks for
+        # minWidth 54, and a button that loses its label falls back to the title
+        # alone, which measured 2.4% of the screen here: the ratio tells the two
+        # apart without knowing the device density.
+        pairs = layout_with_targets(local)
+        caption = {control.get("text", ""): owner for control, owner in pairs
+                   if re.fullmatch(r"\d", control.get("text", "")) and visible(control)}
+        screen = max((bounds(control)[2] for control in nodes), default=0)
+        ratios = {round((bounds(owner)[2] - bounds(owner)[0]) / screen, 3)
+                  for owner in caption.values() if owner and screen}
+        print(f"INFO dock tiles: {len(tiles)} visible, tap width {sorted(ratios)} of the screen")
+        if not ratios or min(ratios) < 0.10:
+            raise SystemExit(
+                f"FAIL dock tiles are {sorted(ratios)} of the screen wide, expected a 54 pt target"
+            )
 
         tap([node for node in tiles if node.get("text") == "4"][0])
         wait(local, "dock tap target 4", lambda nodes: "dock 4" in status(nodes))

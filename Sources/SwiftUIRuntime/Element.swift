@@ -1096,11 +1096,24 @@ struct PreviousChildren {
 }
 
 extension Element {
+  /// True when this element paints nothing but glyphs, so a backend may stand in
+  /// for it with a native text-only control (a push button showing a title).
+  ///
+  /// A kind that draws on its own answers false even when it has no children,
+  /// because "no children" says nothing about what the element itself paints. A
+  /// label of `ZStack { RoundedRectangle(cornerRadius: 10).fill(tint); Text("滤镜") }`
+  /// draws a filled card, and a label of `HStack { Image(systemName: "crop"); Text("裁剪") }`
+  /// draws an icon. Both were reported as text-only, so the card and the icon
+  /// were dropped and only the word survived.
   var hasOnlyTextContent: Bool {
-    if kind == .image || kind == .path || kind == .textField || kind == .hostedView {
+    switch kind {
+    case .text, .empty, .fragment, .container, .padding, .frame, .layer,
+      .zStack, .grid, .scroll, .geometry, .customLayout, .virtualList, .spacer:
+      return children.allSatisfy(\.hasOnlyTextContent)
+    case .image, .path, .shape, .gradient, .textField, .hostedView,
+      .presentation, .button, .styledButton:
       return false
     }
-    return children.allSatisfy(\.hasOnlyTextContent)
   }
 
   var joinedText: String {
