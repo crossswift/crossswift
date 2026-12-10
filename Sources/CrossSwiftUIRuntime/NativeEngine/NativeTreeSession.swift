@@ -74,6 +74,12 @@ final class NativeTreeSession {
   private(set) var overlayIDs: [NativeNodeID] = []
   private var anchorNodeIDs: [AnyHashable: NativeNodeID] = [:]
   private var pendingScrollTargets: [(scrollNodeID: NativeNodeID, target: ScrollTarget, complete: (() -> Void)?)] = []
+  private struct LayoutScrollGeometrySignature: Equatable {
+    let contentSize: Size
+    let containerSize: Size
+    let insets: EdgeInsets
+  }
+  private var lastLayoutScrollGeometry: [NativeNodeID: LayoutScrollGeometrySignature] = [:]
 
   /// Called when an `@Observable` read inside an active virtual row slot mutates.
   var onSlotInvalidated: ((NativeNodeID, UInt64) -> Void)?
@@ -81,6 +87,42 @@ final class NativeTreeSession {
   weak var coalesceCache: NativeNodeCoalescer.CoalesceCache?
   /// Pending hosted-view updates flushed right after backend mutations commit.
   private var pendingHostedSyncs: [(NativeNodeID, AnyObject?)] = []
+
+  /// Returns mounted `.scrollView` nodes with `.onScrollGeometryChange` handlers
+  /// whose layout-computed `(contentSize, containerSize, insets)` changed since
+  /// the last layout pass (including initial mount, before any native scroll).
+  /// Preserves external native scroll updates when layout metrics are unchanged.
+  func collectChangedScrollGeometries()
+    -> [(id: NativeNodeID, offset: Point, contentSize: Size, containerSize: Size)]
+  {
+    var results: [(id: NativeNodeID, offset: Point, contentSize: Size, containerSize: Size)] = []
+    for (id, node) in nodes where node.kind == .scrollView && !node.handlers.scrollGeometryHandlers.isEmpty {
+      guard let contentSize = node.scrollContentSize,
+        contentSize.width > 0 || contentSize.height > 0,
+        node.frame.width > 0 || node.frame.height > 0
+      else {
+        continue
+      }
+      let containerSize = node.frame.size
+      let sig = LayoutScrollGeometrySignature(
+        contentSize: contentSize,
+        containerSize: containerSize,
+        insets: node.props.scrollContentInsets
+      )
+      if let prev = lastLayoutScrollGeometry[id],
+        abs(prev.contentSize.width - sig.contentSize.width) <= 0.5,
+        abs(prev.contentSize.height - sig.contentSize.height) <= 0.5,
+        abs(prev.containerSize.width - sig.containerSize.width) <= 0.5,
+        abs(prev.containerSize.height - sig.containerSize.height) <= 0.5,
+        prev.insets == sig.insets
+      {
+        continue
+      }
+      lastLayoutScrollGeometry[id] = sig
+      results.append((id: id, offset: node.scrollOffset, contentSize: contentSize, containerSize: containerSize))
+    }
+    return results
+  }
 
   func drainHostedSyncs() -> [(NativeNodeID, AnyObject?)] {
     let items = pendingHostedSyncs
@@ -378,7 +420,12 @@ final class NativeTreeSession {
         change: { [weak self, listID, slotID] in
           self?.onSlotInvalidated?(listID, slotID)
         },
-        stateChange: { [weak self, listID, slotID] _ in
+        stateChange: { [weak self, listID, slotID, weak slot] key in
+          if StateRegistry.shared.isPublishedKey(key),
+            let slot, !slot.evaluationGraph.hasReaders(for: key)
+          {
+            return
+          }
           self?.onSlotInvalidated?(listID, slotID)
         }
       )
@@ -692,6 +739,7 @@ final class NativeTreeSession {
         }
       }
     }
+    lastLayoutScrollGeometry.removeValue(forKey: id)
     guard let mounted = nodes.removeValue(forKey: id) else { return }
     if mounted.kind == .hostedView {
       pendingHostedSyncs.append((id, nil))
@@ -1159,7 +1207,7 @@ final class NativeTreeSession {
       painted = (node.props.background?.opacity ?? 0) > 0
     }
 
-    if interactive || (!hover && painted) {
+    if interactive || painted {
       result.append(makePointerTarget(node, rootFrame: absFrame))
       return true
     }

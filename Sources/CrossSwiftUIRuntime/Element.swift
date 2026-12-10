@@ -1193,9 +1193,113 @@ extension Element {
     if props.zIndex == 0, source.props.zIndex != 0 {
       props.zIndex = source.props.zIndex
     }
+    if source.props.offsetX != 0 { props.offsetX += source.props.offsetX }
+    if source.props.offsetY != 0 { props.offsetY += source.props.offsetY }
+    if source.props.rotation != 0 { props.rotation += source.props.rotation }
+    if source.props.scaleX != 1 { props.scaleX *= source.props.scaleX }
+    if source.props.scaleY != 1 { props.scaleY *= source.props.scaleY }
+    if !source.props.shadows.isEmpty {
+      props.shadows.append(contentsOf: source.props.shadows)
+    }
+    if props.transition == nil, let transition = source.props.transition {
+      props.transition = transition
+    }
+    if props.hitRadius == 0, source.props.hitRadius != 0 {
+      props.hitRadius = source.props.hitRadius
+    }
     if !source.props.hitTesting { props.hitTesting = false }
     if props.help.isEmpty, !source.props.help.isEmpty {
       props.help = source.props.help
+    }
+    if props.accessibilityLabel.isEmpty, !source.props.accessibilityLabel.isEmpty {
+      props.accessibilityLabel = source.props.accessibilityLabel
+    }
+    if props.accessibilityValue.isEmpty, !source.props.accessibilityValue.isEmpty {
+      props.accessibilityValue = source.props.accessibilityValue
+    }
+    if props.accessibilityIdentifier.isEmpty, !source.props.accessibilityIdentifier.isEmpty {
+      props.accessibilityIdentifier = source.props.accessibilityIdentifier
+    }
+    if source.props.accessibilityTraits != 0 {
+      props.accessibilityTraits |= source.props.accessibilityTraits
+    }
+    if source.props.focusable { props.focusable = true }
+    if source.props.focusRequested { props.focusRequested = true }
+    if source.props.activatesOnPress { props.activatesOnPress = true }
+    if props.keyboardShortcut == nil, let shortcut = source.props.keyboardShortcut {
+      props.keyboardShortcut = shortcut
+    }
+    if props.animation == nil, let animation = source.props.animation {
+      props.animation = animation
+    }
+    if source.props.animationDisabled { props.animationDisabled = true }
+    if props.animationPass == 0, source.props.animationPass != 0 {
+      props.animationPass = source.props.animationPass
+    }
+    if action == nil, let outerAction = source.action { action = outerAction }
+    if highPriorityAction == nil, let outerHigh = source.highPriorityAction {
+      highPriorityAction = outerHigh
+    }
+    if !source.simultaneousActions.isEmpty {
+      simultaneousActions.append(contentsOf: source.simultaneousActions)
+    }
+    if tapLocationAction == nil, let outerTapLoc = source.tapLocationAction {
+      tapLocationAction = outerTapLoc
+    }
+    if doubleTapAction == nil, let outerDouble = source.doubleTapAction {
+      doubleTapAction = outerDouble
+    }
+    if doubleTapLocationAction == nil, let outerDoubleLoc = source.doubleTapLocationAction {
+      doubleTapLocationAction = outerDoubleLoc
+    }
+    if continuousHoverAction == nil, let outerContHover = source.continuousHoverAction {
+      continuousHoverAction = outerContHover
+      continuousHoverGlobal = source.continuousHoverGlobal
+    }
+    if secondaryAction == nil, let outerSecondary = source.secondaryAction {
+      secondaryAction = outerSecondary
+    }
+    if dragAction == nil, let outerDrag = source.dragAction {
+      dragAction = outerDrag
+      dragMinimumDistance = source.dragMinimumDistance
+    }
+    if highPriorityDragAction == nil, let outerHighDrag = source.highPriorityDragAction {
+      highPriorityDragAction = outerHighDrag
+      highPriorityDragMinimumDistance = source.highPriorityDragMinimumDistance
+    }
+    if !source.simultaneousDragActions.isEmpty {
+      simultaneousDragActions.append(contentsOf: source.simultaneousDragActions)
+    }
+    if longPressAction == nil, let outerLongPress = source.longPressAction {
+      longPressAction = outerLongPress
+    }
+    if pressedAction == nil, let outerPressed = source.pressedAction {
+      pressedAction = outerPressed
+    }
+    if focusAction == nil, let outerFocus = source.focusAction {
+      focusAction = outerFocus
+    }
+    if let outerKey = source.keyAction {
+      if let innerKey = keyAction {
+        keyAction = { press in
+          if innerKey(press) == .handled { return .handled }
+          return outerKey(press)
+        }
+      } else {
+        keyAction = outerKey
+      }
+    }
+    if submitAction == nil, let outerSubmit = source.submitAction {
+      submitAction = outerSubmit
+    }
+    if !source.scrollGeometryHandlers.isEmpty {
+      scrollGeometryHandlers.append(contentsOf: source.scrollGeometryHandlers)
+    }
+    if !source.scrollPhaseHandlers.isEmpty {
+      scrollPhaseHandlers.append(contentsOf: source.scrollPhaseHandlers)
+    }
+    if !source.geometryChangeHandlers.isEmpty {
+      geometryChangeHandlers.append(contentsOf: source.geometryChangeHandlers)
     }
     if inheritExplicitID, explicitID == nil {
       explicitID = source.explicitID
@@ -1229,13 +1333,21 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
         for (ci, sub) in child.children.enumerated() {
           let norm = normalize(sub, previous: counterparts.match(sub, at: ci))
           switch norm.kind {
-          case .fragment: flat.append(contentsOf: norm.children)
+          case .fragment:
+            for var nested in norm.children {
+              nested.applyInheritedFragmentProperties(from: norm, inheritExplicitID: false)
+              flat.append(nested)
+            }
           case .empty: break
           default: flat.append(norm)
           }
         }
         if flat.isEmpty { return Element(kind: .empty) }
-        if flat.count == 1 { return flat[0] }
+        if flat.count == 1 {
+          var single = flat[0]
+          single.applyInheritedFragmentProperties(from: child, inheritExplicitID: true)
+          return single
+        }
         var zp = child.props
         zp.alignment = element.props.alignment
         return Element(kind: .zStack, props: zp, children: flat)
@@ -1252,25 +1364,23 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
       child.preferences.isEmpty, child.anchorPreferences.isEmpty,
       child.preferenceTransforms.isEmpty, child.preferenceAction == nil
     {
+      let inheritID = child.children.count == 1
       for sub in child.children {
         let normalized = normalize(sub, previous: counterparts.match(sub, at: children.count))
         switch normalized.kind {
         case .fragment:
+          let nestedInheritID = inheritID && normalized.children.count == 1
           for var nested in normalized.children {
-            if child.props.opacity != 1 { nested.props.opacity *= child.props.opacity }
-            if !child.props.visible { nested.props.visible = false }
-            if child.props.accessibilityHidden { nested.props.accessibilityHidden = true }
-            if normalized.props.opacity != 1 { nested.props.opacity *= normalized.props.opacity }
-            if !normalized.props.visible { nested.props.visible = false }
-            if normalized.props.accessibilityHidden { nested.props.accessibilityHidden = true }
+            nested.applyInheritedFragmentProperties(
+              from: normalized, inheritExplicitID: nestedInheritID)
+            nested.applyInheritedFragmentProperties(
+              from: child, inheritExplicitID: nestedInheritID)
             children.append(nested)
           }
         case .empty: break
         default:
           var adjusted = normalized
-          if child.props.opacity != 1 { adjusted.props.opacity *= child.props.opacity }
-          if !child.props.visible { adjusted.props.visible = false }
-          if child.props.accessibilityHidden { adjusted.props.accessibilityHidden = true }
+          adjusted.applyInheritedFragmentProperties(from: child, inheritExplicitID: inheritID)
           children.append(adjusted)
         }
       }
@@ -1279,10 +1389,9 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
     let normalized = normalize(child, previous: counterparts.match(child, at: children.count))
     switch normalized.kind {
     case .fragment:
+      let inheritID = normalized.children.count == 1
       for var nested in normalized.children {
-        if normalized.props.opacity != 1 { nested.props.opacity *= normalized.props.opacity }
-        if !normalized.props.visible { nested.props.visible = false }
-        if normalized.props.accessibilityHidden { nested.props.accessibilityHidden = true }
+        nested.applyInheritedFragmentProperties(from: normalized, inheritExplicitID: inheritID)
         children.append(nested)
       }
     case .empty: break

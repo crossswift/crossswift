@@ -204,7 +204,15 @@ private struct GridLayout: _LayoutBridge {
       }
       y += height + (end < children.count ? spacing : 0)
     }
-    return (frames, CGSize(width: maxX, height: y))
+    var totalTrackWidth: CGFloat = 0
+    for col in widths.indices {
+      totalTrackWidth += widths[col]
+      if col + 1 < widths.count {
+        totalTrackWidth += GridTrackSolver.gap(
+          after: col, totalTracks: widths.count, items: columns, defaultSpacing: spacing)
+      }
+    }
+    return (frames, CGSize(width: max(maxX, totalTrackWidth), height: y))
   }
 
   func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {

@@ -692,8 +692,8 @@ public struct LayoutEngine {
         min(p.maxHeight ?? .infinity, max(p.minHeight ?? 0, Double($0)))
       } ?? p.idealHeight
     let offer = ProposedViewSize(
-      width: p.fixedWidth ? nil : width.map { CGFloat($0) },
-      height: p.fixedHeight ? nil : height.map { CGFloat($0) })
+      width: (p.fixedWidth ? (p.frameWidth ?? p.idealWidth) : width).map { CGFloat($0) },
+      height: (p.fixedHeight ? (p.frameHeight ?? p.idealHeight) : height).map { CGFloat($0) })
     let knownWidth: Double? =
       p.gridUnsizedAxes.contains(.horizontal) ? 0
       : p.frameWidth
@@ -1116,14 +1116,14 @@ public struct LayoutEngine {
   private func measureVirtualList(_ e: Element, offer: ProposedViewSize) -> Size {
     let offeredW = offer.width.flatMap { $0.isFinite ? Double($0) : nil }
     let offeredH = offer.height.flatMap { $0.isFinite ? Double($0) : nil }
-    if let w = offeredW, let h = offeredH {
-      return Size(width: w, height: h)
-    }
     guard let source = e.virtualListSource, source.count > 0 else {
       return Size(width: offeredW ?? 0, height: offeredH ?? 0)
     }
     // Preserve O(1) zero-eager-evaluation invariant for large virtual lists (> threshold).
     if source.count > ScrollViewportContext.virtualizationThreshold {
+      if let w = offeredW, let h = offeredH {
+        return Size(width: w, height: h)
+      }
       if source.axis == .horizontal {
         let lanes = max(1, source.gridLanes)
         let defaultCross = Double(lanes) * 44.0 + Double(max(0, lanes - 1)) * source.spacing
@@ -1182,7 +1182,7 @@ public struct LayoutEngine {
       }
       let naturalW =
         Double(lanes) * maxItemW + Double(max(0, lanes - 1)) * source.spacing
-      return Size(width: offeredW ?? naturalW, height: offeredH ?? naturalH)
+      return Size(width: offeredW ?? naturalW, height: naturalH)
     } else {
       let cols = (source.count + lanes - 1) / lanes
       var naturalW = Double(max(0, cols - 1)) * source.spacing
@@ -1199,7 +1199,7 @@ public struct LayoutEngine {
       }
       let naturalH =
         Double(lanes) * maxItemH + Double(max(0, lanes - 1)) * source.spacing
-      return Size(width: offeredW ?? naturalW, height: offeredH ?? naturalH)
+      return Size(width: naturalW, height: offeredH ?? naturalH)
     }
   }
   private func gridColumns(_ e: Element, proposal: ProposedViewSize) -> [Double] {
@@ -1375,7 +1375,11 @@ public struct LayoutEngine {
         return expanded.height > ideal.height + 0.5
       }
     case .virtualList:
-      return true
+      guard let source = e.virtualListSource else { return false }
+      if source.count > ScrollViewportContext.virtualizationThreshold {
+        return true
+      }
+      return horizontal ? (source.axis == .vertical) : (source.axis == .horizontal)
     case .container(let axis):
       if (axis == .horizontal) == horizontal {
         return e.children.contains { $0.kind == .spacer || fills($0, horizontal: horizontal) }

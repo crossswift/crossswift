@@ -1615,4 +1615,1449 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       "Heterogeneous <=24 virtualList must sum actual item heights (24+44=68) instead of multiplying row 0 (2*24=48)"
     )
   }
+
+  @MainActor
+  func testDazzUIFragmentOffsetAndRotationPreserved() throws {
+    StateRegistry.shared.reset()
+
+    // Reproduces DazzUI.Slider thumb (`.tokenShadow` returns a `@ViewBuilder` switch `.fragment`,
+    // then `.offset(x:)` is applied) and DazzUI.Icon chevron (`@ViewBuilder` `.fragment` +
+    // `.rotationEffect(.degrees(90))` + `.onTapGesture`).
+    struct FragmentShadowModifier: ViewModifier {
+      let enabled: Bool
+      @ViewBuilder func body(content: Content) -> some View {
+        if enabled {
+          content.shadow(color: Color.black.opacity(0.2), radius: 2, x: 0, y: 1)
+        } else {
+          content
+        }
+      }
+    }
+    struct FragmentIcon: View {
+      let explicitSize: CGFloat?
+      @ViewBuilder var body: some View {
+        if let s = explicitSize {
+          Text(">").frame(width: s, height: s)
+        } else {
+          Text(">")
+        }
+      }
+    }
+
+    var twistyTaps = 0
+    let root = VStack(alignment: .leading, spacing: 8) {
+      ZStack(alignment: .leading) {
+        Color.gray.frame(width: 320, height: 4)
+        Circle()
+          .fill(Color.white)
+          .frame(width: 16, height: 16)
+          .modifier(FragmentShadowModifier(enabled: true))
+          .offset(x: 120, y: 0)
+      }
+      .frame(width: 320, height: 20)
+
+      FragmentIcon(explicitSize: 12)
+        .rotationEffect(.degrees(90))
+        .onTapGesture { twistyTaps += 1 }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(root))
+    renderer.resize(to: Size(width: 400, height: 200))
+    renderer.mount()
+
+    let thumbEntry = try XCTUnwrap(
+      backend.liveNodes.first { id, node in
+        node.kind == .shape
+          && abs((backend.nodeFrames[id]?.width ?? 0) - 16) < 0.5
+          && abs((backend.nodeFrames[id]?.height ?? 0) - 16) < 0.5
+      }
+    )
+    let thumbAbs = try XCTUnwrap(absoluteFrame(of: thumbEntry.key, in: backend))
+    XCTAssertEqual(
+      thumbAbs.minX,
+      120,
+      accuracy: 0.5,
+      "Slider thumb .offset(x: 120) applied to a single-child .fragment must survive normalize()"
+    )
+
+    let chevronEntry = try XCTUnwrap(
+      backend.liveNodes.first { _, node in node.kind == .text && node.props.text == ">" }
+    )
+    let rotatedNode = backend.liveNodes.values.first { abs($0.props.rotationDegrees - 90) < 0.1 }
+    XCTAssertNotNil(
+      rotatedNode,
+      ".rotationEffect(.degrees(90)) applied to a single-child .fragment must survive normalize()"
+    )
+
+    let chevronAbs = try XCTUnwrap(absoluteFrame(of: chevronEntry.key, in: backend))
+    let center = Point(x: chevronAbs.minX + chevronAbs.width * 0.5, y: chevronAbs.minY + chevronAbs.height * 0.5)
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: center, timestamp: 1.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: center, timestamp: 1.05))
+    XCTAssertEqual(twistyTaps, 1, ".onTapGesture applied to a single-child .fragment must survive normalize()")
+  }
+
+  @MainActor
+  func testDazzUIHoverSweepExitOcclusionPruneAndTooltipZIndex() throws {
+    StateRegistry.shared.reset()
+
+    struct HoverAndTooltipHarness: View {
+      @State var hoveredA = false
+      @State var hoveredB = false
+      @State var showModal = false
+      @State var showB = true
+      var body: some View {
+        ZStack(alignment: .topLeading) {
+          HStack(spacing: 10) {
+            Text(hoveredA ? "A-HOT" : "A")
+              .frame(width: 80, height: 32)
+              .background(Color.blue)
+              .onHover { hoveredA = $0 }
+              .overlay {
+                if hoveredA {
+                  Text("TIP-A")
+                    .frame(width: 60, height: 20)
+                    .allowsHitTesting(false)
+                }
+              }
+              .zIndex(hoveredA ? 1 : 0)
+
+            if showB {
+              Text(hoveredB ? "B-HOT" : "B")
+                .frame(width: 80, height: 32)
+                .background(Color.green)
+                .onHover { hoveredB = $0 }
+            }
+          }
+
+          if showModal {
+            Color.black.opacity(0.5)
+              .frame(width: 240, height: 100)
+          }
+        }
+        .frame(width: 240, height: 100, alignment: .topLeading)
+      }
+    }
+
+    var toggleModal: (() -> Void)?
+    var hideB: (() -> Void)?
+    struct HarnessWrapper: View {
+      @State var showModal = false
+      @State var showB = true
+      @State var hoveredA = false
+      @State var hoveredB = false
+      let wire: (@escaping () -> Void, @escaping () -> Void) -> Void
+      var body: some View {
+        let _ = wire({ showModal.toggle() }, { showB = false })
+        ZStack(alignment: .topLeading) {
+          HStack(spacing: 10) {
+            Text(hoveredA ? "A-HOT" : "A")
+              .frame(width: 80, height: 32)
+              .background(Color.blue)
+              .onHover { hoveredA = $0 }
+              .overlay {
+                if hoveredA {
+                  Text("TIP-A")
+                    .frame(width: 60, height: 20)
+                    .allowsHitTesting(false)
+                }
+              }
+              .zIndex(hoveredA ? 1 : 0)
+
+            if showB {
+              Text(hoveredB ? "B-HOT" : "B")
+                .frame(width: 80, height: 32)
+                .background(Color.green)
+                .onHover { hoveredB = $0 }
+            }
+          }
+
+          if showModal {
+            Color.black.opacity(0.5)
+              .frame(width: 240, height: 100)
+          }
+        }
+        .frame(width: 240, height: 100, alignment: .topLeading)
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(HarnessWrapper(wire: { toggleModal = $0; hideB = $1 }))
+    )
+    renderer.resize(to: Size(width: 240, height: 100))
+    renderer.mount()
+
+    // 1. Pointer `.move` enters A (no prior `.hover` event needed — desktop sends `.move`).
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 40, y: 16), timestamp: 1.0))
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "A-HOT" })
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "TIP-A" })
+
+    // Verify zIndex sorting in HStack placed A (zIndex 1) AFTER B (zIndex 0) in paint order.
+    let tipID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "TIP-A" }?.key)
+    let bID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "B" }?.key)
+    let rootID = try XCTUnwrap(backend.rootID)
+    var paintOrder: [NativeNodeID] = []
+    func walk(_ id: NativeNodeID) {
+      paintOrder.append(id)
+      for child in backend.childrenByParent[id] ?? [] { walk(child) }
+    }
+    walk(rootID)
+    let tipPos = try XCTUnwrap(paintOrder.firstIndex(of: tipID))
+    let bPos = try XCTUnwrap(paintOrder.firstIndex(of: bID))
+    XCTAssertGreaterThan(tipPos, bPos, "zIndex(1) child in HStack must paint after zIndex(0) sibling")
+
+    // 2. Sweep `.move` directly onto B -> A leaves hover, B enters hover.
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 130, y: 16), timestamp: 1.1))
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "A" })
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "B-HOT" })
+
+    // 3. `.hoverExit` clears sticky hover cleanly regardless of coordinate.
+    renderer.dispatchPointer(PointerEvent(kind: .hoverExit, location: Point(x: 130, y: 16), timestamp: 1.2))
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "B" })
+    XCTAssertTrue(renderer.pointerArbiter.hoveredNativeNodeIDs.isEmpty)
+
+    // 4. Opaque modal scrim blocks hover from leaking to A underneath.
+    toggleModal?()
+    renderer.renderIfNeeded()
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 40, y: 16), timestamp: 1.3))
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "A" })
+
+    // 5. Unmounting a hovered node immediately prunes it from hoveredNativeNodeIDs.
+    toggleModal?()
+    renderer.renderIfNeeded()
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 130, y: 16), timestamp: 1.4))
+    XCTAssertFalse(renderer.pointerArbiter.hoveredNativeNodeIDs.isEmpty)
+    hideB?()
+    renderer.renderIfNeeded()
+    XCTAssertTrue(renderer.pointerArbiter.hoveredNativeNodeIDs.isEmpty)
+  }
+
+  @MainActor
+  func testDazzUILazyVGridSingleItemRowAlignsLeading() throws {
+    StateRegistry.shared.reset()
+    let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
+    let root = LazyVGrid(columns: columns, spacing: 8) {
+      Text("Spotify")
+        .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+    }
+    .frame(width: 304)
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(root))
+    renderer.resize(to: Size(width: 304, height: 100))
+    renderer.mount()
+
+    let tileID = try XCTUnwrap(
+      backend.liveNodes.first { _, node in node.kind == .text && node.props.text == "Spotify" }?.key
+    )
+    let tileAbs = try XCTUnwrap(absoluteFrame(of: tileID, in: backend))
+    XCTAssertEqual(
+      tileAbs.minX,
+      0,
+      accuracy: 1.0,
+      "Single-item row in 3-column LazyVGrid must sit in column 0 (leading), not centered in column 2"
+    )
+  }
+
+  @MainActor
+  func testDazzUIMultipleSmallVirtualListsPreserveIntrinsicHeights() throws {
+    StateRegistry.shared.reset()
+
+    // Reproduces DazzUI Tree story page: multiple Card stages inside ScrollView { VStack },
+    // each containing a small LazyVStack (8 rows = 224pt, 4 rows = 112pt) followed by prose.
+    struct TreeStagePage: View {
+      var body: some View {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 24) {
+            VStack(alignment: .leading, spacing: 8) {
+              VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                  ForEach(0..<8, id: \.self) { idx in
+                    Text("Row-\(idx)")
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .frame(height: 28)
+                  }
+                }
+                .frame(width: 320, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 160)
+              }
+              .padding(16)
+              Text("ProseBelowTree")
+                .frame(height: 18)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+              VStack(alignment: .leading, spacing: 0) {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                  ForEach(0..<4, id: \.self) { idx in
+                    Text("Short-\(idx)")
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .frame(height: 28)
+                  }
+                }
+                .frame(width: 320, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 160)
+              }
+              .padding(16)
+              Text("ProseBelowShort")
+                .frame(height: 18)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .environment(\.usesNativeVirtualization, true)
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(TreeStagePage()))
+    renderer.resize(to: Size(width: 700, height: 800))
+    renderer.mount()
+
+    let vlists = backend.liveNodes
+      .filter { $0.value.kind == .virtualList }
+      .compactMap { id, _ in absoluteFrame(of: id, in: backend) }
+      .sorted { $0.minY < $1.minY }
+    XCTAssertEqual(vlists.count, 2)
+    XCTAssertEqual(vlists[0].height, 224, accuracy: 0.5, "8x28pt Tree must reserve full 224pt")
+    XCTAssertEqual(vlists[1].height, 112, accuracy: 0.5, "4x28pt Tree must reserve 112pt")
+
+    let proseID = try XCTUnwrap(
+      backend.liveNodes.first { _, node in node.props.text == "ProseBelowTree" }?.key
+    )
+    let proseFrame = try XCTUnwrap(absoluteFrame(of: proseID, in: backend))
+    XCTAssertGreaterThanOrEqual(
+      proseFrame.minY,
+      vlists[0].maxY + 16,
+      "Prose below Tree card must never collide with the bottom of the 224pt Tree"
+    )
+  }
+
+  @MainActor
+  func testDazzUIMenuSheetPopoverInitialScrollGeometryShrinksToContentHeight() throws {
+    StateRegistry.shared.reset()
+
+    struct MenuScrollEdge: Equatable {
+      var contentHeight: CGFloat? = nil
+    }
+
+    struct MenuPopoverHarness: View {
+      @State var open = true
+      @State var scrollEdge = MenuScrollEdge()
+      var body: some View {
+        Text("Trigger")
+          .frame(width: 80, height: 28)
+          .popover(isPresented: $open, arrowEdge: .top) {
+            ScrollView(.vertical, showsIndicators: false) {
+              VStack(spacing: 0) {
+                Text("Item 1").frame(height: 28)
+                Text("Item 2").frame(height: 28)
+                Text("Item 3").frame(height: 28)
+              }
+              .padding(4)
+              .frame(minWidth: 160, alignment: .leading)
+            }
+            .onScrollGeometryChange(for: MenuScrollEdge.self) { geo in
+              MenuScrollEdge(contentHeight: geo.contentSize.height > 0 ? geo.contentSize.height : nil)
+            } action: { _, next in
+              scrollEdge = next
+            }
+            .frame(
+              minWidth: 160,
+              idealHeight: scrollEdge.contentHeight.map { min($0, 320) } ?? 320,
+              maxHeight: scrollEdge.contentHeight.map { min($0, 320) } ?? 320,
+              alignment: .leading
+            )
+            .fixedSize()
+            .presentationBackground(.clear)
+          }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(MenuPopoverHarness()))
+    renderer.resize(to: Size(width: 600, height: 500))
+    renderer.mount()
+
+    let overlayID = try XCTUnwrap(backend.overlayRootIDs.first)
+    let overlayFrame = try XCTUnwrap(backend.nodeFrames[overlayID])
+    // 3 rows x 28pt + 8pt vertical padding = 92pt (NOT stuck at 320pt maxHeight!).
+    XCTAssertEqual(
+      overlayFrame.height,
+      92,
+      accuracy: 2.0,
+      "MenuSheet popup must shrink from 320pt maxHeight to exact 92pt content height on initial mount"
+    )
+  }
+
+  @MainActor
+  func testDazzUIOverlayHostDialogAndSceneStatePublishedClicks() throws {
+    StateRegistry.shared.reset()
+
+    @MainActor final class TestOverlayStack: CrossSwiftUIRuntime.ObservableObject {
+      struct Layer: Identifiable {
+        let id: UUID
+        let content: AnyView
+      }
+      @CrossSwiftUIRuntime.Published var layers: [Layer] = []
+      func show(_ id: UUID, _ content: AnyView) {
+        layers = [Layer(id: id, content: content)]
+      }
+    }
+    @MainActor final class TestOverlayHolder: CrossSwiftUIRuntime.ObservableObject {
+      let stack = TestOverlayStack()
+    }
+    @MainActor final class TestSceneState: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var selected: String = "list"
+    }
+
+    struct OverlayLayersView: View {
+      @ObservedObject var stack: TestOverlayStack
+      var body: some View {
+        if !stack.layers.isEmpty {
+          ZStack {
+            ForEach(stack.layers) { $0.content }
+          }
+        }
+      }
+    }
+
+    struct DialogAndSegmentHarness: View {
+      @StateObject var holder = TestOverlayHolder()
+      @StateObject var scene = TestSceneState()
+      @State var dialogOpen = false
+      let dialogID = UUID()
+
+      var body: some View {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 12) {
+            Button(action: { dialogOpen = true }) { EmptyView() }
+              .buttonStyle(PlainLabelButtonStyle(title: "Rename..."))
+              .onChange(of: dialogOpen) { shown in
+                if shown {
+                  holder.stack.show(dialogID, AnyView(Text("Rename project").frame(width: 200, height: 40)))
+                }
+              }
+
+            HStack(spacing: 4) {
+              Button(action: { scene.selected = "board" }) { EmptyView() }
+                .buttonStyle(PlainLabelButtonStyle(title: scene.selected == "board" ? "Board-ON" : "Board"))
+            }
+          }
+          .padding(16)
+        }
+        .overlay {
+          OverlayLayersView(stack: holder.stack)
+        }
+      }
+    }
+
+    struct PlainLabelButtonStyle: ButtonStyle {
+      let title: String
+      func makeBody(configuration: Configuration) -> some View {
+        Text(title).frame(width: 100, height: 32)
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(DialogAndSegmentHarness()))
+    renderer.resize(to: Size(width: 500, height: 400))
+    renderer.mount()
+
+    // Click "Board" -> mutates @Published scene.selected -> re-renders to "Board-ON".
+    let boardID = try XCTUnwrap(
+      backend.liveNodes.first { _, node in node.props.text == "Board" }?.key
+    )
+    let boardAbs = try XCTUnwrap(absoluteFrame(of: boardID, in: backend))
+    let boardCenter = Point(x: boardAbs.minX + boardAbs.width * 0.5, y: boardAbs.minY + boardAbs.height * 0.5)
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: boardCenter, timestamp: 1.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: boardCenter, timestamp: 1.05))
+    XCTAssertTrue(
+      backend.liveNodes.values.contains { $0.props.text == "Board-ON" },
+      "Clicking @Published ObservableObject control inside ScrollView must re-render immediately"
+    )
+
+    // Click "Rename..." -> @State -> onChange -> @Published OverlayStack -> dialog appears.
+    let renameID = try XCTUnwrap(
+      backend.liveNodes.first { _, node in node.props.text == "Rename..." }?.key
+    )
+    let renameAbs = try XCTUnwrap(absoluteFrame(of: renameID, in: backend))
+    let renameCenter = Point(x: renameAbs.minX + renameAbs.width * 0.5, y: renameAbs.minY + renameAbs.height * 0.5)
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: renameCenter, timestamp: 2.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: renameCenter, timestamp: 2.05))
+    XCTAssertTrue(
+      backend.liveNodes.values.contains { $0.props.text == "Rename project" },
+      "Clicking Dialog trigger -> onChange -> @Published OverlayStack must mount dialog layer"
+    )
+  }
+
+  @MainActor
+  func testDazzUISplitterDragZeroMinimumDistanceAllowsDoubleTapReset() throws {
+    StateRegistry.shared.reset()
+    var dragEndedCount = 0
+    var doubleTapCount = 0
+
+    let root = Color.gray
+      .frame(width: 12, height: 100)
+      .gesture(
+        DragGesture(minimumDistance: 0)
+          .onChanged { _ in }
+          .onEnded { _ in dragEndedCount += 1 }
+      )
+      .onTapGesture(count: 2) {
+        doubleTapCount += 1
+      }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(root))
+    renderer.resize(to: Size(width: 100, height: 100))
+    renderer.mount()
+
+    let handleID = try XCTUnwrap(
+      backend.liveNodes.first { _, node in node.props.hasDragAction && node.props.hasDoubleTapAction }?.key
+    )
+    let handleAbs = try XCTUnwrap(absoluteFrame(of: handleID, in: backend))
+    let pt = Point(x: handleAbs.minX + handleAbs.width * 0.5, y: handleAbs.minY + handleAbs.height * 0.5)
+
+    // Two stationary clicks within double-tap window trigger onTapGesture(count: 2).
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: pt, timestamp: 1.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: pt, timestamp: 1.03))
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: pt, timestamp: 1.15))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: pt, timestamp: 1.18))
+    XCTAssertEqual(dragEndedCount, 2)
+    XCTAssertEqual(doubleTapCount, 1, "Zero-movement double-click on DragGesture(minimumDistance: 0) must fire double-tap")
+
+    // A real drag (> doubleTapMaxDistance) followed by a click does NOT trigger double-tap.
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: pt, timestamp: 2.0))
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: pt.x + 25, y: pt.y), timestamp: 2.05))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: pt, timestamp: 2.08))
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: pt, timestamp: 2.15))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: pt, timestamp: 2.18))
+    XCTAssertEqual(doubleTapCount, 1, "Moved drag must reset double-tap tracking")
+  }
+
+  @MainActor
+  func testDazzUIExactDialogSegmentTreeAndTooltipRepro() throws {
+    StateRegistry.shared.reset()
+
+    // Exact reproduction of DazzUI's Pressable + OptionalHelpModifier + SpecimenFrame
+    struct ReproOptionalHelp: ViewModifier {
+      let help: String?
+      func body(content: Content) -> some View {
+        if let help, !help.isEmpty { content.help(help) } else { content }
+      }
+    }
+    struct ReproSpecimen: ViewModifier {
+      let collecting = false
+      func body(content: Content) -> some View {
+        if collecting { content.background(Color.clear) } else { content }
+      }
+    }
+    struct ReproPressableStyle<C: View>: ButtonStyle {
+      let hovered: Bool
+      let content: (Bool, Bool) -> C
+      @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        content(hovered, configuration.isPressed).contentShape(Rectangle())
+      }
+    }
+    struct ReproPressable<C: View>: View {
+      let action: (() -> Void)?
+      @ViewBuilder let content: (Bool, Bool) -> C
+      @State var hovered = false
+      var body: some View {
+        Button(action: { action?() }) { EmptyView() }
+          .buttonStyle(ReproPressableStyle(hovered: hovered, content: content))
+          .disabled(action == nil)
+          .onHover { inside in
+            if hovered != inside { hovered = inside }
+          }
+          .modifier(ReproOptionalHelp(help: nil))
+      }
+    }
+
+    // Exact reproduction of SceneState + SceneView + NodeView + OverlayHost + Presenting
+    @MainActor final class ReproSceneState: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var slots: [String: String] = ["seg": "list", "tree": "a"]
+      func write(_ k: String, _ v: String) { slots[k] = v }
+    }
+    struct ReproOverlayLayers: View {
+      @ObservedObject var stack: ReproOverlayStack
+      var body: some View {
+        if !stack.layers.isEmpty {
+          ZStack { ForEach(stack.layers) { $0.content } }
+        }
+      }
+    }
+    struct ReproOverlayHost: ViewModifier {
+      @StateObject var holder = ReproOverlayHolder()
+      func body(content: Content) -> some View {
+        content
+          .environment(\.reproOverlayStack, holder.stack)
+          .overlay { ReproOverlayLayers(stack: holder.stack) }
+      }
+    }
+    struct ReproPresenting: ViewModifier {
+      @Binding var isPresented: Bool
+      @Environment(\.reproOverlayStack) var stack
+      @State var id = UUID()
+      func body(content: Content) -> some View {
+        content
+          .onAppear { if isPresented { stack?.show(id, AnyView(Text("DIALOG-OPEN").frame(width: 200, height: 60).transition(.opacity.animation(.easeOut(duration: 0.16))))) } }
+          .onChange(of: isPresented) { shown in
+            if shown {
+              stack?.show(id, AnyView(Text("DIALOG-OPEN").frame(width: 200, height: 60).transition(.opacity.animation(.easeOut(duration: 0.16)))))
+            }
+          }
+      }
+    }
+    struct ReproTriggerButton: View {
+      let title: String
+      @Environment(\.reproTriggerPress) var press
+      var body: some View {
+        ReproPressable(action: { press?() }) { hovered, _ in
+          Text(hovered ? "\(title)-H" : title).frame(width: 100, height: 30).background(Color.gray)
+        }
+        .modifier(ReproSpecimen())
+      }
+    }
+    struct ReproDialogNode: View {
+      @State var open = false
+      var body: some View {
+        ReproTriggerButton(title: "Rename")
+          .environment(\.reproTriggerPress, { open = true })
+          .modifier(ReproPresenting(isPresented: $open))
+          .modifier(ReproSpecimen())
+      }
+    }
+    struct ReproSegmentNode: View {
+      @EnvironmentObject var scene: ReproSceneState
+      @FocusState var focused: Bool
+      var body: some View {
+        let cur = scene.slots["seg"] ?? "list"
+        HStack(spacing: 4) {
+          ForEach(["list", "board"], id: \.self) { val in
+            ReproPressable(action: { scene.write("seg", val) }) { _, _ in
+              Text(cur == val ? "\(val)-SEL" : val).frame(width: 80, height: 28).background(Color.gray)
+            }
+            .accessibilityLabel(val)
+            .focused($focused)
+          }
+        }
+        .modifier(ReproSpecimen())
+      }
+    }
+    struct ReproTooltipLayout: Layout {
+      func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+      }
+      func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+          let sz = subview.sizeThatFits(.unspecified)
+          subview.place(at: CGPoint(x: bounds.minX, y: bounds.minY - 4 - sz.height), anchor: .topLeading, proposal: ProposedViewSize(sz))
+        }
+      }
+    }
+    struct ReproTooltip: View {
+      let log: (String) -> Void
+      @State var hovered = false
+      @State var open = false
+      var body: some View {
+        let _ = log("body hovered=\(hovered) open=\(open)")
+        ForEach([0], id: \.self) { _ in
+          ReproPressable(action: {}) { h, _ in
+            Text(h ? "Top-H" : "Top").frame(width: 80, height: 28).background(Color.gray)
+          }
+          .modifier(ReproSpecimen())
+        }
+        .onHover { inside in
+          log("tooltip.onHover(\(inside))")
+          if hovered != inside { hovered = inside }
+        }
+        .overlay {
+          ReproTooltipLayout {
+            if open {
+              Text("TOOLTIP-BUBBLE").frame(width: 100, height: 24).background(Color.white).allowsHitTesting(false)
+            }
+          }
+        }
+        .zIndex(open ? 1 : 0)
+        .onChange(of: hovered) { present in
+          log("tooltip.onChange(\(present))")
+          if present { open = true } else { open = false }
+        }
+      }
+    }
+    struct ReproSceneView: View {
+      let log: (String) -> Void
+      @StateObject var state = ReproSceneState()
+      var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+          ReproDialogNode()
+          ReproSegmentNode()
+          ReproTooltip(log: log)
+        }
+        .padding(40)
+        .environmentObject(state)
+      }
+    }
+    struct ReproApp: View {
+      let log: (String) -> Void
+      var body: some View {
+        ScrollView {
+          ReproSceneView(log: log)
+        }
+        .modifier(ReproOverlayHost())
+      }
+    }
+
+    var trace: [String] = []
+    let backend = FakeNativeBackend()
+    var now: TimeInterval = 100.0
+    let renderer = NativeRenderer(backend: backend, root: AnyView(ReproApp(log: { trace.append($0) })))
+    renderer.clock = { now }
+    renderer.resize(to: Size(width: 600, height: 500))
+    renderer.mount()
+
+    // 1. SegmentedControl "board" click
+    let boardID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "board" }?.key)
+    let boardRect = try XCTUnwrap(absoluteFrame(of: boardID, in: backend))
+    let boardPt = Point(x: boardRect.minX + boardRect.width / 2, y: boardRect.minY + boardRect.height / 2)
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: boardPt, timestamp: 1.0))
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: boardPt, timestamp: 1.01))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: boardPt, timestamp: 1.05))
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "board-SEL" }, "Segment board click must select board")
+
+    // 2. Dialog "Rename" click (check opacity on initial frame AND after animation step!)
+    let renameID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "Rename" }?.key)
+    let renameRect = try XCTUnwrap(absoluteFrame(of: renameID, in: backend))
+    let renamePt = Point(x: renameRect.minX + renameRect.width / 2, y: renameRect.minY + renameRect.height / 2)
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: renamePt, timestamp: 2.0))
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: renamePt, timestamp: 2.01))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: renamePt, timestamp: 2.05))
+    let dialogNodeFrame0 = backend.liveNodes.values.first { $0.props.text == "DIALOG-OPEN" }
+    XCTAssertNotNil(dialogNodeFrame0, "Dialog must mount on click")
+    now = 100.25
+    _ = renderer.stepAnimations()
+    let dialogNodeSettled = backend.liveNodes.values.first { $0.props.text == "DIALOG-OPEN" }
+    XCTAssertEqual(dialogNodeSettled?.props.opacity ?? -1, 1.0, accuracy: 0.05, "Dialog opacity must settle to 1.0")
+
+    // 3. Tooltip hover on "Top" (ForEach(n.kids) + Pressable + Tooltip.onHover + onChange + TooltipLayout)
+    let topID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "Top" }?.key)
+    let topRect = try XCTUnwrap(absoluteFrame(of: topID, in: backend))
+    let topPt = Point(x: topRect.minX + topRect.width / 2, y: topRect.minY + topRect.height / 2)
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: topPt, timestamp: 3.0))
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Top-H" }, "Tooltip button must darken on hover")
+    let liveTexts = backend.liveNodes.map { "\($0.key):\($0.value.kind):'\($0.value.props.text)'@\(String(describing: renderer.frame(for: $0.key)))" }
+    XCTAssertTrue(
+      backend.liveNodes.values.contains { $0.props.text.replacingOccurrences(of: "\n", with: "") == "TOOLTIP-BUBBLE" },
+      "Tooltip bubble must appear on hover; trace=\(trace); live=\(liveTexts)"
+    )
+  }
+
+  @MainActor
+  func testDazzUIExactTooltipTransitionDialogPortalAndTreeVirtualListRepro() async throws {
+    StateRegistry.shared.reset()
+
+    // 1. Exact DazzUI Pressable + ButtonStyle + OptionalHelp
+    struct DazzOptionalHelp: ViewModifier {
+      let help: String?
+      func body(content: Content) -> some View {
+        if let help, !help.isEmpty { content.help(help) } else { content }
+      }
+    }
+    struct DazzPressableStyle<C: View>: ButtonStyle {
+      let hovered: Bool
+      let enabled: Bool
+      let content: (Bool, Bool) -> C
+      @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        content(hovered, configuration.isPressed).contentShape(Rectangle())
+      }
+    }
+    struct DazzPressable<C: View>: View {
+      let action: (() -> Void)?
+      let enabled: Bool
+      let content: (Bool, Bool) -> C
+      @State var hovered = false
+      var body: some View {
+        let interactive = enabled && action != nil
+        Button(action: { action?() }) { EmptyView() }
+          .buttonStyle(DazzPressableStyle(hovered: hovered && interactive, enabled: enabled, content: content))
+          .disabled(!interactive)
+          .onHover { inside in
+            let next = inside && interactive
+            if hovered != next { hovered = next }
+          }
+          .modifier(DazzOptionalHelp(help: nil))
+      }
+    }
+
+    // 2. Exact DazzUI OverlayHost + OverlayLayers + PortalLayerView + OverlayVisibility + DialogLayer + Presenting
+    @MainActor final class ExactVisibility: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var visible = false
+    }
+    @MainActor final class ExactPortalBox: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var tick: UInt64 = 0
+      var render: (() -> AnyView)?
+    }
+    struct ExactPortalLayerView: View {
+      @ObservedObject var box: ExactPortalBox
+      var body: some View {
+        let _ = box.tick
+        box.render?()
+      }
+    }
+    struct ExactDialogLayer<Panel: View>: View {
+      @ObservedObject var visibility: ExactVisibility
+      let close: () -> Void
+      let content: () -> Panel
+      var body: some View {
+        ZStack {
+          Color.black.opacity(0.4)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .onTapGesture { close() }
+            .opacity(visibility.visible ? 1 : 0)
+            .transition(.opacity.animation(.easeOut(duration: 0.16)))
+            .animation(.easeOut(duration: 0.16), value: visibility.visible)
+          content()
+            .padding(24)
+            .opacity(visibility.visible ? 1 : 0)
+            .scaleEffect(visibility.visible ? 1 : 0.96)
+            .transition(.opacity.combined(with: .scale(scale: 0.96)).animation(.easeOut(duration: 0.16)))
+            .animation(.easeOut(duration: 0.16), value: visibility.visible)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(visibility.visible)
+      }
+    }
+    struct ExactOverlayLayers: View {
+      @ObservedObject var stack: ReproOverlayStack
+      var body: some View {
+        if !stack.layers.isEmpty {
+          ZStack { ForEach(stack.layers) { $0.content } }
+        }
+      }
+    }
+    struct ExactOverlayHost: ViewModifier {
+      @StateObject var holder = ReproOverlayHolder()
+      func body(content: Content) -> some View {
+        content
+          .environment(\.reproOverlayStack, holder.stack)
+          .overlay { ExactOverlayLayers(stack: holder.stack) }
+      }
+    }
+    struct ExactPresenting<Layer: View>: ViewModifier {
+      @Binding var isPresented: Bool
+      let layer: (ExactVisibility, @escaping () -> Void) -> Layer
+      @Environment(\.reproOverlayStack) var stack
+      @State var id = UUID()
+      @State var box = ExactPortalBox()
+      @StateObject var visibility = ExactVisibility()
+      func body(content: Content) -> some View {
+        let binding = $isPresented
+        let close = { binding.wrappedValue = false }
+        box.render = { AnyView(layer(visibility, close)) }
+        return content
+          .onAppear { sync(isPresented) }
+          .onChange(of: isPresented) { sync($0) }
+          .onDisappear {
+            visibility.visible = false
+            stack?.layers.removeAll { $0.id == id }
+          }
+      }
+      func sync(_ shown: Bool) {
+        guard let stack else { return }
+        guard shown else {
+          visibility.visible = false
+          stack.layers.removeAll { $0.id == id }
+          return
+        }
+        visibility.visible = true
+        let binding = $isPresented
+        let close = { binding.wrappedValue = false }
+        box.render = { AnyView(layer(visibility, close)) }
+        stack.show(id, AnyView(ExactPortalLayerView(box: box)))
+      }
+    }
+    struct ExactDialogNode: View {
+      @State var open = false
+      var body: some View {
+        ExactTriggerButton(title: "Rename")
+          .environment(\.reproTriggerPress, { open = true })
+          .modifier(ExactPresenting(isPresented: $open) { vis, close in
+            ExactDialogLayer(visibility: vis, close: close) {
+              Text("MODAL-OPEN").frame(width: 200, height: 60).background(Color.white)
+            }
+          })
+      }
+    }
+    struct ExactTriggerButton: View {
+      let title: String
+      @Environment(\.reproTriggerPress) var press
+      var body: some View {
+        DazzPressable(action: { press?() }, enabled: true) { hovered, _ in
+          Text(hovered ? "\(title)-H" : title).frame(width: 100, height: 30).background(Color.gray)
+        }
+      }
+    }
+
+    // 3. Exact DazzUI Tooltip (with TooltipScheduler + Task.sleep + withAnimation + transition + Flow)
+    @MainActor final class ExactTooltipScheduler {
+      var task: Task<Void, Never>?
+      func schedule(_ op: @escaping @MainActor () async -> Void) {
+        task?.cancel()
+        task = Task { @MainActor in await op() }
+      }
+      func cancel() { task?.cancel(); task = nil }
+    }
+    struct ExactTooltipLayout: Layout {
+      func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+      }
+      func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+          let ideal = subview.sizeThatFits(.unspecified)
+          subview.place(
+            at: CGPoint(x: bounds.minX, y: bounds.minY - 4 - ideal.height),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: ideal.width, height: ideal.height)
+          )
+        }
+      }
+    }
+    struct ExactTooltip: View {
+      @State var hovered = false
+      @State var open = false
+      @State var scheduler = ExactTooltipScheduler()
+      var shouldPresent: Bool { hovered }
+      var body: some View {
+        ForEach([0], id: \.self) { _ in
+          DazzPressable(action: {}, enabled: true) { h, _ in
+            Text(h ? "Top-H" : "Top").frame(width: 80, height: 28).background(Color.gray)
+          }
+        }
+        .onHover { inside in
+          if hovered != inside { hovered = inside }
+        }
+        .overlay {
+          ExactTooltipLayout {
+            if open {
+              Text("On the top")
+                .padding(.vertical, 4)
+                .padding(.horizontal, 8)
+                .background(Color.white)
+                .allowsHitTesting(false)
+                .transition(.opacity.combined(with: .scale(scale: 0.97)))
+            }
+          }
+        }
+        .zIndex(open ? 1 : 0)
+        .onChange(of: shouldPresent) { present in
+          if present {
+            scheduler.schedule {
+              try? await Task.sleep(nanoseconds: 20_000_000)
+              guard !Task.isCancelled, shouldPresent else { return }
+              withAnimation(.easeOut(duration: 0.16)) { open = true }
+            }
+          } else {
+            scheduler.cancel()
+            open = false
+          }
+        }
+        .onDisappear { scheduler.cancel() }
+      }
+    }
+
+    // 4. Exact DazzUI Tree (LazyVStack virtualList + Pressable + Twisty.onTapGesture)
+    @MainActor final class ExactSceneState: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var selected: String = "tree.tsx"
+    }
+    struct ExactTreeNodeView: View {
+      @EnvironmentObject var scene: ExactSceneState
+      @State var expanded: [String] = ["src"]
+      var rows: [(id: String, isBranch: Bool)] {
+        var out: [(String, Bool)] = [("src", true), ("styles", true)]
+        if expanded.contains("styles") { out.append(("base.css", false)) }
+        out.append(("README.md", false))
+        return out
+      }
+      var body: some View {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          ForEach(rows, id: \.id) { row in
+            DazzPressable(action: {
+              scene.selected = row.id
+              if row.isBranch {
+                if let i = expanded.firstIndex(of: row.id) { expanded.remove(at: i) }
+                else { expanded.append(row.id) }
+              }
+            }, enabled: true) { h, _ in
+              HStack(spacing: 4) {
+                Text(row.isBranch ? ">" : " ")
+                  .frame(width: 16, height: 16)
+                  .contentShape(Rectangle())
+                  .onTapGesture {
+                    if let i = expanded.firstIndex(of: row.id) { expanded.remove(at: i) }
+                    else { expanded.append(row.id) }
+                  }
+                Text(scene.selected == row.id ? "\(row.id)*" : (h ? "\(row.id)-H" : row.id))
+                  .frame(maxWidth: .infinity, alignment: .leading)
+              }
+              .frame(height: 28)
+              .background(h ? Color.gray : Color.clear)
+            }
+          }
+        }
+        .frame(width: 240)
+      }
+    }
+
+    struct ExactApp: View {
+      @StateObject var scene = ExactSceneState()
+      var body: some View {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 24) {
+            ExactDialogNode()
+            ExactTooltip()
+            ExactTreeNodeView()
+          }
+          .padding(40)
+          .environmentObject(scene)
+        }
+        .modifier(ExactOverlayHost())
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    var now: TimeInterval = 100.0
+    let renderer = NativeRenderer(backend: backend, root: AnyView(ExactApp()))
+    renderer.clock = { now }
+    renderer.resize(to: Size(width: 600, height: 600))
+    renderer.mount()
+
+    // Bind virtual slots for Tree (just like WinUI ItemsRepeater / GTK GtkListView)
+    let listID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .virtualList }?.key)
+    let initialCount = backend.liveNodes[listID]?.props.virtualListCount ?? 0
+    XCTAssertEqual(initialCount, 3)
+    for idx in 0..<initialCount {
+      _ = renderer.bindVirtualRow(listID: listID, slotID: UInt64(idx + 1), rowIndex: idx)
+    }
+
+    // A. Click Dialog "Rename"
+    let renameID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "Rename" }?.key)
+    let renameRect = try XCTUnwrap(absoluteFrame(of: renameID, in: backend))
+    let renamePt = Point(x: renameRect.minX + renameRect.width / 2, y: renameRect.minY + renameRect.height / 2)
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: renamePt, timestamp: 1.0))
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: renamePt, timestamp: 1.01))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: renamePt, timestamp: 1.05))
+    now = 100.25
+    _ = renderer.stepAnimations()
+    let modalNode = backend.liveNodes.values.first { $0.props.text == "MODAL-OPEN" }
+    XCTAssertNotNil(modalNode, "Exact Dialog modal must mount")
+    XCTAssertEqual(modalNode?.props.opacity ?? -1, 1.0, accuracy: 0.05, "Exact Dialog modal opacity must settle to 1.0")
+
+    // Dismiss dialog by tapping top-left scrim (5, 5)
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 5, y: 5), timestamp: 1.5))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 5, y: 5), timestamp: 1.52))
+    now = 100.6
+    _ = renderer.stepAnimations()
+
+    // B. Hover Tooltip "Top", wait 60ms for Task.sleep(20ms), step animations
+    let topID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "Top" }?.key)
+    let topRect = try XCTUnwrap(absoluteFrame(of: topID, in: backend))
+    let topPt = Point(x: topRect.minX + topRect.width / 2, y: topRect.minY + topRect.height / 2)
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: topPt, timestamp: 2.0))
+    try await Task.sleep(nanoseconds: 80_000_000)
+    now = 101.0
+    _ = renderer.stepAnimations()
+    let tipNode = backend.liveNodes.values.first { $0.props.text.contains("On the top") }
+    XCTAssertNotNil(tipNode, "Exact Tooltip bubble must mount after async delay")
+    XCTAssertEqual(tipNode?.props.opacity ?? -1, 1.0, accuracy: 0.05, "Exact Tooltip opacity must settle to 1.0")
+
+    // C. Click Tree "styles" inside VirtualList slot
+    let listRect = try XCTUnwrap(absoluteFrame(of: listID, in: backend))
+    // Row 1 ("styles") sits at y = 28..56 inside listRect; click right of the 16pt twisty (x + 80)
+    let stylesPt = Point(x: listRect.minX + 80, y: listRect.minY + 28 + 14)
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: stylesPt, timestamp: 3.0))
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: stylesPt, timestamp: 3.01))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: stylesPt, timestamp: 3.05))
+    let afterTreeCount = backend.liveNodes[listID]?.props.virtualListCount ?? 0
+    XCTAssertEqual(afterTreeCount, 4, "Clicking Tree 'styles' row must expand base.css (count 3 -> 4)")
+  }
+
+  @MainActor
+  func testBatch2ExactAncestorOpacityColorsAndClipDiagnosis() async throws {
+    StateRegistry.shared.reset()
+
+    func ancestorChain(of id: NativeNodeID, in backend: FakeNativeBackend) -> [(NativeNodeID, NativeNodeKind, NativeNodeProps, Rect?)] {
+      var out: [(NativeNodeID, NativeNodeKind, NativeNodeProps, Rect?)] = []
+      var cur: NativeNodeID? = id
+      var seen = Set<NativeNodeID>()
+      while let nid = cur, seen.insert(nid).inserted, let node = backend.liveNodes[nid] {
+        out.append((nid, node.kind, node.props, backend.nodeFrames[nid]))
+        cur = backend.childrenByParent.first(where: { $0.value.contains(nid) })?.key
+      }
+      return out
+    }
+
+    func effectiveOpacity(of id: NativeNodeID, in backend: FakeNativeBackend) -> Double {
+      ancestorChain(of: id, in: backend).reduce(1.0) { $0 * $1.2.opacity }
+    }
+
+    // --- 1. Exact DazzUI SegmentedControl (Segment with Pressable + background(.clear -> white) + .animation(motion, value: state.controlState)) ---
+    struct ExactSegPressableStyle<C: View>: ButtonStyle {
+      let hovered: Bool
+      let enabled: Bool
+      let content: (Bool, Bool) -> C
+      @ViewBuilder func makeBody(configuration: Configuration) -> some View {
+        content(hovered, configuration.isPressed).contentShape(RoundedRectangle(cornerRadius: 4, style: .circular))
+      }
+    }
+    struct ExactSegPressable<C: View>: View {
+      let action: (() -> Void)?
+      @ViewBuilder let content: (Bool, Bool) -> C
+      @State var hovered = false
+      var body: some View {
+        Button(action: { action?() }) { EmptyView() }
+          .buttonStyle(ExactSegPressableStyle(hovered: hovered, enabled: true, content: content))
+          .onHover { if hovered != $0 { hovered = $0 } }
+      }
+    }
+    @MainActor final class ExactSegSceneState: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var value: String = "list"
+    }
+    struct ExactSegment: View {
+      let id: String
+      let label: String
+      let checked: Bool
+      let action: () -> Void
+      @FocusState var focused: Bool
+      var body: some View {
+        ExactSegPressable(action: action) { hovered, pressed in
+          let controlState = pressed ? 2 : (hovered ? 1 : 0)
+          HStack(spacing: 4) {
+            Text(label)
+          }
+          .font(.system(size: 13, weight: checked ? .medium : .regular))
+          .foregroundStyle(checked ? Color.black : (hovered ? Color.black : Color.gray))
+          .padding(.horizontal, 12)
+          .frame(height: 20)
+          .background(checked ? Color.white : Color.clear)
+          .clipShape(RoundedRectangle(cornerRadius: 4, style: .circular))
+          .animation(.timingCurve(0.2, 0.0, 0.0, 1.0, duration: 0.15), value: controlState)
+        }
+        .accessibilityLabel(label)
+        .focused($focused)
+      }
+    }
+    struct ExactSegRoot: View {
+      @StateObject var scene = ExactSegSceneState()
+      var body: some View {
+        HStack(spacing: 0) {
+          ForEach(["list", "board", "timeline"], id: \.self) { item in
+            ExactSegment(id: item, label: item.capitalized, checked: scene.value == item) {
+              scene.value = item
+            }
+          }
+        }
+        .padding(3)
+        .background(Color(red: 0.9, green: 0.9, blue: 0.9))
+        .clipShape(RoundedRectangle(cornerRadius: 6, style: .circular))
+      }
+    }
+
+    let segBackend = FakeNativeBackend()
+    var segNow: TimeInterval = 100.0
+    let segRenderer = NativeRenderer(backend: segBackend, root: AnyView(ExactSegRoot()))
+    segRenderer.clock = { segNow }
+    segRenderer.resize(to: Size(width: 400, height: 200))
+    segRenderer.mount()
+
+    let boardTextID = try XCTUnwrap(segBackend.liveNodes.first { $0.value.props.text == "Board" }?.key)
+    let listTextID = try XCTUnwrap(segBackend.liveNodes.first { $0.value.props.text == "List" }?.key)
+    let boardRect = try XCTUnwrap(absoluteFrame(of: boardTextID, in: segBackend))
+    let boardPt = Point(x: boardRect.minX + boardRect.width / 2, y: boardRect.minY + boardRect.height / 2)
+
+    // Hover -> wait 16ms -> Down -> wait 16ms -> Up -> step 16ms increments
+    segRenderer.dispatchPointer(PointerEvent(kind: .move, location: boardPt, timestamp: 1.0))
+    segNow += 0.016; _ = segRenderer.stepAnimations()
+    segRenderer.dispatchPointer(PointerEvent(kind: .down, location: boardPt, timestamp: 1.02))
+    segNow += 0.016; _ = segRenderer.stepAnimations()
+    segRenderer.dispatchPointer(PointerEvent(kind: .up, location: boardPt, timestamp: 1.05))
+    for _ in 0..<15 {
+      segNow += 0.016
+      if !segRenderer.stepAnimations() { break }
+    }
+    let boardBgs = ancestorChain(of: boardTextID, in: segBackend).compactMap { $0.2.background }
+    let listBgs = ancestorChain(of: listTextID, in: segBackend).compactMap { $0.2.background }
+    XCTAssertTrue(
+      boardBgs.contains(where: { $0.red > 0.99 && $0.green > 0.99 && $0.blue > 0.99 && $0.opacity > 0.99 }),
+      "Board must have white background after click; boardBgs=\(boardBgs) listBgs=\(listBgs)"
+    )
+    XCTAssertFalse(
+      listBgs.contains(where: { $0.red > 0.99 && $0.green > 0.99 && $0.blue > 0.99 && $0.opacity > 0.99 }),
+      "List must lose white background after Board click; listBgs=\(listBgs)"
+    )
+
+    // --- 2. Exact DazzUI Tooltip with 16ms stepping & ancestor opacity / clipped inspection ---
+    struct ExactTipLayout: Layout {
+      func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        proposal.replacingUnspecifiedDimensions(by: .zero)
+      }
+      func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for subview in subviews {
+          let ideal = subview.sizeThatFits(.unspecified)
+          subview.place(
+            at: CGPoint(x: bounds.midX - ideal.width / 2, y: bounds.minY - 4 - ideal.height),
+            anchor: .topLeading,
+            proposal: ProposedViewSize(width: ideal.width, height: ideal.height)
+          )
+        }
+      }
+    }
+    struct ExactTipRoot: View {
+      @State var open = false
+      var body: some View {
+        VStack {
+          HStack(spacing: 8) {
+            ForEach([0, 1], id: \.self) { idx in
+              ExactSegPressable(action: {
+                if idx == 0 {
+                  withAnimation(.timingCurve(0.2, 0.0, 0.0, 1.0, duration: 0.15)) { open = true }
+                }
+              }) { h, _ in
+                Text(idx == 0 ? "top" : "bottom")
+                  .padding(.horizontal, 12)
+                  .frame(height: 26)
+                  .background(h ? Color.gray : Color.white)
+                  .clipShape(RoundedRectangle(cornerRadius: 6, style: .circular))
+              }
+              .overlay {
+                ExactTipLayout {
+                  if idx == 0 && open {
+                    Text("On the top")
+                      .padding(.vertical, 4)
+                      .padding(.horizontal, 8)
+                      .background(Color.white)
+                      .clipShape(RoundedRectangle(cornerRadius: 4, style: .circular))
+                      .allowsHitTesting(false)
+                      .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                  }
+                }
+              }
+              .zIndex(idx == 0 && open ? 1 : 0)
+            }
+          }
+        }
+        .padding(100)
+      }
+    }
+    let tipBackend = FakeNativeBackend()
+    var tipNow: TimeInterval = 200.0
+    let tipRenderer = NativeRenderer(backend: tipBackend, root: AnyView(ExactTipRoot()))
+    tipRenderer.clock = { tipNow }
+    tipRenderer.resize(to: Size(width: 400, height: 300))
+    tipRenderer.mount()
+
+    let tipBtnID = try XCTUnwrap(tipBackend.liveNodes.first { $0.value.props.text == "top" }?.key)
+    let tipBtnRect = try XCTUnwrap(absoluteFrame(of: tipBtnID, in: tipBackend))
+    let tipBtnPt = Point(x: tipBtnRect.minX + tipBtnRect.width / 2, y: tipBtnRect.minY + tipBtnRect.height / 2)
+    tipRenderer.dispatchPointer(PointerEvent(kind: .move, location: tipBtnPt, timestamp: 1.0))
+    tipRenderer.dispatchPointer(PointerEvent(kind: .down, location: tipBtnPt, timestamp: 1.01))
+    tipRenderer.dispatchPointer(PointerEvent(kind: .up, location: tipBtnPt, timestamp: 1.05))
+    let tipTextID = try XCTUnwrap(tipBackend.liveNodes.first { $0.value.props.text == "On the top" }?.key)
+    let frame0EffOpacity = effectiveOpacity(of: tipTextID, in: tipBackend)
+    var animSteps = 0
+    for _ in 0..<20 {
+      tipNow += 0.016
+      animSteps += 1
+      if !tipRenderer.stepAnimations() { break }
+    }
+    let settledTipTextID = try XCTUnwrap(tipBackend.liveNodes.first { $0.value.props.text == "On the top" }?.key)
+    let settledChain = ancestorChain(of: settledTipTextID, in: tipBackend)
+    let settledEffOpacity = effectiveOpacity(of: settledTipTextID, in: tipBackend)
+    let chainDesc = settledChain.map { "id=\($0.0) kind=\($0.1) op=\($0.2.opacity) clip=\($0.2.clipped) scale=\($0.2.scaleX) f=\(String(describing: $0.3))" }.joined(separator: " -> ")
+    XCTAssertEqual(settledEffOpacity, 1.0, accuracy: 0.05, "Tooltip effective opacity must settle to 1.0 (frame0=\(frame0EffOpacity), steps=\(animSteps)); chain=\(chainDesc)")
+    XCTAssertGreaterThanOrEqual(animSteps, 5, "150ms tooltip animation should step multiple 16ms frames, not abort in 1 tick; frame0=\(frame0EffOpacity) steps=\(animSteps) chain=\(chainDesc)")
+    // Note: dropFirst(2) skips Text and its own bubble container (clipShape RoundedRectangle).
+    // The bubble's parent must be the spacious ancestor (400x300), NOT a tight button-sized wrapper.
+    let outerClipped = settledChain.dropFirst(2).filter { $0.2.clipped }
+    XCTAssertTrue(outerClipped.isEmpty, "Tooltip must not be inside a clipped ancestor; chain=\(chainDesc)")
+    let bubbleParentFrame = settledChain.dropFirst(2).first?.3
+    XCTAssertGreaterThan(bubbleParentFrame?.height ?? 0, 100, "ForEach-keyed Tooltip bubble must flatten into parent container instead of a button-sized wrapper; chain=\(chainDesc)")
+
+    // --- 3. Exact Dialog with OverlayHost + Presenting + PortalLayerBox.tick + DialogLayer + effectiveOpacity ---
+    @MainActor final class ExactDiagVisibility: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var visible = false
+    }
+    @MainActor final class ExactDiagPortalBox: CrossSwiftUIRuntime.ObservableObject {
+      @CrossSwiftUIRuntime.Published var tick: UInt64 = 0
+      var render: (() -> AnyView)?
+    }
+    struct ExactDiagPortalLayerView: View {
+      @ObservedObject var box: ExactDiagPortalBox
+      var body: some View {
+        let _ = box.tick
+        box.render?()
+      }
+    }
+    struct ExactDiagLayer<Panel: View>: View {
+      @ObservedObject var visibility: ExactDiagVisibility
+      let close: () -> Void
+      let content: () -> Panel
+      var body: some View {
+        let motion = Animation.timingCurve(0.4, 0.0, 0.2, 1.0, duration: 0.15)
+        ZStack {
+          Color.black
+            .opacity(0.45)
+            .ignoresSafeArea()
+            .contentShape(Rectangle())
+            .onTapGesture { close() }
+            .opacity(visibility.visible ? 1 : 0)
+            .transition(.opacity.animation(motion))
+            .animation(motion, value: visibility.visible)
+          content()
+            .padding(24)
+            .opacity(visibility.visible ? 1 : 0)
+            .scaleEffect(visibility.visible ? 1 : 0.97)
+            .transition(.opacity.combined(with: .scale(scale: 0.97)).animation(motion))
+            .animation(motion, value: visibility.visible)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(visibility.visible)
+      }
+    }
+    struct ExactDiagOverlayLayers: View {
+      @ObservedObject var stack: ReproOverlayStack
+      var body: some View {
+        if !stack.layers.isEmpty {
+          ZStack { ForEach(stack.layers) { $0.content } }
+        }
+      }
+    }
+    struct ExactDiagOverlayHost: ViewModifier {
+      @StateObject var holder = ReproOverlayHolder()
+      func body(content: Content) -> some View {
+        content
+          .environment(\.reproOverlayStack, holder.stack)
+          .overlay { ExactDiagOverlayLayers(stack: holder.stack) }
+      }
+    }
+    struct ExactDiagPresenting<Layer: View>: ViewModifier {
+      @Binding var isPresented: Bool
+      let onBody: () -> Void
+      let layer: (ExactDiagVisibility, @escaping () -> Void) -> Layer
+      @Environment(\.reproOverlayStack) var stack
+      @State var id = UUID()
+      @State var box = ExactDiagPortalBox()
+      @StateObject var visibility = ExactDiagVisibility()
+      func body(content: Content) -> some View {
+        let _ = onBody()
+        let binding = $isPresented
+        let close = { binding.wrappedValue = false }
+        box.render = { AnyView(layer(visibility, close)) }
+        if isPresented && visibility.visible {
+          let currentBox = box
+          DispatchQueue.main.async {
+            currentBox.tick &+= 1
+          }
+        }
+        return content
+          .onAppear { sync(isPresented) }
+          .onChange(of: isPresented) { sync($0) }
+      }
+      func sync(_ shown: Bool) {
+        guard let stack else { return }
+        guard shown else {
+          visibility.visible = false
+          stack.layers.removeAll { $0.id == id }
+          return
+        }
+        visibility.visible = true
+        let binding = $isPresented
+        let close = { binding.wrappedValue = false }
+        box.render = { AnyView(layer(visibility, close)) }
+        stack.show(id, AnyView(ExactDiagPortalLayerView(box: box)))
+      }
+    }
+    struct ExactDiagRoot: View {
+      let onPresentingBody: () -> Void
+      @State var open = false
+      var body: some View {
+        VStack {
+          ExactSegPressable(action: { open = true }) { h, _ in
+            Text("Rename…").frame(width: 90, height: 26).background(h ? Color.gray : Color.white)
+          }
+          .modifier(ExactDiagPresenting(isPresented: $open, onBody: onPresentingBody) { vis, close in
+            ExactDiagLayer(visibility: vis, close: close) {
+              VStack {
+                Text("Rename project")
+              }
+              .frame(width: 320, height: 140)
+              .background(Color.white)
+              .clipShape(RoundedRectangle(cornerRadius: 10, style: .circular))
+            }
+          })
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .modifier(ExactDiagOverlayHost())
+      }
+    }
+
+    var presentingBodyCount = 0
+    let diagBackend = FakeNativeBackend()
+    var diagNow: TimeInterval = 300.0
+    let diagRenderer = NativeRenderer(backend: diagBackend, root: AnyView(ExactDiagRoot { presentingBodyCount += 1 }))
+    diagRenderer.clock = { diagNow }
+    diagRenderer.resize(to: Size(width: 800, height: 600))
+    diagRenderer.mount()
+
+    let renID = try XCTUnwrap(diagBackend.liveNodes.first { $0.value.props.text == "Rename…" }?.key)
+    let renRect = try XCTUnwrap(absoluteFrame(of: renID, in: diagBackend))
+    let renPt = Point(x: renRect.minX + renRect.width / 2, y: renRect.minY + renRect.height / 2)
+    let beforeBodyCount = presentingBodyCount
+    diagRenderer.dispatchPointer(PointerEvent(kind: .move, location: renPt, timestamp: 1.0))
+    diagRenderer.dispatchPointer(PointerEvent(kind: .down, location: renPt, timestamp: 1.01))
+    diagRenderer.dispatchPointer(PointerEvent(kind: .up, location: renPt, timestamp: 1.05))
+    for _ in 0..<15 {
+      diagNow += 0.016
+      if !diagRenderer.stepAnimations() { break }
+    }
+    // Drain main queue a few times to see if box.tick causes an infinite storm!
+    try await Task.sleep(nanoseconds: 50_000_000)
+    let titleID = try XCTUnwrap(diagBackend.liveNodes.first { $0.value.props.text == "Rename project" }?.key)
+    let diagChain = ancestorChain(of: titleID, in: diagBackend)
+    let diagEffOp = effectiveOpacity(of: titleID, in: diagBackend)
+    let diagChainDesc = diagChain.map { "id=\($0.0) kind=\($0.1) op=\($0.2.opacity) vis=\($0.2.visible) clip=\($0.2.clipped) scale=\($0.2.scaleX) bg=\(String(describing: $0.2.background)) f=\(String(describing: $0.3))" }.joined(separator: " -> ")
+    // Also check root children order: OverlayLayers must come AFTER Shell!
+    let rootID = try XCTUnwrap(diagRenderer.rootNodeID)
+    let rootKids = diagBackend.childrenByParent[rootID] ?? []
+    let diagRootAncestor = diagChain.dropLast().last?.0
+    let diagIndexInRoot = diagRootAncestor.flatMap { rootKids.firstIndex(of: $0) }
+    XCTAssertEqual(diagEffOp, 1.0, accuracy: 0.05, "Dialog effective opacity must be 1.0; chain=\(diagChainDesc)")
+    XCTAssertEqual(diagIndexInRoot, rootKids.count - 1, "Dialog OverlayLayers must be last (topmost) child of root; rootKids=\(rootKids)")
+    XCTAssertLessThan(presentingBodyCount - beforeBodyCount, 10, "Presenting.body must NOT enter an infinite box.tick render storm; calls=\(presentingBodyCount - beforeBodyCount)")
+  }
+}
+
+@MainActor private final class ReproOverlayStack: CrossSwiftUIRuntime.ObservableObject {
+  struct Layer: Identifiable { let id: UUID; let content: AnyView }
+  @CrossSwiftUIRuntime.Published var layers: [Layer] = []
+  func show(_ id: UUID, _ view: AnyView) { layers = [Layer(id: id, content: view)] }
+}
+@MainActor private final class ReproOverlayHolder: CrossSwiftUIRuntime.ObservableObject {
+  let stack = ReproOverlayStack()
+}
+private struct ReproOverlayStackKey: EnvironmentKey { static let defaultValue: ReproOverlayStack? = nil }
+private struct ReproTriggerPressKey: EnvironmentKey { static let defaultValue: (() -> Void)? = nil }
+private extension EnvironmentValues {
+  var reproOverlayStack: ReproOverlayStack? {
+    get { self[ReproOverlayStackKey.self] }
+    set { self[ReproOverlayStackKey.self] = newValue }
+  }
+  var reproTriggerPress: (() -> Void)? {
+    get { self[ReproTriggerPressKey.self] }
+    set { self[ReproTriggerPressKey.self] = newValue }
+  }
 }

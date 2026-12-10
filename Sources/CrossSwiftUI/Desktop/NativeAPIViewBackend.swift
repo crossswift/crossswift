@@ -101,7 +101,7 @@
     private var pendingRender: (() -> Void)?
     private var renderScheduled = false
     private var animationTick: (() -> Bool)?
-    private var animationLoopScheduled = false
+    private var animationTimer: NativeAPI.RunLoopTimer?
 
     private var views: [NativeNodeID: NativeAPI.View] = [:]
     private var kinds: [NativeNodeID: NativeNodeKind] = [:]
@@ -264,7 +264,15 @@
           MainActor.assumeIsolated {
             switch event {
             case .pointer(_, let kind, let rootX, let rootY, let modifiers):
-              self?.dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
+              // Layer 3 hit-tests popup overlays in host-root coordinates at
+              // `nodeFrames[nodeID].origin`, while popup content reports local coords.
+              let origin = self?.nodeFrames[nodeID]?.origin ?? .zero
+              self?.dispatchRawPointer(
+                kind: kind,
+                rootX: rootX + origin.x,
+                rootY: rootY + origin.y,
+                modifiers: modifiers
+              )
             case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
               _ = self?.onPreKeyDown?(Int(keyCode), EventModifiers(rawValue: Int(modifiers)))
             default:
@@ -273,7 +281,13 @@
           }
         }
       }
-      popupWindow.showInactive()
+      #if os(Linux)
+        // GTK 4 requires gtk_window_present() (show) for Xwayland/Wayland to
+        // map, start the frame clock, and paint a newly created popup surface.
+        popupWindow.show()
+      #else
+        popupWindow.showInactive()
+      #endif
       activePopups[nodeID] = (popupWindow, listener, popupContentView, popupPointerListener)
       return solution
     }
@@ -285,8 +299,17 @@
         _ = content.removeListener(ptrListener)
       }
       _ = entry.window.removeListener(entry.listener)
-      entry.window.hide()
-      _ = entry.window.close()
+      #if os(Linux)
+        // Close before hiding so GTK 4's gtk_window_close() sees the mapped
+        // window and destroys its X11/Wayland surface without touching a
+        // destroyed widget via a subsequent hide().
+        if !entry.window.close() {
+          entry.window.hide()
+        }
+      #else
+        entry.window.hide()
+        _ = entry.window.close()
+      #endif
     }
 
     public func syncSize() {
@@ -363,29 +386,26 @@
 
     public func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool {
       animationTick = tick
-      guard !animationLoopScheduled else { return true }
-      animationLoopScheduled = true
-      scheduleNextAnimationFrame()
-      return true
-    }
-
-    private func scheduleNextAnimationFrame() {
-      DispatchQueue.main.asyncAfter(deadline: .now() + (1.0 / 60.0)) { [weak self] in
+      guard animationTimer == nil else { return true }
+      // Drive 60fps animation frames directly on the platform UI loop (GLib / Win32)
+      // via RunLoopTimer to avoid libdispatch asyncAfter coalescing lag on Linux.
+      animationTimer = NativeAPI.RunLoopTimer(milliseconds: 16) { [weak self] in
         guard let self else { return }
         guard let tick = self.animationTick else {
-          self.animationLoopScheduled = false
+          self.animationTimer?.invalidate()
+          self.animationTimer = nil
           return
         }
         let keepGoing = tick()
-        if keepGoing && self.animationTick != nil {
-          self.scheduleNextAnimationFrame()
-        } else {
-          self.animationLoopScheduled = false
+        if !keepGoing || self.animationTick == nil {
+          self.animationTimer?.invalidate()
+          self.animationTimer = nil
           if !keepGoing {
             self.animationTick = nil
           }
         }
       }
+      return true
     }
 
     #if os(Linux)
@@ -656,6 +676,17 @@
           onResize?(CrossSwiftUIRuntime.Size(width: newSize.width, height: newSize.height))
         }
       case .pointer(_, let kind, let rootX, let rootY, let modifiers):
+        if (kind == .down || kind == .secondaryDown) && !activePopups.isEmpty {
+          // Clicking anywhere on the owner window while an anchored popup is open
+          // dismisses it (handles WinUI 3 InputSite & GTK 4 Xwayland where raw OS
+          // click hooks can be bypassed by child input islands).
+          let openIDs = Array(activePopups.keys)
+          for popupID in openIDs {
+            dismissAnchoredPopup(nodeID: popupID)
+            onPopupDismiss?(popupID)
+          }
+          return
+        }
         dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
       case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
         _ = onPreKeyDown?(Int(keyCode), EventModifiers(rawValue: Int(modifiers)))
@@ -671,18 +702,35 @@
       modifiers: CInt
     ) {
       let mapped: PointerEventKind
+      let location: CrossSwiftUIRuntime.Point
       switch kind {
-      case .down: mapped = .down
-      case .move: mapped = .move
-      case .up: mapped = .up
-      case .cancel: mapped = .cancel
-      case .enter, .leave: mapped = .hover
-      case .secondaryDown: mapped = .secondaryDown
+      case .down:
+        mapped = .down
+        location = CrossSwiftUIRuntime.Point(x: rootX, y: rootY)
+      case .move:
+        mapped = .move
+        location = CrossSwiftUIRuntime.Point(x: rootX, y: rootY)
+      case .up:
+        mapped = .up
+        location = CrossSwiftUIRuntime.Point(x: rootX, y: rootY)
+      case .cancel:
+        mapped = .cancel
+        location = CrossSwiftUIRuntime.Point(x: rootX, y: rootY)
+      case .enter:
+        mapped = .hover
+        location = CrossSwiftUIRuntime.Point(x: rootX, y: rootY)
+      case .leave:
+        // Window/popup leave clears all hover & tooltips immediately.
+        mapped = .hoverExit
+        location = CrossSwiftUIRuntime.Point(x: -1e6, y: -1e6)
+      case .secondaryDown:
+        mapped = .secondaryDown
+        location = CrossSwiftUIRuntime.Point(x: rootX, y: rootY)
       }
       onRawPointer?(
         PointerEvent(
           kind: mapped,
-          location: CrossSwiftUIRuntime.Point(x: rootX, y: rootY),
+          location: location,
           timestamp: Date.timeIntervalSinceReferenceDate,
           modifiers: EventModifiers(rawValue: Int(modifiers))
         )
@@ -877,6 +925,7 @@
       hostedBridges.removeValue(forKey: id)
       hostedMounts.removeValue(forKey: id)?.dismantle()
       imageNaturalSizes.removeValue(forKey: id)
+      scrollContentSizes.removeValue(forKey: id)
       if let children = childOrder[id] {
         for childID in children {
           parentMap.removeValue(forKey: childID)

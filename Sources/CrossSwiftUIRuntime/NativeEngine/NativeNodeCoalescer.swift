@@ -9,6 +9,12 @@ enum NativeNodeKey: Hashable {
   case structural(NativeNodeKind, Int)
 }
 
+private struct LayerChildKey: Hashable {
+  let parent: AnyHashable
+  let isLayer: Bool
+  let index: Int
+}
+
 /// Bitmask summarizing side-effecting or context-sensitive descendants so
 /// coalescing and reconciliation can safely short-circuit clean subtrees in O(1).
 struct NativeSubtreeFlags: OptionSet, Hashable {
@@ -46,6 +52,8 @@ struct CoalescedNativeNode {
   var frame: Rect? = nil
   /// Explicit content canvas size for `.scrollView` nodes.
   var scrollContentSize: Size? = nil
+  /// Stable pre-zIndex structural slot index when sibling paint order is z-sorted.
+  var structuralIndexOverride: Int? = nil
 }
 
 /// Latest live Swift closures bound to a retained native node.
@@ -86,7 +94,16 @@ struct NativeNodeHandlers {
     if tapLocationAction == nil { tapLocationAction = outer.tapLocationAction }
     if doubleTapAction == nil { doubleTapAction = outer.doubleTapAction }
     if doubleTapLocationAction == nil { doubleTapLocationAction = outer.doubleTapLocationAction }
-    if hoverAction == nil { hoverAction = outer.hoverAction }
+    if let outerHover = outer.hoverAction {
+      if let innerHover = hoverAction {
+        hoverAction = { hovered in
+          innerHover(hovered)
+          outerHover(hovered)
+        }
+      } else {
+        hoverAction = outerHover
+      }
+    }
     if continuousHoverAction == nil {
       continuousHoverAction = outer.continuousHoverAction
       continuousHoverGlobal = outer.continuousHoverGlobal
@@ -408,6 +425,12 @@ enum NativeNodeCoalescer {
       return true
     }
     if element.explicitID != nil && element.children.count != 1 {
+      // Flattening a bare `.layer` (e.g. `ForEach { Tooltip { Button } }`) avoids
+      // wrapping out-of-bounds `.overlay` / `.background` children inside a tight
+      // anchor-sized container; stable explicit keys are assigned in collectEngineChildren.
+      if element.kind == .layer && element.children.count == 2 {
+        return false
+      }
       return true
     }
     return false
@@ -449,7 +472,7 @@ enum NativeNodeCoalescer {
       nodes[index].key = makeKey(
         kind: nodes[index].kind,
         explicitID: nodes[index].explicitID,
-        index: index
+        index: nodes[index].structuralIndexOverride ?? index
       )
     }
   }
@@ -612,10 +635,12 @@ enum NativeNodeCoalescer {
     into result: inout [CoalescedNativeNode]
   ) {
     if element.kind == .layer && element.children.count == 2 {
-      let ordered = element.props.layerBehind
-        ? [element.children[1], element.children[0]]
-        : [element.children[0], element.children[1]]
-      for child in ordered {
+      let ordered: [(isLayer: Bool, child: Element)] = element.props.layerBehind
+        ? [(true, element.children[1]), (false, element.children[0])]
+        : [(false, element.children[0]), (true, element.children[1])]
+      let layerExplicitID = !needsEngineContainerNode(element) ? element.explicitID : nil
+      for (isLayer, child) in ordered {
+        let start = result.count
         emitEngineElement(
           child,
           parentOrigin: parentOrigin,
@@ -626,29 +651,68 @@ enum NativeNodeCoalescer {
           hoistedOverlays: &hoistedOverlays,
           into: &result
         )
+        if let eid = layerExplicitID {
+          for idx in start..<result.count where result[idx].explicitID == nil {
+            if !isLayer && idx == start {
+              result[idx].explicitID = eid
+            } else {
+              result[idx].explicitID = AnyHashable(
+                LayerChildKey(parent: eid, isLayer: isLayer, index: idx - start)
+              )
+            }
+          }
+        }
       }
       return
     }
 
-    if element.kind == .zStack && element.children.count > 1
-      && element.children.contains(where: { $0.props.zIndex != 0 })
-    {
-      let sortedIndices = element.children.indices.sorted { lhs, rhs in
-        let lz = element.children[lhs].props.zIndex
-        let rz = element.children[rhs].props.zIndex
-        return lz == rz ? lhs < rhs : lz < rz
-      }
-      for idx in sortedIndices {
+    if element.children.count > 1 && element.children.contains(where: { $0.props.zIndex != 0 }) {
+      // Emit in original declaration order so structural indices stay identical
+      // when a child's zIndex toggles (e.g. Tooltip `.zIndex(open ? 1 : 0)`),
+      // then reorder the emitted groups stably by zIndex so NativeTreeSession
+      // moves existing nodes without swapping IDs across siblings.
+      var groups: [(zIndex: Double, order: Int, nodes: [CoalescedNativeNode])] = []
+      groups.reserveCapacity(element.children.count)
+      var primarySlot = result.count
+      for (idx, child) in element.children.enumerated() {
+        if element.kind == .customLayout,
+          child.props.clipped,
+          child.frame.width <= 0.001,
+          child.frame.height <= 0.001
+        {
+          continue
+        }
+        var emitted: [CoalescedNativeNode] = []
         emitEngineElement(
-          element.children[idx],
+          child,
           parentOrigin: parentOrigin,
           viewportSize: viewportSize,
           colorScheme: colorScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
           cache: cache,
           hoistedOverlays: &hoistedOverlays,
-          into: &result
+          into: &emitted
         )
+        if !emitted.isEmpty {
+          let slot = primarySlot
+          primarySlot += 1
+          for i in emitted.indices {
+            if emitted[i].structuralIndexOverride == nil {
+              // Keep child's primary node on its stable non-empty flattened index so
+              // sibling IDs stay identical when zIndex toggles or an overlay/tooltip
+              // dynamically mounts extra flattened nodes on an earlier sibling.
+              emitted[i].structuralIndexOverride =
+                i == 0 ? slot : (10_000 + slot * 64 + i)
+            }
+          }
+        }
+        groups.append((zIndex: child.props.zIndex, order: idx, nodes: emitted))
+      }
+      groups.sort { lhs, rhs in
+        lhs.zIndex == rhs.zIndex ? lhs.order < rhs.order : lhs.zIndex < rhs.zIndex
+      }
+      for group in groups {
+        result.append(contentsOf: group.nodes)
       }
       return
     }

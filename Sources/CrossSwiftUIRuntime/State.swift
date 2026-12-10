@@ -1,3 +1,5 @@
+import Foundation
+
 /// State belongs to a mounted view/property, not the place its value was
 /// constructed. Two same-typed siblings therefore keep independent slots.
 
@@ -73,6 +75,8 @@ package final class ViewPath: Hashable {
   package func hash(into hasher: inout Hasher) { hasher.combine(ObjectIdentifier(self)) }
 }
 
+private enum PublishedKeyTag {}
+
 struct StateKey: Hashable {
   let path: ViewPath
   let owner: ObjectIdentifier
@@ -81,6 +85,9 @@ struct StateKey: Hashable {
 protocol _StateProperty { func install(_ key: StateKey) }
 public final class StateRegistry {
   public static let shared = StateRegistry()
+  private let publishedKeyLock = NSLock()
+  private let publishedRootPath = ViewPath()
+  private var nextPublishedPropertyID = 1
   var values: [StateKey: Any] = [:]
   private var liveByRoot: [ObjectIdentifier: Set<StateKey>] = [:]
   private var committingRoots: Set<ObjectIdentifier> = []
@@ -114,6 +121,28 @@ public final class StateRegistry {
     liveByRoot.removeValue(forKey: rootID)
     LifecycleRegistry.shared.remove(root)
     SceneStorageStore.shared.remove(root: root)
+  }
+  func makePublishedKey() -> StateKey {
+    publishedKeyLock.lock()
+    let id = nextPublishedPropertyID
+    nextPublishedPropertyID += 1
+    publishedKeyLock.unlock()
+    return StateKey(
+      path: publishedRootPath,
+      owner: ObjectIdentifier(PublishedKeyTag.self),
+      property: id
+    )
+  }
+  func isPublishedKey(_ key: StateKey) -> Bool {
+    key.owner == ObjectIdentifier(PublishedKeyTag.self)
+  }
+  func notifyPublishedChange(_ key: StateKey) {
+    if let onStateChange {
+      onStateChange(key)
+    } else {
+      onChange?()
+    }
+    for observer in Array(observers.values) { observer.stateChange(key) }
   }
   func notifyChange() {
     onChange?()

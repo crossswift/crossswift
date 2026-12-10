@@ -93,6 +93,18 @@ public final class NativeRenderer {
     StateRegistry.shared.removeObserver(rootPath)
   }
 
+  private static let traceEnabled: Bool = {
+    let val = ProcessInfo.processInfo.environment["CROSSSWIFTUI_POINTER_TRACE"]
+    return val == "1" || val == "true"
+  }()
+
+  private static func trace(_ message: String) {
+    guard traceEnabled else { return }
+    if let data = ("[CrossSwiftUI.Render] " + message + "\n").data(using: .utf8) {
+      FileHandle.standardError.write(data)
+    }
+  }
+
   private func attach() {
     guard !isAttached else { return }
     isAttached = true
@@ -100,10 +112,12 @@ public final class NativeRenderer {
     StateRegistry.shared.observe(
       rootPath,
       change: { [weak self] in
+        Self.trace("StateRegistry.notifyChange (invalidateAll)")
         self?.evaluations.invalidateAll()
         self?.scheduleRender()
       },
       stateChange: { [weak self] key in
+        Self.trace("StateRegistry.stateChange prop=\(key.property)")
         self?.evaluations.invalidate(key)
         self?.scheduleRender()
       }
@@ -282,7 +296,7 @@ public final class NativeRenderer {
     interactiveDepth += 1
     let result = body()
     interactiveDepth -= 1
-    if interactiveDepth == 0 && isAttached && needsRender && !isRendering {
+    if interactiveDepth == 0 && isAttached && (needsRender || !dirtySlots.isEmpty) && !isRendering {
       renderIfNeeded()
     }
     return result
@@ -580,7 +594,10 @@ public final class NativeRenderer {
       guard let self else { return false }
       return self.stepAnimations()
     }) {
+      Self.trace("requestAnimationFrame returned false")
       animationLoopActive = false
+    } else {
+      Self.trace("requestAnimationFrame scheduled")
     }
   }
 
@@ -589,9 +606,12 @@ public final class NativeRenderer {
     capturePendingAnimationContext()
     needsRender = true
     if isRendering || interactiveDepth > 0 { return }
-    if !backend.requestRender({ [weak self] in
+    let asyncScheduled = backend.requestRender({ [weak self] in
+      Self.trace("requestRender callback fired")
       self?.renderIfNeeded()
-    }) {
+    })
+    Self.trace("scheduleRender async=\(asyncScheduled)")
+    if !asyncScheduled {
       renderIfNeeded()
     }
   }
@@ -700,6 +720,11 @@ public final class NativeRenderer {
       env.usesNativeScroll = true
       EnvironmentValues.current = env
 
+      layoutRenderPass += 1
+      let savedAnimationRenderPass = AnimationContext.renderPass
+      AnimationContext.renderPass = layoutRenderPass
+      defer { AnimationContext.renderPass = savedAnimationRenderPass }
+
       let evalStart = Date.timeIntervalSinceReferenceDate
       StateRegistry.shared.begin(root: rootPath)
       LifecycleRegistry.shared.begin(root: rootPath)
@@ -713,7 +738,6 @@ public final class NativeRenderer {
       previousNormalized = raw
 
       syncLeafMeasurer()
-      layoutRenderPass += 1
       let now = clock()
       let transactionAnimation = pendingAnimation
       let explicitTransaction = pendingAnimationExplicit
@@ -823,6 +847,7 @@ public final class NativeRenderer {
         engineLayout: layoutEngine,
         stats: &stats
       )
+      pointerArbiter.pruneHover(in: session)
       stats.reconcileMs = (Date.timeIntervalSinceReferenceDate - recStart) * 1000
 
       let scheme = coalesced.subtreeColorSchemeOverride
@@ -854,9 +879,44 @@ public final class NativeRenderer {
       for (hostedID, adapter) in session.drainHostedSyncs() {
         backend.syncHostedView(id: hostedID, adapter: adapter)
       }
+      for geo in session.collectChangedScrollGeometries() {
+        dispatchScrollGeometry(
+          geo.id,
+          offset: geo.offset,
+          contentSize: geo.contentSize,
+          containerSize: geo.containerSize
+        )
+      }
 
       lastStats = stats
       perfMonitor?.record(nativeStats: stats)
+      if Self.traceEnabled {
+        var mutSummary = ""
+        if !mutations.isEmpty && mutations.count <= 60 {
+          let parts = mutations.prefix(12).map { m -> String in
+            switch m {
+            case .create(let id, let kind, let p):
+              return "+(\(id.rawValue):\(kind),op=\(String(format: "%.2f", p.opacity)),clip=\(p.clipped ? 1 : 0),t='\(p.text.prefix(14))')"
+            case .insert(let id, let parent, let idx):
+              return "ins(\(id.rawValue)->\(parent?.rawValue ?? 0)@\(idx))"
+            case .move(let id, let parent, let idx):
+              return "mv(\(id.rawValue)->\(parent?.rawValue ?? 0)@\(idx))"
+            case .remove(let id):
+              return "-(\(id.rawValue))"
+            case .updateProps(let id, let ch, let p):
+              let bg = p.background.map { String(format: "%.2f,%.2f,%.2f,%.2f", $0.red, $0.green, $0.blue, $0.opacity) } ?? "nil"
+              let fg = p.foreground.map { String(format: "%.2f,%.2f,%.2f,%.2f", $0.red, $0.green, $0.blue, $0.opacity) } ?? "nil"
+              return "~(\(id.rawValue):f=\(ch.rawValue),op=\(String(format: "%.2f", p.opacity)),bg=\(bg),fg=\(fg),w=\(p.font?.weight.value ?? 0))"
+            case .setRoot(let id):
+              return "root(\(id.rawValue))"
+            case .scrollToItem(let id, let idx):
+              return "scroll(\(id.rawValue)@\(idx))"
+            }
+          }
+          mutSummary = " [\(parts.joined(separator: "; "))]"
+        }
+        Self.trace("renderNow pass=\(passes) muts=\(mutations.count) frames=\(frameUpdates.count) activeAnim=\(layoutAnimations.hasActiveMotions) needsRender=\(needsRender) dirtySlots=\(dirtySlots.count)\(mutSummary)")
+      }
       isRendering = false
       passes += 1
     } while needsRender && passes < 8

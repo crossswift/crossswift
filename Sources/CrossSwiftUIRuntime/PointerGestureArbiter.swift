@@ -12,6 +12,7 @@ public enum PointerEventKind: Equatable, Hashable, Sendable {
   case up
   case cancel
   case hover
+  case hoverExit
   case secondaryDown
 }
 
@@ -232,7 +233,7 @@ private struct ElementPointerScene: PointerTargetScene {
       painted = (node.props.background?.opacity ?? 0) > 0
     }
 
-    if interactive || (!hover && painted) {
+    if interactive || painted {
       result.append(node)
       return true
     }
@@ -300,6 +301,8 @@ public final class PointerGestureArbiter {
     let initialNodeOrigin: Point
     let minimumDistance: Double
     var active: Bool
+    var maxTravel: Double = 0
+    var doubleTapTargetID: Int? = nil
   }
 
   public var configuration: Configuration
@@ -423,6 +426,30 @@ public final class PointerGestureArbiter {
     handle(event, scene: root.map(ElementPointerScene.init(root:)))
   }
 
+  /// Drops any currently hovered node that has been unmounted, hidden,
+  /// disabled, or lost hit-testing, delivering `onHover(false)` immediately.
+  func pruneHover(in scene: (any PointerTargetScene)?) {
+    guard !hoveredRawIDs.isEmpty else { return }
+    var kept: [Int] = []
+    kept.reserveCapacity(hoveredRawIDs.count)
+    for id in hoveredRawIDs {
+      if let node = scene?.targetNode(for: id), node.visible, node.enabled, node.hitTesting {
+        kept.append(id)
+        if let action = node.hoverAction {
+          hoverActions[id] = action
+        }
+        if let cont = node.continuousHoverAction {
+          continuousHoverActions[id] = cont
+        }
+      } else {
+        hoverActions.removeValue(forKey: id)?(false)
+        lastContinuousHoverPoints.removeValue(forKey: id)
+        continuousHoverActions.removeValue(forKey: id)?(.ended)
+      }
+    }
+    hoveredRawIDs = kept
+  }
+
   /// Processes a single raw root-coordinate pointer event against any `PointerTargetScene`
   /// (`Element` tree or retained `NativeTreeSession`).
   @discardableResult
@@ -436,6 +463,10 @@ public final class PointerGestureArbiter {
       let chain = scene.hitTestTargets(at: event.location, hover: true)
       updateHover(chain, point: event.location)
       return !chain.isEmpty
+
+    case .hoverExit:
+      clearHover()
+      return true
 
     case .secondaryDown:
       guard let scene else { return false }
@@ -474,6 +505,24 @@ public final class PointerGestureArbiter {
     }
   }
 
+  private static let traceEnabled: Bool = {
+    let val = ProcessInfo.processInfo.environment["CROSSSWIFTUI_POINTER_TRACE"]
+    return val == "1" || val == "true"
+  }()
+
+  private static func trace(_ message: String) {
+    guard traceEnabled else { return }
+    if let data = ("[CrossSwiftUI.Pointer] " + message + "\n").data(using: .utf8) {
+      FileHandle.standardError.write(data)
+    }
+  }
+
+  private static func summarizeChain(_ chain: [PointerTargetNode]) -> String {
+    chain.prefix(6).map { n in
+      "id=\(n.id)(en=\(n.enabled ? 1 : 0),vis=\(n.visible ? 1 : 0),hit=\(n.hitTesting ? 1 : 0),act=\(n.action != nil ? 1 : 0),hi=\(n.highPriorityAction != nil ? 1 : 0),pr=\(n.pressedAction != nil ? 1 : 0),hv=\(n.hoverAction != nil ? 1 : 0),f=\(Int(n.rootFrame.minX)),\(Int(n.rootFrame.minY)),\(Int(n.rootFrame.width))x\(Int(n.rootFrame.height)))"
+    }.joined(separator: " -> ")
+  }
+
   // MARK: - Event Handlers
 
   private func handleDown(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
@@ -487,6 +536,7 @@ public final class PointerGestureArbiter {
 
     guard let scene else { return false }
     let chain = scene.hitTestTargets(at: event.location, hover: false)
+    Self.trace("down (\(Int(event.location.x)),\(Int(event.location.y))) chain=[\(Self.summarizeChain(chain))]")
     guard !chain.isEmpty else {
       lastTap = nil
       return false
@@ -588,6 +638,7 @@ public final class PointerGestureArbiter {
     if !hasImmediateDrag
       && (primaryTapNode != nil || !simultaneousTapIDs.isEmpty || doubleTapNode != nil || linkNode != nil)
     {
+      Self.trace("down pendingTap targetID=\(String(describing: primaryTapNode?.id)) pressID=\(String(describing: pressNode?.id)) sim=\(simultaneousTapIDs) dbl=\(String(describing: doubleTapNode?.id))")
       pendingTap = PendingTap(
         targetID: primaryTapNode?.id,
         isHighPriority: isHighPriorityTap,
@@ -598,7 +649,9 @@ public final class PointerGestureArbiter {
       )
     }
 
-    if let drag = pendingDrag, drag.active {
+    if var drag = pendingDrag, drag.active {
+      drag.doubleTapTargetID = doubleTapNode?.id
+      pendingDrag = drag
       pendingTap = nil
       releasePressed(in: scene)
       emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: false, scene: scene)
@@ -627,11 +680,15 @@ public final class PointerGestureArbiter {
     }
 
     if var drag = pendingDrag {
+      let distance = hypot(
+        event.location.x - drag.startRoot.x,
+        event.location.y - drag.startRoot.y
+      )
+      if distance > drag.maxTravel {
+        drag.maxTravel = distance
+        pendingDrag = drag
+      }
       if !drag.active {
-        let distance = hypot(
-          event.location.x - drag.startRoot.x,
-          event.location.y - drag.startRoot.y
-        )
         if distance >= drag.minimumDistance {
           drag.active = true
           pendingDrag = drag
@@ -660,6 +717,12 @@ public final class PointerGestureArbiter {
         notifyPressedChange(pressID, inside)
       }
       handled = true
+    } else if let scene {
+      let chain = scene.hitTestTargets(at: event.location, hover: true)
+      updateHover(chain, point: event.location)
+      if !chain.isEmpty {
+        handled = true
+      }
     }
 
     return handled
@@ -679,6 +742,46 @@ public final class PointerGestureArbiter {
           pendingLongPress = nil
         }
         emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: true, scene: scene)
+        // Allow zero-movement double-click (e.g. Splitter handle reset) when
+        // DragGesture(minimumDistance: 0) and onTapGesture(count: 2) share a node.
+        let endDist = hypot(
+          event.location.x - drag.startRoot.x,
+          event.location.y - drag.startRoot.y
+        )
+        let travel = max(drag.maxTravel, endDist)
+        if let doubleID = drag.doubleTapTargetID,
+          travel <= configuration.doubleTapMaxDistance,
+          let scene
+        {
+          let upChain = scene.hitTestTargets(at: event.location, hover: false)
+          if upChain.contains(where: { $0.id == doubleID }),
+            let doubleNode = scene.targetNode(for: doubleID),
+            doubleNode.enabled, doubleNode.visible, doubleNode.hitTesting
+          {
+            if let prev = lastTap,
+              prev.nodeID == doubleID,
+              event.timestamp >= prev.timestamp,
+              event.timestamp - prev.timestamp <= configuration.doubleTapTimeout,
+              hypot(event.location.x - prev.location.x, event.location.y - prev.location.y)
+                <= configuration.doubleTapMaxDistance
+            {
+              lastTap = nil
+              let local = CGPoint(
+                x: event.location.x - doubleNode.rootFrame.minX,
+                y: event.location.y - doubleNode.rootFrame.minY
+              )
+              doubleNode.doubleTapAction?()
+              doubleNode.doubleTapLocationAction?(local)
+            } else {
+              lastTap = LastTap(
+                nodeID: doubleID, location: event.location, timestamp: event.timestamp)
+            }
+          } else {
+            lastTap = nil
+          }
+        } else {
+          lastTap = nil
+        }
         return true
       }
     }
@@ -702,11 +805,15 @@ public final class PointerGestureArbiter {
       lp.config.onPressingChanged?(false)
     }
 
-    guard let tap = pendingTap else { return false }
+    guard let tap = pendingTap else {
+      Self.trace("up (\(Int(event.location.x)),\(Int(event.location.y))) NO pendingTap")
+      return false
+    }
     pendingTap = nil
 
     guard let scene else { return false }
     let upChain = scene.hitTestTargets(at: event.location, hover: false)
+    Self.trace("up (\(Int(event.location.x)),\(Int(event.location.y))) tapTarget=\(String(describing: tap.targetID)) inUpChain=\(tap.targetID.map { tid in upChain.contains(where: { $0.id == tid }) } ?? false) upChain=[\(Self.summarizeChain(upChain))]")
 
     if let doubleID = tap.doubleTapTargetID,
       upChain.contains(where: { $0.id == doubleID }),
@@ -762,9 +869,13 @@ public final class PointerGestureArbiter {
           )
         )
       } else {
+        Self.trace("up FIRE action targetID=\(targetID)")
         node.action?()
       }
       handledTap = true
+    } else if !handledTap, let targetID = tap.targetID {
+      let targetNode = scene.targetNode(for: targetID)
+      Self.trace("up SKIP action targetID=\(targetID) activatedOnPress=\(tap.activatedOnPress) inUpChain=\(upChain.contains(where: { $0.id == targetID })) targetExists=\(targetNode != nil) en=\(targetNode?.enabled ?? false) vis=\(targetNode?.visible ?? false) hit=\(targetNode?.hitTesting ?? false)")
     }
 
     for simID in tap.simultaneousIDs where upChain.contains(where: { $0.id == simID }) {
@@ -880,8 +991,10 @@ public final class PointerGestureArbiter {
   }
 
   private func updateHover(_ chain: [PointerTargetNode], point: Point?) {
-    let ids = chain.map(\.id)
+    let hoverNodes = chain.filter { $0.hoverAction != nil || $0.continuousHoverAction != nil }
+    let ids = hoverNodes.map(\.id)
     if hoveredRawIDs != ids {
+      Self.trace("hover changed \(hoveredRawIDs) -> \(ids) pt=\(point.map { "(\(Int($0.x)),\(Int($0.y)))" } ?? "nil") chain=[\(Self.summarizeChain(chain))]")
       let previous = Set(hoveredRawIDs)
       let next = Set(ids)
       let old = hoveredRawIDs
@@ -891,15 +1004,23 @@ public final class PointerGestureArbiter {
         lastContinuousHoverPoints.removeValue(forKey: id)
         continuousHoverActions.removeValue(forKey: id)?(.ended)
       }
-      for node in chain where !previous.contains(node.id) {
+      for node in hoverNodes {
         if let action = node.hoverAction {
           hoverActions[node.id] = action
-          action(true)
+          if !previous.contains(node.id) {
+            action(true)
+          }
+        }
+      }
+    } else {
+      for node in hoverNodes {
+        if let action = node.hoverAction {
+          hoverActions[node.id] = action
         }
       }
     }
     if let point {
-      for node in chain {
+      for node in hoverNodes {
         guard let cont = node.continuousHoverAction else { continue }
         let reported = node.continuousHoverGlobal
           ? CGPoint(x: point.x, y: point.y)

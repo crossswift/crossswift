@@ -98,11 +98,18 @@ extension ObservableObject {
 @propertyWrapper public struct Published<Value> {
   fileprivate final class Storage {
     let lock = NSLock()
+    let key: StateKey
     var value: Value
     var listeners: [UUID: (Value) -> Void] = [:]
-    init(_ value: Value) { self.value = value }
+    init(_ value: Value) {
+      self.key = StateRegistry.shared.makePublishedKey()
+      self.value = value
+    }
 
     func get() -> Value {
+      if Thread.isMainThread {
+        EvaluationGraph.active?.read(key)
+      }
       lock.lock()
       defer { lock.unlock() }
       return value
@@ -150,7 +157,7 @@ extension ObservableObject {
     get { storage.get() }
     nonmutating set {
       storage.set(newValue)
-      StateRegistry.shared.notifyChange()
+      StateRegistry.shared.notifyPublishedChange(storage.key)
     }
   }
   public var projectedValue: Publisher { Publisher(storage: storage) }

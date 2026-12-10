@@ -139,6 +139,11 @@ final class EvaluationGraph {
     }
   }
 
+  func hasReaders(for key: StateKey) -> Bool {
+    guard let entries = readers[key] else { return false }
+    return entries.values.contains(where: { $0.value != nil })
+  }
+
   func invalidate(_ key: StateKey) {
     // Layout-built content can read state outside this graph.
     guard let entries = readers[key], entries.values.contains(where: { $0.value != nil }) else {
