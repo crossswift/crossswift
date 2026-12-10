@@ -9,6 +9,8 @@
   @MainActor
   public final class CrossHostedWindow {
     private let window: NativeAPI.Window
+    public var nativeWindow: NativeAPI.Window { window }
+    public var onBlur: (@MainActor () -> Void)?
     private final class ContentModel: ObservableObject {
       @Published var content: AnyView
       init(_ content: AnyView) { self.content = content }
@@ -78,11 +80,19 @@
       nativeRenderer.mount()
 
       listener = window.addListener { [weak self] event in
-        guard case .closeRequested(_, let request) = event else { return }
-        _ = request?.cancel()
-        MainActor.assumeIsolated {
-          self?.hide()
-          onHide()
+        switch event {
+        case .closeRequested(_, let request):
+          _ = request?.cancel()
+          MainActor.assumeIsolated {
+            self?.hide()
+            onHide()
+          }
+        case .blurred:
+          MainActor.assumeIsolated {
+            self?.onBlur?()
+          }
+        default:
+          break
         }
       }
       applicationListener = Application.shared.addListener { [weak self] event in
@@ -132,6 +142,26 @@
 
     public func hide() {
       window.hide()
+    }
+
+    public func resize(width: Double, height: Double) {
+      let w = max(1, width)
+      let h = max(1, height)
+      window.setContentSize(NativeAPI.Size(width: w, height: h))
+      let size = CrossSwiftUIRuntime.Size(width: w, height: h)
+      #if DEBUG
+        lastSize = size
+      #endif
+      nativeAPIBackend?.syncSize()
+      nativeRenderer?.resize(to: size)
+    }
+
+    public func setPosition(x: Double, y: Double) {
+      window.setPosition(NativeAPI.Point(x: x, y: y))
+    }
+
+    public func setAlwaysOnTop(_ alwaysOnTop: Bool) {
+      window.setAlwaysOnTop(alwaysOnTop)
     }
 
     public var isVisible: Bool {
