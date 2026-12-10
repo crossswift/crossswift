@@ -337,7 +337,8 @@ open class NSApplication: NSResponder, @unchecked Sendable {
         return
       }
       if ProcessInfo.processInfo.environment["CROSS_ALLOW_MULTIPLE_INSTANCES"] == "1" { return }
-      if let prohibited = Bundle.main.object(forInfoDictionaryKey: "LSMultipleInstancesProhibited") as? Bool,
+      if let prohibited = (Bundle.main.object(forInfoDictionaryKey: "LSMultipleInstancesProhibited") as? Bool)
+        ?? (Bundle.main.infoDictionary?["LSMultipleInstancesProhibited"] as? Bool),
         !prohibited
       {
         return

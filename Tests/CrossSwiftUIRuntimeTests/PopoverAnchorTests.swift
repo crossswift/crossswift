@@ -183,4 +183,32 @@ struct PopoverAnchorTests {
       tree.children.first { $0.popupPresentationIndex == 1 && $0.popupPresentationRole == .backdrop })
     #expect(innerBackdrop.frame == .zero)
   }
+
+  @Test("Non-interactive tooltip popover preserves allowsHitTesting(false) and trailing edge placement")
+  func nonInteractiveTooltipPopoverCoalescing() throws {
+    struct TooltipHost: View {
+      @State var open = true
+      var body: some View {
+        Button("Icon") {}
+          .frame(width: 32, height: 32)
+          .popover(isPresented: $open, arrowEdge: .leading) {
+            Text("Translate")
+              .padding(6)
+              .allowsHitTesting(false)
+              .presentationBackground(.clear)
+              .presentationBackgroundInteraction(.enabled)
+          }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(TooltipHost()))
+    renderer.resize(to: Size(width: 320, height: 240))
+    renderer.mount()
+
+    let overlay = try #require(backend.liveNodes.values.first { $0.props.popupStyle > 0 })
+    #expect(overlay.props.popupStyle == 2)
+    #expect(overlay.props.popupEdge == 2)  // arrowEdge .leading -> placed to the right (.trailing)
+    #expect(overlay.props.hitTesting == false)
+  }
 }

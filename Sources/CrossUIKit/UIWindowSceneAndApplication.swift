@@ -350,8 +350,10 @@ open class UIWindow: UIView {
     self.nativeWindow = nw
     self.ownedNativeView = nw.contentView
     nw.contentView?.setLayout(.absolute)
-    let defaultTitle = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String
-      ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String
+    let defaultTitle = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+      ?? (Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String)
+      ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+      ?? (Bundle.main.infoDictionary?["CFBundleName"] as? String)
       ?? "CrossUIKit"
     nw.setTitle(defaultTitle)
     nw.setContentSize(NativeAPI.Size(width: Double(initialSize.width), height: Double(initialSize.height)))

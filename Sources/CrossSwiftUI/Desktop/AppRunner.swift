@@ -6,9 +6,7 @@ import Observation
 import CrossSwiftUIRuntime
 
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-  #if canImport(CGTK4)
-    import CGTK4
-  #endif
+  import Glibc
 #endif
 
 /// Collects `.commands { ... }` providers attached anywhere in the scene hierarchy.
@@ -176,12 +174,14 @@ private final class DesktopSceneCoordinator {
   }
 
   private static func defaultWindowTitle() -> String {
-    if let displayName = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String,
+    if let displayName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+      ?? (Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String),
       !displayName.isEmpty
     {
       return displayName
     }
-    if let bundleName = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String,
+    if let bundleName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+      ?? (Bundle.main.infoDictionary?["CFBundleName"] as? String),
       !bundleName.isEmpty
     {
       return bundleName
@@ -241,7 +241,7 @@ private final class DesktopSceneCoordinator {
     }
 
     if scene._hidesTitleBar {
-      _ = window.setFrameless(true)
+      window.setTitleBarStyle(.hidden)
     }
     guard let nativeBackend = NativeAPIViewBackend(window: window) else {
       fatalError("NativeAPIViewBackend failed to initialize for window content view.")
@@ -500,42 +500,32 @@ public func runApp<A: App>(_ app: A) {
     if let identifier = primaryWindowScene?._applicationIdentifier {
       NativeAPIViewBackend.setApplicationIdentifier(identifier)
     }
+  #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+    // Export NATIVEAPI_APPLICATION_ID before NativeAPI.Application.shared creates
+    // the GtkApplication so GTK 4 registers with the bundle's real app_id and
+    // g_set_prgname() matches the installed .desktop file on Wayland/Ubuntu Dock.
+    if getenv("NATIVEAPI_APPLICATION_ID") == nil {
+      let bundleID =
+        primaryWindowScene?._applicationIdentifier
+        ?? NSRunningApplication.current.bundleIdentifier
+        ?? Bundle.main.bundleIdentifier
+        ?? (Bundle.main.infoDictionary?["CFBundleIdentifier"] as? String)
+      let candidate: String
+      if let bundleID, !bundleID.isEmpty, bundleID.contains(".") {
+        candidate = bundleID
+      } else {
+        let raw = ProcessInfo.processInfo.processName
+        let slug = String(raw.unicodeScalars.map {
+          CharacterSet.alphanumerics.contains($0) ? Character($0) : "_"
+        }).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+        candidate = "dev.crossswift.app.\(slug.isEmpty ? "main" : slug.lowercased())"
+      }
+      _ = setenv("NATIVEAPI_APPLICATION_ID", candidate, 1)
+    }
   #endif
 
   let application = NativeAPI.Application.shared
   _ = application.isRunning()
-  #if os(Linux) && !CROSS_SWIFTUI_HARMONY && canImport(CGTK4)
-    if let gtkApplication = g_application_get_default() {
-      if let identifier = primaryWindowScene?._applicationIdentifier {
-        precondition(g_application_id_is_valid(identifier) != 0, "Invalid application identifier")
-        g_application_set_application_id(gtkApplication, identifier)
-      } else {
-        // Assign a per-app D-Bus identifier and mark non-unique so multiple CrossSwift
-        // apps can run side by side without colliding on NativeAPI's default ID.
-        let bundleID = NSRunningApplication.current.bundleIdentifier
-          ?? Bundle.main.bundleIdentifier
-        let candidate: String
-        if let bundleID, g_application_id_is_valid(bundleID) != 0 {
-          candidate = bundleID
-        } else {
-          let raw = ProcessInfo.processInfo.processName
-          let slug = String(raw.unicodeScalars.map {
-            CharacterSet.alphanumerics.contains($0) ? Character($0) : "_"
-          }).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-          candidate = "dev.crossswift.app.\(slug.isEmpty ? "main" : slug.lowercased())"
-        }
-        if g_application_id_is_valid(candidate) != 0 {
-          g_application_set_application_id(gtkApplication, candidate)
-        }
-        let flags = g_application_get_flags(gtkApplication)
-        // G_APPLICATION_NON_UNIQUE == (1 << 5) across all GLib versions.
-        g_application_set_flags(
-          gtkApplication,
-          GApplicationFlags(rawValue: flags.rawValue | (1 << 5))
-        )
-      }
-    }
-  #endif
 
   // Install @NSApplicationDelegateAdaptor if present on `app`
   for child in Mirror(reflecting: app).children {

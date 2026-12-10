@@ -304,6 +304,7 @@
       anchorPoint: CrossSwiftUIRuntime.Point? = nil,
       margin: Double = 8.0,
       gap: Double = 6.0,
+      nonInteractive: Bool = false,
       onDismiss: @escaping () -> Void
     ) -> AnchoredPopupSolution? {
       let anchorRect: CrossSwiftUIRuntime.Rect
@@ -365,10 +366,15 @@
       guard let popupWindow = NativeAPI.Window.create() else {
         return solution
       }
+      if nonInteractive {
+        popupWindow.setFocusable(false)
+        popupWindow.setIgnoreMouseEvents(true)
+      }
       let listener = AnchoredPopupBridge.configurePopupWindow(
         popupWindow,
         owner: window,
-        solution: solution
+        solution: solution,
+        lightDismiss: !nonInteractive
       ) { [weak self] in
         MainActor.assumeIsolated {
           self?.dismissAnchoredPopup(nodeID: nodeID)
@@ -389,23 +395,25 @@
           )
         )
         popupContentView = content
-        popupPointerListener = content.addListener { [weak self] event in
-          MainActor.assumeIsolated {
-            switch event {
-            case .pointer(_, let kind, let rootX, let rootY, let modifiers):
-              // Layer 3 hit-tests popup overlays in host-root coordinates at
-              // `nodeFrames[nodeID].origin`, while popup content reports local coords.
-              let origin = self?.nodeFrames[nodeID]?.origin ?? .zero
-              self?.dispatchRawPointer(
-                kind: kind,
-                rootX: rootX + origin.x,
-                rootY: rootY + origin.y,
-                modifiers: modifiers
-              )
-            case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
-              _ = self?.onPreKeyDown?(Int(keyCode), EventModifiers(rawValue: Int(modifiers)))
-            default:
-              break
+        if !nonInteractive {
+          popupPointerListener = content.addListener { [weak self] event in
+            MainActor.assumeIsolated {
+              switch event {
+              case .pointer(_, let kind, let rootX, let rootY, let modifiers):
+                // Layer 3 hit-tests popup overlays in host-root coordinates at
+                // `nodeFrames[nodeID].origin`, while popup content reports local coords.
+                let origin = self?.nodeFrames[nodeID]?.origin ?? .zero
+                self?.dispatchRawPointer(
+                  kind: kind,
+                  rootX: rootX + origin.x,
+                  rootY: rootY + origin.y,
+                  modifiers: modifiers
+                )
+              case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
+                _ = self?.onPreKeyDown?(Int(keyCode), EventModifiers(rawValue: Int(modifiers)))
+              default:
+                break
+              }
             }
           }
         }
@@ -673,6 +681,7 @@
         preferredEdge: preferredEdge,
         popupSize: popupSize,
         anchorPoint: anchorPoint,
+        nonInteractive: !props.hitTesting,
         onDismiss: { [weak self] in
           self?.onPopupDismiss?(id)
         }
