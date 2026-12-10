@@ -833,15 +833,16 @@ public struct ScrollViewProxy {
 
 public struct ScrollViewReader<Content: View>: View {
   let content: (ScrollViewProxy) -> Content
-  @State private var target: ScrollTarget?
+  @State private var scrollBox = ScrollTargetBox()
 
   public init(@ViewBuilder content: @escaping (ScrollViewProxy) -> Content) {
     self.content = content
   }
 
   public var body: some View {
-    content(ScrollViewProxy { target = ScrollTarget(id: $0, anchor: $1) })
-      .environment(\.scrollTarget, target)
+    let box = scrollBox
+    content(ScrollViewProxy { box.request(ScrollTarget(id: $0, anchor: $1)) })
+      .environment(\.scrollTargetBox, box)
   }
 }
 
@@ -851,14 +852,34 @@ struct ScrollTarget: Equatable {
   let anchor: UnitPoint?
 }
 
-private enum ScrollTargetKey: EnvironmentKey {
-  static let defaultValue: ScrollTarget? = nil
+final class ScrollTargetBox: Equatable {
+  var pending: ScrollTarget?
+  var onRequest: (() -> Void)?
+
+  func request(_ target: ScrollTarget) {
+    pending = target
+    onRequest?()
+  }
+
+  func takePending() -> ScrollTarget? {
+    let target = pending
+    pending = nil
+    return target
+  }
+
+  static func == (lhs: ScrollTargetBox, rhs: ScrollTargetBox) -> Bool {
+    lhs === rhs
+  }
+}
+
+private enum ScrollTargetBoxKey: EnvironmentKey {
+  static let defaultValue: ScrollTargetBox? = nil
 }
 
 extension EnvironmentValues {
-  var scrollTarget: ScrollTarget? {
-    get { self[ScrollTargetKey.self] }
-    set { self[ScrollTargetKey.self] = newValue }
+  var scrollTargetBox: ScrollTargetBox? {
+    get { self[ScrollTargetBoxKey.self] }
+    set { self[ScrollTargetBoxKey.self] = newValue }
   }
 }
 
@@ -868,8 +889,8 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
   let content: Content
   let showsIndicators: Bool
   @State private var offset = Point.zero
-  @State private var completedTarget: ScrollTarget?
-  @Environment(\.scrollTarget) private var scrollTarget
+  @State private var legacyScrollTrigger = 0
+  @Environment(\.scrollTargetBox) private var scrollTargetBox
   public init(
     _ axes: Axis.Set = .vertical, showsIndicators: Bool = true, @ViewBuilder content: () -> Content
   ) {
@@ -886,16 +907,19 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
       p.showsScrollIndicators = showsIndicators
       p.fillWidth = true
       p.fillHeight = axes.contains(.vertical)
+      p.scrollTargetBox = scrollTargetBox
       let child =
         EvaluationGraph.active?.withStoredContent { _render(content, path: path.appending(index: 0)) }
         ?? _render(content, path: path.appending(index: 0))
-      var result = Element(kind: .scroll, props: p, children: [child])
-      if let scrollTarget, scrollTarget != completedTarget {
-        result.scrollTarget = scrollTarget
-        result.completeScrollTarget = { completedTarget = scrollTarget }
-      }
-      return result
+      return Element(kind: .scroll, props: p, children: [child])
     }
+    _ = legacyScrollTrigger
+    if let scrollTargetBox {
+      scrollTargetBox.onRequest = {
+        legacyScrollTrigger &+= 1
+      }
+    }
+    let pendingTarget = scrollTargetBox?.pending
     var p = NodeProps()
     p.scrollAxes = axes
     p.scrollOffset = offset
@@ -903,13 +927,14 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
     p.showsScrollIndicators = showsIndicators
     p.fillWidth = true
     p.fillHeight = axes.contains(.vertical)
+    p.scrollTargetBox = scrollTargetBox
     let savedViewport = EnvironmentValues.current.scrollViewportContext
     EnvironmentValues.current.scrollViewportContext = ScrollViewportContext(
       offsetX: ScrollViewportContext.quantize(offset.x),
       offsetY: ScrollViewportContext.quantize(offset.y),
       viewportWidth: 800,
       viewportHeight: 600,
-      targetID: scrollTarget?.id
+      targetID: pendingTarget?.id
     )
     defer { EnvironmentValues.current.scrollViewportContext = savedViewport }
     let child =
@@ -917,9 +942,13 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
       ?? _render(content, path: path.appending(index: 0))
     var result = Element(kind: .scroll, props: p, children: [child])
     result.scrollAction = { offset = $0 }
-    if let scrollTarget, scrollTarget != completedTarget {
-      result.scrollTarget = scrollTarget
-      result.completeScrollTarget = { completedTarget = scrollTarget }
+    if let pendingTarget, let scrollTargetBox {
+      result.scrollTarget = pendingTarget
+      result.completeScrollTarget = {
+        if scrollTargetBox.pending == pendingTarget {
+          scrollTargetBox.pending = nil
+        }
+      }
     }
     result.scrollStateKey = _offset.installedKey
     return result

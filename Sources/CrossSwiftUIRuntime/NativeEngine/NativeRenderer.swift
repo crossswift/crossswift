@@ -1,5 +1,122 @@
 import Foundation
 
+#if os(Windows)
+  #if canImport(ucrt)
+    import ucrt
+  #endif
+#elseif os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+  import Darwin
+#elseif canImport(Glibc)
+  import Glibc
+#endif
+
+/// Zero-overhead, env-gated (`CROSSSWIFTUI_PERF_TRACE=<csv-path>`) buffered CSV
+/// tracer for Layer 3 render and pointer-dispatch phase timings.
+final class NativePerfCSVTracer: @unchecked Sendable {
+  static let header =
+    "timestamp_ms,trigger,eval_us,layout_us,coalesce_us,diff_us,apply_us,total_us,muts,frames,nodes,active_anim\n"
+
+  static let shared: NativePerfCSVTracer? = {
+    guard let rawPath = ProcessInfo.processInfo.environment["CROSSSWIFTUI_PERF_TRACE"],
+      !rawPath.isEmpty
+    else {
+      return nil
+    }
+    let tracer = NativePerfCSVTracer(path: rawPath)
+    atexit {
+      NativePerfCSVTracer.shared?.flush()
+    }
+    return tracer
+  }()
+
+  private let lock = NSLock()
+  private let path: String
+  private var handle: FileHandle?
+  private var buffer = ""
+  private var bufferedRows = 0
+  private var lastFlushTime: TimeInterval = Date.timeIntervalSinceReferenceDate
+  private static let flushRowThreshold = 200
+  private static let flushIntervalSeconds: TimeInterval = 0.5
+
+  init(path: String) {
+    self.path = path
+    buffer.reserveCapacity(16_384)
+    openFileIfNeededLocked()
+  }
+
+  deinit {
+    flush()
+    lock.lock()
+    try? handle?.close()
+    handle = nil
+    lock.unlock()
+  }
+
+  private func openFileIfNeededLocked() {
+    if handle != nil { return }
+    let url = URL(fileURLWithPath: path)
+    let parent = url.deletingLastPathComponent()
+    if !parent.path.isEmpty {
+      try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
+    }
+    if !FileManager.default.fileExists(atPath: path) {
+      FileManager.default.createFile(atPath: path, contents: nil, attributes: nil)
+    }
+    guard let fh = FileHandle(forWritingAtPath: path) else { return }
+    let fileEnd = fh.seekToEndOfFile()
+    if fileEnd == 0, let headerData = Self.header.data(using: .utf8) {
+      fh.write(headerData)
+    }
+    handle = fh
+  }
+
+  func record(
+    trigger: String,
+    evalUs: Int64,
+    layoutUs: Int64,
+    coalesceUs: Int64,
+    diffUs: Int64,
+    applyUs: Int64,
+    totalUs: Int64,
+    muts: Int,
+    frames: Int,
+    nodes: Int,
+    activeAnim: Bool,
+    flushImmediately: Bool = false
+  ) {
+    let now = Date.timeIntervalSinceReferenceDate
+    let timestampMs = Int64((now + 978_307_200.0) * 1000.0)
+    let row =
+      "\(timestampMs),\(trigger),\(max(0, evalUs)),\(max(0, layoutUs)),\(max(0, coalesceUs)),\(max(0, diffUs)),\(max(0, applyUs)),\(max(0, totalUs)),\(muts),\(frames),\(nodes),\(activeAnim ? 1 : 0)\n"
+    lock.lock()
+    buffer.append(row)
+    bufferedRows += 1
+    if flushImmediately || bufferedRows >= Self.flushRowThreshold
+      || (now - lastFlushTime) >= Self.flushIntervalSeconds
+    {
+      flushLocked(now: now)
+    }
+    lock.unlock()
+  }
+
+  func flush() {
+    lock.lock()
+    flushLocked(now: Date.timeIntervalSinceReferenceDate)
+    lock.unlock()
+  }
+
+  private func flushLocked(now: TimeInterval) {
+    guard !buffer.isEmpty else { return }
+    openFileIfNeededLocked()
+    if let fh = handle, let data = buffer.data(using: .utf8) {
+      fh.write(data)
+    }
+    buffer.removeAll(keepingCapacity: true)
+    bufferedRows = 0
+    lastFlushTime = now
+  }
+}
+
 /// Pure-native SwiftUI driver backed by ``LayoutEngine`` and ``NativeTreeSession``.
 ///
 /// - ``LayoutEngine`` (using `backend.leafMeasurer`) is the sole layout authority,
@@ -18,8 +135,10 @@ public final class NativeRenderer {
 
   private var isAttached = false
   private var isRendering = false
+  private var isBeforeSessionCommit = false
   public var isRenderingNow: Bool { isRendering }
   private var needsRender = false
+  private var hasPendingScrollTargets = false
   private var interactiveDepth = 0
   private var observableWakeupScheduled = false
   private var dirtySlots: [(listID: NativeNodeID, slotID: UInt64)] = []
@@ -29,8 +148,10 @@ public final class NativeRenderer {
   private var previousNormalized: Element?
   private var previousResolvedScheme: ColorScheme?
   private var previousLaidOut: Element?
+  private var mountedGeometryChildren: [Int: Element] = [:]
   private var elementIDAllocator = NodeIDAllocator()
   private var layoutRenderPass = 0
+  private var slotRenderPass = 0
   private var layoutEngine = LayoutEngine()
   private let layoutAnimations = LayoutAnimator()
   private var pendingAnimation: Animation?
@@ -45,6 +166,8 @@ public final class NativeRenderer {
   public private(set) var lastStats = NativeRenderStats()
   /// Optional performance collector; incurs no measurement work when `nil`.
   public var perfMonitor: PerfMonitor?
+  internal var perfTracer: NativePerfCSVTracer? = NativePerfCSVTracer.shared
+  private var pendingPerfTrigger: String = "mount"
   public var onDidFinishRenderPasses: (() -> Void)?
   /// Unified Layer 3 root-coordinate pointer and gesture arbiter.
   public let pointerArbiter = PointerGestureArbiter()
@@ -86,11 +209,22 @@ public final class NativeRenderer {
     layoutEngine.invalidateMeasurements()
     coalesceCache.removeAll()
     previousLaidOut = nil
+    mountedGeometryChildren.removeAll()
     setNeedsRender()
   }
 
   deinit {
+    perfTracer?.flush()
     StateRegistry.shared.removeObserver(rootPath)
+  }
+
+  private func notePerfTrigger(_ trigger: String) {
+    guard perfTracer != nil else { return }
+    if pendingPerfTrigger.isEmpty || pendingPerfTrigger == "state"
+      || pendingPerfTrigger == "published" || pendingPerfTrigger == "external"
+    {
+      pendingPerfTrigger = trigger
+    }
   }
 
   private static let traceEnabled: Bool = {
@@ -113,22 +247,33 @@ public final class NativeRenderer {
       rootPath,
       change: { [weak self] in
         Self.trace("StateRegistry.notifyChange (invalidateAll)")
+        self?.notePerfTrigger("published")
         self?.evaluations.invalidateAll()
         self?.scheduleRender()
       },
       stateChange: { [weak self] key in
+        guard let self else { return }
+        if StateRegistry.shared.isPublishedKey(key), !self.evaluations.hasReaders(for: key) {
+          Self.trace("StateRegistry.stateChange skipped unread published prop=\(key.property)")
+          return
+        }
         Self.trace("StateRegistry.stateChange prop=\(key.property)")
-        self?.evaluations.invalidate(key)
-        self?.scheduleRender()
+        self.notePerfTrigger(StateRegistry.shared.isPublishedKey(key) ? "published" : "state")
+        self.evaluations.invalidate(key)
+        self.scheduleRender()
       }
     )
 
     evaluations.onObservableChange = { [weak self] in
+      self?.notePerfTrigger("observable")
       self?.scheduleObservableRender()
     }
 
     session.onSlotInvalidated = { [weak self] listID, slotID in
       self?.scheduleSlotRebind(listID: listID, slotID: slotID)
+    }
+    session.onScrollTargetRequested = { [weak self] in
+      self?.scheduleScrollTargetFlush()
     }
 
     backend.onTap = { [weak self] id in
@@ -194,12 +339,15 @@ public final class NativeRenderer {
   public func unmount() {
     guard isAttached else { return }
     isAttached = false
+    isBeforeSessionCommit = false
     needsRender = false
+    hasPendingScrollTargets = false
     observableWakeupScheduled = false
     dirtySlots.removeAll()
     evaluations.reset()
     evaluations.onObservableChange = nil
     session.onSlotInvalidated = nil
+    session.onScrollTargetRequested = nil
     backend.onTap = nil
     backend.onDoubleTap = nil
     backend.onLinkTap = nil
@@ -232,6 +380,7 @@ public final class NativeRenderer {
     previousNormalized = nil
     previousResolvedScheme = nil
     previousLaidOut = nil
+    mountedGeometryChildren.removeAll()
     elementIDAllocator = NodeIDAllocator()
     layoutAnimations.reset()
     pendingAnimation = nil
@@ -241,11 +390,13 @@ public final class NativeRenderer {
     layoutEngine.invalidateMeasurements()
     coalesceCache.removeAll()
     session.reset()
+    perfTracer?.flush()
     StateRegistry.shared.removeObserver(rootPath)
   }
 
   public func mount() {
     if !isAttached { attach() }
+    if perfTracer != nil { pendingPerfTrigger = "mount" }
     renderNow()
     StateRegistry.shared.finishHotReloadRestore()
   }
@@ -255,6 +406,7 @@ public final class NativeRenderer {
     previousNormalized = nil
     previousResolvedScheme = nil
     previousLaidOut = nil
+    mountedGeometryChildren.removeAll()
     elementIDAllocator = NodeIDAllocator()
     layoutAnimations.reset()
     coalesceCache.removeAll()
@@ -268,11 +420,14 @@ public final class NativeRenderer {
       return
     }
     viewportSize = size
-    setNeedsRender()
+    guard isAttached else { return }
+    notePerfTrigger("resize")
+    scheduleRender()
   }
 
   public func setNeedsRender() {
     guard isAttached else { return }
+    notePerfTrigger("external")
     evaluations.invalidateAll()
     scheduleRender()
   }
@@ -283,6 +438,8 @@ public final class NativeRenderer {
       renderNow()
     } else if !dirtySlots.isEmpty {
       flushDirtySlots()
+    } else if hasPendingScrollTargets {
+      flushPendingScrollTargets()
     }
   }
 
@@ -296,7 +453,9 @@ public final class NativeRenderer {
     interactiveDepth += 1
     let result = body()
     interactiveDepth -= 1
-    if interactiveDepth == 0 && isAttached && (needsRender || !dirtySlots.isEmpty) && !isRendering {
+    if interactiveDepth == 0 && isAttached
+      && (needsRender || !dirtySlots.isEmpty || hasPendingScrollTargets) && !isRendering
+    {
       renderIfNeeded()
     }
     return result
@@ -442,7 +601,8 @@ public final class NativeRenderer {
   }
 
   public func dispatchKeyPress(_ press: KeyPress) -> Bool {
-    performInteractiveAction {
+    notePerfTrigger("key")
+    return performInteractiveAction {
       session.dispatchKeyPress(press)
     }
   }
@@ -451,9 +611,48 @@ public final class NativeRenderer {
   /// over the mounted `NativeTreeSession` (overlays topmost-first, then root tree).
   @discardableResult
   public func dispatchPointer(_ event: PointerEvent) -> Bool {
-    performInteractiveAction {
+    guard let tracer = perfTracer else {
+      return performInteractiveAction {
+        pointerArbiter.handle(event, scene: session)
+      }
+    }
+    let ptrTrigger: String
+    switch event.kind {
+    case .move: ptrTrigger = "pointer_move"
+    case .down: ptrTrigger = "pointer_down"
+    case .up: ptrTrigger = "pointer_up"
+    case .hover: ptrTrigger = "pointer_hover"
+    case .hoverExit: ptrTrigger = "pointer_exit"
+    case .secondaryDown: ptrTrigger = "pointer_secondary"
+    case .cancel: ptrTrigger = "pointer_cancel"
+    }
+    notePerfTrigger(ptrTrigger)
+    let start = Date.timeIntervalSinceReferenceDate
+    let passBefore = layoutRenderPass
+    let slotPassBefore = slotRenderPass
+    let handled = performInteractiveAction {
       pointerArbiter.handle(event, scene: session)
     }
+    if layoutRenderPass == passBefore && slotRenderPass == slotPassBefore {
+      let elapsedUs = Int64((Date.timeIntervalSinceReferenceDate - start) * 1_000_000.0)
+      tracer.record(
+        trigger: "\(ptrTrigger)_noop",
+        evalUs: 0,
+        layoutUs: 0,
+        coalesceUs: 0,
+        diffUs: elapsedUs,
+        applyUs: 0,
+        totalUs: elapsedUs,
+        muts: 0,
+        frames: 0,
+        nodes: session.liveNodeCount,
+        activeAnim: layoutAnimations.hasActiveMotions
+      )
+      if pendingPerfTrigger == ptrTrigger {
+        pendingPerfTrigger = ""
+      }
+    }
+    return handled
   }
 
   /// Evaluates any pending long-press in ``pointerArbiter`` at `timestamp`.
@@ -473,6 +672,7 @@ public final class NativeRenderer {
       return false
     }
     if needsRender {
+      notePerfTrigger("anim")
       renderNow()
       let active = layoutAnimations.hasActiveMotions
       if !active { animationLoopActive = false }
@@ -482,6 +682,57 @@ public final class NativeRenderer {
       animationLoopActive = false
       return false
     }
+    if layoutAnimations.hasOnlyColorMotions,
+      var mounted = previousLaidOut,
+      mounted.hasLayoutAnimation
+    {
+      let start = perfTracer != nil ? Date.timeIntervalSinceReferenceDate : 0
+      var colorChanges: [(id: NodeID, props: NodeProps)] = []
+      let changed = layoutAnimations.advanceColors(in: &mounted, at: clock(), changes: &colorChanges)
+      var fastMutations: [NativeMutation] = []
+      let scheme = previousResolvedScheme ?? backend.environment.colorScheme
+      if !changed
+        || session.applyColorAnimationChanges(
+          colorChanges,
+          colorScheme: scheme,
+          into: &fastMutations
+        )
+      {
+        previousLaidOut = mounted
+        if !colorChanges.isEmpty {
+          for change in colorChanges {
+            coalesceCache.removeSubtree(elementID: change.id)
+          }
+        }
+        if mounted.hasDynamicLayout {
+          refreshMountedGeometryChildren(mounted)
+        }
+        let applyStart = perfTracer != nil ? Date.timeIntervalSinceReferenceDate : 0
+        if !fastMutations.isEmpty {
+          backend.apply(fastMutations)
+        }
+        if let tracer = perfTracer {
+          let end = Date.timeIntervalSinceReferenceDate
+          tracer.record(
+            trigger: "anim_color",
+            evalUs: 0,
+            layoutUs: Int64((applyStart - start) * 1_000_000.0),
+            coalesceUs: 0,
+            diffUs: 0,
+            applyUs: Int64((end - applyStart) * 1_000_000.0),
+            totalUs: Int64((end - start) * 1_000_000.0),
+            muts: fastMutations.count,
+            frames: 0,
+            nodes: session.liveNodeCount,
+            activeAnim: layoutAnimations.hasActiveMotions
+          )
+        }
+        let active = layoutAnimations.hasActiveMotions
+        if !active { animationLoopActive = false }
+        return active
+      }
+    }
+    if perfTracer != nil { pendingPerfTrigger = "anim" }
     renderNow()
     let active = layoutAnimations.hasActiveMotions
     if !active { animationLoopActive = false }
@@ -513,6 +764,7 @@ public final class NativeRenderer {
 
   @discardableResult
   public func bindVirtualRow(listID: NativeNodeID, slotID: UInt64, rowIndex: Int) -> NativeNodeID? {
+    let traceStart = perfTracer != nil ? Date.timeIntervalSinceReferenceDate : 0
     syncLeafMeasurer()
     var mutations: [NativeMutation] = []
     var frameUpdates: [(NativeNodeID, Rect)] = []
@@ -531,25 +783,46 @@ public final class NativeRenderer {
       engineLayout: layoutEngine,
       stats: &stats
     )
+    let applyStart = perfTracer != nil ? Date.timeIntervalSinceReferenceDate : 0
     if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty
       || !slotExtentUpdates.isEmpty
     {
       let commitStart = Date.timeIntervalSinceReferenceDate
-      if !mutations.isEmpty {
-        backend.apply(mutations)
-      }
-      if !frameUpdates.isEmpty {
-        backend.batchSetFrames(frameUpdates)
-      }
-      for (scrollID, contentSize) in scrollContentSizes {
-        backend.setScrollContentSize(scrollID, size: contentSize)
-      }
-      for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
-        backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
+      do {
+        backend.beginCommit()
+        defer { backend.endCommit() }
+        if !mutations.isEmpty {
+          backend.apply(mutations)
+        }
+        if !frameUpdates.isEmpty {
+          backend.batchSetFrames(frameUpdates)
+        }
+        for (scrollID, contentSize) in scrollContentSizes {
+          backend.setScrollContentSize(scrollID, size: contentSize)
+        }
+        for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
+          backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
+        }
       }
       stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
       stats.mutationsCount = mutations.count
       stats.frameUpdatesCount = frameUpdates.count
+    }
+    if let tracer = perfTracer {
+      let end = Date.timeIntervalSinceReferenceDate
+      tracer.record(
+        trigger: "virtual_bind",
+        evalUs: Int64(stats.evaluateMs * 1000.0),
+        layoutUs: 0,
+        coalesceUs: Int64(stats.coalesceMs * 1000.0),
+        diffUs: Int64(stats.reconcileMs * 1000.0),
+        applyUs: Int64((end - applyStart) * 1_000_000.0),
+        totalUs: Int64((end - traceStart) * 1_000_000.0),
+        muts: mutations.count,
+        frames: frameUpdates.count,
+        nodes: session.liveNodeCount,
+        activeAnim: layoutAnimations.hasActiveMotions
+      )
     }
     lastStats = stats
     return boundID
@@ -634,7 +907,7 @@ public final class NativeRenderer {
     if !dirtySlots.contains(where: { $0.listID == listID && $0.slotID == slotID }) {
       dirtySlots.append((listID, slotID))
     }
-    if isRendering || observableWakeupScheduled { return }
+    if isRendering || interactiveDepth > 0 || observableWakeupScheduled { return }
     observableWakeupScheduled = true
     Task { @MainActor [weak self] in
       guard let self else { return }
@@ -643,10 +916,38 @@ public final class NativeRenderer {
     }
   }
 
+  private func scheduleScrollTargetFlush() {
+    guard isAttached else { return }
+    if isBeforeSessionCommit { return }
+    hasPendingScrollTargets = true
+    if isRendering || interactiveDepth > 0 { return }
+    let asyncScheduled = backend.requestRender({ [weak self] in
+      self?.renderIfNeeded()
+    })
+    if !asyncScheduled {
+      renderIfNeeded()
+    }
+  }
+
+  private func flushPendingScrollTargets() {
+    guard isAttached, !isRendering, hasPendingScrollTargets else { return }
+    hasPendingScrollTargets = false
+    var mutations: [NativeMutation] = []
+    session.drainPendingScrollTargets(into: &mutations)
+    guard !mutations.isEmpty else { return }
+    do {
+      backend.beginCommit()
+      defer { backend.endCommit() }
+      backend.apply(mutations)
+    }
+  }
+
   private func flushDirtySlots() {
     guard isAttached, !isRendering, !dirtySlots.isEmpty else { return }
     var passes = 0
     while !dirtySlots.isEmpty && passes < 16 {
+      let traceStart = perfTracer != nil ? Date.timeIntervalSinceReferenceDate : 0
+      slotRenderPass += 1
       let pending = dirtySlots
       dirtySlots.removeAll(keepingCapacity: true)
       isRendering = true
@@ -669,25 +970,46 @@ public final class NativeRenderer {
           stats: &stats
         )
       }
+      let applyStart = perfTracer != nil ? Date.timeIntervalSinceReferenceDate : 0
       if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty
         || !slotExtentUpdates.isEmpty
       {
         let commitStart = Date.timeIntervalSinceReferenceDate
-        if !mutations.isEmpty {
-          backend.apply(mutations)
-        }
-        if !frameUpdates.isEmpty {
-          backend.batchSetFrames(frameUpdates)
-        }
-        for (scrollID, contentSize) in scrollContentSizes {
-          backend.setScrollContentSize(scrollID, size: contentSize)
-        }
-        for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
-          backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
+        do {
+          backend.beginCommit()
+          defer { backend.endCommit() }
+          if !mutations.isEmpty {
+            backend.apply(mutations)
+          }
+          if !frameUpdates.isEmpty {
+            backend.batchSetFrames(frameUpdates)
+          }
+          for (scrollID, contentSize) in scrollContentSizes {
+            backend.setScrollContentSize(scrollID, size: contentSize)
+          }
+          for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
+            backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
+          }
         }
         stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
         stats.mutationsCount = mutations.count
         stats.frameUpdatesCount = frameUpdates.count
+      }
+      if let tracer = perfTracer {
+        let end = Date.timeIntervalSinceReferenceDate
+        tracer.record(
+          trigger: "virtual_slot",
+          evalUs: Int64(stats.evaluateMs * 1000.0),
+          layoutUs: 0,
+          coalesceUs: Int64(stats.coalesceMs * 1000.0),
+          diffUs: Int64(stats.reconcileMs * 1000.0),
+          applyUs: Int64((end - applyStart) * 1_000_000.0),
+          totalUs: Int64((end - traceStart) * 1_000_000.0),
+          muts: mutations.count,
+          frames: frameUpdates.count,
+          nodes: session.liveNodeCount,
+          activeAnim: layoutAnimations.hasActiveMotions
+        )
       }
       lastStats = stats
       perfMonitor?.record(nativeStats: stats)
@@ -707,6 +1029,7 @@ public final class NativeRenderer {
       needsRender = false
       dirtySlots.removeAll(keepingCapacity: true)
       isRendering = true
+      isBeforeSessionCommit = true
 
       var stats = NativeRenderStats()
       var mutations: [NativeMutation] = []
@@ -726,6 +1049,13 @@ public final class NativeRenderer {
       defer { AnimationContext.renderPass = savedAnimationRenderPass }
 
       let evalStart = Date.timeIntervalSinceReferenceDate
+      let perfActive = perfTracer != nil
+      let passTrigger: String = {
+        guard perfActive else { return "" }
+        let t = pendingPerfTrigger.isEmpty ? "render" : pendingPerfTrigger
+        pendingPerfTrigger = ""
+        return passes == 0 ? t : "\(t)_p\(passes)"
+      }()
       StateRegistry.shared.begin(root: rootPath)
       LifecycleRegistry.shared.begin(root: rootPath)
       let savedActiveRoot = LifecycleRegistry.shared.activeRoot
@@ -736,6 +1066,7 @@ public final class NativeRenderer {
       let coalesceStart = Date.timeIntervalSinceReferenceDate
       raw = normalize(raw, previous: previousNormalized)
       previousNormalized = raw
+      let layoutStart = perfActive ? Date.timeIntervalSinceReferenceDate : 0
 
       syncLeafMeasurer()
       let now = clock()
@@ -756,6 +1087,7 @@ public final class NativeRenderer {
       }
 
       let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousLaidOut : nil
+      let geometryPrev = (previousResolvedScheme == env.colorScheme) ? mountedGeometryChildren : [:]
       resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
       layoutAnimations.beginPass()
       layoutAnimations.apply(
@@ -782,6 +1114,7 @@ public final class NativeRenderer {
         safeAreaInsets: env.safeAreaInsets,
         animator: layoutAnimations,
         evaluations: evaluations,
+        mountedGeometryChildren: geometryPrev,
         previous: previousLaidOut,
         renderPass: layoutRenderPass,
         now: now
@@ -811,13 +1144,14 @@ public final class NativeRenderer {
         layoutAnimations.seed(raw)
       } else {
         layoutAnimations.finishPass(mounted: raw)
-        layoutAnimations.seed(raw)
       }
       previousLaidOut = raw
+      refreshMountedGeometryChildren(raw)
       previousResolvedScheme = env.colorScheme
-      if markHasPreferences(&raw) {
+      if raw.hasPreferences {
         _ = resolvePreferences(raw)
       }
+      let coalesceOnlyStart = perfActive ? Date.timeIntervalSinceReferenceDate : 0
       let rootScheme = raw.subtreeColorSchemeOverride ?? env.colorScheme
       let coalescedResult = NativeNodeCoalescer.coalesceEngineLayoutRoot(
         raw,
@@ -837,6 +1171,7 @@ public final class NativeRenderer {
       EnvironmentValues.current = savedEnv
 
       let recStart = Date.timeIntervalSinceReferenceDate
+      hasPendingScrollTargets = false
       session.commitRoot(
         coalesced,
         overlays: coalescedResult.overlays,
@@ -847,7 +1182,24 @@ public final class NativeRenderer {
         engineLayout: layoutEngine,
         stats: &stats
       )
-      pointerArbiter.pruneHover(in: session)
+      isBeforeSessionCommit = false
+      let needsHoverPrune: Bool = {
+        if !frameUpdates.isEmpty { return true }
+        for mutation in mutations {
+          switch mutation {
+          case .create, .insert, .move, .remove, .setRoot, .scrollToItem:
+            return true
+          case .updateProps(_, let changed, _):
+            if !changed.isDisjoint(with: [.visibility, .enabled, .interaction, .layout, .popup]) {
+              return true
+            }
+          }
+        }
+        return false
+      }()
+      if needsHoverPrune {
+        pointerArbiter.pruneHover(in: session)
+      }
       stats.reconcileMs = (Date.timeIntervalSinceReferenceDate - recStart) * 1000
 
       let scheme = coalesced.subtreeColorSchemeOverride
@@ -856,21 +1208,26 @@ public final class NativeRenderer {
         backend.setColorScheme(scheme)
       }
 
+      let applyStart = perfActive ? Date.timeIntervalSinceReferenceDate : 0
       if !mutations.isEmpty || !frameUpdates.isEmpty || !scrollContentSizes.isEmpty
         || !slotExtentUpdates.isEmpty
       {
         let commitStart = Date.timeIntervalSinceReferenceDate
-        if !mutations.isEmpty {
-          backend.apply(mutations)
-        }
-        if !frameUpdates.isEmpty {
-          backend.batchSetFrames(frameUpdates)
-        }
-        for (scrollID, contentSize) in scrollContentSizes {
-          backend.setScrollContentSize(scrollID, size: contentSize)
-        }
-        for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
-          backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
+        do {
+          backend.beginCommit()
+          defer { backend.endCommit() }
+          if !mutations.isEmpty {
+            backend.apply(mutations)
+          }
+          if !frameUpdates.isEmpty {
+            backend.batchSetFrames(frameUpdates)
+          }
+          for (scrollID, contentSize) in scrollContentSizes {
+            backend.setScrollContentSize(scrollID, size: contentSize)
+          }
+          for (slotListID, changedSlotID, newExtent) in slotExtentUpdates {
+            backend.setVirtualSlotExtent(slotListID, slotID: changedSlotID, extent: newExtent)
+          }
         }
         stats.commitMs = (Date.timeIntervalSinceReferenceDate - commitStart) * 1000
         stats.mutationsCount = mutations.count
@@ -885,6 +1242,24 @@ public final class NativeRenderer {
           offset: geo.offset,
           contentSize: geo.contentSize,
           containerSize: geo.containerSize
+        )
+      }
+
+      if let tracer = perfTracer {
+        let passEnd = Date.timeIntervalSinceReferenceDate
+        tracer.record(
+          trigger: passTrigger,
+          evalUs: Int64((layoutStart - evalStart) * 1_000_000.0),
+          layoutUs: Int64((coalesceOnlyStart - layoutStart) * 1_000_000.0),
+          coalesceUs: Int64((recStart - coalesceOnlyStart) * 1_000_000.0),
+          diffUs: Int64((applyStart - recStart) * 1_000_000.0),
+          applyUs: Int64((passEnd - applyStart) * 1_000_000.0),
+          totalUs: Int64((passEnd - evalStart) * 1_000_000.0),
+          muts: mutations.count,
+          frames: frameUpdates.count,
+          nodes: session.liveNodeCount,
+          activeAnim: layoutAnimations.hasActiveMotions,
+          flushImmediately: passTrigger == "mount"
         )
       }
 
@@ -925,10 +1300,26 @@ public final class NativeRenderer {
       flushDirtySlots()
     }
 
+    if hasPendingScrollTargets {
+      flushPendingScrollTargets()
+    }
+
     if layoutAnimations.hasActiveMotions {
       scheduleAnimationLoopIfNeeded()
     }
 
     onDidFinishRenderPasses?()
+  }
+
+  private func refreshMountedGeometryChildren(_ root: Element) {
+    mountedGeometryChildren.removeAll(keepingCapacity: true)
+    func visit(_ node: Element) {
+      if node.kind == .geometry, node.evaluationID != 0, let child = node.children.first {
+        mountedGeometryChildren[node.evaluationID] = child
+      }
+      guard node.hasDynamicLayout else { return }
+      for child in node.children { visit(child) }
+    }
+    visit(root)
   }
 }

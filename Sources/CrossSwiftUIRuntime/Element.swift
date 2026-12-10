@@ -225,11 +225,13 @@ public struct NodeProps: Equatable {
   public var scrollAxes: Axis.Set = .vertical
   public var scrollOffset = Point.zero
   public var scrollContentInsets: EdgeInsets = .zero
+  var scrollTargetBox: ScrollTargetBox? = nil
   package var isLazyContainer = false
   public var placeholder = ""
   public var secure = false, multiline = false
   package var plainTextField = false
   public var imagePath = ""
+  public var imageData: Data? = nil
   public var imageTemplate = false
   public var path = Path()
   public var gradient: LinearGradient.Data? = nil
@@ -355,6 +357,8 @@ public struct NodeProps: Equatable {
     rhs.statusBarHidden = nil
     lhs.transition = nil
     rhs.transition = nil
+    lhs.scrollTargetBox = nil
+    rhs.scrollTargetBox = nil
     return lhs == rhs
   }
 
@@ -401,6 +405,8 @@ public struct Element {
   package var hasLayoutAnimation = false
   var hasScopedAnimation = false
   var hasPreferences = false
+  var hasLazyCache = false
+  var hasHorizontalGuides = false
   var layoutContext: [AnyHashable: CGPoint] = [:]
   var customLayoutFrames: [CGRect] = []
   var geometrySnapshot: GeometrySnapshot?
@@ -1024,7 +1030,8 @@ public struct Element {
 
   package var supportsTranslation: Bool {
     if !hasDynamicLayout { return true }
-    if (kind == .presentation && children.count > 1) || layout?.translatesWithBounds == false
+    if (kind == .presentation && children.count > 1)
+      || (!children.isEmpty && layout?.translatesWithBounds == false)
       || geometrySnapshot?.dependsOnPosition == true
     {
       return false
@@ -1550,7 +1557,8 @@ func resolveEnvironment(
     }
   }
 
-  var hasPresentation = element.kind == .presentation
+  var hasPresentation = element.kind == .presentation && element.children.count > 1
+  var hasHorizontalGuides = !element.horizontalGuides.isEmpty
   var schemeOverride = element.props.colorSchemeOverride
   var counterparts = PreviousChildren(previous)
   for index in element.children.indices {
@@ -1570,10 +1578,14 @@ func resolveEnvironment(
     if element.children[index].hasPresentation {
       hasPresentation = true
     }
+    if element.children[index].hasHorizontalGuides {
+      hasHorizontalGuides = true
+    }
     if schemeOverride == nil, let childScheme = element.children[index].subtreeColorSchemeOverride {
       schemeOverride = childScheme
     }
   }
   element.hasPresentation = hasPresentation
+  element.hasHorizontalGuides = hasHorizontalGuides
   element.subtreeColorSchemeOverride = schemeOverride
 }

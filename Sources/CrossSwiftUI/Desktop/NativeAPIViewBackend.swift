@@ -102,6 +102,9 @@
     private var renderScheduled = false
     private var animationTick: (() -> Bool)?
     private var animationTimer: NativeAPI.RunLoopTimer?
+    #if os(Windows)
+      private var animationUpdateRequested = false
+    #endif
 
     private var views: [NativeNodeID: NativeAPI.View] = [:]
     private var kinds: [NativeNodeID: NativeNodeKind] = [:]
@@ -118,7 +121,34 @@
     private var hostedMounts: [NativeNodeID: any _HostedViewMount] = [:]
     private var hostedBridges: [NativeNodeID: any _HostedViewBackendBridge] = [:]
     private var imageNaturalSizes: [NativeNodeID: CrossSwiftUIRuntime.Size] = [:]
+    private let imageCache = TwoGenerationCache<String, NativeAPI.Image>(generationLimit: 128)
+    private var canvasDrawCache: [NativeNodeID: CanvasDrawState] = [:]
+    private var pendingInitialCanvasDraws: Set<NativeNodeID> = []
+    private var recycledCanvasIDs: Set<NativeNodeID> = []
     private var intrinsicChromeCache: [ControlMeasureKind: CrossSwiftUIRuntime.Size] = [:]
+    private var commitDepth = 0
+
+    private enum PooledViewBucket: Hashable {
+      case container
+      case text
+      case canvas
+    }
+    private static let maxPooledViewsPerBucket = 64
+    private static let maxPooledViewsTotal = 256
+    private var viewPool: [PooledViewBucket: [NativeAPI.View]] = [:]
+    private var pooledViewCount = 0
+
+    private struct CanvasDrawState: Equatable {
+      var width: Double
+      var height: Double
+      var pathCommands: [Double]
+      var pathFillRule: Int
+      var cornerRadius: Double
+      var gradient: LinearGradient.Data?
+      var fillColor: CrossSwiftUIRuntime.Color?
+      var strokeColor: CrossSwiftUIRuntime.Color?
+      var strokeWidth: Double
+    }
     private var rootNodeID: NativeNodeID?
     private var colorSchemeOverride: ColorScheme?
 
@@ -142,11 +172,110 @@
     }
 
     deinit {
+      DesktopPerfLogger.shared?.flush()
+      for bucketViews in viewPool.values {
+        for view in bucketViews {
+          view.dispose()
+        }
+      }
+      viewPool.removeAll(keepingCapacity: false)
+      pooledViewCount = 0
+      imageCache.removeAll(keepingCapacity: false)
       if let hostListener {
         _ = hostView.removeListener(hostListener)
       }
       if let windowListener {
         _ = window.removeListener(windowListener)
+      }
+    }
+
+    private func drainViewPool() {
+      for bucketViews in viewPool.values {
+        for view in bucketViews {
+          view.dispose()
+        }
+      }
+      viewPool.removeAll(keepingCapacity: false)
+      pooledViewCount = 0
+    }
+
+    /// Zero-overhead env-gated Layer 2 performance tracer.
+    /// Enabled only when `CROSSSWIFTUI_L2_PERF_TRACE` or `CROSSSWIFTUI_PERF_TRACE` is set.
+    private final class DesktopPerfLogger: @unchecked Sendable {
+      static let shared: DesktopPerfLogger? = {
+        let env = ProcessInfo.processInfo.environment
+        let path: String?
+        if let explicit = env["CROSSSWIFTUI_L2_PERF_TRACE"], !explicit.isEmpty {
+          path = explicit
+        } else if let shared = env["CROSSSWIFTUI_PERF_TRACE"], !shared.isEmpty {
+          path = shared + ".l2.csv"
+        } else {
+          path = nil
+        }
+        guard let path else { return nil }
+        return DesktopPerfLogger(path: path)
+      }()
+
+      private let startNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+      private let lock = NSLock()
+      private let handle: FileHandle
+      private var buffer: [String] = []
+
+      private init?(path: String) {
+        let fm = FileManager.default
+        if !fm.createFile(atPath: path, contents: nil) { return nil }
+        guard let fh = FileHandle(forWritingAtPath: path) else { return nil }
+        self.handle = fh
+        self.buffer.reserveCapacity(128)
+        if let header = "timestamp_ms,event,duration_us,count,live_views,live_popups,live_hosted\n".data(using: .utf8) {
+          fh.write(header)
+        }
+      }
+
+      @inline(__always)
+      func nowNs() -> UInt64 {
+        DispatchTime.now().uptimeNanoseconds
+      }
+
+      func record(
+        since start: UInt64,
+        event: String,
+        count: Int,
+        views: Int,
+        popups: Int,
+        hosted: Int
+      ) {
+        let end = DispatchTime.now().uptimeNanoseconds
+        let tsUs = (end &- startNs) / 1_000
+        let durUs10 = (end &- start) / 100
+        let tsMsWhole = tsUs / 1_000
+        let tsMsFrac = tsUs % 1_000
+        let durWhole = durUs10 / 10
+        let durFrac = durUs10 % 10
+        let tsFracStr = tsMsFrac < 10 ? "00\(tsMsFrac)" : (tsMsFrac < 100 ? "0\(tsMsFrac)" : "\(tsMsFrac)")
+        lock.lock()
+        buffer.append(
+          "\(tsMsWhole).\(tsFracStr),\(event),\(durWhole).\(durFrac),\(count),\(views),\(popups),\(hosted)\n"
+        )
+        if buffer.count >= 64 {
+          flushLocked()
+        }
+        lock.unlock()
+      }
+
+      func flush() {
+        lock.lock()
+        flushLocked()
+        lock.unlock()
+      }
+
+      private func flushLocked() {
+        guard !buffer.isEmpty else { return }
+        let chunk = buffer.joined()
+        buffer.removeAll(keepingCapacity: true)
+        if let data = chunk.data(using: .utf8) {
+          handle.write(data)
+        }
       }
     }
 
@@ -386,6 +515,18 @@
 
     public func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool {
       animationTick = tick
+      #if os(Windows)
+        // Drive Windows animations on NativeAPI's DWM-refresh-synced high-res
+        // waitable timer (`View.requestUpdate` -> `.updating`) to avoid Win32
+        // SetTimer's 31.25ms (32 FPS) tick quantization and WM_TIMER starvation.
+        if animationUpdateRequested {
+          return true
+        }
+        if hostView.requestUpdate() {
+          animationUpdateRequested = true
+          return true
+        }
+      #endif
       guard animationTimer == nil else { return true }
       // Drive 60fps animation frames directly on the platform UI loop (GLib / Win32)
       // via RunLoopTimer to avoid libdispatch asyncAfter coalescing lag on Linux.
@@ -540,10 +681,54 @@
 
     // MARK: - NativeNodeBackend mutations & batch layout
 
+    public func beginCommit() {
+      commitDepth += 1
+      if commitDepth == 1 {
+        NativeAPI.View.beginUpdates()
+      }
+    }
+
+    public func endCommit() {
+      guard commitDepth > 0 else { return }
+      commitDepth -= 1
+      if commitDepth == 0 {
+        flushPendingCanvasInitialDraws()
+        NativeAPI.View.endUpdates(true)
+      }
+    }
+
+    private func flushPendingCanvasInitialDraws() {
+      guard !pendingInitialCanvasDraws.isEmpty else { return }
+      let pending = pendingInitialCanvasDraws
+      pendingInitialCanvasDraws.removeAll(keepingCapacity: true)
+      for id in pending {
+        if let canvas = views[id] as? NativeAPI.CanvasView, let props = propsCache[id] {
+          applyCanvasDrawing(id: id, canvas, kind: kinds[id] ?? .shape, props: props, frame: nodeFrames[id])
+        }
+      }
+    }
+
     public func apply(_ mutations: [NativeMutation]) {
       guard !mutations.isEmpty else { return }
-      NativeAPI.View.beginUpdates()
-      defer { NativeAPI.View.endUpdates(true) }
+      let perf = DesktopPerfLogger.shared
+      let t0 = perf?.nowNs() ?? 0
+      let startedBatch = commitDepth == 0
+      if startedBatch {
+        beginCommit()
+      }
+      defer {
+        if startedBatch {
+          endCommit()
+        }
+        perf?.record(
+          since: t0,
+          event: "applyMutations",
+          count: mutations.count,
+          views: views.count,
+          popups: activePopups.count,
+          hosted: hostedMounts.count
+        )
+      }
 
       for mutation in mutations {
         switch mutation {
@@ -569,6 +754,25 @@
 
     public func batchSetFrames(_ updates: [(NativeNodeID, CrossSwiftUIRuntime.Rect)]) {
       guard !updates.isEmpty else { return }
+      let perf = DesktopPerfLogger.shared
+      let t0 = perf?.nowNs() ?? 0
+      let startedBatch = commitDepth == 0
+      if startedBatch {
+        beginCommit()
+      }
+      defer {
+        if startedBatch {
+          endCommit()
+        }
+        perf?.record(
+          since: t0,
+          event: "batchSetFrames",
+          count: updates.count,
+          views: views.count,
+          popups: activePopups.count,
+          hosted: hostedMounts.count
+        )
+      }
       var nativeUpdates: [NativeAPI.ViewFrameUpdate] = []
       nativeUpdates.reserveCapacity(updates.count)
       var canvasRefreshIDs: [NativeNodeID] = []
@@ -576,6 +780,7 @@
       var hostedRefreshIDs: [NativeNodeID] = []
 
       for (id, rect) in updates {
+        let prevFrame = nodeFrames[id]
         nodeFrames[id] = rect
         guard let view = views[id] else { continue }
         if overlayRootIDs.contains(id), (propsCache[id]?.popupStyle ?? 0) > 0 {
@@ -610,7 +815,11 @@
         )
         nativeUpdates.append(NativeAPI.ViewFrameUpdate(viewId: view.id, frame: nativeRect))
         if let kind = kinds[id], kind == .gradient || kind == .shape || kind == .path {
-          canvasRefreshIDs.append(id)
+          let sizeChanged =
+            prevFrame == nil || prevFrame?.width != rect.width || prevFrame?.height != rect.height
+          if sizeChanged || canvasDrawCache[id] == nil {
+            canvasRefreshIDs.append(id)
+          }
         }
         if hostedMounts[id] != nil {
           hostedRefreshIDs.append(id)
@@ -621,10 +830,21 @@
         NativeAPI.View.setFrames(nativeUpdates)
       }
 
-      for id in canvasRefreshIDs {
-        if let canvas = views[id] as? NativeAPI.CanvasView, let props = propsCache[id] {
-          applyCanvasDrawing(canvas, kind: kinds[id] ?? .shape, props: props, frame: nodeFrames[id])
+      if !canvasRefreshIDs.isEmpty {
+        let ct0 = perf?.nowNs() ?? 0
+        for id in canvasRefreshIDs {
+          if let canvas = views[id] as? NativeAPI.CanvasView, let props = propsCache[id] {
+            applyCanvasDrawing(id: id, canvas, kind: kinds[id] ?? .shape, props: props, frame: nodeFrames[id])
+          }
         }
+        perf?.record(
+          since: ct0,
+          event: "canvasRefresh",
+          count: canvasRefreshIDs.count,
+          views: views.count,
+          popups: activePopups.count,
+          hosted: hostedMounts.count
+        )
       }
 
       for id in popupRefreshIDs {
@@ -664,6 +884,10 @@
             self?.syncSize()
           } else if case .scaleFactorChanged = event {
             self?.invalidateMeasurementCaches()
+          } else if case .closed = event {
+            DesktopPerfLogger.shared?.flush()
+            self?.drainViewPool()
+            self?.imageCache.removeAll(keepingCapacity: false)
           }
         }
       }
@@ -673,7 +897,17 @@
       switch event {
       case .resized(_, let newSize):
         if newSize.width > 0 && newSize.height > 0 {
+          let perf = DesktopPerfLogger.shared
+          let t0 = perf?.nowNs() ?? 0
           onResize?(CrossSwiftUIRuntime.Size(width: newSize.width, height: newSize.height))
+          perf?.record(
+            since: t0,
+            event: "resize",
+            count: 1,
+            views: views.count,
+            popups: activePopups.count,
+            hosted: hostedMounts.count
+          )
         }
       case .pointer(_, let kind, let rootX, let rootY, let modifiers):
         if (kind == .down || kind == .secondaryDown) && !activePopups.isEmpty {
@@ -687,9 +921,37 @@
           }
           return
         }
-        dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
+        if kind == .move, let perf = DesktopPerfLogger.shared {
+          let t0 = perf.nowNs()
+          dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
+          perf.record(
+            since: t0,
+            event: "pointerMove",
+            count: 1,
+            views: views.count,
+            popups: activePopups.count,
+            hosted: hostedMounts.count
+          )
+        } else {
+          dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
+        }
       case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
         _ = onPreKeyDown?(Int(keyCode), EventModifiers(rawValue: Int(modifiers)))
+      #if os(Windows)
+        case .updating:
+          animationUpdateRequested = false
+          guard let tick = animationTick else { return }
+          let keepGoing = tick()
+          if keepGoing, let activeTick = animationTick, !animationUpdateRequested {
+            if hostView.requestUpdate() {
+              animationUpdateRequested = true
+            } else {
+              _ = requestAnimationFrame(activeTick)
+            }
+          } else if !keepGoing {
+            animationTick = nil
+          }
+      #endif
       default:
         break
       }
@@ -745,7 +1007,149 @@
       kinds[id] = kind
       propsCache[id] = props
       childOrder[id] = []
-      applyProps(id: id, view: view, kind: kind, changed: .all, props: props)
+      applyProps(id: id, view: view, kind: kind, changed: .all, props: props, isInitial: true)
+    }
+
+    private func dequeuePooledView(bucket: PooledViewBucket) -> NativeAPI.View? {
+      guard var list = viewPool[bucket], let view = list.popLast() else { return nil }
+      viewPool[bucket] = list
+      pooledViewCount -= 1
+      return view
+    }
+
+    private func pooledBucket(
+      for view: NativeAPI.View,
+      kind: NativeNodeKind?
+    ) -> PooledViewBucket? {
+      guard let kind else { return nil }
+      switch kind {
+      case .container, .vStack, .hStack, .zStack, .spacer, .grid, .button:
+        return type(of: view) == NativeAPI.View.self ? .container : nil
+      case .text:
+        return view is NativeAPI.Label ? .text : nil
+      case .shape, .path, .gradient:
+        return view is NativeAPI.CanvasView ? .canvas : nil
+      default:
+        return nil
+      }
+    }
+
+    private func tryRecycleView(
+      _ view: NativeAPI.View,
+      kind: NativeNodeKind?,
+      prevProps: NativeNodeProps?,
+      hadListener: Bool,
+      wasOverlay: Bool,
+      wasVirtualSlotRoot: Bool
+    ) -> Bool {
+      guard !hadListener, !wasOverlay, !wasVirtualSlotRoot,
+        pooledViewCount < Self.maxPooledViewsTotal,
+        let bucket = pooledBucket(for: view, kind: kind),
+        (viewPool[bucket]?.count ?? 0) < Self.maxPooledViewsPerBucket
+      else {
+        return false
+      }
+
+      if let parent = view.parent {
+        _ = parent.removeSubview(view)
+      }
+      if view.subviewCount > 0 {
+        view.clearSubviews()
+      }
+
+      if prevProps == nil || prevProps?.visible == false {
+        view.setVisible(true)
+      }
+      if prevProps == nil || prevProps?.enabled == false {
+        view.setEnabled(true)
+      }
+      if prevProps == nil || prevProps?.hitTesting == false || prevProps?.visible == false {
+        view.setHitTestVisible(true)
+      }
+      if prevProps == nil || prevProps?.opacity != 1.0 {
+        view.setOpacity(1.0)
+      }
+      if bucket != .canvas {
+        if prevProps == nil || prevProps?.background != nil {
+          view.setBackgroundColor(.transparent)
+        }
+        if prevProps == nil || (prevProps?.borderWidth ?? 0) > 0 {
+          view.setBorder(.transparent, width: 0)
+        }
+        if prevProps == nil || (prevProps?.cornerRadius ?? 0) > 0 {
+          view.setCornerRadius(0)
+        }
+      }
+      if prevProps == nil || prevProps?.clipped == true {
+        view.setClipToBounds(false)
+      }
+      if prevProps == nil || (prevProps?.shadowColor != nil && (prevProps?.shadowRadius ?? 0) > 0) {
+        view.clearShadow()
+      }
+      if prevProps == nil
+        || prevProps?.scaleX != 1 || prevProps?.scaleY != 1 || prevProps?.rotationDegrees != 0
+      {
+        view.resetTransform()
+      }
+      if prevProps == nil || !(prevProps?.tooltip.isEmpty ?? true) {
+        view.setTooltip(nil)
+      }
+      if prevProps == nil || !(prevProps?.accessibilityLabel.isEmpty ?? true) {
+        view.setAccessibilityLabel(nil)
+      }
+      view.setFrame(NativeAPI.Rectangle(x: 0, y: 0, width: 0, height: 0))
+
+      switch bucket {
+      case .container:
+        view.setLayout(.absolute)
+      case .text:
+        if let label = view as? NativeAPI.Label {
+          let hadRuns =
+            prevProps == nil
+            || !(prevProps?.textRuns.isEmpty ?? true)
+            || prevProps?.underline == true
+            || prevProps?.strikethrough == true
+            || (prevProps?.font?.isItalic ?? false)
+          if hadRuns {
+            label.clearTextRuns()
+          }
+          if prevProps == nil || !(prevProps?.text.isEmpty ?? true) || hadRuns {
+            label.setText("")
+          }
+          if prevProps == nil || !(prevProps?.font?.family.isEmpty ?? true) {
+            label.setFontFamily(nil)
+          }
+          let prevWeight = Int((prevProps?.font?.weight.value ?? 400).rounded())
+          if prevProps == nil || prevWeight != 400 {
+            label.setFontWeight(400)
+          }
+          if prevProps == nil || prevProps?.foreground != nil {
+            label.setTextColor(.transparent)
+          }
+          if prevProps == nil || prevProps?.textAlignment != .leading {
+            label.setTextAlignment(.start)
+          }
+          if prevProps == nil || (prevProps?.lineLimit ?? 0) > 0 {
+            label.setLineLimit(0)
+          }
+          if prevProps == nil || (prevProps?.lineSpacing ?? 0) != 0 {
+            label.setLineSpacing(0)
+          }
+          if prevProps == nil || (prevProps?.tracking ?? 0) != 0 {
+            label.setTracking(0)
+          }
+        }
+      case .canvas:
+        // Avoid calling `clearDrawing()` while detached in the pool: that queues a
+        // blank native `canvasPaint` on `endCommit()` for every unused pooled canvas
+        // and during teardown. Recycled canvases instead clear any absent path/fill/
+        // stroke on first reuse via `recycledCanvasIDs` in `applyCanvasDrawing`.
+        break
+      }
+
+      viewPool[bucket, default: []].append(view)
+      pooledViewCount += 1
+      return true
     }
 
     private func makeNativeView(
@@ -754,7 +1158,15 @@
       props: NativeNodeProps
     ) -> NativeAPI.View? {
       switch kind {
-      case .container, .vStack, .hStack, .zStack, .spacer, .grid, .hostedView:
+      case .container, .vStack, .hStack, .zStack, .spacer, .grid:
+        if let recycled = dequeuePooledView(bucket: .container) {
+          return recycled
+        }
+        guard let v = NativeAPI.View.create() else { return nil }
+        v.setLayout(.absolute)
+        return v
+
+      case .hostedView:
         guard let v = NativeAPI.View.create() else { return nil }
         v.setLayout(.absolute)
         return v
@@ -785,10 +1197,19 @@
         return vl
 
       case .text:
+        if let recycled = dequeuePooledView(bucket: .text) as? NativeAPI.Label {
+          if !props.text.isEmpty && props.textRuns.isEmpty {
+            recycled.setText(props.text)
+          }
+          return recycled
+        }
         return NativeAPI.Label.create(props.text)
 
       case .button:
         if props.isStyledButton {
+          if let recycled = dequeuePooledView(bucket: .container) {
+            return recycled
+          }
           guard let v = NativeAPI.View.create() else { return nil }
           v.setLayout(.absolute)
           return v
@@ -863,6 +1284,10 @@
         return NativeAPI.ImageView.create()
 
       case .shape, .path, .gradient:
+        if let recycled = dequeuePooledView(bucket: .canvas) as? NativeAPI.CanvasView {
+          recycledCanvasIDs.insert(id)
+          return recycled
+        }
         return NativeAPI.CanvasView.create()
       }
     }
@@ -919,20 +1344,57 @@
     }
 
     private func removeNode(id: NativeNodeID) {
+      // Detach the removed subtree root from its native parent once so WinUI 3 / GTK
+      // does not pay per-descendant live-tree detach work before recursive disposal.
+      if let view = views[id] {
+        if let parentID = parentMap.removeValue(forKey: id),
+          let container = containerHostView(for: parentID)
+        {
+          _ = container.removeSubview(view)
+          childOrder[parentID]?.removeAll { $0 == id }
+        } else if rootNodeID == id {
+          _ = hostView.removeSubview(view)
+          rootNodeID = nil
+        } else if modalOverlayViews.remove(id) != nil {
+          _ = hostView.removeSubview(view)
+        }
+      } else {
+        if let parentID = parentMap.removeValue(forKey: id) {
+          childOrder[parentID]?.removeAll { $0 == id }
+        }
+        modalOverlayViews.remove(id)
+      }
+      disposeSubtree(id: id)
+    }
+
+    private func disposeSubtree(id: NativeNodeID) {
+      if let children = childOrder.removeValue(forKey: id) {
+        if !children.isEmpty, let container = containerHostView(for: id) {
+          container.clearSubviews()
+        }
+        for childID in children {
+          parentMap.removeValue(forKey: childID)
+          disposeSubtree(id: childID)
+        }
+      }
+      let wasPopup = activePopups[id] != nil
       dismissAnchoredPopup(nodeID: id)
-      overlayRootIDs.remove(id)
-      virtualSlotParents.removeValue(forKey: id)
+      let wasOverlay = overlayRootIDs.remove(id) != nil || wasPopup
+      modalOverlayViews.remove(id)
+      let wasVirtualSlotRoot = virtualSlotParents.removeValue(forKey: id) != nil
       hostedBridges.removeValue(forKey: id)
       hostedMounts.removeValue(forKey: id)?.dismantle()
       imageNaturalSizes.removeValue(forKey: id)
       scrollContentSizes.removeValue(forKey: id)
-      if let children = childOrder[id] {
-        for childID in children {
-          parentMap.removeValue(forKey: childID)
-        }
-      }
-      if let view = views[id] {
-        if let listener = viewListeners.removeValue(forKey: id) {
+      canvasDrawCache.removeValue(forKey: id)
+      pendingInitialCanvasDraws.remove(id)
+      recycledCanvasIDs.remove(id)
+      let kind = kinds.removeValue(forKey: id)
+      let prevProps = propsCache.removeValue(forKey: id)
+      nodeFrames.removeValue(forKey: id)
+      if let view = views.removeValue(forKey: id) {
+        let listener = viewListeners.removeValue(forKey: id)
+        if let listener {
           _ = view.removeListener(listener)
         }
         if let sv = view as? NativeAPI.ScrollView {
@@ -950,25 +1412,17 @@
         } else if let picker = view as? NativeAPI.Picker {
           picker.setSelectionChangedHandler(nil)
         }
-        if let parentID = parentMap.removeValue(forKey: id),
-          let container = containerHostView(for: parentID)
-        {
-          _ = container.removeSubview(view)
-          childOrder[parentID]?.removeAll { $0 == id }
-        } else if rootNodeID == id {
-          _ = hostView.removeSubview(view)
-          rootNodeID = nil
-        } else if modalOverlayViews.remove(id) != nil {
-          _ = hostView.removeSubview(view)
+        if !tryRecycleView(
+          view,
+          kind: kind,
+          prevProps: prevProps,
+          hadListener: listener != nil,
+          wasOverlay: wasOverlay,
+          wasVirtualSlotRoot: wasVirtualSlotRoot
+        ) {
+          view.dispose()
         }
-        view.dispose()
       }
-      views.removeValue(forKey: id)
-      kinds.removeValue(forKey: id)
-      propsCache.removeValue(forKey: id)
-      nodeFrames.removeValue(forKey: id)
-      scrollContentSizes.removeValue(forKey: id)
-      childOrder.removeValue(forKey: id)
     }
 
     private func setRootNode(id: NativeNodeID) {
@@ -1023,18 +1477,22 @@
       view: NativeAPI.View,
       kind: NativeNodeKind,
       changed: NativePropFields,
-      props: NativeNodeProps
+      props: NativeNodeProps,
+      isInitial: Bool = false
     ) {
-      if changed.contains(.visibility) {
+      if changed.contains(.visibility), (!isInitial || !props.visible) {
         view.setVisible(props.visible)
       }
-      if changed.contains(.enabled) {
+      if changed.contains(.enabled), (!isInitial || !props.enabled) {
         view.setEnabled(props.enabled)
       }
       if changed.contains(.visibility) || changed.contains(.enabled) {
-        view.setHitTestVisible(props.hitTesting && props.visible)
+        let hitVisible = props.hitTesting && props.visible
+        if !isInitial || !hitVisible {
+          view.setHitTestVisible(hitVisible)
+        }
       }
-      if changed.contains(.opacity) {
+      if changed.contains(.opacity), (!isInitial || props.opacity != 1.0) {
         view.setOpacity(props.opacity)
       }
       let isCanvas = (kind == .shape || kind == .path || kind == .gradient)
@@ -1042,22 +1500,22 @@
         if changed.contains(.background) {
           if let bg = props.background {
             view.setBackgroundColor(Self.nativeColor(bg))
-          } else {
+          } else if !isInitial {
             view.setBackgroundColor(.transparent)
           }
         }
         if changed.contains(.border) {
           if props.borderWidth > 0, let bc = props.borderColor {
             view.setBorder(Self.nativeColor(bc), width: props.borderWidth)
-          } else {
+          } else if !isInitial {
             view.setBorder(.transparent, width: 0)
           }
         }
-        if changed.contains(.cornerRadius) {
+        if changed.contains(.cornerRadius), (!isInitial || props.cornerRadius > 0) {
           view.setCornerRadius(props.cornerRadius)
         }
       }
-      if changed.contains(.clip) {
+      if changed.contains(.clip), (!isInitial || props.clipped) {
         view.setClipToBounds(props.clipped)
       }
       if changed.contains(.shadow) {
@@ -1068,45 +1526,49 @@
             offsetX: props.shadowOffsetX,
             offsetY: props.shadowOffsetY
           )
-        } else {
+        } else if !isInitial {
           view.clearShadow()
         }
       }
       if changed.contains(.layout) {
         if props.scaleX != 1 || props.scaleY != 1 || props.rotationDegrees != 0 {
           view.setTransform(props.scaleX, scaleY: props.scaleY, rotationDegrees: props.rotationDegrees)
-        } else {
+        } else if !isInitial {
           view.resetTransform()
         }
       }
       if changed.contains(.accessibility) {
-        view.setTooltip(props.tooltip.isEmpty ? nil : props.tooltip)
-        view.setAccessibilityLabel(props.accessibilityLabel.isEmpty ? nil : props.accessibilityLabel)
+        if !isInitial || !props.tooltip.isEmpty {
+          view.setTooltip(props.tooltip.isEmpty ? nil : props.tooltip)
+        }
+        if !isInitial || !props.accessibilityLabel.isEmpty {
+          view.setAccessibilityLabel(props.accessibilityLabel.isEmpty ? nil : props.accessibilityLabel)
+        }
       }
 
       switch kind {
       case .text:
         if let label = view as? NativeAPI.Label {
-          applyLabelProps(label, changed: changed, props: props)
+          applyLabelProps(label, changed: changed, props: props, isInitial: isInitial)
         }
       case .button:
         if let button = view as? NativeAPI.Button {
-          applyButtonProps(button, changed: changed, props: props)
+          applyButtonProps(button, changed: changed, props: props, isInitial: isInitial)
         }
       case .textField:
         if let tf = view as? NativeAPI.TextField {
-          applyTextFieldProps(tf, changed: changed, props: props)
+          applyTextFieldProps(tf, changed: changed, props: props, isInitial: isInitial)
         }
       case .toggle:
         if let toggle = view as? NativeAPI.Toggle {
-          if changed.contains(.controlValue) {
+          if changed.contains(.controlValue), !isInitial {
             toggle.setChecked(props.boolValue)
           }
           #if os(Windows) || os(Linux)
             if changed.contains(.foreground) || changed.contains(.background) {
               if let tint = props.foreground {
                 toggle.setBackgroundColor(Self.nativeColor(tint))
-              } else if props.background == nil {
+              } else if props.background == nil && !isInitial {
                 toggle.setBackgroundColor(.transparent)
               }
             }
@@ -1114,14 +1576,16 @@
         }
       case .checkbox:
         if let cb = view as? NativeAPI.Checkbox {
-          if changed.contains(.text) { cb.setText(props.text) }
-          if changed.contains(.controlValue) { cb.setChecked(props.boolValue) }
+          if changed.contains(.text), !isInitial { cb.setText(props.text) }
+          if changed.contains(.controlValue), !isInitial { cb.setChecked(props.boolValue) }
         }
       case .slider:
         if let slider = view as? NativeAPI.Slider, changed.contains(.controlValue) {
-          slider.setRange(props.minValue, maxValue: props.maxValue)
+          if !isInitial {
+            slider.setRange(props.minValue, maxValue: props.maxValue)
+            slider.setValue(props.doubleValue)
+          }
           if props.stepValue > 0 { slider.setStep(props.stepValue) }
-          slider.setValue(props.doubleValue)
         }
       case .picker:
         if let picker = view as? NativeAPI.Picker, changed.contains(.pickerItems) {
@@ -1131,14 +1595,18 @@
       case .progress:
         if let progress = view as? NativeAPI.ProgressBar {
           if changed.contains(.controlValue) {
-            progress.setIndeterminate(props.isIndeterminate)
-            progress.setValue(props.doubleValue)
+            if !isInitial || props.isIndeterminate {
+              progress.setIndeterminate(props.isIndeterminate)
+            }
+            if !isInitial {
+              progress.setValue(props.doubleValue)
+            }
           }
           #if os(Windows)
             if changed.contains(.foreground) || changed.contains(.background) {
               if let tint = props.foreground {
                 progress.setBackgroundColor(Self.nativeColor(tint))
-              } else if props.background == nil {
+              } else if props.background == nil && !isInitial {
                 progress.setBackgroundColor(.transparent)
               }
             }
@@ -1157,6 +1625,8 @@
           scroll.setScrolledHandler { [weak self] ox, oy in
             MainActor.assumeIsolated {
               guard let self else { return }
+              let perf = DesktopPerfLogger.shared
+              let t0 = perf?.nowNs() ?? 0
               let viewport = self.nodeFrames[id]?.size ?? .zero
               let contentSize = self.scrollContentSizes[id] ?? viewport
               self.onScrollGeometryChanged?(
@@ -1164,6 +1634,14 @@
                 CrossSwiftUIRuntime.Point(x: ox, y: oy),
                 contentSize,
                 viewport
+              )
+              perf?.record(
+                since: t0,
+                event: "wheel",
+                count: 1,
+                views: self.views.count,
+                popups: self.activePopups.count,
+                hosted: self.hostedMounts.count
               )
             }
           }
@@ -1177,7 +1655,7 @@
         }
       case .image:
         if let iv = view as? NativeAPI.ImageView, changed.contains(.image) {
-          if let img = Self.loadNativeImage(props: props) {
+          if let img = loadNativeImage(props: props) {
             let natural = img.size
             if natural.width > 0 && natural.height > 0 {
               imageNaturalSizes[id] = CrossSwiftUIRuntime.Size(
@@ -1212,7 +1690,11 @@
             || changed.contains(.foreground) || changed.contains(.border)
             || changed.contains(.cornerRadius)
         {
-          applyCanvasDrawing(canvas, kind: kind, props: props, frame: nodeFrames[id])
+          if nodeFrames[id] == nil && (isInitial || commitDepth > 0) {
+            pendingInitialCanvasDraws.insert(id)
+          } else {
+            applyCanvasDrawing(id: id, canvas, kind: kind, props: props, frame: nodeFrames[id])
+          }
         }
       case .container, .vStack, .hStack, .zStack, .spacer, .grid, .hostedView:
         break
@@ -1222,13 +1704,19 @@
     private func applyLabelProps(
       _ label: NativeAPI.Label,
       changed: NativePropFields,
-      props: NativeNodeProps
+      props: NativeNodeProps,
+      isInitial: Bool = false
     ) {
       if changed.contains(.font) {
         let font = props.font ?? .body
-        label.setFontFamily(font.family.isEmpty ? nil : font.family)
+        if !isInitial || !font.family.isEmpty {
+          label.setFontFamily(font.family.isEmpty ? nil : font.family)
+        }
         label.setFontSize(Double(font.size))
-        label.setFontWeight(CInt(font.weight.value.rounded()))
+        let weight = CInt(font.weight.value.rounded())
+        if !isInitial || weight != 400 {
+          label.setFontWeight(weight)
+        }
       }
       if changed.contains(.foreground) {
         if let fg = props.foreground {
@@ -1237,7 +1725,9 @@
           #if os(Linux)
             label.setTextColor(defaultLinuxPrimaryColor())
           #else
-            label.setTextColor(.transparent)
+            if !isInitial {
+              label.setTextColor(.transparent)
+            }
           #endif
         }
       }
@@ -1245,11 +1735,20 @@
         props.textRuns.isEmpty && !props.text.isEmpty
         && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
       if changed.contains(.text) {
-        label.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
-        label.setLineLimit(CInt(max(0, props.lineLimit ?? 0)))
-        label.setLineSpacing(props.lineSpacing)
-        label.setTracking(props.tracking)
-        if props.textRuns.isEmpty && !needsSyntheticRun {
+        if !isInitial || props.textAlignment != .leading {
+          label.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
+        }
+        let limit = CInt(max(0, props.lineLimit ?? 0))
+        if !isInitial || limit > 0 {
+          label.setLineLimit(limit)
+        }
+        if !isInitial || props.lineSpacing != 0 {
+          label.setLineSpacing(props.lineSpacing)
+        }
+        if !isInitial || props.tracking != 0 {
+          label.setTracking(props.tracking)
+        }
+        if !isInitial && props.textRuns.isEmpty && !needsSyntheticRun {
           label.clearTextRuns()
           label.setText(props.text)
         }
@@ -1316,35 +1815,47 @@
     private func applyButtonProps(
       _ button: NativeAPI.Button,
       changed: NativePropFields,
-      props: NativeNodeProps
+      props: NativeNodeProps,
+      isInitial: Bool = false
     ) {
-      if changed.contains(.text) {
+      if changed.contains(.text), !isInitial {
         button.setText(props.text)
       }
       if changed.contains(.font) {
         let font = props.font ?? .body
-        button.setFontFamily(font.family.isEmpty ? nil : font.family)
+        if !isInitial || !font.family.isEmpty {
+          button.setFontFamily(font.family.isEmpty ? nil : font.family)
+        }
         button.setFontSize(Double(font.size))
-        button.setFontWeight(CInt(font.weight.value.rounded()))
+        let weight = CInt(font.weight.value.rounded())
+        if !isInitial || weight != 400 {
+          button.setFontWeight(weight)
+        }
       }
     }
 
     private func applyTextFieldProps(
       _ tf: NativeAPI.TextField,
       changed: NativePropFields,
-      props: NativeNodeProps
+      props: NativeNodeProps,
+      isInitial: Bool = false
     ) {
-      if changed.contains(.text), tf.text != props.text {
+      if changed.contains(.text), !isInitial, tf.text != props.text {
         tf.setText(props.text)
       }
-      if changed.contains(.placeholder) {
+      if changed.contains(.placeholder), (!isInitial || !props.placeholder.isEmpty) {
         tf.setPlaceholder(props.placeholder.isEmpty ? nil : props.placeholder)
       }
       if changed.contains(.font) {
         let font = props.font ?? .body
-        tf.setFontFamily(font.family.isEmpty ? nil : font.family)
+        if !isInitial || !font.family.isEmpty {
+          tf.setFontFamily(font.family.isEmpty ? nil : font.family)
+        }
         tf.setFontSize(Double(font.size))
-        tf.setFontWeight(CInt(font.weight.value.rounded()))
+        let weight = CInt(font.weight.value.rounded())
+        if !isInitial || weight != 400 {
+          tf.setFontWeight(weight)
+        }
       }
       if changed.contains(.foreground) {
         if let fg = props.foreground {
@@ -1353,14 +1864,22 @@
           #if os(Linux)
             tf.setTextColor(defaultLinuxPrimaryColor())
           #else
-            tf.setTextColor(.transparent)
+            if !isInitial {
+              tf.setTextColor(.transparent)
+            }
           #endif
         }
       }
       if changed.contains(.textFieldFlags) {
-        tf.setSecure(props.secure)
-        tf.setMultiline(props.multiline)
-        tf.setBordered(!props.plainTextField)
+        if !isInitial || props.secure {
+          tf.setSecure(props.secure)
+        }
+        if !isInitial || props.multiline {
+          tf.setMultiline(props.multiline)
+        }
+        if !isInitial || props.plainTextField {
+          tf.setBordered(!props.plainTextField)
+        }
         if props.focusRequested {
           tf.focus()
         }
@@ -1368,60 +1887,117 @@
     }
 
     private func applyCanvasDrawing(
+      id: NativeNodeID,
       _ canvas: NativeAPI.CanvasView,
       kind: NativeNodeKind,
       props: NativeNodeProps,
       frame: CrossSwiftUIRuntime.Rect?
     ) {
-      canvas.clearDrawing()
+      pendingInitialCanvasDraws.remove(id)
+      let wasRecycled = recycledCanvasIDs.remove(id) != nil
       let w = max(0, frame?.width ?? 0)
       let h = max(0, frame?.height ?? 0)
-
-      if !props.pathCommands.isEmpty {
-        let cmds = Self.decodePathCommands(props.pathCommands)
-        canvas.setPath(cmds, evenOdd: props.pathFillRule == 0)
-      } else if w > 0 && h > 0 {
-        let rectPath = Path(
-          roundedRect: CGRect(x: 0, y: 0, width: w, height: h),
-          cornerRadius: props.cornerRadius
-        )
-        canvas.setPath(Self.decodePathCommands(rectPath.commands), evenOdd: false)
+      let fill = props.background ?? props.foreground
+      let strokeColor: CrossSwiftUIRuntime.Color? =
+        (props.borderWidth > 0) ? props.borderColor : nil
+      let strokeWidth: Double = (strokeColor != nil) ? props.borderWidth : 0
+      let next = CanvasDrawState(
+        width: w,
+        height: h,
+        pathCommands: props.pathCommands,
+        pathFillRule: props.pathFillRule,
+        cornerRadius: props.cornerRadius,
+        gradient: props.gradient,
+        fillColor: fill,
+        strokeColor: strokeColor,
+        strokeWidth: strokeWidth
+      )
+      let prev = canvasDrawCache[id]
+      if !wasRecycled && prev == next {
+        return
       }
+      canvasDrawCache[id] = next
+      let hadPriorDrawing = prev != nil || wasRecycled
 
-      if let grad = props.gradient, !grad.colors.isEmpty {
-        let stops = Self.nativeGradientStops(grad)
-        switch grad.kind {
-        case .linear:
-          canvas.setLinearGradient(
-            NativeAPI.Point(x: Double(grad.start.x) * w, y: Double(grad.start.y) * h),
-            end: NativeAPI.Point(x: Double(grad.end.x) * w, y: Double(grad.end.y) * h),
-            stops: stops
-          )
-        case .radial:
-          canvas.setRadialGradient(
-            NativeAPI.Point(x: Double(grad.start.x) * w, y: Double(grad.start.y) * h),
-            startRadius: grad.startRadius,
-            endRadius: grad.endRadius > 0 ? grad.endRadius : max(w, h) * 0.5,
-            stops: stops
-          )
-        case .angular:
-          canvas.setAngularGradient(
-            NativeAPI.Point(x: Double(grad.start.x) * w, y: Double(grad.start.y) * h),
-            startAngleDegrees: grad.startAngle,
-            endAngleDegrees: grad.endAngle,
-            stops: stops
-          )
+      let sizeChanged = prev == nil || prev?.width != w || prev?.height != h
+      let pathChanged: Bool = {
+        guard let prev else { return true }
+        if prev.pathCommands != next.pathCommands || prev.pathFillRule != next.pathFillRule {
+          return true
         }
-      } else if let fill = props.background ?? props.foreground {
-        canvas.setFillColor(Self.nativeColor(fill))
-      } else {
-        canvas.clearFill()
+        if next.pathCommands.isEmpty {
+          return sizeChanged || prev.cornerRadius != next.cornerRadius
+        }
+        return false
+      }()
+      let fillChanged: Bool = {
+        guard let prev else { return true }
+        if prev.gradient != next.gradient || prev.fillColor != next.fillColor {
+          return true
+        }
+        if next.gradient != nil && sizeChanged {
+          return true
+        }
+        return false
+      }()
+      let strokeChanged: Bool = {
+        guard let prev else { return true }
+        return prev.strokeColor != next.strokeColor || prev.strokeWidth != next.strokeWidth
+      }()
+
+      if pathChanged {
+        if !props.pathCommands.isEmpty {
+          let cmds = Self.decodePathCommands(props.pathCommands)
+          canvas.setPath(cmds, evenOdd: props.pathFillRule == 0)
+        } else if w > 0 && h > 0 {
+          let rectPath = Path(
+            roundedRect: CGRect(x: 0, y: 0, width: w, height: h),
+            cornerRadius: props.cornerRadius
+          )
+          canvas.setPath(Self.decodePathCommands(rectPath.commands), evenOdd: false)
+        } else if hadPriorDrawing {
+          canvas.setPath([], evenOdd: false)
+        }
       }
 
-      if props.borderWidth > 0, let stroke = props.borderColor {
-        canvas.setStroke(Self.nativeColor(stroke), width: props.borderWidth)
-      } else {
-        canvas.clearStroke()
+      if fillChanged {
+        if let grad = props.gradient, !grad.colors.isEmpty {
+          let stops = Self.nativeGradientStops(grad)
+          switch grad.kind {
+          case .linear:
+            canvas.setLinearGradient(
+              NativeAPI.Point(x: Double(grad.start.x) * w, y: Double(grad.start.y) * h),
+              end: NativeAPI.Point(x: Double(grad.end.x) * w, y: Double(grad.end.y) * h),
+              stops: stops
+            )
+          case .radial:
+            canvas.setRadialGradient(
+              NativeAPI.Point(x: Double(grad.start.x) * w, y: Double(grad.start.y) * h),
+              startRadius: grad.startRadius,
+              endRadius: grad.endRadius > 0 ? grad.endRadius : max(w, h) * 0.5,
+              stops: stops
+            )
+          case .angular:
+            canvas.setAngularGradient(
+              NativeAPI.Point(x: Double(grad.start.x) * w, y: Double(grad.start.y) * h),
+              startAngleDegrees: grad.startAngle,
+              endAngleDegrees: grad.endAngle,
+              stops: stops
+            )
+          }
+        } else if let fill {
+          canvas.setFillColor(Self.nativeColor(fill))
+        } else if hadPriorDrawing {
+          canvas.clearFill()
+        }
+      }
+
+      if strokeChanged {
+        if let strokeColor, strokeWidth > 0 {
+          canvas.setStroke(Self.nativeColor(strokeColor), width: strokeWidth)
+        } else if hadPriorDrawing {
+          canvas.clearStroke()
+        }
       }
       _ = kind
     }
@@ -1445,11 +2021,48 @@
         return request.label.isEmpty ? size : nil
 
       case .checkbox:
-        guard let cb = NativeAPI.Checkbox.create(request.label, isChecked: false) else { return nil }
-        defer { cb.dispose() }
-        let s = cb.intrinsicSize
-        guard s.width > 0 && s.height > 0 else { return nil }
-        return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
+        if request.label.isEmpty {
+          if let cached = intrinsicChromeCache[.checkbox] {
+            return cached
+          }
+          #if os(Windows)
+            let size = CrossSwiftUIRuntime.Size(width: 20.0, height: 24.0)
+            intrinsicChromeCache[.checkbox] = size
+            return size
+          #else
+            guard let cb = NativeAPI.Checkbox.create("", isChecked: false) else { return nil }
+            defer { cb.dispose() }
+            let s = cb.intrinsicSize
+            guard s.width > 0 && s.height > 0 else { return nil }
+            let size = CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
+            intrinsicChromeCache[.checkbox] = size
+            return size
+          #endif
+        }
+        #if os(Windows)
+          let font = request.font ?? .body
+          let opts = NativeAPI.TextMeasureOptions(
+            fontFamily: font.family.isEmpty ? nil : font.family,
+            fontSize: Double(font.size) > 0 ? Double(font.size) : 14.0,
+            fontWeight: CInt(font.weight.value.rounded()),
+            italic: font.isItalic,
+            maxWidth: 0,
+            lineLimit: 1,
+            lineSpacing: 0,
+            tracking: 0
+          )
+          let m = NativeAPI.View.measureText(request.label, options: opts)
+          return CrossSwiftUIRuntime.Size(
+            width: max(20.0, ceil(m.width) + 28.0),
+            height: max(24.0, ceil(m.height) + 4.0)
+          )
+        #else
+          guard let cb = NativeAPI.Checkbox.create(request.label, isChecked: false) else { return nil }
+          defer { cb.dispose() }
+          let s = cb.intrinsicSize
+          guard s.width > 0 && s.height > 0 else { return nil }
+          return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
+        #endif
 
       case .slider:
         if let cached = intrinsicChromeCache[.slider] {
@@ -1476,28 +2089,70 @@
         return CrossSwiftUIRuntime.Size(width: request.maxWidth ?? size.width, height: size.height)
 
       case .button where !request.isPlain:
-        guard let btn = NativeAPI.Button.create(request.label) else { return nil }
-        defer { btn.dispose() }
-        if let font = request.font {
-          btn.setFontFamily(font.family.isEmpty ? nil : font.family)
-          btn.setFontSize(Double(font.size))
-          btn.setFontWeight(CInt(font.weight.value.rounded()))
-        }
-        let s = btn.intrinsicSize
-        guard s.width > 0 && s.height > 0 else { return nil }
-        return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
+        #if os(Windows)
+          if !request.label.isEmpty {
+            let font = request.font
+            let fontSize = font.map { Double($0.size) } ?? 14.0
+            let opts = NativeAPI.TextMeasureOptions(
+              fontFamily: font.flatMap { $0.family.isEmpty ? nil : $0.family },
+              fontSize: fontSize > 0 ? fontSize : 14.0,
+              fontWeight: font.map { CInt($0.weight.value.rounded()) } ?? 400,
+              italic: font?.isItalic ?? false,
+              maxWidth: 0,
+              lineLimit: 1,
+              lineSpacing: 0,
+              tracking: 0
+            )
+            let m = NativeAPI.View.measureText(request.label, options: opts)
+            let w = m.width > 0 ? max(44.0, ceil(m.width) + 24.0) : 80.0
+            let h = m.height > 0 ? max(30.0, ceil(m.height) + 12.0) : 32.0
+            return CrossSwiftUIRuntime.Size(width: w, height: h)
+          }
+          return CrossSwiftUIRuntime.Size(width: 80.0, height: 32.0)
+        #else
+          guard let btn = NativeAPI.Button.create(request.label) else { return nil }
+          defer { btn.dispose() }
+          if let font = request.font {
+            btn.setFontFamily(font.family.isEmpty ? nil : font.family)
+            btn.setFontSize(Double(font.size))
+            btn.setFontWeight(CInt(font.weight.value.rounded()))
+          }
+          let s = btn.intrinsicSize
+          guard s.width > 0 && s.height > 0 else { return nil }
+          return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
+        #endif
 
       case .picker:
-        guard let picker = NativeAPI.Picker.create() else { return nil }
-        defer { picker.dispose() }
-        let sample = request.label.isEmpty ? request.placeholder : request.label
-        if !sample.isEmpty {
-          picker.setItems([sample])
-          picker.setSelectedIndex(0)
-        }
-        let s = picker.intrinsicSize
-        guard s.width > 0 && s.height > 0 else { return nil }
-        return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
+        #if os(Windows)
+          let sample = request.label.isEmpty ? request.placeholder : request.label
+          if !sample.isEmpty {
+            let opts = NativeAPI.TextMeasureOptions(
+              fontFamily: nil,
+              fontSize: 14.0,
+              fontWeight: 400,
+              italic: false,
+              maxWidth: 0,
+              lineLimit: 1,
+              lineSpacing: 0,
+              tracking: 0
+            )
+            let m = NativeAPI.View.measureText(sample, options: opts)
+            let w = m.width > 0 ? (ceil(m.width) + 54.0) : 100.0
+            return CrossSwiftUIRuntime.Size(width: w, height: 32.0)
+          }
+          return CrossSwiftUIRuntime.Size(width: 100.0, height: 32.0)
+        #else
+          guard let picker = NativeAPI.Picker.create() else { return nil }
+          defer { picker.dispose() }
+          let sample = request.label.isEmpty ? request.placeholder : request.label
+          if !sample.isEmpty {
+            picker.setItems([sample])
+            picker.setSelectedIndex(0)
+          }
+          let s = picker.intrinsicSize
+          guard s.width > 0 && s.height > 0 else { return nil }
+          return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
+        #endif
 
       default:
         return nil
@@ -1506,22 +2161,28 @@
 
     // MARK: - Conversion helpers
 
-    private static func loadNativeImage(props: NativeNodeProps) -> NativeAPI.Image? {
+    private func loadNativeImage(props: NativeNodeProps) -> NativeAPI.Image? {
+      let cacheKey = props.imagePath
+      if !cacheKey.isEmpty, let cached = imageCache.value(forKey: cacheKey) {
+        return cached
+      }
+      let loaded: NativeAPI.Image?
       if let data = props.imageData, !data.isEmpty {
-        return NativeAPI.Image.fromBase64(data.base64EncodedString())
-      }
-      if props.imagePath.hasPrefix("data:"),
-        let comma = props.imagePath.firstIndex(of: ",")
+        loaded = NativeAPI.Image.fromBase64(data.base64EncodedString())
+      } else if cacheKey.hasPrefix("data:"),
+        let comma = cacheKey.firstIndex(of: ",")
       {
-        let payload = String(props.imagePath[props.imagePath.index(after: comma)...])
-        if !payload.isEmpty {
-          return NativeAPI.Image.fromBase64(payload)
-        }
+        let payload = String(cacheKey[cacheKey.index(after: comma)...])
+        loaded = payload.isEmpty ? nil : NativeAPI.Image.fromBase64(payload)
+      } else if !cacheKey.isEmpty {
+        loaded = NativeAPI.Image.fromFile(cacheKey)
+      } else {
+        loaded = nil
       }
-      if !props.imagePath.isEmpty {
-        return NativeAPI.Image.fromFile(props.imagePath)
+      if let loaded, !cacheKey.isEmpty {
+        imageCache.setValue(loaded, forKey: cacheKey)
       }
-      return nil
+      return loaded
     }
 
     private static func aspectFitRect(

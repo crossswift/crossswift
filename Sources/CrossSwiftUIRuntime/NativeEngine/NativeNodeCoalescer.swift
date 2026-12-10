@@ -18,7 +18,7 @@ private struct LayerChildKey: Hashable {
 /// Bitmask summarizing side-effecting or context-sensitive descendants so
 /// coalescing and reconciliation can safely short-circuit clean subtrees in O(1).
 struct NativeSubtreeFlags: OptionSet, Hashable {
-  let rawValue: UInt8
+  let rawValue: UInt16
 
   static let hasPresentation = NativeSubtreeFlags(rawValue: 1 << 0)
   static let hasGeometry = NativeSubtreeFlags(rawValue: 1 << 1)
@@ -27,6 +27,8 @@ struct NativeSubtreeFlags: OptionSet, Hashable {
   static let hasHostedView = NativeSubtreeFlags(rawValue: 1 << 4)
   static let hasVirtualList = NativeSubtreeFlags(rawValue: 1 << 5)
   static let hasSubtreeOpacity = NativeSubtreeFlags(rawValue: 1 << 6)
+  static let metadataFinalized = NativeSubtreeFlags(rawValue: 1 << 7)
+  static let opacityNormalized = NativeSubtreeFlags(rawValue: 1 << 8)
 }
 
 /// Intermediate coalesced node ready for structural diffing against the
@@ -45,9 +47,14 @@ struct CoalescedNativeNode {
   var geometryKey: AnyHashable? = nil
   var scrollTarget: ScrollTarget? = nil
   var completeScrollTarget: (() -> Void)? = nil
+  var scrollTargetBox: ScrollTargetBox? = nil
   var coalescedToken: UInt64 = 0
   var subtreeFlags: NativeSubtreeFlags = []
   var subtreeColorSchemeOverride: ColorScheme? = nil
+  /// Source `Element.id` (for O(1) color-only animation fast path).
+  var sourceElementID: NodeID = NodeID(rawValue: 0)
+  /// True when this `.path` node was lowered from a vector `.image` (SF Symbol / SVG).
+  var isVectorImagePath: Bool = false
   /// Parent-local frame computed by ``LayoutEngine``.
   var frame: Rect? = nil
   /// Explicit content canvas size for `.scrollView` nodes.
@@ -167,7 +174,138 @@ enum NativeNodeCoalescer {
       let strokeWidth: Double
     }
 
-    private let vectorStore = TwoGenerationCache<VectorKey, ScaledVector>(generationLimit: 512)
+    private struct CachedSubtree {
+      let localXMilli: Int
+      let localYMilli: Int
+      let widthMilli: Int
+      let heightMilli: Int
+      let colorScheme: ColorScheme
+      let usesNativeMenuPicker: Bool
+      let nodes: [CoalescedNativeNode]
+
+      func matches(
+        localXMilli: Int,
+        localYMilli: Int,
+        widthMilli: Int,
+        heightMilli: Int,
+        colorScheme: ColorScheme,
+        usesNativeMenuPicker: Bool
+      ) -> Bool {
+        self.localXMilli == localXMilli
+          && self.localYMilli == localYMilli
+          && self.widthMilli == widthMilli
+          && self.heightMilli == heightMilli
+          && self.colorScheme == colorScheme
+          && self.usesNativeMenuPicker == usesNativeMenuPicker
+      }
+    }
+
+    private static let subtreeGenerationLimit = 2048
+
+    private let vectorStore: TwoGenerationCache<VectorKey, ScaledVector>
+    private let ownsVectorStore: Bool
+    private var previousSubtrees: [NodeID: CachedSubtree] = [:]
+    private var currentSubtrees: [NodeID: CachedSubtree] = [:]
+    private var nextToken: UInt64 = 1
+    var isRootSubtreeCacheActive = false
+
+    init() {
+      vectorStore = TwoGenerationCache<VectorKey, ScaledVector>(generationLimit: 512)
+      ownsVectorStore = true
+    }
+
+    init(sharingVectorCacheFrom parent: CoalesceCache) {
+      vectorStore = parent.vectorStore
+      ownsVectorStore = false
+    }
+
+    func beginRootPass() {
+      isRootSubtreeCacheActive = true
+    }
+
+    func endRootPass() {
+      isRootSubtreeCacheActive = false
+    }
+
+    func allocateToken() -> UInt64 {
+      defer { nextToken &+= 1 }
+      return nextToken
+    }
+
+    func lookupSubtree(
+      elementID: NodeID,
+      localFrame: Rect,
+      colorScheme: ColorScheme,
+      usesNativeMenuPicker: Bool
+    ) -> [CoalescedNativeNode]? {
+      guard isRootSubtreeCacheActive, elementID.rawValue != 0 else { return nil }
+      let xMilli = Int((localFrame.minX * 1000).rounded())
+      let yMilli = Int((localFrame.minY * 1000).rounded())
+      let wMilli = Int((localFrame.width * 1000).rounded())
+      let hMilli = Int((localFrame.height * 1000).rounded())
+      if let hit = currentSubtrees[elementID] {
+        guard hit.matches(
+          localXMilli: xMilli,
+          localYMilli: yMilli,
+          widthMilli: wMilli,
+          heightMilli: hMilli,
+          colorScheme: colorScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker
+        ) else {
+          return nil
+        }
+        return hit.nodes
+      }
+      guard let hit = previousSubtrees[elementID],
+        hit.matches(
+          localXMilli: xMilli,
+          localYMilli: yMilli,
+          widthMilli: wMilli,
+          heightMilli: hMilli,
+          colorScheme: colorScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker
+        )
+      else {
+        return nil
+      }
+      previousSubtrees.removeValue(forKey: elementID)
+      if currentSubtrees.count >= Self.subtreeGenerationLimit {
+        previousSubtrees = currentSubtrees
+        currentSubtrees = [:]
+      }
+      currentSubtrees[elementID] = hit
+      return hit.nodes
+    }
+
+    func storeSubtree(
+      _ nodes: [CoalescedNativeNode],
+      elementID: NodeID,
+      localFrame: Rect,
+      colorScheme: ColorScheme,
+      usesNativeMenuPicker: Bool
+    ) {
+      guard isRootSubtreeCacheActive, elementID.rawValue != 0 else { return }
+      if currentSubtrees.count >= Self.subtreeGenerationLimit && currentSubtrees[elementID] == nil {
+        previousSubtrees = currentSubtrees
+        currentSubtrees = [:]
+      }
+      previousSubtrees.removeValue(forKey: elementID)
+      currentSubtrees[elementID] = CachedSubtree(
+        localXMilli: Int((localFrame.minX * 1000).rounded()),
+        localYMilli: Int((localFrame.minY * 1000).rounded()),
+        widthMilli: Int((localFrame.width * 1000).rounded()),
+        heightMilli: Int((localFrame.height * 1000).rounded()),
+        colorScheme: colorScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        nodes: nodes
+      )
+    }
+
+    func removeSubtree(elementID: NodeID) {
+      guard elementID.rawValue != 0 else { return }
+      currentSubtrees.removeValue(forKey: elementID)
+      previousSubtrees.removeValue(forKey: elementID)
+    }
 
     func lookupVector(path: String, width: Double, height: Double, weightScale: Double) -> ScaledVector? {
       let key = VectorKey(
@@ -195,8 +333,18 @@ enum NativeNodeCoalescer {
       vectorStore.setValue(value, forKey: key)
     }
 
+    func invalidateSubtrees() {
+      previousSubtrees.removeAll(keepingCapacity: true)
+      currentSubtrees.removeAll(keepingCapacity: true)
+    }
+
     func removeAll() {
-      vectorStore.removeAll(keepingCapacity: true)
+      if ownsVectorStore {
+        vectorStore.removeAll(keepingCapacity: true)
+      }
+      previousSubtrees.removeAll(keepingCapacity: false)
+      currentSubtrees.removeAll(keepingCapacity: false)
+      isRootSubtreeCacheActive = false
     }
   }
 
@@ -214,6 +362,8 @@ enum NativeNodeCoalescer {
     usesNativeMenuPicker: Bool = true,
     cache: CoalesceCache? = nil
   ) -> CoalesceResult {
+    cache?.beginRootPass()
+    defer { cache?.endRootPass() }
     var hoistedOverlays: [CoalescedNativeNode] = []
     var root = coalesceEngineRootNode(
       element,
@@ -242,6 +392,15 @@ enum NativeNodeCoalescer {
     usesNativeMenuPicker: Bool = true,
     cache: CoalesceCache? = nil
   ) -> CoalescedNativeNode {
+    let startedCachePass = cache != nil && !cache!.isRootSubtreeCacheActive
+    if startedCachePass {
+      cache?.beginRootPass()
+    }
+    defer {
+      if startedCachePass {
+        cache?.endRootPass()
+      }
+    }
     var hoistedOverlays: [CoalescedNativeNode] = []
     let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
     let slotFrame = Rect(origin: .zero, size: slotSize)
@@ -255,6 +414,7 @@ enum NativeNodeCoalescer {
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
         cache: cache,
+        ancestorReusesLayout: element.reusesLayout && !element.hasLayoutAnimation && !element.hasPresentation,
         hoistedOverlays: &hoistedOverlays,
         into: &children
       )
@@ -324,8 +484,12 @@ enum NativeNodeCoalescer {
     _ node: inout CoalescedNativeNode,
     ancestorOpacity: Double = 1.0
   ) -> Bool {
-    if ancestorOpacity >= 0.9999 && !node.subtreeFlags.contains(.hasSubtreeOpacity) {
-      return false
+    if ancestorOpacity >= 0.9999 {
+      if node.subtreeFlags.contains(.opacityNormalized)
+        || !node.subtreeFlags.contains(.hasSubtreeOpacity)
+      {
+        return false
+      }
     }
     let cumulative = max(0.0, min(1.0, node.props.opacity))
     let local: Double = ancestorOpacity > 1e-6
@@ -345,6 +509,9 @@ enum NativeNodeCoalescer {
         }
       }
     }
+    if ancestorOpacity >= 0.9999 {
+      node.subtreeFlags.insert(.opacityNormalized)
+    }
     if mutated {
       node.coalescedToken = 0
     }
@@ -352,6 +519,7 @@ enum NativeNodeCoalescer {
   }
 
   private static func finalizeSubtreeMetadata(_ node: inout CoalescedNativeNode) {
+    if node.coalescedToken != 0 || node.subtreeFlags.contains(.metadataFinalized) { return }
     var flags = node.subtreeFlags
     if node.anchorToken != nil || node.popupAnchorToken != nil {
       flags.insert(.hasAnchorToken)
@@ -371,11 +539,14 @@ enum NativeNodeCoalescer {
     var scheme = node.props.colorSchemeOverride
     for i in node.children.indices {
       finalizeSubtreeMetadata(&node.children[i])
-      flags.formUnion(node.children[i].subtreeFlags)
+      flags.formUnion(
+        node.children[i].subtreeFlags.subtracting([.metadataFinalized, .opacityNormalized])
+      )
       if scheme == nil, let childScheme = node.children[i].subtreeColorSchemeOverride {
         scheme = childScheme
       }
     }
+    flags.insert(.metadataFinalized)
     node.subtreeFlags = flags
     node.subtreeColorSchemeOverride = scheme
   }
@@ -561,6 +732,7 @@ enum NativeNodeCoalescer {
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
         cache: cache,
+        ancestorReusesLayout: element.reusesLayout && !element.hasLayoutAnimation && !element.hasPresentation,
         hoistedOverlays: &hoistedOverlays,
         into: &children
       )
@@ -581,6 +753,7 @@ enum NativeNodeCoalescer {
         children: children,
         handlers: handlers,
         virtualListSource: nil,
+        sourceElementID: element.id,
         frame: frame
       )
     }
@@ -631,6 +804,7 @@ enum NativeNodeCoalescer {
     colorScheme: ColorScheme,
     usesNativeMenuPicker: Bool,
     cache: CoalesceCache?,
+    ancestorReusesLayout: Bool = false,
     hoistedOverlays: inout [CoalescedNativeNode],
     into result: inout [CoalescedNativeNode]
   ) {
@@ -648,6 +822,7 @@ enum NativeNodeCoalescer {
           colorScheme: colorScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
           cache: cache,
+          ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
           into: &result
         )
@@ -690,6 +865,7 @@ enum NativeNodeCoalescer {
           colorScheme: colorScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
           cache: cache,
+          ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
           into: &emitted
         )
@@ -732,6 +908,7 @@ enum NativeNodeCoalescer {
         colorScheme: colorScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
         cache: cache,
+        ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
         into: &result
       )
@@ -745,6 +922,95 @@ enum NativeNodeCoalescer {
     colorScheme: ColorScheme,
     usesNativeMenuPicker: Bool,
     cache: CoalesceCache?,
+    ancestorReusesLayout: Bool = false,
+    hoistedOverlays: inout [CoalescedNativeNode],
+    into result: inout [CoalescedNativeNode]
+  ) {
+    let effectiveReusesLayout = ancestorReusesLayout || element.reusesLayout
+    let canCache =
+      cache != nil && cache!.isRootSubtreeCacheActive
+      && element.id.rawValue != 0
+      && !element.hasPresentation
+      && !element.hasLayoutAnimation
+      && element.props.opacity >= 0.9999
+      && !(element.kind == .presentation && element.children.count > 1)
+      && element.kind != .virtualList
+      && element.kind != .hostedView
+      && element.scrollTarget == nil
+    let localRect = localFrame(element.frame, relativeTo: parentOrigin)
+    if canCache, effectiveReusesLayout,
+      let cachedNodes = cache!.lookupSubtree(
+        elementID: element.id,
+        localFrame: localRect,
+        colorScheme: colorScheme,
+        usesNativeMenuPicker: usesNativeMenuPicker
+      )
+    {
+      result.append(contentsOf: cachedNodes)
+      return
+    }
+    let startCount = result.count
+    let overlaysBefore = hoistedOverlays.count
+    let childAncestorReusesLayout =
+      effectiveReusesLayout && !element.hasLayoutAnimation && !element.hasPresentation
+    emitEngineElementUncached(
+      element,
+      parentOrigin: parentOrigin,
+      viewportSize: viewportSize,
+      colorScheme: colorScheme,
+      usesNativeMenuPicker: usesNativeMenuPicker,
+      cache: cache,
+      ancestorReusesLayout: childAncestorReusesLayout,
+      hoistedOverlays: &hoistedOverlays,
+      into: &result
+    )
+    if canCache, hoistedOverlays.count == overlaysBefore, result.count > startCount {
+      var eligible = true
+      for i in startCount..<result.count {
+        finalizeSubtreeMetadata(&result[i])
+        if !result[i].subtreeFlags.isDisjoint(with: [
+          .hasPresentation, .hasVirtualList,
+          .hasAnchorToken, .hasScrollTarget, .hasHostedView,
+        ]) {
+          eligible = false
+        }
+      }
+      if eligible {
+        for i in startCount..<result.count {
+          // `element.props.opacity >= 0.9999` guarantees ancestor opacity is 1.0,
+          // so nested `.opacity(< 1)` descendants can be normalized once before caching.
+          if result[i].subtreeFlags.contains(.hasSubtreeOpacity)
+            && !result[i].subtreeFlags.contains(.opacityNormalized)
+          {
+            _ = normalizeRelativeOpacity(&result[i], ancestorOpacity: 1.0)
+          }
+          if result[i].coalescedToken == 0 {
+            result[i].coalescedToken = cache!.allocateToken()
+          }
+        }
+        cache!.storeSubtree(
+          Array(result[startCount..<result.count]),
+          elementID: element.id,
+          localFrame: localRect,
+          colorScheme: colorScheme,
+          usesNativeMenuPicker: usesNativeMenuPicker
+        )
+      } else {
+        cache!.removeSubtree(elementID: element.id)
+      }
+    } else if let cache, cache.isRootSubtreeCacheActive, element.id.rawValue != 0 {
+      cache.removeSubtree(elementID: element.id)
+    }
+  }
+
+  private static func emitEngineElementUncached(
+    _ element: Element,
+    parentOrigin: Point,
+    viewportSize: Size,
+    colorScheme: ColorScheme,
+    usesNativeMenuPicker: Bool,
+    cache: CoalesceCache?,
+    ancestorReusesLayout: Bool = false,
     hoistedOverlays: inout [CoalescedNativeNode],
     into result: inout [CoalescedNativeNode]
   ) {
@@ -782,12 +1048,16 @@ enum NativeNodeCoalescer {
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
         cache: cache,
+        ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
         into: &result
       )
       if element.children.count >= 2 && !isModal {
         if result.count == beforeAnchorCount + 1 {
           result[beforeAnchorCount].anchorToken = overlayKey
+          result[beforeAnchorCount].coalescedToken = 0
+          result[beforeAnchorCount].subtreeFlags.remove(.metadataFinalized)
+          result[beforeAnchorCount].subtreeFlags.insert(.hasAnchorToken)
         } else if result.count > beforeAnchorCount + 1 {
           var wrappedChildren: [CoalescedNativeNode] = []
           emitEngineElement(
@@ -974,6 +1244,7 @@ enum NativeNodeCoalescer {
             children: [],
             handlers: handlers,
             virtualListSource: nil,
+            sourceElementID: element.id,
             frame: frame
           )
         )
@@ -993,6 +1264,7 @@ enum NativeNodeCoalescer {
           colorScheme: effectiveScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
           cache: cache,
+          ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
           into: &result
         )
@@ -1022,6 +1294,7 @@ enum NativeNodeCoalescer {
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
         cache: cache,
+        ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
         into: &children
       )
@@ -1041,6 +1314,7 @@ enum NativeNodeCoalescer {
         })
       {
         children[scrollIdx].props.alphaMaskGradient = maskGrad
+        children[scrollIdx].coalescedToken = 0
       }
       applyHandlerFlags(handlers, onto: &props)
       result.append(
@@ -1052,6 +1326,7 @@ enum NativeNodeCoalescer {
           children: children,
           handlers: handlers,
           virtualListSource: nil,
+          sourceElementID: element.id,
           frame: frame
         )
       )
@@ -1092,6 +1367,7 @@ enum NativeNodeCoalescer {
           colorScheme: effectiveScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
           cache: cache,
+          ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
           into: &contentNodes
         )
@@ -1179,6 +1455,8 @@ enum NativeNodeCoalescer {
           virtualListSource: nil,
           scrollTarget: element.scrollTarget,
           completeScrollTarget: element.completeScrollTarget,
+          scrollTargetBox: element.props.scrollTargetBox,
+          sourceElementID: element.id,
           frame: frame,
           scrollContentSize: contentSize
         )
@@ -1223,6 +1501,7 @@ enum NativeNodeCoalescer {
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
         cache: cache,
+        ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
         into: &children
       )
@@ -1245,14 +1524,16 @@ enum NativeNodeCoalescer {
           children: children,
           handlers: handlers,
           virtualListSource: nil,
+          sourceElementID: element.id,
           frame: frame
         )
       )
       return
     }
 
-    // Lower SF Symbols (`sf://...`) and vector `.svg` images directly into crisp `.path` nodes.
-    if element.kind == .image, !element.props.imagePath.isEmpty,
+    // Lower SF Symbols (`sf://...`) and vector `.svg` / `.pdf` images directly into crisp `.path` nodes.
+    if element.kind == .image, element.props.imageData == nil, !element.props.imagePath.isEmpty,
+      Self.isVectorImagePath(element.props.imagePath),
       let vec = VectorImage.load(element.props.imagePath), !vec.layers.isEmpty
     {
       let frame = localFrame(element.frame, relativeTo: parentOrigin)
@@ -1345,6 +1626,8 @@ enum NativeNodeCoalescer {
           children: [],
           handlers: handlers,
           virtualListSource: nil,
+          sourceElementID: element.id,
+          isVectorImagePath: true,
           frame: frame
         )
       )
@@ -1378,6 +1661,7 @@ enum NativeNodeCoalescer {
             children: [],
             handlers: handlers,
             virtualListSource: nil,
+            sourceElementID: element.id,
             frame: frame
           )
         )
@@ -1407,9 +1691,16 @@ enum NativeNodeCoalescer {
         handlers: handlers,
         virtualListSource: nil,
         hostedAdapter: kind == .hostedView ? element.hostedViewAdapter : nil,
+        sourceElementID: element.id,
         frame: frame
       )
     )
+  }
+
+  private static func isVectorImagePath(_ path: String) -> Bool {
+    if path.hasPrefix("sf://") { return true }
+    let lower = path.lowercased()
+    return lower.hasSuffix(".svg") || lower.hasSuffix(".pdf")
   }
 
   private static func pathCommandBounds(_ commands: [Double]) -> CGRect? {
@@ -1516,6 +1807,7 @@ enum NativeNodeCoalescer {
     p.scrollContentInsets = ep.scrollContentInsets
 
     p.imagePath = ep.imagePath
+    p.imageData = ep.imageData
     p.aspectFit = ep.aspectFit
     p.gradient = ep.gradient
     if kind == .path {

@@ -309,7 +309,6 @@ public struct NativeNodeProps: Equatable {
       || virtualListSpacing != other.virtualListSpacing
       || virtualListGridLanes != other.virtualListGridLanes
       || virtualListGridMinItemExtent != other.virtualListGridMinItemExtent
-      || virtualListRevision != other.virtualListRevision
     {
       mask.insert(.virtualList)
     }
@@ -409,6 +408,11 @@ public protocol NativeNodeBackend: AnyObject {
   func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double)
   /// Requests a host frame timer callback for active animations; returns `true` if scheduled.
   func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool
+  /// Begins a batched commit transaction covering mutations, frame updates,
+  /// scroll content sizes, and virtual slot extent updates.
+  func beginCommit()
+  /// Ends a commit transaction started by ``beginCommit()``.
+  func endCommit()
 }
 
 extension NativeNodeBackend {
@@ -462,6 +466,8 @@ extension NativeNodeBackend {
   public func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) {}
   public func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double) {}
   public func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool { false }
+  public func beginCommit() {}
+  public func endCommit() {}
 }
 
 /// Headless retained-native backend for deterministic tests on all platforms.
@@ -483,6 +489,8 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public private(set) var virtualSlotExtentUpdates: [(NativeNodeID, UInt64, Double)] = []
   public private(set) var hostedSyncs: [NativeNodeID: AnyObject] = [:]
   public private(set) var hostedSyncHistory: [(NativeNodeID, AnyObject?)] = []
+  public private(set) var beginCommitCount = 0
+  public private(set) var endCommitCount = 0
 
   public var onTap: ((NativeNodeID) -> Void)?
   public var onLinkTap: ((NativeNodeID, Int) -> Void)?
@@ -511,6 +519,16 @@ public final class FakeNativeBackend: NativeNodeBackend {
     scrollContentSizeUpdates.removeAll()
     virtualSlotExtentUpdates.removeAll()
     hostedSyncHistory.removeAll()
+    beginCommitCount = 0
+    endCommitCount = 0
+  }
+
+  public func beginCommit() {
+    beginCommitCount += 1
+  }
+
+  public func endCommit() {
+    endCommitCount += 1
   }
 
   public func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) {

@@ -38,11 +38,14 @@ final class EvaluationGraph {
     var previousReads = Set<StateKey>()
     var state = Set<StateKey>()
     var lifecycle = Set<StateKey>()
+    var subtreeHasStateOrLifecycle = false
     /// Dedicated child evaluation scope for `.geometry` nodes (`GeometryReader`).
     var geometryChild: Node?
     var geometryInputRevision = -1
     var geometryRect: CGRect?
     var geometryNamedOrigins: [AnyHashable: CGPoint]?
+    var geometrySafeAreaInsets: EdgeInsets?
+    var geometryDependsOnPosition = false
     lazy var reference = WeakNode(self)
     init(type: ObjectIdentifier, path: ViewPath, parent: Node?, graph: EvaluationGraph) {
       self.type = type
@@ -58,11 +61,17 @@ final class EvaluationGraph {
       for key in reads {
         graph?.removeReader(id, of: key)
       }
+      for key in state {
+        graph?.removeStateOwner(id, of: key)
+      }
     }
     func retain() {
+      guard subtreeHasStateOrLifecycle else { return }
       if !state.isEmpty { StateRegistry.shared.retain(state) }
       if !lifecycle.isEmpty { LifecycleRegistry.shared.retain(lifecycle) }
-      for child in children { child.retain() }
+      for child in children where child.subtreeHasStateOrLifecycle {
+        child.retain()
+      }
     }
   }
   private final class WeakNode {
@@ -86,7 +95,9 @@ final class EvaluationGraph {
   private var imagePaths: [ImageAssetKey: String] = [:]
   private var trackingObservation = false
   private var globalInvalidationEpoch = 0
+  private var rootForced = false
   private var readers: [StateKey: [Int: WeakNode]] = [:]
+  private var stateOwners: [StateKey: (id: Int, ref: WeakNode)] = [:]
   private var nodesByID: [Int: WeakNode] = [:]
 
   private func removeReader(_ id: Int, of key: StateKey) {
@@ -94,16 +105,25 @@ final class EvaluationGraph {
     if readers[key]?.isEmpty == true { readers.removeValue(forKey: key) }
   }
 
+  private func removeStateOwner(_ id: Int, of key: StateKey) {
+    if let entry = stateOwners[key], entry.id == id || entry.ref.value == nil {
+      stateOwners.removeValue(forKey: key)
+    }
+  }
+
   func reset() {
     root = nil
     current = nil
+    rootForced = false
     readers.removeAll()
+    stateOwners.removeAll()
     nodesByID.removeAll()
     globalInvalidationEpoch += 1
   }
 
   func invalidateAll() {
     globalInvalidationEpoch += 1
+    rootForced = false
     root?.dirty = true
     root?.descendantDirty = true
     for entry in nodesByID.values {
@@ -111,6 +131,18 @@ final class EvaluationGraph {
         geo.dirty = true
         geo.descendantDirty = true
       }
+    }
+  }
+
+  /// Forces the root node to re-check its inputs on the next evaluation without
+  /// incrementing `globalInvalidationEpoch`, so unchanged `Equatable` views
+  /// (including an `Equatable` root or descendants during `VirtualList` slot
+  /// rebinds) skip re-evaluation while changed inputs still flow downward.
+  func markRootDirty() {
+    rootForced = true
+    if let geo = root?.geometryChild {
+      geo.dirty = true
+      geo.descendantDirty = true
     }
   }
 
@@ -145,15 +177,21 @@ final class EvaluationGraph {
   }
 
   func invalidate(_ key: StateKey) {
-    // Layout-built content can read state outside this graph.
-    guard let entries = readers[key], entries.values.contains(where: { $0.value != nil }) else {
-      invalidateAll()
+    if let entries = readers[key] {
+      var invalidated = false
+      for entry in entries.values {
+        guard let node = entry.value else { continue }
+        markNodeDirty(node)
+        invalidated = true
+      }
+      if invalidated { return }
+    }
+    if let owner = stateOwners[key]?.ref.value {
+      markNodeDirty(owner)
       return
     }
-    for entry in entries.values {
-      guard let node = entry.value else { continue }
-      markNodeDirty(node)
-    }
+    // External/published state with no tracked reader or owner conservatively invalidates all.
+    invalidateAll()
   }
   func read(_ key: StateKey) {
     guard let current, current.reads.insert(key).inserted,
@@ -161,7 +199,11 @@ final class EvaluationGraph {
     else { return }
     readers[key, default: [:]][current.id] = current.reference
   }
-  func installState(_ key: StateKey) { current?.state.insert(key) }
+  func installState(_ key: StateKey) {
+    guard let current else { return }
+    current.state.insert(key)
+    stateOwners[key] = (current.id, current.reference)
+  }
   func installLifecycle(_ key: StateKey) { current?.lifecycle.insert(key) }
   func recordScrollViewportRead() {
     var item = current
@@ -182,7 +224,9 @@ final class EvaluationGraph {
   /// A primitive's stored content is unchanged by its own internal state (for
   /// example a ScrollView offset). An ancestor supplying new input still wins.
   func withStoredContent(_ body: () -> Element) -> Element {
-    guard let current, !current.inputChanged else { return body() }
+    guard let current, !current.inputChanged,
+      current.lastGlobalInvalidationEpoch == globalInvalidationEpoch
+    else { return body() }
     let previous = current.forceChildren
     current.forceChildren = false
     defer { current.forceChildren = previous }
@@ -202,7 +246,9 @@ final class EvaluationGraph {
     let env = EnvironmentValues.current
     let envUnchanged = owner.lastModifierContentEnvironment.map { $0.isEquivalent(to: env) } ?? false
     owner.lastModifierContentEnvironment = env
-    guard !owner.inputChanged && envUnchanged else { return body() }
+    guard !owner.inputChanged && envUnchanged
+      && owner.lastGlobalInvalidationEpoch == globalInvalidationEpoch
+    else { return body() }
     let previous = current.forceChildren
     current.forceChildren = false
     defer { current.forceChildren = previous }
@@ -284,7 +330,14 @@ final class EvaluationGraph {
     let decoratorChanged =
       node.readsVirtualRowDecorator
       && (node.lastVirtualRowDecorator !== EnvironmentValues.current.nativeVirtualRowDecorator)
-    var forced = parent?.forceChildren ?? false
+    let rootWasForced: Bool
+    if parent == nil {
+      rootWasForced = rootForced
+      rootForced = false
+    } else {
+      rootWasForced = false
+    }
+    var forced = parent?.forceChildren ?? rootWasForced
     if forced, !viewportChanged, !decoratorChanged, let eqView = equatableView, !node.dirty, node.result != nil,
       node.lastGlobalInvalidationEpoch == globalInvalidationEpoch,
       let prevEnv = node.lastEnvironment,
@@ -339,6 +392,9 @@ final class EvaluationGraph {
       node.lastEquatableView = nil
       node.lastEnvironment = nil
     }
+    node.subtreeHasStateOrLifecycle =
+      !node.state.isEmpty || !node.lifecycle.isEmpty
+      || node.children.contains(where: \.subtreeHasStateOrLifecycle)
     node.lastGlobalInvalidationEpoch = globalInvalidationEpoch
     node.dirty = false
     node.descendantDirty = false
@@ -387,14 +443,23 @@ final class EvaluationGraph {
     guard ownerID != 0, let owner = nodesByID[ownerID]?.value else {
       return body()
     }
+    let currentSafeArea = GeometrySnapshot.active?.safeAreaInsets ?? .zero
     let scopeRoot: Node
     let needsFullRebuild: Bool
     if let existing = owner.geometryChild {
       scopeRoot = existing
+      let geometryChanged: Bool
+      if owner.geometryDependsOnPosition {
+        geometryChanged =
+          owner.geometryRect != rect
+          || owner.geometryNamedOrigins != namedOrigins
+      } else {
+        geometryChanged = owner.geometryRect?.size != rect.size
+      }
       needsFullRebuild =
         owner.geometryInputRevision != owner.inputRevision
-        || owner.geometryRect != rect
-        || owner.geometryNamedOrigins != namedOrigins
+        || geometryChanged
+        || owner.geometrySafeAreaInsets != currentSafeArea
         || scopeRoot.dirty
     } else {
       scopeRoot = Node(
@@ -410,6 +475,9 @@ final class EvaluationGraph {
     let viewportChanged =
       scopeRoot.readsScrollViewport && scopeRoot.lastScrollViewport != currentViewport
     if !needsFullRebuild && !scopeRoot.descendantDirty && !viewportChanged, let cached = scopeRoot.result {
+      if owner.geometryDependsOnPosition {
+        GeometrySnapshot.active?.dependsOnPosition = true
+      }
       scopeRoot.retain()
       return cached
     }
@@ -421,11 +489,18 @@ final class EvaluationGraph {
       current = previousCurrent
       Self.active = previousActive
     }
+    swap(&scopeRoot.reads, &scopeRoot.previousReads)
+    scopeRoot.reads.removeAll(keepingCapacity: true)
+    scopeRoot.state.removeAll(keepingCapacity: true)
+    scopeRoot.lifecycle.removeAll(keepingCapacity: true)
     scopeRoot.forceChildren = needsFullRebuild
     scopeRoot.inputChanged = needsFullRebuild
     scopeRoot.hadOutOfOrderChild = false
     scopeRoot.cursor = 0
     let result = body()
+    for key in scopeRoot.previousReads where !scopeRoot.reads.contains(key) {
+      removeReader(scopeRoot.id, of: key)
+    }
     if scopeRoot.cursor < scopeRoot.children.count {
       scopeRoot.children.removeLast(scopeRoot.children.count - scopeRoot.cursor)
     }
@@ -437,11 +512,21 @@ final class EvaluationGraph {
       }
       scopeRoot.childrenByPath = map
     }
+    let readPosition = GeometrySnapshot.active?.dependsOnPosition ?? false
+    owner.geometryDependsOnPosition =
+      needsFullRebuild ? readPosition : (owner.geometryDependsOnPosition || readPosition)
+    if owner.geometryDependsOnPosition {
+      GeometrySnapshot.active?.dependsOnPosition = true
+    }
     owner.geometryInputRevision = owner.inputRevision
     owner.geometryRect = rect
-    owner.geometryNamedOrigins = namedOrigins
+    owner.geometryNamedOrigins = owner.geometryDependsOnPosition ? namedOrigins : nil
+    owner.geometrySafeAreaInsets = currentSafeArea
     scopeRoot.result = result
-    scopeRoot.lastScrollViewport = currentViewport
+    scopeRoot.lastScrollViewport = scopeRoot.readsScrollViewport ? currentViewport : nil
+    scopeRoot.subtreeHasStateOrLifecycle =
+      !scopeRoot.state.isEmpty || !scopeRoot.lifecycle.isEmpty
+      || scopeRoot.children.contains(where: \.subtreeHasStateOrLifecycle)
     scopeRoot.dirty = false
     scopeRoot.descendantDirty = false
     return result

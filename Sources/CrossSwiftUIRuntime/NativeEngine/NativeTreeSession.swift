@@ -19,11 +19,14 @@ final class NativeTreeSession {
     var geometryKey: AnyHashable?
     var coalescedToken: UInt64
     var containsVirtualList: Bool
+    var sourceElementID: NodeID
+    var isVectorImagePath: Bool
     var parentID: NativeNodeID? = nil
     var frame: Rect = .zero
     var hasCommittedFrame: Bool = false
     var scrollContentSize: Size? = nil
     var scrollOffset: Point = .zero
+    var scrollTargetBox: ScrollTargetBox? = nil
 
     init(
       id: NativeNodeID,
@@ -35,7 +38,9 @@ final class NativeTreeSession {
       hostedAdapter: AnyObject? = nil,
       geometryKey: AnyHashable? = nil,
       coalescedToken: UInt64 = 0,
-      containsVirtualList: Bool = false
+      containsVirtualList: Bool = false,
+      sourceElementID: NodeID = NodeID(rawValue: 0),
+      isVectorImagePath: Bool = false
     ) {
       self.id = id
       self.kind = kind
@@ -47,6 +52,8 @@ final class NativeTreeSession {
       self.geometryKey = geometryKey
       self.coalescedToken = coalescedToken
       self.containsVirtualList = containsVirtualList
+      self.sourceElementID = sourceElementID
+      self.isVectorImagePath = isVectorImagePath
     }
   }
 
@@ -58,22 +65,48 @@ final class NativeTreeSession {
     var boundRowIndex: Int?
     var boundItemID: AnyHashable?
     var lastExtent: Double?
+    var lastBoundSourceRevision: UInt64 = 0
+    var lastBoundListSize: Size = .zero
+    var lastBoundSlotSize: Size = .zero
+    var lastBoundSlotConstraint: Double?
+    var lastBoundUsesNativeMenuPicker: Bool = true
+    var previousNormalized: Element?
+    var previousLaidOut: Element?
+    var previousResolvedScheme: ColorScheme?
+    var elementIDAllocator = NodeIDAllocator()
+    var layoutEngine: LayoutEngine?
+    var coalesceCache: NativeNodeCoalescer.CoalesceCache?
     let evaluationGraph = EvaluationGraph()
 
     init(listID: NativeNodeID, slotID: UInt64) {
       self.listID = listID
       self.slotID = slotID
     }
+
+    func resetRenderState() {
+      lastBoundSlotSize = .zero
+      lastBoundSlotConstraint = nil
+      lastBoundUsesNativeMenuPicker = true
+      previousNormalized = nil
+      previousLaidOut = nil
+      previousResolvedScheme = nil
+      elementIDAllocator = NodeIDAllocator()
+      layoutEngine = nil
+      coalesceCache?.invalidateSubtrees()
+    }
   }
 
   private var nextID: UInt32 = 1
   private var nodes: [NativeNodeID: MountedNode] = [:]
+  private var nativeIDByElementID: [NodeID: NativeNodeID] = [:]
   private var virtualSlots: [NativeNodeID: [UInt64: VirtualRowSlot]] = [:]
+  private var sortedBoundSlotsCache: [NativeNodeID: [VirtualRowSlot]] = [:]
   private var slotOwnerByRootID: [NativeNodeID: (listID: NativeNodeID, slotID: UInt64)] = [:]
   private(set) var rootID: NativeNodeID?
   private(set) var overlayIDs: [NativeNodeID] = []
   private var anchorNodeIDs: [AnyHashable: NativeNodeID] = [:]
   private var pendingScrollTargets: [(scrollNodeID: NativeNodeID, target: ScrollTarget, complete: (() -> Void)?)] = []
+  private var scrollTargetBoxes: [NativeNodeID: ScrollTargetBox] = [:]
   private struct LayoutScrollGeometrySignature: Equatable {
     let contentSize: Size
     let containerSize: Size
@@ -83,6 +116,8 @@ final class NativeTreeSession {
 
   /// Called when an `@Observable` read inside an active virtual row slot mutates.
   var onSlotInvalidated: ((NativeNodeID, UInt64) -> Void)?
+  /// Called when a `ScrollViewProxy.scrollTo(...)` writes into a mounted `ScrollTargetBox`.
+  var onScrollTargetRequested: (() -> Void)?
   /// Shared coalesce / scaled-vector cache wired by `NativeRenderer`.
   weak var coalesceCache: NativeNodeCoalescer.CoalesceCache?
   /// Pending hosted-view updates flushed right after backend mutations commit.
@@ -210,17 +245,83 @@ final class NativeTreeSession {
   func reset() {
     for slots in virtualSlots.values {
       for slot in slots.values {
+        slot.resetRenderState()
         slot.evaluationGraph.reset()
         StateRegistry.shared.removeObserver(slot.slotRootPath)
       }
     }
     virtualSlots.removeAll()
+    sortedBoundSlotsCache.removeAll()
     slotOwnerByRootID.removeAll()
     nodes.removeAll()
+    nativeIDByElementID.removeAll()
     rootID = nil
     overlayIDs.removeAll()
     anchorNodeIDs.removeAll()
     pendingScrollTargets.removeAll()
+    for box in scrollTargetBoxes.values {
+      box.onRequest = nil
+    }
+    scrollTargetBoxes.removeAll()
+  }
+
+  private func registerScrollTargetBox(_ box: ScrollTargetBox?, for scrollNodeID: NativeNodeID) {
+    let prev = scrollTargetBoxes[scrollNodeID]
+    if prev === box {
+      if let box, box.onRequest == nil {
+        box.onRequest = { [weak self] in
+          self?.onScrollTargetRequested?()
+        }
+      }
+      return
+    }
+    if let prev {
+      scrollTargetBoxes.removeValue(forKey: scrollNodeID)
+      if !scrollTargetBoxes.values.contains(where: { $0 === prev }) {
+        prev.onRequest = nil
+      }
+    }
+    if let box {
+      scrollTargetBoxes[scrollNodeID] = box
+      box.onRequest = { [weak self] in
+        self?.onScrollTargetRequested?()
+      }
+    }
+  }
+
+  private func unregisterScrollTargetBox(for scrollNodeID: NativeNodeID) {
+    if let removed = scrollTargetBoxes.removeValue(forKey: scrollNodeID) {
+      if !scrollTargetBoxes.values.contains(where: { $0 === removed }) {
+        removed.onRequest = nil
+      }
+    }
+  }
+
+  func drainPendingScrollTargets(into mutations: inout [NativeMutation]) {
+    let scrollTargets = pendingScrollTargets
+    pendingScrollTargets.removeAll(keepingCapacity: true)
+    for req in scrollTargets {
+      if let (listID, rowIdx) = findVirtualListItem(under: req.scrollNodeID, targetID: req.target.id) {
+        mutations.append(.scrollToItem(listID: listID, index: rowIdx))
+      }
+      req.complete?()
+    }
+    guard !scrollTargetBoxes.isEmpty else { return }
+    var unmatchedBoxes: [ObjectIdentifier: ScrollTargetBox] = [:]
+    for (scrollNodeID, box) in scrollTargetBoxes {
+      guard let target = box.pending else { continue }
+      let boxID = ObjectIdentifier(box)
+      if let (listID, rowIdx) = findVirtualListItem(under: scrollNodeID, targetID: target.id) {
+        mutations.append(.scrollToItem(listID: listID, index: rowIdx))
+        _ = box.takePending()
+        unmatchedBoxes.removeValue(forKey: boxID)
+      } else {
+        unmatchedBoxes[boxID] = box
+      }
+    }
+    for box in unmatchedBoxes.values {
+      _ = box.takePending()
+    }
   }
 
   private static func framesDiffer(_ a: Rect, _ b: Rect) -> Bool {
@@ -327,14 +428,7 @@ final class NativeTreeSession {
     }
 
     // Process programmatic `ScrollViewReader.scrollTo(...)` requests.
-    let scrollTargets = pendingScrollTargets
-    pendingScrollTargets.removeAll(keepingCapacity: true)
-    for req in scrollTargets {
-      if let (listID, rowIdx) = findVirtualListItem(under: req.scrollNodeID, targetID: req.target.id) {
-        mutations.append(.scrollToItem(listID: listID, index: rowIdx))
-      }
-      req.complete?()
-    }
+    drainPendingScrollTargets(into: &mutations)
   }
 
   private func resolvePopupAnchors(_ node: CoalescedNativeNode) -> CoalescedNativeNode {
@@ -396,7 +490,8 @@ final class NativeTreeSession {
     scrollContentSizes: inout [(NativeNodeID, Size)],
     slotExtentUpdates: inout [(NativeNodeID, UInt64, Double)],
     engineLayout: LayoutEngine,
-    stats: inout NativeRenderStats
+    stats: inout NativeRenderStats,
+    invalidateEvaluationGraph: Bool = true
   ) -> NativeNodeID? {
     guard let listNode = nodes[listID],
       listNode.kind == .virtualList,
@@ -417,7 +512,8 @@ final class NativeTreeSession {
       }
       StateRegistry.shared.observe(
         slot.slotRootPath,
-        change: { [weak self, listID, slotID] in
+        change: { [weak self, listID, slotID, weak slot] in
+          slot?.evaluationGraph.invalidateAll()
           self?.onSlotInvalidated?(listID, slotID)
         },
         stateChange: { [weak self, listID, slotID, weak slot] key in
@@ -426,6 +522,7 @@ final class NativeTreeSession {
           {
             return
           }
+          slot?.evaluationGraph.invalidate(key)
           self?.onSlotInvalidated?(listID, slotID)
         }
       )
@@ -435,14 +532,77 @@ final class NativeTreeSession {
 
     let itemID = source.itemID(at: rowIndex)
     let isReuse = slot.rootNodeID != nil
+    let sameItem = isReuse && slot.boundItemID == itemID
     let rowPath = slot.slotRootPath.appending(id: source.key).appending(id: itemID)
+
+    let viewportW = listNode.frame.width
+    let viewportH = listNode.frame.height
+    let slotConstraint: Double?
+    if source.axis == .vertical {
+      if source.gridLanes > 1 && viewportW > 0 {
+        slotConstraint = max(
+          0,
+          (viewportW - Double(source.gridLanes - 1) * source.spacing) / Double(source.gridLanes)
+        )
+      } else if viewportW > 0 {
+        slotConstraint = viewportW
+      } else {
+        slotConstraint = nil
+      }
+    } else {
+      if source.gridLanes > 1 && viewportH > 0 {
+        slotConstraint = max(
+          0,
+          (viewportH - Double(source.gridLanes - 1) * source.spacing) / Double(source.gridLanes)
+        )
+      } else if viewportH > 0 {
+        slotConstraint = viewportH
+      } else {
+        slotConstraint = nil
+      }
+    }
+    let constraintUnchanged: Bool = {
+      switch (slot.lastBoundSlotConstraint, slotConstraint) {
+      case (nil, nil): return true
+      case (let a?, let b?): return abs(a - b) <= 1e-3
+      default: return false
+      }
+    }()
+    let rowScheme = source.capturedEnvironment.colorScheme
+    let usesNativeMenuPicker = source.capturedEnvironment.usesNativeMenuPicker
+
+    // Skip redundant host rebinds (e.g. WinUI VirtualList re-invoking bind for an
+    // already-bound slot) when item, source revision, cross-axis constraint, and
+    // environment inputs are all unchanged.
+    if sameItem, invalidateEvaluationGraph,
+      slot.lastBoundSourceRevision == source.revision,
+      constraintUnchanged,
+      slot.previousResolvedScheme == rowScheme,
+      slot.lastBoundUsesNativeMenuPicker == usesNativeMenuPicker,
+      let existingRootID = slot.rootNodeID,
+      nodes[existingRootID] != nil
+    {
+      let rowIndexChanged = slot.boundRowIndex != rowIndex
+      slot.boundRowIndex = rowIndex
+      slot.lastBoundListSize = listNode.frame.size
+      if rowIndexChanged {
+        sortedBoundSlotsCache.removeValue(forKey: listID)
+      }
+      stats.reusedSlotBinds += 1
+      return existingRootID
+    }
 
     let evalStart = Date.timeIntervalSinceReferenceDate
     let savedEnv = EnvironmentValues.current
     EnvironmentValues.current = source.capturedEnvironment
     defer { EnvironmentValues.current = savedEnv }
 
-    slot.evaluationGraph.invalidateAll()
+    if !sameItem {
+      slot.resetRenderState()
+      slot.evaluationGraph.reset()
+    } else if invalidateEvaluationGraph {
+      slot.evaluationGraph.markRootDirty()
+    }
     StateRegistry.shared.begin(root: slot.slotRootPath)
     LifecycleRegistry.shared.begin(root: slot.slotRootPath)
     let savedActiveRoot = LifecycleRegistry.shared.activeRoot
@@ -456,64 +616,123 @@ final class NativeTreeSession {
     stats.evaluateMs += (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
     let coalesceStart = Date.timeIntervalSinceReferenceDate
-    raw = normalize(raw)
-    let rowScheme = source.capturedEnvironment.colorScheme
-    resolveEnvironment(&raw, colorScheme: rowScheme)
-    let viewportW = listNode.frame.width
-    let viewportH = listNode.frame.height
+    raw = normalize(raw, previous: sameItem ? slot.previousNormalized : nil)
+    slot.previousNormalized = raw
+    let resolvePrev = (sameItem && slot.previousResolvedScheme == rowScheme) ? slot.previousLaidOut : nil
+    resolveEnvironment(&raw, colorScheme: rowScheme, previous: resolvePrev)
+    var slotEngine: LayoutEngine
+    if let existing = slot.layoutEngine,
+      (existing.leafMeasurer as AnyObject?) === (engineLayout.leafMeasurer as AnyObject?)
+    {
+      slotEngine = existing
+    } else {
+      slotEngine = engineLayout.makeChildEngineSharingLeafCaches()
+    }
     let slotSize: Size
     if source.axis == .vertical {
-      let rowW: Double?
-      if source.gridLanes > 1 && viewportW > 0 {
-        rowW = max(
-          0,
-          (viewportW - Double(source.gridLanes - 1) * source.spacing) / Double(source.gridLanes)
-        )
-      } else if viewportW > 0 {
-        rowW = viewportW
+      if raw.reusesLayout, sameItem, constraintUnchanged, let prevLaidOut = resolvePrev {
+        slotSize = Size(width: slotConstraint ?? prevLaidOut.frame.width, height: prevLaidOut.frame.height)
       } else {
-        rowW = nil
+        let proposal = ProposedViewSize(width: slotConstraint.map { CGFloat($0) }, height: nil)
+        let measured = slotEngine.measure(raw, proposal)
+        slotSize = Size(width: slotConstraint ?? measured.width, height: measured.height)
       }
-      let proposal = ProposedViewSize(width: rowW.map { CGFloat($0) }, height: nil)
-      let measured = engineLayout.measure(raw, proposal)
-      slotSize = Size(width: rowW ?? measured.width, height: measured.height)
     } else {
-      let rowH: Double?
-      if source.gridLanes > 1 && viewportH > 0 {
-        rowH = max(
-          0,
-          (viewportH - Double(source.gridLanes - 1) * source.spacing) / Double(source.gridLanes)
-        )
-      } else if viewportH > 0 {
-        rowH = viewportH
+      if raw.reusesLayout, sameItem, constraintUnchanged, let prevLaidOut = resolvePrev {
+        slotSize = Size(width: prevLaidOut.frame.width, height: slotConstraint ?? prevLaidOut.frame.height)
       } else {
-        rowH = nil
+        let proposal = ProposedViewSize(width: nil, height: slotConstraint.map { CGFloat($0) })
+        let measured = slotEngine.measure(raw, proposal)
+        slotSize = Size(width: measured.width, height: slotConstraint ?? measured.height)
       }
-      let proposal = ProposedViewSize(width: nil, height: rowH.map { CGFloat($0) })
-      let measured = engineLayout.measure(raw, proposal)
-      slotSize = Size(width: measured.width, height: rowH ?? measured.height)
     }
-    engineLayout.layout(root: &raw, in: slotSize)
+    if raw.reusesLayout, sameItem, constraintUnchanged,
+      let existingRootID = slot.rootNodeID,
+      let existingRoot = nodes[existingRootID],
+      !Self.sizesDiffer(slot.lastBoundSlotSize, slotSize),
+      slot.lastBoundUsesNativeMenuPicker == usesNativeMenuPicker,
+      !existingRoot.containsVirtualList,
+      existingRoot.kind != .hostedView
+    {
+      let rowIndexChanged = slot.boundRowIndex != rowIndex
+      slot.boundRowIndex = rowIndex
+      slot.lastBoundSlotConstraint = slotConstraint
+      slot.lastBoundSourceRevision = source.revision
+      slot.lastBoundListSize = listNode.frame.size
+      if rowIndexChanged {
+        sortedBoundSlotsCache.removeValue(forKey: listID)
+      }
+      stats.coalesceMs += (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
+      if isReuse {
+        stats.reusedSlotBinds += 1
+      }
+      return existingRootID
+    }
+    _ = slotEngine.layout(
+      root: &raw,
+      in: slotSize,
+      animator: nil,
+      evaluations: slot.evaluationGraph,
+      previous: resolvePrev,
+      renderPass: 0,
+      now: 0
+    )
+    assignKeys(&raw)
+    var noCommands: [RenderCommand]? = nil
+    if let prev = resolvePrev {
+      reconcile(
+        old: prev,
+        new: &raw,
+        parent: nil,
+        index: 0,
+        commands: &noCommands,
+        allocator: &slot.elementIDAllocator
+      )
+    } else {
+      mountSubtree(
+        &raw,
+        parent: nil,
+        index: 0,
+        commands: &noCommands,
+        allocator: &slot.elementIDAllocator
+      )
+    }
+    slot.layoutEngine = slotEngine
+    slot.previousLaidOut = raw
+    slot.previousResolvedScheme = rowScheme
+    slot.lastBoundSlotConstraint = slotConstraint
+    slot.lastBoundSlotSize = slotSize
+    slot.lastBoundUsesNativeMenuPicker = usesNativeMenuPicker
+    let slotCoalesceCache: NativeNodeCoalescer.CoalesceCache
+    if let existingCache = slot.coalesceCache {
+      slotCoalesceCache = existingCache
+    } else {
+      let created = coalesceCache.map { NativeNodeCoalescer.CoalesceCache(sharingVectorCacheFrom: $0) }
+        ?? NativeNodeCoalescer.CoalesceCache()
+      slot.coalesceCache = created
+      slotCoalesceCache = created
+    }
     let coalesced = NativeNodeCoalescer.coalesceEngineLayoutVirtualRow(
       raw,
       slotSize: slotSize,
       colorScheme: rowScheme,
-      usesNativeMenuPicker: source.capturedEnvironment.usesNativeMenuPicker,
-      cache: coalesceCache
+      usesNativeMenuPicker: usesNativeMenuPicker,
+      cache: slotCoalesceCache
     )
     stats.coalesceMs += (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
     let recStart = Date.timeIntervalSinceReferenceDate
     let oldSlotRoot = slot.rootNodeID
-    // Key optimization: match recycled slot root by `kind` (not row `explicitID`)
-    // so scrolling from row N to row M mutates existing native controls in place
-    // with 0 widget creations/destructions.
+    // Key optimization: when recycling across different items (`!sameItem`), match
+    // by `kind` so native controls mutate in place with 0 creations/destructions;
+    // when rebinding the same item, keep keyed reconciliation so unchanged
+    // `Equatable` children hit the O(1) `coalescedToken` skip.
     let boundRootID = reconcileNode(
       oldID: oldSlotRoot,
       new: coalesced,
       parent: nil,
       index: 0,
-      reuseRootByKind: true,
+      reuseRootByKind: !sameItem,
       into: &mutations,
       frameUpdates: &frameUpdates,
       scrollContentSizes: &scrollContentSizes,
@@ -536,6 +755,9 @@ final class NativeTreeSession {
     slot.rootNodeID = boundRootID
     slot.boundRowIndex = rowIndex
     slot.boundItemID = itemID
+    slot.lastBoundSourceRevision = source.revision
+    slot.lastBoundListSize = listNode.frame.size
+    sortedBoundSlotsCache.removeValue(forKey: listID)
     if isReuse && boundRootID == oldSlotRoot {
       stats.reusedSlotBinds += 1
     }
@@ -570,7 +792,8 @@ final class NativeTreeSession {
       scrollContentSizes: &scrollContentSizes,
       slotExtentUpdates: &slotExtentUpdates,
       engineLayout: engineLayout,
-      stats: &stats
+      stats: &stats,
+      invalidateEvaluationGraph: false
     )
   }
 
@@ -581,6 +804,10 @@ final class NativeTreeSession {
     slot.boundRowIndex = nil
     slot.boundItemID = nil
     slot.lastExtent = nil
+    slot.lastBoundSourceRevision = 0
+    slot.lastBoundListSize = .zero
+    sortedBoundSlotsCache.removeValue(forKey: listID)
+    slot.resetRenderState()
     slot.evaluationGraph.reset()
     LifecycleRegistry.shared.remove(slot.slotRootPath)
   }
@@ -598,6 +825,8 @@ final class NativeTreeSession {
       return
     }
     virtualSlots[listID] = listSlots.isEmpty ? nil : listSlots
+    sortedBoundSlotsCache.removeValue(forKey: listID)
+    slot.resetRenderState()
     slot.evaluationGraph.reset()
     StateRegistry.shared.removeObserver(slot.slotRootPath)
     if let root = slot.rootNodeID {
@@ -627,6 +856,15 @@ final class NativeTreeSession {
     {
       for slot in slots.values {
         guard let rowIndex = slot.boundRowIndex, rowIndex < source.count else { continue }
+        let revisionChanged = slot.lastBoundSourceRevision != source.revision
+        let crossAxisChanged =
+          source.axis == .vertical
+          ? abs(slot.lastBoundListSize.width - node.frame.width) > 1e-3
+          : abs(slot.lastBoundListSize.height - node.frame.height) > 1e-3
+        if !revisionChanged && !crossAxisChanged {
+          slot.lastBoundListSize = node.frame.size
+          continue
+        }
         _ = bindVirtualRow(
           listID: nodeID,
           slotID: slot.slotID,
@@ -637,7 +875,8 @@ final class NativeTreeSession {
           scrollContentSizes: &scrollContentSizes,
           slotExtentUpdates: &slotExtentUpdates,
           engineLayout: engineLayout,
-          stats: &stats
+          stats: &stats,
+          invalidateEvaluationGraph: revisionChanged
         )
       }
       return
@@ -653,6 +892,75 @@ final class NativeTreeSession {
         stats: &stats
       )
     }
+  }
+
+  /// Fast path for color-only `LayoutAnimator.advanceColors` frames: updates
+  /// `background`, `foreground`, and `borderColor` directly on mounted nodes in O(k)
+  /// without re-evaluating, re-laying out, or re-coalescing the tree.
+  /// Returns `false` if any changed element requires full reconciliation.
+  func applyColorAnimationChanges(
+    _ changes: [(id: NodeID, props: NodeProps)],
+    colorScheme: ColorScheme,
+    into mutations: inout [NativeMutation]
+  ) -> Bool {
+    guard !changes.isEmpty else { return true }
+    var planned: [(node: MountedNode, nextProps: NativeNodeProps, changed: NativePropFields)] = []
+    planned.reserveCapacity(changes.count)
+    for (elemID, ep) in changes {
+      guard elemID.rawValue != 0 else { return false }
+      guard let nid = nativeIDByElementID[elemID], let node = nodes[nid] else {
+        // A pure flattened container (e.g. HStack with `.foregroundStyle`) has no
+        // materialized node of its own because its foreground was already propagated
+        // to its materialized descendants. Fall back only if it gained a background/border.
+        if ep.background != nil || ep.borderWidth > 0 {
+          return false
+        }
+        continue
+      }
+      if node.kind == .hostedView || node.kind == .gradient {
+        return false
+      }
+      var next = node.props
+      if node.isVectorImagePath {
+        let tint = (ep.foreground ?? .primary).resolved(in: colorScheme)
+        if next.borderWidth > 0 {
+          next.borderColor = tint
+        } else {
+          next.background = tint
+        }
+      } else {
+        next.foreground = ep.foreground
+        next.background = ep.background
+        if node.kind == .shape && next.background == nil && ep.gradient == nil && ep.borderWidth == 0 {
+          next.background = (ep.foreground ?? .primary).resolved(in: colorScheme)
+        }
+        if ep.borderWidth > 0 {
+          next.borderColor = ep.borderColor
+          next.borderWidth = ep.borderWidth
+        } else {
+          next.borderColor = nil
+          next.borderWidth = 0
+        }
+      }
+      let changed = next.changedFields(from: node.props)
+      if !changed.isEmpty {
+        planned.append((node, next, changed))
+      }
+    }
+    for (node, nextProps, changed) in planned {
+      node.props = nextProps
+      node.coalescedToken = 0
+      // Clear coalescedToken on ancestors so the next full render does not skip
+      // past a color-fast-path update.
+      var cursor = node.parentID
+      while let pid = cursor, let parentNode = nodes[pid] {
+        if parentNode.coalescedToken == 0 { break }
+        parentNode.coalescedToken = 0
+        cursor = parentNode.parentID
+      }
+      mutations.append(.updateProps(id: node.id, changed: changed, props: nextProps))
+    }
+    return true
   }
 
   private func mountNewSubtree(
@@ -675,7 +983,9 @@ final class NativeTreeSession {
       hostedAdapter: node.hostedAdapter,
       geometryKey: node.geometryKey,
       coalescedToken: node.coalescedToken,
-      containsVirtualList: node.subtreeFlags.contains(.hasVirtualList)
+      containsVirtualList: node.subtreeFlags.contains(.hasVirtualList),
+      sourceElementID: node.sourceElementID,
+      isVectorImagePath: node.isVectorImagePath
     )
     mounted.parentID = parent
     if let frame = node.frame {
@@ -688,11 +998,18 @@ final class NativeTreeSession {
       scrollContentSizes.append((id, contentSize))
     }
     nodes[id] = mounted
+    if node.sourceElementID.rawValue != 0 {
+      nativeIDByElementID[node.sourceElementID] = id
+    }
     if let token = node.anchorToken {
       anchorNodeIDs[token] = id
     }
     if let target = node.scrollTarget {
       pendingScrollTargets.append((id, target, node.completeScrollTarget))
+    }
+    mounted.scrollTargetBox = node.scrollTargetBox
+    if let box = node.scrollTargetBox {
+      registerScrollTargetBox(box, for: id)
     }
     mutations.append(.create(id: id, kind: node.kind, props: node.props))
     if node.kind == .hostedView, let adapter = node.hostedAdapter {
@@ -730,6 +1047,7 @@ final class NativeTreeSession {
     stats: inout NativeRenderStats
   ) {
     if let slots = virtualSlots.removeValue(forKey: id) {
+      sortedBoundSlotsCache.removeValue(forKey: id)
       for slot in slots.values {
         slot.evaluationGraph.reset()
         StateRegistry.shared.removeObserver(slot.slotRootPath)
@@ -740,7 +1058,11 @@ final class NativeTreeSession {
       }
     }
     lastLayoutScrollGeometry.removeValue(forKey: id)
+    unregisterScrollTargetBox(for: id)
     guard let mounted = nodes.removeValue(forKey: id) else { return }
+    if mounted.sourceElementID.rawValue != 0, nativeIDByElementID[mounted.sourceElementID] == id {
+      nativeIDByElementID.removeValue(forKey: mounted.sourceElementID)
+    }
     if mounted.kind == .hostedView {
       pendingHostedSyncs.append((id, nil))
     }
@@ -802,11 +1124,11 @@ final class NativeTreeSession {
     }
 
     // O(1) clean-subtree skip: identical coalesce cache token guarantees that
-    // props, closures, keys, and descendants are bit-for-bit unchanged.
+    // props, closures, keys, frames, and descendants are bit-for-bit unchanged.
     if !reuseRootByKind,
-      new.frame == nil,
       old.coalescedToken != 0,
       old.coalescedToken == new.coalescedToken,
+      (new.frame == nil || (old.hasCommittedFrame && !Self.framesDiffer(old.frame, new.frame!))),
       new.subtreeFlags.isDisjoint(with: [.hasAnchorToken, .hasScrollTarget, .hasHostedView, .hasVirtualList])
     {
       return oldID
@@ -819,12 +1141,26 @@ final class NativeTreeSession {
     old.geometryKey = new.geometryKey
     old.coalescedToken = new.coalescedToken
     old.containsVirtualList = new.subtreeFlags.contains(.hasVirtualList)
+    if old.sourceElementID != new.sourceElementID {
+      if old.sourceElementID.rawValue != 0, nativeIDByElementID[old.sourceElementID] == oldID {
+        nativeIDByElementID.removeValue(forKey: old.sourceElementID)
+      }
+      old.sourceElementID = new.sourceElementID
+      if new.sourceElementID.rawValue != 0 {
+        nativeIDByElementID[new.sourceElementID] = oldID
+      }
+    } else if new.sourceElementID.rawValue != 0 {
+      nativeIDByElementID[new.sourceElementID] = oldID
+    }
+    old.isVectorImagePath = new.isVectorImagePath
     if let token = new.anchorToken {
       anchorNodeIDs[token] = oldID
     }
     if let target = new.scrollTarget {
       pendingScrollTargets.append((oldID, target, new.completeScrollTarget))
     }
+    old.scrollTargetBox = new.scrollTargetBox
+    registerScrollTargetBox(new.scrollTargetBox, for: oldID)
     if new.kind == .hostedView {
       old.hostedAdapter = new.hostedAdapter
       pendingHostedSyncs.append((oldID, new.hostedAdapter))
@@ -1164,9 +1500,16 @@ final class NativeTreeSession {
     }
 
     if node.kind == .virtualList, let slots = virtualSlots[nodeID] {
-      let boundSlots = slots.values
-        .filter { $0.boundRowIndex != nil && $0.rootNodeID != nil }
-        .sorted { ($0.boundRowIndex ?? 0) > ($1.boundRowIndex ?? 0) }
+      let boundSlots: [VirtualRowSlot]
+      if let cached = sortedBoundSlotsCache[nodeID] {
+        boundSlots = cached
+      } else {
+        let built = slots.values
+          .filter { $0.boundRowIndex != nil && $0.rootNodeID != nil }
+          .sorted { ($0.boundRowIndex ?? 0) > ($1.boundRowIndex ?? 0) }
+        sortedBoundSlotsCache[nodeID] = built
+        boundSlots = built
+      }
       for slot in boundSlots {
         guard let slotRootID = slot.rootNodeID else { continue }
         let slotOffset = virtualSlotOrigin(listNode: node, slot: slot)

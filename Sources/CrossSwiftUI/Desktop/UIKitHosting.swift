@@ -65,12 +65,28 @@ extension CrossSwiftUIRuntime.Image {
     if let sym = uiImage.symbolName, uiImage.tintColorOverride == nil {
       self.init(systemName: sym)
     } else {
-      let path = uiImage.ensureTemporaryFilePath() ?? ""
       let sz = CrossSwiftUIRuntime.Size(width: Double(uiImage.size.width), height: Double(uiImage.size.height))
+      let isTemplate = uiImage.renderingMode == .alwaysTemplate
+      if let existingFile = uiImage.filePath {
+        self.init(filePath: existingFile, size: sz, isTemplate: isTemplate)
+        return
+      }
+      if let data = uiImage.imageData, !data.isEmpty {
+        let hash = _crossSampledFNV1aHash(data)
+        let key = "mem://uiimg_\(data.count)_\(String(hash, radix: 16))"
+        self = CrossSwiftUIRuntime.Image._fromMemory(
+          key: key,
+          data: data,
+          size: CGSize(width: uiImage.size.width, height: uiImage.size.height),
+          isTemplate: isTemplate
+        )
+        return
+      }
+      let path = uiImage.ensureTemporaryFilePath() ?? ""
       self.init(
         filePath: path,
         size: sz,
-        isTemplate: uiImage.renderingMode == .alwaysTemplate
+        isTemplate: isTemplate
       )
     }
   }

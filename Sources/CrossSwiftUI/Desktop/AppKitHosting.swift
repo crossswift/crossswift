@@ -164,6 +164,17 @@ extension CrossSwiftUIRuntime.Image {
         self.init(filePath: existingFile, size: sz, isTemplate: nsImage.isTemplate)
         return
       }
+      if let data = nsImage.imageData, !data.isEmpty,
+         let mem = nsImage._ensureMemoryImageKey()
+      {
+        self = CrossSwiftUIRuntime.Image._fromMemory(
+          key: mem.key,
+          data: data,
+          size: CGSize(width: nsImage.size.width, height: nsImage.size.height),
+          isTemplate: nsImage.isTemplate
+        )
+        return
+      }
       let path = nsImage.ensureTemporaryFilePath() ?? ""
       self.init(filePath: path, size: sz, isTemplate: nsImage.isTemplate)
     }

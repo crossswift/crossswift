@@ -99,18 +99,29 @@
         for run in request.runs {
           let runFont = run.font ?? request.font ?? .body
           let runTracking = run.tracking != 0 ? run.tracking : request.tracking
-          if let size = Self.measureSingleLineNative(
+          let runRequest = TextMeasureRequest(
+            text: run.text,
+            font: runFont,
+            maxWidth: nil,
+            lineLimit: 1,
+            lineSpacing: 0,
+            tracking: runTracking
+          )
+          if let cached = textCache.value(forKey: runRequest) {
+            totalWidth += cached.width
+            maxHeight = max(maxHeight, cached.height)
+            anyNativeHit = true
+          } else if let size = Self.measureSingleLineNative(
             text: run.text,
             font: runFont,
             tracking: runTracking
           ) {
+            textCache.setValue(size, forKey: runRequest)
             totalWidth += size.width
             maxHeight = max(maxHeight, size.height)
             anyNativeHit = true
           } else {
-            let fallback = fallbackMeasurer.measureText(
-              TextMeasureRequest(text: run.text, font: runFont, tracking: runTracking)
-            )
+            let fallback = fallbackMeasurer.measureText(runRequest)
             totalWidth += fallback.width
             maxHeight = max(maxHeight, fallback.height)
           }

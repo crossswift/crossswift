@@ -6,6 +6,19 @@ import Foundation
   import CoreGraphics
 #endif
 
+/// Optional refinement for built-in `_LayoutBridge` implementations (such as
+/// `GridLayout` / `HGridLayout`) that know their axis-filling behavior in O(1)
+/// without probing `measure(...)` three times across all child tiles.
+protocol _FillsHintingLayoutBridge: _LayoutBridge {
+  func fills(horizontal: Bool) -> Bool?
+}
+
+extension _LayoutBridge {
+  func fills(horizontal: Bool) -> Bool? {
+    (self as? any _FillsHintingLayoutBridge)?.fills(horizontal: horizontal)
+  }
+}
+
 /// A proposal-based layout shared by deterministic tests and native drawing.
 public struct TextMetrics: Equatable {
   public var characterWidth: Double
@@ -53,6 +66,7 @@ public struct LayoutEngine {
       let children: [Int]
       let id: Int
       let revision: Int
+      let virtualListRevision: UInt64
     }
     struct LeafRecord {
       var entries: [(ProposedViewSize, Size)] = []
@@ -73,6 +87,12 @@ public struct LayoutEngine {
         entries.append((proposal, size))
       }
     }
+    struct VirtualListMeasureKey: Hashable {
+      let sourceKey: AnyHashable
+      let revision: UInt64
+      let offeredWidth: Double?
+      let offeredHeight: Double?
+    }
     var nextID = 1
     var identities: [Int: Identity] = [:]
     var measurements: [Pass.Key: Size] = [:]
@@ -81,13 +101,30 @@ public struct LayoutEngine {
     var placements: [Int: Placement] = [:]
     var geometryContent: [Int: Element] = [:]
     var geometryNormalized: [Int: Element] = [:]
-    let text = TwoGenerationCache<TextKey, TextLayout>(generationLimit: 2048)
-    let singleLineText = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
-    let textMeasure = TwoGenerationCache<TextMeasureRequest, Size>(generationLimit: 2048)
-    let controlMeasure = TwoGenerationCache<ControlMeasureRequest, Size>(generationLimit: 512)
-    let fallbackMeasurer = DeterministicLeafMeasurer()
+    let text: TwoGenerationCache<TextKey, TextLayout>
+    let singleLineText: TwoGenerationCache<TextMetricKey, Size>
+    let textMeasure: TwoGenerationCache<TextMeasureRequest, Size>
+    let controlMeasure: TwoGenerationCache<ControlMeasureRequest, Size>
+    let virtualListMeasure: TwoGenerationCache<VirtualListMeasureKey, Size>
+    let fallbackMeasurer: DeterministicLeafMeasurer
     var timings: [String: Double] = [:]
     var passes = 0
+    init() {
+      text = TwoGenerationCache<TextKey, TextLayout>(generationLimit: 2048)
+      singleLineText = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
+      textMeasure = TwoGenerationCache<TextMeasureRequest, Size>(generationLimit: 2048)
+      controlMeasure = TwoGenerationCache<ControlMeasureRequest, Size>(generationLimit: 512)
+      virtualListMeasure = TwoGenerationCache<VirtualListMeasureKey, Size>(generationLimit: 256)
+      fallbackMeasurer = DeterministicLeafMeasurer()
+    }
+    init(sharingLeafCachesFrom parent: Cache) {
+      text = parent.text
+      singleLineText = parent.singleLineText
+      textMeasure = parent.textMeasure
+      controlMeasure = parent.controlMeasure
+      virtualListMeasure = parent.virtualListMeasure
+      fallbackMeasurer = parent.fallbackMeasurer
+    }
     func reset() {
       identities.removeAll()
       measurements.removeAll()
@@ -100,10 +137,11 @@ public struct LayoutEngine {
       singleLineText.removeAll()
       textMeasure.removeAll()
       controlMeasure.removeAll()
+      virtualListMeasure.removeAll()
       fallbackMeasurer.invalidateCaches()
     }
   }
-  private let cache = Cache()
+  private let cache: Cache
   private final class Pass {
     let prunes: Bool
     let animator: LayoutAnimator?
@@ -144,6 +182,8 @@ public struct LayoutEngine {
     var geometryMilliseconds = 0.0
     var activeScrollContentOrigin: CGPoint?
     var activeScrollViewport: Rect?
+    var viewportFillingVirtualList: ObjectIdentifier?
+    var viewportFillingChainIDs: [Int] = []
     var needsLazyViewportRefinement = false
   }
   private var pass: Pass?
@@ -168,11 +208,23 @@ public struct LayoutEngine {
     textMeasurer: ((String, Font) -> Size)? = nil,
     leafMeasurer: (any LeafMeasurer)? = nil
   ) {
+    self.cache = Cache()
     self.metrics = metrics
     self.textMeasurer = textMeasurer
     self.leafMeasurer = leafMeasurer
     cache.fallbackMeasurer.metrics = metrics
     cache.fallbackMeasurer.singleLineTextMeasurer = textMeasurer
+  }
+  private init(
+    sharingLeafCachesFrom parent: LayoutEngine
+  ) {
+    self.cache = Cache(sharingLeafCachesFrom: parent.cache)
+    self.metrics = parent.metrics
+    self.textMeasurer = parent.textMeasurer
+    self.leafMeasurer = parent.leafMeasurer
+  }
+  func makeChildEngineSharingLeafCaches() -> LayoutEngine {
+    LayoutEngine(sharingLeafCachesFrom: self)
   }
   public func invalidateMeasurements() {
     cache.reset()
@@ -201,7 +253,7 @@ public struct LayoutEngine {
     if !element.hasDynamicLayout { return true }
     if element.geometrySnapshot?.dependsOnPosition == true { return false }
     if element.kind == .presentation && element.children.count > 1 { return false }
-    if let layout = element.layout, !layout.translatesWithBounds {
+    if let layout = element.layout, !element.children.isEmpty, !layout.translatesWithBounds {
       var engine = self
       engine.pass = Pass(prunes: false)
       let bounds = CGRect(
@@ -339,14 +391,18 @@ public struct LayoutEngine {
     }
     let previous = previousGeometry.flatMap { $0.kind == element.kind ? $0 : nil }
     var dynamic =
-      element.geometryBuilder != nil || element.kind == .presentation || element.layout != nil
+      element.geometryBuilder != nil
+      || (element.kind == .presentation && element.children.count > 1)
+      || (!element.children.isEmpty && element.layout?.translatesWithBounds == false)
       || element.scrollTarget != nil || !element.scrollGeometryHandlers.isEmpty
       || !element.geometryChangeHandlers.isEmpty
-    var presentation = element.kind == .presentation
+    var presentation = element.kind == .presentation && element.children.count > 1
     var preferences =
       element.geometryBuilder != nil || !element.preferences.isEmpty
       || !element.anchorPreferences.isEmpty
       || element.preferenceAction != nil || !element.preferenceTransforms.isEmpty
+    var lazyCache = element.lazyCacheKey != nil
+    var horizontalGuides = !element.horizontalGuides.isEmpty
     var childNeedsLocalPatch = false
     for i in element.children.indices {
       let priorChild = previous.flatMap { i < $0.children.count ? $0.children[i] : nil }
@@ -357,21 +413,29 @@ public struct LayoutEngine {
       dynamic = dynamic || child.hasDynamicLayout
       presentation = presentation || child.hasPresentation
       preferences = preferences || child.hasPreferences
+      lazyCache = lazyCache || child.hasLazyCache
+      horizontalGuides = horizontalGuides || child.hasHorizontalGuides
     }
     element.hasDynamicLayout = dynamic
     element.hasPresentation = presentation
     element.hasPreferences = preferences
+    element.hasLazyCache = lazyCache
+    element.hasHorizontalGuides = horizontalGuides
     let opaqueLayout =
       element.layout != nil || element.kind == .hostedView
       || !element.horizontalGuides.isEmpty || !element.verticalGuides.isEmpty
     var needsLocalPatch = childNeedsLocalPatch
+    let virtualRev = element.virtualListSource?.revision ?? 0
     if element.evaluationID != 0,
       let previous = cache.identities[element.evaluationID],
       !opaqueLayout || previous.revision == element.evaluationRevision,
       previous.kind == element.kind
     {
+      let virtualSourceMatches =
+        element.kind != .virtualList || previous.virtualListRevision == virtualRev
       let childrenMatch =
-        previous.children.count == element.children.count
+        virtualSourceMatches
+        && previous.children.count == element.children.count
         && zip(previous.children, element.children).allSatisfy({ $0 == $1.layoutID })
       if childrenMatch && sameSizing(previous.props, element.props) {
         element.layoutID = previous.id
@@ -384,7 +448,8 @@ public struct LayoutEngine {
         needsLocalPatch = true
         cache.identities[element.evaluationID] = Cache.Identity(
           kind: element.kind, props: element.props, children: previous.children,
-          id: previous.id, revision: element.evaluationRevision)
+          id: previous.id, revision: element.evaluationRevision,
+          virtualListRevision: virtualRev)
       } else if !opaqueLayout && sameSizing(previous.props, element.props)
         && isFixedRelayoutBoundary(element)
       {
@@ -393,18 +458,24 @@ public struct LayoutEngine {
         needsLocalPatch = true
         cache.identities[element.evaluationID] = Cache.Identity(
           kind: element.kind, props: element.props, children: element.children.map(\.layoutID),
-          id: previous.id, revision: element.evaluationRevision)
+          id: previous.id, revision: element.evaluationRevision,
+          virtualListRevision: virtualRev)
       } else {
         element.layoutID = cache.nextID
         cache.nextID += 1
         cache.identities[element.evaluationID] = Cache.Identity(
           kind: element.kind, props: element.props, children: element.children.map(\.layoutID),
-          id: element.layoutID, revision: element.evaluationRevision)
+          id: element.layoutID, revision: element.evaluationRevision,
+          virtualListRevision: virtualRev)
       }
     } else if element.evaluationID == 0, let previous, !opaqueLayout, previous.layoutID != 0 {
+      let virtualSourceMatches =
+        element.kind != .virtualList
+        || previous.virtualListSource?.revision == element.virtualListSource?.revision
       let childrenMatch =
         element.kind == .geometry
-        || (previous.children.count == element.children.count
+        || (virtualSourceMatches
+          && previous.children.count == element.children.count
           && zip(previous.children, element.children).allSatisfy { $0.layoutID == $1.layoutID })
       if childrenMatch && sameSizing(previous.props, element.props) {
         element.layoutID = previous.layoutID
@@ -430,7 +501,8 @@ public struct LayoutEngine {
         cache.identities[element.evaluationID] = Cache.Identity(
           kind: element.kind, props: element.props, children: element.children.map(\.layoutID),
           id: element.layoutID,
-          revision: element.evaluationRevision)
+          revision: element.evaluationRevision,
+          virtualListRevision: virtualRev)
       }
     }
     if needsLocalPatch && element.layoutID != 0 {
@@ -541,6 +613,20 @@ public struct LayoutEngine {
     if let cached = cache.textMeasure.value(forKey: request) {
       return cached
     }
+    if let maxW = request.maxWidth, maxW > 1.0 {
+      var unconstrained = request
+      unconstrained.maxWidth = nil
+      let natural: Size
+      if let cachedNatural = cache.textMeasure.value(forKey: unconstrained) {
+        natural = cachedNatural
+      } else {
+        natural = measurer.measureText(unconstrained)
+        cache.textMeasure.setValue(natural, forKey: unconstrained)
+      }
+      if natural.width <= maxW - 0.5 {
+        return natural
+      }
+    }
     let measured = measurer.measureText(request)
     cache.textMeasure.setValue(measured, forKey: request)
     return measured
@@ -551,6 +637,25 @@ public struct LayoutEngine {
   ) -> Size {
     if let cached = cache.controlMeasure.value(forKey: request) {
       return cached
+    }
+    if let maxW = request.maxWidth, maxW > 1.0 {
+      switch request.kind {
+      case .button, .toggle, .checkbox, .picker, .stepper:
+        var unconstrained = request
+        unconstrained.maxWidth = nil
+        let natural: Size
+        if let cachedNatural = cache.controlMeasure.value(forKey: unconstrained) {
+          natural = cachedNatural
+        } else {
+          natural = measurer.measureControl(unconstrained)
+          cache.controlMeasure.setValue(natural, forKey: unconstrained)
+        }
+        if natural.width <= maxW - 0.5 {
+          return natural
+        }
+      case .textField, .secureField, .textEditor, .slider, .progressIndicator, .custom:
+        break
+      }
     }
     let measured = measurer.measureControl(request)
     cache.controlMeasure.setValue(measured, forKey: request)
@@ -671,6 +776,7 @@ public struct LayoutEngine {
     return result
   }
   func measure(_ e: Element, _ proposal: ProposedViewSize = .unspecified) -> Size {
+    if isViewportFillingVirtualList(e) { return measureUncached(e, proposal) }
     guard pass != nil, e.layoutID != 0 else { return measureUncached(e, proposal) }
     let key = Pass.Key(id: e.layoutID, width: proposal.width, height: proposal.height)
     if let result = cache.measurements[key] { return result }
@@ -869,19 +975,35 @@ public struct LayoutEngine {
         size = Size(width: result.width, height: result.height)
       }
     case .scroll:
-      let content = ProposedViewSize(
-        width: p.scrollAxes.contains(.horizontal) ? nil : offer.width,
-        height: p.scrollAxes.contains(.vertical) ? nil : offer.height)
-      size = e.children.first.map { measure($0, content) } ?? .zero
-      if let width = offer.width {
-        size.width = min(Double(width), size.width)
-      } else if p.scrollAxes.contains(.horizontal) {
-        size.width = 10
-      }
-      if let height = offer.height {
-        size.height = min(Double(height), size.height)
-      } else if p.scrollAxes.contains(.vertical) {
-        size.height = 10
+      let primaryVL =
+        EnvironmentValues.current.usesNativeScroll
+        ? e.children.first.flatMap { primaryMatchingVirtualList(in: $0, scrollAxes: p.scrollAxes) }
+        : nil
+      let widthKnownWithoutMeasure =
+        (offer.width != nil && offer.width!.isFinite && p.fillWidth)
+        || (offer.width == nil && p.scrollAxes.contains(.horizontal))
+      let heightKnownWithoutMeasure =
+        (offer.height != nil && offer.height!.isFinite && p.fillHeight)
+        || (offer.height == nil && p.scrollAxes.contains(.vertical))
+      if primaryVL != nil && widthKnownWithoutMeasure && heightKnownWithoutMeasure {
+        size = Size(
+          width: offer.width.map { Double($0) } ?? 10,
+          height: offer.height.map { Double($0) } ?? 10)
+      } else {
+        let content = ProposedViewSize(
+          width: p.scrollAxes.contains(.horizontal) ? nil : offer.width,
+          height: p.scrollAxes.contains(.vertical) ? nil : offer.height)
+        size = e.children.first.map { measure($0, content) } ?? .zero
+        if let width = offer.width {
+          size.width = min(Double(width), size.width)
+        } else if p.scrollAxes.contains(.horizontal) {
+          size.width = 10
+        }
+        if let height = offer.height {
+          size.height = min(Double(height), size.height)
+        } else if p.scrollAxes.contains(.vertical) {
+          size.height = 10
+        }
       }
     case .fragment, .container:
       let horizontal = e.kind == .container(.horizontal)
@@ -991,7 +1113,9 @@ public struct LayoutEngine {
         }
       } else if !horizontal, let offeredWidth = offer.width, offeredWidth.isFinite {
         let hAlign = p.horizontalAlignment
-        if hAlign.isCustom || children.contains(where: { !$0.horizontalGuides.isEmpty }) {
+        if hAlign.isCustom || e.hasHorizontalGuides
+          || (e.layoutID == 0 && children.contains(where: { !$0.horizontalGuides.isEmpty }))
+        {
           let resolvedGuides: [Double?] = children.indices.map { i in
             resolveHorizontalGuide(children[i], size: measuredChildren[i], guide: hAlign)
           }
@@ -1113,10 +1237,109 @@ public struct LayoutEngine {
       return nil
     }
   }
+  private func isZeroSizedAuxiliary(_ element: Element) -> Bool {
+    if element.kind == .empty { return true }
+    if element.props.frameWidth == 0 || element.props.frameHeight == 0 { return true }
+    if (element.kind == .frame || element.kind == .layer || element.kind == .fragment),
+      let first = element.children.first
+    {
+      return isZeroSizedAuxiliary(first)
+    }
+    return false
+  }
+  private func primaryMatchingVirtualList(
+    in element: Element,
+    scrollAxes: Axis.Set,
+    chainIDs: inout [Int]
+  ) -> ObjectIdentifier? {
+    if element.layoutID != 0 {
+      chainIDs.append(element.layoutID)
+    }
+    switch element.kind {
+    case .virtualList:
+      guard let source = element.virtualListSource else { return nil }
+      let matchesAxis =
+        (source.axis == .vertical && scrollAxes.contains(.vertical))
+        || (source.axis == .horizontal && scrollAxes.contains(.horizontal))
+      guard matchesAxis else { return nil }
+      if source.axis == .vertical && element.props.frameHeight != nil { return nil }
+      if source.axis == .horizontal && element.props.frameWidth != nil { return nil }
+      return ObjectIdentifier(source)
+    case .padding:
+      guard element.children.count == 1 else { return nil }
+      return primaryMatchingVirtualList(
+        in: element.children[0], scrollAxes: scrollAxes, chainIDs: &chainIDs)
+    case .frame:
+      guard element.children.count == 1, !element.props.hasAspectConstraint else { return nil }
+      if scrollAxes.contains(.vertical),
+        element.props.frameHeight != nil || element.props.maxHeight?.isFinite == true
+      {
+        return nil
+      }
+      if scrollAxes.contains(.horizontal),
+        element.props.frameWidth != nil || element.props.maxWidth?.isFinite == true
+      {
+        return nil
+      }
+      return primaryMatchingVirtualList(
+        in: element.children[0], scrollAxes: scrollAxes, chainIDs: &chainIDs)
+    case .container(let axis):
+      guard element.children.count == 1 else { return nil }
+      let matchesAxis =
+        (axis == .vertical && scrollAxes.contains(.vertical))
+        || (axis == .horizontal && scrollAxes.contains(.horizontal))
+      guard matchesAxis else { return nil }
+      return primaryMatchingVirtualList(
+        in: element.children[0], scrollAxes: scrollAxes, chainIDs: &chainIDs)
+    case .fragment:
+      guard element.children.count == 1 else { return nil }
+      return primaryMatchingVirtualList(
+        in: element.children[0], scrollAxes: scrollAxes, chainIDs: &chainIDs)
+    case .presentation:
+      guard element.children.count == 1 else { return nil }
+      return primaryMatchingVirtualList(
+        in: element.children[0], scrollAxes: scrollAxes, chainIDs: &chainIDs)
+    case .layer:
+      guard element.children.count == 2, isZeroSizedAuxiliary(element.children[1]) else {
+        return nil
+      }
+      return primaryMatchingVirtualList(
+        in: element.children[0], scrollAxes: scrollAxes, chainIDs: &chainIDs)
+    case .zStack:
+      var primaryChildIndex: Int?
+      for idx in element.children.indices {
+        if isZeroSizedAuxiliary(element.children[idx]) { continue }
+        if primaryChildIndex != nil { return nil }
+        primaryChildIndex = idx
+      }
+      guard let primaryChildIndex else { return nil }
+      return primaryMatchingVirtualList(
+        in: element.children[primaryChildIndex], scrollAxes: scrollAxes, chainIDs: &chainIDs)
+    default:
+      return nil
+    }
+  }
+  private func primaryMatchingVirtualList(
+    in element: Element,
+    scrollAxes: Axis.Set
+  ) -> ObjectIdentifier? {
+    var unused: [Int] = []
+    return primaryMatchingVirtualList(in: element, scrollAxes: scrollAxes, chainIDs: &unused)
+  }
+  private func isViewportFillingVirtualList(_ element: Element) -> Bool {
+    guard let activeID = pass?.viewportFillingVirtualList,
+      element.kind == .virtualList,
+      let source = element.virtualListSource
+    else { return false }
+    return ObjectIdentifier(source) == activeID
+  }
   private func measureVirtualList(_ e: Element, offer: ProposedViewSize) -> Size {
     let offeredW = offer.width.flatMap { $0.isFinite ? Double($0) : nil }
     let offeredH = offer.height.flatMap { $0.isFinite ? Double($0) : nil }
     guard let source = e.virtualListSource, source.count > 0 else {
+      return Size(width: offeredW ?? 0, height: offeredH ?? 0)
+    }
+    if isViewportFillingVirtualList(e) {
       return Size(width: offeredW ?? 0, height: offeredH ?? 0)
     }
     // Preserve O(1) zero-eager-evaluation invariant for large virtual lists (> threshold).
@@ -1131,6 +1354,15 @@ public struct LayoutEngine {
       }
       return Size(width: offeredW ?? 0, height: offeredH ?? 0)
     }
+    let cacheKey = Cache.VirtualListMeasureKey(
+      sourceKey: source.key,
+      revision: source.revision,
+      offeredWidth: source.axis == .vertical ? offeredW : nil,
+      offeredHeight: source.axis == .horizontal ? offeredH : nil
+    )
+    if let cached = cache.virtualListMeasure.value(forKey: cacheKey) {
+      return cached
+    }
     let lanes: Int
     if source.axis == .vertical && source.gridMinItemExtent > 0, let w = offeredW, w > 0 {
       lanes = max(1, Int((w + source.spacing) / (source.gridMinItemExtent + source.spacing)))
@@ -1139,10 +1371,32 @@ public struct LayoutEngine {
     }
     let measuredItems: [Size] = {
       let savedEnv = EnvironmentValues.current
+      let savedEvalGraph = EvaluationGraph.active
+      let savedGeometrySnapshot = GeometrySnapshot.active
+      let savedActiveRoot = LifecycleRegistry.shared.activeRoot
       EnvironmentValues.current = source.capturedEnvironment
+      EvaluationGraph.active = nil
+      GeometrySnapshot.active = nil
+      LifecycleRegistry.shared.activeRoot = nil
       let probeRoot = ViewPath()
+      let probeRootID = ObjectIdentifier(probeRoot)
+      let stateCountBefore = StateRegistry.shared.values.count
+      let appStorageCountBefore = StateRegistry.shared.appStorageBindings.count
+      let lifecycleCountBefore = LifecycleRegistry.shared.entries.count
       defer {
-        StateRegistry.shared.removeObserver(probeRoot)
+        let touchedState =
+          StateRegistry.shared.values.count != stateCountBefore
+          || StateRegistry.shared.appStorageBindings.count != appStorageCountBefore
+        let touchedLifecycle =
+          LifecycleRegistry.shared.entries.count != lifecycleCountBefore
+          || LifecycleRegistry.shared.liveByRoot[probeRootID] != nil
+          || LifecycleRegistry.shared.pendingByRoot[probeRootID] != nil
+        if touchedState || touchedLifecycle {
+          StateRegistry.shared.removeObserver(probeRoot)
+        }
+        LifecycleRegistry.shared.activeRoot = savedActiveRoot
+        GeometrySnapshot.active = savedGeometrySnapshot
+        EvaluationGraph.active = savedEvalGraph
         EnvironmentValues.current = savedEnv
       }
       let laneW: Double? = offeredW.map {
@@ -1166,6 +1420,7 @@ public struct LayoutEngine {
       }
       return sizes
     }()
+    let result: Size
     if source.axis == .vertical {
       let rows = (source.count + lanes - 1) / lanes
       var naturalH = Double(max(0, rows - 1)) * source.spacing
@@ -1182,7 +1437,7 @@ public struct LayoutEngine {
       }
       let naturalW =
         Double(lanes) * maxItemW + Double(max(0, lanes - 1)) * source.spacing
-      return Size(width: offeredW ?? naturalW, height: naturalH)
+      result = Size(width: offeredW ?? naturalW, height: naturalH)
     } else {
       let cols = (source.count + lanes - 1) / lanes
       var naturalW = Double(max(0, cols - 1)) * source.spacing
@@ -1199,8 +1454,10 @@ public struct LayoutEngine {
       }
       let naturalH =
         Double(lanes) * maxItemH + Double(max(0, lanes - 1)) * source.spacing
-      return Size(width: naturalW, height: offeredH ?? naturalH)
+      result = Size(width: naturalW, height: offeredH ?? naturalH)
     }
+    cache.virtualListMeasure.setValue(result, forKey: cacheKey)
+    return result
   }
   private func gridColumns(_ e: Element, proposal: ProposedViewSize) -> [Double] {
     let rows = e.children.filter { $0.kind == .container(.horizontal) && !$0.children.isEmpty }
@@ -1231,6 +1488,17 @@ public struct LayoutEngine {
     }
   }
   private func fills(_ e: Element, horizontal: Bool) -> Bool {
+    if isViewportFillingVirtualList(e) { return true }
+    if let chain = pass?.viewportFillingChainIDs, !chain.isEmpty, e.layoutID != 0,
+      chain.contains(e.layoutID)
+    {
+      let p = e.props
+      let constrained =
+        horizontal
+        ? (p.frameWidth != nil || p.fixedWidth || p.maxWidth?.isFinite == true)
+        : (p.frameHeight != nil || p.fixedHeight || p.maxHeight?.isFinite == true)
+      if !constrained { return true }
+    }
     guard pass != nil, e.layoutID != 0 else { return fillsUncached(e, horizontal: horizontal) }
     let flexibility: Cache.Flexibility
     if let result = cache.flexibility[e.layoutID] {
@@ -1350,6 +1618,9 @@ public struct LayoutEngine {
     case .zStack: return e.children.contains { fills($0, horizontal: horizontal) }
     case .customLayout:
       guard let layout = e.layout else { return false }
+      if let hinted = layout.fills(horizontal: horizontal) {
+        return hinted
+      }
       let ideal = layout.measure(.unspecified, children: e.children, engine: self)
       if horizontal {
         let probe = max(1, ideal.width) + 64
@@ -1388,6 +1659,49 @@ public struct LayoutEngine {
     default: return false
     }
   }
+  /// Resolves a `LazyVGrid` cell's placed size inside `slotSize` using its
+  /// already-computed `(slotSize.width, nil)` measurement (`widthOnlySize`),
+  /// skipping a redundant second subtree measurement when the cell either fills
+  /// both axes or is invariant to finite height proposals.
+  func gridCellSize(_ e: Element, in slotSize: CGSize, widthOnlySize: CGSize) -> CGSize {
+    let p = e.props
+    if !p.hasAspectConstraint && p.gridUnsizedAxes.isEmpty {
+      let knownWidth: Double? =
+        p.frameWidth
+        ?? (fills(e, horizontal: true)
+          ? max(p.minWidth ?? 0, min(Double(slotSize.width), p.maxWidth ?? .infinity)) : nil)
+      let knownHeight: Double? =
+        p.frameHeight
+        ?? (fills(e, horizontal: false)
+          ? max(p.minHeight ?? 0, min(Double(slotSize.height), p.maxHeight ?? .infinity)) : nil)
+      if let knownWidth, let knownHeight {
+        return CGSize(
+          width: knownWidth.isFinite ? max(0, knownWidth) : 0,
+          height: knownHeight.isFinite ? max(0, knownHeight) : 0)
+      }
+      if isHeightProposalInvariant(e) {
+        return widthOnlySize
+      }
+    }
+    return sizeThatFits(e, proposal: ProposedViewSize(slotSize))
+  }
+  private func isHeightProposalInvariant(_ e: Element) -> Bool {
+    let p = e.props
+    if p.hasAspectConstraint { return false }
+    if p.frameHeight != nil { return true }
+    if p.fillHeight || (p.minHeight != nil && p.minHeight == p.maxHeight) { return false }
+    switch e.kind {
+    case .text, .button, .image, .empty, .spacer:
+      return true
+    case .container(.vertical), .fragment:
+      return !fills(e, horizontal: false)
+    case .padding, .frame, .layer, .styledButton, .presentation:
+      guard let first = e.children.first else { return true }
+      return isHeightProposalInvariant(first)
+    default:
+      return false
+    }
+  }
   private func fit(_ e: Element, in size: Size) -> Size {
     let p = e.props
     let knownWidth: Double? =
@@ -1407,6 +1721,7 @@ public struct LayoutEngine {
   private func resolveHorizontalGuide(
     _ element: Element, size: Size, guide: HorizontalAlignment
   ) -> Double? {
+    if element.layoutID != 0 && !element.hasHorizontalGuides { return nil }
     if let compute = element.horizontalGuides[guide] {
       let dims = ViewDimensions(width: CGFloat(size.width), height: CGFloat(size.height))
       return Double(compute(dims))
@@ -1485,7 +1800,7 @@ public struct LayoutEngine {
       if offered.size == e.frame.size
         && (stationary || e.supportsTranslation || canTranslateScroll(e, dx: dx, dy: dy))
       {
-        retainGeometry(e)
+        if e.hasDynamicLayout { retainGeometry(e) }
         if !stationary {
           translate(&e, dx: origin.x - e.frame.minX, dy: origin.y - e.frame.minY)
         }
@@ -1496,16 +1811,24 @@ public struct LayoutEngine {
     if !e.hasDynamicLayout, !e.children.isEmpty, e.layoutID != 0,
       !(pass?.dirtyBoundaries.contains(e.layoutID) == true),
       let previous = cache.placements[e.layoutID],
-      previous.offered == offered,
-      previous.scrollViewport == pass?.activeScrollViewport,
-      previous.element.layoutContext == GeometryContext.current
+      (!e.hasLazyCache || previous.scrollViewport == pass?.activeScrollViewport),
+      previous.offered.size == offered.size
     {
-      applyFrames(&e, from: previous.element)
-      if pass?.boundarySubtreeIDs.contains(e.layoutID) == true {
+      let dx = offered.minX - previous.offered.minX
+      let dy = offered.minY - previous.offered.minY
+      if dx == 0 && dy == 0 && previous.element.layoutContext == GeometryContext.current {
+        applyFrames(&e, from: previous.element)
+        if pass?.boundarySubtreeIDs.contains(e.layoutID) == true {
+          cache.placements[e.layoutID] = Cache.Placement(
+            offered: offered, scrollViewport: pass?.activeScrollViewport, element: e)
+        }
+        return
+      } else if !e.hasLazyCache && e.supportsTranslation {
+        applyFrames(&e, from: previous.element, dx: dx, dy: dy)
         cache.placements[e.layoutID] = Cache.Placement(
           offered: offered, scrollViewport: pass?.activeScrollViewport, element: e)
+        return
       }
-      return
     }
     defer {
       if !e.geometryChangeHandlers.isEmpty {
@@ -1520,7 +1843,9 @@ public struct LayoutEngine {
         }
       }
       e.updateOverflow()
-      e.hasPresentation = e.kind == .presentation || e.children.contains { $0.hasPresentation }
+      e.hasPresentation =
+        (e.kind == .presentation && e.children.count > 1)
+        || e.children.contains { $0.hasPresentation }
       e.hasLayoutAnimation = e.hasLayoutAnimation || e.children.contains { $0.hasLayoutAnimation }
       e.hasScopedAnimation = e.hasScopedAnimation || e.children.contains { $0.hasScopedAnimation }
       if !e.hasDynamicLayout && !e.children.isEmpty && e.layoutID != 0 {
@@ -1771,16 +2096,27 @@ public struct LayoutEngine {
       let insets = e.props.scrollContentInsets
       let visibleHeight = max(0, rect.height - insets.top - insets.bottom)
       let visibleWidth = max(0, rect.width - insets.leading - insets.trailing)
-      let natural = measure(
-        e.children[0],
-        ProposedViewSize(
-          width: e.props.scrollAxes.contains(.horizontal) ? nil : rect.width,
-          height: e.props.scrollAxes.contains(.vertical) ? nil : visibleHeight))
-      let size = Size(
-        width: e.props.scrollAxes.contains(.horizontal)
-          ? natural.width : max(visibleWidth, natural.width),
-        height: e.props.scrollAxes.contains(.vertical)
-          ? natural.height : max(visibleHeight, natural.height))
+      var primaryChainIDs: [Int] = []
+      let primaryVL =
+        EnvironmentValues.current.usesNativeScroll
+        ? primaryMatchingVirtualList(
+          in: e.children[0], scrollAxes: e.props.scrollAxes, chainIDs: &primaryChainIDs)
+        : nil
+      let size: Size
+      if primaryVL != nil {
+        size = Size(width: visibleWidth, height: visibleHeight)
+      } else {
+        let natural = measure(
+          e.children[0],
+          ProposedViewSize(
+            width: e.props.scrollAxes.contains(.horizontal) ? nil : rect.width,
+            height: e.props.scrollAxes.contains(.vertical) ? nil : visibleHeight))
+        size = Size(
+          width: e.props.scrollAxes.contains(.horizontal)
+            ? natural.width : max(visibleWidth, natural.width),
+          height: e.props.scrollAxes.contains(.vertical)
+            ? natural.height : max(visibleHeight, natural.height))
+      }
       let minX = -insets.leading
       let maxX = max(minX, size.width + insets.trailing - rect.width)
       let minY = -insets.top
@@ -1796,9 +2132,17 @@ public struct LayoutEngine {
       e.props.scrollOffset = offset
       let savedScrollOrigin = pass?.activeScrollContentOrigin
       let savedScrollViewport = pass?.activeScrollViewport
+      let savedPrimaryVL = pass?.viewportFillingVirtualList
+      let savedPrimaryChain = pass?.viewportFillingChainIDs ?? []
       defer {
         pass?.activeScrollContentOrigin = savedScrollOrigin
         pass?.activeScrollViewport = savedScrollViewport
+        pass?.viewportFillingVirtualList = savedPrimaryVL
+        pass?.viewportFillingChainIDs = savedPrimaryChain
+      }
+      if let primaryVL {
+        pass?.viewportFillingVirtualList = primaryVL
+        pass?.viewportFillingChainIDs = primaryChainIDs
       }
       let initialContentFrame = frame(at: offset)
       pass?.activeScrollContentOrigin = CGPoint(
@@ -1989,7 +2333,7 @@ public struct LayoutEngine {
       }
     }
     var customGuideShifts: [Double]? = nil
-    if vertical {
+    if vertical, alignment.horizontal.isCustom || e.hasHorizontalGuides {
       let hAlign = alignment.horizontal
       let resolved: [Double?] = indices.enumerated().map { pos, i in
         resolveHorizontalGuide(e.children[i], size: sizes[pos].natural, guide: hAlign)
@@ -2068,44 +2412,67 @@ public struct LayoutEngine {
       cursor += main + e.props.spacing
     }
   }
-  private func applyFrames(_ element: inout Element, from previous: Element) {
+  private func applyFrames(
+    _ element: inout Element, from previous: Element, dx: Double = 0, dy: Double = 0
+  ) {
+    let targetFrame =
+      (dx == 0 && dy == 0)
+      ? previous.frame
+      : Rect(
+        x: previous.frame.minX + dx, y: previous.frame.minY + dy,
+        width: previous.frame.width, height: previous.frame.height)
     if element.layoutID != 0, pass?.dirtyBoundaries.contains(element.layoutID) == true {
       let offered = Rect(
-        x: previous.frame.minX - element.props.offsetX,
-        y: previous.frame.minY - element.props.offsetY,
-        width: previous.frame.width,
-        height: previous.frame.height)
-      let saved = GeometryContext.current
-      GeometryContext.current = previous.layoutContext
+        x: targetFrame.minX - element.props.offsetX,
+        y: targetFrame.minY - element.props.offsetY,
+        width: targetFrame.width,
+        height: targetFrame.height)
       place(&element, in: offered)
-      GeometryContext.current = saved
       return
     }
     let hasLocalPatch =
       element.layoutID != 0
       && (pass?.boundarySubtreeIDs.contains(element.layoutID) == true
         || pass?.textRefreshedLeaves.contains(element.layoutID) == true)
-    if !hasLocalPatch, element.reusesLayout, element.frame == previous.frame,
-      element.layoutContext == previous.layoutContext
+    if !hasLocalPatch, element.reusesLayout, element.frame == targetFrame,
+      element.layoutContext == GeometryContext.current
     {
       return
     }
-    if element.frame != previous.frame { element.reusesLayout = false }
-    element.frame = previous.frame
+    if !hasLocalPatch, element.reusesLayout, element.frame.size == targetFrame.size,
+      element.supportsTranslation
+    {
+      translate(
+        &element,
+        dx: targetFrame.minX - element.frame.minX,
+        dy: targetFrame.minY - element.frame.minY)
+      return
+    }
+    if element.frame.size != targetFrame.size { element.reusesLayout = false }
+    element.frame = targetFrame
     element.hasOverflow = previous.hasOverflow
-    element.layoutContext = previous.layoutContext
+    element.layoutContext = GeometryContext.current
+    let savedContext = GeometryContext.current
+    if let name = element.props.coordinateSpace {
+      GeometryContext.current[name] = CGPoint(x: targetFrame.minX, y: targetFrame.minY)
+    }
+    if element.kind == .scroll {
+      GeometryContext.current[AnyHashable(ScrollCoordinateSpaceKey.shared)] = CGPoint(
+        x: targetFrame.minX, y: targetFrame.minY)
+    }
+    defer { GeometryContext.current = savedContext }
     if element.kind == .text && element.props.text != previous.props.text {
       if leafMeasurer != nil {
         element.props.renderedText = element.props.text
       } else {
-        element.props.renderedText = textLayout(element.props, width: previous.frame.width).text
+        element.props.renderedText = textLayout(element.props, width: targetFrame.width).text
       }
     } else {
       element.props.renderedText = previous.props.renderedText
     }
     element.props.scrollOffset = previous.props.scrollOffset
     for i in element.children.indices {
-      applyFrames(&element.children[i], from: previous.children[i])
+      applyFrames(&element.children[i], from: previous.children[i], dx: dx, dy: dy)
     }
     if hasLocalPatch {
       element.updateOverflow()
@@ -2116,7 +2483,6 @@ public struct LayoutEngine {
     }
   }
   private func translate(_ element: inout Element, dx: Double, dy: Double) {
-    element.reusesLayout = false
     element.frame.origin.x += dx
     element.frame.origin.y += dy
     element.customLayoutFrames = element.customLayoutFrames.map { $0.offsetBy(dx: dx, dy: dy) }
@@ -2124,6 +2490,10 @@ public struct LayoutEngine {
     let saved = GeometryContext.current
     if let name = element.props.coordinateSpace {
       GeometryContext.current[name] = CGPoint(x: element.frame.minX, y: element.frame.minY)
+    }
+    if element.kind == .scroll {
+      GeometryContext.current[AnyHashable(ScrollCoordinateSpaceKey.shared)] = CGPoint(
+        x: element.frame.minX, y: element.frame.minY)
     }
     defer { GeometryContext.current = saved }
     if let snapshot = element.geometrySnapshot {

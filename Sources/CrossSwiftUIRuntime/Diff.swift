@@ -89,7 +89,7 @@ func reconcile(
     )
     return
   }
-  if new.reusesLayout && old.id == new.id && old.frame == new.frame { return }
+  if new.reusesLayout && old.id == new.id && (commands == nil || old.frame == new.frame) { return }
   new.id = old.id
 
   if commands != nil, old.props != new.props {

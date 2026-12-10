@@ -616,6 +616,7 @@ public struct Image: View, _PrimitiveView {
   var naturalSize: Size?
   var template = false
   var flexible = false
+  var imageData: Data? = nil
 
   nonisolated public init(_ name: String, bundle: Bundle? = nil) {
     self.name = name
@@ -629,11 +630,26 @@ public struct Image: View, _PrimitiveView {
     self.template = true
   }
 
-  package init(filePath: String, size: Size?, isTemplate: Bool = false) {
+  nonisolated package init(filePath: String, size: Size?, isTemplate: Bool = false) {
     self.name = filePath
     self.bundle = nil
     self.naturalSize = size
     self.template = isTemplate
+  }
+
+  nonisolated public static func _fromMemory(
+    key: String,
+    data: Data,
+    size: CGSize? = nil,
+    isTemplate: Bool = false
+  ) -> Image {
+    var img = Image(
+      filePath: key,
+      size: size.map { Size(width: Double($0.width), height: Double($0.height)) },
+      isTemplate: isTemplate
+    )
+    img.imageData = data
+    return img
   }
 
   public var body: Never { fatalError() }
@@ -676,6 +692,9 @@ public struct Image: View, _PrimitiveView {
       if EnvironmentValues.current.symbolRenderingMode == .hierarchical {
         p.opacity = 0.72
       }
+    } else if let imageData {
+      p.imagePath = name
+      p.imageData = imageData
     } else {
       p.imagePath = EvaluationGraph.active?.imagePath(named: name, in: bundle, resolve: resolvedPath)
         ?? resolvedPath()
@@ -695,7 +714,7 @@ public struct Image: View, _PrimitiveView {
   }
 
   private func resolvedPath() -> String {
-    if name.isEmpty { return "" }
+    if name.isEmpty || name.hasPrefix("mem://") || name.hasPrefix("data:") { return name }
     #if os(WASI) || CROSS_SWIFTUI_HARMONY
       return Self.assetPathResolver?(name, bundle) ?? name
     #else
