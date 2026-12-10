@@ -32,6 +32,15 @@ package final class ViewPath: Hashable {
 
   var root: ViewPath { parent?.root ?? self }
 
+  func isDescendant(of ancestor: ViewPath) -> Bool {
+    var cursor: ViewPath? = self
+    while let current = cursor {
+      if current === ancestor { return true }
+      cursor = current.parent
+    }
+    return false
+  }
+
   var stablePath: String {
     var segments: [String] = []
     var cursor: ViewPath? = self
@@ -132,6 +141,22 @@ public final class StateRegistry {
       liveByRoot[ObjectIdentifier(first.path.root), default: []].formUnion(keys)
     }
     GeometrySnapshot.active?.state.formUnion(keys)
+  }
+  func retainSubtree(under ancestor: ViewPath) {
+    let rootID = ObjectIdentifier(ancestor.root)
+    var retained: Set<StateKey> = []
+    for key in values.keys where key.path.isDescendant(of: ancestor) {
+      retained.insert(key)
+    }
+    if !retained.isEmpty {
+      liveByRoot[rootID, default: []].formUnion(retained)
+      GeometrySnapshot.active?.state.formUnion(retained)
+      if let graph = EvaluationGraph.active {
+        for key in retained {
+          graph.installState(key)
+        }
+      }
+    }
   }
   func end(root: ViewPath) {
     let live = liveByRoot[ObjectIdentifier(root)] ?? []

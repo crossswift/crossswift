@@ -1,0 +1,15 @@
+title: Text, Label, and LabeledContent (typography, multilingual, wrapping, truncation)
+steps:
+  - name: Wait for Text & Label sidebar target
+    action: wait_visible
+    locator: { kind: test_id, value: "sidebar.textAndLabels" }
+    timeout_ms: 30000
+  - name: Open Text & Label page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.textAndLabels" }
+  - name: Wait for Text & Label content
+    action: wait_visible
+    locator: { kind: text, value: "Typography & Multilingual", contains: true }
+    timeout_ms: 30000
+  - name: Capture Text & Label baseline
+    action: capture_snapshot

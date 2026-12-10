@@ -963,4 +963,656 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     vlRenderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 40, y: 55), timestamp: 4.05))
     XCTAssertEqual(tappedVirtualRows, [1, 2])
   }
+
+  @MainActor
+  func testEmbeddedNavigationStackTitleStaysInsideStackWithoutPushingSplitDetailHeader() async throws {
+    StateRegistry.shared.reset()
+
+    struct SplitWithEmbeddedStack: View {
+      @State var selection: String? = "nav"
+      var body: some View {
+        NavigationSplitView {
+          List(selection: $selection) {
+            Text("Nav").tag("nav")
+          }
+        } detail: {
+          VStack(alignment: .leading, spacing: 0) {
+            Text("Gallery Header")
+              .padding(.vertical, 12)
+            Divider()
+            NavigationStack {
+              Text("Stack Body")
+                .navigationTitle("Root")
+            }
+            .frame(height: 170)
+            Spacer()
+          }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(SplitWithEmbeddedStack()))
+    renderer.resize(to: Size(width: 900, height: 500))
+    renderer.mount()
+
+    let headerID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == "Gallery Header" }?.key
+    )
+    let rootTitleID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == "Root" }?.key
+    )
+    let headerFrame = try XCTUnwrap(absoluteFrame(of: headerID, in: backend))
+    let rootTitleFrame = try XCTUnwrap(absoluteFrame(of: rootTitleID, in: backend))
+
+    // Gallery Header must remain at top of detail column (not pushed down 44pt by an extra SplitView bar).
+    XCTAssertLessThan(headerFrame.minY, 20, "Embedded NavigationStack title must not hoist above detail header")
+    // "Root" renders inside the embedded NavigationStack card below Gallery Header.
+    XCTAssertGreaterThan(rootTitleFrame.minY, headerFrame.maxY)
+  }
+
+  @MainActor
+  func testSwitchToggleFixedSizeGapAndBoundedMaxWidthTextFieldInHStackAndForm() async throws {
+    StateRegistry.shared.reset()
+
+    struct ControlsSpacingFixture: View {
+      @State var darkMode = false
+      @State var username = "Ada"
+      @State var password = "secret-passphrase"
+      @State var reveal = false
+      @State var appName = "DesktopUIGallery"
+
+      var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+          HStack(spacing: 14) {
+            Text("Title")
+            Spacer()
+            Toggle("Dark", isOn: $darkMode)
+              .toggleStyle(.switch)
+              .fixedSize()
+          }
+          .padding(.horizontal, 16)
+
+          HStack(spacing: 12) {
+            Text("Username")
+              .frame(width: 84, alignment: .trailing)
+            TextField("Enter username", text: $username)
+              .textFieldStyle(.roundedBorder)
+              .frame(maxWidth: 320)
+          }
+
+          HStack(spacing: 12) {
+            SecureField("Password", text: $password)
+              .textFieldStyle(.roundedBorder)
+              .frame(maxWidth: 280)
+            Toggle("Reveal", isOn: $reveal)
+              .toggleStyle(.checkbox)
+          }
+
+          Form {
+            Section("General") {
+              TextField("Application Name", text: $appName)
+            }
+          }
+          .formStyle(.grouped)
+          .frame(height: 120)
+        }
+        .padding(16)
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(ControlsSpacingFixture()))
+    renderer.resize(to: Size(width: 800, height: 500))
+    renderer.mount()
+
+    // 1. Fixed-size SwitchToggleStyle gap is 8pt (not 36pt from spacing + Spacer + spacing).
+    let darkLabelID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == "Dark" }?.key
+    )
+    let switchID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .toggle }?.key)
+    let darkFrame = try XCTUnwrap(absoluteFrame(of: darkLabelID, in: backend))
+    let switchFrame = try XCTUnwrap(absoluteFrame(of: switchID, in: backend))
+    XCTAssertEqual(switchFrame.minX - darkFrame.maxX, 8, accuracy: 1.0)
+
+    // 2. TextField.frame(maxWidth: 320) inside HStack expands to 320pt.
+    let usernameFieldID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .textField && $0.value.props.placeholder == "Enter username" }?.key
+    )
+    let usernameFieldFrame = try XCTUnwrap(absoluteFrame(of: usernameFieldID, in: backend))
+    XCTAssertEqual(usernameFieldFrame.width, 320, accuracy: 1.0)
+
+    // 3. SecureField.frame(maxWidth: 280) expands to 280pt and preserves 12pt spacing before Reveal checkbox.
+    let secureFieldID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .textField && $0.value.props.secure }?.key
+    )
+    let checkboxID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .checkbox }?.key)
+    let secureFrame = try XCTUnwrap(absoluteFrame(of: secureFieldID, in: backend))
+    let checkboxFrame = try XCTUnwrap(absoluteFrame(of: checkboxID, in: backend))
+    XCTAssertEqual(secureFrame.width, 280, accuracy: 1.0)
+    XCTAssertEqual(checkboxFrame.minX - secureFrame.maxX, 12, accuracy: 1.0)
+
+    // 4. Grouped Form TextField expands to 240pt and stays strictly inside the 800pt viewport - padding.
+    let appNameFieldID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .textField && $0.value.props.placeholder == "Application Name" }?.key
+    )
+    let appNameFrame = try XCTUnwrap(absoluteFrame(of: appNameFieldID, in: backend))
+    XCTAssertEqual(appNameFrame.width, 240, accuracy: 1.0)
+    XCTAssertLessThanOrEqual(appNameFrame.maxX, 800 - 16, "Form TextField must stay within padded card bounds")
+  }
+
+  @MainActor
+  func testSemanticControlsQueryLeafMeasurerIntrinsicSizesAndAvoidPickerOverlap() async throws {
+    StateRegistry.shared.reset()
+
+    final class HostControlMeasurer: LeafMeasurer {
+      let base = DeterministicLeafMeasurer()
+      var measuredRequests: [ControlMeasureRequest] = []
+      func measureText(_ request: TextMeasureRequest) -> Size { base.measureText(request) }
+      func measureControl(_ request: ControlMeasureRequest) -> Size {
+        measuredRequests.append(request)
+        switch request.kind {
+        case .picker:
+          // Simulate GTK3 GtkComboBoxText sizing to widest item + dropdown button chrome.
+          return Size(width: max(131, Double(request.label.count) * 8 + 36), height: 34)
+        case .toggle:
+          return Size(width: 50, height: 26)
+        case .checkbox:
+          return Size(width: 28, height: 22)
+        case .slider:
+          return Size(width: request.maxWidth ?? 140, height: 24)
+        case .progressIndicator:
+          return Size(width: request.maxWidth ?? 140, height: 20)
+        default:
+          return base.measureControl(request)
+        }
+      }
+      func invalidateCaches() { base.invalidateCaches() }
+    }
+
+    struct SemanticControlsFixture: View {
+      @State var choice = "System"
+      @State var on = false
+      var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+          HStack(spacing: 16) {
+            Picker("Appearance", selection: $choice) {
+              Text("System").tag("System")
+              Text("Light").tag("Light")
+              Text("High Contrast").tag("High Contrast")
+            }
+            .pickerStyle(.menu)
+            .frame(maxWidth: 260)
+
+            Text("Active: \(choice)")
+          }
+          Toggle("Dark", isOn: $on)
+            .toggleStyle(.switch)
+            .fixedSize()
+          Toggle("Check", isOn: $on)
+            .toggleStyle(.checkbox)
+        }
+        .padding(16)
+      }
+    }
+
+    let measurer = HostControlMeasurer()
+    let backend = FakeNativeBackend()
+    backend.leafMeasurer = measurer
+    let renderer = NativeRenderer(backend: backend, root: AnyView(SemanticControlsFixture()))
+    renderer.resize(to: Size(width: 600, height: 300))
+    renderer.mount()
+
+    // Picker must query LeafMeasurer with the widest item ("High Contrast") and never overlap sibling text.
+    let pickerReqs = measurer.measuredRequests.filter { $0.kind == .picker }
+    XCTAssertFalse(pickerReqs.isEmpty)
+    XCTAssertTrue(pickerReqs.contains { $0.label == "High Contrast" })
+
+    let pickerID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .picker }?.key)
+    let activeID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "Active: System" }?.key)
+    let pickerFrame = try XCTUnwrap(absoluteFrame(of: pickerID, in: backend))
+    let activeFrame = try XCTUnwrap(absoluteFrame(of: activeID, in: backend))
+    XCTAssertGreaterThanOrEqual(pickerFrame.width, 131 - 0.5)
+    XCTAssertEqual(pickerFrame.height, 34, accuracy: 0.5)
+    XCTAssertGreaterThanOrEqual(
+      activeFrame.minX,
+      pickerFrame.maxX + 15.5,
+      "Active: System label must sit strictly to the right of native Picker without overlap"
+    )
+
+    // Toggle switch & checkbox must receive host-measured sizes (50x26 and 28x22).
+    let toggleID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .toggle }?.key)
+    let checkboxID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .checkbox }?.key)
+    let toggleFrame = try XCTUnwrap(absoluteFrame(of: toggleID, in: backend))
+    let checkboxFrame = try XCTUnwrap(absoluteFrame(of: checkboxID, in: backend))
+    XCTAssertEqual(toggleFrame.width, 50, accuracy: 0.5)
+    XCTAssertEqual(toggleFrame.height, 26, accuracy: 0.5)
+    XCTAssertEqual(checkboxFrame.width, 28, accuracy: 0.5)
+    XCTAssertEqual(checkboxFrame.height, 22, accuracy: 0.5)
+  }
+
+  @MainActor
+  func testTextEditorFillsExplicitFrameHeightAndPreservesIdealAndMultilineNaturalSizing() async throws {
+    StateRegistry.shared.reset()
+
+    // 1. TextEditor().frame(height: 110) inside ScrollView fills the full 110pt (no 62pt shrink or 180pt overflow).
+    struct FramedTextEditorInScroll: View {
+      @State var notes = "Line 1\nLine 2"
+      var body: some View {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 8) {
+            TextEditor(text: $notes)
+              .font(.system(size: 13))
+              .frame(height: 110)
+              .overlay {
+                RoundedRectangle(cornerRadius: 6)
+                  .strokeBorder(Color.gray.opacity(0.35), lineWidth: 1)
+              }
+            Text("Footer")
+          }
+          .padding(16)
+        }
+      }
+    }
+
+    let backend1 = FakeNativeBackend()
+    let renderer1 = NativeRenderer(backend: backend1, root: AnyView(FramedTextEditorInScroll()))
+    renderer1.resize(to: Size(width: 500, height: 400))
+    renderer1.mount()
+
+    let editor1ID = try XCTUnwrap(
+      backend1.liveNodes.first { $0.value.kind == .textField && $0.value.props.multiline }?.key
+    )
+    let border1ID = try XCTUnwrap(backend1.liveNodes.first { $0.value.kind == .shape }?.key)
+    let editor1Frame = try XCTUnwrap(absoluteFrame(of: editor1ID, in: backend1))
+    let border1Frame = try XCTUnwrap(absoluteFrame(of: border1ID, in: backend1))
+    XCTAssertEqual(editor1Frame.height, 110, accuracy: 0.5)
+    XCTAssertEqual(editor1Frame.minY, border1Frame.minY, accuracy: 0.5)
+    XCTAssertEqual(editor1Frame.maxY, border1Frame.maxY, accuracy: 0.5)
+    XCTAssertEqual(editor1Frame.width, 468, accuracy: 0.5)
+
+    // 2. Unconstrained TextEditor inside vertical ScrollView falls back to idealHeight (180pt).
+    struct UnconstrainedTextEditorInScroll: View {
+      @State var notes = "Notes"
+      var body: some View {
+        ScrollView {
+          TextEditor(text: $notes)
+        }
+      }
+    }
+    let backend2 = FakeNativeBackend()
+    let renderer2 = NativeRenderer(backend: backend2, root: AnyView(UnconstrainedTextEditorInScroll()))
+    renderer2.resize(to: Size(width: 400, height: 500))
+    renderer2.mount()
+    let editor2ID = try XCTUnwrap(
+      backend2.liveNodes.first { $0.value.kind == .textField && $0.value.props.multiline }?.key
+    )
+    let editor2Frame = try XCTUnwrap(absoluteFrame(of: editor2ID, in: backend2))
+    XCTAssertEqual(editor2Frame.height, 180, accuracy: 0.5)
+
+    // 3. TextEditor inside fixed-height VStack expands to fill remaining vertical space.
+    struct FlexibleTextEditorInVStack: View {
+      @State var notes = "Note body"
+      var body: some View {
+        VStack(spacing: 0) {
+          Text("Header").frame(height: 40)
+          TextEditor(text: $notes)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+    let backend3 = FakeNativeBackend()
+    let renderer3 = NativeRenderer(backend: backend3, root: AnyView(FlexibleTextEditorInVStack()))
+    renderer3.resize(to: Size(width: 400, height: 500))
+    renderer3.mount()
+    let editor3ID = try XCTUnwrap(
+      backend3.liveNodes.first { $0.value.kind == .textField && $0.value.props.multiline }?.key
+    )
+    let editor3Frame = try XCTUnwrap(absoluteFrame(of: editor3ID, in: backend3))
+    XCTAssertEqual(editor3Frame.height, 460, accuracy: 0.5)
+
+    // 4. Bare TextField(..., axis: .vertical) inside VStack keeps natural 3-line height (does not stretch to 460pt).
+    struct BareMultilineFieldInVStack: View {
+      @State var bio = "Short bio"
+      var body: some View {
+        VStack(spacing: 0) {
+          TextField("Bio", text: $bio, axis: .vertical)
+          Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }
+    let backend4 = FakeNativeBackend()
+    let renderer4 = NativeRenderer(backend: backend4, root: AnyView(BareMultilineFieldInVStack()))
+    renderer4.resize(to: Size(width: 400, height: 500))
+    renderer4.mount()
+    let field4ID = try XCTUnwrap(
+      backend4.liveNodes.first { $0.value.kind == .textField && $0.value.props.multiline }?.key
+    )
+    let field4Frame = try XCTUnwrap(absoluteFrame(of: field4ID, in: backend4))
+    XCTAssertGreaterThanOrEqual(field4Frame.height, 55)
+    XCTAssertLessThan(field4Frame.height, 100)
+  }
+
+  @MainActor
+  func testModalSheetStaysCenteredInsideViewportWhenAnchorIsNearBottom() async throws {
+    StateRegistry.shared.reset()
+
+    struct SheetNearBottomFixture: View {
+      @State var showSheet = true
+      var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+          Color.clear.frame(height: 420)
+          VStack(alignment: .leading, spacing: 8) {
+            Button("Present Sheet") { showSheet = true }
+          }
+          .padding(16)
+          .sheet(isPresented: $showSheet) {
+            VStack(alignment: .leading, spacing: 14) {
+              Text("Modal Sheet")
+                .font(.system(size: 18, weight: .bold))
+              Text("Sheets present focused secondary workflows over the active window.")
+              Button("Close Sheet") { showSheet = false }
+                .buttonStyle(.borderedProminent)
+            }
+            .padding(24)
+            .frame(width: 360)
+          }
+        }
+        .padding(.leading, 260)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(SheetNearBottomFixture()))
+    renderer.resize(to: Size(width: 1080, height: 740))
+    renderer.mount()
+
+    let titleID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == "Modal Sheet" }?.key
+    )
+    let closeID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == "Close Sheet" }?.key
+    )
+    let titleFrame = try XCTUnwrap(absoluteFrame(of: titleID, in: backend))
+    let closeFrame = try XCTUnwrap(absoluteFrame(of: closeID, in: backend))
+
+    // Both title and Close Sheet button must sit centered within the 1080x740 viewport (not shifted +420pt off bottom).
+    XCTAssertGreaterThan(titleFrame.minX, 340)
+    XCTAssertLessThan(titleFrame.maxX, 740)
+    XCTAssertGreaterThan(titleFrame.minY, 200)
+    XCTAssertLessThan(closeFrame.maxY, 540, "Close Sheet button must remain well inside the 740pt viewport")
+  }
+
+  @MainActor
+  func testNavigationSplitViewPushPopPreservesDetailTabViewState() async throws {
+    StateRegistry.shared.reset()
+
+    struct DetailWithTabAndStack: View {
+      @State var selectedTab = 0
+      var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+          TabView(selection: $selectedTab) {
+            Text("Overview Body").tabItem { Text("Overview") }.tag(0)
+            Text("Search Body").tabItem { Text("Search") }.tag(1)
+          }
+          .frame(height: 160)
+
+          NavigationStack {
+            NavigationLink("Open Inspector Detail →") {
+              Text("Pushed Destination")
+                .navigationTitle("Inspector Detail")
+            }
+          }
+          .frame(height: 120)
+        }
+        .padding(16)
+      }
+    }
+
+    struct SplitHostFixture: View {
+      @State var sel: String? = "nav"
+      @State var darkMode = false
+      var body: some View {
+        NavigationSplitView {
+          List(selection: $sel) {
+            Text("Nav").tag("nav")
+            Text("Other").tag("other")
+          }
+        } detail: {
+          VStack(alignment: .leading, spacing: 0) {
+            HStack {
+              Text("Header")
+              Spacer()
+              Toggle("Dark", isOn: $darkMode).toggleStyle(.switch).fixedSize()
+            }
+            Divider()
+            ScrollView(.vertical) {
+              if sel == "nav" {
+                DetailWithTabAndStack()
+              } else {
+                Text("Other Page")
+              }
+            }
+          }
+        }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(SplitHostFixture()))
+    renderer.resize(to: Size(width: 900, height: 600))
+    renderer.mount()
+
+    func findButtonContaining(_ label: String) -> NativeNodeID? {
+      func contains(_ id: NativeNodeID) -> Bool {
+        if backend.liveNodes[id]?.props.text == label { return true }
+        return (backend.childrenByParent[id] ?? []).contains { contains($0) }
+      }
+      return backend.liveNodes.first { $0.value.kind == .button && contains($0.key) }?.key
+    }
+
+    // Switch TabView to "Search" (tab 1).
+    let searchTabBtn = try XCTUnwrap(findButtonContaining("Search"))
+    backend.simulateTap(searchTabBtn)
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Search Body" })
+
+    // Push NavigationLink destination, then pop Back.
+    let pushBtn = try XCTUnwrap(findButtonContaining("Open Inspector Detail →"))
+    backend.simulateTap(pushBtn)
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "Pushed Destination" })
+
+    let backBtn = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .button && $0.value.props.accessibilityLabel == "Back" }?.key
+    )
+    // Hover Back button first to trigger a partial memoized re-render pass while pushed
+    // (this previously dropped TabView's @State because retainSubtree didn't register with EvaluationGraph).
+    let backFrame = try XCTUnwrap(absoluteFrame(of: backBtn, in: backend))
+    renderer.dispatchPointer(
+      PointerEvent(
+        kind: .move,
+        location: Point(x: backFrame.minX + backFrame.width * 0.5, y: backFrame.minY + backFrame.height * 0.5),
+        timestamp: 2.0
+      )
+    )
+    backend.simulateTap(backBtn)
+
+    // TabView must still be on "Search Body" (tab 1), NOT reset to "Overview Body" (tab 0).
+    XCTAssertTrue(
+      backend.liveNodes.values.contains { $0.props.text == "Search Body" },
+      "Popping back from pushed NavigationSplitView detail must preserve TabView @State selection"
+    )
+    XCTAssertFalse(backend.liveNodes.values.contains { $0.props.text == "Overview Body" })
+  }
+
+  @MainActor
+  func testCheckboxLabelTapTogglesBindingAndResizableSFSymbolScalesToFrame() async throws {
+    StateRegistry.shared.reset()
+
+    struct CheckboxAndSymbolFixture: View {
+      @State var password = "secret-passphrase"
+      @State var reveal = false
+      var body: some View {
+        ScrollView(.vertical) {
+          VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 12) {
+              HStack(spacing: 12) {
+                if reveal {
+                  TextField("Password", text: $password)
+                    .frame(maxWidth: 280)
+                } else {
+                  SecureField("Password", text: $password)
+                    .frame(maxWidth: 280)
+                }
+                Toggle("Reveal", isOn: $reveal)
+                  .toggleStyle(.checkbox)
+                Text("\(password.count) chars")
+              }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.gray.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay {
+              RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.gray.opacity(0.22), lineWidth: 1)
+            }
+
+            Text(reveal ? "REVEALED" : "HIDDEN")
+            Image(systemName: "macwindow")
+              .resizable()
+              .aspectRatio(contentMode: .fit)
+              .frame(width: 48, height: 48)
+          }
+          .padding(24)
+        }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(CheckboxAndSymbolFixture()))
+    renderer.resize(to: Size(width: 740, height: 500))
+    renderer.mount()
+
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.props.text == "HIDDEN" })
+
+    // Clicking the sibling "Reveal" label via raw pointer must toggle the checkbox state.
+    let revealLabelID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == "Reveal" }?.key
+    )
+    let revealFrame = try XCTUnwrap(absoluteFrame(of: revealLabelID, in: backend))
+    let tapPt = Point(
+      x: revealFrame.minX + revealFrame.width * 0.5,
+      y: revealFrame.minY + revealFrame.height * 0.5
+    )
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: tapPt, timestamp: 1.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: tapPt, timestamp: 1.05))
+    XCTAssertTrue(
+      backend.liveNodes.values.contains { $0.props.text == "REVEALED" },
+      "Tapping the checkbox sibling label must toggle the checkbox binding"
+    )
+
+    // Resizable SF Symbol inside 48x48 frame must scale its vector path to 48x48.
+    let symbolID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .path }?.key)
+    let symbolFrame = try XCTUnwrap(absoluteFrame(of: symbolID, in: backend))
+    XCTAssertEqual(symbolFrame.width, 48, accuracy: 0.5)
+    XCTAssertEqual(symbolFrame.height, 48, accuracy: 0.5)
+  }
+
+  @MainActor
+  func testScrollViewWithZeroAreaAuxiliaryOverlaysPreservesPrimaryVirtualListViewportAndHeterogeneousHeight()
+    async throws
+  {
+    StateRegistry.shared.reset()
+
+    // 1. Large virtualList (> 24 items, e.g. LauncherList / EmojiGridView) wrapped with zero-area
+    // background/overlay helpers (hideNativeScrollers + scrollOriginAnchor) must fill ScrollView viewport.
+    struct LargeListWithZeroHelpers: View {
+      let adapter: DummyHostedAdapter
+      var body: some View {
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVStack(spacing: 0) {
+              ForEach(0..<60, id: \.self) { idx in
+                Text("Item \(idx)")
+                  .frame(height: 40)
+              }
+            }
+            .padding(.horizontal, 12)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+            .background(HostedLeaf(adapter: adapter).frame(width: 0, height: 0))
+            .overlay(alignment: .top) {
+              Color.clear.frame(height: 0).id("scroll-origin-anchor")
+            }
+          }
+          .overlay(alignment: .bottomTrailing) {
+            Button("Top") {
+              proxy.scrollTo("scroll-origin-anchor", anchor: .top)
+            }
+          }
+        }
+        .environment(\.usesNativeVirtualization, true)
+      }
+    }
+
+    let backend1 = FakeNativeBackend()
+    let renderer1 = NativeRenderer(
+      backend: backend1,
+      root: AnyView(LargeListWithZeroHelpers(adapter: DummyHostedAdapter("hider")))
+    )
+    renderer1.resize(to: Size(width: 400, height: 500))
+    renderer1.mount()
+
+    let largeListID = try XCTUnwrap(
+      backend1.liveNodes.first { $0.value.kind == .virtualList }?.key
+    )
+    let largeListFrame = try XCTUnwrap(absoluteFrame(of: largeListID, in: backend1))
+    XCTAssertEqual(largeListFrame.minX, 12, accuracy: 0.5)
+    XCTAssertEqual(largeListFrame.minY, 4, accuracy: 0.5)
+    XCTAssertEqual(largeListFrame.width, 376, accuracy: 0.5)
+    XCTAssertEqual(
+      largeListFrame.height,
+      484,
+      accuracy: 0.5,
+      "Large virtualList inside ScrollView with zero-area auxiliary overlays must fill viewport instead of collapsing to 0"
+    )
+
+    // 2. Small heterogeneous virtualList (24pt header + 44pt item, e.g. ClipboardView) both fills
+    // ScrollView viewport when primary AND measures exact summed height (68pt, not 2*24=48pt) when unbounded.
+    struct HeterogeneousUnboundedList: View {
+      var body: some View {
+        ScrollView {
+          VStack(alignment: .leading, spacing: 0) {
+            Text("Banner").frame(height: 30)
+            LazyVStack(spacing: 0) {
+              ForEach(0..<2, id: \.self) { idx in
+                Text(idx == 0 ? "Header" : "Clipboard Entry")
+                  .frame(height: idx == 0 ? 24 : 44)
+              }
+            }
+          }
+        }
+        .environment(\.usesNativeVirtualization, true)
+      }
+    }
+
+    let backend2 = FakeNativeBackend()
+    let renderer2 = NativeRenderer(backend: backend2, root: AnyView(HeterogeneousUnboundedList()))
+    renderer2.resize(to: Size(width: 320, height: 500))
+    renderer2.mount()
+
+    let smallListID = try XCTUnwrap(
+      backend2.liveNodes.first { $0.value.kind == .virtualList }?.key
+    )
+    let smallListFrame = try XCTUnwrap(absoluteFrame(of: smallListID, in: backend2))
+    XCTAssertEqual(
+      smallListFrame.height,
+      68,
+      accuracy: 0.5,
+      "Heterogeneous <=24 virtualList must sum actual item heights (24+44=68) instead of multiplying row 0 (2*24=48)"
+    )
+  }
 }

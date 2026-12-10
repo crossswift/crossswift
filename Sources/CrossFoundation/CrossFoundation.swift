@@ -475,7 +475,7 @@ import Carbon
     ) {}
   }
 
-  #if os(Windows) || CROSS_SWIFTUI_HARMONY
+  #if !os(macOS)
     open class NSCache<KeyType: AnyObject, ObjectType: AnyObject>: NSObject {
       private let backing = Foundation.NSCache<KeyType, ObjectType>()
 

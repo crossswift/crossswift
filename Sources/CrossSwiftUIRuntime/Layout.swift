@@ -486,6 +486,9 @@ public struct LayoutEngine {
       && a.imagePath == b.imagePath
       && a.intrinsicImageWidth == b.intrinsicImageWidth
       && a.intrinsicImageHeight == b.intrinsicImageHeight
+      && a.semanticControl?.kind == b.semanticControl?.kind
+      && a.semanticControl?.items == b.semanticControl?.items
+      && a.semanticControl?.title == b.semanticControl?.title
   }
   private func layoutRoot(root: inout Element, in size: Size, safeAreaInsets: EdgeInsets = .zero) {
     let safeW = max(0, size.width - safeAreaInsets.leading - safeAreaInsets.trailing)
@@ -714,6 +717,20 @@ public struct LayoutEngine {
         width: knownWidth.isFinite ? max(0, knownWidth) : 0,
         height: knownHeight.isFinite ? max(0, knownHeight) : 0)
     }
+    if let leafMeasurer, let semantic = p.semanticControl,
+      let controlSize = measureSemanticControl(semantic, props: p, offer: offer, using: leafMeasurer)
+    {
+      var measured = controlSize
+      if p.fillWidth, let width = offer.width, width.isFinite { measured.width = Double(width) }
+      if p.fillHeight, let height = offer.height, height.isFinite { measured.height = Double(height) }
+      measured.width = p.frameWidth ?? min(p.maxWidth ?? .infinity, max(p.minWidth ?? 0, measured.width))
+      measured.height = p.frameHeight ?? min(p.maxHeight ?? .infinity, max(p.minHeight ?? 0, measured.height))
+      if p.gridUnsizedAxes.contains(.horizontal) { measured.width = 0 }
+      if p.gridUnsizedAxes.contains(.vertical) { measured.height = 0 }
+      return Size(
+        width: measured.width.isFinite ? max(0, measured.width) : 0,
+        height: measured.height.isFinite ? max(0, measured.height) : 0)
+    }
     var size = Size.zero
     switch e.kind {
     case .text:
@@ -761,7 +778,7 @@ public struct LayoutEngine {
         )
         size = measureControlCached(request, using: leafMeasurer)
         if p.multiline, let offeredH = offer.height, offeredH.isFinite {
-          size.height = min(Double(offeredH), size.height)
+          size.height = max(0, Double(offeredH))
         }
       } else {
         size = textSize(p.text.isEmpty ? " " : p.text, p.font)
@@ -780,7 +797,7 @@ public struct LayoutEngine {
           let minMultilineH = singleLineH * 3 + 8
           let naturalH = max(minMultilineH, size.height)
           if let offeredH = offer.height, offeredH.isFinite {
-            size.height = min(Double(offeredH), naturalH)
+            size.height = max(0, Double(offeredH))
           } else {
             size.height = naturalH
           }
@@ -907,10 +924,12 @@ public struct LayoutEngine {
         let nonFlex = children.indices.filter { i in
           let c = children[i]
           return c.kind != .spacer && c.props.flex <= 0 && !fills(c, horizontal: true)
+            && boundedFlexMax(c, horizontal: true) == nil
         }
         let flexIndices = children.indices.filter { i in
           let c = children[i]
           return c.props.flex > 0 || fills(c, horizontal: true)
+            || boundedFlexMax(c, horizontal: true) != nil
         }
         let spacerReserve = children.reduce(0.0) { $0 + ($1.kind == .spacer ? $1.props.spacerMinLength : 0) }
         let nonFlexBudget = max(0, Double(offeredWidth) - spacings - spacerReserve)
@@ -949,7 +968,8 @@ public struct LayoutEngine {
               let rawShare = available * flexWeight / max(1, tierFlex)
               let minSpacer = c.kind == .spacer ? c.props.spacerMinLength : 0
               let capped: Double
-              if let maxCap = c.props.maxWidth, maxCap.isFinite {
+              let maxCap = c.props.maxWidth ?? boundedFlexMax(c, horizontal: true)
+              if let maxCap, maxCap.isFinite {
                 capped = min(rawShare, max(0, maxCap - minSpacer))
               } else {
                 capped = rawShare
@@ -1017,6 +1037,82 @@ public struct LayoutEngine {
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
   }
+  private func measureSemanticControl(
+    _ semantic: SemanticControl,
+    props p: NodeProps,
+    offer: ProposedViewSize,
+    using measurer: any LeafMeasurer
+  ) -> Size? {
+    let offeredW = offer.width.flatMap { $0.isFinite ? Double($0) : nil }
+    switch semantic.kind {
+    case "switch", "toggle":
+      return measureControlCached(
+        ControlMeasureRequest(
+          kind: .toggle,
+          label: "",
+          placeholder: "",
+          font: p.font,
+          controlSize: p.controlSize,
+          maxWidth: offeredW
+        ),
+        using: measurer
+      )
+    case "checkbox":
+      return measureControlCached(
+        ControlMeasureRequest(
+          kind: .checkbox,
+          label: "",
+          placeholder: "",
+          font: p.font,
+          controlSize: p.controlSize,
+          maxWidth: offeredW
+        ),
+        using: measurer
+      )
+    case "slider":
+      return measureControlCached(
+        ControlMeasureRequest(
+          kind: .slider,
+          label: "",
+          placeholder: "",
+          font: p.font,
+          controlSize: p.controlSize,
+          maxWidth: offeredW
+        ),
+        using: measurer
+      )
+    case "progressLinear", "progress", "progressCircular":
+      return measureControlCached(
+        ControlMeasureRequest(
+          kind: .progressIndicator,
+          label: "",
+          placeholder: "",
+          font: p.font,
+          controlSize: p.controlSize,
+          maxWidth: offeredW
+        ),
+        using: measurer
+      )
+    case "menu":
+      guard EnvironmentValues.current.usesNativeMenuPicker else { return nil }
+      let widestItem =
+        semantic.items.max(by: { $0.count < $1.count })
+        ?? (semantic.title.isEmpty ? " " : semantic.title)
+      return measureControlCached(
+        ControlMeasureRequest(
+          kind: .picker,
+          label: widestItem,
+          placeholder: semantic.title,
+          font: p.font,
+          controlSize: p.controlSize,
+          maxWidth: offeredW
+        ),
+        using: measurer
+      )
+    default:
+      return nil
+    }
+  }
   private func measureVirtualList(_ e: Element, offer: ProposedViewSize) -> Size {
     let offeredW = offer.width.flatMap { $0.isFinite ? Double($0) : nil }
     let offeredH = offer.height.flatMap { $0.isFinite ? Double($0) : nil }
@@ -1041,7 +1137,7 @@ public struct LayoutEngine {
     } else {
       lanes = max(1, source.gridLanes)
     }
-    let sampleSize: Size = {
+    let measuredItems: [Size] = {
       let savedEnv = EnvironmentValues.current
       EnvironmentValues.current = source.capturedEnvironment
       let probeRoot = ViewPath()
@@ -1049,32 +1145,60 @@ public struct LayoutEngine {
         StateRegistry.shared.removeObserver(probeRoot)
         EnvironmentValues.current = savedEnv
       }
-      var sample = source.makeRowElement(at: 0, path: probeRoot.appending(id: source.key))
-      sample = normalize(sample)
-      resolveEnvironment(&sample, colorScheme: source.capturedEnvironment.colorScheme)
-      if source.axis == .vertical {
-        let laneW: Double? = offeredW.map {
-          max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
-        }
-        return measure(sample, ProposedViewSize(width: laneW.map { CGFloat($0) }, height: nil))
-      } else {
-        let laneH: Double? = offeredH.map {
-          max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
-        }
-        return measure(sample, ProposedViewSize(width: nil, height: laneH.map { CGFloat($0) }))
+      let laneW: Double? = offeredW.map {
+        max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
       }
+      let laneH: Double? = offeredH.map {
+        max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
+      }
+      var sizes: [Size] = []
+      sizes.reserveCapacity(source.count)
+      for idx in 0..<source.count {
+        let itemPath = probeRoot.appending(id: source.key).appending(index: idx)
+        var sample = source.makeRowElement(at: idx, path: itemPath)
+        sample = normalize(sample)
+        resolveEnvironment(&sample, colorScheme: source.capturedEnvironment.colorScheme)
+        if source.axis == .vertical {
+          sizes.append(measure(sample, ProposedViewSize(width: laneW.map { CGFloat($0) }, height: nil)))
+        } else {
+          sizes.append(measure(sample, ProposedViewSize(width: nil, height: laneH.map { CGFloat($0) })))
+        }
+      }
+      return sizes
     }()
     if source.axis == .vertical {
       let rows = (source.count + lanes - 1) / lanes
-      let naturalH = Double(rows) * sampleSize.height + Double(max(0, rows - 1)) * source.spacing
+      var naturalH = Double(max(0, rows - 1)) * source.spacing
+      var maxItemW = 0.0
+      for r in 0..<rows {
+        let start = r * lanes
+        let end = min(source.count, start + lanes)
+        var rowH = 0.0
+        for i in start..<end {
+          rowH = max(rowH, measuredItems[i].height)
+          maxItemW = max(maxItemW, measuredItems[i].width)
+        }
+        naturalH += rowH
+      }
       let naturalW =
-        Double(lanes) * sampleSize.width + Double(max(0, lanes - 1)) * source.spacing
+        Double(lanes) * maxItemW + Double(max(0, lanes - 1)) * source.spacing
       return Size(width: offeredW ?? naturalW, height: offeredH ?? naturalH)
     } else {
       let cols = (source.count + lanes - 1) / lanes
-      let naturalW = Double(cols) * sampleSize.width + Double(max(0, cols - 1)) * source.spacing
+      var naturalW = Double(max(0, cols - 1)) * source.spacing
+      var maxItemH = 0.0
+      for c in 0..<cols {
+        let start = c * lanes
+        let end = min(source.count, start + lanes)
+        var colW = 0.0
+        for i in start..<end {
+          colW = max(colW, measuredItems[i].width)
+          maxItemH = max(maxItemH, measuredItems[i].height)
+        }
+        naturalW += colW
+      }
       let naturalH =
-        Double(lanes) * sampleSize.height + Double(max(0, lanes - 1)) * source.spacing
+        Double(lanes) * maxItemH + Double(max(0, lanes - 1)) * source.spacing
       return Size(width: offeredW ?? naturalW, height: offeredH ?? naturalH)
     }
   }
@@ -1173,6 +1297,42 @@ public struct LayoutEngine {
       }
     }
     return ProposedViewSize(width: CGFloat(max(0, w)), height: CGFloat(max(0, h)))
+  }
+  private func boundedFlexMax(_ e: Element, horizontal: Bool) -> Double? {
+    let p = e.props
+    if p.hasAspectConstraint { return nil }
+    if horizontal ? (p.frameWidth != nil || p.fixedWidth) : (p.frameHeight != nil || p.fixedHeight) {
+      return nil
+    }
+    let cap = horizontal ? p.maxWidth : p.maxHeight
+    if let cap, cap.isFinite, cap > 0 {
+      if horizontal ? p.fillWidth : p.fillHeight {
+        return cap
+      }
+      switch e.kind {
+      case .presentation, .padding, .frame, .layer, .styledButton:
+        if let first = e.children.first,
+          fills(first, horizontal: horizontal) || boundedFlexMax(first, horizontal: horizontal) != nil
+        {
+          return cap
+        }
+      default:
+        break
+      }
+      return nil
+    }
+    switch e.kind {
+    case .presentation, .padding, .frame, .layer, .styledButton:
+      guard let first = e.children.first,
+        let innerCap = boundedFlexMax(first, horizontal: horizontal)
+      else { return nil }
+      if e.kind == .padding {
+        return innerCap + (horizontal ? p.padding.horizontal : p.padding.vertical)
+      }
+      return innerCap
+    default:
+      return nil
+    }
   }
   private func fillsUncached(_ e: Element, horizontal: Bool) -> Bool {
     let p = e.props
@@ -1724,8 +1884,9 @@ public struct LayoutEngine {
     for (pos, i) in indices.enumerated() where !e.children[i].props.isLazyPlaceholder {
       let child = e.children[i]
       let minSpacer = child.kind == .spacer ? child.props.spacerMinLength : 0
+      let boundedCap = boundedFlexMax(child, horizontal: !vertical)
       let flex =
-        child.props.flex > 0 || fills(child, horizontal: !vertical)
+        child.props.flex > 0 || fills(child, horizontal: !vertical) || boundedCap != nil
         ? max(1, child.props.flex) : 0
       let crossFills = child.props.flex > 0 || fills(child, horizontal: vertical)
       let natural: Size
@@ -1809,7 +1970,8 @@ public struct LayoutEngine {
         for pos in tierPositions {
           let rawShare = available * sizes[pos].flex / max(1, tierFlex)
           let child = e.children[indices[pos]]
-          let maxCap = vertical ? child.props.maxHeight : child.props.maxWidth
+          let maxCap = (vertical ? child.props.maxHeight : child.props.maxWidth)
+            ?? boundedFlexMax(child, horizontal: !vertical)
           let capped: Double
           if let maxCap, maxCap.isFinite {
             capped = min(rawShare, max(0, maxCap - sizes[pos].minSpacer))

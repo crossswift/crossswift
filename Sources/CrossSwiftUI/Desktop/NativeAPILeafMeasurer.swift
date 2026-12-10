@@ -92,7 +92,7 @@
 
     private func computeRunsSize(_ request: TextMeasureRequest) -> CrossSwiftUIRuntime.Size {
       let hasNewline = request.runs.contains { $0.text.utf8.contains(10) }
-      if request.maxWidth == nil && !hasNewline {
+      if !hasNewline {
         var totalWidth = 0.0
         var maxHeight = 0.0
         var anyNativeHit = false
@@ -116,13 +116,27 @@
           }
         }
         if anyNativeHit && maxHeight > 0 {
-          return CrossSwiftUIRuntime.Size(width: totalWidth, height: maxHeight)
+          if let maxW = request.maxWidth, maxW.isFinite && maxW > 0 {
+            if totalWidth <= maxW {
+              return CrossSwiftUIRuntime.Size(width: totalWidth, height: maxHeight)
+            }
+          } else {
+            return CrossSwiftUIRuntime.Size(width: totalWidth, height: maxHeight)
+          }
+        } else if request.maxWidth == nil {
+          return fallbackMeasurer.measureText(request)
         }
-        return fallbackMeasurer.measureText(request)
       }
 
       let joined = request.runs.map(\.text).joined()
-      let dominantFont = request.font ?? request.runs.first?.font
+      var dominantFont = request.font ?? request.runs.first?.font ?? .body
+      for run in request.runs {
+        if let rf = run.font {
+          if rf.size > dominantFont.size || rf.weight.value > dominantFont.weight.value {
+            dominantFont = rf
+          }
+        }
+      }
       let options = Self.makeOptions(
         font: dominantFont,
         maxWidth: request.maxWidth,

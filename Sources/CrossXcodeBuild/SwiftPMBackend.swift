@@ -371,11 +371,17 @@ public final class SwiftPMBackend {
     ) {
       envOverrides[filter.key] = filter.value
     }
-    if platform == .windows,
-       let devDir = ProcessRunner.environmentValue("DEVELOPER_DIR"),
-       !devDir.isEmpty
-    {
-      envOverrides["DEVELOPER_DIR"] = devDir
+    var winui3Prepared: WinUI3ResolvedToolchain?
+    if platform == .windows {
+      if let devDir = ProcessRunner.environmentValue("DEVELOPER_DIR"), !devDir.isEmpty {
+        envOverrides["DEVELOPER_DIR"] = devDir
+      }
+      if let resolved = try Self.prepareWindowsWinUI3IfAvailable(quiet: options.quiet) {
+        winui3Prepared = resolved
+        envOverrides["NATIVEAPI_ENABLE_WINUI3"] = "1"
+        envOverrides["NATIVEAPI_WINAPPSDK_DIR"] = resolved.winAppSdkDir.path
+        envOverrides["NATIVEAPI_WINUI3_PROJECTION_DIR"] = resolved.projectionDir.path
+      }
     }
 
     var buildArgs = [
@@ -450,6 +456,9 @@ public final class SwiftPMBackend {
     let executableURL = binDirURL.appendingPathComponent(exeFilename)
     guard fm.fileExists(atPath: executableURL.path) else {
       throw BuildBackendError.binaryMissing(executableURL.path)
+    }
+    if platform == .windows, let winui3 = winui3Prepared {
+      Self.stageWindowsWinUI3BootstrapDLL(from: winui3.bootstrapDllURL, into: binDirURL)
     }
 
     return BuiltTargetArtifacts(
@@ -846,6 +855,167 @@ public final class SwiftPMBackend {
     return resURL
   }
 
+  public struct WinUI3ResolvedToolchain: Sendable {
+    public let winAppSdkDir: URL
+    public let projectionDir: URL
+    public let bootstrapDllURL: URL
+  }
+
+  public static func prepareWindowsWinUI3IfAvailable(
+    quiet: Bool = false
+  ) throws -> WinUI3ResolvedToolchain? {
+    #if os(Windows)
+      if let raw = ProcessRunner.environmentValue("NATIVEAPI_ENABLE_WINUI3")?
+          .trimmingCharacters(in: .whitespacesAndNewlines).uppercased(),
+         raw == "0" || raw == "OFF" || raw == "FALSE" || raw == "NO"
+      {
+        return nil
+      }
+      let fm = FileManager.default
+      let arch: String = {
+        #if arch(arm64)
+          return "arm64"
+        #else
+          return "x64"
+        #endif
+      }()
+
+      guard let winAppSdkDir = locateWindowsAppSDK16() else { return nil }
+      let bootstrapDllURL = winAppSdkDir
+        .appendingPathComponent("runtimes/win-\(arch)/native/Microsoft.WindowsAppRuntime.Bootstrap.dll")
+      guard fm.fileExists(atPath: bootstrapDllURL.path) else { return nil }
+
+      let projectionDir: URL
+      if let explicit = ProcessRunner.environmentValue("NATIVEAPI_WINUI3_PROJECTION_DIR"),
+         !explicit.isEmpty
+      {
+        projectionDir = URL(fileURLWithPath: explicit)
+      } else if let localAppData = ProcessRunner.environmentValue("LOCALAPPDATA"),
+                !localAppData.isEmpty
+      {
+        projectionDir = URL(fileURLWithPath: localAppData)
+          .appendingPathComponent("CrossSwift/winui3-projection-1.6")
+      } else {
+        projectionDir = fm.temporaryDirectory.appendingPathComponent("crossswift-winui3-projection-1.6")
+      }
+
+      let markerHeader = projectionDir.appendingPathComponent("winrt/Microsoft.UI.Xaml.h")
+      if !fm.fileExists(atPath: markerHeader.path) {
+        guard let cppwinrtExe = locateCppWinRT(arch: arch),
+              let webView2Winmd = locateWebView2Winmd()
+        else {
+          return nil
+        }
+        try fm.createDirectory(at: projectionDir, withIntermediateDirectories: true)
+        if !quiet {
+          ProcessRunner.writeStdoutLine(
+            "Generating WinUI 3 C++/WinRT projection headers in \(projectionDir.path)..."
+          )
+        }
+        let uap10 = winAppSdkDir.appendingPathComponent("lib/uap10.0").path
+        let uap17763 = winAppSdkDir.appendingPathComponent("lib/uap10.0.17763").path
+        let result = try ProcessRunner.run(
+          executable: cppwinrtExe,
+          arguments: [
+            "-input", "sdk",
+            "-input", uap10,
+            "-input", uap17763,
+            "-input", webView2Winmd.path,
+            "-output", projectionDir.path,
+          ],
+          workingDirectory: projectionDir,
+          echoOutput: false
+        )
+        guard result.exitCode == 0, fm.fileExists(atPath: markerHeader.path) else {
+          throw ProcessRunnerError.commandFailed(
+            command: "\(cppwinrtExe.path) -input sdk ...",
+            exitCode: result.exitCode,
+            output: result.stdout + "\n" + result.stderr
+          )
+        }
+      }
+
+      return WinUI3ResolvedToolchain(
+        winAppSdkDir: winAppSdkDir,
+        projectionDir: projectionDir,
+        bootstrapDllURL: bootstrapDllURL
+      )
+    #else
+      _ = quiet
+      return nil
+    #endif
+  }
+
+  public static func stageWindowsWinUI3BootstrapDLL(from sourceURL: URL, into directory: URL) {
+    let fm = FileManager.default
+    let destURL = directory.appendingPathComponent(sourceURL.lastPathComponent)
+    guard fm.fileExists(atPath: sourceURL.path) else { return }
+    if fm.fileExists(atPath: destURL.path) {
+      return
+    }
+    try? fm.copyItem(at: sourceURL, to: destURL)
+  }
+
+  public static func locateWindowsAppSDK16() -> URL? {
+    let fm = FileManager.default
+    if let explicit = ProcessRunner.environmentValue("NATIVEAPI_WINAPPSDK_DIR"), !explicit.isEmpty {
+      let url = URL(fileURLWithPath: explicit)
+      if fm.fileExists(atPath: url.appendingPathComponent("include/WindowsAppSDK-VersionInfo.h").path) {
+        return url
+      }
+    }
+    if let userProfile = ProcessRunner.environmentValue("USERPROFILE"), !userProfile.isEmpty {
+      let nugetRoot = URL(fileURLWithPath: userProfile)
+        .appendingPathComponent(".nuget/packages/microsoft.windowsappsdk")
+      if let versions = try? fm.contentsOfDirectory(atPath: nugetRoot.path) {
+        for ver in versions.sorted(by: >) where ver.hasPrefix("1.6.") {
+          let cand = nugetRoot.appendingPathComponent(ver)
+          if fm.fileExists(atPath: cand.appendingPathComponent("include/WindowsAppSDK-VersionInfo.h").path) {
+            return cand
+          }
+        }
+      }
+    }
+    return nil
+  }
+
+  private static func locateWebView2Winmd() -> URL? {
+    let fm = FileManager.default
+    if let explicit = ProcessRunner.environmentValue("NATIVEAPI_WEBVIEW2_DIR"), !explicit.isEmpty {
+      let cand = URL(fileURLWithPath: explicit).appendingPathComponent("lib/Microsoft.Web.WebView2.Core.winmd")
+      if fm.fileExists(atPath: cand.path) { return cand }
+    }
+    if let userProfile = ProcessRunner.environmentValue("USERPROFILE"), !userProfile.isEmpty {
+      let nugetRoot = URL(fileURLWithPath: userProfile)
+        .appendingPathComponent(".nuget/packages/microsoft.web.webview2")
+      if let versions = try? fm.contentsOfDirectory(atPath: nugetRoot.path) {
+        for ver in versions.sorted(by: >) {
+          let cand = nugetRoot
+            .appendingPathComponent(ver)
+            .appendingPathComponent("lib/Microsoft.Web.WebView2.Core.winmd")
+          if fm.fileExists(atPath: cand.path) { return cand }
+        }
+      }
+    }
+    return nil
+  }
+
+  private static func locateCppWinRT(arch: String) -> URL? {
+    let fm = FileManager.default
+    if let explicit = ProcessRunner.environmentValue("NATIVEAPI_CPPWINRT_EXE"), !explicit.isEmpty {
+      let url = URL(fileURLWithPath: explicit)
+      if fm.fileExists(atPath: url.path) { return url }
+    }
+    var extraDirs: [URL] = []
+    let kitsBin = URL(fileURLWithPath: "C:\\Program Files (x86)\\Windows Kits\\10\\bin")
+    if let versions = try? fm.contentsOfDirectory(atPath: kitsBin.path) {
+      for ver in versions.sorted(by: >) where ver.hasPrefix("10.") {
+        extraDirs.append(kitsBin.appendingPathComponent("\(ver)/\(arch)"))
+      }
+    }
+    return ProcessRunner.findExecutable(named: ["cppwinrt"], extraDirectories: extraDirs)
+  }
+
   private func locateSwiftExecutable() throws -> URL {
     var extraDirs: [URL] = []
     let fm = FileManager.default
@@ -1007,10 +1177,11 @@ public final class SwiftPMBackend {
         destPrefix: target.name,
         preprocessSwift: shouldPreprocessSwift
       )
-      if platform == .windows && !target.swiftSources.isEmpty {
+      if (platform == .windows || platform == .linux) && !target.swiftSources.isEmpty {
+        let osGuard = platform == .windows ? "os(Windows)" : "os(Linux)"
         var compatLines: [String] = [
           "// AUTO-GENERATED BY CrossXcodeBuild. DO NOT EDIT.",
-          "#if os(Windows)",
+          "#if \(osGuard)",
           "import CrossFoundation",
         ]
         var emittedAny = false
@@ -1018,11 +1189,11 @@ public final class SwiftPMBackend {
           compatLines.append("typealias NSCache = CrossFoundation.NSCache")
           emittedAny = true
         }
-        if !hasDispatchSourceTimerAlias {
+        if platform == .windows && !hasDispatchSourceTimerAlias {
           compatLines.append("typealias DispatchSourceTimer = CrossFoundation._CrossDispatchSourceTimer")
           emittedAny = true
         }
-        if !hasTimespecAlias {
+        if platform == .windows && !hasTimespecAlias {
           compatLines.append("typealias timespec = Darwin._CrossTimespec")
           emittedAny = true
         }

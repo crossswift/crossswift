@@ -5,7 +5,7 @@
 /// write marks the renderer dirty exactly as a direct `@State` write does.
 @propertyWrapper
 @dynamicMemberLookup
-public struct Binding<Value> {
+public struct Binding<Value>: @unchecked Sendable {
   private let getter: () -> Value
   private let setter: (Value) -> Void
 

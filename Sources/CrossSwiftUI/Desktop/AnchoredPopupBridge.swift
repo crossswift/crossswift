@@ -213,8 +213,10 @@
       _ = popupWindow.setParentWindow(owner)
       _ = popupWindow.setFrameless(true)
       popupWindow.setVisibleInTaskbar(false)
-      _ = popupWindow.setLightDismiss(true)
-      popupWindow.setBounds(
+      // Drop Win32's default SM_CXMINTRACK (~136pt) minimum window width so
+      // compact menus and context menus fit tightly with zero blank right strip.
+      popupWindow.setMinimumSize(NativeAPI.Size(width: 1, height: 1))
+      popupWindow.setContentBounds(
         NativeAPI.Rectangle(
           x: solution.screenBounds.origin.x,
           y: solution.screenBounds.origin.y,
@@ -222,6 +224,7 @@
           height: solution.screenBounds.height
         )
       )
+      _ = popupWindow.setLightDismiss(true)
       return popupWindow.addListener { event in
         if case .dismissRequested = event {
           onDismiss()

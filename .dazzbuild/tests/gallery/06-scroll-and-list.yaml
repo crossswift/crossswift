@@ -1,0 +1,24 @@
+title: ScrollView, Lazy Stacks, List, and Form
+steps:
+  - name: Wait for Scroll & Lazy sidebar target
+    action: wait_visible
+    locator: { kind: test_id, value: "sidebar.scrollAndLazy" }
+    timeout_ms: 30000
+  - name: Open Scroll & Lazy page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.scrollAndLazy" }
+  - name: Wait for Scroll & Lazy content
+    action: wait_visible
+    locator: { kind: text, value: "ScrollViewReader & LazyVStack", contains: true }
+    timeout_ms: 30000
+  - name: Capture Scroll & Lazy baseline
+    action: capture_snapshot
+  - name: Open List & Form page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.listAndForm" }
+  - name: Wait for List & Form content
+    action: wait_visible
+    locator: { kind: text, value: "Selectable List", contains: true }
+    timeout_ms: 30000
+  - name: Capture List & Form baseline
+    action: capture_snapshot

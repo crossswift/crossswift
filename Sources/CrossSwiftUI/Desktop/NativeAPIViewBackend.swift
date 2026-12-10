@@ -114,6 +114,7 @@
     private var activePopups: [NativeNodeID: (window: NativeAPI.Window, listener: NativeAPI.ListenerId, contentView: NativeAPI.View?, pointerListener: NativeAPI.ListenerId?)] = [:]
     private var overlayRootIDs: Set<NativeNodeID> = []
     private var modalOverlayViews: Set<NativeNodeID> = []
+    private var virtualSlotParents: [NativeNodeID: (listID: NativeNodeID, slotID: Int64)] = [:]
     private var hostedMounts: [NativeNodeID: any _HostedViewMount] = [:]
     private var hostedBridges: [NativeNodeID: any _HostedViewBackendBridge] = [:]
     private var imageNaturalSizes: [NativeNodeID: CrossSwiftUIRuntime.Size] = [:]
@@ -130,6 +131,13 @@
       self.window = window
       self.hostView = view
       view.setLayout(.absolute)
+      #if os(Linux)
+        // CrossSwiftUI's default EnvironmentValues.colorScheme is .light; keep
+        // GTK's palette aligned so dark OS themes (e.g. Adwaita-dark) do not
+        // paint dark chrome or light-on-light text until .preferredColorScheme(.dark)
+        // is explicitly requested.
+        _ = NativeAPI.Application.shared.setBrightness(.light)
+      #endif
       installRootListeners()
     }
 
@@ -171,7 +179,23 @@
     ) -> AnchoredPopupSolution? {
       let anchorRect: CrossSwiftUIRuntime.Rect
       if let anchorPoint {
-        anchorRect = CrossSwiftUIRuntime.Rect(x: anchorPoint.x, y: anchorPoint.y, width: 0, height: 0)
+        // `anchorPoint` (e.g. secondary-click location for contextMenu) is local
+        // to `anchorID`; offset by `anchorID`'s root bounds to get client coords.
+        if let anchorID, let anchorBounds = queryNodeBounds(anchorID) ?? nodeFrames[anchorID] {
+          anchorRect = CrossSwiftUIRuntime.Rect(
+            x: anchorBounds.origin.x + anchorPoint.x,
+            y: anchorBounds.origin.y + anchorPoint.y,
+            width: 0,
+            height: 0
+          )
+        } else {
+          anchorRect = CrossSwiftUIRuntime.Rect(
+            x: anchorPoint.x,
+            y: anchorPoint.y,
+            width: 0,
+            height: 0
+          )
+        }
       } else if let anchorID, let measured = queryNodeBounds(anchorID) ?? nodeFrames[anchorID] {
         anchorRect = measured
       } else {
@@ -188,7 +212,7 @@
       )
 
       if let existing = activePopups[nodeID] {
-        existing.window.setBounds(
+        existing.window.setContentBounds(
           NativeAPI.Rectangle(
             x: solution.screenBounds.origin.x,
             y: solution.screenBounds.origin.y,
@@ -364,8 +388,50 @@
       }
     }
 
+    #if os(Linux)
+      private func defaultLinuxPrimaryColor() -> NativeAPI.Color {
+        if colorSchemeOverride == .dark {
+          return NativeAPI.Color(r: 245, g: 245, b: 247, a: 255)
+        }
+        return NativeAPI.Color(r: 29, g: 29, b: 31, a: 255)
+      }
+    #endif
+
     public func setColorScheme(_ scheme: ColorScheme?) {
       colorSchemeOverride = scheme
+      #if os(Windows)
+        let brightness: NativeAPI.Brightness
+        switch scheme {
+        case .dark: brightness = .dark
+        case .light: brightness = .light
+        case nil: brightness = .system
+        }
+        _ = NativeAPI.Application.shared.setBrightness(brightness)
+        if let scheme {
+          hostView.setBackgroundColor(
+            scheme == .dark
+              ? NativeAPI.Color(r: 30, g: 30, b: 30, a: 255)
+              : NativeAPI.Color(r: 255, g: 255, b: 255, a: 255)
+          )
+        }
+      #elseif os(Linux)
+        let brightness: NativeAPI.Brightness = (scheme == .dark) ? .dark : .light
+        _ = NativeAPI.Application.shared.setBrightness(brightness)
+        let primary = defaultLinuxPrimaryColor()
+        for (id, kind) in kinds {
+          guard let props = propsCache[id], props.foreground == nil else { continue }
+          if kind == .text, let label = views[id] as? NativeAPI.Label {
+            label.setTextColor(primary)
+            if !props.textRuns.isEmpty || props.underline || props.strikethrough
+              || (props.font?.isItalic ?? false)
+            {
+              applyLabelProps(label, changed: .foreground, props: props)
+            }
+          } else if kind == .textField, let tf = views[id] as? NativeAPI.TextField {
+            tf.setTextColor(primary)
+          }
+        }
+      #endif
     }
 
     public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {
@@ -420,12 +486,21 @@
         height: max(1, frameSize.height)
       )
       let preferredEdge: CrossSwiftUIRuntime.Edge
-      switch props.popupEdge {
-      case 0: preferredEdge = .top
-      case 1: preferredEdge = .bottom
-      case 2: preferredEdge = .leading
-      case 3: preferredEdge = .trailing
-      default: preferredEdge = .bottom
+      if props.popupStyle == 3 {
+        // Right-click context menus open below the cursor (flipping upward only
+        // when near the bottom of the screen).
+        preferredEdge = .bottom
+      } else {
+        // SwiftUI `arrowEdge` names the edge of the *popover* where the arrow
+        // attaches, which is the opposite side of the anchor button:
+        // arrowEdge .top -> popover sits below (.bottom) the anchor, etc.
+        switch props.popupEdge {
+        case 0: preferredEdge = .bottom
+        case 1: preferredEdge = .top
+        case 2: preferredEdge = .trailing
+        case 3: preferredEdge = .leading
+        default: preferredEdge = .bottom
+        }
       }
       let anchorPoint: CrossSwiftUIRuntime.Point? =
         props.hasPopupPoint
@@ -485,6 +560,18 @@
         guard let view = views[id] else { continue }
         if overlayRootIDs.contains(id), (propsCache[id]?.popupStyle ?? 0) > 0 {
           popupRefreshIDs.append(id)
+          continue
+        }
+        if let slotBinding = virtualSlotParents[id] {
+          // VirtualList owns each slot root's (x, y) position in viewport space;
+          // updating its frame directly would reset it to (0, 0) and stack rows.
+          if let list = views[slotBinding.listID] as? NativeAPI.VirtualList {
+            let isVertical = propsCache[slotBinding.listID]?.virtualListAxis != .horizontal
+            let extent = isVertical ? rect.height : rect.width
+            if extent > 0 {
+              list.setSlotExtent(slotBinding.slotID, extent: extent)
+            }
+          }
           continue
         }
         let effectiveRect: CrossSwiftUIRuntime.Rect
@@ -786,6 +873,7 @@
     private func removeNode(id: NativeNodeID) {
       dismissAnchoredPopup(nodeID: id)
       overlayRootIDs.remove(id)
+      virtualSlotParents.removeValue(forKey: id)
       hostedBridges.removeValue(forKey: id)
       hostedMounts.removeValue(forKey: id)?.dismantle()
       imageNaturalSizes.removeValue(forKey: id)
@@ -849,6 +937,7 @@
       guard let rowNodeID = onBindVirtualRow?(listID, UInt64(bitPattern: slotID), rowIndex),
         let rowView = views[rowNodeID]
       else { return }
+      virtualSlotParents[rowNodeID] = (listID: listID, slotID: slotID)
       list.setSlotContentView(slotID, contentView: rowView)
       if let frame = nodeFrames[rowNodeID] {
         let isVertical = propsCache[listID]?.virtualListAxis != .horizontal
@@ -899,22 +988,25 @@
       if changed.contains(.opacity) {
         view.setOpacity(props.opacity)
       }
-      if changed.contains(.background) {
-        if let bg = props.background {
-          view.setBackgroundColor(Self.nativeColor(bg))
-        } else {
-          view.setBackgroundColor(.transparent)
+      let isCanvas = (kind == .shape || kind == .path || kind == .gradient)
+      if !isCanvas {
+        if changed.contains(.background) {
+          if let bg = props.background {
+            view.setBackgroundColor(Self.nativeColor(bg))
+          } else {
+            view.setBackgroundColor(.transparent)
+          }
         }
-      }
-      if changed.contains(.border) {
-        if props.borderWidth > 0, let bc = props.borderColor {
-          view.setBorder(Self.nativeColor(bc), width: props.borderWidth)
-        } else {
-          view.setBorder(.transparent, width: 0)
+        if changed.contains(.border) {
+          if props.borderWidth > 0, let bc = props.borderColor {
+            view.setBorder(Self.nativeColor(bc), width: props.borderWidth)
+          } else {
+            view.setBorder(.transparent, width: 0)
+          }
         }
-      }
-      if changed.contains(.cornerRadius) {
-        view.setCornerRadius(props.cornerRadius)
+        if changed.contains(.cornerRadius) {
+          view.setCornerRadius(props.cornerRadius)
+        }
       }
       if changed.contains(.clip) {
         view.setClipToBounds(props.clipped)
@@ -957,8 +1049,19 @@
           applyTextFieldProps(tf, changed: changed, props: props)
         }
       case .toggle:
-        if let toggle = view as? NativeAPI.Toggle, changed.contains(.controlValue) {
-          toggle.setChecked(props.boolValue)
+        if let toggle = view as? NativeAPI.Toggle {
+          if changed.contains(.controlValue) {
+            toggle.setChecked(props.boolValue)
+          }
+          #if os(Windows) || os(Linux)
+            if changed.contains(.foreground) || changed.contains(.background) {
+              if let tint = props.foreground {
+                toggle.setBackgroundColor(Self.nativeColor(tint))
+              } else if props.background == nil {
+                toggle.setBackgroundColor(.transparent)
+              }
+            }
+          #endif
         }
       case .checkbox:
         if let cb = view as? NativeAPI.Checkbox {
@@ -977,9 +1080,20 @@
           picker.setSelectedIndex(CInt(props.selectedIndex))
         }
       case .progress:
-        if let progress = view as? NativeAPI.ProgressBar, changed.contains(.controlValue) {
-          progress.setIndeterminate(props.isIndeterminate)
-          progress.setValue(props.doubleValue)
+        if let progress = view as? NativeAPI.ProgressBar {
+          if changed.contains(.controlValue) {
+            progress.setIndeterminate(props.isIndeterminate)
+            progress.setValue(props.doubleValue)
+          }
+          #if os(Windows)
+            if changed.contains(.foreground) || changed.contains(.background) {
+              if let tint = props.foreground {
+                progress.setBackgroundColor(Self.nativeColor(tint))
+              } else if props.background == nil {
+                progress.setBackgroundColor(.transparent)
+              }
+            }
+          #endif
         }
       case .scrollView:
         if let scroll = view as? NativeAPI.ScrollView, changed.contains(.scroll) {
@@ -1071,38 +1185,80 @@
         if let fg = props.foreground {
           label.setTextColor(Self.nativeColor(fg))
         } else {
-          label.setTextColor(.transparent)
+          #if os(Linux)
+            label.setTextColor(defaultLinuxPrimaryColor())
+          #else
+            label.setTextColor(.transparent)
+          #endif
         }
       }
+      let needsSyntheticRun =
+        props.textRuns.isEmpty && !props.text.isEmpty
+        && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
       if changed.contains(.text) {
         label.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
         label.setLineLimit(CInt(max(0, props.lineLimit ?? 0)))
         label.setLineSpacing(props.lineSpacing)
         label.setTracking(props.tracking)
-        if props.textRuns.isEmpty {
+        if props.textRuns.isEmpty && !needsSyntheticRun {
           label.clearTextRuns()
           label.setText(props.text)
         }
       }
-      if !props.textRuns.isEmpty
+      if (!props.textRuns.isEmpty || needsSyntheticRun)
         && (changed.contains(.text) || changed.contains(.font) || changed.contains(.foreground))
       {
-        let runs = props.textRuns.map { run -> NativeAPI.TextRun in
-          let rf = run.font ?? props.font
-          let fg = run.foreground ?? props.foreground
-          return NativeAPI.TextRun(
-            text: run.text,
-            fontFamily: rf.flatMap { $0.family.isEmpty ? nil : $0.family },
-            fontSize: rf.map { Double($0.size) } ?? 0.0,
-            fontWeight: rf.map { CInt($0.weight.value.rounded()) } ?? 400,
-            italic: rf?.isItalic ?? false,
-            underline: run.underline,
-            strikethrough: run.strikethrough,
-            hasForeground: fg != nil,
-            foreground: fg.map(Self.nativeColor) ?? .black,
-            tracking: run.tracking != 0 ? run.tracking : props.tracking,
-            linkIndex: CInt(run.linkIndex ?? -1)
-          )
+        let runs: [NativeAPI.TextRun]
+        if !props.textRuns.isEmpty {
+          runs = props.textRuns.map { run -> NativeAPI.TextRun in
+            let rf = run.font ?? props.font
+            let fg = run.foreground ?? props.foreground
+            #if os(Linux)
+              let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
+              let hasFg = true
+            #else
+              let resolvedColor = fg.map(Self.nativeColor) ?? .black
+              let hasFg = fg != nil
+            #endif
+            return NativeAPI.TextRun(
+              text: run.text,
+              fontFamily: rf.flatMap { $0.family.isEmpty ? nil : $0.family },
+              fontSize: rf.map { Double($0.size) } ?? 0.0,
+              fontWeight: rf.map { CInt($0.weight.value.rounded()) } ?? 400,
+              italic: rf?.isItalic ?? false,
+              underline: run.underline || props.underline,
+              strikethrough: run.strikethrough || props.strikethrough,
+              hasForeground: hasFg,
+              foreground: resolvedColor,
+              tracking: run.tracking != 0 ? run.tracking : props.tracking,
+              linkIndex: CInt(run.linkIndex ?? -1)
+            )
+          }
+        } else {
+          let rf = props.font ?? .body
+          let fg = props.foreground
+          #if os(Linux)
+            let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
+            let hasFg = true
+          #else
+            let resolvedColor = fg.map(Self.nativeColor) ?? .black
+            let hasFg = fg != nil
+          #endif
+          runs = [
+            NativeAPI.TextRun(
+              text: props.text,
+              fontFamily: rf.family.isEmpty ? nil : rf.family,
+              fontSize: Double(rf.size),
+              fontWeight: CInt(rf.weight.value.rounded()),
+              italic: rf.isItalic,
+              underline: props.underline,
+              strikethrough: props.strikethrough,
+              hasForeground: hasFg,
+              foreground: resolvedColor,
+              tracking: props.tracking,
+              linkIndex: -1
+            )
+          ]
         }
         label.setTextRuns(runs)
       }
@@ -1145,7 +1301,11 @@
         if let fg = props.foreground {
           tf.setTextColor(Self.nativeColor(fg))
         } else {
-          tf.setTextColor(.transparent)
+          #if os(Linux)
+            tf.setTextColor(defaultLinuxPrimaryColor())
+          #else
+            tf.setTextColor(.transparent)
+          #endif
         }
       }
       if changed.contains(.textFieldFlags) {

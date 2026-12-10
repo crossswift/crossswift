@@ -25,6 +25,22 @@ final class LifecycleRegistry {
     }
     GeometrySnapshot.active?.lifecycle.formUnion(keys)
   }
+  func retainSubtree(under ancestor: ViewPath) {
+    let rootID = ObjectIdentifier(ancestor.root)
+    var retained: Set<StateKey> = []
+    for key in entries.keys where key.path.isDescendant(of: ancestor) {
+      retained.insert(key)
+    }
+    if !retained.isEmpty {
+      liveByRoot[rootID, default: []].formUnion(retained)
+      GeometrySnapshot.active?.lifecycle.formUnion(retained)
+      if let graph = EvaluationGraph.active {
+        for key in retained {
+          graph.installLifecycle(key)
+        }
+      }
+    }
+  }
   func begin(root: ViewPath) {
     let rootID = ObjectIdentifier(root)
     liveByRoot[rootID] = []

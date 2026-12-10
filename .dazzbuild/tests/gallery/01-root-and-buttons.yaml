@@ -1,0 +1,15 @@
+title: Root NavigationSplitView, sidebar, header, and Buttons page
+steps:
+  - name: Wait for initial gallery window
+    action: wait_visible
+    locator: { kind: text, value: "Buttons & ControlGroup", contains: true }
+    timeout_ms: 30000
+  - name: Capture root and Buttons baseline
+    action: capture_snapshot
+  - name: Tap ControlGroup Bold button
+    action: tap
+    locator: { kind: text, value: "Bold" }
+  - name: Verify live button feedback text
+    action: wait_visible
+    locator: { kind: text, value: "ControlGroup: Bold", contains: true }
+    timeout_ms: 30000

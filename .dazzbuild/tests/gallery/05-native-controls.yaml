@@ -1,0 +1,42 @@
+title: Native controls (Toggle, Picker, Slider & Stepper, Text Input)
+steps:
+  - name: Wait for Toggle sidebar target
+    action: wait_visible
+    locator: { kind: test_id, value: "sidebar.toggles" }
+    timeout_ms: 30000
+  - name: Open Toggle page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.toggles" }
+  - name: Wait for Toggle content
+    action: wait_visible
+    locator: { kind: text, value: "Checkbox Style (Desktop)", contains: true }
+    timeout_ms: 30000
+  - name: Capture Toggle baseline
+    action: capture_snapshot
+  - name: Open Picker page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.pickers" }
+  - name: Wait for Picker content
+    action: wait_visible
+    locator: { kind: text, value: "Segmented Picker", contains: true }
+    timeout_ms: 30000
+  - name: Capture Picker baseline
+    action: capture_snapshot
+  - name: Open Slider & Stepper page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.slidersAndSteppers" }
+  - name: Wait for Slider & Stepper content
+    action: wait_visible
+    locator: { kind: text, value: "Continuous & Stepped Sliders", contains: true }
+    timeout_ms: 30000
+  - name: Capture Slider & Stepper baseline
+    action: capture_snapshot
+  - name: Open Text Input page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.textInput" }
+  - name: Wait for Text Input content
+    action: wait_visible
+    locator: { kind: text, value: "TextField & @FocusState", contains: true }
+    timeout_ms: 30000
+  - name: Capture Text Input baseline
+    action: capture_snapshot

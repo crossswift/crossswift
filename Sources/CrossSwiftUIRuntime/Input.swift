@@ -192,7 +192,7 @@ public struct TextField: View, _PrimitiveView {
       let spacerEl = Element(kind: .spacer, props: spacerProps)
       e.props.maxWidth = 240
       var rowProps = NodeProps()
-      rowProps.spacing = 12
+      rowProps.spacing = 0
       rowProps.verticalAlignment = .center
       rowProps.fillWidth = true
       return Element(kind: .container(.horizontal), props: rowProps, children: [labelEl, spacerEl, e])

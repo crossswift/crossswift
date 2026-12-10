@@ -1,0 +1,27 @@
+title: Grids (Grid, LazyVGrid, LazyHGrid) and Custom Layout (FlowLayout)
+steps:
+  - name: Wait for Grids sidebar target
+    action: wait_visible
+    locator: { kind: test_id, value: "sidebar.grids" }
+    timeout_ms: 30000
+  - name: Open Grids page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.grids" }
+  - name: Wait for Grids content
+    action: wait_visible
+    locator: { kind: text, value: "Grid & GridRow", contains: true }
+    timeout_ms: 30000
+  - name: Capture Grids baseline
+    action: capture_snapshot
+  - name: Open Custom Layout page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.customLayout" }
+  - name: Wait for Custom Layout switch
+    action: wait_idle
+    timeout_ms: 500
+  - name: Wait for Custom Layout FlowLayout content
+    action: wait_visible
+    locator: { kind: text, value: "Custom Layout (FlowLayout)", contains: true }
+    timeout_ms: 30000
+  - name: Capture Custom Layout FlowLayout baseline
+    action: capture_snapshot

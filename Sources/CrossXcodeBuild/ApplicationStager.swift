@@ -73,6 +73,9 @@ public final class ApplicationStager {
         extraSearchDirectories: extraDLLDirs,
         destinationDir: appDir
       )
+      if let winui3 = try? SwiftPMBackend.prepareWindowsWinUI3IfAvailable(quiet: true) {
+        SwiftPMBackend.stageWindowsWinUI3BootstrapDLL(from: winui3.bootstrapDllURL, into: appDir)
+      }
     case .linux:
       if !quiet {
         ProcessRunner.writeStdoutLine("Staging Linux application bundle and runtime libraries...")

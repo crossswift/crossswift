@@ -338,11 +338,11 @@ public struct SwitchToggleStyle: ToggleStyle {
       if labelsHidden {
         pill
       } else {
-        HStack(alignment: .center, spacing: 12) {
+        HStack(alignment: .center, spacing: 0) {
           VStack(alignment: .leading, spacing: 2) {
             configuration.label
           }
-          Spacer(minLength: 12)
+          Spacer(minLength: 8)
           pill
         }
         .frame(maxWidth: .infinity)
@@ -407,6 +407,9 @@ public struct CheckboxToggleStyle: ToggleStyle {
           box
           VStack(alignment: .leading, spacing: 2) {
             configuration.label
+          }
+          .onTapGesture {
+            configuration.isOn.toggle()
           }
         }
       }
@@ -828,11 +831,11 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
     if labelsHidden {
       control
     } else {
-      HStack(alignment: .center, spacing: 12) {
+      HStack(alignment: .center, spacing: 0) {
         VStack(alignment: .leading, spacing: 2) {
           label
         }
-        Spacer(minLength: 12)
+        Spacer(minLength: 8)
         control
       }
       .frame(maxWidth: .infinity)
@@ -2604,7 +2607,7 @@ public struct TextEditor: View {
         TextField("", text: text, axis: .vertical)
       }
     }
-    .frame(minWidth: 160, minHeight: 180, idealHeight: 320, maxHeight: .infinity)
+    .frame(minWidth: 0, maxWidth: .infinity, idealHeight: 180, maxHeight: .infinity)
   }
 }
 

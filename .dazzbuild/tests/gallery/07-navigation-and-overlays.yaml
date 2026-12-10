@@ -1,0 +1,24 @@
+title: NavigationStack, TabView, and Overlays & Dialogs
+steps:
+  - name: Wait for Navigation & Tabs sidebar target
+    action: wait_visible
+    locator: { kind: test_id, value: "sidebar.navigationAndTabs" }
+    timeout_ms: 30000
+  - name: Open Navigation & Tabs page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.navigationAndTabs" }
+  - name: Wait for Navigation & Tabs content
+    action: wait_visible
+    locator: { kind: text, value: "NavigationStack & NavigationLink", contains: true }
+    timeout_ms: 30000
+  - name: Capture Navigation & Tabs baseline
+    action: capture_snapshot
+  - name: Open Overlays & Dialogs page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.presentation" }
+  - name: Wait for Overlays & Dialogs content
+    action: wait_visible
+    locator: { kind: text, value: "Popover (4 Arrow Edges)", contains: true }
+    timeout_ms: 30000
+  - name: Capture Overlays & Dialogs baseline
+    action: capture_snapshot

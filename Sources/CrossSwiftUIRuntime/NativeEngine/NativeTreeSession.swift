@@ -324,6 +324,19 @@ final class NativeTreeSession {
         return found
       }
     }
+    if node.kind == .scrollView {
+      let hasTopAnchor = node.children.contains { childID in
+        guard let child = nodes[childID] else { return false }
+        return child.key == .explicit(targetID) && child.frame.minY <= 1.0
+      }
+      if hasTopAnchor,
+        let listID = node.children.first(where: {
+          nodes[$0]?.kind == .virtualList && (nodes[$0]?.virtualListSource?.count ?? 0) > 0
+        })
+      {
+        return (listID, 0)
+      }
+    }
     return nil
   }
 

@@ -155,4 +155,13 @@ final class StateTests: XCTestCase {
     XCTAssertEqual(count(renderer.lastCommands, where: \.isRemove), 1)
     XCTAssertEqual(count(renderer.lastCommands, where: \.isCreate), 0)
   }
+
+  func testBindingConformsToSendable() {
+    func requireSendable<T: Sendable>(_ value: T) -> T { value }
+    var storage = 0
+    let binding = requireSendable(Binding(get: { storage }, set: { storage = $0 }))
+    let sendableClosure: @Sendable (Int) -> Void = { binding.wrappedValue = $0 }
+    sendableClosure(42)
+    XCTAssertEqual(storage, 42)
+  }
 }

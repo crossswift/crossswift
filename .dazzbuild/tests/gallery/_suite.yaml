@@ -1,0 +1,6 @@
+targets: [desktop]
+desktop:
+  command: .build/gallery-bin/DesktopUIGallery.app/Contents/MacOS/DesktopUIGallery
+  window_title: Desktop UI Gallery
+  pointer_mode: virtual_targeted
+show_cursor: false

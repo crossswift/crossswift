@@ -495,31 +495,11 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
             )
             Divider()
           }
-          Group {
-            if hasExternal, let extView = externalBox?.topView() {
-              extView
-                .id(pageKey)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .environment(\.dismiss, DismissAction { popDetail() })
-                .environment(\._navigationActions, splitActions)
-                .environment(\._splitDetailNavigationHost, host)
-                .environment(\._navigationDestinations, registry)
-                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                  externalTitle = (title?.isEmpty == false) ? (title ?? "") : ""
-                }
-            } else if let top = detailEntries.last {
-              let topID = top.id
-              top.view
-                .id(topID)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .environment(\.dismiss, DismissAction { popDetail() })
-                .environment(\._navigationActions, splitActions)
-                .environment(\._splitDetailNavigationHost, host)
-                .environment(\._navigationDestinations, registry)
-                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                  detailTitlesByID[topID] = (title?.isEmpty == false) ? (title ?? "") : ""
-                }
-            } else {
+          let activeExternalView = hasExternal ? externalBox?.topView() : nil
+          let hasPushedContent = activeExternalView != nil || detailEntries.last != nil
+          _NavigationContentSwitch(
+            isPushed: hasPushedContent,
+            root: {
               detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .environment(\._navigationActions, splitActions)
@@ -531,8 +511,36 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
                     detailPrefTitle = normalized
                   }
                 }
+            },
+            pushed: {
+              Group {
+                if let extView = activeExternalView {
+                  extView
+                    .id(pageKey)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .environment(\.dismiss, DismissAction { popDetail() })
+                    .environment(\._navigationActions, splitActions)
+                    .environment(\._splitDetailNavigationHost, host)
+                    .environment(\._navigationDestinations, registry)
+                    .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                      externalTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+                    }
+                } else if let top = detailEntries.last {
+                  let topID = top.id
+                  top.view
+                    .id(topID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .environment(\.dismiss, DismissAction { popDetail() })
+                    .environment(\._navigationActions, splitActions)
+                    .environment(\._splitDetailNavigationHost, host)
+                    .environment(\._navigationDestinations, registry)
+                    .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                      detailTitlesByID[topID] = (title?.isEmpty == false) ? (title ?? "") : ""
+                    }
+                }
+              }
             }
-          }
+          )
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .environment(\._navigationToolbarContent, nil)
@@ -858,10 +866,34 @@ public struct NavigationStack<Data, Root: View>: View {
         }
       }
       return AnyView(
-        root
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          .environment(\._navigationActions, actions)
-          .environment(\._navigationDestinations, registry)
+        VStack(spacing: 0) {
+          if !rootTitle.isEmpty {
+            HStack(spacing: 10) {
+              Text(verbatim: rootTitle)
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+              Spacer()
+            }
+            .padding(.horizontal, 14)
+            .frame(maxWidth: .infinity, minHeight: 34, maxHeight: 34)
+            .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) })
+            Divider()
+          }
+          root
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+              let next = title ?? ""
+              if rootTitle != next {
+                rootTitle = next
+              }
+            }
+        }
+        .transformPreference(_NavigationTitlePreferenceKey.self) { value in
+          value = nil
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .environment(\._navigationActions, actions)
+        .environment(\._navigationDestinations, registry)
       )
     }
 
@@ -968,28 +1000,35 @@ public struct NavigationStack<Data, Root: View>: View {
             #endif
           }
 
-          Group {
-            if let topExternalView {
-              topExternalView
-                .id(pageKey)
-                .environment(\.dismiss, DismissAction { actions.pop?() })
-                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                  detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
-                }
-            } else if let top = entries.last {
-              top.view
-                .id(top.id)
-                .environment(\.dismiss, DismissAction { actions.pop?() })
-                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                  detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
-                }
-            } else {
+          let hasPushedContent = topExternalView != nil || entries.last != nil
+          _NavigationContentSwitch(
+            isPushed: hasPushedContent,
+            root: {
               root
                 .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
                   rootTitle = (title?.isEmpty == false) ? (title ?? "") : ""
                 }
+            },
+            pushed: {
+              Group {
+                if let topExternalView {
+                  topExternalView
+                    .id(pageKey)
+                    .environment(\.dismiss, DismissAction { actions.pop?() })
+                    .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                      detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+                    }
+                } else if let top = entries.last {
+                  top.view
+                    .id(top.id)
+                    .environment(\.dismiss, DismissAction { actions.pop?() })
+                    .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                      detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+                    }
+                }
+              }
             }
-          }
+          )
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
           .environment(\._navigationActions, actions)
           .environment(\._navigationDestinations, registry)
@@ -999,6 +1038,26 @@ public struct NavigationStack<Data, Root: View>: View {
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     )
+  }
+}
+
+private struct _NavigationContentSwitch<Root: View, Pushed: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let isPushed: Bool
+  let root: () -> Root
+  let pushed: () -> Pushed
+
+  var body: Never { fatalError("_NavigationContentSwitch is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let rootPath = path.appending(index: 0)
+    if isPushed {
+      StateRegistry.shared.retainSubtree(under: rootPath)
+      LifecycleRegistry.shared.retainSubtree(under: rootPath)
+      return _render(pushed(), path: path.appending(index: 1))
+    } else {
+      return _render(root(), path: rootPath)
+    }
   }
 }
 

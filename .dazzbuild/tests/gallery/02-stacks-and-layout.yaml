@@ -1,0 +1,15 @@
+title: Stacks & Divider layout (VStack, HStack, ZStack, Spacer, alignment, zIndex)
+steps:
+  - name: Wait for Stacks & Divider sidebar target
+    action: wait_visible
+    locator: { kind: test_id, value: "sidebar.stacksAndDivider" }
+    timeout_ms: 30000
+  - name: Open Stacks & Divider page
+    action: tap
+    locator: { kind: test_id, value: "sidebar.stacksAndDivider" }
+  - name: Wait for Stacks & Divider content
+    action: wait_visible
+    locator: { kind: text, value: "VStack & HStack with Spacer", contains: true }
+    timeout_ms: 30000
+  - name: Capture Stacks & Divider baseline
+    action: capture_snapshot

@@ -565,7 +565,7 @@ enum NativeNodeCoalescer {
     var emitted: [CoalescedNativeNode] = []
     emitEngineElement(
       element,
-      parentOrigin: parentOrigin,
+      parentOrigin: element.frame.origin,
       viewportSize: viewportSize,
       colorScheme: colorScheme,
       usesNativeMenuPicker: usesNativeMenuPicker,
@@ -573,8 +573,19 @@ enum NativeNodeCoalescer {
       hoistedOverlays: &hoistedOverlays,
       into: &emitted
     )
+    let rootFrame = localFrame(element.frame, relativeTo: parentOrigin)
     if var first = emitted.first, emitted.count == 1 {
       first.key = makeKey(kind: first.kind, explicitID: first.explicitID, index: 0)
+      if let childFrame = first.frame {
+        first.frame = Rect(
+          x: rootFrame.minX + childFrame.minX,
+          y: rootFrame.minY + childFrame.minY,
+          width: childFrame.width,
+          height: childFrame.height
+        )
+      } else {
+        first.frame = rootFrame
+      }
       return first
     }
     assignFlattenedKeys(&emitted)
@@ -586,7 +597,7 @@ enum NativeNodeCoalescer {
       children: emitted,
       handlers: NativeNodeHandlers(),
       virtualListSource: nil,
-      frame: localFrame(element.frame, relativeTo: parentOrigin)
+      frame: rootFrame
     )
   }
 
@@ -1021,8 +1032,22 @@ enum NativeNodeCoalescer {
           into: &contentNodes
         )
 
-        if contentNodes.count == 1 && contentNodes[0].kind == .virtualList {
-          var listNode = contentNodes[0]
+        let virtualListIndices = contentNodes.indices.filter {
+          contentNodes[$0].kind == .virtualList
+        }
+        let hasSinglePrimaryVirtualList: Bool = {
+          guard virtualListIndices.count == 1 else { return false }
+          let vlIdx = virtualListIndices[0]
+          return contentNodes.indices.allSatisfy { idx in
+            if idx == vlIdx { return true }
+            let f = contentNodes[idx].frame
+            return (f?.width ?? 0) <= 0.001 || (f?.height ?? 0) <= 0.001
+          }
+        }()
+
+        if hasSinglePrimaryVirtualList {
+          let vlIdx = virtualListIndices[0]
+          var listNode = contentNodes[vlIdx]
           let rawFrame = listNode.frame
           let padL = max(0, rawFrame?.minX ?? 0)
           let padT = max(0, rawFrame?.minY ?? 0)
@@ -1036,8 +1061,26 @@ enum NativeNodeCoalescer {
             width: listW,
             height: listH
           )
-          listNode.key = makeKey(kind: .virtualList, explicitID: listNode.explicitID, index: 0)
-          scrollChildren = [listNode]
+          if contentNodes.count == 1 {
+            listNode.key = makeKey(kind: .virtualList, explicitID: listNode.explicitID, index: 0)
+            scrollChildren = [listNode]
+          } else {
+            var adjustedNodes = contentNodes
+            for idx in adjustedNodes.indices {
+              if idx == vlIdx {
+                adjustedNodes[idx] = listNode
+              } else if let f = adjustedNodes[idx].frame {
+                adjustedNodes[idx].frame = Rect(
+                  x: insets.leading + f.minX,
+                  y: insets.top + f.minY,
+                  width: f.width,
+                  height: f.height
+                )
+              }
+            }
+            assignFlattenedKeys(&adjustedNodes)
+            scrollChildren = adjustedNodes
+          }
           contentSize = Size(width: frame.width, height: frame.height)
         } else {
           let canvasFrame = Rect(

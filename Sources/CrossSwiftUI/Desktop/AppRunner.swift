@@ -220,7 +220,14 @@ private final class DesktopSceneCoordinator {
       let available = display.workArea
       if available.width > 0 && available.height > 0 {
         initialWidth = min(initialWidth, max(1, available.width - 32))
-        initialHeight = min(initialHeight, max(1, available.height - 80))
+        #if os(Linux)
+          // Wayland compositors (e.g. Hyprland + Waybar) often report full output
+          // height as workArea and GTK 4 CSD adds a ~46px header bar; reserve extra
+          // vertical slack so the window opens fully below top panels on 800px screens.
+          initialHeight = min(initialHeight, max(1, available.height - 120))
+        #else
+          initialHeight = min(initialHeight, max(1, available.height - 80))
+        #endif
       }
     }
     window.setContentSize(NativeAPI.Size(width: initialWidth, height: initialHeight))
