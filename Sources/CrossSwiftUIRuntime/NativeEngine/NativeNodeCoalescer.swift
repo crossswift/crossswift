@@ -1052,13 +1052,19 @@ enum NativeNodeCoalescer {
         hoistedOverlays: &hoistedOverlays,
         into: &result
       )
-      if element.children.count >= 2 && !isModal {
+      if !isModal {
+        let isPresented = element.children.count >= 2
         if result.count == beforeAnchorCount + 1 {
-          result[beforeAnchorCount].anchorToken = overlayKey
-          result[beforeAnchorCount].coalescedToken = 0
-          result[beforeAnchorCount].subtreeFlags.remove(.metadataFinalized)
-          result[beforeAnchorCount].subtreeFlags.insert(.hasAnchorToken)
+          if isPresented {
+            result[beforeAnchorCount].anchorToken = overlayKey
+            result[beforeAnchorCount].coalescedToken = 0
+            result[beforeAnchorCount].subtreeFlags.remove(.metadataFinalized)
+            result[beforeAnchorCount].subtreeFlags.insert(.hasAnchorToken)
+          }
         } else if result.count > beforeAnchorCount + 1 {
+          // Always wrap a multi-node non-modal presentation anchor in a stable
+          // container so presenting/dismissing a popover or tooltip never
+          // alters node topology and drops hover/focus state on the anchor.
           var wrappedChildren: [CoalescedNativeNode] = []
           emitEngineElement(
             anchorEl,
@@ -1081,7 +1087,7 @@ enum NativeNodeCoalescer {
               children: wrappedChildren,
               handlers: NativeNodeHandlers(),
               virtualListSource: nil,
-              anchorToken: overlayKey,
+              anchorToken: isPresented ? overlayKey : nil,
               frame: localFrame(anchorEl.frame, relativeTo: parentOrigin)
             )
           )

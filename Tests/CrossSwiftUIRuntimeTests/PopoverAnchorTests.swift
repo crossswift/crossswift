@@ -211,4 +211,80 @@ struct PopoverAnchorTests {
     #expect(overlay.props.popupEdge == 2)  // arrowEdge .leading -> placed to the right (.trailing)
     #expect(overlay.props.hitTesting == false)
   }
+
+  @Test("Multi-node popover anchor preserves node identity and hover state across presentation")
+  func multiNodePopoverAnchorPreservesHoverState() throws {
+    final class Tracker {
+      var hoverEvents: [Bool] = []
+      var triggerOpen: (() -> Void)?
+    }
+    let tracker = Tracker()
+
+    struct HoverTooltipHost: View {
+      let tracker: Tracker
+      @State var hovered = false
+      @State var open = false
+
+      var body: some View {
+        let measured =
+          Button("Nav") {}
+          .frame(width: 32, height: 32)
+          .onHover { inside in
+            tracker.hoverEvents.append(inside)
+            hovered = inside
+          }
+          .background {
+            GeometryReader { _ in
+              Color.clear
+            }
+          }
+        measured
+          .popover(isPresented: $open, arrowEdge: .leading) {
+            Text("History")
+              .padding(6)
+              .allowsHitTesting(false)
+              .fixedSize()
+              .presentationBackground(.clear)
+              .presentationBackgroundInteraction(.enabled)
+          }
+          .onAppear {
+            tracker.triggerOpen = { open = true }
+          }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(HoverTooltipHost(tracker: tracker)))
+    renderer.resize(to: Size(width: 320, height: 240))
+    renderer.mount()
+
+    let hoverEntryBefore = try #require(backend.liveNodes.first { $0.value.props.hasHoverAction })
+    // Root view is centered in 320x240, so compute absolute origin via the parent chain.
+    let hoverFrame = try #require(backend.nodeFrames[hoverEntryBefore.key])
+    var absX = hoverFrame.minX
+    var absY = hoverFrame.minY
+    var cursor = hoverEntryBefore.key
+    while let parentEntry = backend.childrenByParent.first(where: { $0.value.contains(cursor) }) {
+      if let pf = backend.nodeFrames[parentEntry.key] {
+        absX += pf.minX
+        absY += pf.minY
+      }
+      cursor = parentEntry.key
+    }
+    let hoverPoint = Point(x: absX + 16, y: absY + 16)
+    _ = renderer.dispatchPointer(PointerEvent(kind: .hover, location: hoverPoint))
+    renderer.renderIfNeeded()
+    #expect(tracker.hoverEvents == [true])
+
+    tracker.triggerOpen?()
+    renderer.renderIfNeeded()
+
+    let hoverEntryAfter = try #require(backend.liveNodes.first { $0.value.props.hasHoverAction })
+    #expect(hoverEntryAfter.key == hoverEntryBefore.key)
+    // Presenting the popover must not synthesize a spurious hover-exit on the anchor.
+    #expect(tracker.hoverEvents == [true])
+    let overlay = try #require(backend.liveNodes.values.first { $0.props.popupStyle > 0 })
+    #expect(overlay.props.popupEdge == 2)
+    #expect(overlay.props.hitTesting == false)
+  }
 }
