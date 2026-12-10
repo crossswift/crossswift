@@ -501,27 +501,10 @@ public func runApp<A: App>(_ app: A) {
       NativeAPIViewBackend.setApplicationIdentifier(identifier)
     }
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-    // Export NATIVEAPI_APPLICATION_ID before NativeAPI.Application.shared creates
-    // the GtkApplication so GTK 4 registers with the bundle's real app_id and
-    // g_set_prgname() matches the installed .desktop file on Wayland/Ubuntu Dock.
-    if getenv("NATIVEAPI_APPLICATION_ID") == nil {
-      let bundleID =
-        primaryWindowScene?._applicationIdentifier
+    exportLinuxApplicationIDIfNeeded(
+      explicitID: primaryWindowScene?._applicationIdentifier
         ?? NSRunningApplication.current.bundleIdentifier
-        ?? Bundle.main.bundleIdentifier
-        ?? (Bundle.main.infoDictionary?["CFBundleIdentifier"] as? String)
-      let candidate: String
-      if let bundleID, !bundleID.isEmpty, bundleID.contains(".") {
-        candidate = bundleID
-      } else {
-        let raw = ProcessInfo.processInfo.processName
-        let slug = String(raw.unicodeScalars.map {
-          CharacterSet.alphanumerics.contains($0) ? Character($0) : "_"
-        }).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-        candidate = "dev.crossswift.app.\(slug.isEmpty ? "main" : slug.lowercased())"
-      }
-      _ = setenv("NATIVEAPI_APPLICATION_ID", candidate, 1)
-    }
+    )
   #endif
 
   let application = NativeAPI.Application.shared
@@ -695,10 +678,37 @@ private func startSmokeTimer() {
   }
 }
 
+#if os(Linux) && !CROSS_SWIFTUI_HARMONY
+  private func exportLinuxApplicationIDIfNeeded(explicitID: String? = nil) {
+    guard getenv("NATIVEAPI_APPLICATION_ID") == nil else { return }
+    let bundleID =
+      explicitID
+      ?? Bundle.main.bundleIdentifier
+      ?? (Bundle.main.infoDictionary?["CFBundleIdentifier"] as? String)
+    let candidate: String
+    if let bundleID, !bundleID.isEmpty, bundleID.contains(".") {
+      candidate = bundleID
+    } else {
+      let raw = ProcessInfo.processInfo.processName
+      let slug = String(raw.unicodeScalars.map {
+        CharacterSet.alphanumerics.contains($0) ? Character($0) : "_"
+      }).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
+      candidate = "dev.crossswift.app.\(slug.isEmpty ? "main" : slug.lowercased())"
+    }
+    _ = setenv("NATIVEAPI_APPLICATION_ID", candidate, 1)
+  }
+#endif
+
 extension App {
   /// The `@main` entry point. `SwiftUI` re-exports this extension, so an app
   /// only needs `import SwiftUI`.
   public static func main() {
+    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      // Export NATIVEAPI_APPLICATION_ID before NSApplication.shared or Self()
+      // can initialize NativeAPI.Application / GTK 4 so Wayland xdg_toplevel.app_id
+      // matches the installed .desktop file for Dock/taskbar icon binding.
+      exportLinuxApplicationIDIfNeeded()
+    #endif
     installAssetResolversOnce()
     NSApplication.shared.ensureSingleInstance()
     runApp(Self())
