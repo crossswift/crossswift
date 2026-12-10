@@ -115,6 +115,7 @@
     private var childOrder: [NativeNodeID: [NativeNodeID]] = [:]
     private var viewListeners: [NativeNodeID: NativeAPI.ListenerId] = [:]
     private var activePopups: [NativeNodeID: (window: NativeAPI.Window, listener: NativeAPI.ListenerId, contentView: NativeAPI.View?, pointerListener: NativeAPI.ListenerId?)] = [:]
+    private var inWindowPopups: Set<NativeNodeID> = []
     private var overlayRootIDs: Set<NativeNodeID> = []
     private var modalOverlayViews: Set<NativeNodeID> = []
     private var virtualSlotParents: [NativeNodeID: (listID: NativeNodeID, slotID: Int64)] = [:]
@@ -292,6 +293,19 @@
       return CrossSwiftUIRuntime.Rect(x: r.x, y: r.y, width: r.width, height: r.height)
     }
 
+    private static func isWaylandSession() -> Bool {
+      #if os(Linux)
+        let env = ProcessInfo.processInfo.environment
+        if let waylandDisplay = env["WAYLAND_DISPLAY"], !waylandDisplay.isEmpty {
+          return true
+        }
+        if env["XDG_SESSION_TYPE"]?.lowercased() == "wayland" {
+          return true
+        }
+      #endif
+      return false
+    }
+
     /// Presents or repositions an anchored popup window for `nodeID` using Layer 1
     /// (`AnchoredPopupBridge` -> `Window.clientToScreen` + `PositioningStrategy.computeAnchoredPopupLayout`
     /// + `Window.setLightDismiss(true)`).
@@ -332,14 +346,48 @@
         anchorRect = CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 0, height: 0)
       }
 
+      let useInWindowPopup = nonInteractive && Self.isWaylandSession()
+      let overrideWorkArea: NativeAPI.Rectangle?
+      if useInWindowPopup {
+        let cs = window.contentSize
+        let hostOrigin = window.clientToScreen(NativeAPI.Point(x: 0, y: 0))
+        overrideWorkArea = NativeAPI.Rectangle(
+          x: hostOrigin.x,
+          y: hostOrigin.y,
+          width: max(popupSize.width + margin * 2, cs.width),
+          height: max(popupSize.height + margin * 2, cs.height)
+        )
+      } else {
+        overrideWorkArea = nil
+      }
+
       let solution = AnchoredPopupBridge.solve(
         in: window,
         anchorClientRect: anchorRect,
         popupSize: popupSize,
         preferredEdge: preferredEdge,
         margin: margin,
-        gap: gap
+        gap: gap,
+        workArea: overrideWorkArea
       )
+
+      if useInWindowPopup {
+        if let popupRootView = views[nodeID] {
+          if inWindowPopups.insert(nodeID).inserted {
+            hostView.addSubview(popupRootView)
+          }
+          popupRootView.setHitTestVisible(false)
+          popupRootView.setFrame(
+            NativeAPI.Rectangle(
+              x: solution.clientBounds.origin.x,
+              y: solution.clientBounds.origin.y,
+              width: max(1, solution.clientBounds.width),
+              height: max(1, solution.clientBounds.height)
+            )
+          )
+        }
+        return solution
+      }
 
       if let existing = activePopups[nodeID] {
         existing.window.setContentBounds(
@@ -431,6 +479,12 @@
 
     /// Dismisses and disposes any active Layer-1 popup window owned by `nodeID`.
     public func dismissAnchoredPopup(nodeID: NativeNodeID) {
+      if inWindowPopups.remove(nodeID) != nil {
+        if let view = views[nodeID] {
+          _ = hostView.removeSubview(view)
+        }
+        return
+      }
       guard let entry = activePopups.removeValue(forKey: nodeID) else { return }
       if let content = entry.contentView, let ptrListener = entry.pointerListener {
         _ = content.removeListener(ptrListener)
@@ -1366,12 +1420,15 @@
           rootNodeID = nil
         } else if modalOverlayViews.remove(id) != nil {
           _ = hostView.removeSubview(view)
+        } else if inWindowPopups.remove(id) != nil {
+          _ = hostView.removeSubview(view)
         }
       } else {
         if let parentID = parentMap.removeValue(forKey: id) {
           childOrder[parentID]?.removeAll { $0 == id }
         }
         modalOverlayViews.remove(id)
+        inWindowPopups.remove(id)
       }
       disposeSubtree(id: id)
     }
@@ -1386,7 +1443,7 @@
           disposeSubtree(id: childID)
         }
       }
-      let wasPopup = activePopups[id] != nil
+      let wasPopup = activePopups[id] != nil || inWindowPopups.contains(id)
       dismissAnchoredPopup(nodeID: id)
       let wasOverlay = overlayRootIDs.remove(id) != nil || wasPopup
       modalOverlayViews.remove(id)
