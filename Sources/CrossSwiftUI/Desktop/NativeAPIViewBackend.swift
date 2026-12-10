@@ -366,10 +366,6 @@
       guard let popupWindow = NativeAPI.Window.create() else {
         return solution
       }
-      if nonInteractive {
-        popupWindow.setFocusable(false)
-        popupWindow.setIgnoreMouseEvents(true)
-      }
       let listener = AnchoredPopupBridge.configurePopupWindow(
         popupWindow,
         owner: window,
@@ -380,6 +376,10 @@
           self?.dismissAnchoredPopup(nodeID: nodeID)
           onDismiss()
         }
+      }
+      if nonInteractive {
+        popupWindow.setFocusable(false)
+        _ = popupWindow.setIgnoreMouseEvents(true, forward: false)
       }
       var popupContentView: NativeAPI.View?
       var popupPointerListener: NativeAPI.ListenerId?
