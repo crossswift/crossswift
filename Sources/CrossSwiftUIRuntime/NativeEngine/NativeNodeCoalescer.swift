@@ -712,6 +712,29 @@ enum NativeNodeCoalescer {
     )
   }
 
+  /// When a shadow wrapper surrounds a clipped/rounded content box (e.g.
+  /// `.background(...).clipShape(RoundedRectangle(...)).border(...).shadow(...)`),
+  /// inherit the matching corner radius so native CSS/DWM box-shadows follow the
+  /// rounded silhouette instead of being dropped or rendered with sharp corners.
+  private static func inheritRoundedShadowRadius(
+    into props: inout NativeNodeProps,
+    frame: Rect,
+    children: [CoalescedNativeNode]
+  ) {
+    guard props.shadowColor != nil, props.shadowRadius > 0, props.cornerRadius <= 0 else {
+      return
+    }
+    if let roundedChild = children.first(where: { child in
+      child.props.cornerRadius > 0
+        && (child.props.background != nil || child.props.clipped || child.props.borderWidth > 0
+          || child.props.shadowColor != nil)
+        && abs((child.frame?.width ?? 0) - frame.width) <= 1.0
+        && abs((child.frame?.height ?? 0) - frame.height) <= 1.0
+    }) {
+      props.cornerRadius = roundedChild.props.cornerRadius
+    }
+  }
+
   private static func coalesceEngineRootNode(
     _ element: Element,
     parentOrigin: Point,
@@ -744,6 +767,7 @@ enum NativeNodeCoalescer {
         frame: frame,
         colorScheme: effectiveScheme
       )
+      inheritRoundedShadowRadius(into: &props, frame: frame, children: children)
       applyHandlerFlags(handlers, onto: &props)
       return CoalescedNativeNode(
         kind: .container,
@@ -1322,6 +1346,7 @@ enum NativeNodeCoalescer {
         children[scrollIdx].props.alphaMaskGradient = maskGrad
         children[scrollIdx].coalescedToken = 0
       }
+      inheritRoundedShadowRadius(into: &props, frame: frame, children: children)
       applyHandlerFlags(handlers, onto: &props)
       result.append(
         CoalescedNativeNode(

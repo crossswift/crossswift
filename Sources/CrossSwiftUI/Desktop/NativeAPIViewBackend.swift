@@ -114,8 +114,14 @@
     private var parentMap: [NativeNodeID: NativeNodeID] = [:]
     private var childOrder: [NativeNodeID: [NativeNodeID]] = [:]
     private var viewListeners: [NativeNodeID: NativeAPI.ListenerId] = [:]
+    private struct InWindowPopupState {
+      var bounds: CrossSwiftUIRuntime.Rect
+      var interactive: Bool
+      var onDismiss: () -> Void
+    }
     private var activePopups: [NativeNodeID: (window: NativeAPI.Window, listener: NativeAPI.ListenerId, contentView: NativeAPI.View?, pointerListener: NativeAPI.ListenerId?)] = [:]
-    private var inWindowPopups: Set<NativeNodeID> = []
+    private var inWindowPopups: [NativeNodeID: InWindowPopupState] = [:]
+    private var inWindowPopupOrder: [NativeNodeID] = []
     private var overlayRootIDs: Set<NativeNodeID> = []
     private var modalOverlayViews: Set<NativeNodeID> = []
     private var virtualSlotParents: [NativeNodeID: (listID: NativeNodeID, slotID: Int64)] = [:]
@@ -346,7 +352,12 @@
         anchorRect = CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 0, height: 0)
       }
 
-      let useInWindowPopup = nonInteractive && Self.isWaylandSession()
+      // Wayland forbids client-side positioning of top-level `xdg_toplevel`
+      // surfaces (causing compositors to center popups on the parent window).
+      // Mounting anchored popups directly inside `hostView` positions tooltips,
+      // Select dropdowns, menus, and popovers at exact anchor-relative bounds
+      // and avoids clipping their drop shadows to a tight popup window box.
+      let useInWindowPopup = Self.isWaylandSession()
       let overrideWorkArea: NativeAPI.Rectangle?
       if useInWindowPopup {
         let cs = window.contentSize
@@ -373,10 +384,17 @@
 
       if useInWindowPopup {
         if let popupRootView = views[nodeID] {
-          if inWindowPopups.insert(nodeID).inserted {
+          let isNew = inWindowPopups[nodeID] == nil
+          if isNew {
             hostView.addSubview(popupRootView)
+            inWindowPopupOrder.append(nodeID)
           }
-          popupRootView.setHitTestVisible(false)
+          inWindowPopups[nodeID] = InWindowPopupState(
+            bounds: solution.clientBounds,
+            interactive: !nonInteractive,
+            onDismiss: onDismiss
+          )
+          popupRootView.setHitTestVisible(!nonInteractive)
           popupRootView.setFrame(
             NativeAPI.Rectangle(
               x: solution.clientBounds.origin.x,
@@ -479,7 +497,8 @@
 
     /// Dismisses and disposes any active Layer-1 popup window owned by `nodeID`.
     public func dismissAnchoredPopup(nodeID: NativeNodeID) {
-      if inWindowPopups.remove(nodeID) != nil {
+      if inWindowPopups.removeValue(forKey: nodeID) != nil {
+        inWindowPopupOrder.removeAll { $0 == nodeID }
         if let view = views[nodeID] {
           _ = hostView.removeSubview(view)
         }
@@ -973,6 +992,37 @@
           )
         }
       case .pointer(_, let kind, let rootX, let rootY, let modifiers):
+        if !inWindowPopupOrder.isEmpty {
+          var hasInteractivePopup = false
+          for popupID in inWindowPopupOrder.reversed() {
+            guard let entry = inWindowPopups[popupID], entry.interactive else { continue }
+            hasInteractivePopup = true
+            let b = entry.bounds
+            if rootX >= b.minX && rootX <= b.maxX && rootY >= b.minY && rootY <= b.maxY {
+              // Map host-space pointer coords into Layer 3's overlay coordinate frame.
+              let origin = nodeFrames[popupID]?.origin ?? .zero
+              let mappedX = (rootX - b.origin.x) + origin.x
+              let mappedY = (rootY - b.origin.y) + origin.y
+              dispatchRawPointer(kind: kind, rootX: mappedX, rootY: mappedY, modifiers: modifiers)
+              return
+            }
+          }
+          if hasInteractivePopup {
+            if kind == .down || kind == .secondaryDown {
+              let openIDs = inWindowPopupOrder.filter { inWindowPopups[$0]?.interactive == true }
+              for popupID in openIDs {
+                let dismiss = inWindowPopups[popupID]?.onDismiss
+                dismissAnchoredPopup(nodeID: popupID)
+                dismiss?()
+              }
+              return
+            }
+            if kind == .move || kind == .enter {
+              dispatchRawPointer(kind: .leave, rootX: -1e6, rootY: -1e6, modifiers: modifiers)
+              return
+            }
+          }
+        }
         if (kind == .down || kind == .secondaryDown) && !activePopups.isEmpty {
           // Clicking anywhere on the owner window while an anchored popup is open
           // dismisses it (handles WinUI 3 InputSite & GTK 4 Xwayland where raw OS
@@ -999,6 +1049,17 @@
           dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
         }
       case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
+        if keyCode == 0xff1b || keyCode == 27 {
+          let openIDs = inWindowPopupOrder.filter { inWindowPopups[$0]?.interactive == true }
+          if !openIDs.isEmpty {
+            for popupID in openIDs {
+              let dismiss = inWindowPopups[popupID]?.onDismiss
+              dismissAnchoredPopup(nodeID: popupID)
+              dismiss?()
+            }
+            return
+          }
+        }
         _ = onPreKeyDown?(Int(keyCode), EventModifiers(rawValue: Int(modifiers)))
       #if os(Windows)
         case .updating:
@@ -1420,7 +1481,8 @@
           rootNodeID = nil
         } else if modalOverlayViews.remove(id) != nil {
           _ = hostView.removeSubview(view)
-        } else if inWindowPopups.remove(id) != nil {
+        } else if inWindowPopups.removeValue(forKey: id) != nil {
+          inWindowPopupOrder.removeAll { $0 == id }
           _ = hostView.removeSubview(view)
         }
       } else {
@@ -1428,7 +1490,9 @@
           childOrder[parentID]?.removeAll { $0 == id }
         }
         modalOverlayViews.remove(id)
-        inWindowPopups.remove(id)
+        if inWindowPopups.removeValue(forKey: id) != nil {
+          inWindowPopupOrder.removeAll { $0 == id }
+        }
       }
       disposeSubtree(id: id)
     }
@@ -1443,7 +1507,7 @@
           disposeSubtree(id: childID)
         }
       }
-      let wasPopup = activePopups[id] != nil || inWindowPopups.contains(id)
+      let wasPopup = activePopups[id] != nil || inWindowPopups[id] != nil
       dismissAnchoredPopup(nodeID: id)
       let wasOverlay = overlayRootIDs.remove(id) != nil || wasPopup
       modalOverlayViews.remove(id)
@@ -1993,6 +2057,7 @@
         }
         if next.pathCommands.isEmpty {
           return sizeChanged || prev.cornerRadius != next.cornerRadius
+            || prev.strokeWidth != next.strokeWidth
         }
         return false
       }()
@@ -2016,10 +2081,18 @@
           let cmds = Self.decodePathCommands(props.pathCommands)
           canvas.setPath(cmds, evenOdd: props.pathFillRule == 0)
         } else if w > 0 && h > 0 {
-          let rectPath = Path(
-            roundedRect: CGRect(x: 0, y: 0, width: w, height: h),
-            cornerRadius: props.cornerRadius
+          // Inset stroked box shapes by half the stroke width so strokes drawn
+          // centered on the path lie completely within the canvas bounds instead
+          // of being clipped in half along all four edges by GtkDrawingArea/Win2D.
+          let inset = strokeWidth > 0 ? min(strokeWidth * 0.5, min(w, h) * 0.5) : 0
+          let rect = CGRect(
+            x: inset,
+            y: inset,
+            width: max(0, w - inset * 2),
+            height: max(0, h - inset * 2)
           )
+          let radius = props.cornerRadius > 0 ? max(0, props.cornerRadius - inset) : 0
+          let rectPath = Path(roundedRect: rect, cornerRadius: radius)
           canvas.setPath(Self.decodePathCommands(rectPath.commands), evenOdd: false)
         } else if hadPriorDrawing {
           canvas.setPath([], evenOdd: false)

@@ -3039,6 +3039,34 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     XCTAssertEqual(diagIndexInRoot, rootKids.count - 1, "Dialog OverlayLayers must be last (topmost) child of root; rootKids=\(rootKids)")
     XCTAssertLessThan(presentingBodyCount - beforeBodyCount, 10, "Presenting.body must NOT enter an infinite box.tick render storm; calls=\(presentingBodyCount - beforeBodyCount)")
   }
+
+  @MainActor
+  func testShadowWrapperInheritsRoundedCornerRadiusFromClippedChild() throws {
+    StateRegistry.shared.reset()
+    let card = VStack(spacing: 0) {
+      Text("Dialog Content")
+    }
+    .frame(width: 240, height: 120)
+    .background(Color.white)
+    .clipShape(RoundedRectangle(cornerRadius: 14))
+    .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.gray, lineWidth: 1))
+    .shadow(color: Color.black.opacity(0.2), radius: 16, x: 0, y: 8)
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(card))
+    renderer.resize(to: Size(width: 400, height: 300))
+    renderer.mount()
+
+    let shadowNode = try XCTUnwrap(
+      backend.liveNodes.values.first { $0.props.shadowColor != nil && $0.props.shadowRadius > 0 }
+    )
+    XCTAssertEqual(
+      shadowNode.props.cornerRadius,
+      14,
+      accuracy: 0.1,
+      "Shadow wrapper around a clipped rounded child must inherit its cornerRadius for native CSS/DWM box-shadow rendering"
+    )
+  }
 }
 
 @MainActor private final class ReproOverlayStack: CrossSwiftUIRuntime.ObservableObject {
