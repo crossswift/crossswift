@@ -1522,9 +1522,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testScrollViewWithZeroAreaAuxiliaryOverlaysPreservesPrimaryVirtualListViewportAndHeterogeneousHeight()
-    async throws
-  {
+  func testScrollViewWithZeroAreaAuxiliaryOverlaysPreservesPrimaryVirtualListViewportAndHeterogeneousHeight() async throws {
     StateRegistry.shared.reset()
 
     // 1. Large virtualList (> 24 items, e.g. LauncherList / EmojiGridView) wrapped with zero-area
@@ -1617,7 +1615,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIFragmentOffsetAndRotationPreserved() throws {
+  func testDazzUIFragmentOffsetAndRotationPreserved() async throws {
     StateRegistry.shared.reset()
 
     // Reproduces DazzUI.Slider thumb (`.tokenShadow` returns a `@ViewBuilder` switch `.fragment`,
@@ -1698,7 +1696,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIHoverSweepExitOcclusionPruneAndTooltipZIndex() throws {
+  func testDazzUIHoverSweepExitOcclusionPruneAndTooltipZIndex() async throws {
     StateRegistry.shared.reset()
 
     struct HoverAndTooltipHarness: View {
@@ -1835,7 +1833,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUILazyVGridSingleItemRowAlignsLeading() throws {
+  func testDazzUILazyVGridSingleItemRowAlignsLeading() async throws {
     StateRegistry.shared.reset()
     let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
     let root = LazyVGrid(columns: columns, spacing: 8) {
@@ -1862,7 +1860,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIMultipleSmallVirtualListsPreserveIntrinsicHeights() throws {
+  func testDazzUIMultipleSmallVirtualListsPreserveIntrinsicHeights() async throws {
     StateRegistry.shared.reset()
 
     // Reproduces DazzUI Tree story page: multiple Card stages inside ScrollView { VStack },
@@ -1936,7 +1934,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIMenuSheetPopoverInitialScrollGeometryShrinksToContentHeight() throws {
+  func testDazzUIMenuSheetPopoverInitialScrollGeometryShrinksToContentHeight() async throws {
     StateRegistry.shared.reset()
 
     struct MenuScrollEdge: Equatable {
@@ -1993,7 +1991,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIOverlayHostDialogAndSceneStatePublishedClicks() throws {
+  func testDazzUIOverlayHostDialogAndSceneStatePublishedClicks() async throws {
     StateRegistry.shared.reset()
 
     @MainActor final class TestOverlayStack: CrossSwiftUIRuntime.ObservableObject {
@@ -2094,7 +2092,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUISplitterDragZeroMinimumDistanceAllowsDoubleTapReset() throws {
+  func testDazzUISplitterDragZeroMinimumDistanceAllowsDoubleTapReset() async throws {
     StateRegistry.shared.reset()
     var dragEndedCount = 0
     var doubleTapCount = 0
@@ -2139,7 +2137,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIExactDialogSegmentTreeAndTooltipRepro() throws {
+  func testDazzUIExactDialogSegmentTreeAndTooltipRepro() async throws {
     StateRegistry.shared.reset()
 
     // Exact reproduction of DazzUI's Pressable + OptionalHelpModifier + SpecimenFrame
@@ -3041,7 +3039,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testShadowWrapperInheritsRoundedCornerRadiusFromClippedChild() throws {
+  func testShadowWrapperInheritsRoundedCornerRadiusFromClippedChild() async throws {
     StateRegistry.shared.reset()
     let card = VStack(spacing: 0) {
       Text("Dialog Content")
@@ -3069,7 +3067,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testPopoverPropagatesNonInteractiveHitTestingFromTooltipContent() throws {
+  func testPopoverPropagatesNonInteractiveHitTestingFromTooltipContent() async throws {
     StateRegistry.shared.reset()
     let host = Text("Anchor")
       .frame(width: 80, height: 28)
@@ -3096,7 +3094,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testSingleLineTextFieldWithFillHeightExpandsAndSyncsNativeFocus() throws {
+  func testSingleLineTextFieldWithFillHeightExpandsAndSyncsNativeFocus() async throws {
     StateRegistry.shared.reset()
     struct FocusFieldHost: View {
       @State var text = ""

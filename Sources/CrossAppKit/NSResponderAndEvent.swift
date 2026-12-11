@@ -1,7 +1,9 @@
 import Foundation
 import NativeAPI
-#if os(Linux)
+#if canImport(Glibc)
   import Glibc
+#elseif canImport(Musl)
+  import Musl
 #endif
 
 @MainActor
