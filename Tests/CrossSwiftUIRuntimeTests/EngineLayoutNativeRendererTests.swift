@@ -570,12 +570,20 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     struct FormAndLinksView: View {
       @State private var text = ""
       let onSubmit: () -> Void
+      private static var richText: AttributedString {
+        var result = AttributedString("Visit ")
+        var linkPart = AttributedString("Docs")
+        linkPart.link = URL(string: "https://example.com/docs")
+        result.append(linkPart)
+        result.append(AttributedString(" today"))
+        return result
+      }
       var body: some View {
         VStack(alignment: .leading, spacing: 10) {
           TextField("Query", text: $text)
             .onSubmit(onSubmit)
             .frame(width: 220, height: 28)
-          Text((try? AttributedString(markdown: "Visit [Docs](https://example.com/docs) today")) ?? AttributedString(""))
+          Text(Self.richText)
             .frame(width: 240, height: 24)
         }
         .padding(10)
