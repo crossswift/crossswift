@@ -1066,14 +1066,23 @@ struct GalleryElement {
       // marquee, canvas move) need a pointer stream, not a tap. Points are sent
       // in root space like the Android host does, so the same DragGesture code
       // sees the same coordinates on both platforms.
+      //
+      // A drag area can be disabled with allowsHitTesting(false) (e.g. the
+      // canvas under an open inspector). Honour it here: ArkUI's Transparent
+      // mode would otherwise keep forwarding touches to the canvas even when
+      // the Swift side has taken it out of hit-testing, so a slider drag or a
+      // layer-list scroll would also pan the document. This matches the Apple
+      // hosts, where a disabled hit region never receives the gesture.
       Stack({ alignContent: Alignment.TopStart }) {
         this.content()
       }
       .width('100%')
       .height('100%')
-      .hitTestBehavior(HitTestMode.Transparent)
+      .hitTestBehavior(this.model.snapshot.hitTesting && this.model.snapshot.enabled
+        ? HitTestMode.Transparent : HitTestMode.None)
       .onTouch((event: TouchEvent) => {
-        if (event.touches.length === 0) return;
+        if (!this.model.snapshot.hitTesting || !this.model.snapshot.enabled
+          || event.touches.length === 0) return;
         const touch = event.touches[0];
         const pointX = this.model.snapshot.x + touch.x;
         const pointY = this.model.snapshot.y + touch.y;
