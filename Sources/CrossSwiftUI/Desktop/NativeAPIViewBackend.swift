@@ -119,7 +119,15 @@
       var interactive: Bool
       var onDismiss: () -> Void
     }
-    private var activePopups: [NativeNodeID: (window: NativeAPI.Window, listener: NativeAPI.ListenerId, contentView: NativeAPI.View?, pointerListener: NativeAPI.ListenerId?)] = [:]
+    private struct ActivePopupState {
+      var window: NativeAPI.Window
+      var listener: NativeAPI.ListenerId
+      var contentView: NativeAPI.View?
+      var pointerListener: NativeAPI.ListenerId?
+      var shadowPadding: Double
+      var contentSize: CrossSwiftUIRuntime.Size
+    }
+    private var activePopups: [NativeNodeID: ActivePopupState] = [:]
     private var inWindowPopups: [NativeNodeID: InWindowPopupState] = [:]
     private var inWindowPopupOrder: [NativeNodeID] = []
     private var overlayRootIDs: Set<NativeNodeID> = []
@@ -410,10 +418,17 @@
       }
 
       // Reserve transparent margin around popup content so its own drop shadow
-      // renders unclipped inside the borderless transparent popup window.
-      let shadowPad: Double = 20.0
+      // (including shadowLg with y=10, blur=30 on menus/popovers) renders
+      // unclipped inside the borderless transparent popup window.
+      let shadowPad: Double = computePopupShadowPadding(
+        nodeID: nodeID,
+        nonInteractive: nonInteractive
+      )
 
-      if let existing = activePopups[nodeID] {
+      if var existing = activePopups[nodeID] {
+        existing.shadowPadding = shadowPad
+        existing.contentSize = solution.screenBounds.size
+        activePopups[nodeID] = existing
         existing.window.setContentBounds(
           NativeAPI.Rectangle(
             x: solution.screenBounds.origin.x - shadowPad,
@@ -474,13 +489,26 @@
             MainActor.assumeIsolated {
               switch event {
               case .pointer(_, let kind, let rootX, let rootY, let modifiers):
+                let pad = self?.activePopups[nodeID]?.shadowPadding ?? shadowPad
+                let localX = rootX - pad
+                let localY = rootY - pad
+                // Clicks in the transparent shadow gutter outside the popup
+                // panel should dismiss the popup cleanly.
+                if (kind == .down || kind == .secondaryDown),
+                  let size = self?.activePopups[nodeID]?.contentSize,
+                  (localX < 0 || localY < 0 || localX > size.width || localY > size.height)
+                {
+                  self?.dismissAnchoredPopup(nodeID: nodeID)
+                  onDismiss()
+                  return
+                }
                 // Layer 3 hit-tests popup overlays in host-root coordinates at
                 // `nodeFrames[nodeID].origin`, while popup content reports local coords.
                 let origin = self?.nodeFrames[nodeID]?.origin ?? .zero
                 self?.dispatchRawPointer(
                   kind: kind,
-                  rootX: rootX - shadowPad + origin.x,
-                  rootY: rootY - shadowPad + origin.y,
+                  rootX: localX + origin.x,
+                  rootY: localY + origin.y,
                   modifiers: modifiers
                 )
               case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
@@ -495,8 +523,39 @@
       // Show without activating so tooltips, menus, and popovers never steal
       // focus from the main owner window on Windows or Linux X11.
       popupWindow.showInactive()
-      activePopups[nodeID] = (popupWindow, listener, popupContentView, popupPointerListener)
+      activePopups[nodeID] = ActivePopupState(
+        window: popupWindow,
+        listener: listener,
+        contentView: popupContentView,
+        pointerListener: popupPointerListener,
+        shadowPadding: shadowPad,
+        contentSize: solution.screenBounds.size
+      )
       return solution
+    }
+
+    private func computePopupShadowPadding(
+      nodeID: NativeNodeID,
+      nonInteractive: Bool
+    ) -> Double {
+      var maxSpread: Double = 0
+      func visit(_ id: NativeNodeID, depth: Int) {
+        if let p = propsCache[id], p.shadowColor != nil, p.shadowRadius > 0 {
+          // SwiftUI shadow radius is blur/2; reserve 2.5x radius plus offset
+          // so GTK 4 CSS and WinUI 3 Gaussian tails fade to zero unclipped.
+          let offset = max(abs(p.shadowOffsetX), abs(p.shadowOffsetY))
+          maxSpread = max(maxSpread, ceil(offset + p.shadowRadius * 2.5))
+        }
+        guard depth < 2, let kids = childOrder[id] else { return }
+        for childID in kids {
+          visit(childID, depth: depth + 1)
+        }
+      }
+      visit(nodeID, depth: 0)
+      if maxSpread > 0 {
+        return min(64.0, max(20.0, maxSpread))
+      }
+      return nonInteractive ? 24.0 : 48.0
     }
 
     /// Dismisses and disposes any active Layer-1 popup window owned by `nodeID`.
