@@ -209,10 +209,16 @@
       owner: NativeAPI.Window,
       solution: AnchoredPopupSolution,
       lightDismiss: Bool = true,
+      shadowPadding: Double = 0.0,
       onDismiss: @escaping () -> Void
     ) -> NativeAPI.ListenerId {
       _ = popupWindow.setParentWindow(owner)
       _ = popupWindow.setFrameless(true)
+      // Tooltips and floating panels draw their own rounded border and shadow
+      // inside a transparent surface; suppress OS window chrome and shadow so
+      // Windows 11 DWM does not wrap them in a second outer frame.
+      popupWindow.setBackgroundColor(.transparent)
+      popupWindow.setHasShadow(false)
       popupWindow.setVisibleInTaskbar(false)
       // Anchored popups (tooltips, menus, selects, popovers) must never steal
       // window activation from the owner window — matching macOS `.nonactivatingPanel`.
@@ -222,10 +228,10 @@
       popupWindow.setMinimumSize(NativeAPI.Size(width: 1, height: 1))
       popupWindow.setContentBounds(
         NativeAPI.Rectangle(
-          x: solution.screenBounds.origin.x,
-          y: solution.screenBounds.origin.y,
-          width: solution.screenBounds.width,
-          height: solution.screenBounds.height
+          x: solution.screenBounds.origin.x - shadowPadding,
+          y: solution.screenBounds.origin.y - shadowPadding,
+          width: solution.screenBounds.width + shadowPadding * 2.0,
+          height: solution.screenBounds.height + shadowPadding * 2.0
         )
       )
       _ = popupWindow.setLightDismiss(lightDismiss)

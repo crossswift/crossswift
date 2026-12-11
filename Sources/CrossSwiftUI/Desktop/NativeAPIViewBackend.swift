@@ -407,20 +407,24 @@
         return solution
       }
 
+      // Reserve transparent margin around popup content so its own drop shadow
+      // renders unclipped inside the borderless transparent popup window.
+      let shadowPad: Double = 12.0
+
       if let existing = activePopups[nodeID] {
         existing.window.setContentBounds(
           NativeAPI.Rectangle(
-            x: solution.screenBounds.origin.x,
-            y: solution.screenBounds.origin.y,
-            width: solution.screenBounds.width,
-            height: solution.screenBounds.height
+            x: solution.screenBounds.origin.x - shadowPad,
+            y: solution.screenBounds.origin.y - shadowPad,
+            width: solution.screenBounds.width + shadowPad * 2.0,
+            height: solution.screenBounds.height + shadowPad * 2.0
           )
         )
         if let popupRootView = views[nodeID] {
           popupRootView.setFrame(
             NativeAPI.Rectangle(
-              x: 0,
-              y: 0,
+              x: shadowPad,
+              y: shadowPad,
               width: solution.screenBounds.width,
               height: solution.screenBounds.height
             )
@@ -436,7 +440,8 @@
         popupWindow,
         owner: window,
         solution: solution,
-        lightDismiss: !nonInteractive
+        lightDismiss: !nonInteractive,
+        shadowPadding: shadowPad
       ) { [weak self] in
         MainActor.assumeIsolated {
           self?.dismissAnchoredPopup(nodeID: nodeID)
@@ -451,11 +456,12 @@
       var popupPointerListener: NativeAPI.ListenerId?
       if let popupRootView = views[nodeID], let content = popupWindow.contentView {
         content.setLayout(.absolute)
+        content.setBackgroundColor(.transparent)
         content.addSubview(popupRootView)
         popupRootView.setFrame(
           NativeAPI.Rectangle(
-            x: 0,
-            y: 0,
+            x: shadowPad,
+            y: shadowPad,
             width: solution.screenBounds.width,
             height: solution.screenBounds.height
           )
@@ -471,8 +477,8 @@
                 let origin = self?.nodeFrames[nodeID]?.origin ?? .zero
                 self?.dispatchRawPointer(
                   kind: kind,
-                  rootX: rootX + origin.x,
-                  rootY: rootY + origin.y,
+                  rootX: rootX - shadowPad + origin.x,
+                  rootY: rootY - shadowPad + origin.y,
                   modifiers: modifiers
                 )
               case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
