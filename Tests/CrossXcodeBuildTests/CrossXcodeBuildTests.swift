@@ -2139,6 +2139,283 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(inferredFilter?.value.contains("secure_storage") == true)
   }
 
+  func testIconImageProcessorTrimsMacOSPaddingAndIgnoresDropShadow() throws {
+    // 256x256 canvas with a macOS-style ~80.5% centered icon body (25px margin per side)
+    // plus a soft drop shadow below the icon body (alpha 24, below threshold 48).
+    let size = 256
+    var pixels = [UInt8](repeating: 0, count: size * size * 4)
+    let bodyMin = 25
+    let bodyMax = 230
+    for y in bodyMin...bodyMax {
+      for x in bodyMin...bodyMax {
+        let idx = (y * size + x) * 4
+        pixels[idx] = 40
+        pixels[idx + 1] = 120
+        pixels[idx + 2] = 240
+        pixels[idx + 3] = 255
+      }
+    }
+    // Soft shadow halo below body (should be ignored by alpha threshold 48).
+    for y in (bodyMax + 1)...(bodyMax + 12) {
+      for x in (bodyMin + 4)...(bodyMax - 4) {
+        let idx = (y * size + x) * 4
+        pixels[idx] = 0
+        pixels[idx + 1] = 0
+        pixels[idx + 2] = 0
+        pixels[idx + 3] = 24
+      }
+    }
+
+    let sourcePNG = IconComposerRenderer.encodeUncompressedPNG(
+      width: size, height: size, rgba: pixels)
+    let decoded = try XCTUnwrap(IconImageProcessor.decodePNG(sourcePNG))
+    XCTAssertEqual(decoded.width, size)
+    XCTAssertEqual(decoded.height, size)
+
+    let crop = try XCTUnwrap(IconImageProcessor.detectExcessPaddingCropRect(in: decoded))
+    XCTAssertEqual(crop.size, Double(bodyMax - bodyMin + 1), accuracy: 0.5)
+    XCTAssertEqual(crop.x, Double(bodyMin), accuracy: 0.5)
+    XCTAssertEqual(crop.y, Double(bodyMin), accuracy: 0.5)
+
+    let entry = ICOEncoder.PNGEntry(width: size, height: size, data: sourcePNG)
+    let normalized = IconImageProcessor.normalizeSharedEntries([entry], trimPadding: true)
+
+    XCTAssertEqual(normalized.windows.map(\.width), [16, 24, 32, 48, 64, 128, 256])
+    XCTAssertEqual(normalized.linux.map(\.width), [16, 32, 48, 64, 128, 256])
+
+    // Windows 32x32 should fill 100% of the canvas (0% inset).
+    let win32 = try XCTUnwrap(normalized.windows.first(where: { $0.width == 32 }))
+    let win32Img = try XCTUnwrap(IconImageProcessor.decodePNG(win32.data))
+    let win32Bounds = try XCTUnwrap(IconImageProcessor.contentBounds(in: win32Img))
+    XCTAssertEqual(win32Bounds.width, 32)
+    XCTAssertEqual(win32Bounds.height, 32)
+
+    // Windows 256x256 should fill ~96% of the canvas (2% inset per side -> ~5px margin).
+    let win256 = try XCTUnwrap(normalized.windows.first(where: { $0.width == 256 }))
+    let win256Img = try XCTUnwrap(IconImageProcessor.decodePNG(win256.data))
+    let win256Bounds = try XCTUnwrap(IconImageProcessor.contentBounds(in: win256Img))
+    XCTAssertGreaterThanOrEqual(win256Bounds.width, 244)
+    XCTAssertLessThanOrEqual(win256Bounds.width, 248)
+
+    // Linux 256x256 should fill ~92% of the canvas (4% inset per side -> ~10px margin).
+    let linux256 = try XCTUnwrap(normalized.linux.first(where: { $0.width == 256 }))
+    let linux256Img = try XCTUnwrap(IconImageProcessor.decodePNG(linux256.data))
+    let linux256Bounds = try XCTUnwrap(IconImageProcessor.contentBounds(in: linux256Img))
+    XCTAssertGreaterThanOrEqual(linux256Bounds.width, 234)
+    XCTAssertLessThanOrEqual(linux256Bounds.width, 238)
+    XCTAssertGreaterThan(win256Bounds.width, linux256Bounds.width)
+  }
+
+  func testIconImageProcessorPreservesFullBleedIconsAndSynthesizesMissingSizes() throws {
+    // Full-bleed 512x512 icon (opaque edge-to-edge) should NOT be over-cropped,
+    // and should still synthesize standard <=256 sizes for Windows ICO.
+    let size = 512
+    var pixels = [UInt8](repeating: 255, count: size * size * 4)
+    for i in 0..<(size * size) {
+      pixels[i * 4] = 220
+      pixels[i * 4 + 1] = 80
+      pixels[i * 4 + 2] = 60
+      pixels[i * 4 + 3] = 255
+    }
+    let png512 = IconComposerRenderer.encodeUncompressedPNG(
+      width: size, height: size, rgba: pixels)
+    let decoded = try XCTUnwrap(IconImageProcessor.decodePNG(png512))
+    XCTAssertNil(IconImageProcessor.detectExcessPaddingCropRect(in: decoded))
+
+    let entry512 = ICOEncoder.PNGEntry(width: 512, height: 512, data: png512)
+    let normalized = IconImageProcessor.normalizeSharedEntries([entry512], trimPadding: true)
+    XCTAssertEqual(normalized.windows.map(\.width), [16, 24, 32, 48, 64, 128, 256])
+    XCTAssertEqual(normalized.linux.map(\.width), [16, 32, 48, 64, 128, 256, 512])
+    // Original 512px PNG is preserved verbatim for Linux when full-bleed.
+    XCTAssertEqual(normalized.linux.first(where: { $0.width == 512 })?.data, png512)
+    // Synthesized Windows 256px frame stays full-bleed (no added inset).
+    let win256 = try XCTUnwrap(normalized.windows.first(where: { $0.width == 256 }))
+    let win256Img = try XCTUnwrap(IconImageProcessor.decodePNG(win256.data))
+    let win256Bounds = try XCTUnwrap(IconImageProcessor.contentBounds(in: win256Img))
+    XCTAssertEqual(win256Bounds.width, 256)
+    XCTAssertEqual(win256Bounds.height, 256)
+  }
+
+  func testIconImageProcessorDecodesCompressedRealWorldPNGs() throws {
+    let iconURL = repositoryRoot.appendingPathComponent(
+      "Examples/XcodeDemo/XcodeDemo/Assets.xcassets/AppIcon.appiconset/icon_512.png"
+    )
+    let data = try Data(contentsOf: iconURL)
+    let decoded = try XCTUnwrap(IconImageProcessor.decodePNG(data))
+    XCTAssertEqual(decoded.width, 512)
+    XCTAssertEqual(decoded.height, 512)
+    XCTAssertEqual(decoded.pixels.count, 512 * 512 * 4)
+    XCTAssertNotNil(IconImageProcessor.contentBounds(in: decoded))
+  }
+
+  func testAssetAndIconCompilerRespectsPlatformSpecificAppIconOverrides() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-icon-override-\(UUID().uuidString)")
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let catalogURL = tmp.appendingPathComponent("Assets.xcassets")
+    let sharedSet = catalogURL.appendingPathComponent("AppIcon.appiconset")
+    let windowsOverrideSet = catalogURL.appendingPathComponent("AppIcon-Windows.appiconset")
+    try fm.createDirectory(at: sharedSet, withIntermediateDirectories: true)
+    try fm.createDirectory(at: windowsOverrideSet, withIntermediateDirectories: true)
+
+    // Shared AppIcon: macOS-padded blue square (128x128 with 14px margin -> 100x100 body).
+    var sharedPixels = [UInt8](repeating: 0, count: 128 * 128 * 4)
+    for y in 14..<114 {
+      for x in 14..<114 {
+        let idx = (y * 128 + x) * 4
+        sharedPixels[idx] = 20
+        sharedPixels[idx + 1] = 90
+        sharedPixels[idx + 2] = 250
+        sharedPixels[idx + 3] = 255
+      }
+    }
+    let sharedPNG = IconComposerRenderer.encodeUncompressedPNG(
+      width: 128, height: 128, rgba: sharedPixels)
+    try sharedPNG.write(to: sharedSet.appendingPathComponent("icon_128.png"))
+
+    // Explicit Windows override: red square intentionally keeping 16px margin (96x96 body).
+    var winPixels = [UInt8](repeating: 0, count: 128 * 128 * 4)
+    for y in 16..<112 {
+      for x in 16..<112 {
+        let idx = (y * 128 + x) * 4
+        winPixels[idx] = 240
+        winPixels[idx + 1] = 30
+        winPixels[idx + 2] = 30
+        winPixels[idx + 3] = 255
+      }
+    }
+    let winOverridePNG = IconComposerRenderer.encodeUncompressedPNG(
+      width: 128, height: 128, rgba: winPixels)
+    try winOverridePNG.write(to: windowsOverrideSet.appendingPathComponent("icon_128.png"))
+
+    let target = ResolvedTarget(
+      name: "IconOverrideApp",
+      productName: "IconOverrideApp",
+      executableName: "IconOverrideApp",
+      bundleIdentifier: "dev.crossswift.iconoverride",
+      marketingVersion: "1.0.0",
+      buildVersion: "1",
+      productType: "com.apple.product-type.application",
+      swiftVersion: "5.9",
+      defaultActorIsolation: nil,
+      activeCompilationConditions: [],
+      preprocessorDefinitions: [],
+      infoPlistFile: nil,
+      infoPlistKeys: [:],
+      copyright: nil,
+      categoryType: nil,
+      isAccessoryApp: false,
+      generateAssetSymbols: true,
+      appIconName: "AppIcon",
+      swiftSources: [],
+      cSources: [],
+      assetCatalogs: [catalogURL],
+      stringCatalogs: [],
+      otherResources: [],
+      buildSettings: ["PRODUCT_NAME": "IconOverrideApp"],
+      importedModules: []
+    )
+    let project = ResolvedXcodeProject(
+      projectURL: tmp.appendingPathComponent("IconOverrideApp.xcodeproj"),
+      projectRootURL: tmp,
+      projectName: "IconOverrideApp",
+      configuration: .release,
+      mainTarget: target,
+      internalTargets: [],
+      remotePackages: [],
+      localPackages: [],
+      productDependencies: [],
+      inferredCrossSwiftModules: ["SwiftUI"],
+      skippedDarwinOnlyProducts: []
+    )
+
+    let staging = tmp.appendingPathComponent("staging")
+    let compiled = try AssetAndIconCompiler().compile(project: project, stagingRoot: staging)
+
+    // Linux had no override -> used shared blue AppIcon and auto-trimmed it (~92% of 128 -> ~118px).
+    let linux128URL = try XCTUnwrap(compiled.linuxIconVariants.first(where: { $0.size == 128 })?.url)
+    let linux128Img = try XCTUnwrap(IconImageProcessor.decodePNG(try Data(contentsOf: linux128URL)))
+    let linuxBounds = try XCTUnwrap(IconImageProcessor.contentBounds(in: linux128Img))
+    XCTAssertGreaterThanOrEqual(linuxBounds.width, 116)
+    let linuxCenterIdx = (64 * 128 + 64) * 4
+    XCTAssertGreaterThan(linux128Img.pixels[linuxCenterIdx + 2], 200) // blue channel
+
+    // Windows had explicit AppIcon-Windows override -> kept red 96x96 framing untrimmed inside ICO.
+    let icoData = try Data(contentsOf: XCTUnwrap(compiled.windowsIconURL))
+    let icoBytes = [UInt8](icoData)
+    let count = Int(icoBytes[4]) | (Int(icoBytes[5]) << 8)
+    var found128Payload: Data?
+    for i in 0..<count {
+      let entryBase = 6 + i * 16
+      let w = icoBytes[entryBase] == 0 ? 256 : Int(icoBytes[entryBase])
+      if w == 128 {
+        let len =
+          Int(icoBytes[entryBase + 8])
+          | (Int(icoBytes[entryBase + 9]) << 8)
+          | (Int(icoBytes[entryBase + 10]) << 16)
+          | (Int(icoBytes[entryBase + 11]) << 24)
+        let off =
+          Int(icoBytes[entryBase + 12])
+          | (Int(icoBytes[entryBase + 13]) << 8)
+          | (Int(icoBytes[entryBase + 14]) << 16)
+          | (Int(icoBytes[entryBase + 15]) << 24)
+        found128Payload = icoData.subdata(in: off..<(off + len))
+      }
+    }
+    let win128Data = try XCTUnwrap(found128Payload)
+    XCTAssertEqual(win128Data, winOverridePNG)
+  }
+
+  func testIconComposerRendererAppliesPlatformSpecificInsets() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-icon-bundle-\(UUID().uuidString)")
+    let assetsDir = tmp.appendingPathComponent("Assets")
+    try fm.createDirectory(at: assetsDir, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let svg = """
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+      <rect x="20" y="20" width="60" height="60" fill="#ffffff"/>
+    </svg>
+    """
+    try svg.write(to: assetsDir.appendingPathComponent("glyph.svg"), atomically: true, encoding: .utf8)
+    let iconJSON = """
+    {
+      "fill": { "solid": "#204080" },
+      "groups": [
+        { "layers": [ { "image-name": "glyph.svg" } ] }
+      ]
+    }
+    """
+    try iconJSON.write(to: tmp.appendingPathComponent("icon.json"), atomically: true, encoding: .utf8)
+
+    let winFrames = IconComposerRenderer.renderIconBundle(at: tmp, profile: .windows)
+    let linuxFrames = IconComposerRenderer.renderIconBundle(at: tmp, profile: .linux)
+    XCTAssertEqual(winFrames.map(\.width), [16, 24, 32, 48, 64, 128, 256])
+    XCTAssertEqual(linuxFrames.map(\.width), [16, 32, 48, 64, 128, 256])
+
+    let win64 = try XCTUnwrap(winFrames.first(where: { $0.width == 64 }))
+    let linux64 = try XCTUnwrap(linuxFrames.first(where: { $0.width == 64 }))
+    let win64Bounds = try XCTUnwrap(
+      IconImageProcessor.contentBounds(in: try XCTUnwrap(IconImageProcessor.decodePNG(win64.data)))
+    )
+    let linux64Bounds = try XCTUnwrap(
+      IconImageProcessor.contentBounds(in: try XCTUnwrap(IconImageProcessor.decodePNG(linux64.data)))
+    )
+    // Windows 64px (2% inset -> ~62px) should be larger than Linux 64px (4% inset -> ~59px).
+    XCTAssertGreaterThan(win64Bounds.width, linux64Bounds.width)
+    XCTAssertGreaterThanOrEqual(win64Bounds.width, 60)
+
+    // Windows 32px uses 0% inset -> full 32x32 squircle bounds.
+    let win32 = try XCTUnwrap(winFrames.first(where: { $0.width == 32 }))
+    let win32Bounds = try XCTUnwrap(
+      IconImageProcessor.contentBounds(in: try XCTUnwrap(IconImageProcessor.decodePNG(win32.data)))
+    )
+    XCTAssertEqual(win32Bounds.width, 32)
+  }
+
   private func makeMinimalPNG(width: Int, height: Int) -> Data {
     var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     data.append(contentsOf: [0, 0, 0, 13]) // IHDR length

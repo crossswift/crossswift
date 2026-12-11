@@ -401,8 +401,8 @@ package enum PDFVectorParser {
   }
 }
 
-/// Pure-Swift RFC 1950 (zlib) / RFC 1951 (DEFLATE) inflater for PDF `/FlateDecode` streams.
-enum ZlibInflater {
+/// Pure-Swift RFC 1950 (zlib) / RFC 1951 (DEFLATE) inflater for PDF `/FlateDecode` streams and PNG IDAT chunks.
+package enum ZlibInflater {
   private struct BitReader {
     let bytes: [UInt8]
     var bytePos: Int
@@ -507,7 +507,7 @@ enum ZlibInflater {
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
   ]
 
-  static func decompress(_ input: [UInt8]) -> [UInt8]? {
+  package static func decompress(_ input: [UInt8]) -> [UInt8]? {
     guard input.count >= 2 else { return nil }
     var offset = 0
     let cmf = Int(input[0])

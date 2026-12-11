@@ -13,7 +13,28 @@ enum IconComposerRenderer {
 
   static func renderIconBundle(
     at bundleURL: URL,
-    sizes: [Int] = [16, 32, 48, 64, 128, 256]
+    profile: DesktopIconProfile
+  ) -> [ICOEncoder.PNGEntry] {
+    let sizes: [Int]
+    switch profile {
+    case .windows:
+      sizes = [16, 24, 32, 48, 64, 128, 256]
+    case .linux:
+      sizes = [16, 32, 48, 64, 128, 256]
+    }
+    return renderIconBundle(
+      at: bundleURL,
+      sizes: sizes,
+      insetRatioForSize: { profile.insetRatio(forSize: $0) },
+      pngProfile: profile
+    )
+  }
+
+  static func renderIconBundle(
+    at bundleURL: URL,
+    sizes: [Int] = [16, 32, 48, 64, 128, 256],
+    insetRatioForSize: ((Int) -> Double)? = nil,
+    pngProfile: DesktopIconProfile = .windows
   ) -> [ICOEncoder.PNGEntry] {
     let fm = FileManager.default
     let iconJSONURL = bundleURL.appendingPathComponent("icon.json")
@@ -51,7 +72,8 @@ enum IconComposerRenderer {
              let pngData = try? Data(contentsOf: fileURL),
              let dims = ICOEncoder.readPNGDimensions(data: pngData)
           {
-            return [ICOEncoder.PNGEntry(width: dims.width, height: dims.height, data: pngData)]
+            let entry = ICOEncoder.PNGEntry(width: dims.width, height: dims.height, data: pngData)
+            return IconImageProcessor.normalizeEntries([entry], profile: pngProfile, trimPadding: true)
           }
           if let vec = VectorImage.load(fileURL.path), !vec.layers.isEmpty {
             let pos = layer["position"] as? [String: Any]
@@ -83,15 +105,18 @@ enum IconComposerRenderer {
                   let data = try? Data(contentsOf: file),
                   let dims = ICOEncoder.readPNGDimensions(data: data)
         {
-          return [ICOEncoder.PNGEntry(width: dims.width, height: dims.height, data: data)]
+          let entry = ICOEncoder.PNGEntry(width: dims.width, height: dims.height, data: data)
+          return IconImageProcessor.normalizeEntries([entry], profile: pngProfile, trimPadding: true)
         }
       }
     }
     guard !layerSpecs.isEmpty else { return [] }
 
+    let resolveInset = insetRatioForSize ?? { pngProfile.insetRatio(forSize: $0) }
     return sizes.map { size in
       let rgbaBytes = rasterizeIcon(
         size: size,
+        insetRatio: resolveInset(size),
         bgTop: bgTop,
         bgBottom: bgBottom,
         layers: layerSpecs.map { ($0.vector, $0.scale, $0.offsetX, $0.offsetY, $0.shadowOpacity) }
@@ -243,12 +268,13 @@ enum IconComposerRenderer {
 
   private static func rasterizeIcon(
     size: Int,
+    insetRatio: Double,
     bgTop: RGBA,
     bgBottom: RGBA,
     layers: [(vector: VectorImage, scale: Double, offsetX: Double, offsetY: Double, shadowOpacity: Double)]
   ) -> [UInt8] {
     let fSize = Double(size)
-    let inset = size <= 20 ? 0.0 : fSize * 0.055
+    let inset = fSize * min(max(insetRatio, 0.0), 0.45)
     let cardMin = inset
     let cardMax = fSize - inset
     let cardSize = cardMax - cardMin

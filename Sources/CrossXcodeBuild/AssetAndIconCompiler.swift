@@ -123,10 +123,10 @@ public final class AssetAndIconCompiler {
       fromPropertyList: infoPlistDict, format: .xml, options: 0)
     try IncrementalFileWriter.writeIfChanged(data: plistData, to: infoPlistURL)
 
-    // 3. Compile AppIcon.appiconset -> Windows .ico & Linux PNG icons
-    let iconEntries = collectAppIconPNGs(target: target)
+    // 3. Compile AppIcon.appiconset / .icon -> Windows .ico & Linux PNG icons
+    let desktopIcons = collectDesktopAppIcons(target: target)
     var windowsIconURL: URL?
-    if let icoData = ICOEncoder.encode(pngEntries: iconEntries) {
+    if let icoData = ICOEncoder.encode(pngEntries: desktopIcons.windows) {
       let resIco = resourcesDir.appendingPathComponent("AppIcon.ico")
       let metaIco = winMetaDir.appendingPathComponent("AppIcon.ico")
       try IncrementalFileWriter.writeIfChanged(data: icoData, to: resIco)
@@ -137,25 +137,39 @@ public final class AssetAndIconCompiler {
     }
 
     var linuxIconVariants: [(size: Int, url: URL)] = []
-    if !iconEntries.isEmpty {
+    let linuxIconsDir = stagingRoot.appendingPathComponent("LinuxIcons")
+    if !desktopIcons.linux.isEmpty {
       var bySize: [Int: ICOEncoder.PNGEntry] = [:]
-      for entry in iconEntries where entry.width == entry.height {
+      for entry in desktopIcons.linux where entry.width == entry.height {
         bySize[entry.width] = entry
       }
-      if bySize.isEmpty, let largest = iconEntries.max(by: { $0.width < $1.width }) {
+      if bySize.isEmpty, let largest = desktopIcons.linux.max(by: { $0.width < $1.width }) {
         bySize[largest.width] = largest
       }
-      let linuxIconsDir = stagingRoot.appendingPathComponent("LinuxIcons")
       try fm.createDirectory(at: linuxIconsDir, withIntermediateDirectories: true)
+      var expectedLinuxNames = Set<String>()
       for size in bySize.keys.sorted() {
         if let entry = bySize[size] {
-          let pngURL = linuxIconsDir.appendingPathComponent("\(size).png")
+          let filename = "\(size).png"
+          expectedLinuxNames.insert(filename)
+          let pngURL = linuxIconsDir.appendingPathComponent(filename)
           try IncrementalFileWriter.writeIfChanged(data: entry.data, to: pngURL)
           linuxIconVariants.append((size: size, url: pngURL))
         }
       }
+      IncrementalFileWriter.pruneStaleEntries(under: linuxIconsDir, keeping: expectedLinuxNames)
       let preferredAppPNG =
         bySize[256] ?? bySize[128] ?? bySize[512] ?? bySize[bySize.keys.max() ?? 0]
+      if let preferredAppPNG {
+        try IncrementalFileWriter.writeIfChanged(
+          data: preferredAppPNG.data,
+          to: resourcesDir.appendingPathComponent("AppIcon.png")
+        )
+      }
+    } else if !desktopIcons.windows.isEmpty {
+      let preferredAppPNG =
+        desktopIcons.windows.first(where: { $0.width == 256 && $0.height == 256 })
+        ?? desktopIcons.windows.max(by: { $0.width * $0.height < $1.width * $1.height })
       if let preferredAppPNG {
         try IncrementalFileWriter.writeIfChanged(
           data: preferredAppPNG.data,
@@ -256,61 +270,115 @@ public final class AssetAndIconCompiler {
     return dict.mapValues(expandAny)
   }
 
-  private func collectAppIconPNGs(target: ResolvedTarget) -> [ICODecoderCandidate] {
+  private struct DesktopAppIcons {
+    let windows: [ICOEncoder.PNGEntry]
+    let linux: [ICOEncoder.PNGEntry]
+  }
+
+  private func collectDesktopAppIcons(target: ResolvedTarget) -> DesktopAppIcons {
     let fm = FileManager.default
-    var collected: [ICOEncoder.PNGEntry] = []
+    var namedSets: [(name: String, entries: [ICOEncoder.PNGEntry])] = []
 
     for catalogURL in target.assetCatalogs {
       DirectoryWalker.walk(at: catalogURL, skipsHiddenFiles: true) { url, _ in
         if url.pathExtension.lowercased() == "appiconset" {
           let setName = url.deletingPathExtension().lastPathComponent
-          if setName == target.appIconName || collected.isEmpty {
-            let files = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
-            for file in files where file.pathExtension.lowercased() == "png" {
-              if let data = try? Data(contentsOf: file),
-                 let dims = ICOEncoder.readPNGDimensions(data: data)
-              {
-                collected.append(
-                  ICOEncoder.PNGEntry(width: dims.width, height: dims.height, data: data))
-              }
+          let files = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+          var entries: [ICOEncoder.PNGEntry] = []
+          for file in files where file.pathExtension.lowercased() == "png" {
+            if let data = try? Data(contentsOf: file),
+               let dims = ICOEncoder.readPNGDimensions(data: data)
+            {
+              entries.append(
+                ICOEncoder.PNGEntry(width: dims.width, height: dims.height, data: data))
             }
+          }
+          if !entries.isEmpty {
+            namedSets.append((name: setName, entries: entries))
           }
           return .skipDescendants
         }
         return .descend
       }
     }
-    if !collected.isEmpty {
-      return collected
+
+    let windowsOverrideName = "\(target.appIconName)-Windows"
+    let linuxOverrideName = "\(target.appIconName)-Linux"
+
+    let windowsOverride = namedSets.first(where: {
+      $0.name.caseInsensitiveCompare(windowsOverrideName) == .orderedSame
+    })?.entries
+    let linuxOverride = namedSets.first(where: {
+      $0.name.caseInsensitiveCompare(linuxOverrideName) == .orderedSame
+    })?.entries
+
+    let sharedPNGs =
+      namedSets.first(where: {
+        $0.name.caseInsensitiveCompare(target.appIconName) == .orderedSame
+      })?.entries
+      ?? namedSets.first(where: {
+        $0.name.caseInsensitiveCompare(windowsOverrideName) != .orderedSame
+          && $0.name.caseInsensitiveCompare(linuxOverrideName) != .orderedSame
+      })?.entries
+
+    var chosenIconBundle: URL?
+    if sharedPNGs == nil && (windowsOverride == nil || linuxOverride == nil) {
+      var iconBundleCandidates: [URL] = []
+      for res in target.otherResources where res.pathExtension.lowercased() == "icon" {
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: res.path, isDirectory: &isDir), isDir.boolValue {
+          iconBundleCandidates.append(res)
+        }
+      }
+      if let plistDir = target.infoPlistFile?.deletingLastPathComponent() {
+        let siblingIcon = plistDir.appendingPathComponent("\(target.appIconName).icon")
+        var isDir: ObjCBool = false
+        if fm.fileExists(atPath: siblingIcon.path, isDirectory: &isDir), isDir.boolValue,
+           !iconBundleCandidates.contains(where: { $0.standardizedFileURL.path == siblingIcon.standardizedFileURL.path })
+        {
+          iconBundleCandidates.append(siblingIcon)
+        }
+      }
+      chosenIconBundle =
+        iconBundleCandidates.first(where: {
+          $0.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(target.appIconName) == .orderedSame
+        }) ?? iconBundleCandidates.first
     }
 
-    var iconBundleCandidates: [URL] = []
-    for res in target.otherResources where res.pathExtension.lowercased() == "icon" {
-      var isDir: ObjCBool = false
-      if fm.fileExists(atPath: res.path, isDirectory: &isDir), isDir.boolValue {
-        iconBundleCandidates.append(res)
+    let windowsEntries: [ICOEncoder.PNGEntry]
+    let linuxEntries: [ICOEncoder.PNGEntry]
+    if windowsOverride == nil, linuxOverride == nil, let shared = sharedPNGs {
+      let normalized = IconImageProcessor.normalizeSharedEntries(shared, trimPadding: true)
+      windowsEntries = normalized.windows
+      linuxEntries = normalized.linux
+    } else {
+      if let override = windowsOverride {
+        windowsEntries = IconImageProcessor.normalizeEntries(
+          override, profile: .windows, trimPadding: false)
+      } else if let shared = sharedPNGs {
+        windowsEntries = IconImageProcessor.normalizeEntries(
+          shared, profile: .windows, trimPadding: true)
+      } else if let bundle = chosenIconBundle {
+        windowsEntries = IconComposerRenderer.renderIconBundle(at: bundle, profile: .windows)
+      } else {
+        windowsEntries = []
+      }
+
+      if let override = linuxOverride {
+        linuxEntries = IconImageProcessor.normalizeEntries(
+          override, profile: .linux, trimPadding: false)
+      } else if let shared = sharedPNGs {
+        linuxEntries = IconImageProcessor.normalizeEntries(
+          shared, profile: .linux, trimPadding: true)
+      } else if let bundle = chosenIconBundle {
+        linuxEntries = IconComposerRenderer.renderIconBundle(at: bundle, profile: .linux)
+      } else {
+        linuxEntries = []
       }
     }
-    if let plistDir = target.infoPlistFile?.deletingLastPathComponent() {
-      let siblingIcon = plistDir.appendingPathComponent("\(target.appIconName).icon")
-      var isDir: ObjCBool = false
-      if fm.fileExists(atPath: siblingIcon.path, isDirectory: &isDir), isDir.boolValue,
-         !iconBundleCandidates.contains(where: { $0.standardizedFileURL.path == siblingIcon.standardizedFileURL.path })
-      {
-        iconBundleCandidates.append(siblingIcon)
-      }
-    }
-    let chosenIconBundle =
-      iconBundleCandidates.first(where: {
-        $0.deletingPathExtension().lastPathComponent.caseInsensitiveCompare(target.appIconName) == .orderedSame
-      }) ?? iconBundleCandidates.first
-    if let chosenIconBundle {
-      collected = IconComposerRenderer.renderIconBundle(at: chosenIconBundle)
-    }
-    return collected
+
+    return DesktopAppIcons(windows: windowsEntries, linux: linuxEntries)
   }
-
-  private typealias ICODecoderCandidate = ICOEncoder.PNGEntry
 
   private func generateWindowsManifest(target: ResolvedTarget) -> String {
     let appID = escapeXML(target.bundleIdentifier)
