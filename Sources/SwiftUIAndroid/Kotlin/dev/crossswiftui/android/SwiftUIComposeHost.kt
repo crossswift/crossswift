@@ -68,6 +68,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -860,10 +861,21 @@ class SwiftUIComposeHost(
                             }
                             if (layer.stroke != null && layer.stroke.alpha > 0f) {
                                 val sw = (layer.strokeWidth.toFloat().coerceAtLeast(1f) * scale)
+                                val effect = layer.dash?.takeIf { it.isNotEmpty() }?.let { pattern ->
+                                    PathEffect.dashPathEffect(
+                                        pattern.map { (it * scale).toFloat() }.toFloatArray(),
+                                        0f,
+                                    )
+                                }
                                 drawPath(
                                     path = path,
                                     color = layer.stroke,
-                                    style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                    style = Stroke(
+                                        width = sw,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                        pathEffect = effect,
+                                    ),
                                 )
                             }
                         }
@@ -1446,6 +1458,7 @@ class SwiftUIComposeHost(
         val fill: Color?,
         val stroke: Color?,
         val strokeWidth: Double,
+        val dash: DoubleArray?,
     )
 
     private data class Control(
@@ -1536,6 +1549,7 @@ class SwiftUIComposeHost(
                         fill = if (obj.has("fill") && !obj.isNull("fill")) Color(obj.getLong("fill").toInt()) else null,
                         stroke = if (obj.has("stroke") && !obj.isNull("stroke")) Color(obj.getLong("stroke").toInt()) else null,
                         strokeWidth = obj.optDouble("strokeWidth", 0.0),
+                        dash = obj.optJSONArray("dash")?.let { arr -> DoubleArray(arr.length()) { arr.getDouble(it) } },
                     )
                 }
             },

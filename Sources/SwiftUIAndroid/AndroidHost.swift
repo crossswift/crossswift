@@ -17,6 +17,8 @@ private struct EncodedVectorLayer: Equatable, Encodable {
   let fill: UInt32?
   let stroke: UInt32?
   let strokeWidth: Double
+  /// Dash pattern in points; nil draws a solid stroke.
+  var dash: [Double]? = nil
 }
 
 private struct EncodedAlertAction: Equatable, Encodable {
@@ -225,7 +227,31 @@ private struct RenderNode: Equatable, Encodable {
       case .button: resolvedKind = "button"
       case .styledButton: resolvedKind = "hitArea"
       case .textField: resolvedKind = "textField"
-      case .shape: resolvedKind = "shape"
+      case .shape:
+        // A shape drawn by a Path (Path.stroke/fill, custom Shape) carries its
+        // geometry in `pathBuilder`, not in cornerRadius. Rendering it as a
+        // rounded rectangle throws that geometry away and paints a border
+        // around the whole frame instead, so route it through the vector path
+        // renderer the way NativeNodeCoalescer.mapKind does for the other hosts.
+        if let builder = element.pathBuilder, !props.isBoxShape {
+          resolvedKind = "vector"
+          let frame = element.frame
+          let vw = frame.width > 0 ? Double(frame.width) : Double(props.idealWidth ?? 100)
+          let vh = frame.height > 0 ? Double(frame.height) : Double(props.idealHeight ?? 100)
+          resolvedVectorBounds = [0, 0, vw, vh]
+          let commands = builder(CGRect(x: 0, y: 0, width: vw, height: vh)).commands
+          resolvedVectorLayers = [
+            EncodedVectorLayer(
+              commands: commands,
+              fill: (props.background ?? props.foreground).flatMap { $0.opacity > 0 ? encodeARGB($0) : nil },
+              stroke: props.borderWidth > 0 ? encodeARGB(props.borderColor) : nil,
+              strokeWidth: props.borderWidth,
+              dash: props.dash.isEmpty ? nil : props.dash
+            )
+          ]
+        } else {
+          resolvedKind = "shape"
+        }
       case .gradient:
         resolvedKind = "gradient"
         if let grad = props.gradient {
@@ -261,7 +287,8 @@ private struct RenderNode: Equatable, Encodable {
             commands: props.path.commands,
             fill: (props.background ?? props.foreground).map(encodeARGB),
             stroke: props.borderWidth > 0 ? encodeARGB(props.borderColor) : nil,
-            strokeWidth: props.borderWidth
+            strokeWidth: props.borderWidth,
+            dash: props.dash.isEmpty ? nil : props.dash
           )
         ]
       case .image:
@@ -313,7 +340,8 @@ private struct RenderNode: Equatable, Encodable {
         commands: finiteArray(layer.commands),
         fill: layer.fill,
         stroke: layer.stroke,
-        strokeWidth: finiteDouble(layer.strokeWidth)
+        strokeWidth: finiteDouble(layer.strokeWidth),
+        dash: layer.dash.map(finiteArray)
       )
     }
     x = finiteDouble(element.frame.minX - originX)
