@@ -352,21 +352,23 @@
         anchorRect = CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 0, height: 0)
       }
 
-      // Wayland forbids client-side positioning of top-level `xdg_toplevel`
-      // surfaces (causing compositors to center popups on the parent window).
-      // Mounting anchored popups directly inside `hostView` positions tooltips,
-      // Select dropdowns, menus, and popovers at exact anchor-relative bounds
-      // and avoids clipping their drop shadows to a tight popup window box.
-      let useInWindowPopup = Self.isWaylandSession()
+      // Layer 1 (`nativeapi` GTK 4) backs owned frameless non-activating popup
+      // windows with a native `GtkPopover` (`xdg_popup`) on Wayland, so popups
+      // position accurately AND can overflow outside the parent window.
+      // Because Wayland does not expose the parent window's global monitor
+      // origin (`window.getPosition()` is `(0, 0)`), pass an unconstrained
+      // work area so `AnchoredPopupBridge.solve` preserves negative left/top
+      // overflow coordinates and lets Wayland's `xdg_positioner` clamp/flip
+      // against the real physical monitor bounds.
+      let useInWindowPopup = false
       let overrideWorkArea: NativeAPI.Rectangle?
-      if useInWindowPopup {
-        let cs = window.contentSize
+      if Self.isWaylandSession() {
         let hostOrigin = window.clientToScreen(NativeAPI.Point(x: 0, y: 0))
         overrideWorkArea = NativeAPI.Rectangle(
-          x: hostOrigin.x,
-          y: hostOrigin.y,
-          width: max(popupSize.width + margin * 2, cs.width),
-          height: max(popupSize.height + margin * 2, cs.height)
+          x: hostOrigin.x - 10_000.0,
+          y: hostOrigin.y - 10_000.0,
+          width: 20_000.0,
+          height: 20_000.0
         )
       } else {
         overrideWorkArea = nil
@@ -507,8 +509,13 @@
         return
       }
       guard let entry = activePopups.removeValue(forKey: nodeID) else { return }
-      if let content = entry.contentView, let ptrListener = entry.pointerListener {
-        _ = content.removeListener(ptrListener)
+      if let content = entry.contentView {
+        if let ptrListener = entry.pointerListener {
+          _ = content.removeListener(ptrListener)
+        }
+        if let view = views[nodeID] {
+          _ = content.removeSubview(view)
+        }
       }
       _ = entry.window.removeListener(entry.listener)
       #if os(Linux)
