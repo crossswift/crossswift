@@ -60,6 +60,7 @@
     public var onNodeSizeChanged: ((NativeNodeID, CrossSwiftUIRuntime.Size) -> Void)?
     public var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)?
     public var onTextChanged: ((NativeNodeID, String) -> Void)?
+    public var onFocusChanged: ((NativeNodeID, Bool) -> Void)?
     public var onSubmit: ((NativeNodeID) -> Void)?
     public var onPopupDismiss: ((NativeNodeID) -> Void)?
     public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?
@@ -1255,7 +1256,9 @@
       if prevProps == nil || prevProps?.enabled == false {
         view.setEnabled(true)
       }
-      if prevProps == nil || prevProps?.hitTesting == false || prevProps?.visible == false {
+      if prevProps == nil || prevProps?.hitTesting == false || prevProps?.visible == false
+        || bucket == .canvas
+      {
         view.setHitTestVisible(true)
       }
       if prevProps == nil || prevProps?.opacity != 1.0 {
@@ -1425,6 +1428,10 @@
               self?.onTextChanged?(id, text ?? "")
             case .textFieldSubmitted:
               self?.onSubmit?(id)
+            case .focused:
+              self?.onFocusChanged?(id, true)
+            case .blurred:
+              self?.onFocusChanged?(id, false)
             default:
               break
             }
@@ -1684,8 +1691,17 @@
       if changed.contains(.enabled), (!isInitial || !props.enabled) {
         view.setEnabled(props.enabled)
       }
-      if changed.contains(.visibility) || changed.contains(.enabled) {
-        let hitVisible = props.hitTesting && props.visible
+      let isCanvas = (kind == .shape || kind == .path || kind == .gradient)
+      if changed.contains(.visibility) || changed.contains(.enabled)
+        || (isCanvas && changed.contains(.accessibility))
+      {
+        // Decorative canvas leaves (`.border`, `.rule`, strokes, fills, icons)
+        // never host children or native OS input; keeping them non-hit-testable
+        // (unless carrying a native tooltip) prevents overlay shapes from
+        // blocking underlying `GtkScrolledWindow` / `ScrollViewer` wheel and
+        // touch scrolling while `PointerGestureArbiter` still hit-tests them.
+        let canvasBlocksNativeHitTest = isCanvas && props.tooltip.isEmpty
+        let hitVisible = !canvasBlocksNativeHitTest && props.hitTesting && props.visible
         if !isInitial || !hitVisible {
           view.setHitTestVisible(hitVisible)
         }
@@ -1693,7 +1709,6 @@
       if changed.contains(.opacity), (!isInitial || props.opacity != 1.0) {
         view.setOpacity(props.opacity)
       }
-      let isCanvas = (kind == .shape || kind == .path || kind == .gradient)
       if !isCanvas {
         if changed.contains(.background) {
           if let bg = props.background {
@@ -2078,7 +2093,7 @@
         if !isInitial || props.plainTextField {
           tf.setBordered(!props.plainTextField)
         }
-        if props.focusRequested {
+        if props.focusRequested && !tf.isFocused {
           tf.focus()
         }
       }

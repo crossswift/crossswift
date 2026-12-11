@@ -306,6 +306,9 @@ public final class NativeRenderer {
     backend.onTextChanged = { [weak self] id, text in
       self?.dispatchTextChanged(id, text: text)
     }
+    backend.onFocusChanged = { [weak self] id, focused in
+      self?.dispatchFocusChanged(id, focused: focused)
+    }
     backend.onSubmit = { [weak self] id in
       self?.dispatchSubmit(id)
     }
@@ -360,6 +363,7 @@ public final class NativeRenderer {
     backend.onNodeSizeChanged = nil
     backend.onNodeFrameChanged = nil
     backend.onTextChanged = nil
+    backend.onFocusChanged = nil
     backend.onSubmit = nil
     backend.onPopupDismiss = nil
     backend.onBoolChanged = nil
@@ -537,6 +541,23 @@ public final class NativeRenderer {
     guard let node = session.node(for: id), node.props.enabled else { return }
     performInteractiveAction {
       node.handlers.textAction?(text)
+    }
+  }
+
+  public func dispatchFocusChanged(_ id: NativeNodeID, focused: Bool) {
+    var handlers: [(Bool) -> Void] = []
+    var current: NativeNodeID? = id
+    while let nodeID = current, let node = session.node(for: nodeID) {
+      if let action = node.handlers.focusAction {
+        handlers.append(action)
+      }
+      current = node.parentID
+    }
+    guard !handlers.isEmpty else { return }
+    performInteractiveAction {
+      for action in handlers {
+        action(focused)
+      }
     }
   }
 

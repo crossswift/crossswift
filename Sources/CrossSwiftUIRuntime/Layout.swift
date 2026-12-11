@@ -883,8 +883,12 @@ public struct LayoutEngine {
           isPlain: p.plainTextField
         )
         size = measureControlCached(request, using: leafMeasurer)
-        if p.multiline, let offeredH = offer.height, offeredH.isFinite {
-          size.height = max(0, Double(offeredH))
+        if let offeredH = offer.height, offeredH.isFinite {
+          if p.multiline {
+            size.height = max(0, Double(offeredH))
+          } else if p.fillHeight {
+            size.height = max(size.height, Double(offeredH))
+          }
         }
       } else {
         size = textSize(p.text.isEmpty ? " " : p.text, p.font)
@@ -1884,10 +1888,14 @@ public struct LayoutEngine {
         } else {
           targetSize = rect.size
         }
+        var placedSize = fit(child, in: targetSize)
+        if child.kind == .textField, e.props.fillHeight || e.props.frameHeight != nil {
+          placedSize.height = max(placedSize.height, targetSize.height)
+        }
         place(
           &e.children[0],
           in: aligned(
-            fit(child, in: targetSize), in: rect, alignment: e.props.alignment, child: child))
+            placedSize, in: rect, alignment: e.props.alignment, child: child))
       }
     case .padding:
       if !e.children.isEmpty {

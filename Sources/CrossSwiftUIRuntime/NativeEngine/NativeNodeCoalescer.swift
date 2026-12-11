@@ -87,6 +87,7 @@ struct NativeNodeHandlers {
   var doubleAction: ((Double, Bool) -> Void)?
   var intAction: ((Int) -> Void)?
   var keyAction: ((KeyPress) -> KeyPress.Result)?
+  var focusAction: ((Bool) -> Void)? = nil
   var submitAction: (() -> Void)?
   var dismissAction: (() -> Void)? = nil
   var scrollGeometryHandlers: [(ScrollGeometry) -> Void] = []
@@ -134,6 +135,16 @@ struct NativeNodeHandlers {
     if doubleAction == nil { doubleAction = outer.doubleAction }
     if intAction == nil { intAction = outer.intAction }
     if submitAction == nil { submitAction = outer.submitAction }
+    if let outerFocus = outer.focusAction {
+      if let innerFocus = focusAction {
+        focusAction = { focused in
+          innerFocus(focused)
+          outerFocus(focused)
+        }
+      } else {
+        focusAction = outerFocus
+      }
+    }
     if dismissAction == nil { dismissAction = outer.dismissAction }
     if !outer.scrollGeometryHandlers.isEmpty {
       scrollGeometryHandlers.append(contentsOf: outer.scrollGeometryHandlers)
@@ -589,7 +600,8 @@ enum NativeNodeCoalescer {
       || element.continuousHoverAction != nil || element.secondaryAction != nil
       || element.dragAction != nil || element.highPriorityDragAction != nil
       || !element.simultaneousDragActions.isEmpty || element.longPressAction != nil
-      || element.keyAction != nil || element.submitAction != nil || element.pressedAction != nil
+      || element.keyAction != nil || element.focusAction != nil
+      || element.submitAction != nil || element.pressedAction != nil
       || p.focusable || p.focusRequested || p.keyboardShortcut != nil
       || !p.accessibilityLabel.isEmpty || !p.help.isEmpty
     {
@@ -705,6 +717,7 @@ enum NativeNodeCoalescer {
       doubleAction: element.semanticDoubleAction,
       intAction: element.semanticIntAction,
       keyAction: element.keyAction,
+      focusAction: element.focusAction,
       submitAction: element.submitAction,
       dismissAction: element.dismissPresentation,
       scrollGeometryHandlers: element.scrollGeometryHandlers,

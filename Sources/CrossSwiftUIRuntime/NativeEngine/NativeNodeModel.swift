@@ -386,6 +386,7 @@ public protocol NativeNodeBackend: AnyObject {
   var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get set }
   var onNodeFrameChanged: ((NativeNodeID, CGRect) -> Void)? { get set }
   var onTextChanged: ((NativeNodeID, String) -> Void)? { get set }
+  var onFocusChanged: ((NativeNodeID, Bool) -> Void)? { get set }
   var onSubmit: ((NativeNodeID) -> Void)? { get set }
   var onPopupDismiss: ((NativeNodeID) -> Void)? { get set }
   var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get set }
@@ -423,6 +424,10 @@ extension NativeNodeBackend {
     return env
   }
   public var onDoubleTap: ((NativeNodeID) -> Void)? {
+    get { nil }
+    set {}
+  }
+  public var onFocusChanged: ((NativeNodeID, Bool) -> Void)? {
     get { nil }
     set {}
   }
@@ -500,6 +505,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public var onRawPointer: ((PointerEvent) -> Void)?
   public var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)?
   public var onTextChanged: ((NativeNodeID, String) -> Void)?
+  public var onFocusChanged: ((NativeNodeID, Bool) -> Void)?
   public var onSubmit: ((NativeNodeID) -> Void)?
   public var onPopupDismiss: ((NativeNodeID) -> Void)?
   public var onBoolChanged: ((NativeNodeID, Bool) -> Void)?

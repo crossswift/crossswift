@@ -3094,6 +3094,49 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       "Hoisted popover wrapping .allowsHitTesting(false) tooltip content must report hitTesting=false so hosts keep tooltips non-interactive and non-activating"
     )
   }
+
+  @MainActor
+  func testSingleLineTextFieldWithFillHeightExpandsAndSyncsNativeFocus() throws {
+    StateRegistry.shared.reset()
+    struct FocusFieldHost: View {
+      @State var text = ""
+      @FocusState var focused: Bool
+      var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+          TextField("API Key", text: $text)
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .frame(height: 32)
+          Text(focused ? "FOCUSED" : "BLURRED")
+        }
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(FocusFieldHost()))
+    renderer.resize(to: Size(width: 300, height: 120))
+    renderer.mount()
+
+    let tfID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .textField }?.key
+    )
+    let tfFrame = try XCTUnwrap(backend.nodeFrames[tfID])
+    XCTAssertEqual(
+      tfFrame.height,
+      32,
+      accuracy: 0.5,
+      "Single-line TextField with .frame(maxHeight: .infinity) must fill its 32pt control height"
+    )
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "BLURRED" })
+
+    backend.onFocusChanged?(tfID, true)
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "FOCUSED" })
+
+    backend.onFocusChanged?(tfID, false)
+    XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "BLURRED" })
+  }
 }
 
 @MainActor private final class ReproOverlayStack: CrossSwiftUIRuntime.ObservableObject {

@@ -677,6 +677,8 @@ final class NativeTreeSession {
       renderPass: 0,
       now: 0
     )
+    markHasPreferences(&raw)
+    _ = resolvePreferences(raw)
     assignKeys(&raw)
     var noCommands: [RenderCommand]? = nil
     if let prev = resolvePrev {
