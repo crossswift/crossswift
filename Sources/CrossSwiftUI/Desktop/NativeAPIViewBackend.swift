@@ -484,13 +484,9 @@
           }
         }
       }
-      #if os(Linux)
-        // GTK 4 requires gtk_window_present() (show) for Xwayland/Wayland to
-        // map, start the frame clock, and paint a newly created popup surface.
-        popupWindow.show()
-      #else
-        popupWindow.showInactive()
-      #endif
+      // Show without activating so tooltips, menus, and popovers never steal
+      // focus from the main owner window on Windows or Linux X11.
+      popupWindow.showInactive()
       activePopups[nodeID] = (popupWindow, listener, popupContentView, popupPointerListener)
       return solution
     }

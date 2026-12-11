@@ -1133,6 +1133,19 @@ enum NativeNodeCoalescer {
           cache: cache,
           hoistedOverlays: &hoistedOverlays
         )
+        // Propagate non-interactive `.allowsHitTesting(false)` from wrapped
+        // tooltip/overlay content (e.g. `Tooltip.panel.allowsHitTesting(false)`
+        // inside `FloatingPanel`'s `.fixedSize().presentationBackground(.clear)`
+        // wrapper) onto the hoisted popup root so desktop hosts keep tooltips
+        // click-through and non-focus-stealing.
+        if !isModal, panelNode.props.hitTesting, !panelNode.children.isEmpty,
+          !panelNode.props.hasTapAction, !panelNode.props.hasDoubleTapAction,
+          !panelNode.props.hasHoverAction, !panelNode.props.hasSecondaryAction,
+          !panelNode.props.hasDragAction,
+          panelNode.children.allSatisfy({ !$0.props.hitTesting })
+        {
+          panelNode.props.hitTesting = false
+        }
         let resolvedPresentationBg = panelEl.props.presentationBackground?.resolved(in: effectiveScheme)
         let clearPresentationBackground = (resolvedPresentationBg?.opacity ?? 1) <= 0
         let effectiveStyle: PresentationStyle =

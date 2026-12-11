@@ -214,6 +214,9 @@
       _ = popupWindow.setParentWindow(owner)
       _ = popupWindow.setFrameless(true)
       popupWindow.setVisibleInTaskbar(false)
+      // Anchored popups (tooltips, menus, selects, popovers) must never steal
+      // window activation from the owner window — matching macOS `.nonactivatingPanel`.
+      popupWindow.setNonActivating(true)
       // Drop Win32's default SM_CXMINTRACK (~136pt) minimum window width so
       // compact menus, tooltips, and context menus fit tightly with zero blank right strip.
       popupWindow.setMinimumSize(NativeAPI.Size(width: 1, height: 1))

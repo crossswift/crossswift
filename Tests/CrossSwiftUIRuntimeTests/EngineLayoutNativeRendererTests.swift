@@ -3067,6 +3067,33 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       "Shadow wrapper around a clipped rounded child must inherit its cornerRadius for native CSS/DWM box-shadow rendering"
     )
   }
+
+  @MainActor
+  func testPopoverPropagatesNonInteractiveHitTestingFromTooltipContent() throws {
+    StateRegistry.shared.reset()
+    let host = Text("Anchor")
+      .frame(width: 80, height: 28)
+      .popover(isPresented: .constant(true)) {
+        Text("Tooltip Text")
+          .padding(6)
+          .allowsHitTesting(false)
+          .fixedSize()
+          .presentationBackground(.clear)
+      }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(host))
+    renderer.resize(to: Size(width: 400, height: 300))
+    renderer.mount()
+
+    let popupOverlay = try XCTUnwrap(
+      backend.liveNodes.values.first { $0.props.popupStyle > 0 }
+    )
+    XCTAssertFalse(
+      popupOverlay.props.hitTesting,
+      "Hoisted popover wrapping .allowsHitTesting(false) tooltip content must report hitTesting=false so hosts keep tooltips non-interactive and non-activating"
+    )
+  }
 }
 
 @MainActor private final class ReproOverlayStack: CrossSwiftUIRuntime.ObservableObject {
