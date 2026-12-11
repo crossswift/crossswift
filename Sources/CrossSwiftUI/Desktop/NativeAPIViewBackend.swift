@@ -411,7 +411,7 @@
 
       // Reserve transparent margin around popup content so its own drop shadow
       // renders unclipped inside the borderless transparent popup window.
-      let shadowPad: Double = 12.0
+      let shadowPad: Double = 20.0
 
       if let existing = activePopups[nodeID] {
         existing.window.setContentBounds(
