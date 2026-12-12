@@ -658,7 +658,9 @@ public struct LayoutEngine {
       size = textSize(p.text.isEmpty ? " " : p.text, p.font)
       size.width = offer.width.map { Double($0) } ?? max(80, size.width)
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      size.height = max(size.height + 28, 56)
+      // The 56pt floor is the native outlined field's touch target; a plain
+      // field has no chrome of its own and sizes to its text.
+      if !p.plainTextField { size.height = max(size.height + 28, 56) }
       #else
       if textMeasurer == nil {
         size.height = max(size.height, p.plainTextField ? 18 : 24)
@@ -667,9 +669,12 @@ public struct LayoutEngine {
       }
       #endif
       if p.multiline {
+        // A multiline field starts at one line and grows with its text up to
+        // `.lineLimit`; only a field without a limit keeps the three-line
+        // text-area floor.
         let singleLineH = max(18.0, Double((p.font ?? .body).size) * 1.35)
-        let minMultilineH = singleLineH * 3 + 8
-        let naturalH = max(minMultilineH, size.height)
+        let maxLines = Double(max(1, p.lineLimit ?? 3))
+        let naturalH = min(max(singleLineH, size.height + 8), singleLineH * maxLines + 8)
         if let offeredH = offer.height, offeredH.isFinite {
           size.height = min(Double(offeredH), naturalH)
         } else {

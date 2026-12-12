@@ -793,6 +793,7 @@ internal fun RenderDualStyleTextField(
     placeholder: String?,
     secure: Boolean,
     multiline: Boolean = false,
+    plain: Boolean = false,
     enabled: Boolean,
     textColor: Color,
     textStyle: TextStyle,
@@ -809,22 +810,56 @@ internal fun RenderDualStyleTextField(
     }
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
-            OutlinedTextField(
-                value = text,
-                onValueChange = onValueChange,
-                enabled = enabled,
-                singleLine = !multiline,
-                placeholder = if (!placeholder.isNullOrEmpty()) {
-                    { Text(placeholder, maxLines = if (multiline) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis) }
-                } else null,
-                visualTransformation = visualTransformation,
-                keyboardOptions = keyboardOptions,
-                keyboardActions = keyboardActions,
-                modifier = modifier.fillMaxSize(),
-            )
+            if (plain) {
+                // A `.plain` field draws no Material outline; its container
+                // supplies the background, as on Apple and Harmony.
+                RenderPlainTextField(
+                    text = text,
+                    placeholder = placeholder,
+                    multiline = multiline,
+                    enabled = enabled,
+                    textColor = textColor,
+                    textStyle = textStyle,
+                    modifier = modifier,
+                    visualTransformation = visualTransformation,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    onValueChange = onValueChange,
+                )
+            } else {
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = onValueChange,
+                    enabled = enabled,
+                    singleLine = !multiline,
+                    placeholder = if (!placeholder.isNullOrEmpty()) {
+                        { Text(placeholder, maxLines = if (multiline) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis) }
+                    } else null,
+                    visualTransformation = visualTransformation,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    modifier = modifier.fillMaxSize(),
+                )
+            }
         }
 
         AndroidUIStyle.IOS -> {
+            if (plain) {
+                RenderPlainTextField(
+                    text = text,
+                    placeholder = placeholder,
+                    multiline = multiline,
+                    enabled = enabled,
+                    textColor = textColor,
+                    textStyle = textStyle,
+                    modifier = modifier,
+                    visualTransformation = visualTransformation,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    onValueChange = onValueChange,
+                )
+                return
+            }
             val dark = isSystemInDarkTheme()
             val fillBg = if (dark) Color(0xFF2C2C2E) else Color(0x14767680)
             val resolvedTextColor = if (textColor != Color.Unspecified) textColor else if (dark) Color.White else Color.Black
@@ -863,6 +898,53 @@ internal fun RenderDualStyleTextField(
                 )
             }
         }
+    }
+}
+
+// MARK: - Plain TextField
+
+@Composable
+private fun RenderPlainTextField(
+    text: String,
+    placeholder: String?,
+    multiline: Boolean,
+    enabled: Boolean,
+    textColor: Color,
+    textStyle: TextStyle,
+    modifier: Modifier,
+    visualTransformation: VisualTransformation,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+    onValueChange: (String) -> Unit,
+) {
+    val dark = isSystemInDarkTheme()
+    val resolvedTextColor = if (textColor != Color.Unspecified) textColor else if (dark) Color.White else Color.Black
+    val placeholderColor = if (dark) Color(0x88EBEBF5) else Color(0x783C3C43)
+    Box(
+        modifier = modifier.fillMaxSize(),
+        contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
+    ) {
+        if (text.isEmpty() && !placeholder.isNullOrEmpty()) {
+            Text(
+                text = placeholder,
+                color = placeholderColor,
+                style = textStyle,
+                maxLines = if (multiline) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BasicTextField(
+            value = text,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = !multiline,
+            textStyle = textStyle.copy(color = resolvedTextColor),
+            cursorBrush = SolidColor(Ios27Palette.SystemBlue),
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 

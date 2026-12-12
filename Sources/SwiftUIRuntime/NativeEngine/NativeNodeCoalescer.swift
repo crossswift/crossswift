@@ -628,8 +628,16 @@ enum NativeNodeCoalescer {
       let measured = context?.measuredGeometrySizes[geoKey]
       let originX = measuredFrame.map { Double($0.minX) } ?? 0
       let originY = measuredFrame.map { Double($0.minY) } ?? 0
-      let w = element.props.frameWidth ?? measuredFrame.map { Double($0.width) } ?? measured?.width ?? proposedSize?.width ?? element.props.idealWidth ?? 300
-      let h = element.props.frameHeight ?? measuredFrame.map { Double($0.height) } ?? measured?.height ?? proposedSize?.height ?? element.props.idealHeight ?? 200
+      // Kept as separate statements: one `??` chain over measured, proposed
+      // and ideal sizes is enough overloads for the type checker to give up.
+      let frameW = element.props.frameWidth
+      let frameH = element.props.frameHeight
+      let measuredW = measuredFrame.map { Double($0.width) }
+      let measuredH = measuredFrame.map { Double($0.height) }
+      let fallbackW: Double = measured?.width ?? proposedSize?.width ?? element.props.idealWidth ?? 300
+      let fallbackH: Double = measured?.height ?? proposedSize?.height ?? element.props.idealHeight ?? 200
+      let w: Double = frameW ?? measuredW ?? fallbackW
+      let h: Double = frameH ?? measuredH ?? fallbackH
       var built = builder(CGRect(x: originX, y: originY, width: w, height: h))
       built = normalize(built)
       resolveEnvironment(&built, colorScheme: effectiveScheme)

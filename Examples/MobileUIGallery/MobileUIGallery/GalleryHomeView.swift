@@ -2,8 +2,24 @@ import SwiftUI
 
 struct GalleryHomeView: View {
   var body: some View {
+    if ProcessInfo.processInfo.environment["GALLERY_PAGE"] == "parity" {
+      NavigationStack {
+        ControlParityGalleryView()
+      }
+    } else {
+      home
+    }
+  }
+
+  private var home: some View {
     NavigationStack {
       List {
+        Section("CrossSwift 对照") {
+          navRow("控件对照", icon: "square.split.2x1", color: .orange) {
+            ControlParityGalleryView()
+          }
+        }
+
         Section("Controls") {
           navRow("Slider", icon: "slider.horizontal.3", color: .blue) {
             SliderGalleryView()

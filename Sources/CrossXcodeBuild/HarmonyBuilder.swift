@@ -302,6 +302,10 @@ public enum HarmonyBuilder {
         case 10: renderer.performBoolInput(nodeID, value: payload == "1" || payload == "true")
         case 11:
           if let v = Double(payload) {
+            renderer.performDoubleInput(nodeID, value: v, ended: false)
+          }
+        case 20:
+          if let v = Double(payload) {
             renderer.performDoubleInput(nodeID, value: v, ended: true)
           }
         case 12:
@@ -479,6 +483,10 @@ public enum HarmonyBuilder {
       case 8, 9: renderer.interact(nodeID, .focus(event == 8))
       case 10: renderer.performBoolInput(nodeID, value: payload == "1" || payload == "true")
       case 11:
+        if let v = Double(payload) {
+          renderer.performDoubleInput(nodeID, value: v, ended: false)
+        }
+      case 20:
         if let v = Double(payload) {
           renderer.performDoubleInput(nodeID, value: v, ended: true)
         }

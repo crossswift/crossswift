@@ -44,6 +44,7 @@ private struct RenderNode: Equatable, Encodable {
   let placeholder: String?
   let secure: Bool
   let multiline: Bool
+  let plainTextField: Bool
   let imagePath: String?
   let vectorBounds: [Double]?
   let vectorLayers: [EncodedVectorLayer]?
@@ -106,7 +107,7 @@ private struct RenderNode: Equatable, Encodable {
   let alertActions: [EncodedAlertAction]?
 
   private enum CodingKeys: String, CodingKey {
-    case id, kind, button, text, placeholder, secure, multiline, imagePath
+    case id, kind, button, text, placeholder, secure, multiline, plainTextField, imagePath
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
     case enabled, opacity, blurRadius, rotation, scaleX, scaleY
@@ -132,6 +133,7 @@ private struct RenderNode: Equatable, Encodable {
     try c.encodeIfPresent(placeholder, forKey: .placeholder)
     if secure { try c.encode(true, forKey: .secure) }
     if multiline { try c.encode(true, forKey: .multiline) }
+    if plainTextField { try c.encode(true, forKey: .plainTextField) }
     try c.encodeIfPresent(imagePath, forKey: .imagePath)
     try c.encodeIfPresent(vectorBounds, forKey: .vectorBounds)
     try c.encodeIfPresent(vectorLayers, forKey: .vectorLayers)
@@ -333,6 +335,7 @@ private struct RenderNode: Equatable, Encodable {
     placeholder = element.kind == .textField ? props.placeholder : nil
     secure = props.secure
     multiline = props.multiline
+    plainTextField = props.plainTextField
     imagePath = resolvedImagePath
     vectorBounds = resolvedVectorBounds.map(finiteArray)
     vectorLayers = resolvedVectorLayers?.map { layer in

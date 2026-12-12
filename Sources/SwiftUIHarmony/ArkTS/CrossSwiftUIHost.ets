@@ -560,7 +560,9 @@ struct GalleryElement {
           const minV = this.model.snapshot.minValue ?? 0;
           const maxV = this.model.snapshot.maxValue ?? 1;
           const val = minV + frac * (maxV - minV);
-          this.emitEvent(this.model.snapshot.id, 11, String(val));
+          // 11 is a move (gesture still open); 20 ends it, so one drag is one
+          // undo step instead of one per sample.
+          this.emitEvent(this.model.snapshot.id, event.type === TouchType.Up ? 20 : 11, String(val));
         }
       })
     } else {
@@ -575,8 +577,10 @@ struct GalleryElement {
         .enabled(this.model.snapshot.enabled)
         .width('100%')
         .onChange((value: number, mode: SliderChangeMode) => {
-          if (mode === SliderChangeMode.Moving || mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+          if (mode === SliderChangeMode.Moving) {
             this.emitEvent(this.model.snapshot.id, 11, String(value));
+          } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            this.emitEvent(this.model.snapshot.id, 20, String(value));
           }
         })
     }

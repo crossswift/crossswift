@@ -1075,6 +1075,7 @@ class SwiftUIComposeHost(
                     placeholder = control.placeholder,
                     secure = control.secure,
                     multiline = control.multiline,
+                    plain = control.plainTextField,
                     enabled = control.enabled,
                     textColor = control.color,
                     textStyle = style,
@@ -1469,6 +1470,7 @@ class SwiftUIComposeHost(
         val placeholder: String?,
         val secure: Boolean,
         val multiline: Boolean,
+        val plainTextField: Boolean,
         val imagePath: String?,
         val vectorBounds: DoubleArray?,
         val vectorLayers: List<VectorLayerData>?,
@@ -1536,6 +1538,7 @@ class SwiftUIComposeHost(
             placeholder = if (node.has("placeholder") && !node.isNull("placeholder")) node.getString("placeholder") else null,
             secure = node.optBoolean("secure", false),
             multiline = node.optBoolean("multiline", false),
+            plainTextField = node.optBoolean("plainTextField", false),
             imagePath = if (node.has("imagePath") && !node.isNull("imagePath")) node.getString("imagePath") else null,
             vectorBounds = node.optJSONArray("vectorBounds")?.let { arr ->
                 DoubleArray(arr.length()) { arr.getDouble(it) }
