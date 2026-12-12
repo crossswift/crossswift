@@ -834,25 +834,24 @@ internal fun RenderDualStyleTextField(
                     onValueChange = onValueChange,
                 )
             } else {
-                // Material's field draws its own outline, label and caret, and
-                // they come from MaterialTheme. Seed a theme from the scheme
-                // this field resolved, so a dark page on a light device gets a
-                // dark field instead of a white box with a light rim.
-                MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
-                    OutlinedTextField(
-                        value = text,
-                        onValueChange = onValueChange,
-                        enabled = enabled,
-                        singleLine = !multiline,
-                        placeholder = if (!placeholder.isNullOrEmpty()) {
-                            { Text(placeholder, maxLines = if (multiline) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis) }
-                        } else null,
-                        visualTransformation = visualTransformation,
-                        keyboardOptions = keyboardOptions,
-                        keyboardActions = keyboardActions,
-                        modifier = modifier.fillMaxSize(),
-                    )
-                }
+                // Material's OutlinedTextField insists on a 56dp box and pads
+                // for a floating label we never use. Forcing 40dp on it clips
+                // the glyphs, so draw the same outline ourselves around a
+                // BasicTextField: one shared height, no clipped placeholders.
+                RenderMaterialOutlinedTextField(
+                    dark = dark,
+                    text = text,
+                    placeholder = placeholder,
+                    multiline = multiline,
+                    enabled = enabled,
+                    textColor = textColor,
+                    textStyle = textStyle,
+                    modifier = modifier,
+                    visualTransformation = visualTransformation,
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    onValueChange = onValueChange,
+                )
             }
         }
 
@@ -911,6 +910,57 @@ internal fun RenderDualStyleTextField(
                 )
             }
         }
+    }
+}
+
+// MARK: - Material-style outlined TextField at the shared 40pt height
+
+@Composable
+private fun RenderMaterialOutlinedTextField(
+    dark: Boolean,
+    text: String,
+    placeholder: String?,
+    multiline: Boolean,
+    enabled: Boolean,
+    textColor: Color,
+    textStyle: TextStyle,
+    modifier: Modifier,
+    visualTransformation: VisualTransformation,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+    onValueChange: (String) -> Unit,
+) {
+    val resolvedTextColor = if (textColor != Color.Unspecified) textColor else if (dark) Color.White else Color.Black
+    val secondary = if (dark) Color(0xFF9A9AA0) else Color(0xFF6C6C72)
+    val shape = RoundedCornerShape(4.dp)
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .border(1.dp, secondary, shape)
+            .padding(horizontal = 12.dp, vertical = if (multiline) 6.dp else 0.dp),
+        contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
+    ) {
+        if (text.isEmpty() && !placeholder.isNullOrEmpty()) {
+            Text(
+                text = placeholder,
+                color = secondary,
+                style = textStyle,
+                maxLines = if (multiline) Int.MAX_VALUE else 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        BasicTextField(
+            value = text,
+            onValueChange = onValueChange,
+            enabled = enabled,
+            singleLine = !multiline,
+            textStyle = textStyle.copy(color = resolvedTextColor),
+            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+            visualTransformation = visualTransformation,
+            keyboardOptions = keyboardOptions,
+            keyboardActions = keyboardActions,
+            modifier = if (multiline) Modifier.fillMaxSize() else Modifier.fillMaxWidth(),
+        )
     }
 }
 

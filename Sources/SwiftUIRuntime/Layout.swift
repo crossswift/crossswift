@@ -658,9 +658,11 @@ public struct LayoutEngine {
       size = textSize(p.text.isEmpty ? " " : p.text, p.font)
       size.width = offer.width.map { Double($0) } ?? max(80, size.width)
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      // The 56pt floor is the native outlined field's touch target; a plain
-      // field has no chrome of its own and sizes to its text.
-      if !p.plainTextField { size.height = max(size.height + 28, 56) }
+      // A default-styled field is 40pt on every host: iOS's native text field
+      // already lands there, while Material used to insist on a 56dp touch
+      // target. The shared layout now proposes one height so the same source
+      // draws the same box; a plain field still sizes to its own text.
+      if !p.plainTextField { size.height = max(size.height + 20, 40) }
       #else
       if textMeasurer == nil {
         size.height = max(size.height, p.plainTextField ? 18 : 24)

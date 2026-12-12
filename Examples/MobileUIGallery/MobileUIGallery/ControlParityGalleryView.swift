@@ -48,6 +48,9 @@ struct ControlParityGalleryView: View {
             .font(.system(size: 14))
             .padding(.horizontal, 10)
             .padding(.vertical, 8)
+            // One 40pt box on every host: Material no longer keeps its 56dp
+            // floor, and iOS is pinned to the same frame.
+            .frame(height: 40)
             .background(inset)
             .clipShape(RoundedRectangle(cornerRadius: 8))
         } note: {
