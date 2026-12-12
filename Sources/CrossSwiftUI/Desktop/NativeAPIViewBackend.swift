@@ -691,25 +691,29 @@
         }
       #endif
       guard animationTimer == nil else { return true }
-      // Drive 60fps animation frames directly on the platform UI loop (GLib / Win32)
-      // via RunLoopTimer to avoid libdispatch asyncAfter coalescing lag on Linux.
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        animationTimer = NativeAPI.RunLoopTimer(frameOf: hostView) { [weak self] in
+          self?.runAnimationTick()
+        }
+        if animationTimer != nil { return true }
+      #endif
+      // Keep a UI-loop fallback when the host cannot register a frame source.
       animationTimer = NativeAPI.RunLoopTimer(milliseconds: 16) { [weak self] in
-        guard let self else { return }
-        guard let tick = self.animationTick else {
-          self.animationTimer?.invalidate()
-          self.animationTimer = nil
-          return
-        }
-        let keepGoing = tick()
-        if !keepGoing || self.animationTick == nil {
-          self.animationTimer?.invalidate()
-          self.animationTimer = nil
-          if !keepGoing {
-            self.animationTick = nil
-          }
-        }
+        self?.runAnimationTick()
       }
       return true
+    }
+
+    private func runAnimationTick() {
+      // The callback can request a different animation before returning.
+      // Preserve that request even when the current animation finishes.
+      let tick = animationTick
+      animationTick = nil
+      if tick?() == true, animationTick == nil { animationTick = tick }
+      if animationTick == nil {
+        animationTimer?.invalidate()
+        animationTimer = nil
+      }
     }
 
     #if os(Linux)

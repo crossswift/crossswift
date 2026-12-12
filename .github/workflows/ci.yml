@@ -13,7 +13,7 @@ permissions:
 # brightness, clipboard, and frameless window APIs.
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: 4390b1a96f7e2ef878e51575a96302b01b932664
+  NATIVEAPI_REF: d4efaab523ede1f4fc5402b81bbac8872a7f2fbf
 
 jobs:
   runtime-macos:
