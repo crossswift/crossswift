@@ -936,12 +936,14 @@ private fun RenderPlainTextField(
     // opacity. Doing the same keeps it legible whatever the scheme is, and
     // stops the placeholder from being the one part of the field that guesses
     // from the system setting.
-    val placeholderColor = if (textColor != Color.Unspecified) {
-        textColor.copy(alpha = 0.5f)
-    } else if (dark) {
-        Color(0x88EBEBF5)
+    // A placeholder is the field's label colour, not a faded copy of it: at
+    // 50% of an inherited grey it measured ~1.1:1 on the dark panel. Use the
+    // label colours iOS uses (secondaryLabel), which read at 4.5:1 on both
+    // schemes whatever colour the field inherited.
+    val placeholderColor = if (dark) {
+        Color(0xFF9A9AA0)
     } else {
-        Color(0x783C3C43)
+        Color(0xFF6C6C72)
     }
     Box(
         modifier = modifier.fillMaxSize(),
