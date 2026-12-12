@@ -266,7 +266,8 @@ public final class HarmonyBackend: RenderBackend {
 
   private func ensureAnimationTimer() {
     guard !usesExternalFrameDriver, animationTimer == nil else { return }
-    let timer = Dispatch.DispatchSource.makeTimerSource(queue: .main)
+    let timer: any DispatchSourceTimer = Dispatch.DispatchSource.makeTimerSource(
+      flags: [], queue: .main)
     timer.schedule(deadline: .now() + .milliseconds(16), repeating: .milliseconds(16))
     timer.setEventHandler { [weak self] in
       guard let self else { return }
