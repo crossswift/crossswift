@@ -37,8 +37,8 @@ private struct LazyRowGap: Hashable {
   var count: Int = 0
   let spacing: Double
 
-  mutating func include(_ id: AnyHashable, measuredHeight: Double?) {
-    if count == 0 { firstID = id }
+  mutating func include<ID: Hashable>(_ id: ID, measuredHeight: Double?) {
+    if count == 0 { firstID = AnyHashable(id) }
     count += 1
     if let measuredHeight {
       measuredExtent += measuredHeight
@@ -52,40 +52,6 @@ private struct LazyRowGap: Hashable {
   }
 }
 
-/// Under a uniform estimate, any contiguous gap has an analytic extent.
-/// If a newly visible row reveals a different height during this layout pass,
-/// resolve the same gap by the actual IDs in the collection being laid out.
-private final class UniformLazyRowGap: Hashable {
-  let firstID: AnyHashable
-  let count: Int
-  let spacing: Double
-  let mixedHeight: (LazyHeightCache, AnyHashable) -> Double
-
-  init(firstID: AnyHashable, count: Int, spacing: Double,
-       mixedHeight: @escaping (LazyHeightCache, AnyHashable) -> Double) {
-    self.firstID = firstID
-    self.count = count
-    self.spacing = spacing
-    self.mixedHeight = mixedHeight
-  }
-
-  static func == (lhs: UniformLazyRowGap, rhs: UniformLazyRowGap) -> Bool {
-    lhs.firstID == rhs.firstID && lhs.count == rhs.count && lhs.spacing == rhs.spacing
-  }
-
-  func hash(into hasher: inout Hasher) {
-    hasher.combine(firstID)
-    hasher.combine(count)
-    hasher.combine(spacing)
-  }
-
-  func extent(cache: LazyHeightCache, stack: AnyHashable) -> Double {
-    let rows = cache.uniformEstimate(stack: stack).map { $0 * Double(count) }
-      ?? mixedHeight(cache, stack)
-    return rows + Double(count - 1) * spacing
-  }
-}
-
 /// Contiguous offscreen range resolved in `O(log n)` through the stack's
 /// prefix-sum extent index.
 private struct IndexedLazyRowGap: Hashable {
@@ -94,7 +60,7 @@ private struct IndexedLazyRowGap: Hashable {
   let upper: Int
   let spacing: Double
 
-  func extent(cache: LazyHeightCache, stack: AnyHashable) -> Double {
+  func extent(cache: LazyHeightCache, stack: ViewPath) -> Double {
     cache.indexedRangeExtent(stack: stack, range: lower..<upper, spacing: spacing)
   }
 }
@@ -107,114 +73,222 @@ final class LazyHeightCache {
     var viewportHeight: Double
   }
   nonisolated(unsafe) static let shared = LazyHeightCache()
-  private var heightsByStack: [AnyHashable: [AnyHashable: Double]] = [:]
-  private var extentCounts: [AnyHashable: [Double: Int]] = [:]
-  private var averagesByStack: [AnyHashable: Double] = [:]
-  private var extentIndices: [AnyHashable: MeasuredExtentIndex] = [:]
+  // Dictionary iteration order changes when storage grows. Keep the first
+  // bounded sample stable so a distant scroll cannot shift the viewport by
+  // thousands of rows as newly measured items rehash the dictionary.
+  private struct HeightSample {
+    private var values: [AnyHashable: Double] = [:]
+    private var sum = 0.0
+    private let initial: Double
+
+    init(initial: Double = 44) { self.initial = initial }
+    var average: Double { values.isEmpty ? initial : sum / Double(values.count) }
+
+    mutating func record(_ item: AnyHashable, height: Double) {
+      guard values.count < 32 || values[item] != nil else { return }
+      let previous = values.updateValue(height, forKey: item) ?? 0
+      sum += height - previous
+    }
+  }
   private struct VerticalSelection {
     let viewport: StackViewportMetrics?
     let measurements: Int
   }
-  private var measurementRevisions: [AnyHashable: Int] = [:]
-  private var verticalSelections: [AnyHashable: VerticalSelection] = [:]
-  private var viewportsByStack: [AnyHashable: StackViewportMetrics] = [:]
 
-  func reset() {
-    heightsByStack.removeAll()
-    extentCounts.removeAll()
-    averagesByStack.removeAll()
-    extentIndices.removeAll()
-    measurementRevisions.removeAll()
-    verticalSelections.removeAll()
-    viewportsByStack.removeAll()
+  /// Never retain an unloaded stack (or its path back to the window) just
+  /// because it once had a viewport. IDs can be recycled after deallocation,
+  /// so a lookup also checks the weak owner.
+  private final class Stack {
+    weak var owner: ViewPath?
+    let rootID: ObjectIdentifier
+    var heights: [AnyHashable: Double] = [:]
+    var sample = HeightSample()
+    var mayHaveMixedHeights = false
+    var index: MeasuredExtentIndex?
+    var revision = 0
+    var selection: VerticalSelection?
+    var viewport: StackViewportMetrics?
+    var gridLines: GridLineConfiguration?
+    var gridWidth: Double?
+    var gridWidthChanged = false
+
+    init(owner: ViewPath) {
+      self.owner = owner
+      rootID = ObjectIdentifier(owner.root)
+    }
   }
 
-  func record(stack: AnyHashable, item: AnyHashable, height: Double) {
-    guard height.isFinite, height > 0 else { return }
-    if let previous = heightsByStack[stack]?[item] {
-      guard previous != height else { return }
-      if extentCounts[stack]?[previous] == 1 {
-        extentCounts[stack]?.removeValue(forKey: previous)
-      } else {
-        extentCounts[stack]?[previous]? -= 1
+  private var stacks: [ObjectIdentifier: Stack] = [:]
+  private var insertions = 0
+
+  private func storage(_ owner: ViewPath) -> Stack {
+    let id = ObjectIdentifier(owner)
+    if let stack = stacks[id], stack.owner === owner { return stack }
+    insertions += 1
+    if insertions == 8 {
+      insertions = 0
+      for id in stacks.keys.filter({ stacks[$0]?.owner == nil }) {
+        stacks.removeValue(forKey: id)
       }
     }
-    measurementRevisions[stack, default: 0] += 1
-    heightsByStack[stack, default: [:]][item] = height
-    extentCounts[stack, default: [:]][height, default: 0] += 1
-    extentIndices[stack]?.recordMeasured(itemID: item, height: height)
-    let dict = heightsByStack[stack]!
-    let sample = dict.values.prefix(32)
-    if !sample.isEmpty {
-      averagesByStack[stack] = sample.reduce(0, +) / Double(sample.count)
+    let stack = Stack(owner: owner)
+    stacks[id] = stack
+    return stack
+  }
+
+  func remove(root: ViewPath) {
+    let rootID = ObjectIdentifier(root)
+    for id in stacks.keys.filter({ stacks[$0]?.rootID == rootID }) {
+      stacks.removeValue(forKey: id)
     }
+  }
+
+  func reset() {
+    stacks.removeAll()
+    insertions = 0
+  }
+
+  func record(stack: ViewPath, item: AnyHashable, height: Double) {
+    guard height.isFinite, height > 0 else { return }
+    let state = storage(stack)
+    guard state.heights[item] != height else { return }
+    if !state.heights.isEmpty, state.sample.average != height {
+      state.mayHaveMixedHeights = true
+    }
+    state.revision += 1
+    state.heights[item] = height
+    state.index?.recordMeasured(itemID: item, height: height)
+    state.sample.record(item, height: height)
   }
 
   func prepareExtentIndex(
-    stack: AnyHashable,
+    stack: ViewPath,
     count: Int,
     spacing: Double,
     firstID: AnyHashable,
     midID: AnyHashable,
-    lastID: AnyHashable
+    lastID: AnyHashable,
+    inputsChanged: Bool = false,
+    revalidate: Bool = false,
+    itemIDAt: (Int) -> AnyHashable
   ) -> Bool {
-    if let existing = extentIndices[stack],
+    let state = storage(stack)
+    var moves: [AnyHashable: Int] = [:]
+    if !revalidate, let existing = state.index,
       existing.matchesSignature(
         count: count, spacing: spacing, firstID: firstID, midID: midID, lastID: lastID)
     {
-      return true
+      guard inputsChanged, state.mayHaveMixedHeights else { return true }
+      // A permutation of measured rows outside the viewport can preserve
+      // the signature and all visible IDs while changing the prefix sum.
+      // Probe just the measured positions. An unknown replacement needs the
+      // exact scan below to distinguish deletions from moves to unseen rows.
+      for item in state.heights.keys {
+        guard let position = existing.index(for: item) else { return false }
+        let current = itemIDAt(position)
+        if current != item {
+          guard state.heights[current] != nil else { return false }
+          moves[current] = position
+        }
+      }
+      if moves.isEmpty { return true }
     }
-    guard heightsByStack[stack]?.isEmpty ?? true else {
-      return false
-    }
-    extentIndices[stack] = MeasuredExtentIndex(
+    var rebuilt = MeasuredExtentIndex(
       count: count, spacing: spacing, firstID: firstID, midID: midID, lastID: lastID)
+    // Appends, prepends and spacing changes can often remap every known
+    // measurement without looking at the rest of the collection. Reuse a
+    // position only after verifying its ID in the new snapshot.
+    let heights = state.heights
+    if !heights.isEmpty {
+      guard let old = state.index else { return false }
+      let shift = count - old.count
+      var stale: [AnyHashable] = []
+      for (item, height) in heights {
+        guard let previous = old.index(for: item) else { return false }
+        var position = previous
+        if !moves.isEmpty {
+          position = moves[item] ?? position
+        } else if position >= count || itemIDAt(position) != item {
+          position += shift
+          guard shift != 0, position >= 0, position < count, itemIDAt(position) == item else {
+            // Uniform measurements and estimates contribute identical
+            // advances at every position. Discard unverifiable bindings
+            // without searching the whole collection for a deleted ID.
+            // Mixed measurements require exact remapping in the slow path.
+            guard !stale.isEmpty || uniformEstimate(stack: stack) != nil else { return false }
+            stale.append(item)
+            continue
+          }
+        }
+        guard rebuilt.bind(itemID: item, at: position, measuredHeight: height) else { return false }
+      }
+      if let first = stale.first, let estimate = heights[first] {
+        state.sample = HeightSample(initial: estimate)
+        for item in stale { state.heights.removeValue(forKey: item) }
+        for (item, height) in state.heights { state.sample.record(item, height: height) }
+        state.revision += 1
+      }
+    }
+    state.index = rebuilt
     return true
   }
 
   func resetExtentIndex(
-    stack: AnyHashable,
+    stack: ViewPath,
     count: Int,
     spacing: Double,
     firstID: AnyHashable,
     midID: AnyHashable,
     lastID: AnyHashable
   ) {
-    extentIndices[stack] = MeasuredExtentIndex(
+    storage(stack).index = MeasuredExtentIndex(
       count: count, spacing: spacing, firstID: firstID, midID: midID, lastID: lastID)
   }
 
-  func invalidateExtentIndex(stack: AnyHashable) {
-    extentIndices.removeValue(forKey: stack)
+  /// A full reindex has seen all surviving measured IDs. Drop samples for
+  /// deleted rows so filtering/replacing data cannot accumulate stale IDs.
+  func finishExtentRebuild(stack: ViewPath) {
+    let state = storage(stack)
+    guard let index = state.index,
+      state.heights.keys.contains(where: { index.index(for: $0) == nil })
+    else { return }
+    state.heights = state.heights.filter { index.index(for: $0.key) != nil }
+    state.sample = HeightSample()
+    for (item, height) in state.heights {
+      state.sample.record(item, height: height)
+    }
+    state.revision += 1
   }
 
   @discardableResult
-  func bindExtentIndex(stack: AnyHashable, itemID: AnyHashable, at index: Int) -> Bool {
-    guard extentIndices[stack] != nil else { return false }
-    let measured = heightsByStack[stack]?[itemID]
-    return extentIndices[stack]!.bind(itemID: itemID, at: index, measuredHeight: measured)
+  func bindExtentIndex(stack: ViewPath, itemID: AnyHashable, at index: Int) -> Bool {
+    let state = storage(stack)
+    // Measurements update the bound index in record(). A repeated binding
+    // only needs to validate identity, with no map writes or height lookup.
+    if let known = state.index?.itemID(at: index) { return known == itemID }
+    return state.index?.bind(itemID: itemID, at: index, measuredHeight: state.heights[itemID]) ?? false
   }
 
-  func indexedTotalAdvance(stack: AnyHashable) -> Double? {
-    guard let index = extentIndices[stack] else { return nil }
+  func indexedTotalAdvance(stack: ViewPath) -> Double? {
+    guard let index = storage(stack).index else { return nil }
     return index.prefixAdvance(upTo: index.count, average: averageHeight(stack: stack))
   }
 
   func indexedWindow(
-    stack: AnyHashable,
+    stack: ViewPath,
     minOffset: Double,
     maxOffset: Double
   ) -> (first: Int, end: Int)? {
-    guard let index = extentIndices[stack] else { return nil }
+    guard let index = storage(stack).index else { return nil }
     let avg = averageHeight(stack: stack)
     let first = index.firstIndex(endingAtOrAfter: minOffset, average: avg)
     let end = index.upperBoundIndex(startingAtOrBefore: maxOffset, average: avg)
     return (first, end)
   }
 
-  func indexedRangeExtent(stack: AnyHashable, range: Range<Int>, spacing: Double) -> Double {
+  func indexedRangeExtent(stack: ViewPath, range: Range<Int>, spacing: Double) -> Double {
     let avg = averageHeight(stack: stack)
-    if let index = extentIndices[stack] {
+    if let index = storage(stack).index {
       return index.rangeExtent(range, average: avg)
     }
     let count = max(0, range.upperBound - range.lowerBound)
@@ -222,50 +296,48 @@ final class LazyHeightCache {
     return avg * Double(count) + Double(count - 1) * spacing
   }
 
-  func hasSamples(stack: AnyHashable) -> Bool {
-    !(heightsByStack[stack]?.isEmpty ?? true)
+  func hasSamples(stack: ViewPath) -> Bool {
+    !storage(stack).heights.isEmpty
   }
 
-  func recordVerticalSelection(stack: AnyHashable) {
-    verticalSelections[stack] = VerticalSelection(
-      viewport: viewportsByStack[stack], measurements: measurementRevisions[stack] ?? 0)
+  func recordVerticalSelection(stack: ViewPath) {
+    let state = storage(stack)
+    state.selection = VerticalSelection(viewport: state.viewport, measurements: state.revision)
   }
 
-  func canRefineVerticalSelection(stack: AnyHashable) -> Bool {
-    guard let selection = verticalSelections[stack] else { return false }
-    return selection.viewport != viewportsByStack[stack]
-      || selection.measurements != measurementRevisions[stack] ?? 0
+  func canRefineVerticalSelection(stack: ViewPath) -> Bool {
+    let state = storage(stack)
+    guard let selection = state.selection else { return false }
+    return selection.viewport != state.viewport || selection.measurements != state.revision
   }
 
   func recordStackViewport(
-    stack: AnyHashable, offsetX: Double, offsetY: Double,
+    stack: ViewPath, offsetX: Double, offsetY: Double,
     viewportWidth: Double, viewportHeight: Double
   ) {
-    viewportsByStack[stack] = StackViewportMetrics(
+    storage(stack).viewport = StackViewportMetrics(
       offsetX: offsetX, offsetY: offsetY,
       viewportWidth: viewportWidth, viewportHeight: viewportHeight)
   }
 
-  func stackViewport(stack: AnyHashable) -> StackViewportMetrics? {
-    viewportsByStack[stack]
+  func stackViewport(stack: ViewPath) -> StackViewportMetrics? {
+    storage(stack).viewport
   }
 
-  func estimatedHeight(stack: AnyHashable, item: AnyHashable) -> Double {
+  func estimatedHeight(stack: ViewPath, item: AnyHashable) -> Double {
     measuredHeight(stack: stack, item: item) ?? averageHeight(stack: stack)
   }
 
   /// Unknown rows use the estimate; if every known row agrees, every step
   /// in the estimated stack has exactly the same height, regardless of order.
-  func uniformEstimate(stack: AnyHashable) -> Double? {
-    guard let counts = extentCounts[stack] else { return 44 }
-    return counts.count == 1 ? counts.keys.first : nil
+  func uniformEstimate(stack: ViewPath) -> Double? {
+    let heights = storage(stack).heights.values
+    guard let first = heights.first else { return 44 }
+    return heights.allSatisfy { $0 == first } ? first : nil
   }
 
-  func placeholderExtent(stack: AnyHashable, item: AnyHashable) -> Double {
+  func placeholderExtent(stack: ViewPath, item: AnyHashable) -> Double {
     if let gap = item.base as? IndexedLazyRowGap {
-      return gap.extent(cache: self, stack: stack)
-    }
-    if let gap = item.base as? UniformLazyRowGap {
       return gap.extent(cache: self, stack: stack)
     }
     if let gap = item.base as? LazyRowGap {
@@ -274,12 +346,52 @@ final class LazyHeightCache {
     return estimatedHeight(stack: stack, item: item)
   }
 
-  func measuredHeight(stack: AnyHashable, item: AnyHashable) -> Double? {
-    heightsByStack[stack]?[item]
+  fileprivate func measurements(stack: ViewPath) -> [AnyHashable: Double] {
+    storage(stack).heights
   }
 
-  func averageHeight(stack: AnyHashable) -> Double {
-    averagesByStack[stack] ?? 44.0
+  func prepareGridLines(stack: ViewPath, configuration: GridLineConfiguration?) {
+    if configuration == nil, stacks[ObjectIdentifier(stack)]?.gridLines == nil { return }
+    let state = storage(stack)
+    guard state.gridWidthChanged || state.gridLines != configuration else { return }
+    // Measured heights of individual cells and of differently grouped
+    // lines cannot be remapped by the first cell's ID alone.
+    clearMeasurements(stack: stack)
+    state.gridLines = configuration
+    state.gridWidthChanged = false
+  }
+
+  func gridWidth(stack: ViewPath) -> Double? {
+    storage(stack).gridWidth
+  }
+
+  func recordGridWidth(stack: ViewPath, width: Double) -> Bool {
+    guard width.isFinite, width >= 0 else { return false }
+    let state = storage(stack)
+    guard state.gridWidth != width else { return false }
+    // Only adaptive grids use a provisional track count at mount. Later,
+    // even a fixed number of flexible tracks can change text wrapping.
+    let refine = state.gridWidth != nil || state.gridLines?.adaptive == true
+    state.gridWidth = width
+    state.gridWidthChanged = refine
+    return refine
+  }
+
+  fileprivate func clearMeasurements(stack: ViewPath) {
+    guard let state = stacks[ObjectIdentifier(stack)], state.owner === stack else { return }
+    state.index = nil
+    state.heights.removeAll()
+    state.sample = HeightSample()
+    state.mayHaveMixedHeights = false
+    state.selection = nil
+  }
+
+  func measuredHeight(stack: ViewPath, item: AnyHashable) -> Double? {
+    storage(stack).heights[item]
+  }
+
+  func averageHeight(stack: ViewPath) -> Double {
+    storage(stack).sample.average
   }
 }
 
@@ -304,7 +416,7 @@ struct LazyContainerContext: Equatable {
     case verticalGrid(columns: Int)
     case horizontalGrid(rows: Int)
   }
-  var key: AnyHashable
+  var key: ViewPath
   var axis: AxisKind
   var spacing: Double
   var minItemExtent: Double = 0
@@ -315,7 +427,7 @@ private enum ScrollViewportContextKey: EnvironmentKey {
 }
 
 private enum LazyStackKeyKey: EnvironmentKey {
-  static let defaultValue: AnyHashable? = nil
+  static let defaultValue: ViewPath? = nil
 }
 
 private enum LazyContainerContextKey: EnvironmentKey {
@@ -327,7 +439,7 @@ extension EnvironmentValues {
     get { self[ScrollViewportContextKey.self] }
     set { self[ScrollViewportContextKey.self] = newValue }
   }
-  var lazyStackKey: AnyHashable? {
+  var lazyStackKey: ViewPath? {
     get { self[LazyStackKeyKey.self] }
     set { self[LazyStackKeyKey.self] = newValue }
   }
@@ -336,6 +448,19 @@ extension EnvironmentValues {
     set { self[LazyContainerContextKey.self] = newValue }
   }
 }
+
+/// A collection can be partitioned into lines by index only when each
+/// source item always emits exactly one layout child. In particular, never
+/// infer cardinality by looking at a sample of a conditional builder.
+protocol SingleCollectionElement {}
+extension Text: SingleCollectionElement {}
+extension Image: SingleCollectionElement {}
+extension Color: SingleCollectionElement {}
+extension Divider: SingleCollectionElement {}
+extension VStack: SingleCollectionElement {}
+extension HStack: SingleCollectionElement {}
+extension ZStack: SingleCollectionElement {}
+extension ModifiedView: SingleCollectionElement where Content: SingleCollectionElement {}
 
 public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>: View,
   _PrimitiveView
@@ -451,6 +576,24 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
       el.virtualListSource = source
       return el
     }
+    func makeChild(_ item: Data.Element, id itemID: AnyHashable) -> Element {
+      let rowPath = path.appending(id: itemID)
+      let graph = EvaluationGraph.active
+      var child: Element
+      if let cached = graph?.consumeCleanChild(type: ObjectIdentifier(Content.self), path: rowPath) {
+        child = cached
+      } else {
+        let view = graph?.trackObservation { content(item) } ?? content(item)
+        child = _render(view, path: rowPath)
+      }
+      if graph != nil {
+        child.setEvaluatedRowID(itemID)
+      } else {
+        child.explicitID = itemID
+      }
+      return child
+    }
+
     if let lazyCtx, let viewport = env.scrollViewportContext,
       data.count > ScrollViewportContext.virtualizationThreshold
     {
@@ -470,274 +613,138 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
       var children: [Element] = []
 
       switch lazyCtx.axis {
-      case .verticalStack:
-        LazyHeightCache.shared.recordVerticalSelection(stack: stackKey)
+      case .verticalStack, .horizontalStack:
+        let vertical = lazyCtx.axis == .verticalStack
+        let cache = LazyHeightCache.shared
+        if vertical { cache.recordVerticalSelection(stack: stackKey) }
         let count = data.count
-        let firstItemID = AnyHashable(data[data.startIndex][keyPath: id])
-        let midItemID = AnyHashable(data[data.index(data.startIndex, offsetBy: count / 2)][keyPath: id])
-        let lastItemID = AnyHashable(data[data.index(data.startIndex, offsetBy: count - 1)][keyPath: id])
-        let indexReady =
-          spacing >= 0
-          && LazyHeightCache.shared.prepareExtentIndex(
-            stack: stackKey, count: count, spacing: spacing,
-            firstID: firstItemID, midID: midItemID, lastID: lastItemID)
-        let spanForClamp = LazyHeightCache.shared.indexedTotalAdvance(stack: stackKey) ?? approxSpan
-        let clampedOffsetY = seeded
-          ? max(0, min(localOffsetY, max(0, spanForClamp - vpH)))
-          : max(0, localOffsetY)
-        let minVisibleY = clampedOffsetY - leadingBuffer
-        let maxVisibleY = clampedOffsetY + vpH + trailingBuffer
-        func appendRow(_ item: Data.Element, id itemID: AnyHashable) {
-          let itemView = EvaluationGraph.active?.trackObservation { content(item) } ?? content(item)
-          var child = _render(itemView, path: path.appending(id: itemID))
-          child.explicitID = itemID
-          children.append(child)
+        func itemIDAt(_ index: Int) -> AnyHashable {
+          AnyHashable(data[data.index(data.startIndex, offsetBy: index)][keyPath: id])
+        }
+        let firstItemID = itemIDAt(0)
+        let midItemID = itemIDAt(count / 2)
+        let lastItemID = itemIDAt(count - 1)
+        func prepareIndex(revalidate: Bool) -> Bool {
+          cache.prepareExtentIndex(
+            stack: stackKey, count: count, spacing: spacing, firstID: firstItemID,
+            midID: midItemID, lastID: lastItemID,
+            inputsChanged: EvaluationGraph.active?.currentInputsChanged ?? true,
+            revalidate: revalidate, itemIDAt: itemIDAt)
+        }
+        let indexReady = spacing >= 0 && prepareIndex(revalidate: false)
+        let span = indexReady ? (cache.indexedTotalAdvance(stack: stackKey) ?? approxSpan) : approxSpan
+        let offset = vertical ? localOffsetY : localOffsetX
+        let viewportSize = vertical ? vpH : vpW
+        let clamped = seeded ? max(0, min(offset, max(0, span - viewportSize))) : max(0, offset)
+        let minVisible = clamped - leadingBuffer
+        let maxVisible = clamped + viewportSize + trailingBuffer
+        func appendPlaceholder(id: AnyHashable, extent: Double) {
+          var props = NodeProps()
+          props.isLazyPlaceholder = true
+          if vertical {
+            props.frameHeight = extent
+            props.fillWidth = true
+          } else {
+            props.frameWidth = extent
+            props.fillHeight = true
+          }
+          children.append(Element(kind: .frame, props: props, explicitID: id))
         }
 
-        if viewport.targetID == nil, spacing >= 0, seeded || minVisibleY <= 0,
-          let uniform = LazyHeightCache.shared.uniformEstimate(stack: stackKey),
-          uniform.isFinite, spacing.isFinite, minVisibleY.isFinite, maxVisibleY.isFinite
-        {
-          let step = uniform + spacing
-          func bounded(_ index: Double) -> Int {
-            if index <= 0 { return 0 }
-            if index >= Double(count) { return count }
-            return Int(index)
-          }
-          // Include both boundaries, as in the heterogeneous scan below.
-          let first = bounded(ceil((minVisibleY - uniform) / step))
-          let end = max(seeded ? 0 : min(14, count), bounded(floor(maxVisibleY / step) + 1))
-          let lower = data.index(data.startIndex, offsetBy: first)
-          let upper = data.index(data.startIndex, offsetBy: end)
-          func appendUniformGap(_ range: Range<Data.Index>, count: Int) {
-            guard count > 0 else { return }
-            let gap = UniformLazyRowGap(
-              firstID: AnyHashable(data[range.lowerBound][keyPath: id]),
-              count: count, spacing: spacing
-            ) { [data, id] cache, stack in
-              var sum = 0.0
-              for item in data[range] {
-                let itemID = AnyHashable(item[keyPath: id])
-                sum += cache.estimatedHeight(stack: stack, item: itemID)
-              }
-              return sum
-            }
-            var placeholder = NodeProps()
-            placeholder.frameHeight = uniform * Double(count) + Double(count - 1) * spacing
-            placeholder.fillWidth = true
-            placeholder.isLazyPlaceholder = true
-            children.append(Element(kind: .frame, props: placeholder, explicitID: AnyHashable(gap)))
-          }
-
-          appendUniformGap(data.startIndex..<lower, count: first)
-          var rowIndex = first
-          var indexValid = indexReady
-          for item in data[lower..<upper] {
-            let itemID = AnyHashable(item[keyPath: id])
-            if indexValid {
-              if !LazyHeightCache.shared.bindExtentIndex(stack: stackKey, itemID: itemID, at: rowIndex) {
-                LazyHeightCache.shared.invalidateExtentIndex(stack: stackKey)
-                indexValid = false
-              }
-            }
-            appendRow(item, id: itemID)
-            rowIndex += 1
-          }
-          appendUniformGap(upper..<data.endIndex, count: count - end)
-          break
-        }
-
-        if indexReady, viewport.targetID == nil, spacing >= 0,
-          spacing.isFinite, minVisibleY.isFinite, maxVisibleY.isFinite,
-          let window = LazyHeightCache.shared.indexedWindow(
-            stack: stackKey, minOffset: minVisibleY, maxOffset: maxVisibleY)
+        // Resolve gaps against the live index, including during the first
+        // layout when a uniform seed can turn into mixed measurements.
+        if indexReady, viewport.targetID == nil, spacing.isFinite, minVisible.isFinite,
+          maxVisible.isFinite, let window = cache.indexedWindow(
+            stack: stackKey, minOffset: minVisible, maxOffset: maxVisible)
         {
           let end = max(seeded ? 0 : min(14, count), window.end)
-          let first = min(seeded ? window.first : 0, end)
+          let first = min(window.first, seeded ? end : max(0, end - 14))
           let lower = data.index(data.startIndex, offsetBy: first)
           let upper = data.index(data.startIndex, offsetBy: end)
-          var windowValid = true
-          var pendingChildren: [Element] = []
-          pendingChildren.reserveCapacity((end - first) + 2)
-          if first > 0 {
-            let gap = IndexedLazyRowGap(
-              firstID: firstItemID, lower: 0, upper: first, spacing: spacing)
-            var placeholder = NodeProps()
-            placeholder.frameHeight = gap.extent(cache: LazyHeightCache.shared, stack: stackKey)
-            placeholder.fillWidth = true
-            placeholder.isLazyPlaceholder = true
-            pendingChildren.append(Element(kind: .frame, props: placeholder, explicitID: AnyHashable(gap)))
-          }
-          var rowIndex = first
+          // Validate before rendering so a reorder cannot evaluate the
+          // leading rows twice when we have to restart with a fresh index.
+          var rows: [(Data.Element, AnyHashable)] = []
+          rows.reserveCapacity(end - first)
+          var revalidated = false
           for item in data[lower..<upper] {
             let itemID = AnyHashable(item[keyPath: id])
-            if !LazyHeightCache.shared.bindExtentIndex(stack: stackKey, itemID: itemID, at: rowIndex) {
-              LazyHeightCache.shared.invalidateExtentIndex(stack: stackKey)
-              windowValid = false
-              break
+            let position = first + rows.count
+            if !cache.bindExtentIndex(stack: stackKey, itemID: itemID, at: position) {
+              // An interior permutation can preserve all three signature IDs.
+              guard !revalidated, prepareIndex(revalidate: true) else { break }
+              revalidated = true
+              for (offset, row) in rows.enumerated() {
+                cache.bindExtentIndex(stack: stackKey, itemID: row.1, at: first + offset)
+              }
+              guard cache.bindExtentIndex(stack: stackKey, itemID: itemID, at: position) else { break }
             }
-            let itemView = EvaluationGraph.active?.trackObservation { content(item) } ?? content(item)
-            var child = _render(itemView, path: path.appending(id: itemID))
-            child.explicitID = itemID
-            pendingChildren.append(child)
-            rowIndex += 1
+            rows.append((item, itemID))
           }
-          if windowValid {
+          if rows.count == end - first {
+            children.reserveCapacity(rows.count + 2)
+            if first > 0 {
+              let gap = IndexedLazyRowGap(
+                firstID: firstItemID, lower: 0, upper: first, spacing: spacing)
+              appendPlaceholder(id: AnyHashable(gap), extent: gap.extent(cache: cache, stack: stackKey))
+            }
+            for (item, itemID) in rows { children.append(makeChild(item, id: itemID)) }
             if end < count {
               let gap = IndexedLazyRowGap(
                 firstID: AnyHashable(data[upper][keyPath: id]),
                 lower: end, upper: count, spacing: spacing)
-              var placeholder = NodeProps()
-              placeholder.frameHeight = gap.extent(cache: LazyHeightCache.shared, stack: stackKey)
-              placeholder.fillWidth = true
-              placeholder.isLazyPlaceholder = true
-              pendingChildren.append(Element(kind: .frame, props: placeholder, explicitID: AnyHashable(gap)))
+              appendPlaceholder(id: AnyHashable(gap), extent: gap.extent(cache: cache, stack: stackKey))
             }
-            children = pendingChildren
             break
           }
         }
 
+        // Arbitrary reorders and unindexed explicit scroll targets may
+        // require an ID scan. Keep only measured and visible bindings.
         if spacing >= 0 {
-          LazyHeightCache.shared.resetExtentIndex(
+          cache.resetExtentIndex(
             stack: stackKey, count: count, spacing: spacing,
             firstID: firstItemID, midID: midItemID, lastID: lastItemID)
         }
         var gap = LazyRowGap(spacing: spacing)
         func appendGap() {
           guard gap.count > 0 else { return }
-          var placeholder = NodeProps()
-          placeholder.frameHeight = gap.height(average: avgExtent)
-          placeholder.fillWidth = true
-          placeholder.isLazyPlaceholder = true
-          children.append(Element(kind: .frame, props: placeholder, explicitID: AnyHashable(gap)))
+          appendPlaceholder(id: AnyHashable(gap), extent: gap.height(average: avgExtent))
           gap = LazyRowGap(spacing: spacing)
         }
-
-        var runningY = 0.0
-        for (index, item) in data.enumerated() {
-          let itemID = AnyHashable(item[keyPath: id])
-          if spacing >= 0 {
-            _ = LazyHeightCache.shared.bindExtentIndex(stack: stackKey, itemID: itemID, at: index)
-          }
-          let measuredHeight = LazyHeightCache.shared.measuredHeight(stack: stackKey, item: itemID)
-          let estH = measuredHeight ?? avgExtent
-          let inWindow = (runningY + estH >= minVisibleY && runningY <= maxVisibleY)
+        // Only a sparse set of rows has measurements in most snapshots.
+        // Unbox those keys once instead of boxing every offscreen ID and
+        // rechecking the weak stack owner for every row. For dense data the
+        // existing map avoids allocating a second, collection-sized table.
+        let heights = cache.measurements(stack: stackKey)
+        let typed = heights.count < count / 4 ? heights as? [ID: Double] : nil
+        let target = viewport.targetID
+        var cursor = 0.0
+        var index = 0
+        for item in data {
+          let itemID = item[keyPath: id]
+          let measured: Double?
+          if let typed { measured = typed[itemID] } else { measured = heights[AnyHashable(itemID)] }
+          let extent = measured ?? avgExtent
+          var inWindow = (cursor + extent >= minVisible && cursor <= maxVisible)
             || (!seeded && index < 14)
-            || itemID == viewport.targetID
-          runningY += estH + spacing
+          if let target, AnyHashable(itemID) == target { inWindow = true }
+          if spacing >= 0, inWindow || measured != nil {
+            cache.bindExtentIndex(stack: stackKey, itemID: AnyHashable(itemID), at: index)
+          }
+          cursor += extent + spacing
+          index += 1
           if inWindow {
             appendGap()
-            appendRow(item, id: itemID)
+            children.append(makeChild(item, id: AnyHashable(itemID)))
           } else {
-            gap.include(itemID, measuredHeight: measuredHeight)
-            // Overlapping rows can have a negative total advance, which a
-            // single nonnegative frame cannot represent.
+            gap.include(itemID, measuredHeight: measured)
+            // Overlaps can have negative advance, which a single
+            // nonnegative frame cannot represent.
             if spacing < 0 { appendGap() }
           }
         }
         appendGap()
-
-      case .horizontalStack:
-        let count = data.count
-        let firstItemID = AnyHashable(data[data.startIndex][keyPath: id])
-        let midItemID = AnyHashable(data[data.index(data.startIndex, offsetBy: count / 2)][keyPath: id])
-        let lastItemID = AnyHashable(data[data.index(data.startIndex, offsetBy: count - 1)][keyPath: id])
-        let indexReady =
-          spacing >= 0
-          && LazyHeightCache.shared.prepareExtentIndex(
-            stack: stackKey, count: count, spacing: spacing,
-            firstID: firstItemID, midID: midItemID, lastID: lastItemID)
-        let spanForClamp = LazyHeightCache.shared.indexedTotalAdvance(stack: stackKey) ?? approxSpan
-        let clampedOffsetX = seeded
-          ? max(0, min(localOffsetX, max(0, spanForClamp - vpW)))
-          : max(0, localOffsetX)
-        let minVisibleX = clampedOffsetX - leadingBuffer
-        let maxVisibleX = clampedOffsetX + vpW + trailingBuffer
-
-        if indexReady, viewport.targetID == nil, spacing >= 0,
-          spacing.isFinite, minVisibleX.isFinite, maxVisibleX.isFinite,
-          let window = LazyHeightCache.shared.indexedWindow(
-            stack: stackKey, minOffset: minVisibleX, maxOffset: maxVisibleX)
-        {
-          let end = max(seeded ? 0 : min(14, count), window.end)
-          let first = min(seeded ? window.first : 0, end)
-          let lower = data.index(data.startIndex, offsetBy: first)
-          let upper = data.index(data.startIndex, offsetBy: end)
-          var windowValid = true
-          var pendingChildren: [Element] = []
-          pendingChildren.reserveCapacity((end - first) + 2)
-          if first > 0 {
-            let gap = IndexedLazyRowGap(
-              firstID: firstItemID, lower: 0, upper: first, spacing: spacing)
-            var placeholder = NodeProps()
-            placeholder.frameWidth = gap.extent(cache: LazyHeightCache.shared, stack: stackKey)
-            placeholder.fillHeight = true
-            placeholder.isLazyPlaceholder = true
-            pendingChildren.append(Element(kind: .frame, props: placeholder, explicitID: AnyHashable(gap)))
-          }
-          var colIndex = first
-          for item in data[lower..<upper] {
-            let itemID = AnyHashable(item[keyPath: id])
-            if !LazyHeightCache.shared.bindExtentIndex(stack: stackKey, itemID: itemID, at: colIndex) {
-              LazyHeightCache.shared.invalidateExtentIndex(stack: stackKey)
-              windowValid = false
-              break
-            }
-            let itemView: Content =
-              EvaluationGraph.active?.trackObservation { content(item) } ?? content(item)
-            var child = _render(itemView, path: path.appending(id: itemID))
-            child.explicitID = itemID
-            pendingChildren.append(child)
-            colIndex += 1
-          }
-          if windowValid {
-            if end < count {
-              let gap = IndexedLazyRowGap(
-                firstID: AnyHashable(data[upper][keyPath: id]),
-                lower: end, upper: count, spacing: spacing)
-              var placeholder = NodeProps()
-              placeholder.frameWidth = gap.extent(cache: LazyHeightCache.shared, stack: stackKey)
-              placeholder.fillHeight = true
-              placeholder.isLazyPlaceholder = true
-              pendingChildren.append(Element(kind: .frame, props: placeholder, explicitID: AnyHashable(gap)))
-            }
-            children = pendingChildren
-            break
-          }
-        }
-
-        if spacing >= 0 {
-          LazyHeightCache.shared.resetExtentIndex(
-            stack: stackKey, count: count, spacing: spacing,
-            firstID: firstItemID, midID: midItemID, lastID: lastItemID)
-        }
-        children.reserveCapacity(data.count)
-        var runningX = 0.0
-        for (index, item) in data.enumerated() {
-          let itemID = AnyHashable(item[keyPath: id])
-          if spacing >= 0 {
-            _ = LazyHeightCache.shared.bindExtentIndex(stack: stackKey, itemID: itemID, at: index)
-          }
-          let estW = LazyHeightCache.shared.estimatedHeight(stack: stackKey, item: itemID)
-          let inWindow = (runningX + estW >= minVisibleX && runningX <= maxVisibleX)
-            || (!seeded && index < 14)
-            || itemID == viewport.targetID
-          runningX += estW + spacing
-          if inWindow {
-            let itemView: Content =
-              EvaluationGraph.active?.trackObservation { content(item) } ?? content(item)
-            var child = _render(itemView, path: path.appending(id: itemID))
-            child.explicitID = itemID
-            children.append(child)
-          } else {
-            var placeholder = NodeProps()
-            placeholder.frameWidth = estW
-            placeholder.fillHeight = true
-            placeholder.isLazyPlaceholder = true
-            children.append(Element(kind: .frame, props: placeholder, explicitID: itemID))
-          }
-        }
+        if spacing >= 0 { cache.finishExtentRebuild(stack: stackKey) }
 
       case .verticalGrid(let columns):
         children.reserveCapacity(data.count)
@@ -754,11 +761,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
             || (!seeded && row < 6)
             || itemID == viewport.targetID
           if inWindow {
-            let itemView: Content =
-              EvaluationGraph.active?.trackObservation { content(item) } ?? content(item)
-            var child = _render(itemView, path: path.appending(id: itemID))
-            child.explicitID = itemID
-            children.append(child)
+            children.append(makeChild(item, id: itemID))
           } else {
             var placeholder = NodeProps()
             placeholder.frameHeight = estH
@@ -783,11 +786,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
             || (!seeded && col < 6)
             || itemID == viewport.targetID
           if inWindow {
-            let itemView: Content =
-              EvaluationGraph.active?.trackObservation { content(item) } ?? content(item)
-            var child = _render(itemView, path: path.appending(id: itemID))
-            child.explicitID = itemID
-            children.append(child)
+            children.append(makeChild(item, id: itemID))
           } else {
             var placeholder = NodeProps()
             placeholder.frameWidth = estW
@@ -802,20 +801,14 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
       return Element(kind: .fragment, props: fragProps, children: children)
     }
 
+    if let lazyCtx, lazyCtx.key === path, data.count <= ScrollViewportContext.virtualizationThreshold {
+      // The direct ForEach has switched to eager layout. Its visible rows
+      // will be measured again, and deleted IDs must no longer be retained.
+      LazyHeightCache.shared.clearMeasurements(stack: path)
+    }
     return Element(
       kind: .fragment,
-      children: data.map { item in
-        let itemID = AnyHashable(item[keyPath: id])
-        let itemView: Content
-        if let graph = EvaluationGraph.active {
-          itemView = graph.trackObservation { content(item) }
-        } else {
-          itemView = content(item)
-        }
-        var child = _render(itemView, path: path.appending(id: itemID))
-        child.explicitID = itemID
-        return child
-      })
+      children: data.map { makeChild($0, id: AnyHashable($0[keyPath: id])) })
   }
 }
 extension ForEach where Data == Range<Int>, ID == Int {
@@ -1099,7 +1092,7 @@ public struct LazyVStack<Content: View>: View, _PrimitiveView {
   public var body: Never { fatalError("LazyVStack is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
-    let stackKey = AnyHashable(path)
+    let stackKey = path
     let saved = EnvironmentValues.current.lazyStackKey
     let savedCtx = EnvironmentValues.current.lazyContainerContext
     EnvironmentValues.current.lazyStackKey = stackKey
@@ -1149,7 +1142,7 @@ public struct LazyHStack<Content: View>: View, _PrimitiveView {
   public var body: Never { fatalError("LazyHStack is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
-    let stackKey = AnyHashable(path)
+    let stackKey = path
     let saved = EnvironmentValues.current.lazyStackKey
     let savedCtx = EnvironmentValues.current.lazyContainerContext
     EnvironmentValues.current.lazyStackKey = stackKey

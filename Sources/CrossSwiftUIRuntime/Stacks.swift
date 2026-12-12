@@ -50,7 +50,7 @@ extension VStack: _PrimitiveView {
     return Element(
       kind: .container(.vertical),
       props: props,
-      children: flattenChildren(contentElement)
+      children: EvaluationGraph.active?.joinStackChildren(contentElement) ?? flattenChildren(contentElement)
     )
   }
 }
@@ -96,7 +96,7 @@ extension HStack: _PrimitiveView {
     return Element(
       kind: .container(.horizontal),
       props: props,
-      children: flattenChildren(contentElement)
+      children: EvaluationGraph.active?.joinStackChildren(contentElement) ?? flattenChildren(contentElement)
     )
   }
 }

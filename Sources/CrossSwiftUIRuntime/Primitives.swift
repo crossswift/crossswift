@@ -51,8 +51,9 @@ public struct Text: View {
   var textFont: Font?, textColor: Color?
   var textBold: Bool? = nil
   var textItalic: Bool? = nil
-  var localizedKey: LocalizedStringKey?
-  var localizedTableName: String?
+  private var missingTranslation = false
+  private(set) var localizedKey: LocalizedStringKey?
+  private(set) var localizedTableName: String?
   public let content: String
 
   nonisolated public init(verbatim content: String) {
@@ -66,7 +67,9 @@ public struct Text: View {
 
   nonisolated public init(_ key: LocalizedStringKey) {
     self.localizedKey = key
-    self.content = key.resolved()
+    let resolved = XCStringsCatalog.shared.resolveText(key)
+    self.content = resolved.content
+    self.missingTranslation = resolved.missing
   }
 
   nonisolated public init(
@@ -77,7 +80,9 @@ public struct Text: View {
   ) {
     self.localizedKey = key
     self.localizedTableName = tableName
-    self.content = key.resolved(tableName: tableName)
+    let resolved = XCStringsCatalog.shared.resolveText(key, tableName: tableName)
+    self.content = resolved.content
+    self.missingTranslation = resolved.missing
   }
 
   @_disfavoredOverload
@@ -172,8 +177,7 @@ extension Text: _PrimitiveView {
 
   func _makeElement(path: ViewPath) -> Element {
     var props = NodeProps()
-    let resolvedText = localizedKey?.resolved(tableName: localizedTableName, locale: EnvironmentValues.current.locale) ?? content
-    props.text = resolvedText
+    props.text = resolvedContent(in: EnvironmentValues.current)
     let baseFont = textFont ?? EnvironmentValues.current.font
     props.font = Self.resolveRunFont(base: baseFont, bold: textBold, italic: textItalic)
     props.foreground = textColor
@@ -272,11 +276,11 @@ public struct Button<Label: View>: View {
 
   public init(_ titleKey: LocalizedStringKey, role: ButtonRole?, action: @escaping () -> Void)
   where Label == Text {
-    let resolved = titleKey.resolved()
-    self.title = resolved
+    let label = Text(titleKey)
+    self.title = label.content
     self.role = role
     self.action = action
-    self.label = Text(titleKey)
+    self.label = label
   }
 
   @_disfavoredOverload
@@ -319,29 +323,25 @@ extension Button: _PrimitiveView {
       }
       return el
     }
-    let renderedLabel = _render(label, path: path.appending(index: 0))
-    let resolvedTitle = title.isEmpty ? renderedLabel.joinedText : title
-    // Native push buttons only render plain text titles. Icon or composite
-    // labels (e.g. Image(systemName: "chevron.up")) render through DefaultButtonStyle.
-    #if CROSS_SWIFTUI_HARMONY_DESKTOP
+    #if !CROSS_SWIFTUI_HARMONY_DESKTOP
+    if EnvironmentValues.current.usesNativeDefaultButton {
+      if Label.self == Text.self, !title.isEmpty { return nativeButton(title) }
+      let renderedLabel = _render(label, path: path.appending(index: 0))
+      let resolvedTitle = title.isEmpty ? renderedLabel.joinedText : title
+      if renderedLabel.hasOnlyTextContent && !resolvedTitle.isEmpty {
+        return nativeButton(resolvedTitle)
+      }
+    }
+    #endif
     var styled = _render(
       StyledButton(button: self, style: DefaultButtonStyle()),
       path: path.appending(index: 1)
     )
     if role == .cancel { styled.props.keyboardShortcut = .cancelAction }
     return styled
-    #else
-    if !EnvironmentValues.current.usesNativeDefaultButton
-      || !renderedLabel.hasOnlyTextContent
-      || resolvedTitle.isEmpty
-    {
-      var styled = _render(
-        StyledButton(button: self, style: DefaultButtonStyle()),
-        path: path.appending(index: 1)
-      )
-      if role == .cancel { styled.props.keyboardShortcut = .cancelAction }
-      return styled
-    }
+  }
+
+  private func nativeButton(_ resolvedTitle: String) -> Element {
     var props = NodeProps()
     if role == .cancel { props.keyboardShortcut = .cancelAction }
     if role == .destructive {
@@ -350,7 +350,6 @@ extension Button: _PrimitiveView {
     props.text = resolvedTitle
     props.controlSize = EnvironmentValues.current.controlSize
     return Element(kind: .button, props: props, action: action)
-    #endif
   }
 }
 public struct Spacer: View {
@@ -387,12 +386,20 @@ extension EmptyView: _PrimitiveView {
 func flattenChildren(_ element: Element) -> [Element] {
   if element.kind == .fragment {
     var children: [Element] = []
-    children.reserveCapacity(element.children.count)
+    func canShareChildren(of fragment: Element) -> Bool {
+      fragment.children.count > 1 && fragment.isPlainFragment
+        && fragment.children.allSatisfy { $0.kind != .fragment && $0.kind != .empty }
+    }
+    if canShareChildren(of: element) { return element.children }
     func append(_ child: Element, inheritedFrom parent: Element, propagateID: Bool) {
       var resolved = child
       resolved.applyInheritedFragmentProperties(from: parent, inheritExplicitID: propagateID)
       switch resolved.kind {
       case .fragment:
+        if canShareChildren(of: resolved) {
+          children.append(contentsOf: resolved.children)
+          return
+        }
         let childPropagateID = resolved.children.count == 1
         for nested in resolved.children {
           append(nested, inheritedFrom: resolved, propagateID: childPropagateID)
@@ -403,6 +410,7 @@ func flattenChildren(_ element: Element) -> [Element] {
         children.append(resolved)
       }
     }
+    children.reserveCapacity(element.children.count)
     let rootPropagateID = element.children.count == 1
     for child in element.children {
       append(child, inheritedFrom: element, propagateID: rootPropagateID)
@@ -467,7 +475,13 @@ extension Text {
     if !runs.isEmpty {
       return runs.map(\.text).joined()
     }
-    return localizedKey?.resolved(tableName: localizedTableName, locale: environment.locale) ?? content
+    return resolvedContent(in: environment)
+  }
+
+  nonisolated func resolvedContent(in environment: EnvironmentValues) -> String {
+    guard let localizedKey else { return content }
+    return XCStringsCatalog.shared.resolveText(localizedKey, tableName: localizedTableName,
+      locale: environment.locale, previousFallback: missingTranslation ? content : nil).content
   }
 
   public struct Layout: RandomAccessCollection, Sendable {

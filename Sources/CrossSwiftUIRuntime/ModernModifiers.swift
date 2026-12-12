@@ -2221,6 +2221,8 @@ extension View {
   }
 }
 
+extension _TagView: SingleCollectionElement where Content: SingleCollectionElement {}
+
 /// Attaches a selection/picker tag without invalidating `EquatableView`
 /// normalization, environment resolution, or `CoalesceCache` reuse on the
 /// wrapped subtree; `tagValue` is metadata checked separately during reuse.

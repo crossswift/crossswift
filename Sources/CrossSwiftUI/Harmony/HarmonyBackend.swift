@@ -706,6 +706,16 @@ public final class HarmonyBackend: RenderBackend {
     }
   }
 
+  #if CROSS_SWIFTUI_HARMONY_DESKTOP
+  private static let nativeSemanticKinds: Set<String> = ["progressCircular"]
+  #else
+  private static let nativeSemanticKinds: Set<String> = [
+    "switch", "checkbox", "slider", "segmented", "stepper",
+    "progressLinear", "progressCircular", "button",
+    "navBar", "tabBar", "alert", "menu", "divider",
+  ]
+  #endif
+
   private func collectSnapshot(
     _ element: Element,
     into out: inout [SnapshotTreeItem<Int, Node>]
@@ -730,22 +740,14 @@ public final class HarmonyBackend: RenderBackend {
     }
     func number(_ value: Double) -> Double { value.isFinite ? value : 0 }
     func color(_ value: Color?) -> UInt32? {
-      value.map { color in
-        [color.opacity, color.red, color.green, color.blue].reduce(0) {
-          ($0 << 8) | UInt32((max(0, min(1, number($1))) * 255).rounded())
-        }
+      guard let value else { return nil }
+      func byte(_ channel: Double) -> UInt32 {
+        UInt32((max(0, min(1, number(channel))) * 255).rounded())
       }
+      return byte(value.opacity) << 24 | byte(value.red) << 16
+        | byte(value.green) << 8 | byte(value.blue)
     }
     let sem = props.semanticControl
-    #if CROSS_SWIFTUI_HARMONY_DESKTOP
-    let nativeSemanticKinds: Set<String> = ["progressCircular"]
-    #else
-    let nativeSemanticKinds: Set<String> = [
-      "switch", "checkbox", "slider", "segmented", "stepper",
-      "progressLinear", "progressCircular", "button",
-      "navBar", "tabBar", "alert", "menu", "divider",
-    ]
-    #endif
     var kind: String
     var path = ""
     var resolvedBorder = color(props.borderColor)
@@ -759,7 +761,7 @@ public final class HarmonyBackend: RenderBackend {
     if let sem, sem.kind == "navStack" {
       kind = "navStack"
       includeChildren = true
-    } else if let sem, nativeSemanticKinds.contains(sem.kind) {
+    } else if let sem, Self.nativeSemanticKinds.contains(sem.kind) {
       kind = sem.kind == "button" ? "semanticButton" : sem.kind
       includeChildren = false
     } else {

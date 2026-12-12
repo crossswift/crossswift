@@ -71,7 +71,19 @@ extension ModifiedView: _PrimitiveView {
     } else {
       renderPath = path
     }
-    var element = _render(content, path: renderPath)
+    var element: Element
+    // A direct plain Text inside a layout wrapper has no state, callbacks
+    // or descendants. Its enclosing evaluation still tracks all reads.
+    if Content.self == Text.self, let text = content as? Text, text.runs.isEmpty {
+      switch modifier {
+      case .frame, .padding:
+        element = text._makeElement(path: renderPath)
+      default:
+        element = _render(content, path: renderPath)
+      }
+    } else {
+      element = _render(content, path: renderPath)
+    }
     EnvironmentValues.current = saved
 
     switch modifier {

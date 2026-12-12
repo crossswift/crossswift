@@ -114,6 +114,9 @@ public struct SemanticControl: Equatable {
   }
 
   public var kind: String
+  // Keep the value and actions on a composed control without replacing its
+  // visual subtree with a platform leaf during measurement or coalescing.
+  var usesComposedContent = false
   public var boolValue: Bool = false
   public var doubleValue: Double = 0
   public var minValue: Double = 0
@@ -373,6 +376,35 @@ public struct Element {
     init(_ value: NodeProps) { self.value = value }
   }
   private var properties: Properties
+
+  // A layout identity needs the pre-placement inputs. Share the COW box
+  // without keeping handlers and descendants alive in the identity table.
+  struct PropertySnapshot {
+    private let storage: Properties
+    init(_ element: Element) { storage = element.properties }
+    var value: NodeProps {
+      _read { yield storage.value }
+    }
+  }
+
+  // Layout supplies renderedText after environment resolution, so the mounted
+  // property box usually differs even for a clean label. Compare the original
+  // COW input instead. Dynamic colors must still run their providers.
+  var staticTextInput = false
+
+  // Read the three immutable snapshots by index so the optimizer can
+  // compare fields without copying and retaining entire Element values.
+  @inline(__always)
+  fileprivate static func canReuseText(
+    _ source: [Element], inputs: [Element], mounted: [Element], at i: Int
+  ) -> Bool {
+    mounted[i].staticTextInput && source[i].properties === inputs[i].properties
+      && source[i].kind == .text && source[i].children.isEmpty
+      && inputs[i].evaluationID == source[i].evaluationID
+      && inputs[i].evaluationRevision == source[i].evaluationRevision
+      && !mounted[i].hasLayoutAnimation && !mounted[i].hasScopedAnimation && !mounted[i].hasPresentation
+      && canReuseNormalized(source[i], mounted[i])
+  }
   public var props: NodeProps {
     _read { yield properties.value }
     _modify {
@@ -382,7 +414,14 @@ public struct Element {
       yield &properties.value
     }
   }
-  /// Only the direct rows of a fixed-height, row-clipped vertical stack qualify.
+  // Most nodes have neither a scroll request nor a selection tag. Avoid
+  // opening two AnyHashable existentials just to compare empty metadata.
+  @inline(__always)
+  fileprivate func matchesNormalizationMetadata(_ previous: Element) -> Bool {
+    if extras === Extras.empty && previous.extras === Extras.empty { return true }
+    return scrollTarget == nil && tagValue == previous.tagValue
+  }
+
   public var children: [Element]
   public internal(set) var frame: Rect
 
@@ -409,18 +448,58 @@ public struct Element {
   var hasHorizontalGuides = false
   var layoutContext: [AnyHashable: CGPoint] = [:]
   var customLayoutFrames: [CGRect] = []
-  var geometrySnapshot: GeometrySnapshot?
-  /// The value from `.id(_:)`, if any.
-  var explicitID: AnyHashable? = nil
+  var geometrySnapshot: GeometrySnapshot? {
+    get { extras.geometrySnapshot }
+    set { uniqueExtras().geometrySnapshot = newValue }
+  }
+  // An explicit diff key is also the ID exposed by the modifier. Keep a
+  // single copy of the existential across evaluation, layout and mounting.
+  var explicitID: AnyHashable? {
+    get {
+      if case .explicit(let value) = key { return value }
+      return nil
+    }
+    set {
+      key = newValue.map(ElementKey.explicit) ?? .root
+      rowIdentity = 0
+      reusesLayout = false
+    }
+  }
+
+  // A ForEach row evaluated at parent.appending(id: key) has a graph
+  // node whose immutable path includes that key. Keep the original node ID
+  // even when a wrapping view later stamps its own evaluationID on the row.
+  fileprivate var rowIdentity = 0
+  mutating func setEvaluatedRowID(_ key: AnyHashable) {
+    explicitID = key
+    rowIdentity = evaluationID
+  }
   /// The action of a `Button`, or of `.onTapGesture` on a Button.
   package var action: (() -> Void)? = nil
-  var hoverAction: ((Bool) -> Void)? = nil
-  var focusAction: ((Bool) -> Void)? = nil
-  public var pathBuilder: ((CGRect) -> Path)? = nil
-  public var clipPathBuilder: ((CGRect) -> Path)? = nil {
-    didSet { roundedClipRadius = nil }
+  var hoverAction: ((Bool) -> Void)? {
+    get { extras.hoverAction }
+    set { uniqueExtras().hoverAction = newValue }
   }
-  var roundedClipRadius: CGFloat?
+  var focusAction: ((Bool) -> Void)? {
+    get { extras.focusAction }
+    set { uniqueExtras().focusAction = newValue }
+  }
+  public var pathBuilder: ((CGRect) -> Path)? {
+    get { extras.pathBuilder }
+    set { uniqueExtras().pathBuilder = newValue }
+  }
+  public var clipPathBuilder: ((CGRect) -> Path)? {
+    get { extras.clipPathBuilder }
+    set {
+      let box = uniqueExtras()
+      box.clipPathBuilder = newValue
+      box.roundedClipRadius = nil
+    }
+  }
+  var roundedClipRadius: CGFloat? {
+    get { extras.roundedClipRadius }
+    set { uniqueExtras().roundedClipRadius = newValue }
+  }
   struct LongPressConfig {
     let minimumDuration: Double
     let maximumDistance: Double
@@ -428,10 +507,19 @@ public struct Element {
     let onEnded: () -> Void
   }
   var continuousHoverGlobal = false
-  var lazyCacheKey: AnyHashable? = nil
-  package var tagValue: AnyHashable? = nil
+  var lazyCacheKey: ViewPath? {
+    get { extras.lazyCacheKey }
+    set { uniqueExtras().lazyCacheKey = newValue }
+  }
+  package var tagValue: AnyHashable? {
+    get { extras.tagValue }
+    set { uniqueExtras().tagValue = newValue }
+  }
   // Only ScrollView's private offset can use the geometry-only update path.
-  var scrollStateKey: StateKey? = nil
+  var scrollStateKey: StateKey? {
+    get { extras.scrollStateKey }
+    set { uniqueExtras().scrollStateKey = newValue }
+  }
   var dismissOnAction = false
   var presentationCentered = false
   var presentationPopoverChrome = false
@@ -439,6 +527,15 @@ public struct Element {
   /// copying an element retains one reference instead of each closure.
   private final class Extras {
     nonisolated(unsafe) static let empty = Extras()
+    var tagValue: AnyHashable?
+    var scrollStateKey: StateKey?
+    var lazyCacheKey: ViewPath?
+    var geometrySnapshot: GeometrySnapshot?
+    var hoverAction: ((Bool) -> Void)?
+    var focusAction: ((Bool) -> Void)?
+    var pathBuilder: ((CGRect) -> Path)?
+    var clipPathBuilder: ((CGRect) -> Path)?
+    var roundedClipRadius: CGFloat?
     var horizontalGuides: [HorizontalAlignment: (ViewDimensions) -> CGFloat] = [:]
     var verticalGuides: [VerticalAlignment: (ViewDimensions) -> CGFloat] = [:]
     var preferences: [ObjectIdentifier: PreferenceValue] = [:]
@@ -499,6 +596,15 @@ public struct Element {
     var linkActions: [Int: () -> Void] = [:]
     init() {}
     init(copying other: Extras) {
+      tagValue = other.tagValue
+      scrollStateKey = other.scrollStateKey
+      lazyCacheKey = other.lazyCacheKey
+      geometrySnapshot = other.geometrySnapshot
+      hoverAction = other.hoverAction
+      focusAction = other.focusAction
+      pathBuilder = other.pathBuilder
+      clipPathBuilder = other.clipPathBuilder
+      roundedClipRadius = other.roundedClipRadius
       horizontalGuides = other.horizontalGuides
       verticalGuides = other.verticalGuides
       preferences = other.preferences
@@ -1146,6 +1252,13 @@ extension Element {
     }
   }
 
+  /// A plain builder fragment can share the array of its children.
+  var isPlainFragment: Bool {
+    kind == .fragment && extras === Extras.empty
+      && action == nil && hoverAction == nil && focusAction == nil
+      && explicitID == nil && tagValue == nil && props == NodeProps()
+  }
+
   /// Propagates inheritable modifier properties from an enclosing `.fragment`
   /// wrapper down onto a flattened child element.
   mutating func applyInheritedFragmentProperties(
@@ -1311,24 +1424,69 @@ extension Element {
     if inheritExplicitID, explicitID == nil {
       explicitID = source.explicitID
     }
-    if tagValue == nil {
-      tagValue = source.tagValue
+    if tagValue == nil, let tag = source.tagValue {
+      tagValue = tag
     }
   }
 }
 
-func normalize(_ element: Element, previous: Element? = nil) -> Element {
-  if let previous, !element.evaluationTransformed, !previous.evaluationTransformed,
-    element.scrollTarget == nil,
-    element.evaluationID != 0,
-    element.evaluationID == previous.evaluationID,
-    element.evaluationRevision == previous.evaluationRevision,
-    element.explicitID == previous.explicitID,
-    element.tagValue == previous.tagValue,
-    element.kind == previous.kind
-  {
-    return previous
+@inline(__always)
+private func canReuseNormalized(_ element: Element, _ previous: Element) -> Bool {
+  !element.evaluationTransformed && !previous.evaluationTransformed
+    && element.evaluationID != 0
+    && element.evaluationID == previous.evaluationID
+    && element.evaluationRevision == previous.evaluationRevision
+    && ((element.rowIdentity != 0 && element.rowIdentity == previous.rowIdentity)
+      || element.explicitID == previous.explicitID)
+    && element.kind == previous.kind
+    && element.matchesNormalizationMetadata(previous)
+}
+
+extension Element {
+  // A rebuilt parent can force the builders of an unchanged stack of labels.
+  // Keep evaluating them for their dependencies, then compare only inert data.
+  private var isStaticInput: Bool {
+    extras === Extras.empty && action == nil && !evaluationTransformed
+      && !hasDynamicLayout && !hasPreferences && !hasLazyCache
+      && !props.isLazyContainer && !props.isLazyPlaceholder && props.semanticControl == nil
+      && props.foreground?.isDynamic != true && props.background?.isDynamic != true
+      && !props.borderColor.isDynamic && props.presentationBackground == nil
+      && props.shadows.isEmpty && props.textRuns.isEmpty
+      && props.gradient == nil && props.alphaMaskGradient == nil
+      && props.animation == nil && props.animationPass == 0 && !props.animationDisabled
+      && props.transition == nil && props.scrollTargetBox == nil
   }
+
+  private func sameStaticInput(as old: Element) -> Bool {
+    evaluationID == old.evaluationID && (evaluationID != 0 || kind == .text) && kind == old.kind
+      && children.count == old.children.count
+      && ((rowIdentity != 0 && rowIdentity == old.rowIdentity) || explicitID == old.explicitID)
+      && isStaticInput && old.isStaticInput && props == old.props
+  }
+
+  private func sameLabel(as old: Element) -> Bool {
+    switch kind {
+    case .text:
+      return children.isEmpty && props.text == old.props.text && sameStaticInput(as: old)
+    case .padding, .frame:
+      return children.count == 1 && sameStaticInput(as: old)
+        && children[0].sameLabel(as: old.children[0])
+    default:
+      return false
+    }
+  }
+
+  func sameLabels(as old: Element) -> Bool {
+    guard let first = children.first, children.count == old.children.count,
+      first.evaluationRevision != old.children[0].evaluationRevision,
+      first.sameLabel(as: old.children[0]), sameStaticInput(as: old)
+    else { return false }
+    return children.indices.dropFirst().allSatisfy { children[$0].sameLabel(as: old.children[$0]) }
+  }
+}
+
+func normalize(_ element: Element, previous: Element? = nil) -> Element {
+  if let previous, canReuseNormalized(element, previous) { return previous }
   var result = element
   var counterparts = PreviousChildren(previous)
   if element.kind == .layer {
@@ -1364,6 +1522,21 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
     return result
   }
   if result.children.isEmpty && element.kind != .fragment { return result }
+  // Already-flat siblings need no normalization. Keep the builder's
+  // buffer, even if some children contain further ordinary containers.
+  // Only descend into branches that could contain a fragment or empty view.
+  if element.kind != .fragment,
+    element.children.allSatisfy({ $0.kind != .fragment && $0.kind != .empty })
+  {
+    for index in element.children.indices where !element.children[index].children.isEmpty {
+      let child = element.children[index]
+      if child.children.allSatisfy({
+        $0.children.isEmpty && $0.kind != .fragment && $0.kind != .empty
+      }) { continue }
+      result.children[index] = normalize(child, previous: counterparts.match(child, at: index))
+    }
+    return result
+  }
   var children: [Element] = []
   children.reserveCapacity(element.children.count)
   for child in element.children {
@@ -1444,11 +1617,15 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
   return result
 }
 func assignKeys(_ element: inout Element, index: Int = 0) {
-  let expected: ElementKey =
-    element.explicitID.map(ElementKey.explicit)
-    ?? .structural(element.kind, index)
-  if element.reusesLayout && element.key == expected { return }
-  element.key = expected
+  let reused = element.reusesLayout && element.id.rawValue != 0
+  switch element.key {
+  case .explicit:
+    if reused { return }
+  case .structural(let kind, let position) where reused && position == index && kind == element.kind:
+    return
+  default:
+    element.key = .structural(element.kind, index)
+  }
   for childIndex in element.children.indices {
     assignKeys(&element.children[childIndex], index: childIndex)
   }
@@ -1463,8 +1640,17 @@ func resolveEnvironment(
   inheritedVisible: Bool = true,
   inheritedLineLimit: Int? = nil,
   inheritedLineSpacing: Double = 0,
-  previous: Element? = nil
+  previous: Element? = nil,
+  previousInput: Element? = nil
 ) {
+  // Capture this on the resolved copy, before dynamic providers are replaced
+  // by their current values. The input box must still match on a later pass.
+  element.staticTextInput = element.kind == .text && element.children.isEmpty
+    && element.props.animationPass == 0 && element.props.animation == nil
+    && !element.props.animationDisabled && element.props.textRuns.isEmpty
+    && element.props.gradient == nil && element.props.alphaMaskGradient == nil
+    && element.props.shadows.isEmpty && element.props.foreground?.isDynamic != true
+    && element.props.background?.isDynamic != true && !element.props.borderColor.isDynamic
   let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
   let baseInheritedForeground: Color?
   if let overrideScheme = element.props.colorSchemeOverride {
@@ -1476,7 +1662,9 @@ func resolveEnvironment(
   let foreground = (element.props.foreground ?? baseInheritedForeground)?.resolved(in: effectiveScheme)
   let disabled = element.props.disabledOverride ?? inheritedDisabled
 
-  element.props.foreground = foreground
+  // Resolving into a retained tree must not force a copy of the property
+  // storage for already resolved colors and default inherited values.
+  if element.props.foreground != foreground { element.props.foreground = foreground }
   if !element.props.textRuns.isEmpty {
     for i in element.props.textRuns.indices {
       if let fg = element.props.textRuns[i].foreground {
@@ -1487,8 +1675,12 @@ func resolveEnvironment(
       }
     }
   }
-  element.props.background = element.props.background?.resolved(in: effectiveScheme)
-  element.props.borderColor = element.props.borderColor.resolved(in: effectiveScheme)
+  if let background = element.props.background {
+    let resolved = background.resolved(in: effectiveScheme)
+    if resolved != background { element.props.background = resolved }
+  }
+  let border = element.props.borderColor.resolved(in: effectiveScheme)
+  if element.props.borderColor != border { element.props.borderColor = border }
   if let grad = element.props.gradient {
     element.props.gradient = grad.mappingColors { $0.resolved(in: effectiveScheme) }
   }
@@ -1505,12 +1697,16 @@ func resolveEnvironment(
       )
     }
   }
-  element.props.enabled = !disabled
-  element.props.visible = element.props.visible && inheritedVisible
-  element.props.opacity *= inheritedOpacity
-  element.props.blurRadius = max(element.props.blurRadius, inheritedBlurRadius)
-  element.props.lineLimit = element.props.lineLimit ?? inheritedLineLimit
-  if element.props.lineSpacing == 0 { element.props.lineSpacing = inheritedLineSpacing }
+  if element.props.enabled == disabled { element.props.enabled = !disabled }
+  if !inheritedVisible && element.props.visible { element.props.visible = false }
+  if inheritedOpacity != 1 { element.props.opacity *= inheritedOpacity }
+  if inheritedBlurRadius > element.props.blurRadius { element.props.blurRadius = inheritedBlurRadius }
+  if element.props.lineLimit == nil, let inheritedLineLimit {
+    element.props.lineLimit = inheritedLineLimit
+  }
+  if element.props.lineSpacing == 0 && inheritedLineSpacing != 0 {
+    element.props.lineSpacing = inheritedLineSpacing
+  }
 
   element.resolvedColorScheme = effectiveScheme
 
@@ -1546,7 +1742,9 @@ func resolveEnvironment(
       propsMatch = (oldProps == candidateProps)
     }
     if propsMatch {
+      let staticInput = element.staticTextInput
       element = previous
+      element.staticTextInput = staticInput
       if element.props.animation != nil || element.props.animationDisabled || element.props.animationPass != 0 {
         element.props.animation = nil
         element.props.animationDisabled = false
@@ -1560,21 +1758,52 @@ func resolveEnvironment(
   var hasPresentation = element.kind == .presentation && element.children.count > 1
   var hasHorizontalGuides = !element.horizontalGuides.isEmpty
   var schemeOverride = element.props.colorSchemeOverride
+  guard !element.children.isEmpty else {
+    element.hasPresentation = hasPresentation
+    element.hasHorizontalGuides = hasHorizontalGuides
+    element.subtreeColorSchemeOverride = schemeOverride
+    return
+  }
   var counterparts = PreviousChildren(previous)
+  let inputs = previousInput?.children ?? []
+  // Only a clean text child can use the mounted buffer. Wrapper-only
+  // branches can keep their own storage and simply descend in place.
+  let mayReuseText = element.children.count == inputs.count
+    && element.children.contains { $0.kind == .text }
+  let aligned = mayReuseText && previous.map {
+    $0.children.count == inputs.count && $0.resolvedColorScheme == effectiveScheme
+      && $0.props.foreground == foreground && $0.props.enabled == !disabled
+      && $0.props.opacity == element.props.opacity && $0.props.blurRadius == element.props.blurRadius
+      && $0.props.visible == element.props.visible && $0.props.lineLimit == element.props.lineLimit
+      && $0.props.lineSpacing == element.props.lineSpacing && !$0.hasLayoutAnimation
+  } ?? false
+  // Work from the mounted buffer when the scopes align. A clean sibling
+  // then requires no mutation (and no repeated release/retain of its payload).
+  let reuseBuffer = aligned
+  let source = reuseBuffer ? element.children : []
+  if reuseBuffer { element.children = previous?.children ?? [] }
   for index in element.children.indices {
-    let counterpart = counterparts.match(element.children[index], at: index)
-    resolveEnvironment(
-      &element.children[index],
-      colorScheme: effectiveScheme,
-      inheritedForeground: foreground,
-      inheritedDisabled: disabled,
-      inheritedOpacity: element.props.opacity,
-      inheritedBlurRadius: element.props.blurRadius,
-      inheritedVisible: element.props.visible,
-      inheritedLineLimit: element.props.lineLimit,
-      inheritedLineSpacing: element.props.lineSpacing,
-      previous: counterpart
-    )
+    // Only earlier indices have been changed. Read the old child from
+    // the working array to avoid scanning a second copy of the mounted tree.
+    if reuseBuffer, Element.canReuseText(source, inputs: inputs, mounted: element.children, at: index) {
+      if !element.children[index].reusesLayout { element.children[index].reusesLayout = true }
+    } else {
+      if reuseBuffer { element.children[index] = source[index] }
+      let counterpart = counterparts.match(element.children[index], at: index)
+      resolveEnvironment(
+        &element.children[index],
+        colorScheme: effectiveScheme,
+        inheritedForeground: foreground,
+        inheritedDisabled: disabled,
+        inheritedOpacity: element.props.opacity,
+        inheritedBlurRadius: element.props.blurRadius,
+        inheritedVisible: element.props.visible,
+        inheritedLineLimit: element.props.lineLimit,
+        inheritedLineSpacing: element.props.lineSpacing,
+        previous: counterpart,
+        previousInput: index < inputs.count ? inputs[index] : nil
+      )
+    }
     if element.children[index].hasPresentation {
       hasPresentation = true
     }

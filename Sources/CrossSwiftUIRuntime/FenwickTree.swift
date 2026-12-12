@@ -118,8 +118,18 @@ struct MeasuredExtentIndex {
   private(set) var firstID: AnyHashable
   private(set) var midID: AnyHashable
   private(set) var lastID: AnyHashable
-  private var measuredSum: [Double]
-  private var measuredCount: [Int]
+  /// Untouched Fenwick blocks are all zero. Materialize only paths that
+  /// contain measurements, with both aggregates under a single lookup.
+  private struct Block {
+    var sum = 0.0
+    var measured = 0
+
+    mutating func add(sum: Double, count: Int) {
+      self.sum += sum
+      measured += count
+    }
+  }
+  private var blocks: [Int: Block] = [:]
   private var measuredValues: [Int: Double] = [:]
   private var indexByID: [AnyHashable: Int] = [:]
   private var idByIndex: [Int: AnyHashable] = [:]
@@ -137,8 +147,6 @@ struct MeasuredExtentIndex {
     self.firstID = firstID
     self.midID = midID
     self.lastID = lastID
-    self.measuredSum = Array(repeating: 0, count: n + 1)
-    self.measuredCount = Array(repeating: 0, count: n + 1)
   }
 
   func matchesSignature(
@@ -154,6 +162,8 @@ struct MeasuredExtentIndex {
       && self.midID == midID
       && self.lastID == lastID
   }
+
+  func itemID(at index: Int) -> AnyHashable? { idByIndex[index] }
 
   func index(for itemID: AnyHashable) -> Int? {
     indexByID[itemID]
@@ -199,9 +209,10 @@ struct MeasuredExtentIndex {
     measuredValues[index] = height
     var i = index + 1
     while i <= count {
-      measuredSum[i] += deltaSum
-      measuredCount[i] += deltaCount
-      i += i & -i
+      blocks[i, default: Block()].add(sum: deltaSum, count: deltaCount)
+      let step = i & -i
+      if step > count - i { break }
+      i += step
     }
   }
 
@@ -213,8 +224,10 @@ struct MeasuredExtentIndex {
     var sum = 0.0
     var measured = 0
     while i > 0 {
-      sum += measuredSum[i]
-      measured += measuredCount[i]
+      if let block = blocks[i] {
+        sum += block.sum
+        measured += block.measured
+      }
       i &= i - 1
     }
     let unmeasured = clamped - measured
@@ -236,20 +249,19 @@ struct MeasuredExtentIndex {
   func firstIndex(endingAtOrAfter offset: Double, average: Double) -> Int {
     guard count > 0 else { return 0 }
     if offset <= 0 { return 0 }
-    // Find largest `pos` where `prefixAdvance(pos) <= offset`.
+    // An exact boundary belongs to the previous row when spacing is zero.
     var pos = 0
     var rest = offset
-    var step = 1
-    while (step << 1) <= count { step <<= 1 }
+    var step = 1 << (Int.bitWidth - 1 - count.leadingZeroBitCount)
     while step > 0 {
       let next = pos + step
       if next <= count {
-        let blockMeasured = measuredCount[next]
+        let block = blocks[next] ?? Block()
         let blockAdvance =
-          measuredSum[next]
-          + Double(step - blockMeasured) * average
+          block.sum
+          + Double(step - block.measured) * average
           + Double(step) * spacing
-        if blockAdvance <= rest {
+        if blockAdvance < rest {
           pos = next
           rest -= blockAdvance
         }
@@ -272,15 +284,14 @@ struct MeasuredExtentIndex {
     if maxOffset < 0 { return 0 }
     var pos = 0
     var rest = maxOffset
-    var step = 1
-    while (step << 1) <= count { step <<= 1 }
+    var step = 1 << (Int.bitWidth - 1 - count.leadingZeroBitCount)
     while step > 0 {
       let next = pos + step
       if next <= count {
-        let blockMeasured = measuredCount[next]
+        let block = blocks[next] ?? Block()
         let blockAdvance =
-          measuredSum[next]
-          + Double(step - blockMeasured) * average
+          block.sum
+          + Double(step - block.measured) * average
           + Double(step) * spacing
         if blockAdvance <= rest {
           pos = next

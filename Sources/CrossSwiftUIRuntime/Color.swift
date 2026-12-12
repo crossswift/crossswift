@@ -56,6 +56,7 @@ public struct Color: Hashable, Sendable {
   public var blue: Double
   public var opacity: Double
   private var dynamicProvider: DynamicColorProvider?
+  var isDynamic: Bool { dynamicProvider != nil }
   private var dynamicOpacityScale: Double = 1
 
   public init(red: Double, green: Double, blue: Double, opacity: Double = 1) {

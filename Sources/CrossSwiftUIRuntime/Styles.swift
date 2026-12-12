@@ -439,8 +439,10 @@ extension View {
   }
   public func focused(_ binding: FocusState<Bool>.Binding) -> some View {
     TransformView(content: self) {
-      $0.focusAction = binding.set
-      $0.props.focusRequested = binding.get()
+      $0.applyInputModifier { editor in
+        editor.focusAction = binding.set
+        editor.props.focusRequested = binding.get()
+      }
     }
   }
 }

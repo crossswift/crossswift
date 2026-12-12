@@ -175,12 +175,15 @@ public struct TextField: View, _PrimitiveView {
     p.placeholder = title
     p.multiline = axis == .vertical
     p.secure = secure
-    p.plainTextField = env.plainTextFieldStyle
+    p.plainTextField = env.plainTextFieldStyle || env.drawsDesktopControls
     p.font = env.font
     p.controlSize = env.controlSize
     p.fillWidth = true
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
+    if env.drawsDesktopControls && !env.plainTextFieldStyle {
+      e = _render(DesktopFieldBorder(editor: e), path: path)
+    }
     if env.inGroupedForm && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
       var labelProps = NodeProps()
       labelProps.text = title
@@ -200,6 +203,42 @@ public struct TextField: View, _PrimitiveView {
     return e
   }
 }
+
+/// Keep the native editor mounted while the surrounding focus ring changes.
+private struct DesktopFieldBorder: View, _PrimitiveView {
+  typealias Body = Never
+  let editor: Element
+  @State var focused = false
+
+  var body: Never { fatalError() }
+  func _makeElement(path: ViewPath) -> Element {
+    let env = EnvironmentValues.current
+    let x: Double
+    let y: Double
+    switch env.controlSize {
+    case .mini: (x, y) = (4, 2)
+    case .small: (x, y) = (5, 2)
+    case .regular: (x, y) = (6, 3)
+    case .large, .extraLarge: (x, y) = (9, 5)
+    }
+    var chrome = NodeProps()
+    chrome.fillWidth = true
+    chrome.padding = EdgeInsets(top: y, leading: x, bottom: y, trailing: x)
+    chrome.cornerRadius = x
+    chrome.background = Color { scheme in
+      let level = scheme == .dark ? 0.16 : 1.0
+      return (level, level, level, 1)
+    }
+    let active = focused && env.isEnabled
+    chrome.borderWidth = active ? 2 : 1
+    chrome.borderColor = active ? env.tint.opacity(0.85) : Color.primary.opacity(0.2)
+    var border = Element(kind: .padding, props: chrome, children: [editor])
+    // Native focus events bubble from the editor to its retained ancestors.
+    border.focusAction = { focused = $0 }
+    return border
+  }
+}
+
 public struct SecureField: View {
   let title: String
   let text: Binding<String>
@@ -251,6 +290,36 @@ extension EnvironmentValues {
   }
 }
 
+extension Element {
+  /// Focus requests and submit handlers belong to the native editor even
+  /// when it is inside a decorative border or the labeled row of a Form.
+  mutating func applyInputModifier(_ update: (inout Element) -> Void) {
+    if !EnvironmentValues.current.drawsDesktopControls || !updateEditor(update) {
+      update(&self)
+    }
+  }
+
+  private mutating func updateEditor(_ update: (inout Element) -> Void) -> Bool {
+    let index: Int
+    switch kind {
+    case .textField:
+      update(&self)
+      markExternallyTransformedIfEvaluated()
+      return true
+    case .frame, .padding, .layer:
+      index = 0
+    case .container(.horizontal) where children.count == 3 && children[0].kind == .text
+      && children[1].kind == .spacer:
+      index = 2
+    default:
+      return false
+    }
+    guard children.indices.contains(index), children[index].updateEditor(update) else { return false }
+    markExternallyTransformedIfEvaluated()
+    return true
+  }
+}
+
 enum _GesturePriority {
   case standard
   case simultaneous
@@ -262,7 +331,9 @@ extension View {
     environment(\.plainTextFieldStyle, style is PlainTextFieldStyle)
   }
   public func onSubmit(_ action: @escaping () -> Void) -> some View {
-    TransformView(content: self) { $0.submitAction = action }
+    TransformView(content: self) { element in
+      element.applyInputModifier { $0.submitAction = action }
+    }
   }
 
   func _attachGesture<G: Gesture>(
@@ -409,8 +480,10 @@ extension View {
   {
     TransformView(content: self) {
       guard let value else { return }
-      $0.focusAction = { binding.set($0 ? value : nil) }
-      $0.props.focusRequested = binding.get() == value
+      $0.applyInputModifier { editor in
+        editor.focusAction = { binding.set($0 ? value : nil) }
+        editor.props.focusRequested = binding.get() == value
+      }
     }
   }
 }

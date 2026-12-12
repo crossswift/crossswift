@@ -43,6 +43,7 @@ public final class SnapshotDeltaTracker<Key: Hashable, Payload: Equatable> {
   private var previousPayloads: [Key: Payload] = [:]
   private var previousChildOrders: [Key: [Key]] = [:]
   private var previousRootOrder: [Key] = []
+  private var previousKeys: [Key] = []
   private var hasBaseline = false
 
   public init(fullRebuildRatio: Double = 0.7) {
@@ -57,7 +58,27 @@ public final class SnapshotDeltaTracker<Key: Hashable, Payload: Equatable> {
     previousPayloads.removeAll(keepingCapacity: true)
     previousChildOrders.removeAll(keepingCapacity: true)
     previousRootOrder.removeAll(keepingCapacity: true)
+    previousKeys.removeAll(keepingCapacity: true)
     hasBaseline = false
+  }
+
+  // Only valid while the retained tree has the same topology. The caller
+  // falls back to a full traversal on churn, before any baseline is mutated.
+  func diffPayloads(_ candidates: [(key: Key, payload: Payload)]) -> SnapshotDeltaResult<Key, Payload>? {
+    guard hasBaseline else { return nil }
+    var changed: [(key: Key, payload: Payload)] = []
+    for candidate in candidates {
+      guard let old = previousPayloads[candidate.key] else { return nil }
+      if old != candidate.payload { changed.append(candidate) }
+    }
+    if previousPayloads.count >= 8 && !changed.isEmpty
+      && Double(changed.count) / Double(previousPayloads.count) >= fullRebuildRatio {
+      return nil
+    }
+    for item in changed { previousPayloads[item.key] = item.payload }
+    return SnapshotDeltaResult(
+      mode: changed.isEmpty ? .noop : .delta, rootOrder: previousRootOrder,
+      rootOrderChanged: false, upserts: changed, childOrders: [], removes: [])
   }
 
   public func diff(
@@ -65,6 +86,35 @@ public final class SnapshotDeltaTracker<Key: Hashable, Payload: Equatable> {
     items: [SnapshotTreeItem<Key, Payload>],
     forceFull: Bool = false
   ) -> SnapshotDeltaResult<Key, Payload> {
+    // Stable preorder proves membership, including the absence of removals.
+    // Update only changed entries instead of rehashing every key into new tables.
+    if hasBaseline && !forceFull && previousKeys.count == items.count
+      && previousPayloads.count == items.count
+      && items.indices.allSatisfy({ previousKeys[$0] == items[$0].key })
+    {
+      var upserts: [(key: Key, payload: Payload)] = []
+      var orders: [(key: Key, children: [Key])] = []
+      for item in items {
+        if previousPayloads[item.key] != item.payload {
+          upserts.append((item.key, item.payload))
+        }
+        if (previousChildOrders[item.key] ?? []) != item.childKeys {
+          orders.append((item.key, item.childKeys))
+        }
+      }
+      let rootsChanged = previousRootOrder != rootOrder
+      let noop = !rootsChanged && upserts.isEmpty && orders.isEmpty
+      if noop || items.count < 8 || Double(upserts.count) / Double(items.count) < fullRebuildRatio {
+        for item in upserts { previousPayloads[item.key] = item.payload }
+        for item in orders { previousChildOrders[item.key] = item.children.isEmpty ? nil : item.children }
+        previousRootOrder = rootOrder
+        return SnapshotDeltaResult(
+          mode: noop ? .noop : .delta, rootOrder: rootOrder, rootOrderChanged: rootsChanged,
+          upserts: upserts, childOrders: orders, removes: [])
+      }
+      return diff(rootOrder: rootOrder, items: items, forceFull: true)
+    }
+    previousKeys = items.map(\.key)
     var nextPayloads: [Key: Payload] = [:]
     nextPayloads.reserveCapacity(items.count)
     var nextChildOrders: [Key: [Key]] = [:]

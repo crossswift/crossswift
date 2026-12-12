@@ -56,6 +56,14 @@ public macro Previewable() =
   #externalMacro(module: "CrossSwiftUIRuntimeMacros", type: "PreviewableMacro")
 public enum ColorScheme: Sendable { case light, dark }
 public struct EnvironmentValues {
+  /// The Windows/Linux host composes macOS-style controls from layout primitives.
+  /// Preserve native editing, scrolling and row recycling independently of appearance.
+  package private(set) var drawsDesktopControls = false
+
+  package mutating func configureDesktopControls() {
+    drawsDesktopControls = true
+  }
+
   var objects: [ObjectIdentifier: AnyObject] = [:]
   private var values: [ObjectIdentifier: Any] = [:]
   public var foregroundColor: Color?
@@ -102,7 +110,8 @@ public struct EnvironmentValues {
   /// Returns true when every entry in `self` matches `other` so an `Equatable`
   /// view can soundly skip re-evaluation when its inputs and environment match.
   func isEquivalent(to other: EnvironmentValues) -> Bool {
-    guard foregroundColor == other.foregroundColor,
+    guard drawsDesktopControls == other.drawsDesktopControls,
+      foregroundColor == other.foregroundColor,
       isEnabled == other.isEnabled,
       layoutDirection == other.layoutDirection,
       colorScheme == other.colorScheme,

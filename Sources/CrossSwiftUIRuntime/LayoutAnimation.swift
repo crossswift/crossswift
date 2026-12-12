@@ -124,6 +124,7 @@ final class LayoutAnimator {
   private var visitedInsertions = Set<TransitionKey>()
   private var visitedRemovals = Set<TransitionKey>()
   private var passes = 0
+  private var needsTargetPrune = false
 
   var hasActiveMotions: Bool {
     !motions.isEmpty || !colorMotions.isEmpty || !activeInsertions.isEmpty || !activeRemovals.isEmpty
@@ -145,6 +146,7 @@ final class LayoutAnimator {
     visitedInsertions.removeAll()
     visitedRemovals.removeAll()
     passes = 0
+    needsTargetPrune = false
   }
 
   /// Color targets are resolved during the regular state update. Between
@@ -198,7 +200,7 @@ final class LayoutAnimator {
     geometryScopes.removeAll(keepingCapacity: true)
   }
 
-  func finishPass(mounted: Element?) {
+  func finishPass(mounted: Element?, structureChanged: Bool) {
     if !motions.isEmpty {
       motions = motions.filter { visitedMotions.contains($0.key) && !$0.value.isEmpty }
     }
@@ -212,9 +214,15 @@ final class LayoutAnimator {
       activeRemovals = activeRemovals.filter { visitedRemovals.contains($0.key) }
     }
     guard let mounted else { return }
-    seedMissingTargets(mounted)
+    // apply() updates existing targets. Only newly mounted identities can
+    // need seeding, and only a structural change can leave stale targets.
+    if structureChanged || targets.isEmpty {
+      seedMissingTargets(mounted)
+      needsTargetPrune = true
+    }
     passes += 1
-    if passes % 16 == 0 && !hasActiveMotions {
+    if needsTargetPrune && passes % 16 == 0 && !hasActiveMotions {
+      needsTargetPrune = false
       var live = Set<NodeID>()
       collectIDs(mounted, into: &live)
       targets = targets.filter { live.contains($0.key) }
@@ -254,6 +262,9 @@ final class LayoutAnimator {
       element.props.animation = nil
       element.props.animationDisabled = true
       element.props.animationPass = renderPass
+      // The pass stamp changes after environment resolution. This element
+      // no longer guarantees a zero animation pass.
+      element.staticTextInput = false
       element.hasScopedAnimation = false
       effectiveAnimation = nil
     } else if element.props.animationPass == renderPass {
@@ -264,9 +275,13 @@ final class LayoutAnimator {
         effectiveAnimation = element.props.animation ?? inheritedAnimation
       }
     } else {
-      element.props.animation = nil
-      element.props.animationDisabled = false
-      element.props.animationPass = 0
+      // A reused node normally has no animation metadata. Keep its property
+      // box shared instead of detaching it to clear already empty fields.
+      if element.props.animation != nil || element.props.animationDisabled || element.props.animationPass != 0 {
+        element.props.animation = nil
+        element.props.animationDisabled = false
+        element.props.animationPass = 0
+      }
       element.hasScopedAnimation = false
       effectiveAnimation = inheritedAnimation
     }
@@ -289,8 +304,16 @@ final class LayoutAnimator {
         element.hasScopedAnimation = false
         return
       }
-      element.hasLayoutAnimation = interpolateNode(
-        id: id, props: &element.props, animation: effectiveAnimation, now: now)
+      // Without a transaction or active motions, only the target snapshot
+      // changes. Avoid detaching the property box to interpolate every
+      // scalar and color back to its incoming value.
+      if effectiveAnimation == nil && motions[id] == nil && colorMotions[id] == nil {
+        targets[id] = TargetSizing(element.props)
+        element.hasLayoutAnimation = false
+      } else {
+        element.hasLayoutAnimation = interpolateNode(
+          id: id, props: &element.props, animation: effectiveAnimation, now: now)
+      }
       if element.kind == .geometry {
         element.id = id
         geometryScopes[id] = GeometryScope(
@@ -317,11 +340,26 @@ final class LayoutAnimator {
           return !removalGhostIDs.contains(eid)
         }
       }
+      // Determine the interval of children which may need an animation
+      // pass while checking alignment. A run of unchanged text on either
+      // side then needs no second scan.
+      let idle = !transactionDisabled && effectiveAnimation == nil && !hasActiveMotions
+      var first = oldChildren.count
+      var end = 0
       let aligned =
         oldChildren.count == element.children.count
         && !activeInsertions.keys.contains { $0.parentID == parentID }
         && !activeRemovals.keys.contains { $0.parentID == parentID }
         && oldChildren.indices.allSatisfy { idx in
+          // Reused children already carry the matched mounted identity.
+          let reused = element.children[idx].reusesLayout && oldChildren[idx].id.rawValue != 0
+            && element.children[idx].id == oldChildren[idx].id
+          if idle, reused, renderPass != 0, element.children[idx].staticTextInput,
+            !oldChildren[idx].hasScopedAnimation, !oldChildren[idx].hasLayoutAnimation
+          { return true }
+          if first > idx { first = idx }
+          end = idx + 1
+          if reused { return true }
           let oldChild = oldChildren[idx]
           let newChild = element.children[idx]
           let expected: ElementKey =
@@ -329,7 +367,19 @@ final class LayoutAnimator {
           return oldChild.key == expected && oldChild.kind == newChild.kind
         }
       if aligned {
-        for index in element.children.indices {
+        guard first < end else { return }
+        for index in first..<end {
+          if idle, element.children[index].reusesLayout,
+            element.children[index].id == oldChildren[index].id,
+            oldChildren[index].id.rawValue != 0,
+            !oldChildren[index].hasLayoutAnimation, !oldChildren[index].hasScopedAnimation,
+            // Clean text inputs have no animation stamp. Avoid reading
+            // their separate property boxes on each idle pass.
+            (renderPass != 0 && element.children[index].staticTextInput)
+              || element.children[index].props.animationPass != renderPass
+          {
+            continue
+          }
           apply(
             to: &element.children[index],
             previous: oldChildren[index],

@@ -1,3 +1,4 @@
+import Dispatch
 import Foundation
 import XCTest
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
@@ -30,6 +31,8 @@ final class PerformanceBenchmarks: XCTestCase {
     XCTAssertEqual(snap.evaluate.mean, 6.0, accuracy: 1e-6)
     XCTAssertEqual(snap.evaluate.p50, 6.0, accuracy: 1e-6)
     XCTAssertEqual(snap.evaluate.p95, 8.0, accuracy: 1e-6)
+    XCTAssertEqual(snap.evaluate.p99, 8.0)
+    XCTAssertEqual(PerfStat.from((1...100).map(Double.init)).p99, 99.0)
     XCTAssertEqual(snap.evaluate.max, 8.0, accuracy: 1e-6)
     XCTAssertEqual(snap.layout.max, 16.0, accuracy: 1e-6)
     XCTAssertEqual(snap.totalCommands, 3 + 4 + 5 + 6 + 7 + 8)
@@ -98,8 +101,11 @@ final class PerformanceBenchmarks: XCTestCase {
 
     let afterMountMeasures = measureCalls
     let tickButton = try XCTUnwrap(findNode(in: renderer.tree!, text: "Tick"))
-    for _ in 0..<80 {
+    var durations = [Double]()
+    for tick in 0..<80 {
+      let start = DispatchTime.now().uptimeNanoseconds
       renderer.performTap(tickButton.id)
+      if tick >= 4 { durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
     }
     let updateMeasures = measureCalls - afterMountMeasures
     let snap = monitor.snapshot()
@@ -112,6 +118,10 @@ final class PerformanceBenchmarks: XCTestCase {
       )
     )
     XCTAssertEqual(snap.sampleCount, 76)
+    if ProcessInfo.processInfo.environment["CROSSSWIFT_PERF"] == "1" {
+      reportPerformance("text.local.150", samples: durations, counters: [
+        "textMeasures": updateMeasures, "mountMeasures": afterMountMeasures, "commands": snap.totalCommands])
+    }
   }
 
   private struct ColorFlashView: View {
@@ -150,8 +160,11 @@ final class PerformanceBenchmarks: XCTestCase {
 
     let afterMountMeasures = measureCalls
     let flashButton = try XCTUnwrap(findNode(in: renderer.tree!, text: "Flash"))
-    for _ in 0..<40 {
+    var durations = [Double]()
+    for tick in 0..<40 {
+      let start = DispatchTime.now().uptimeNanoseconds
       renderer.performTap(flashButton.id)
+      if tick >= 2 { durations.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1e6) }
     }
     let updateMeasures = measureCalls - afterMountMeasures
     let snap = monitor.snapshot()
@@ -162,7 +175,12 @@ final class PerformanceBenchmarks: XCTestCase {
         snap.total.p50, snap.layout.p50, updateMeasures, afterMountMeasures
       )
     )
+    XCTAssertEqual(updateMeasures, 0, "Paint-only updates must reuse text metrics")
     XCTAssertEqual(snap.sampleCount, 38)
+    if ProcessInfo.processInfo.environment["CROSSSWIFT_PERF"] == "1" {
+      reportPerformance("text.paint.100", samples: durations, counters: [
+        "textMeasures": updateMeasures, "mountMeasures": afterMountMeasures, "commands": snap.totalCommands])
+    }
   }
 
   private struct HeterogeneousLazyList: View {

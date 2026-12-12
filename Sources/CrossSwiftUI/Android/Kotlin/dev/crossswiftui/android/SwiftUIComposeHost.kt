@@ -114,7 +114,7 @@ class SwiftUIComposeHost(
 ) : AutoCloseable {
     private var controls by mutableStateOf(emptyList<Control>())
     private val nodeCache = HashMap<String, Control>()
-    private val childOrderCache = HashMap<String, List<String>>()
+    private val childOrderCache = ControlChildOrders()
     private val assembledCache = HashMap<String, Control>()
     private var rootOrder: List<String> = emptyList()
     var uiStyle by mutableStateOf(initialStyle)
@@ -1258,25 +1258,6 @@ class SwiftUIComposeHost(
         return out
     }
 
-    private fun invalidateAncestors(dirtyKeys: MutableSet<String>) {
-        if (dirtyKeys.isEmpty() || childOrderCache.isEmpty()) return
-        var grew = true
-        while (grew) {
-            grew = false
-            for ((parentKey, childKeys) in childOrderCache) {
-                if (dirtyKeys.contains(parentKey)) continue
-                for (childKey in childKeys) {
-                    if (dirtyKeys.contains(childKey)) {
-                        dirtyKeys.add(parentKey)
-                        assembledCache.remove(parentKey)
-                        grew = true
-                        break
-                    }
-                }
-            }
-        }
-    }
-
     private fun update(snapshot: String?) {
         if (snapshot.isNullOrEmpty()) return
         val trimmed = snapshot.trimStart()
@@ -1355,7 +1336,7 @@ class SwiftUIComposeHost(
                             dirtyKeys.add(key)
                         }
                     }
-                    invalidateAncestors(dirtyKeys)
+                    childOrderCache.invalidateAncestors(dirtyKeys, assembledCache)
                     env.optJSONArray("order")?.let { rootOrder = parseStringList(it) }
                     controls = assembleList(rootOrder)
                     refreshRootBackground()
@@ -1654,4 +1635,60 @@ class SwiftUIComposeHost(
     private external fun nativeSurfaceFrame(handle: Long, token: Int): Int
     private external fun nativeSubmit(handle: Long, id: Long): String?
     private external fun nativeDestroy(handle: Long)
+}
+
+/** Child order and its reverse edges have the same lifetime as the host snapshot. */
+internal class ControlChildOrders {
+    private val children = HashMap<String, List<String>>()
+    private val parent = HashMap<String, String>()
+    // Shared keys are unusual. Avoid allocating a set for every single-owner child.
+    private val otherParents = HashMap<String, MutableSet<String>>()
+
+    operator fun get(key: String): List<String>? = children[key]
+
+    operator fun set(key: String, order: List<String>) {
+        if (children[key] == order) return
+        remove(key)
+        if (order.isEmpty()) return
+        children[key] = order
+        for (child in order) {
+            val current = parent[child]
+            if (current == null) parent[child] = key
+            else if (current != key) otherParents.getOrPut(child) { HashSet() }.add(key)
+        }
+    }
+
+    fun remove(key: String) {
+        // Only remove outgoing edges. Incoming edges must still invalidate
+        // cached parents if a child is removed without an explicit order change.
+        for (child in children.remove(key) ?: return) {
+            if (parent[child] == key) parent.remove(child)
+            otherParents[child]?.let {
+                it.remove(key)
+                if (it.isEmpty()) otherParents.remove(child)
+            }
+        }
+    }
+
+    fun invalidateAncestors(dirtyKeys: MutableSet<String>, assembled: MutableMap<String, *>) {
+        if (dirtyKeys.isEmpty() || children.isEmpty()) return
+        val pending = ArrayDeque(dirtyKeys)
+        fun visit(key: String) {
+            if (dirtyKeys.add(key)) {
+                assembled.remove(key)
+                pending.addLast(key)
+            }
+        }
+        while (pending.isNotEmpty()) {
+            val child = pending.removeFirst()
+            parent[child]?.let { visit(it) }
+            otherParents[child]?.forEach { visit(it) }
+        }
+    }
+
+    fun clear() {
+        children.clear()
+        parent.clear()
+        otherParents.clear()
+    }
 }

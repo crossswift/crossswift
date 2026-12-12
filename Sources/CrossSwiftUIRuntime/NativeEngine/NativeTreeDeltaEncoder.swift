@@ -127,6 +127,7 @@ public struct NativeTreeDeltaBatch {
 /// session-generation resync per `specs/performance.md` §6.2).
 @MainActor
 public final class NativeTreeDeltaEncoder {
+  private weak var changes: NativeTreeSession.BridgeChanges?
   private let tracker: SnapshotDeltaTracker<NativeNodeID, NativeBridgeNodeSnapshot>
 
   /// Monotonically increasing session generation for desync detection and resync handshakes.
@@ -146,12 +147,14 @@ public final class NativeTreeDeltaEncoder {
   public func bumpSessionGeneration() -> UInt64 {
     sessionGeneration &+= 1
     if sessionGeneration == 0 { sessionGeneration = 1 }
+    changes = nil
     tracker.reset()
     return sessionGeneration
   }
 
   /// Clears the diff baseline without changing `sessionGeneration`.
   public func reset() {
+    changes = nil
     tracker.reset()
   }
 
@@ -164,13 +167,31 @@ public final class NativeTreeDeltaEncoder {
     acknowledgedGeneration: UInt64? = nil,
     forceFull: Bool = false
   ) -> NativeTreeDeltaBatch {
-    let snapshot = session.collectSnapshotTree()
     let needsResync = forceFull || (acknowledgedGeneration != nil && acknowledgedGeneration != sessionGeneration)
-    let diff = tracker.diff(
-      rootOrder: snapshot.rootOrder,
-      items: snapshot.items,
-      forceFull: needsResync
-    )
+    if !needsResync, let changes, changes === session.bridgeChanges {
+      // Keep the previous depth-first order even after multiple unencoded
+      // commits. Virtual slots are not part of the exported snapshot.
+      var candidates: [(key: NativeNodeID, payload: NativeBridgeNodeSnapshot)] = []
+      for id in changes.dirty where changes.positions[id] != nil {
+        if let node = session.node(for: id) { candidates.append((id, node.snapshot)) }
+      }
+      candidates.sort { changes.positions[$0.key]! < changes.positions[$1.key]! }
+      if let delta = tracker.diffPayloads(candidates) {
+        changes.dirty.removeAll(keepingCapacity: true)
+        return batch(delta)
+      }
+    }
+    let snapshot = session.collectSnapshotTree()
+    let journal = NativeTreeSession.BridgeChanges(snapshot.items)
+    session.bridgeChanges = journal
+    changes = journal
+    return batch(tracker.diff(
+      rootOrder: snapshot.rootOrder, items: snapshot.items, forceFull: needsResync))
+  }
+
+  private func batch(
+    _ diff: SnapshotDeltaResult<NativeNodeID, NativeBridgeNodeSnapshot>
+  ) -> NativeTreeDeltaBatch {
     return NativeTreeDeltaBatch(
       mode: diff.mode,
       sessionGeneration: sessionGeneration,

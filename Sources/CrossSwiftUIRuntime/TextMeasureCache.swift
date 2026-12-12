@@ -12,8 +12,9 @@ public final class TwoGenerationCache<Key: Hashable, Value> {
   private var previous: [Key: Value] = [:]
 
   public init(generationLimit: Int = 1024) {
+    // A renderer may never use a particular cache. Let its first generation
+    // grow on demand, reserving a full table only after a complete rotation.
     self.generationLimit = max(1, generationLimit)
-    self.current.reserveCapacity(self.generationLimit)
   }
 
   public var count: Int {

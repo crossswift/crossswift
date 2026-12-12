@@ -55,20 +55,19 @@ extension EnvironmentValues {
   }
 
   /// When true, `Picker` with `.menu` / `.automatic` style maps to a platform-native
-  /// picker control (`.picker`). When false (e.g. WinUI 3), it uses CrossSwift's
-  /// custom-styled SwiftUI menu trigger and popover menu instead of the OS default ComboBox.
+  /// picker control (`.picker`). Windows and Linux always compose the trigger
+  /// and popover menu and ignore writes to this capability.
   public var usesNativeMenuPicker: Bool {
-    get { self[UsesNativeMenuPickerKey.self] }
-    set { self[UsesNativeMenuPickerKey.self] = newValue }
+    get { !drawsDesktopControls && self[UsesNativeMenuPickerKey.self] }
+    set { if !drawsDesktopControls { self[UsesNativeMenuPickerKey.self] = newValue } }
   }
 
   /// When true, plain text `Button("Title")` without an explicit `.buttonStyle(...)`
-  /// emits a raw OS push button (`.button`, `isStyledButton == false`). When false
-  /// (e.g. WinUI 3), it routes through `DefaultButtonStyle()` (`BorderedButtonStyle`)
-  /// so default push buttons share CrossSwift's macOS-proportioned chrome and controlSize.
+  /// emits a raw OS push button (`.button`, `isStyledButton == false`). Windows
+  /// and Linux always use `DefaultButtonStyle()` and ignore writes to this capability.
   public var usesNativeDefaultButton: Bool {
-    get { self[UsesNativeDefaultButtonKey.self] }
-    set { self[UsesNativeDefaultButtonKey.self] = newValue }
+    get { !drawsDesktopControls && self[UsesNativeDefaultButtonKey.self] }
+    set { if !drawsDesktopControls { self[UsesNativeDefaultButtonKey.self] = newValue } }
   }
 
   /// When true, `.scrollContentBackground(.hidden)` requests suppressing default

@@ -1698,35 +1698,67 @@ final class NativeEngineTests: XCTestCase {
     }
   }
 
+  @MainActor
+  private final class CountingAsyncBackend: NativeNodeBackend {
+    let inner = FakeNativeBackend()
+    var requestRenderCalls = 0
+    var pending: (() -> Void)?
+    func flush() {
+      let next = pending
+      pending = nil
+      next?()
+    }
+    var onTap: ((NativeNodeID) -> Void)? { get { inner.onTap } set { inner.onTap = newValue } }
+    var onLinkTap: ((NativeNodeID, Int) -> Void)? { get { inner.onLinkTap } set { inner.onLinkTap = newValue } }
+    var onHover: ((NativeNodeID, Bool) -> Void)? { get { inner.onHover } set { inner.onHover = newValue } }
+    var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get { inner.onSecondaryTap } set { inner.onSecondaryTap = newValue } }
+    var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get { inner.onDrag } set { inner.onDrag = newValue } }
+    var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get { inner.onNodeSizeChanged } set { inner.onNodeSizeChanged = newValue } }
+    var onTextChanged: ((NativeNodeID, String) -> Void)? { get { inner.onTextChanged } set { inner.onTextChanged = newValue } }
+    var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get { inner.onBoolChanged } set { inner.onBoolChanged = newValue } }
+    var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get { inner.onDoubleChanged } set { inner.onDoubleChanged = newValue } }
+    var onIntChanged: ((NativeNodeID, Int) -> Void)? { get { inner.onIntChanged } set { inner.onIntChanged = newValue } }
+    var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get { inner.onScrollGeometryChanged } set { inner.onScrollGeometryChanged = newValue } }
+    var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get { inner.onBindVirtualRow } set { inner.onBindVirtualRow = newValue } }
+    var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onRecycleVirtualRow } set { inner.onRecycleVirtualRow = newValue } }
+    var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
+    var environment: EnvironmentValues { inner.environment }
+    func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
+    func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) { inner.batchSetFrames(updates) }
+    func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) { inner.setScrollContentSize(scrollID, size: size) }
+    func requestRender(_ render: @escaping () -> Void) -> Bool {
+      requestRenderCalls += 1
+      pending = render
+      return true
+    }
+  }
+
+  func testNativeRenderRequestsCoalesceUntilDelivery() {
+    MainActor.assumeIsolated {
+      let backend = CountingAsyncBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(Text("Initial")))
+      renderer.mount()
+      defer { renderer.unmount() }
+      for _ in 0..<10_000 { renderer.setNeedsRender() }
+      renderer.setRoot(AnyView(Text("Latest")))
+      XCTAssertEqual(backend.requestRenderCalls, 1)
+      XCTAssertTrue(backend.inner.liveNodes.values.contains { $0.props.text == "Initial" })
+      backend.flush()
+      XCTAssertTrue(backend.inner.liveNodes.values.contains { $0.props.text == "Latest" })
+      renderer.setNeedsRender()
+      XCTAssertEqual(backend.requestRenderCalls, 2)
+      renderer.unmount()
+      backend.flush()
+      XCTAssertTrue(backend.inner.liveNodes.isEmpty)
+      renderer.mount()
+      renderer.setNeedsRender()
+      XCTAssertEqual(backend.requestRenderCalls, 3)
+      backend.flush()
+    }
+  }
+
   func testSidebarSelectionActivatesOnPressFlushesSynchronouslyAndMountsBottomUp() {
     MainActor.assumeIsolated {
-      final class CountingAsyncBackend: NativeNodeBackend {
-        let inner = FakeNativeBackend()
-        var requestRenderCalls = 0
-        var onTap: ((NativeNodeID) -> Void)? { get { inner.onTap } set { inner.onTap = newValue } }
-        var onLinkTap: ((NativeNodeID, Int) -> Void)? { get { inner.onLinkTap } set { inner.onLinkTap = newValue } }
-        var onHover: ((NativeNodeID, Bool) -> Void)? { get { inner.onHover } set { inner.onHover = newValue } }
-        var onSecondaryTap: ((NativeNodeID, Point) -> Void)? { get { inner.onSecondaryTap } set { inner.onSecondaryTap = newValue } }
-        var onDrag: ((NativeNodeID, Int, Point, Point) -> Void)? { get { inner.onDrag } set { inner.onDrag = newValue } }
-        var onNodeSizeChanged: ((NativeNodeID, Size) -> Void)? { get { inner.onNodeSizeChanged } set { inner.onNodeSizeChanged = newValue } }
-        var onTextChanged: ((NativeNodeID, String) -> Void)? { get { inner.onTextChanged } set { inner.onTextChanged = newValue } }
-        var onBoolChanged: ((NativeNodeID, Bool) -> Void)? { get { inner.onBoolChanged } set { inner.onBoolChanged = newValue } }
-        var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get { inner.onDoubleChanged } set { inner.onDoubleChanged = newValue } }
-        var onIntChanged: ((NativeNodeID, Int) -> Void)? { get { inner.onIntChanged } set { inner.onIntChanged = newValue } }
-        var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get { inner.onScrollGeometryChanged } set { inner.onScrollGeometryChanged = newValue } }
-        var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get { inner.onBindVirtualRow } set { inner.onBindVirtualRow = newValue } }
-        var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onRecycleVirtualRow } set { inner.onRecycleVirtualRow = newValue } }
-        var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)? { get { inner.onTeardownVirtualRow } set { inner.onTeardownVirtualRow = newValue } }
-        var environment: EnvironmentValues { inner.environment }
-        func apply(_ mutations: [NativeMutation]) { inner.apply(mutations) }
-        func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) { inner.batchSetFrames(updates) }
-        func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) { inner.setScrollContentSize(scrollID, size: size) }
-        func requestRender(_ render: @escaping () -> Void) -> Bool {
-          requestRenderCalls += 1
-          return true // simulates deferred frame timer
-        }
-      }
-
       struct EquatableSidebarRow: View, Equatable {
         let title: String
         var body: some View {

@@ -353,7 +353,11 @@ public enum NativeMutation: Equatable {
 /// Performance diagnostics for the most recent retained render or slot bind.
 public struct NativeRenderStats: Equatable, Sendable {
   public var evaluateMs: Double = 0
+  /// Aggregate from normalization through coalescing, including layout.
   public var coalesceMs: Double = 0
+  /// Time inside the layout engine (a subset of coalesceMs).
+  public var layoutMs: Double = 0
+  public var visitedCount: Int = 0
   public var reconcileMs: Double = 0
   public var commitMs: Double = 0
   public var mutationsCount: Int = 0
@@ -416,13 +420,17 @@ public protocol NativeNodeBackend: AnyObject {
   func endCommit()
 }
 
-extension NativeNodeBackend {
-  public var environment: EnvironmentValues {
+extension EnvironmentValues {
+  fileprivate static var nativeDefaults: EnvironmentValues {
     var env = EnvironmentValues()
     env.usesNativeVirtualization = true
     env.usesNativeScroll = true
     return env
   }
+}
+
+extension NativeNodeBackend {
+  public var environment: EnvironmentValues { .nativeDefaults }
   public var onDoubleTap: ((NativeNodeID) -> Void)? {
     get { nil }
     set {}
@@ -478,6 +486,7 @@ extension NativeNodeBackend {
 /// Headless retained-native backend for deterministic tests on all platforms.
 @MainActor
 public final class FakeNativeBackend: NativeNodeBackend {
+  public internal(set) var environment: EnvironmentValues = .nativeDefaults
   public private(set) var batches: [[NativeMutation]] = []
   public private(set) var allMutations: [NativeMutation] = []
   public private(set) var liveNodes: [NativeNodeID: (kind: NativeNodeKind, props: NativeNodeProps)] = [:]

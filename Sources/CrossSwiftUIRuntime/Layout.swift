@@ -62,29 +62,38 @@ public struct LayoutEngine {
     }
     struct Identity {
       let kind: ElementKind
-      let props: NodeProps
+      let input: Element.PropertySnapshot
+      var props: NodeProps {
+        _read { yield input.value }
+      }
       let children: [Int]
       let id: Int
       let revision: Int
       let virtualListRevision: UInt64
     }
-    struct LeafRecord {
+    /// A live layout identity can see indefinitely many distinct proposals
+    /// during an interactive resize. Only retain the most recent eight misses.
+    struct Measurements {
       var entries: [(ProposedViewSize, Size)] = []
-      var overflowed = false
+      var nextReplacement: Int?
 
-      mutating func record(_ proposal: ProposedViewSize, size: Size) {
-        guard !overflowed else { return }
-        for (existing, _) in entries {
+      func size(for proposal: ProposedViewSize) -> Size? {
+        for (existing, size) in entries {
           if existing.width == proposal.width && existing.height == proposal.height {
-            return
+            return size
           }
         }
-        if entries.count >= 8 {
-          entries.removeAll(keepingCapacity: false)
-          overflowed = true
-          return
+        return nil
+      }
+
+      mutating func record(_ proposal: ProposedViewSize, size: Size) {
+        if entries.count < 8 {
+          entries.append((proposal, size))
+        } else {
+          let slot = nextReplacement ?? 0
+          entries[slot] = (proposal, size)
+          nextReplacement = (slot + 1) % entries.count
         }
-        entries.append((proposal, size))
       }
     }
     struct VirtualListMeasureKey: Hashable {
@@ -95,8 +104,7 @@ public struct LayoutEngine {
     }
     var nextID = 1
     var identities: [Int: Identity] = [:]
-    var measurements: [Pass.Key: Size] = [:]
-    var leafMeasurements: [Int: LeafRecord] = [:]
+    var measurements: [Int: Measurements] = [:]
     var flexibility: [Int: Flexibility] = [:]
     var placements: [Int: Placement] = [:]
     var geometryContent: [Int: Element] = [:]
@@ -109,6 +117,9 @@ public struct LayoutEngine {
     let fallbackMeasurer: DeterministicLeafMeasurer
     var timings: [String: Double] = [:]
     var passes = 0
+    var lastSweptRoot = 0
+    var lastSweptNextID = 0
+    var sweepCount = 0
     init() {
       text = TwoGenerationCache<TextKey, TextLayout>(generationLimit: 2048)
       singleLineText = TwoGenerationCache<TextMetricKey, Size>(generationLimit: 2048)
@@ -126,9 +137,10 @@ public struct LayoutEngine {
       fallbackMeasurer = parent.fallbackMeasurer
     }
     func reset() {
+      lastSweptRoot = 0
+      lastSweptNextID = 0
       identities.removeAll()
       measurements.removeAll()
-      leafMeasurements.removeAll()
       flexibility.removeAll()
       placements.removeAll()
       geometryContent.removeAll()
@@ -143,7 +155,6 @@ public struct LayoutEngine {
   }
   private let cache: Cache
   private final class Pass {
-    let prunes: Bool
     let animator: LayoutAnimator?
     let evaluations: EvaluationGraph?
     let mountedGeometryChildren: [Int: Element]
@@ -152,7 +163,6 @@ public struct LayoutEngine {
     let viewportSize: Size
     var activeSafeAreaInsets: EdgeInsets
     init(
-      prunes: Bool,
       animator: LayoutAnimator? = nil,
       evaluations: EvaluationGraph? = nil,
       mountedGeometryChildren: [Int: Element] = [:],
@@ -161,7 +171,6 @@ public struct LayoutEngine {
       viewportSize: Size = .zero,
       safeAreaInsets: EdgeInsets = .zero
     ) {
-      self.prunes = prunes
       self.animator = animator
       self.evaluations = evaluations
       self.mountedGeometryChildren = mountedGeometryChildren
@@ -170,23 +179,57 @@ public struct LayoutEngine {
       self.viewportSize = viewportSize
       self.activeSafeAreaInsets = safeAreaInsets
     }
-    struct Key: Hashable {
-      let id: Int
-      let width: CGFloat?, height: CGFloat?
+    // IDs are allocated sequentially but never recycled. A bitmap centered on
+    // the first live ID handles dense subtrees without hashing. Sparse IDs use
+    // a set so capacity depends only on the tree, never the lifetime ID range.
+    struct LiveIDs {
+      private var base: Int?
+      private var bits: [UInt64] = []
+      private var sparse: Set<Int> = []
+
+      mutating func reserveCapacity(_ count: Int) {
+        // One byte per cached ID allows gaps between neighboring subtrees.
+        bits = Array(repeating: 0, count: count / 8 + 1)
+      }
+
+      mutating func insert(_ id: Int) {
+        let origin = base ?? (id &- (bits.count * 32))
+        base = origin
+        let offset = id &- origin
+        let word = offset >> 6
+        if bits.indices.contains(word) {
+          bits[word] |= 1 &<< offset
+        } else {
+          sparse.insert(id)
+        }
+      }
+
+      func contains(_ id: Int) -> Bool {
+        guard let base else { return false }
+        let offset = id &- base
+        let word = offset >> 6
+        if bits.indices.contains(word) { return bits[word] & (1 &<< offset) != 0 }
+        return sparse.contains(id)
+      }
     }
-    var liveViews = Set<Int>()
-    var liveMeasurements = Set<Int>()
+    var liveViews = LiveIDs()
+    var liveMeasurements = LiveIDs()
     var dirtyBoundaries = Set<Int>()
     var boundarySubtreeIDs = Set<Int>()
-    var textRefreshedLeaves = Set<Int>()
     var geometryMilliseconds = 0.0
     var activeScrollContentOrigin: CGPoint?
     var activeScrollViewport: Rect?
     var viewportFillingVirtualList: ObjectIdentifier?
     var viewportFillingChainIDs: [Int] = []
     var needsLazyViewportRefinement = false
+    var gridWidthChanges = 0
   }
   private var pass: Pass?
+
+  func gridWidthChanged() {
+    pass?.gridWidthChanges += 1
+    pass?.needsLazyViewportRefinement = true
+  }
   public var lastTimings: [String: Double] { cache.timings }
   public var metrics: TextMetrics {
     didSet {
@@ -240,6 +283,10 @@ public struct LayoutEngine {
   public func measureControl(_ request: ControlMeasureRequest) -> Size {
     measureControlCached(request, using: leafMeasurer ?? cache.fallbackMeasurer)
   }
+  var cacheSweepCount: Int { cache.sweepCount }
+  var proposalCount: Int {
+    cache.measurements.values.reduce(0) { $0 + $1.entries.count }
+  }
   package var textMeasureCacheCount: Int { cache.textMeasure.count }
   package var controlMeasureCacheCount: Int { cache.controlMeasure.count }
   public func measuredSize(of element: Element) -> Size { measure(element) }
@@ -255,7 +302,7 @@ public struct LayoutEngine {
     if element.kind == .presentation && element.children.count > 1 { return false }
     if let layout = element.layout, !element.children.isEmpty, !layout.translatesWithBounds {
       var engine = self
-      engine.pass = Pass(prunes: false)
+      engine.pass = Pass()
       let bounds = CGRect(
         x: element.frame.minX + dx, y: element.frame.minY + dy,
         width: element.frame.width, height: element.frame.height)
@@ -293,7 +340,6 @@ public struct LayoutEngine {
     // IDs are never recycled. Reclaim obsolete proposals and snapshots in
     // bounded batches instead of rebuilding three dictionaries on every tick.
     engine.pass = Pass(
-      prunes: cache.passes % 8 == 0,
       animator: animator,
       evaluations: evaluations,
       mountedGeometryChildren: mountedGeometryChildren,
@@ -309,20 +355,29 @@ public struct LayoutEngine {
     cache.timings["place"] = (Date.timeIntervalSinceReferenceDate - started) * 1000
     cache.timings["geometry"] = engine.pass?.geometryMilliseconds ?? 0
     started = Date.timeIntervalSinceReferenceDate
-    if engine.pass!.prunes {
+    // A static parent's layout identity depends on all child layout IDs.
+    // Geometry builders and fixed boundaries can replace descendants without
+    // changing that ID. Disable the shortcut until the next full sweep.
+    if root.hasDynamicLayout || !engine.pass!.dirtyBoundaries.isEmpty || evaluations == nil {
+      cache.lastSweptRoot = 0
+    }
+    if cache.passes % 8 == 0, let pass = engine.pass,
+      cache.lastSweptRoot != root.layoutID || cache.lastSweptNextID != cache.nextID
+    {
+      cache.sweepCount += 1
+      cache.lastSweptRoot = root.hasDynamicLayout || evaluations == nil ? 0 : root.layoutID
+      cache.lastSweptNextID = cache.nextID
+      pass.liveViews.reserveCapacity(cache.identities.count)
+      pass.liveMeasurements.reserveCapacity(cache.measurements.count)
+      engine.retainIdentities(root, in: pass)
       for key in cache.identities.keys.filter({ !engine.pass!.liveViews.contains($0) }) {
         cache.identities.removeValue(forKey: key)
       }
       for key in cache.geometryNormalized.keys.filter({ !engine.pass!.liveViews.contains($0) }) {
         cache.geometryNormalized.removeValue(forKey: key)
       }
-      for key in cache.measurements.keys.filter({ !engine.pass!.liveMeasurements.contains($0.id) })
-      {
+      for key in cache.measurements.keys.filter({ !engine.pass!.liveMeasurements.contains($0) }) {
         cache.measurements.removeValue(forKey: key)
-      }
-      for key in cache.leafMeasurements.keys.filter({ !engine.pass!.liveMeasurements.contains($0) })
-      {
-        cache.leafMeasurements.removeValue(forKey: key)
       }
       for key in cache.flexibility.keys.filter({ !engine.pass!.liveMeasurements.contains($0) }) {
         cache.flexibility.removeValue(forKey: key)
@@ -370,8 +425,9 @@ public struct LayoutEngine {
   private func leafMeasuresUnchanged(_ element: Element, previousID: Int) -> Bool {
     guard element.children.isEmpty,
       element.kind == .text || element.kind == .button,
-      let record = cache.leafMeasurements[previousID],
-      !record.overflowed,
+      let record = cache.measurements[previousID],
+      // An evicted proposal may still have influenced an ancestor's layout.
+      record.nextReplacement == nil,
       !record.entries.isEmpty
     else { return false }
     for (proposal, expected) in record.entries {
@@ -386,7 +442,6 @@ public struct LayoutEngine {
   private func identify(_ element: inout Element, previousGeometry: Element? = nil) -> Bool {
     guard let pass else { return false }
     if element.reusesLayout {
-      retainIdentities(element)
       return false
     }
     let previous = previousGeometry.flatMap { $0.kind == element.kind ? $0 : nil }
@@ -405,16 +460,20 @@ public struct LayoutEngine {
     var horizontalGuides = !element.horizontalGuides.isEmpty
     var childNeedsLocalPatch = false
     for i in element.children.indices {
-      let priorChild = previous.flatMap { i < $0.children.count ? $0.children[i] : nil }
-      if identify(&element.children[i], previousGeometry: priorChild) {
-        childNeedsLocalPatch = true
+      // Reused children already carry their aggregate layout flags and IDs.
+      // Avoid materializing a previous Element and opening a mutable array
+      // access for each unchanged sibling.
+      if !element.children[i].reusesLayout {
+        let priorChild = previous.flatMap { i < $0.children.count ? $0.children[i] : nil }
+        if identify(&element.children[i], previousGeometry: priorChild) {
+          childNeedsLocalPatch = true
+        }
       }
-      let child = element.children[i]
-      dynamic = dynamic || child.hasDynamicLayout
-      presentation = presentation || child.hasPresentation
-      preferences = preferences || child.hasPreferences
-      lazyCache = lazyCache || child.hasLazyCache
-      horizontalGuides = horizontalGuides || child.hasHorizontalGuides
+      dynamic = dynamic || element.children[i].hasDynamicLayout
+      presentation = presentation || element.children[i].hasPresentation
+      preferences = preferences || element.children[i].hasPreferences
+      lazyCache = lazyCache || element.children[i].hasLazyCache
+      horizontalGuides = horizontalGuides || element.children[i].hasHorizontalGuides
     }
     element.hasDynamicLayout = dynamic
     element.hasPresentation = presentation
@@ -436,7 +495,7 @@ public struct LayoutEngine {
       let childrenMatch =
         virtualSourceMatches
         && previous.children.count == element.children.count
-        && zip(previous.children, element.children).allSatisfy({ $0 == $1.layoutID })
+        && previous.children.indices.allSatisfy { previous.children[$0] == element.children[$0].layoutID }
       if childrenMatch && sameSizing(previous.props, element.props) {
         element.layoutID = previous.id
       } else if !opaqueLayout && !dynamic && childrenMatch
@@ -444,10 +503,9 @@ public struct LayoutEngine {
         && leafMeasuresUnchanged(element, previousID: previous.id)
       {
         element.layoutID = previous.id
-        pass.textRefreshedLeaves.insert(previous.id)
         needsLocalPatch = true
         cache.identities[element.evaluationID] = Cache.Identity(
-          kind: element.kind, props: element.props, children: previous.children,
+          kind: element.kind, input: Element.PropertySnapshot(element), children: previous.children,
           id: previous.id, revision: element.evaluationRevision,
           virtualListRevision: virtualRev)
       } else if !opaqueLayout && sameSizing(previous.props, element.props)
@@ -457,14 +515,14 @@ public struct LayoutEngine {
         pass.dirtyBoundaries.insert(previous.id)
         needsLocalPatch = true
         cache.identities[element.evaluationID] = Cache.Identity(
-          kind: element.kind, props: element.props, children: element.children.map(\.layoutID),
+          kind: element.kind, input: Element.PropertySnapshot(element), children: element.children.map(\.layoutID),
           id: previous.id, revision: element.evaluationRevision,
           virtualListRevision: virtualRev)
       } else {
         element.layoutID = cache.nextID
         cache.nextID += 1
         cache.identities[element.evaluationID] = Cache.Identity(
-          kind: element.kind, props: element.props, children: element.children.map(\.layoutID),
+          kind: element.kind, input: Element.PropertySnapshot(element), children: element.children.map(\.layoutID),
           id: element.layoutID, revision: element.evaluationRevision,
           virtualListRevision: virtualRev)
       }
@@ -476,7 +534,9 @@ public struct LayoutEngine {
         element.kind == .geometry
         || (virtualSourceMatches
           && previous.children.count == element.children.count
-          && zip(previous.children, element.children).allSatisfy { $0.layoutID == $1.layoutID })
+          && previous.children.indices.allSatisfy {
+            previous.children[$0].layoutID == element.children[$0].layoutID
+          })
       if childrenMatch && sameSizing(previous.props, element.props) {
         element.layoutID = previous.layoutID
       } else if !dynamic && childrenMatch
@@ -484,7 +544,6 @@ public struct LayoutEngine {
         && leafMeasuresUnchanged(element, previousID: previous.layoutID)
       {
         element.layoutID = previous.layoutID
-        pass.textRefreshedLeaves.insert(previous.layoutID)
         needsLocalPatch = true
       } else if sameSizing(previous.props, element.props) && isFixedRelayoutBoundary(element) {
         element.layoutID = previous.layoutID
@@ -499,7 +558,7 @@ public struct LayoutEngine {
       cache.nextID += 1
       if element.evaluationID != 0 {
         cache.identities[element.evaluationID] = Cache.Identity(
-          kind: element.kind, props: element.props, children: element.children.map(\.layoutID),
+          kind: element.kind, input: Element.PropertySnapshot(element), children: element.children.map(\.layoutID),
           id: element.layoutID,
           revision: element.evaluationRevision,
           virtualListRevision: virtualRev)
@@ -508,23 +567,19 @@ public struct LayoutEngine {
     if needsLocalPatch && element.layoutID != 0 {
       pass.boundarySubtreeIDs.insert(element.layoutID)
     }
-    if pass.prunes {
-      pass.liveViews.insert(element.evaluationID)
-      pass.liveMeasurements.insert(element.layoutID)
-    }
     return needsLocalPatch
   }
-  private func retainIdentities(_ element: Element) {
-    guard pass?.prunes == true else { return }
-    pass?.liveViews.insert(element.evaluationID)
-    pass?.liveMeasurements.insert(element.layoutID)
-    for child in element.children { retainIdentities(child) }
+  private func retainIdentities(_ element: Element, in pass: Pass) {
+    pass.liveViews.insert(element.evaluationID)
+    pass.liveMeasurements.insert(element.layoutID)
+    for child in element.children { retainIdentities(child, in: pass) }
   }
   private func sameSizing(_ a: NodeProps, _ b: NodeProps) -> Bool {
     a.text == b.text && sameSizingIgnoringText(a, b)
   }
   private func sameTextRunsLayout(_ a: [NativeTextRun], _ b: [NativeTextRun]) -> Bool {
     guard a.count == b.count else { return false }
+    if a.isEmpty { return true }
     for (lhs, rhs) in zip(a, b) {
       if lhs.text != rhs.text || lhs.font != rhs.font || lhs.tracking != rhs.tracking {
         return false
@@ -559,6 +614,7 @@ public struct LayoutEngine {
       && a.intrinsicImageWidth == b.intrinsicImageWidth
       && a.intrinsicImageHeight == b.intrinsicImageHeight
       && a.semanticControl?.kind == b.semanticControl?.kind
+      && a.semanticControl?.usesComposedContent == b.semanticControl?.usesComposedContent
       && a.semanticControl?.items == b.semanticControl?.items
       && a.semanticControl?.title == b.semanticControl?.title
   }
@@ -721,6 +777,13 @@ public struct LayoutEngine {
         } else {
           line = next
         }
+        if textMeasurer == nil {
+          if textSize(line, p.font).width > width {
+            wrapUniformWord(&line, width: width, characterWidth: metrics.characterWidth,
+              tracking: 0, into: &result)
+          }
+          continue
+        }
         while textSize(line, p.font).width > width && line.count > 1 {
           let chars = Array(line)
           var lo = 1
@@ -778,13 +841,9 @@ public struct LayoutEngine {
   func measure(_ e: Element, _ proposal: ProposedViewSize = .unspecified) -> Size {
     if isViewportFillingVirtualList(e) { return measureUncached(e, proposal) }
     guard pass != nil, e.layoutID != 0 else { return measureUncached(e, proposal) }
-    let key = Pass.Key(id: e.layoutID, width: proposal.width, height: proposal.height)
-    if let result = cache.measurements[key] { return result }
+    if let result = cache.measurements[e.layoutID]?.size(for: proposal) { return result }
     let result = measureUncached(e, proposal)
-    cache.measurements[key] = result
-    if e.children.isEmpty && (e.kind == .text || e.kind == .button) {
-      cache.leafMeasurements[e.layoutID, default: Cache.LeafRecord()].record(proposal, size: result)
-    }
+    cache.measurements[e.layoutID, default: Cache.Measurements()].record(proposal, size: result)
     return result
   }
   private func measureUncached(_ e: Element, _ proposal: ProposedViewSize) -> Size {
@@ -823,7 +882,7 @@ public struct LayoutEngine {
         width: knownWidth.isFinite ? max(0, knownWidth) : 0,
         height: knownHeight.isFinite ? max(0, knownHeight) : 0)
     }
-    if let leafMeasurer, let semantic = p.semanticControl,
+    if let leafMeasurer, let semantic = p.semanticControl, !semantic.usesComposedContent,
       let controlSize = measureSemanticControl(semantic, props: p, offer: offer, using: leafMeasurer)
     {
       var measured = controlSize
@@ -1082,10 +1141,8 @@ public struct LayoutEngine {
             }
             return c.props.layoutPriority
           }
-          let distinctFlexPriorities = Array(Set(flexIndices.map(effectivePriority))).sorted(by: >)
-          for tier in distinctFlexPriorities {
+          for tierIndices in priorityTiers(flexIndices, priority: effectivePriority) {
             guard available > 1e-6 else { break }
-            let tierIndices = flexIndices.filter { effectivePriority($0) == tier }
             let tierFlex = tierIndices.reduce(0.0) { $0 + max(1, children[$1].props.flex) }
             var used = 0.0
             for idx in tierIndices {
@@ -1822,9 +1879,12 @@ public struct LayoutEngine {
       let dy = offered.minY - previous.offered.minY
       if dx == 0 && dy == 0 && previous.element.layoutContext == GeometryContext.current {
         applyFrames(&e, from: previous.element)
-        if pass?.boundarySubtreeIDs.contains(e.layoutID) == true {
+        // A size-preserving leaf text patch does not change any cached
+        // placement. restorePlacement refreshes rendered text against the
+        // stored input. Only a relaid-out fixed boundary changes descendants.
+        if let pass, !pass.dirtyBoundaries.isEmpty, pass.boundarySubtreeIDs.contains(e.layoutID) {
           cache.placements[e.layoutID] = Cache.Placement(
-            offered: offered, scrollViewport: pass?.activeScrollViewport, element: e)
+            offered: offered, scrollViewport: pass.activeScrollViewport, element: e)
         }
         return
       } else if !e.hasLazyCache && e.supportsTranslation {
@@ -1885,6 +1945,13 @@ public struct LayoutEngine {
           targetSize = Size(
             width: constrained.width.map { Double($0) } ?? rect.width,
             height: constrained.height.map { Double($0) } ?? rect.height)
+        } else if child.hasLazyCache, let limit = e.props.frameWidth ?? e.props.maxWidth,
+          limit >= 0, limit < rect.width
+        {
+          // A scroll view can expand the outer frame to cover its viewport.
+          // Keep the width constraint used for measurement when fitting a
+          // lazy child whose column count can depend on that width.
+          targetSize = Size(width: limit, height: rect.height)
         } else {
           targetSize = rect.size
         }
@@ -2157,9 +2224,14 @@ public struct LayoutEngine {
         x: initialContentFrame.minX, y: initialContentFrame.minY)
       pass?.activeScrollViewport = Rect(x: rect.minX + insets.leading, y: rect.minY + insets.top,
                                         width: visibleWidth, height: visibleHeight)
+      let priorGridChanges = pass?.gridWidthChanges
       place(&e.children[0], in: initialContentFrame)
       var finalOffset = offset
-      if let target = e.scrollTarget, let match = scrollTargetFrame(target.id, in: e.children[0]) {
+      // A provisional grid still groups the target using the previous
+      // width. Keep the request pending until the refined placement.
+      if let target = e.scrollTarget, pass?.gridWidthChanges == priorGridChanges,
+        let match = scrollTargetFrame(target.id, in: e.children[0])
+      {
         let anchor = target.anchor ?? .topLeading
         let next = Point(
           x: e.props.scrollAxes.contains(.horizontal)
@@ -2226,7 +2298,7 @@ public struct LayoutEngine {
         viewportWidth: vp.width,
         viewportHeight: vp.height)
     }
-    let indices = Array(e.children.indices)
+    let indices = e.children.indices
     let mainExtent = vertical ? rect.height : rect.width
     let crossExtent = vertical ? rect.width : rect.height
     let proposal = ProposedViewSize(
@@ -2235,7 +2307,7 @@ public struct LayoutEngine {
       horizontal: e.props.horizontalAlignment, vertical: e.props.verticalAlignment)
     let spacings = Double(max(0, indices.count - 1)) * e.props.spacing
     var fixed = spacings
-    var sizes: [(natural: Size, flex: Double, minSpacer: Double, priority: Double)] =
+    var sizes: [(natural: Size, flex: Double, flexExtent: Double, priority: Double)] =
       Array(repeating: (.zero, 0, 0, 0), count: indices.count)
     for (pos, i) in indices.enumerated() where !e.children[i].props.isLazyPlaceholder {
       let child = e.children[i]
@@ -2264,24 +2336,30 @@ public struct LayoutEngine {
       }
     }
     for (pos, i) in indices.enumerated() where e.children[i].props.isLazyPlaceholder {
+      let natural: Size
       if let stackKey = e.lazyCacheKey, let itemID = e.children[i].explicitID {
+        // Measuring visible rows can change a gap after layout identities
+        // were assigned. Use the same live estimate as stack measurement.
         let est = LazyHeightCache.shared.placeholderExtent(stack: stackKey, item: itemID)
         if vertical {
           e.children[i].props.frameHeight = est
+          natural = Size(width: 0, height: est)
         } else {
           e.children[i].props.frameWidth = est
+          natural = Size(width: est, height: 0)
         }
+      } else {
+        natural = measure(e.children[i], proposal)
       }
-      let child = e.children[i]
-      let natural = measure(child, proposal)
-      sizes[pos] = (natural, 0, 0, child.props.layoutPriority)
+      sizes[pos] = (natural, 0, 0, e.children[i].props.layoutPriority)
       fixed += vertical ? natural.height : natural.width
     }
     var cursor = vertical ? rect.minY : rect.minX
-    let hasDistinctPriorities = Set(sizes.map(\.priority)).count > 1
-    if (!vertical && fixed > mainExtent) || (vertical && fixed > mainExtent && hasDistinctPriorities) {
+    if fixed > mainExtent,
+      !vertical || sizes.dropFirst().contains(where: { $0.priority != sizes[0].priority })
+    {
       let nonFlexPositions = sizes.indices.filter { sizes[$0].flex == 0 }
-      let spacerReserve = sizes.reduce(0.0) { $0 + $1.minSpacer }
+      let spacerReserve = sizes.reduce(0.0) { $0 + $1.flexExtent }
       let allocated = allocateMainSizes(
         ideals: nonFlexPositions.map { vertical ? sizes[$0].natural.height : sizes[$0].natural.width },
         priorities: nonFlexPositions.map { sizes[$0].priority },
@@ -2306,9 +2384,8 @@ public struct LayoutEngine {
         + sizes.reduce(0) { $0 + ($1.flex > 0 ? 0 : (vertical ? $1.natural.height : $1.natural.width)) }
     }
     var available = max(0, mainExtent - fixed)
-    var flexShares = [Double](repeating: 0, count: sizes.count)
-    let flexPositions = sizes.indices.filter { sizes[$0].flex > 0 }
-    if !flexPositions.isEmpty && available > 0 {
+    let flexPositions = available > 0 ? sizes.indices.filter { sizes[$0].flex > 0 } : []
+    if !flexPositions.isEmpty {
       var effectivePriorities = [Double](repeating: 0, count: sizes.count)
       for pos in flexPositions {
         let child = e.children[indices[pos]]
@@ -2317,10 +2394,8 @@ public struct LayoutEngine {
           ? -Double.greatestFiniteMagnitude
           : sizes[pos].priority
       }
-      let distinctFlexPriorities = Array(Set(flexPositions.map { effectivePriorities[$0] })).sorted(by: >)
-      for tier in distinctFlexPriorities {
+      for tierPositions in priorityTiers(flexPositions, priority: { effectivePriorities[$0] }) {
         guard available > 1e-6 else { break }
-        let tierPositions = flexPositions.filter { effectivePriorities[$0] == tier }
         let tierFlex = tierPositions.reduce(0.0) { $0 + sizes[$1].flex }
         var used = 0.0
         for pos in tierPositions {
@@ -2330,11 +2405,11 @@ public struct LayoutEngine {
             ?? boundedFlexMax(child, horizontal: !vertical)
           let capped: Double
           if let maxCap, maxCap.isFinite {
-            capped = min(rawShare, max(0, maxCap - sizes[pos].minSpacer))
+            capped = min(rawShare, max(0, maxCap - sizes[pos].flexExtent))
           } else {
             capped = rawShare
           }
-          flexShares[pos] = capped
+          sizes[pos].flexExtent += capped
           used += capped
         }
         available = max(0, available - used)
@@ -2375,7 +2450,7 @@ public struct LayoutEngine {
       let natural = sizing.natural
       let main =
         sizing.flex > 0
-        ? sizing.minSpacer + flexShares[pos] : (vertical ? natural.height : natural.width)
+        ? sizing.flexExtent : (vertical ? natural.height : natural.width)
       let cross: Double
       if fills(child, horizontal: vertical) || child.props.flex > 0 {
         let minCross = (vertical ? child.props.minWidth : child.props.minHeight) ?? 0
@@ -2420,6 +2495,9 @@ public struct LayoutEngine {
       cursor += main + e.props.spacing
     }
   }
+  // Keep the stationary test small enough to inline in the child loop.
+  // Dirty boundaries and refreshed text both mark their complete ancestor chain.
+  @inline(__always)
   private func applyFrames(
     _ element: inout Element, from previous: Element, dx: Double = 0, dy: Double = 0
   ) {
@@ -2429,6 +2507,23 @@ public struct LayoutEngine {
       : Rect(
         x: previous.frame.minX + dx, y: previous.frame.minY + dy,
         width: previous.frame.width, height: previous.frame.height)
+    // identify() skips a reused subtree. Only visited nodes can acquire
+    // a local patch in this pass, so stationary copies need no set lookup.
+    if element.reusesLayout, element.frame == targetFrame,
+      element.layoutContext == GeometryContext.current
+    {
+      return
+    }
+    let hasLocalPatch =
+      element.layoutID != 0
+      && pass?.boundarySubtreeIDs.contains(element.layoutID) == true
+    restorePlacement(&element, from: previous, targetFrame: targetFrame,
+      dx: dx, dy: dy, hasLocalPatch: hasLocalPatch)
+  }
+  private func restorePlacement(
+    _ element: inout Element, from previous: Element, targetFrame: Rect,
+    dx: Double, dy: Double, hasLocalPatch: Bool
+  ) {
     if element.layoutID != 0, pass?.dirtyBoundaries.contains(element.layoutID) == true {
       let offered = Rect(
         x: targetFrame.minX - element.props.offsetX,
@@ -2436,15 +2531,6 @@ public struct LayoutEngine {
         width: targetFrame.width,
         height: targetFrame.height)
       place(&element, in: offered)
-      return
-    }
-    let hasLocalPatch =
-      element.layoutID != 0
-      && (pass?.boundarySubtreeIDs.contains(element.layoutID) == true
-        || pass?.textRefreshedLeaves.contains(element.layoutID) == true)
-    if !hasLocalPatch, element.reusesLayout, element.frame == targetFrame,
-      element.layoutContext == GeometryContext.current
-    {
       return
     }
     if !hasLocalPatch, element.reusesLayout, element.frame.size == targetFrame.size,
@@ -2475,10 +2561,12 @@ public struct LayoutEngine {
       } else {
         element.props.renderedText = textLayout(element.props, width: targetFrame.width).text
       }
-    } else {
+    } else if element.props.renderedText != previous.props.renderedText {
       element.props.renderedText = previous.props.renderedText
     }
-    element.props.scrollOffset = previous.props.scrollOffset
+    if element.props.scrollOffset != previous.props.scrollOffset {
+      element.props.scrollOffset = previous.props.scrollOffset
+    }
     for i in element.children.indices {
       applyFrames(&element.children[i], from: previous.children[i], dx: dx, dy: dy)
     }
@@ -2510,33 +2598,39 @@ public struct LayoutEngine {
     }
     for i in element.children.indices { translate(&element.children[i], dx: dx, dy: dy) }
   }
+  /// Group once instead of scanning every sibling again for every priority.
+  /// Preserve input order within each tier for proportional flex allocation.
+  private func priorityTiers(_ indices: [Int], priority: (Int) -> Double) -> [[Int]] {
+    guard let first = indices.first else { return [] }
+    let initial = priority(first)
+    if indices.allSatisfy({ priority($0) == initial }) { return [indices] }
+    let groups = Dictionary(grouping: indices, by: priority)
+    return groups.keys.filter { !$0.isNaN }.sorted(by: >).compactMap { groups[$0] }
+  }
   private func allocateMainSizes(
     ideals: [Double], priorities: [Double], budget: Double
   ) -> [Double] {
     guard !ideals.isEmpty else { return [] }
     var allocated = [Double](repeating: 0, count: ideals.count)
     var pool = max(0, budget)
-    let tiers = Array(Set(priorities)).sorted(by: >)
-    for tier in tiers {
-      var remaining = ideals.indices.filter { priorities[$0] == tier }
-      guard !remaining.isEmpty else { continue }
-      if pool <= 1e-6 {
-        for idx in remaining { allocated[idx] = 0 }
-        continue
-      }
-      while !remaining.isEmpty {
-        let share = pool / Double(remaining.count)
-        let small = remaining.filter { ideals[$0] <= share + 1e-6 }
-        if small.isEmpty {
-          for index in remaining { allocated[index] = share }
-          pool = 0
-          break
+    for tier in priorityTiers(Array(ideals.indices), priority: { priorities[$0] }) {
+      guard pool > 1e-6 else { break }
+      // Satisfy small ideals first, distributing the rest equally. A sorted
+      // prefix lets each child leave the pool once even for skewed sizes.
+      let ordered = tier.sorted { ideals[$0] < ideals[$1] }
+      var start = 0
+      while start < ordered.count {
+        let share = pool / Double(ordered.count - start)
+        if ideals[ordered[start]] > share + 1e-6 {
+          for index in ordered[start...] { allocated[index] = share }
+          return allocated
         }
-        for index in small {
+        repeat {
+          let index = ordered[start]
           allocated[index] = ideals[index]
           pool = max(0, pool - ideals[index])
-        }
-        remaining.removeAll { ideals[$0] <= share + 1e-6 }
+          start += 1
+        } while start < ordered.count && ideals[ordered[start]] <= share + 1e-6
       }
     }
     return allocated

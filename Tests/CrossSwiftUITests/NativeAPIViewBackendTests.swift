@@ -8,6 +8,33 @@ import NativeAPI
 import XCTest
 
 final class NativeAPIViewBackendTests: XCTestCase {
+  #if os(Linux)
+  @MainActor
+  func testButtonMeasurementsMatchFreshControlsAcrossLabelAndFontChanges() async throws {
+    NativeAPIViewBackend.prepareApplication()
+    guard let window = NativeAPI.Window.create() else { throw XCTSkip("Display unavailable") }
+    defer { _ = window.close() }
+    let backend = try XCTUnwrap(NativeAPIViewBackend(window: window))
+    let measurer = try XCTUnwrap(backend.leafMeasurer)
+    for font: CrossSwiftUIRuntime.Font? in [nil, .body, .title, nil] {
+      for title in ["A", "longer label", "更长的标题", "B"] {
+        let button = try XCTUnwrap(NativeAPI.Button.create(title))
+        defer { button.dispose() }
+        if let font {
+          button.setFontFamily(font.family.isEmpty ? nil : font.family)
+          button.setFontSize(Double(font.size))
+          button.setFontWeight(CInt(font.weight.value.rounded()))
+        }
+        let expected = button.intrinsicSize
+        let actual = measurer.measureControl(.init(kind: .button, label: title, font: font))
+        XCTAssertEqual(actual.width, expected.width)
+        XCTAssertEqual(actual.height, expected.height)
+      }
+      if font == .title { backend.invalidateMeasurementCaches() }
+    }
+  }
+  #endif
+
   @MainActor
   func testNativeAPIViewBackendMountsControlsAndVirtualList() async throws {
     NativeAPIViewBackend.prepareApplication()
@@ -74,6 +101,11 @@ final class NativeAPIViewBackendTests: XCTestCase {
     window.show()
     backend.syncSize()
 
+    XCTAssertTrue(backend.environment.drawsDesktopControls)
+    XCTAssertNil(renderer.firstNodeID(of: .toggle))
+    let nodes = renderer.encodeTreeDelta(forceFull: true).upserts
+    XCTAssertTrue(nodes.contains { $0.kind == .text && $0.props.text == "Increment" })
+    XCTAssertTrue(nodes.contains { $0.kind == .button && $0.props.accessibilityLabel == "Increment" })
     XCTAssertNotNil(backend.leafMeasurer, "NativeAPIViewBackend must supply NativeAPILeafMeasurer")
     let rootID = try XCTUnwrap(renderer.rootNodeID)
     XCTAssertNotNil(backend.queryNodeBounds(rootID))

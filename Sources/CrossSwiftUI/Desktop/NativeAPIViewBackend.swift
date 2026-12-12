@@ -80,6 +80,7 @@
       env.usesNativeVirtualization = true
       env.supportsNativeVirtualGrid = false
       env.usesNativeScroll = true
+      env.configureDesktopControls()
       return env
     }()
     public var environment: EnvironmentValues {
@@ -142,6 +143,11 @@
     private var pendingInitialCanvasDraws: Set<NativeNodeID> = []
     private var recycledCanvasIDs: Set<NativeNodeID> = []
     private var intrinsicChromeCache: [ControlMeasureKind: CrossSwiftUIRuntime.Size] = [:]
+    #if os(Linux)
+      // One off-tree GTK sizing probe per backend, never attached to a
+      // window or a listener. Recreate on font changes to restore defaults.
+      private var sizingButton: (button: NativeAPI.Button, font: CrossSwiftUIRuntime.Font?)?
+    #endif
     private var commitDepth = 0
 
     private enum PooledViewBucket: Hashable {
@@ -189,6 +195,9 @@
 
     deinit {
       DesktopPerfLogger.shared?.flush()
+      #if os(Linux)
+        sizingButton?.button.dispose()
+      #endif
       for bucketViews in viewPool.values {
         for view in bucketViews {
           view.dispose()
@@ -296,6 +305,10 @@
     }
 
     public func invalidateMeasurementCaches() {
+      #if os(Linux)
+        sizingButton?.button.dispose()
+        sizingButton = nil
+      #endif
       intrinsicChromeCache.removeAll()
       nativeLeafMeasurer.invalidateCaches()
     }
@@ -1659,8 +1672,22 @@
     // MARK: - Property synchronization
 
     private func updateNodeProps(id: NativeNodeID, changed: NativePropFields, props: NativeNodeProps) {
-      propsCache[id] = props
+      let previous = propsCache.updateValue(props, forKey: id)
       guard let view = views[id], let kind = kinds[id] else { return }
+      // The text mask also covers alignment, line limits, tracking and runs.
+      // A plain string replacement needs just one native call. Keep the full
+      // path for rich text, synthesized runs and all style transitions.
+      if kind == .text, changed == .text, let label = view as? NativeAPI.Label,
+        let previous, previous.text != props.text,
+        previous.textRuns.isEmpty, props.textRuns.isEmpty,
+        !previous.underline, !props.underline, !previous.strikethrough, !props.strikethrough,
+        props.font?.isItalic != true, previous.font?.isItalic != true,
+        previous.lineLimit == props.lineLimit, previous.textAlignment == props.textAlignment,
+        previous.lineSpacing == props.lineSpacing, previous.tracking == props.tracking,
+        previous.fixedWidth == props.fixedWidth {
+        label.setText(props.text)
+        return
+      }
       applyProps(id: id, view: view, kind: kind, changed: changed, props: props)
       if changed.contains(.popup), overlayRootIDs.contains(id) {
         if props.popupStyle > 0 {
@@ -2332,13 +2359,31 @@
           }
           return CrossSwiftUIRuntime.Size(width: 80.0, height: 32.0)
         #else
-          guard let btn = NativeAPI.Button.create(request.label) else { return nil }
-          defer { btn.dispose() }
-          if let font = request.font {
-            btn.setFontFamily(font.family.isEmpty ? nil : font.family)
-            btn.setFontSize(Double(font.size))
-            btn.setFontWeight(CInt(font.weight.value.rounded()))
-          }
+          #if os(Linux)
+            let btn: NativeAPI.Button
+            if let probe = sizingButton, probe.font == request.font {
+              btn = probe.button
+              btn.setText(request.label)
+            } else {
+              guard let fresh = NativeAPI.Button.create(request.label) else { return nil }
+              sizingButton?.button.dispose()
+              sizingButton = (fresh, request.font)
+              btn = fresh
+              if let font = request.font {
+                btn.setFontFamily(font.family.isEmpty ? nil : font.family)
+                btn.setFontSize(Double(font.size))
+                btn.setFontWeight(CInt(font.weight.value.rounded()))
+              }
+            }
+          #else
+            guard let btn = NativeAPI.Button.create(request.label) else { return nil }
+            defer { btn.dispose() }
+            if let font = request.font {
+              btn.setFontFamily(font.family.isEmpty ? nil : font.family)
+              btn.setFontSize(Double(font.size))
+              btn.setFontWeight(CInt(font.weight.value.rounded()))
+            }
+          #endif
           let s = btn.intrinsicSize
           guard s.width > 0 && s.height > 0 else { return nil }
           return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)

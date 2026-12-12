@@ -15,16 +15,20 @@ package final class ViewPath: Hashable {
     init(_ path: ViewPath) { self.path = path }
   }
   private let parent: ViewPath?
+  // Nil for a root, so the cached shortcut never forms a retain cycle.
+  private let rootPath: ViewPath?
   private let component: Component?
   private var children: [Component: Child] = [:]
 
   init() {
     parent = nil
+    rootPath = nil
     component = nil
   }
 
   private init(parent: ViewPath, component: Component) {
     self.parent = parent
+    rootPath = parent.root
     self.component = component
   }
 
@@ -32,7 +36,7 @@ package final class ViewPath: Hashable {
     if let component { parent?.children.removeValue(forKey: component) }
   }
 
-  var root: ViewPath { parent?.root ?? self }
+  var root: ViewPath { rootPath ?? self }
 
   func isDescendant(of ancestor: ViewPath) -> Bool {
     var cursor: ViewPath? = self
@@ -88,7 +92,11 @@ public final class StateRegistry {
   private let publishedKeyLock = NSLock()
   private let publishedRootPath = ViewPath()
   private var nextPublishedPropertyID = 1
-  var values: [StateKey: Any] = [:]
+  private(set) var values: [StateKey: Any] = [:]
+  // Distinct from the current pass's live keys. Includes detached installs
+  // and writes outside a render so teardown can reclaim them without a scan
+  // of other renderers or virtual row slots.
+  private var installedByRoot: [ObjectIdentifier: Set<StateKey>] = [:]
   private var liveByRoot: [ObjectIdentifier: Set<StateKey>] = [:]
   private var committingRoots: Set<ObjectIdentifier> = []
   var ownerTypeNames: [ObjectIdentifier: String] = [:]
@@ -116,11 +124,14 @@ public final class StateRegistry {
   func removeObserver(_ root: ViewPath) {
     let rootID = ObjectIdentifier(root)
     observers.removeValue(forKey: rootID)
-    values = values.filter { $0.key.path.root !== root }
-    appStorageBindings = appStorageBindings.filter { $0.key.path.root !== root }
+    for key in installedByRoot.removeValue(forKey: rootID) ?? [] {
+      values.removeValue(forKey: key)
+      appStorageBindings.removeValue(forKey: key)
+    }
     liveByRoot.removeValue(forKey: rootID)
     LifecycleRegistry.shared.remove(root)
     SceneStorageStore.shared.remove(root: root)
+    LazyHeightCache.shared.remove(root: root)
   }
   func makePublishedKey() -> StateKey {
     publishedKeyLock.lock()
@@ -155,6 +166,7 @@ public final class StateRegistry {
     LazyHeightCache.shared.reset()
     FocusedValues.active = FocusedValues()
     values.removeAll()
+    installedByRoot.removeAll()
     liveByRoot.removeAll()
     appStorageBindings.removeAll()
     pendingHotReload = nil
@@ -174,7 +186,7 @@ public final class StateRegistry {
   func retainSubtree(under ancestor: ViewPath) {
     let rootID = ObjectIdentifier(ancestor.root)
     var retained: Set<StateKey> = []
-    for key in values.keys where key.path.isDescendant(of: ancestor) {
+    for key in installedByRoot[rootID] ?? [] where key.path.isDescendant(of: ancestor) {
       retained.insert(key)
     }
     if !retained.isEmpty {
@@ -188,10 +200,12 @@ public final class StateRegistry {
     }
   }
   func end(root: ViewPath) {
-    let live = liveByRoot[ObjectIdentifier(root)] ?? []
-    values = values.filter { $0.key.path.root !== root || live.contains($0.key) }
-    if !appStorageBindings.isEmpty {
-      appStorageBindings = appStorageBindings.filter { $0.key.path.root !== root || live.contains($0.key) }
+    let rootID = ObjectIdentifier(root)
+    let live = liveByRoot[rootID] ?? []
+    for key in installedByRoot[rootID] ?? [] where !live.contains(key) {
+      installedByRoot[rootID]?.remove(key)
+      values.removeValue(forKey: key)
+      appStorageBindings.removeValue(forKey: key)
     }
   }
   func install<Value>(_ key: StateKey, initial: Value, allowHotReloadRestore: Bool = true) {
@@ -199,6 +213,7 @@ public final class StateRegistry {
     GeometrySnapshot.active?.state.insert(key)
     liveByRoot[ObjectIdentifier(key.path.root), default: []].insert(key)
     if values[key] == nil {
+      installedByRoot[ObjectIdentifier(key.path.root), default: []].insert(key)
       if allowHotReloadRestore, pendingHotReload != nil,
          let restored: Value = consumePendingHotReloadValue(for: key, as: Value.self)
       {
@@ -213,6 +228,7 @@ public final class StateRegistry {
     GeometrySnapshot.active?.state.insert(key)
     liveByRoot[ObjectIdentifier(key.path.root), default: []].insert(key)
     if let value = values[key] as? Value { return value }
+    installedByRoot[ObjectIdentifier(key.path.root), default: []].insert(key)
     if pendingHotReload != nil,
        let restored: Value = consumePendingHotReloadValue(for: key, as: Value.self)
     {
@@ -243,7 +259,11 @@ public final class StateRegistry {
       // spurious `invalidateAll()` full re-render pass.
       return
     }
-    if let old = values[key], existentialEquals(old, value) { return }
+    if let old = values[key] {
+      if existentialEquals(old, value) { return }
+    } else {
+      installedByRoot[rootID, default: []].insert(key)
+    }
     values[key] = value
     if let observer = observers[rootID] {
       observer.stateChange(key)

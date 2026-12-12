@@ -9,7 +9,8 @@ final class LifecycleRegistry {
     var disappear: (() -> Void)?
     var task: Task<Void, Never>?
   }
-  var entries: [StateKey: Entry] = [:]
+  private(set) var entries: [StateKey: Entry] = [:]
+  private var installedByRoot: [ObjectIdentifier: Set<StateKey>] = [:]
   var liveByRoot: [ObjectIdentifier: Set<StateKey>] = [:]
   var pendingByRoot: [ObjectIdentifier: [() -> Void]] = [:]
   var activeRoot: ObjectIdentifier?
@@ -28,7 +29,7 @@ final class LifecycleRegistry {
   func retainSubtree(under ancestor: ViewPath) {
     let rootID = ObjectIdentifier(ancestor.root)
     var retained: Set<StateKey> = []
-    for key in entries.keys where key.path.isDescendant(of: ancestor) {
+    for key in installedByRoot[rootID] ?? [] where key.path.isDescendant(of: ancestor) {
       retained.insert(key)
     }
     if !retained.isEmpty {
@@ -64,6 +65,7 @@ final class LifecycleRegistry {
     liveByRoot[rootID, default: []].insert(key)
     let old = entries[key]
     if old == nil || old!.value != value {
+      if old == nil { installedByRoot[rootID, default: []].insert(key) }
       old?.task?.cancel()
       var entry = Entry(value: value, disappear: disappear)
       if old == nil, let appear { pendingByRoot[rootID, default: []].append(appear) }
@@ -82,7 +84,8 @@ final class LifecycleRegistry {
   func commit(root: ViewPath) {
     let rootID = ObjectIdentifier(root)
     let live = liveByRoot[rootID] ?? []
-    for key in Set(entries.keys).subtracting(live) where key.path.root === root {
+    for key in installedByRoot[rootID] ?? [] where !live.contains(key) {
+      installedByRoot[rootID]?.remove(key)
       LifecycleSnapshots.shared.values.removeValue(forKey: key)
       LifecycleSnapshots.shared.versions.removeValue(forKey: key)
       let old = entries.removeValue(forKey: key)
@@ -94,7 +97,7 @@ final class LifecycleRegistry {
   }
   func remove(_ root: ViewPath) {
     let rootID = ObjectIdentifier(root)
-    for key in Array(entries.keys) where key.path.root === root {
+    for key in installedByRoot.removeValue(forKey: rootID) ?? [] {
       let old = entries.removeValue(forKey: key)
       old?.task?.cancel()
       LifecycleSnapshots.shared.values.removeValue(forKey: key)
@@ -106,6 +109,7 @@ final class LifecycleRegistry {
   func reset() {
     entries.values.forEach { $0.task?.cancel() }
     entries.removeAll()
+    installedByRoot.removeAll()
     liveByRoot.removeAll()
     pendingByRoot.removeAll()
     activeRoot = nil

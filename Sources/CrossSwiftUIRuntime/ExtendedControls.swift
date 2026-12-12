@@ -882,7 +882,10 @@ public struct Table<RowValue: Identifiable>: View {
       Divider()
       ScrollView {
         LazyVStack(spacing: 0) {
-          ForEach(Array(displayed.enumerated()), id: \.element.id) { rowIdx, row in
+          // Keep the model's stable ID and derive striping from the displayed
+          // position without copying every row before virtualization starts.
+          ForEach(displayed.indices.lazy.map { (offset: $0, element: displayed[$0]) },
+            id: \.element.id) { rowIdx, row in
             let selected = isSelected(row.id)
             Button {
               select(row.id)

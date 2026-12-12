@@ -15,6 +15,19 @@ public struct ButtonStyleConfiguration {
   typealias Configuration = ButtonStyleConfiguration
   @ViewBuilder func makeBody(configuration: Configuration) -> Body
 }
+// Only the built-in text-only face is a value. The action belongs to
+// StyledButton and must be replaced even when all visual inputs match.
+private struct DesktopButtonFace: View, Equatable {
+  let title: String
+  let role: ButtonRole?
+  let isPressed: Bool
+
+  var body: some View {
+    BorderedButtonStyle().makeBody(configuration: ButtonStyleConfiguration(
+      label: AnyView(Text(verbatim: title)), isPressed: isPressed, role: role))
+  }
+}
+
 struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
   typealias Body = Never
   let button: Button<Label>
@@ -26,16 +39,33 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
   }
   var body: Never { fatalError("StyledButton is primitive") }
   func _makeElement(path: ViewPath) -> Element {
-    let isEnabled = EnvironmentValues.current.isEnabled
-    let config = ButtonStyleConfiguration(
-      label: AnyView(button.label), isPressed: isEnabled && pressed, role: button.role)
-    let content: Style.Body
-    if let graph = EvaluationGraph.active {
-      content = graph.trackObservation { style.makeBody(configuration: config) }
+    let env = EnvironmentValues.current
+    let isPressed = env.isEnabled && pressed
+    let facePath = path.appending(index: 0)
+    let rendered: Element
+    let plainTitle: String?
+    if env.drawsDesktopControls, !button.title.isEmpty,
+      Style.self == DefaultButtonStyle.self || Style.self == BorderedButtonStyle.self,
+      let text = button.label as? Text
+    {
+      // Only the title initializers populate button.title. A custom label may
+      // have its own style, state or side effects even if it renders as Text.
+      let title = text.resolvedContent(in: env)
+      plainTitle = title
+      rendered = _render(DesktopButtonFace(title: title, role: button.role, isPressed: isPressed),
+        path: facePath)
     } else {
-      content = style.makeBody(configuration: config)
+      plainTitle = nil
+      let config = ButtonStyleConfiguration(
+        label: AnyView(button.label), isPressed: isPressed, role: button.role)
+      let content: Style.Body
+      if let graph = EvaluationGraph.active {
+        content = graph.trackObservation { style.makeBody(configuration: config) }
+      } else {
+        content = style.makeBody(configuration: config)
+      }
+      rendered = _render(content, path: facePath)
     }
-    let rendered = _render(content, path: path.appending(index: 0))
     var element = Element(
       kind: .styledButton, children: [rendered], action: button.action)
     element.pressedAction = { if pressed != $0 { pressed = $0 } }
@@ -56,9 +86,12 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
     }
 
     if let styleName {
-      let labelEl = _render(button.label, path: path.appending(index: 1))
-      if labelEl.hasOnlyTextContent {
-        let titleText = button.title.isEmpty ? labelEl.joinedText : button.title
+      // Built-in styles decorate a single label. Read its resolved title from
+      // the mounted tree instead of evaluating the label at a second identity.
+      let labelEl = EnvironmentValues.current.drawsDesktopControls
+        ? rendered : _render(button.label, path: path.appending(index: 1))
+      if plainTitle != nil || labelEl.hasOnlyTextContent {
+        let titleText = plainTitle ?? (button.title.isEmpty ? labelEl.joinedText : button.title)
         if !titleText.isEmpty {
           let roleStr: String
           switch button.role {
@@ -66,13 +99,15 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
           case .cancel: roleStr = "cancel"
           case nil: roleStr = ""
           }
-          element.props.semanticControl = SemanticControl(
+          var descriptor = SemanticControl(
             kind: "button",
             title: titleText,
             subtitle: roleStr,
             styleName: styleName,
             tint: EnvironmentValues.current.tint
           )
+          descriptor.usesComposedContent = EnvironmentValues.current.drawsDesktopControls
+          element.props.semanticControl = descriptor
         }
       }
     }
@@ -182,6 +217,7 @@ public struct BorderedButtonStyle: ButtonStyle {
       let destructiveInk = Color { scheme in
         scheme == .dark ? (0.98, 0.45, 0.45, 1.0) : (0.80, 0.14, 0.14, 1.0)
       }
+      let desktop = EnvironmentValues.current.drawsDesktopControls
       let styled = configuration.label
         .font(labelFont)
         .opacity(enabled ? 1.0 : 0.42)
@@ -190,6 +226,14 @@ public struct BorderedButtonStyle: ButtonStyle {
         .frame(minHeight: minHeight)
         .background(
           Color { scheme in
+            if desktop {
+              if scheme == .dark {
+                let level = !enabled ? 0.20 : isPressed ? 0.46 : isHovered ? 0.39 : 0.34
+                return (level, level, level, 1)
+              }
+              let level = !enabled ? 0.94 : isPressed ? 0.84 : isHovered ? 0.97 : 1
+              return (level, level, level, 1)
+            }
             if !enabled {
               return scheme == .dark ? (1, 1, 1, 0.05) : (0, 0, 0, 0.04)
             }
@@ -211,7 +255,7 @@ public struct BorderedButtonStyle: ButtonStyle {
           RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
             .strokeBorder(
               Color { scheme in
-                let alpha = !enabled ? 0.04 : (scheme == .dark ? 0.09 : 0.06)
+                let alpha = !enabled ? 0.04 : desktop ? 0.16 : (scheme == .dark ? 0.09 : 0.06)
                 return scheme == .dark ? (1, 1, 1, alpha) : (0, 0, 0, alpha)
               },
               lineWidth: 1

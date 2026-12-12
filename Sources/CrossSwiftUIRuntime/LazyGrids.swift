@@ -22,6 +22,13 @@ public struct GridItem: Sendable {
 
 /// Shared track-size and gap solver for `LazyVGrid` (columns) and `LazyHGrid` (rows).
 private enum GridTrackSolver {
+  static func hasStableTrackCount(_ items: [GridItem]) -> Bool {
+    !items.contains { item in
+      if case .adaptive = item.size { return true }
+      return false
+    }
+  }
+
   static func gap(
     after index: Int,
     totalTracks: Int,
@@ -85,6 +92,133 @@ private enum GridTrackSolver {
   }
 }
 
+/// A line ID identifies its first cell. The grouping and width constraints
+/// are separate inputs to the measured height of that line.
+struct GridLineConfiguration: Equatable {
+  let axis: Axis
+  let lanes: Int
+  let spacing: Double
+  let tracks: [GridItem]
+
+  var adaptive: Bool {
+    if tracks.count == 1, case .adaptive = tracks[0].size { return true }
+    return false
+  }
+
+  static func == (lhs: Self, rhs: Self) -> Bool {
+    guard lhs.axis == rhs.axis, lhs.lanes == rhs.lanes, lhs.spacing == rhs.spacing,
+      lhs.tracks.count == rhs.tracks.count
+    else { return false }
+    for (a, b) in zip(lhs.tracks, rhs.tracks) {
+      guard a.spacing == b.spacing else { return false }
+      switch (a.size, b.size) {
+      case let (.fixed(x), .fixed(y)):
+        if x != y { return false }
+      case let (.flexible(x, y), .flexible(u, v)), let (.adaptive(x, y), .adaptive(u, v)):
+        if x != u || y != v { return false }
+      default:
+        return false
+      }
+    }
+    return true
+  }
+}
+
+/// Direct collections with a stable lane count can use the same viewport
+/// and sparse extent index as stacks. Keep the existing grid solver for the
+/// cross axis and measure the maximum extent of each realized line.
+private protocol GridLineProvider {
+  @MainActor func gridLines(
+    path: ViewPath, lanes: Int, tracks: [GridItem], spacing: Double, axis: Axis, layout: any _LayoutBridge
+  ) -> Element?
+}
+
+private struct GridLineID: Hashable {
+  let firstCell: AnyHashable
+}
+
+private struct GridLine<Cells: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let cells: Cells
+  let gridPath: ViewPath
+  let layout: any _LayoutBridge
+  var body: Never { fatalError("GridLine is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let savedContext = EnvironmentValues.current.lazyContainerContext
+    let savedKey = EnvironmentValues.current.lazyStackKey
+    EnvironmentValues.current.lazyContainerContext = nil
+    EnvironmentValues.current.lazyStackKey = nil
+    defer {
+      EnvironmentValues.current.lazyContainerContext = savedContext
+      EnvironmentValues.current.lazyStackKey = savedKey
+    }
+    // Derive cell state paths from their original IDs, independent of which
+    // line currently contains them after an insertion or reorder.
+    let children = flattenChildren(_render(cells, path: gridPath))
+    var line = Element(kind: .customLayout, children: children)
+    line.layout = layout
+    return line
+  }
+}
+
+extension ForEach: GridLineProvider where Content: SingleCollectionElement {
+  fileprivate func gridLines(
+    path: ViewPath, lanes: Int, tracks: [GridItem], spacing: Double, axis: Axis, layout: any _LayoutBridge
+  ) -> Element? {
+    guard lanes > 0, spacing >= 0, spacing.isFinite, !data.isEmpty,
+      !EnvironmentValues.current.usesNativeVirtualization,
+      var viewport = EnvironmentValues.current.scrollViewportContext
+    else { return nil }
+    let count = (data.count - 1) / lanes + 1
+    let configuration = GridLineConfiguration(axis: axis, lanes: lanes, spacing: spacing, tracks: tracks)
+    // Adaptive grids can cross the line-count threshold as they resize.
+    // Keep their line wrappers stable, letting the grouped ForEach render
+    // all lines eagerly while their number is small.
+    guard count > ScrollViewportContext.virtualizationThreshold
+      || (configuration.adaptive && data.count > ScrollViewportContext.virtualizationThreshold)
+    else { return nil }
+    LazyHeightCache.shared.prepareGridLines(stack: path, configuration: configuration)
+    let lines = (0..<count).lazy.map { line in
+      let start = data.index(data.startIndex, offsetBy: line * lanes)
+      return (start: start, id: GridLineID(firstCell: AnyHashable(data[start][keyPath: id])))
+    }
+    let savedViewport = viewport
+    let savedContext = EnvironmentValues.current.lazyContainerContext
+    let key = path
+    if let target = viewport.targetID {
+      // Explicit ID navigation already requires a search in a generic
+      // collection. Select the enclosing line while keeping the cell's ID
+      // as the actual alignment target for the scroll view.
+      if let cell = data.firstIndex(where: { AnyHashable($0[keyPath: id]) == target }) {
+        let line = data.distance(from: data.startIndex, to: cell) / lanes
+        viewport.targetID = AnyHashable(lines[line].id)
+      } else {
+        viewport.targetID = nil
+      }
+      EnvironmentValues.current.scrollViewportContext = viewport
+    }
+    EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
+      key: key, axis: axis == .vertical ? .verticalStack : .horizontalStack, spacing: spacing)
+    defer {
+      EnvironmentValues.current.lazyContainerContext = savedContext
+      EnvironmentValues.current.scrollViewportContext = savedViewport
+    }
+    let grouped = ForEach<_, _, _>(lines, id: \.id) { line in
+      let end = data.index(line.start, offsetBy: lanes, limitedBy: data.endIndex) ?? data.endIndex
+      let cells = ForEach<Data.SubSequence, ID, Content>(data[line.start..<end], id: id, content: content)
+      return GridLine(cells: cells, gridPath: path, layout: layout)
+    }
+    let result = _render(grouped, path: path)
+    var props = NodeProps()
+    props.isLazyContainer = true
+    props.spacing = spacing
+    var stack = Element(kind: .container(axis), props: props, children: flattenChildren(result))
+    stack.lazyCacheKey = key
+    return stack
+  }
+}
+
 // MARK: - LazyVGrid
 
 public struct LazyVGrid<Content: View>: View {
@@ -118,7 +252,37 @@ private struct GridContent<Content: View>: View, _PrimitiveView {
   var body: Never { fatalError("Grid content is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
-    let stackKey = AnyHashable(path)
+    if let collection = content as? any GridLineProvider,
+      !EnvironmentValues.current.usesNativeVirtualization,
+      EnvironmentValues.current.scrollViewportContext != nil
+    {
+      var lineLayout = layout
+      var lanes = 0
+      if GridTrackSolver.hasStableTrackCount(layout.columns) {
+        lanes = layout.columns.count
+        if layout.columns.contains(where: { if case .flexible = $0.size { return true }; return false }) {
+          lineLayout.widthKey = path
+        }
+      } else if layout.columns.count == 1, case .adaptive(let minimum, _) = layout.columns[0].size,
+        minimum > 0, minimum.isFinite, (layout.columns[0].spacing ?? layout.spacing) >= 0
+      {
+        // On first mount use one lane until placement reveals the available
+        // width inside frames, padding and surrounding containers.
+        lineLayout.widthKey = path
+        lanes = GridTrackSolver.estimatedTrackCount(
+          items: layout.columns,
+          viewportExtent: LazyHeightCache.shared.gridWidth(stack: path) ?? 0,
+          defaultSpacing: layout.spacing)
+      }
+      if let stack = collection.gridLines(
+        path: path, lanes: lanes, tracks: layout.columns, spacing: Double(layout.spacing),
+        axis: .vertical, layout: lineLayout)
+      {
+        return stack
+      }
+    }
+    let stackKey = path
+    LazyHeightCache.shared.prepareGridLines(stack: path, configuration: nil)
     let savedCtx = EnvironmentValues.current.lazyContainerContext
     if layout.columns.count == 1, case .adaptive = layout.columns[0].size,
       EnvironmentValues.current.scrollViewportContext != nil
@@ -170,6 +334,7 @@ private struct GridLayout: _FillsHintingLayoutBridge {
   let columns: [GridItem]
   let alignment: HorizontalAlignment
   let spacing: CGFloat
+  var widthKey: ViewPath?
 
   func widths(_ proposal: ProposedViewSize) -> [CGFloat] {
     GridTrackSolver.trackSizes(
@@ -230,6 +395,11 @@ private struct GridLayout: _FillsHintingLayoutBridge {
   }
 
   func placements(_ bounds: CGRect, children: [Element], engine: LayoutEngine) -> [CGRect] {
+    if let widthKey,
+      LazyHeightCache.shared.recordGridWidth(stack: widthKey, width: Double(bounds.width))
+    {
+      engine.gridWidthChanged()
+    }
     let (slots, measuredSizes, colCount, contentSize) = frames(
       ProposedViewSize(bounds.size), children: children, engine: engine)
     let extraX = max(0, bounds.width - contentSize.width)
@@ -295,7 +465,16 @@ private struct HGridContent<Content: View>: View, _PrimitiveView {
   var body: Never { fatalError("HGrid content is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
-    let stackKey = AnyHashable(path)
+    if let collection = content as? any GridLineProvider,
+      GridTrackSolver.hasStableTrackCount(layout.rows),
+      let stack = collection.gridLines(
+        path: path, lanes: layout.rows.count, tracks: layout.rows, spacing: Double(layout.spacing),
+        axis: .horizontal, layout: layout)
+    {
+      return stack
+    }
+    let stackKey = path
+    LazyHeightCache.shared.prepareGridLines(stack: path, configuration: nil)
     let savedCtx = EnvironmentValues.current.lazyContainerContext
     let vh = EnvironmentValues.current.scrollViewportContext?.viewportHeight ?? 400
     let rowEstimate = GridTrackSolver.estimatedTrackCount(

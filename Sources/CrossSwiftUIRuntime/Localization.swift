@@ -416,7 +416,7 @@ public final class XCStringsCatalog: @unchecked Sendable {
       defaultValue: defaultValue,
       arguments: arguments,
       locale: locale
-    )
+    ) ?? defaultValue ?? key
     guard !arguments.isEmpty else { return template }
     return Self.formatTemplate(template, arguments: arguments)
   }
@@ -521,13 +521,28 @@ public final class XCStringsCatalog: @unchecked Sendable {
     return forms
   }
 
+  // Text exposes its default-language content immediately, then renders it
+  // again in the current environment. Reuse that interpolation only on two
+  // catalog misses. Always check the catalog so later loads and resets work.
+  func resolveText(
+    _ key: LocalizedStringKey, tableName: String? = nil,
+    locale: @autoclosure () -> Locale? = nil, previousFallback: String? = nil
+  ) -> (content: String, missing: Bool) {
+    let translation = lookupTemplate(key: key.key, tableName: tableName, defaultValue: nil,
+      arguments: key.arguments, locale: locale())
+    if translation == nil, let previousFallback { return (previousFallback, true) }
+    let template = translation ?? key.key
+    let content = key.arguments.isEmpty ? template : Self.formatTemplate(template, arguments: key.arguments)
+    return (content, translation == nil)
+  }
+
   private func lookupTemplate(
     key: String,
     tableName: String? = nil,
     defaultValue: String?,
     arguments: [LocalizationArg],
-    locale: Locale?
-  ) -> String {
+    locale: @autoclosure () -> Locale?
+  ) -> String? {
     ensureBootstrappedIfNeeded()
     lock.lock()
     let override = languageOverride
@@ -543,10 +558,10 @@ public final class XCStringsCatalog: @unchecked Sendable {
     lock.unlock()
 
     let fallback = defaultValue ?? key
-    guard let entry else { return fallback }
+    guard let entry else { return nil }
 
     let preferences: [String]
-    if let locale, locale.identifier != Locale.current.identifier {
+    if let locale = locale(), locale.identifier != Locale.current.identifier {
       preferences = [locale.identifier]
     } else if let override, !override.isEmpty {
       preferences = [override]
@@ -636,19 +651,61 @@ public final class XCStringsCatalog: @unchecked Sendable {
     return ps.other ?? ps.many ?? ps.few ?? ps.one
   }
 
-  package static func formatTemplate(_ template: String, arguments: [LocalizationArg]) -> String {
+  // The interpolation builders emit sequential %@, %lld and %lf.
+  // Leave all translated formats with other directives or non-ASCII
+  // grapheme boundaries to the Character parser below.
+  private static func simpleFormat(
+    _ bytes: UnsafeBufferPointer<UInt8>, arguments: [LocalizationArg]
+  ) -> String? {
+    guard bytes.allSatisfy({ $0 < 128 }) else { return nil }
     var out = ""
-    out.reserveCapacity(template.count + 16)
+    // Reserving extra space forces even a short caption out of inline storage.
+    out.reserveCapacity(bytes.count)
+    var start = 0
+    var next = 0
+    while let marker = bytes[start...].firstIndex(of: UInt8(ascii: "%")) {
+      if start < marker { out.append(String(decoding: bytes[start..<marker], as: UTF8.self)) }
+      let spec = bytes[(marker + 1)...]
+      if spec.first == UInt8(ascii: "%") {
+        out.append("%")
+        start = marker + 2
+        continue
+      }
+      if spec.first == UInt8(ascii: "@") {
+        start = marker + 2
+      } else if spec.starts(with: "lld".utf8) {
+        start = marker + 4
+      } else if spec.starts(with: "lf".utf8) {
+        start = marker + 3
+      } else {
+        return nil
+      }
+      guard next < arguments.count else { return nil }
+      out.append(arguments[next].formattedString)
+      next += 1
+    }
+    if start < bytes.count { out.append(String(decoding: bytes[start...], as: UTF8.self)) }
+    return out
+  }
+
+  package static func formatTemplate(_ template: String, arguments: [LocalizationArg]) -> String {
+    if let result = template.utf8.withContiguousStorageIfAvailable({
+      simpleFormat($0, arguments: arguments)
+    }), let result { return result }
+    var out = ""
+    out.reserveCapacity(template.utf8.count + 16)
     var idx = template.startIndex
     var nextSequential = 0
 
     while idx < template.endIndex {
-      let ch = template[idx]
-      guard ch == "%" else {
-        out.append(ch)
-        idx = template.index(after: idx)
-        continue
+      // Append a literal run at once. Find a Character boundary, so a
+      // percent sign with a combining suffix stays literal.
+      let marker = template[idx...].firstIndex(of: "%") ?? template.endIndex
+      if marker > idx {
+        out.append(contentsOf: template[idx..<marker])
+        idx = marker
       }
+      if idx == template.endIndex { break }
       let afterPercent = template.index(after: idx)
       guard afterPercent < template.endIndex else {
         out.append("%")
@@ -737,6 +794,12 @@ public enum LocalizationArg: Hashable, Sendable {
   }
 }
 
+// Avoid a Foundation replacement for literal fragments that need no escaping.
+private func escapedLocalizationLiteral(_ literal: String) -> String {
+  guard literal.utf8.contains(UInt8(ascii: "%")) else { return literal }
+  return literal.replacingOccurrences(of: "%", with: "%%")
+}
+
 // MARK: - Foundation String(localized:) & LocalizedStringResource Shims on Non-Darwin
 
 #if !(os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS))
@@ -748,10 +811,11 @@ public enum LocalizationArg: Hashable, Sendable {
 
         public init(literalCapacity: Int, interpolationCount: Int) {
           key.reserveCapacity(literalCapacity + interpolationCount * 4)
+          arguments.reserveCapacity(interpolationCount)
         }
 
         public mutating func appendLiteral(_ literal: String) {
-          key.append(literal.replacingOccurrences(of: "%", with: "%%"))
+          key.append(escapedLocalizationLiteral(literal))
         }
 
         public mutating func appendInterpolation(_ value: String) {
@@ -961,10 +1025,11 @@ public struct LocalizedStringKey: ExpressibleByStringLiteral, ExpressibleByStrin
 
     public init(literalCapacity: Int, interpolationCount: Int) {
       key.reserveCapacity(literalCapacity + interpolationCount * 4)
+      arguments.reserveCapacity(interpolationCount)
     }
 
     public mutating func appendLiteral(_ literal: String) {
-      key.append(literal.replacingOccurrences(of: "%", with: "%%"))
+      key.append(escapedLocalizationLiteral(literal))
     }
 
     public mutating func appendInterpolation(_ value: String) {

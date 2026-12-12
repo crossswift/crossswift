@@ -13,6 +13,11 @@ final class EvaluationGraph {
     let type: ObjectIdentifier
     let path: ViewPath
     let id: Int
+    // Observed properties can change across evaluations. A one-shot
+    // callback can still be retained by the old model after the view has
+    // switched branches. Own the current callback lifetime here only.
+    var observations: WeakPair?
+    var wasObserving = false
     var revision = 0
     /// Increments only when this node's own inputs or state changed, not when
     /// only a descendant inside a `GeometryReader` scope became dirty.
@@ -20,8 +25,8 @@ final class EvaluationGraph {
     weak var parent: Node?
     weak var graph: EvaluationGraph?
     var children: [Node] = []
-    var childrenByPath: [ViewPath: Node]?
-    var hadOutOfOrderChild = false
+    // Only populated for the unmatched suffix during a reorder.
+    var remainingChildren: [ViewPath: Node]?
     var cursor = 0
     var dirty = true, descendantDirty = true, forceChildren = true
     var readsScrollViewport = false
@@ -30,6 +35,7 @@ final class EvaluationGraph {
     var lastVirtualRowDecorator: NativeVirtualRowDecoratorBox?
     var inputChanged = true
     var result: Element?
+    var join: JoinedChildren?
     var lastEquatableView: (any Equatable)?
     var lastEnvironment: EnvironmentValues?
     var lastModifierContentEnvironment: EnvironmentValues?
@@ -65,6 +71,12 @@ final class EvaluationGraph {
         graph?.removeStateOwner(id, of: key)
       }
     }
+    func finishChildren() {
+      if cursor < children.count {
+        children.removeLast(children.count - cursor)
+      }
+      remainingChildren = nil
+    }
     func retain() {
       guard subtreeHasStateOrLifecycle else { return }
       if !state.isEmpty { StateRegistry.shared.retain(state) }
@@ -81,6 +93,12 @@ final class EvaluationGraph {
   private final class WeakPair: @unchecked Sendable {
     weak var graph: EvaluationGraph?
     weak var node: Node?
+    static func current(graph: EvaluationGraph, node: Node) -> WeakPair {
+      if let pair = node.observations { return pair }
+      let pair = WeakPair(graph: graph, node: node)
+      node.observations = pair
+      return pair
+    }
     init(graph: EvaluationGraph, node: Node) {
       self.graph = graph
       self.node = node
@@ -233,6 +251,10 @@ final class EvaluationGraph {
     return body()
   }
 
+  /// A viewport-only replay can keep the same stored collection. New
+  /// parent inputs or an invalidation of the collection itself cannot.
+  var currentInputsChanged: Bool { current?.forceChildren ?? true }
+
   var currentNodeID: Int { current?.id ?? 0 }
 
   /// Isolates a `ViewModifier`'s `content` subtree from state mutations private
@@ -265,6 +287,105 @@ final class EvaluationGraph {
     return path
   }
 
+  // A stack can join direct siblings with several already flat fragments.
+  // While a fragment shares the very same immutable array as last time,
+  // its slice needs no copying. Rotate two buffers so the previous normalized
+  // tree stays available during resolution. Published arrays keep Swift COW.
+  private final class JoinedChildren {
+    let sources: [[Element]]
+    let positions: [(source: Int, destination: Int)]
+    var current: [Element]
+    var spare: [Element] = []
+
+    init?(_ parts: [Element]) {
+      var sources: [[Element]] = []
+      var positions: [(Int, Int)] = []
+      var count = 0
+      for (i, part) in parts.enumerated() {
+        if part.kind == .fragment {
+          guard part.isPlainFragment, part.children.count > 1,
+            part.children.allSatisfy({ $0.kind != .fragment && $0.kind != .empty })
+          else { return nil }
+          sources.append(part.children)
+          count += part.children.count
+        } else {
+          guard part.kind != .empty else { return nil }
+          positions.append((i, count))
+          sources.append([])
+          count += 1
+        }
+      }
+      self.sources = sources
+      self.positions = positions
+      current = []
+      current.reserveCapacity(count)
+      for i in parts.indices {
+        if sources[i].isEmpty { current.append(parts[i]) }
+        else { current.append(contentsOf: sources[i]) }
+      }
+    }
+
+    func matches(_ parts: [Element]) -> Bool {
+      guard parts.count == sources.count else { return false }
+      for i in parts.indices {
+        if sources[i].isEmpty {
+          if parts[i].kind == .fragment || parts[i].kind == .empty { return false }
+        } else {
+          guard parts[i].isPlainFragment, parts[i].children.count == sources[i].count,
+            sources[i].withUnsafeBufferPointer({ old in
+              parts[i].children.withUnsafeBufferPointer { $0.baseAddress == old.baseAddress }
+            })
+          else { return false }
+        }
+      }
+      return true
+    }
+
+    func rotate(_ parts: [Element]) -> [Element] {
+      if positions.isEmpty { return current }
+      swap(&current, &spare)
+      if current.isEmpty { current = spare }
+      for pair in positions { current[pair.destination] = parts[pair.source] }
+      return current
+    }
+
+    func releaseSiblings() {
+      // Do not extend the lifetime of a replaced callback, view or state.
+      guard !positions.isEmpty else { return }
+      let placeholder = Element(kind: .empty)
+      for pair in positions { spare[pair.destination] = placeholder }
+    }
+  }
+
+  // Opt in only for top-level render passes with a matching cleanup point.
+  // Wait until their previous normalized inputs have gone out of scope
+  // before clearing the spare slots to avoid another whole-array copy.
+  private var pendingJoins: [JoinedChildren]?
+
+  func beginJoins() { pendingJoins = [] }
+
+  func finishJoins() {
+    for join in pendingJoins ?? [] { join.releaseSiblings() }
+    pendingJoins = nil
+  }
+
+  func joinStackChildren(_ input: Element) -> [Element]? {
+    guard let current else { return nil }
+    guard pendingJoins != nil, !current.forceChildren,
+      input.kind == .fragment, input.children.count > 1,
+      input.children.contains(where: { $0.kind == .fragment }), input.isPlainFragment
+    else {
+      current.join = nil
+      return nil
+    }
+    if let join = current.join, join.matches(input.children) {
+      if !join.positions.isEmpty { pendingJoins?.append(join) }
+      return join.rotate(input.children)
+    }
+    current.join = JoinedChildren(input.children)
+    return current.join?.current
+  }
+
   func evaluateRoot(_ body: () -> Element) -> Element {
     imagePaths.removeAll(keepingCapacity: true)
     let previous = Self.active
@@ -275,6 +396,23 @@ final class EvaluationGraph {
   private static func sameEquatableView(_ lhs: (any Equatable)?, _ rhs: any Equatable) -> Bool {
     guard let lhs else { return false }
     return existentialEquals(lhs, rhs)
+  }
+
+  /// Equivalent to the aligned, unforced cache hit in evaluate(), before
+  /// constructing a row value. A ForEach builder can itself read state in
+  /// the parent's observation scope. Replay such builders to renew reads.
+  func consumeCleanChild(type: ObjectIdentifier, path: ViewPath) -> Element? {
+    guard let parent = current, !parent.forceChildren, parent.previousReads.isEmpty, !parent.wasObserving,
+      parent.remainingChildren == nil, parent.cursor < parent.children.count
+    else { return nil }
+    let node = parent.children[parent.cursor]
+    guard node.type == type, node.path === path, !node.descendantDirty,
+      !node.readsScrollViewport, !node.readsVirtualRowDecorator,
+      let cached = node.result
+    else { return nil }
+    parent.cursor += 1
+    node.retain()
+    return cached
   }
 
   func evaluate(
@@ -288,27 +426,26 @@ final class EvaluationGraph {
     if let parent {
       let index = parent.cursor
       parent.cursor += 1
-      if index < parent.children.count,
+      if parent.remainingChildren == nil, index < parent.children.count,
         parent.children[index].type == type && parent.children[index].path == path
       {
         node = parent.children[index]
       } else {
-        parent.hadOutOfOrderChild = true
-        if parent.childrenByPath == nil {
+        // A mount or append needs no index. On the first mismatch only index
+        // unconsumed children. Removing each match prevents a moved node from
+        // being reused again, even if its old position still contains it.
+        if parent.remainingChildren == nil, index < parent.children.count {
           var map: [ViewPath: Node] = [:]
-          map.reserveCapacity(parent.children.count + 8)
-          for existing in parent.children {
+          map.reserveCapacity(parent.children.count - index)
+          for existing in parent.children[index...] {
             map[existing.path] = existing
           }
-          parent.childrenByPath = map
+          parent.remainingChildren = map
         }
-        if let reused = parent.childrenByPath?[path], reused.type == type,
-          !parent.children[0..<min(index, parent.children.count)].contains(where: { $0 === reused })
-        {
+        if let reused = parent.remainingChildren?.removeValue(forKey: path), reused.type == type {
           node = reused
         } else {
           node = Node(type: type, path: path, parent: parent, graph: self)
-          parent.childrenByPath?[path] = node
         }
         if index < parent.children.count {
           parent.children[index] = node
@@ -350,6 +487,8 @@ final class EvaluationGraph {
       node.retain()
       return result
     }
+    node.wasObserving = node.observations != nil
+    node.observations = nil
     swap(&node.reads, &node.previousReads)
     node.reads.removeAll(keepingCapacity: true)
     node.state.removeAll(keepingCapacity: true)
@@ -358,27 +497,25 @@ final class EvaluationGraph {
     if inputsChanged { node.inputRevision += 1 }
     node.forceChildren = forced || node.dirty
     node.inputChanged = forced || node.result == nil
-    node.hadOutOfOrderChild = false
     node.cursor = 0
     current = node
     var result = body()
     for key in node.previousReads where !node.reads.contains(key) { removeReader(node.id, of: key) }
+    let isFresh = result.evaluationID == 0
     result.evaluationID = node.id
-    node.revision += 1
-    result.evaluationRevision = node.revision
-    result.evaluationTransformed = false
+    // Builders already renewed all state and observation dependencies. Retain
+    // the old output revision only when the host did not invalidate all inputs.
+    if isFresh, case .container = result.kind, node.lastGlobalInvalidationEpoch == globalInvalidationEpoch,
+      let previous = node.result, result.sameLabels(as: previous)
+    {
+      result = previous
+    } else {
+      node.revision += 1
+      result.evaluationRevision = node.revision
+      result.evaluationTransformed = false
+    }
     current = parent
-    if node.cursor < node.children.count {
-      node.children.removeLast(node.children.count - node.cursor)
-    }
-    if node.hadOutOfOrderChild || node.childrenByPath != nil {
-      var map: [ViewPath: Node] = [:]
-      map.reserveCapacity(node.children.count)
-      for liveChild in node.children {
-        map[liveChild.path] = liveChild
-      }
-      node.childrenByPath = map
-    }
+    node.finishChildren()
     node.result = result
     // Modifiers restore the environment, so this is the value seen on entry.
     node.lastScrollViewport =
@@ -405,20 +542,24 @@ final class EvaluationGraph {
   /// without nesting across recursive child `_render` calls.
   func trackObservation<T>(_ body: () -> T) -> T {
     guard !trackingObservation, let node = current else { return body() }
-    let pair = WeakPair(graph: self, node: node)
     trackingObservation = true
     defer { trackingObservation = false }
+    // onChange is an autoclosure. Construct its weak references only when
+    // the body actually reads an observable property.
     return withObservationTracking {
       body()
-    } onChange: {
+    } onChange: { [weak pair = WeakPair.current(graph: self, node: node)] in
+      guard let pair else { return }
       if Thread.isMainThread {
-        if let graph = pair.graph, let target = pair.node {
+        if let graph = pair.graph, let target = pair.node, target.observations === pair {
           graph.markNodeDirty(target)
           graph.onObservableChange?()
         }
       } else {
-        Task { @MainActor in
-          guard let graph = pair.graph, let target = pair.node else { return }
+        Task { @MainActor [weak pair] in
+          guard let pair, let graph = pair.graph, let target = pair.node,
+            target.observations === pair
+          else { return }
           graph.markNodeDirty(target)
           graph.onObservableChange?()
         }
@@ -489,29 +630,20 @@ final class EvaluationGraph {
       current = previousCurrent
       Self.active = previousActive
     }
+    scopeRoot.wasObserving = scopeRoot.observations != nil
+    scopeRoot.observations = nil
     swap(&scopeRoot.reads, &scopeRoot.previousReads)
     scopeRoot.reads.removeAll(keepingCapacity: true)
     scopeRoot.state.removeAll(keepingCapacity: true)
     scopeRoot.lifecycle.removeAll(keepingCapacity: true)
     scopeRoot.forceChildren = needsFullRebuild
     scopeRoot.inputChanged = needsFullRebuild
-    scopeRoot.hadOutOfOrderChild = false
     scopeRoot.cursor = 0
     let result = body()
     for key in scopeRoot.previousReads where !scopeRoot.reads.contains(key) {
       removeReader(scopeRoot.id, of: key)
     }
-    if scopeRoot.cursor < scopeRoot.children.count {
-      scopeRoot.children.removeLast(scopeRoot.children.count - scopeRoot.cursor)
-    }
-    if scopeRoot.hadOutOfOrderChild || scopeRoot.childrenByPath != nil {
-      var map: [ViewPath: Node] = [:]
-      map.reserveCapacity(scopeRoot.children.count)
-      for liveChild in scopeRoot.children {
-        map[liveChild.path] = liveChild
-      }
-      scopeRoot.childrenByPath = map
-    }
+    scopeRoot.finishChildren()
     let readPosition = GeometrySnapshot.active?.dependsOnPosition ?? false
     owner.geometryDependsOnPosition =
       needsFullRebuild ? readPosition : (owner.geometryDependsOnPosition || readPosition)

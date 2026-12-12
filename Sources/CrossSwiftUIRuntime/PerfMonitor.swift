@@ -6,10 +6,11 @@ public struct PerfStat: Equatable, Sendable {
   public let mean: Double
   public let p50: Double
   public let p95: Double
+  public let p99: Double
   public let max: Double
   public let count: Int
 
-  public static let zero = PerfStat(mean: 0, p50: 0, p95: 0, max: 0, count: 0)
+  public static let zero = PerfStat(mean: 0, p50: 0, p95: 0, p99: 0, max: 0, count: 0)
 
   public static func from(_ samples: [Double]) -> PerfStat {
     guard !samples.isEmpty else { return .zero }
@@ -24,6 +25,7 @@ public struct PerfStat: Equatable, Sendable {
       mean: sum / Double(sorted.count),
       p50: percentile(0.50),
       p95: percentile(0.95),
+      p99: percentile(0.99),
       max: sorted[sorted.count - 1],
       count: sorted.count
     )
@@ -117,7 +119,7 @@ public final class PerfMonitor: @unchecked Sendable {
   }
 
   public func record(timings: [String: Double], commandCount: Int) {
-    let evaluate = timings["evaluate"] ?? 0
+    let evaluate = (timings["evaluate"] ?? 0) + (timings["animation.colors"] ?? 0)
     let normalize = (timings["normalize"] ?? 0) + (timings["environment"] ?? 0) + (timings["finalize"] ?? 0)
     let layout = (timings["layout"] ?? 0) + (timings["scroll.translate"] ?? 0)
     let diff = timings["diff"] ?? 0
@@ -138,8 +140,8 @@ public final class PerfMonitor: @unchecked Sendable {
     record(
       PerfSample(
         evaluateMs: nativeStats.evaluateMs,
-        normalizeMs: nativeStats.coalesceMs,
-        layoutMs: 0,
+        normalizeMs: max(0, nativeStats.coalesceMs - nativeStats.layoutMs),
+        layoutMs: nativeStats.layoutMs,
         diffMs: nativeStats.reconcileMs,
         backendMs: nativeStats.commitMs,
         mutationCount: nativeStats.mutationsCount

@@ -140,6 +140,7 @@ public final class NativeRenderer {
   private var needsRender = false
   private var hasPendingScrollTargets = false
   private var interactiveDepth = 0
+  private var hostRenderRequested = false
   private var observableWakeupScheduled = false
   private var dirtySlots: [(listID: NativeNodeID, slotID: UInt64)] = []
   private var appliedColorScheme: ColorScheme?
@@ -345,6 +346,7 @@ public final class NativeRenderer {
     isBeforeSessionCommit = false
     needsRender = false
     hasPendingScrollTargets = false
+    hostRenderRequested = false
     observableWakeupScheduled = false
     dirtySlots.removeAll()
     evaluations.reset()
@@ -899,13 +901,21 @@ public final class NativeRenderer {
     guard isAttached else { return }
     capturePendingAnimationContext()
     needsRender = true
-    if isRendering || interactiveDepth > 0 { return }
-    let asyncScheduled = backend.requestRender({ [weak self] in
-      Self.trace("requestRender callback fired")
-      self?.renderIfNeeded()
-    })
-    Self.trace("scheduleRender async=\(asyncScheduled)")
-    if !asyncScheduled {
+    requestHostRender()
+  }
+
+  // State invalidation and animation capture happen on every write. Only the
+  // wakeup is shared, and a tap can still flush synchronously before it fires.
+  private func requestHostRender() {
+    if isRendering || interactiveDepth > 0 || hostRenderRequested { return }
+    hostRenderRequested = true
+    let scheduled = backend.requestRender { [weak self] in
+      guard let self else { return }
+      self.hostRenderRequested = false
+      self.renderIfNeeded()
+    }
+    if !scheduled {
+      hostRenderRequested = false
       renderIfNeeded()
     }
   }
@@ -941,13 +951,7 @@ public final class NativeRenderer {
     guard isAttached else { return }
     if isBeforeSessionCommit { return }
     hasPendingScrollTargets = true
-    if isRendering || interactiveDepth > 0 { return }
-    let asyncScheduled = backend.requestRender({ [weak self] in
-      self?.renderIfNeeded()
-    })
-    if !asyncScheduled {
-      renderIfNeeded()
-    }
+    requestHostRender()
   }
 
   private func flushPendingScrollTargets() {
@@ -1081,11 +1085,14 @@ public final class NativeRenderer {
       LifecycleRegistry.shared.begin(root: rootPath)
       let savedActiveRoot = LifecycleRegistry.shared.activeRoot
       LifecycleRegistry.shared.activeRoot = ObjectIdentifier(rootPath)
+      evaluations.beginJoins()
+      defer { evaluations.finishJoins() }
       var raw = evaluations.evaluateRoot { _render(root, path: rootPath) }
       stats.evaluateMs = (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
       let coalesceStart = Date.timeIntervalSinceReferenceDate
       raw = normalize(raw, previous: previousNormalized)
+      let previousInput = previousNormalized
       previousNormalized = raw
       let layoutStart = perfActive ? Date.timeIntervalSinceReferenceDate : 0
 
@@ -1109,7 +1116,7 @@ public final class NativeRenderer {
 
       let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousLaidOut : nil
       let geometryPrev = (previousResolvedScheme == env.colorScheme) ? mountedGeometryChildren : [:]
-      resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev)
+      resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev, previousInput: previousInput)
       layoutAnimations.beginPass()
       layoutAnimations.apply(
         to: &raw,
@@ -1119,6 +1126,7 @@ public final class NativeRenderer {
         now: now,
         transactionDisabled: disablesAnimations
       )
+      let measureStart = Date.timeIntervalSinceReferenceDate
       let targetViewport: Size
       if let vp = viewportSize {
         targetViewport = vp
@@ -1140,8 +1148,10 @@ public final class NativeRenderer {
         renderPass: layoutRenderPass,
         now: now
       )
+      stats.layoutMs = (Date.timeIntervalSinceReferenceDate - measureStart) * 1000
       assignKeys(&raw)
       var noCommands: [RenderCommand]? = nil
+      elementIDAllocator.structureChanged = false
       let isInitialMount = (previousLaidOut == nil)
       if let prev = previousLaidOut {
         reconcile(
@@ -1164,7 +1174,7 @@ public final class NativeRenderer {
       if isInitialMount {
         layoutAnimations.seed(raw)
       } else {
-        layoutAnimations.finishPass(mounted: raw)
+        layoutAnimations.finishPass(mounted: raw, structureChanged: elementIDAllocator.structureChanged)
       }
       previousLaidOut = raw
       refreshMountedGeometryChildren(raw)

@@ -45,7 +45,7 @@ final class WebBackend: RenderBackend {
   private var colorSchemeMediaQuery: JSObject?
   private var syncingScrollID: NodeID?
   private var isDisconnected = false
-  private var renderPass: UInt64 = 0
+  private var sweepPass: UInt64 = 0
   private var rootChildIDs: [NodeID] = []
 
   struct Node {
@@ -304,7 +304,7 @@ final class WebBackend: RenderBackend {
 
     nodes.removeAll()
     rootChildIDs.removeAll()
-    renderPass = 0
+    sweepPass = 0
     styleDeduplicator.reset()
     if let sheet = styleElement {
       _ = sheet.remove!()
@@ -501,10 +501,8 @@ final class WebBackend: RenderBackend {
   }
 
   private func markSubtreeVisited(_ id: NodeID) {
-    guard var node = nodes[id] else { return }
-    node.lastSeenPass = renderPass
-    let children = node.childIDs
-    nodes[id] = node
+    guard let children = nodes[id]?.childIDs else { return }
+    nodes[id]?.lastSeenPass = sweepPass
     for childID in children {
       markSubtreeVisited(childID)
     }
@@ -513,23 +511,28 @@ final class WebBackend: RenderBackend {
   func didRender(_ root: Element) {
     guard !isDisconnected else { return }
     _ = ensureStyleSheet()
-    renderPass &+= 1
-    if renderPass == 0 { renderPass = 1 }
-
     var focus: JSObject?
     let expectedRoot = [root.id]
     let rootOrderChanged = rootChildIDs != expectedRoot
+    var needsSweep = rootOrderChanged && !rootChildIDs.isEmpty
     reconcile(
       root, parent: host, index: 0, needsMount: rootOrderChanged, origin: .zero, opacity: 1,
-      focus: &focus)
+      focus: &focus, needsSweep: &needsSweep)
     rootChildIDs = expectedRoot
 
-    var removedIDs: [NodeID] = []
-    for (id, node) in nodes where node.lastSeenPass != renderPass {
-      removedIDs.append(id)
-    }
-    for id in removedIDs {
-      if let node = nodes.removeValue(forKey: id) { _ = node.dom.remove!() }
+    // Only losing an edge can orphan a node. A presentation may move the old
+    // root under a new parent, so check reachability after all moves finish.
+    if needsSweep {
+      sweepPass &+= 1
+      if sweepPass == 0 { sweepPass = 1 }
+      markSubtreeVisited(root.id)
+      var removedIDs: [NodeID] = []
+      for (id, node) in nodes where node.lastSeenPass != sweepPass {
+        removedIDs.append(id)
+      }
+      for id in removedIDs {
+        if let node = nodes.removeValue(forKey: id) { _ = node.dom.remove!() }
+      }
     }
 
     flushStyles()
@@ -555,12 +558,13 @@ final class WebBackend: RenderBackend {
 
   private func reconcile(
     _ element: Element, parent: JSObject, index: Int, needsMount: Bool, origin: Point,
-    opacity: Double, focus: inout JSObject?
+    opacity: Double, focus: inout JSObject?, needsSweep: inout Bool
   ) {
     let id = element.id
     if element.kind == .textField, let old = nodes[id],
       old.props?.multiline != element.props.multiline
     {
+      if !old.childIDs.isEmpty { needsSweep = true }
       _ = old.dom.remove!()
       nodes.removeValue(forKey: id)
     }
@@ -584,14 +588,11 @@ final class WebBackend: RenderBackend {
       width: element.frame.width, height: element.frame.height)
     let props = element.props
 
-    // O(1) clean subtree skip: when incremental layout reused this element verbatim
-    // and its parent coordinate/opacity context is unchanged, mark descendants live
-    // in Swift memory with zero Wasm<->JS calls.
+    // Unchanged descendants stay reachable through the cached child IDs.
     if !isNew, element.reusesLayout, element.kind != .textField,
       node.origin == origin, node.parentOpacity == opacity,
       node.frame == frame, node.props == props
     {
-      markSubtreeVisited(id)
       return
     }
 
@@ -676,7 +677,7 @@ final class WebBackend: RenderBackend {
     let childOrderChanged = isNew || node.childIDs != expectedChildIDs
     let childParent = node.content ?? dom
 
-    node.lastSeenPass = renderPass
+    if childOrderChanged && !node.childIDs.isEmpty { needsSweep = true }
     node.childIDs = expectedChildIDs
     node.props = props
     node.frame = frame
@@ -688,7 +689,7 @@ final class WebBackend: RenderBackend {
     for (childIndex, child) in children.enumerated() {
       reconcile(
         child, parent: childParent, index: childIndex, needsMount: childOrderChanged,
-        origin: childOrigin, opacity: props.opacity, focus: &focus)
+        origin: childOrigin, opacity: props.opacity, focus: &focus, needsSweep: &needsSweep)
     }
   }
 }

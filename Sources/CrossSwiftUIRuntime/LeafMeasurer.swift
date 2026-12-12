@@ -159,6 +159,35 @@ public protocol LeafMeasurer: AnyObject {
   func invalidateCaches()
 }
 
+/// Split an overflowing word using the deterministic measurer's exact metrics.
+/// Find the break once, then walk graphemes once. Proportional host measurements
+/// must still probe each candidate prefix through the host.
+func wrapUniformWord(
+  _ word: inout String, width: Double, characterWidth: Double, tracking: Double,
+  into lines: inout [String]
+) {
+  var remaining = word.count
+  guard remaining > 1 else { return }
+  var low = 1
+  var high = remaining - 1
+  while low < high {
+    let mid = (low + high + 1) / 2
+    if Double(mid) * characterWidth + Double(mid - 1) * tracking <= width {
+      low = mid
+    } else {
+      high = mid - 1
+    }
+  }
+  var start = word.startIndex
+  while remaining > low {
+    let end = word.index(start, offsetBy: low)
+    lines.append(String(word[start..<end]))
+    remaining -= low
+    start = end
+  }
+  word = String(word[start...])
+}
+
 /// Deterministic ``LeafMeasurer`` backed by ``TextMetrics`` (and an optional
 /// legacy single-line measurer) for headless tests and fallback environments.
 public final class DeterministicLeafMeasurer: LeafMeasurer {
@@ -322,6 +351,13 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
           line = word
         } else {
           line = next
+        }
+        if singleLineTextMeasurer == nil, tracking >= 0 {
+          if singleLineSize(line, font: font, tracking: tracking).width > width {
+            wrapUniformWord(&line, width: width, characterWidth: metrics.characterWidth,
+              tracking: tracking, into: &result)
+          }
+          continue
         }
         while singleLineSize(line, font: font, tracking: tracking).width > width && line.count > 1 {
           let chars = Array(line)

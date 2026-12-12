@@ -241,7 +241,9 @@ import Foundation
     }
 
     isRendering = true
+    evaluations.beginJoins()
     var mountedTree = buildTree()
+    evaluations.finishJoins()
     var commands: [RenderCommand]? = backend.needsRenderCommands ? [] : nil
     mountSubtree(
       &mountedTree,
@@ -1321,6 +1323,7 @@ import Foundation
     start = Date.timeIntervalSinceReferenceDate
     element = normalize(element, previous: normalized)
     lastTimings["normalize"] = (Date.timeIntervalSinceReferenceDate - start) * 1000
+    let previousInput = normalized
     normalized = element
     start = Date.timeIntervalSinceReferenceDate
     let disablesAnimations = pendingDisablesAnimations || AnimationContext.disablesAnimations
@@ -1341,7 +1344,7 @@ import Foundation
     let previousBase = mounted.flatMap {
       $0.hasActivePresentation ? $0.children.first : $0
     }
-    resolveEnvironment(&element, previous: previousBase)
+    resolveEnvironment(&element, previous: previousBase, previousInput: previousInput)
     layoutAnimations.beginPass()
     layoutAnimations.apply(
       to: &element,
@@ -1385,10 +1388,13 @@ import Foundation
     }
 
     isRendering = true
+    evaluations.beginJoins()
     var mountedTree = buildTree()
+    evaluations.finishJoins()
     var start = Date.timeIntervalSinceReferenceDate
     var commands: [RenderCommand]? = backend.needsRenderCommands ? [] : nil
-    if commands == nil && old.hasActivePresentation != mountedTree.hasActivePresentation {
+    allocator.structureChanged = old.hasActivePresentation != mountedTree.hasActivePresentation
+    if commands == nil && allocator.structureChanged {
       if mountedTree.hasActivePresentation, !mountedTree.children.isEmpty {
         mountedTree.id = allocator.allocate()
         reconcile(
@@ -1421,7 +1427,7 @@ import Foundation
     mounted = mountedTree
     tree = mountedTree
     refreshMountedGeometryChildren(mountedTree)
-    layoutAnimations.finishPass(mounted: mountedTree)
+    layoutAnimations.finishPass(mounted: mountedTree, structureChanged: allocator.structureChanged)
     refreshHoverActions()
     lastCommands = commands ?? []
     lastTimings["diff"] = (Date.timeIntervalSinceReferenceDate - start) * 1000

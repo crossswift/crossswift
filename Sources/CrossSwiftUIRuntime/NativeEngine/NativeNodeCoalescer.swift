@@ -34,12 +34,31 @@ struct NativeSubtreeFlags: OptionSet, Hashable {
 /// Intermediate coalesced node ready for structural diffing against the
 /// persistent native node arena.
 struct CoalescedNativeNode {
+  // A flattened node may appear in the snapshots of several nested layout
+  // wrappers. Share the two large payloads until a parent changes one of them.
+  @propertyWrapper
+  struct Shared<Value> {
+    private final class Box {
+      var value: Value
+      init(_ value: Value) { self.value = value }
+    }
+    private var box: Box
+    init(wrappedValue: Value) { box = Box(wrappedValue) }
+    var wrappedValue: Value {
+      _read { yield box.value }
+      _modify {
+        if !isKnownUniquelyReferenced(&box) { box = Box(box.value) }
+        yield &box.value
+      }
+    }
+  }
+
   var kind: NativeNodeKind
   var key: NativeNodeKey
   var explicitID: AnyHashable?
-  var props: NativeNodeProps
+  @Shared var props: NativeNodeProps
   var children: [CoalescedNativeNode]
-  var handlers: NativeNodeHandlers
+  @Shared var handlers: NativeNodeHandlers
   var virtualListSource: NativeVirtualListSource?
   var hostedAdapter: AnyObject? = nil
   var anchorToken: AnyHashable? = nil
@@ -1189,6 +1208,10 @@ enum NativeNodeCoalescer {
             }
           }
 
+          // A leaf panel may carry its own cache token. The anchor, popup
+          // position and dismiss action below belong to this presentation.
+          panelNode.coalescedToken = 0
+          panelNode.subtreeFlags.remove(.metadataFinalized)
           panelNode.popupAnchorToken = overlayKey
           switch effectiveStyle {
           case .popover: panelNode.props.popupStyle = 1
@@ -1257,7 +1280,7 @@ enum NativeNodeCoalescer {
     }
 
     // Semantic interactive controls (Toggle, Checkbox, Slider, Progress, native Menu Picker).
-    if let semantic = element.props.semanticControl {
+    if let semantic = element.props.semanticControl, !semantic.usesComposedContent {
       let semanticKind: NativeNodeKind?
       switch semantic.kind {
       case "switch", "toggle": semanticKind = .toggle
@@ -1571,6 +1594,10 @@ enum NativeNodeCoalescer {
         colorScheme: effectiveScheme
       )
       props.isStyledButton = true
+      if let semantic = element.props.semanticControl, semantic.usesComposedContent, semantic.kind == "button" {
+        props.text = semantic.title
+        if props.accessibilityLabel.isEmpty { props.accessibilityLabel = semantic.title }
+      }
       applyHandlerFlags(handlers, onto: &props)
       result.append(
         CoalescedNativeNode(

@@ -13,6 +13,11 @@ final class NativeTreeSession {
     var key: NativeNodeKey
     var props: NativeNodeProps
     var children: [NativeNodeID] = []
+    var snapshot: NativeBridgeNodeSnapshot {
+      NativeBridgeNodeSnapshot(
+        id: id, kind: kind, frame: frame, scrollContentSize: scrollContentSize,
+        props: NativeBridgePropsSummary(props: props))
+    }
     var handlers: NativeNodeHandlers
     var virtualListSource: NativeVirtualListSource?
     var hostedAdapter: AnyObject?
@@ -97,6 +102,17 @@ final class NativeTreeSession {
   }
 
   private var nextID: UInt32 = 1
+  // Installed only for consumers of the retained bridge. A structural edit
+  // invalidates the entire journal, so it never holds more IDs than live nodes.
+  final class BridgeChanges {
+    var dirty = Set<NativeNodeID>()
+    let positions: [NativeNodeID: Int]
+    init(_ items: [SnapshotTreeItem<NativeNodeID, NativeBridgeNodeSnapshot>]) {
+      positions = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.key, $0) })
+    }
+  }
+  var bridgeChanges: BridgeChanges?
+  private var observedScrollViews = Set<NativeNodeID>()
   private var nodes: [NativeNodeID: MountedNode] = [:]
   private var nativeIDByElementID: [NodeID: NativeNodeID] = [:]
   private var virtualSlots: [NativeNodeID: [UInt64: VirtualRowSlot]] = [:]
@@ -131,7 +147,8 @@ final class NativeTreeSession {
     -> [(id: NativeNodeID, offset: Point, contentSize: Size, containerSize: Size)]
   {
     var results: [(id: NativeNodeID, offset: Point, contentSize: Size, containerSize: Size)] = []
-    for (id, node) in nodes where node.kind == .scrollView && !node.handlers.scrollGeometryHandlers.isEmpty {
+    for id in observedScrollViews {
+      guard let node = nodes[id] else { continue }
       guard let contentSize = node.scrollContentSize,
         contentSize.width > 0 || contentSize.height > 0,
         node.frame.width > 0 || node.frame.height > 0
@@ -253,6 +270,9 @@ final class NativeTreeSession {
     virtualSlots.removeAll()
     sortedBoundSlotsCache.removeAll()
     slotOwnerByRootID.removeAll()
+    bridgeChanges = nil
+    observedScrollViews.removeAll()
+    lastLayoutScrollGeometry.removeAll()
     nodes.removeAll()
     nativeIDByElementID.removeAll()
     rootID = nil
@@ -369,6 +389,7 @@ final class NativeTreeSession {
 
     // Reconcile root-level hoisted overlays (Popover, Menu, ContextMenu, Alert, Sheet, Dialog).
     if !overlayIDs.isEmpty || !overlays.isEmpty {
+      bridgeChanges = nil
       let resolvedOverlays = overlays.map { resolvePopupAnchors($0) }
       overlayIDs = reconcileKeyedChildren(
         old: overlayIDs,
@@ -950,6 +971,7 @@ final class NativeTreeSession {
       }
     }
     for (node, nextProps, changed) in planned {
+      bridgeChanges?.dirty.insert(node.id)
       node.props = nextProps
       node.coalescedToken = 0
       // Clear coalescedToken on ancestors so the next full render does not skip
@@ -998,6 +1020,10 @@ final class NativeTreeSession {
     if let contentSize = node.scrollContentSize {
       mounted.scrollContentSize = contentSize
       scrollContentSizes.append((id, contentSize))
+    }
+    bridgeChanges = nil
+    if node.kind == .scrollView && !node.handlers.scrollGeometryHandlers.isEmpty {
+      observedScrollViews.insert(id)
     }
     nodes[id] = mounted
     if node.sourceElementID.rawValue != 0 {
@@ -1059,6 +1085,8 @@ final class NativeTreeSession {
         }
       }
     }
+    bridgeChanges = nil
+    observedScrollViews.remove(id)
     lastLayoutScrollGeometry.removeValue(forKey: id)
     unregisterScrollTargetBox(for: id)
     guard let mounted = nodes.removeValue(forKey: id) else { return }
@@ -1097,6 +1125,7 @@ final class NativeTreeSession {
     scrollContentSizes: inout [(NativeNodeID, Size)],
     stats: inout NativeRenderStats
   ) -> NativeNodeID {
+    stats.visitedCount += 1
     guard let oldID, let old = nodes[oldID] else {
       return mountNewSubtree(
         new,
@@ -1138,6 +1167,15 @@ final class NativeTreeSession {
 
     old.key = new.key
     old.parentID = parent
+    if old.kind == .scrollView
+      && old.handlers.scrollGeometryHandlers.isEmpty != new.handlers.scrollGeometryHandlers.isEmpty {
+      if new.handlers.scrollGeometryHandlers.isEmpty {
+        observedScrollViews.remove(oldID)
+        lastLayoutScrollGeometry.removeValue(forKey: oldID)
+      } else {
+        observedScrollViews.insert(oldID)
+      }
+    }
     old.handlers = new.handlers
     old.virtualListSource = new.virtualListSource
     old.geometryKey = new.geometryKey
@@ -1170,6 +1208,7 @@ final class NativeTreeSession {
 
     let changed = new.props.changedFields(from: old.props)
     if !changed.isEmpty {
+      bridgeChanges?.dirty.insert(oldID)
       old.props = new.props
       mutations.append(.updateProps(id: oldID, changed: changed, props: new.props))
       stats.updatedCount += 1
@@ -1177,6 +1216,7 @@ final class NativeTreeSession {
 
     if let frame = new.frame {
       if !old.hasCommittedFrame || Self.framesDiffer(old.frame, frame) {
+        bridgeChanges?.dirty.insert(oldID)
         old.frame = frame
         old.hasCommittedFrame = true
         frameUpdates.append((oldID, frame))
@@ -1186,10 +1226,12 @@ final class NativeTreeSession {
     if let contentSize = new.scrollContentSize {
       if let prev = old.scrollContentSize {
         if Self.sizesDiffer(prev, contentSize) {
+          bridgeChanges?.dirty.insert(oldID)
           old.scrollContentSize = contentSize
           scrollContentSizes.append((oldID, contentSize))
         }
       } else {
+        bridgeChanges?.dirty.insert(oldID)
         old.scrollContentSize = contentSize
         scrollContentSizes.append((oldID, contentSize))
       }
@@ -1255,6 +1297,7 @@ final class NativeTreeSession {
     }
 
     // General keyed diff path.
+    bridgeChanges = nil
     parent.children = reconcileKeyedChildren(
       old: oldChildIDs,
       new: newChildren,
@@ -1315,13 +1358,7 @@ final class NativeTreeSession {
 
     func visit(_ id: NativeNodeID) {
       guard let node = nodes[id] else { return }
-      let payload = NativeBridgeNodeSnapshot(
-        id: node.id,
-        kind: node.kind,
-        frame: node.frame,
-        scrollContentSize: node.scrollContentSize,
-        props: NativeBridgePropsSummary(props: node.props)
-      )
+      let payload = node.snapshot
       items.append(SnapshotTreeItem(key: node.id, payload: payload, childKeys: node.children))
       for childID in node.children {
         visit(childID)

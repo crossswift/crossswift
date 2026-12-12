@@ -253,7 +253,20 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
 
   func _makeElement(path: ViewPath) -> Element {
     var element = _render(content, path: path)
-    element.props.semanticControl = semantic
+    var descriptor = semantic
+    descriptor.usesComposedContent = EnvironmentValues.current.drawsDesktopControls
+    element.props.semanticControl = descriptor
+    if descriptor.usesComposedContent {
+      if element.props.accessibilityLabel.isEmpty {
+        element.props.accessibilityLabel = descriptor.title
+      }
+      if !EnvironmentValues.current.isEnabled {
+        switch descriptor.kind {
+        case "switch", "checkbox", "slider": element.props.opacity *= 0.45
+        default: break
+        }
+      }
+    }
     if let boolAction { element.semanticBoolAction = boolAction }
     if let doubleAction { element.semanticDoubleAction = doubleAction }
     if let intAction { element.semanticIntAction = intAction }
@@ -268,10 +281,15 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
 
 // MARK: - Toggle & ToggleStyle
 
+private extension EnvironmentValues {
+  var controlTint: Color { drawsDesktopControls ? tint : .accentColor }
+}
+
 public struct ToggleStyleConfiguration {
   public typealias Label = AnyView
   public let label: Label
   @Binding public var isOn: Bool
+  fileprivate var desktopTitle = ""
 
   public init(label: Label, isOn: Binding<Bool>) {
     self.label = label
@@ -301,10 +319,12 @@ public struct SwitchToggleStyle: ToggleStyle {
     let trackHeight: CGFloat = 20
     let thumbSize: CGFloat = 16
     #endif
+    let controlTint = tint ?? EnvironmentValues.current.controlTint
     let pill = SemanticControlWrapper(
       semantic: SemanticControl(
         kind: "switch",
         boolValue: configuration.isOn,
+        title: configuration.desktopTitle,
         tint: tint
       ),
       content: Button {
@@ -316,7 +336,7 @@ public struct SwitchToggleStyle: ToggleStyle {
           Capsule()
             .fill(
               configuration.isOn
-                ? (tint ?? Color.accentColor)
+                ? controlTint
                 : Color { scheme in scheme == .dark ? (1, 1, 1, 0.18) : (0, 0, 0, 0.16) }
             )
             .frame(width: trackWidth, height: trackHeight)
@@ -360,10 +380,12 @@ public struct CheckboxToggleStyle: ToggleStyle {
     #else
     let boxSize: CGFloat = 16
     #endif
+    let controlTint = EnvironmentValues.current.controlTint
     let box = SemanticControlWrapper(
       semantic: SemanticControl(
         kind: "checkbox",
         boolValue: configuration.isOn,
+        title: configuration.desktopTitle,
         tint: EnvironmentValues.current.tint
       ),
       content: Button {
@@ -373,7 +395,7 @@ public struct CheckboxToggleStyle: ToggleStyle {
           RoundedRectangle(cornerRadius: 4)
             .fill(
               configuration.isOn
-                ? Color.accentColor
+                ? controlTint
                 : Color { scheme in scheme == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.06) }
             )
             .frame(width: boxSize, height: boxSize)
@@ -524,8 +546,16 @@ public struct Toggle<Label: View>: View {
     self.label = CrossSwiftUIRuntime.Label(titleKey, systemImage: systemImage)
   }
 
+  private func makeConfiguration() -> ToggleStyleConfiguration {
+    var config = ToggleStyleConfiguration(label: AnyView(label), isOn: isOn)
+    if EnvironmentValues.current.drawsDesktopControls, let text = label as? Text {
+      config.desktopTitle = text.localizedKey?.resolved(tableName: text.localizedTableName) ?? text.content
+    }
+    return config
+  }
+
   public var body: some View {
-    let config = ToggleStyleConfiguration(label: AnyView(label), isOn: isOn)
+    let config = makeConfiguration()
     if let customStyle {
       customStyle(config)
     } else {
@@ -787,12 +817,27 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
               Text(verbatim: selectedTitle)
                 .font(.callout)
                 .lineLimit(1)
-              Image(systemName: "chevron.up.chevron.down")
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.secondary)
+              if EnvironmentValues.current.drawsDesktopControls {
+                let env = EnvironmentValues.current
+                let side: CGFloat = switch env.controlSize {
+                case .mini: 12
+                case .small: 14
+                case .regular: 18
+                case .large, .extraLarge: 20
+                }
+                Image(systemName: "chevron.up.chevron.down")
+                  .font(.system(size: side * 0.75, weight: .bold))
+                  .foregroundStyle(.white)
+                  .frame(width: side, height: side)
+                  .background(env.tint, in: RoundedRectangle(cornerRadius: side / 4))
+              } else {
+                Image(systemName: "chevron.up.chevron.down")
+                  .font(.system(size: 10, weight: .semibold))
+                  .foregroundStyle(.secondary)
+              }
             }
           }
-          .buttonStyle(_MenuPickerButtonStyle(isExpanded: menuExpanded))
+          .buttonStyle(_MenuPickerButtonStyle(isExpanded: menuExpanded, hasIndicator: true))
           ._menuPopover(isPresented: $menuExpanded, arrowEdge: .top) {
             VStack(alignment: .leading, spacing: 2) {
               ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
@@ -911,6 +956,7 @@ public struct Slider<Label: View, ValueLabel: View>: View {
     #else
     let sliderHeight: CGFloat = 20
     #endif
+    let controlTint = EnvironmentValues.current.controlTint
     let sliderBar = SemanticControlWrapper(
       semantic: SemanticControl(
         kind: "slider",
@@ -927,7 +973,7 @@ public struct Slider<Label: View, ValueLabel: View>: View {
             .fill(Color.primary.opacity(0.15))
             .frame(height: 4)
           Capsule()
-            .fill(Color.accentColor)
+            .fill(controlTint)
             .frame(width: w * CGFloat(fraction), height: 4)
           Circle()
             .fill(Color.white)
@@ -1139,15 +1185,18 @@ extension EnvironmentValues {
 struct _MenuPickerButtonStyle: ButtonStyle {
   let isExpanded: Bool
   var borderless: Bool = false
+  var hasIndicator = false
 
   func makeBody(configuration: Configuration) -> some View {
-    TriggerBody(configuration: configuration, isExpanded: isExpanded, borderless: borderless)
+    TriggerBody(configuration: configuration, isExpanded: isExpanded, borderless: borderless,
+      compactTrailing: hasIndicator && EnvironmentValues.current.drawsDesktopControls)
   }
 
   private struct TriggerBody: View {
     let configuration: ButtonStyleConfiguration
     let isExpanded: Bool
     let borderless: Bool
+    let compactTrailing: Bool
     @State private var hovered = false
 
     var body: some View {
@@ -1176,6 +1225,11 @@ struct _MenuPickerButtonStyle: ButtonStyle {
           if isHovered { return s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) }
           return (0, 0, 0, 0)
         }
+        if compactTrailing {
+          let level = s == .dark ? (isActive ? 0.46 : isHovered ? 0.39 : 0.34)
+            : (isActive ? 0.84 : isHovered ? 0.97 : 1.0)
+          return (level, level, level, 1)
+        }
         if isActive {
           return s == .dark ? (1, 1, 1, 0.20) : (0, 0, 0, 0.13)
         }
@@ -1196,8 +1250,8 @@ struct _MenuPickerButtonStyle: ButtonStyle {
       }
       configuration.label
         .foregroundStyle(Color.primary)
-        .padding(.horizontal, hPad)
-        .padding(.vertical, vPad)
+        .padding(EdgeInsets(top: vPad, leading: hPad, bottom: vPad,
+          trailing: compactTrailing ? 3 : hPad))
         .frame(minHeight: minHeight)
         .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
         .overlay {
@@ -1836,6 +1890,11 @@ extension View {
   public func listRowBackground<V: View>(_ view: V?) -> some View { self }
 }
 
+// Only a single, direct collection has an unambiguous row index space.
+// Static siblings and sections retain their normal builder semantics.
+private protocol ListRowCollection {}
+extension ForEach: ListRowCollection where Content: SingleCollectionElement {}
+
 private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View, _PrimitiveView {
   typealias Body = Never
   let selection: Binding<SelectionValue?>?
@@ -1851,7 +1910,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
     spacing = 2
     #endif
     if EnvironmentValues.current.usesNativeVirtualization {
-      let stackKey = AnyHashable(path)
+      let stackKey = path
       let savedKey = EnvironmentValues.current.lazyStackKey
       let savedCtx = EnvironmentValues.current.lazyContainerContext
       let savedDecorator = EnvironmentValues.current.nativeVirtualRowDecorator
@@ -1998,7 +2057,16 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       vp.fillWidth = true
       return Element(kind: .container(.vertical), props: vp, children: flattenChildren(root))
     }
-    var root = _render(content, path: path)
+    var root: Element
+    if Content.self is ListRowCollection.Type {
+      let saved = EnvironmentValues.current.lazyContainerContext
+      EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
+        key: path, axis: .verticalStack, spacing: spacing)
+      defer { EnvironmentValues.current.lazyContainerContext = saved }
+      root = _render(content, path: path)
+    } else {
+      root = _render(content, path: path)
+    }
     let selectedTag = selection?.wrappedValue.map { AnyHashable($0) }
     let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
     func decorate(_ el: inout Element) {
@@ -2038,14 +2106,13 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
     }
     decorate(&root)
     var vp = NodeProps()
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    vp.spacing = 20
-    #else
-    vp.spacing = 2
-    #endif
+    vp.spacing = spacing
     vp.horizontalAlignment = .leading
     vp.fillWidth = true
-    return Element(kind: .container(.vertical), props: vp, children: flattenChildren(root))
+    vp.isLazyContainer = Content.self is ListRowCollection.Type && root.props.isLazyContainer
+    var stack = Element(kind: .container(.vertical), props: vp, children: flattenChildren(root))
+    if vp.isLazyContainer { stack.lazyCacheKey = path }
+    return stack
   }
 }
 
@@ -2456,7 +2523,7 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
   public var body: some View {
     let env = EnvironmentValues.current
     let resolvedTint = env.tint
-    let nativeVirtual = env.usesNativeVirtualization
+    let nativeVirtual = env.usesNativeVirtualization && !env.drawsDesktopControls
     if let fraction, style.kind != .circular {
       VStack(alignment: .leading, spacing: 4) {
         if Label.self != EmptyView.self { label }

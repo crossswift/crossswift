@@ -8,8 +8,11 @@
 /// move per reordered key, and a create/insert only for genuinely new keys.
 struct NodeIDAllocator {
   private var next = 1
+  // Reset before each reconciliation. Removals may not allocate any new ID.
+  var structureChanged = false
 
   mutating func allocate() -> NodeID {
+    structureChanged = true
     defer { next += 1 }
     return NodeID(rawValue: next)
   }
@@ -100,13 +103,25 @@ func reconcile(
   }
 
   if old.children.count == new.children.count
-    && zip(old.children, new.children).allSatisfy({ $0.key == $1.key })
+    && new.children.indices.allSatisfy({ i in
+      // A reused node with the same mounted ID at the same index has
+      // already passed the identity comparison during resolution.
+      (new.children[i].reusesLayout && new.children[i].id.rawValue != 0
+        && old.children[i].id == new.children[i].id)
+        || old.children[i].key == new.children[i].key
+    })
   {
     for i in new.children.indices {
+      // A read-only check avoids copying the child buffer just to enter an
+      // inout call that would immediately return for a mounted subtree.
+      if new.children[i].reusesLayout && old.children[i].id == new.children[i].id
+        && old.children[i].kind == new.children[i].kind
+        && (commands == nil || old.children[i].frame == new.children[i].frame) { continue }
       reconcile(old: old.children[i], new: &new.children[i], parent: old.id, index: i,
                 commands: &commands, allocator: &allocator)
     }
   } else {
+    allocator.structureChanged = true
     new.children = diffChildren(
       old: old.children, new: new.children, parent: old.id, commands: &commands,
       allocator: &allocator)
