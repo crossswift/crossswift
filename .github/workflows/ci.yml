@@ -13,7 +13,7 @@ permissions:
 # brightness, clipboard, and frameless window APIs.
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: ad966d7f478940a45dd74b5a2e081de574c851eb
+  NATIVEAPI_REF: 4390b1a96f7e2ef878e51575a96302b01b932664
 
 jobs:
   runtime-macos:
@@ -47,6 +47,18 @@ jobs:
 
       - name: Test CrossSwiftUIRuntime
         run: swift test -Xswiftc -warnings-as-errors
+
+      - name: Run Release performance gates
+        run: |
+          python3 scripts/performance.py
+          python3 scripts/test_performance.py
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: macos-release-performance
+          path: crossswift/.build/performance.json
+          if-no-files-found: warn
 
   web:
     name: build browser bundle (WebAssembly)
