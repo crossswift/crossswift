@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 @testable import CrossAppKit
-#if canImport(ImageIO)
+#if os(macOS) && canImport(ImageIO)
   import ImageIO
 #endif
 
@@ -45,7 +45,7 @@ final class PureSwiftRasterizerTests: XCTestCase {
     XCTAssertEqual(pngFromBGRA, png)
 
     // Verify Apple ImageIO on macOS decodes our pure-Swift PNG with exact dimensions.
-    #if canImport(ImageIO)
+    #if os(macOS) && canImport(ImageIO)
       let src = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
       let cgImg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
       XCTAssertEqual(cgImg.width, w)
@@ -172,7 +172,7 @@ final class PureSwiftRasterizerTests: XCTestCase {
     XCTAssertGreaterThan(decoded.rgba[blueIdx + 2], 180)
     XCTAssertEqual(decoded.rgba[blueIdx + 3], 255)
 
-    #if canImport(ImageIO)
+    #if os(macOS) && canImport(ImageIO)
       let src = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
       let cgImg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
       XCTAssertEqual(cgImg.width, 96)
@@ -200,7 +200,7 @@ final class PureSwiftRasterizerTests: XCTestCase {
     XCTAssertEqual(decoded.height, h)
     XCTAssertEqual(decoded.rgba.count, rawSize)
 
-    #if canImport(ImageIO)
+    #if os(macOS) && canImport(ImageIO)
       let src = try XCTUnwrap(CGImageSourceCreateWithData(png as CFData, nil))
       let cgImg = try XCTUnwrap(CGImageSourceCreateImageAtIndex(src, 0, nil))
       XCTAssertEqual(cgImg.width, w)
