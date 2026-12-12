@@ -45,6 +45,12 @@ private struct RenderNode: Equatable, Encodable {
   let secure: Bool
   let multiline: Bool
   let plainTextField: Bool
+  /// The color scheme this node resolved, when it is a text field. Compose's
+  /// renderers paint a field's placeholder and inset themselves and used to
+  /// read the system setting instead; a page that forces a scheme on a device
+  /// set the other way then painted light chrome on a dark page. nil means the
+  /// node said nothing, and the host falls back to the system value.
+  let dark: Bool?
   let imagePath: String?
   let vectorBounds: [Double]?
   let vectorLayers: [EncodedVectorLayer]?
@@ -107,7 +113,7 @@ private struct RenderNode: Equatable, Encodable {
   let alertActions: [EncodedAlertAction]?
 
   private enum CodingKeys: String, CodingKey {
-    case id, kind, button, text, placeholder, secure, multiline, plainTextField, imagePath
+    case id, kind, button, text, placeholder, secure, multiline, plainTextField, imagePath, dark
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
     case enabled, opacity, blurRadius, rotation, scaleX, scaleY
@@ -134,6 +140,7 @@ private struct RenderNode: Equatable, Encodable {
     if secure { try c.encode(true, forKey: .secure) }
     if multiline { try c.encode(true, forKey: .multiline) }
     if plainTextField { try c.encode(true, forKey: .plainTextField) }
+    try c.encodeIfPresent(dark, forKey: .dark)
     try c.encodeIfPresent(imagePath, forKey: .imagePath)
     try c.encodeIfPresent(vectorBounds, forKey: .vectorBounds)
     try c.encodeIfPresent(vectorLayers, forKey: .vectorLayers)
@@ -336,6 +343,7 @@ private struct RenderNode: Equatable, Encodable {
     secure = props.secure
     multiline = props.multiline
     plainTextField = props.plainTextField
+    dark = props.colorSchemeOverride.map { $0 == .dark }
     imagePath = resolvedImagePath
     vectorBounds = resolvedVectorBounds.map(finiteArray)
     vectorLayers = resolvedVectorLayers?.map { layer in

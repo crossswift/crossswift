@@ -1071,6 +1071,7 @@ class SwiftUIComposeHost(
             "textField" -> {
                 RenderDualStyleTextField(
                     uiStyle = currentUIStyle,
+                    dark = control.dark ?: isSystemInDarkTheme(),
                     text = control.text,
                     placeholder = control.placeholder,
                     secure = control.secure,
@@ -1471,6 +1472,7 @@ class SwiftUIComposeHost(
         val secure: Boolean,
         val multiline: Boolean,
         val plainTextField: Boolean,
+        val dark: Boolean?,
         val imagePath: String?,
         val vectorBounds: DoubleArray?,
         val vectorLayers: List<VectorLayerData>?,
@@ -1539,6 +1541,7 @@ class SwiftUIComposeHost(
             secure = node.optBoolean("secure", false),
             multiline = node.optBoolean("multiline", false),
             plainTextField = node.optBoolean("plainTextField", false),
+            dark = if (node.has("dark") && !node.isNull("dark")) node.getBoolean("dark") else null,
             imagePath = if (node.has("imagePath") && !node.isNull("imagePath")) node.getString("imagePath") else null,
             vectorBounds = node.optJSONArray("vectorBounds")?.let { arr ->
                 DoubleArray(arr.length()) { arr.getDouble(it) }

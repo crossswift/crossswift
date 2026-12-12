@@ -178,6 +178,13 @@ public struct TextField: View, _PrimitiveView {
     p.plainTextField = env.plainTextFieldStyle
     p.font = env.font
     p.fillWidth = true
+    // A field's chrome — placeholder opacity, caret, the inset a host paints
+    // behind it — belongs to the host, and it has to follow the scheme this
+    // field resolved: a page that sets `.environment(\.colorScheme, .dark)` on
+    // a light device still wants a dark field. Recording the resolved scheme
+    // here is what lets a host that draws its own chrome (Android's Compose
+    // renderer) stop guessing from the system setting.
+    p.colorSchemeOverride = env.colorScheme
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
     if env.inGroupedForm && !env.labelsHidden && !title.isEmpty && axis == .horizontal {

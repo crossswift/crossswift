@@ -72,6 +72,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -789,6 +791,10 @@ internal fun RenderDualStyleButton(
 @Composable
 internal fun RenderDualStyleTextField(
     uiStyle: AndroidUIStyle,
+    /// The scheme the SwiftUI tree resolved for this field. Hosts used to read
+    /// the system setting here, which painted light chrome on a page that had
+    /// forced dark.
+    dark: Boolean,
     text: String,
     placeholder: String?,
     secure: Boolean,
@@ -814,6 +820,7 @@ internal fun RenderDualStyleTextField(
                 // A `.plain` field draws no Material outline; its container
                 // supplies the background, as on Apple and Harmony.
                 RenderPlainTextField(
+                    dark = dark,
                     text = text,
                     placeholder = placeholder,
                     multiline = multiline,
@@ -827,25 +834,32 @@ internal fun RenderDualStyleTextField(
                     onValueChange = onValueChange,
                 )
             } else {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = onValueChange,
-                    enabled = enabled,
-                    singleLine = !multiline,
-                    placeholder = if (!placeholder.isNullOrEmpty()) {
-                        { Text(placeholder, maxLines = if (multiline) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis) }
-                    } else null,
-                    visualTransformation = visualTransformation,
-                    keyboardOptions = keyboardOptions,
-                    keyboardActions = keyboardActions,
-                    modifier = modifier.fillMaxSize(),
-                )
+                // Material's field draws its own outline, label and caret, and
+                // they come from MaterialTheme. Seed a theme from the scheme
+                // this field resolved, so a dark page on a light device gets a
+                // dark field instead of a white box with a light rim.
+                MaterialTheme(colorScheme = if (dark) darkColorScheme() else lightColorScheme()) {
+                    OutlinedTextField(
+                        value = text,
+                        onValueChange = onValueChange,
+                        enabled = enabled,
+                        singleLine = !multiline,
+                        placeholder = if (!placeholder.isNullOrEmpty()) {
+                            { Text(placeholder, maxLines = if (multiline) Int.MAX_VALUE else 1, overflow = TextOverflow.Ellipsis) }
+                        } else null,
+                        visualTransformation = visualTransformation,
+                        keyboardOptions = keyboardOptions,
+                        keyboardActions = keyboardActions,
+                        modifier = modifier.fillMaxSize(),
+                    )
+                }
             }
         }
 
         AndroidUIStyle.IOS -> {
             if (plain) {
                 RenderPlainTextField(
+                    dark = dark,
                     text = text,
                     placeholder = placeholder,
                     multiline = multiline,
@@ -860,7 +874,6 @@ internal fun RenderDualStyleTextField(
                 )
                 return
             }
-            val dark = isSystemInDarkTheme()
             val fillBg = if (dark) Color(0xFF2C2C2E) else Color(0x14767680)
             val resolvedTextColor = if (textColor != Color.Unspecified) textColor else if (dark) Color.White else Color.Black
             val placeholderColor = if (dark) Color(0x88EBEBF5) else Color(0x783C3C43)
@@ -905,6 +918,7 @@ internal fun RenderDualStyleTextField(
 
 @Composable
 private fun RenderPlainTextField(
+    dark: Boolean,
     text: String,
     placeholder: String?,
     multiline: Boolean,
@@ -917,9 +931,18 @@ private fun RenderPlainTextField(
     keyboardActions: KeyboardActions,
     onValueChange: (String) -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
     val resolvedTextColor = if (textColor != Color.Unspecified) textColor else if (dark) Color.White else Color.Black
-    val placeholderColor = if (dark) Color(0x88EBEBF5) else Color(0x783C3C43)
+    // Apple draws a placeholder as the field's own label colour at reduced
+    // opacity. Doing the same keeps it legible whatever the scheme is, and
+    // stops the placeholder from being the one part of the field that guesses
+    // from the system setting.
+    val placeholderColor = if (textColor != Color.Unspecified) {
+        textColor.copy(alpha = 0.5f)
+    } else if (dark) {
+        Color(0x88EBEBF5)
+    } else {
+        Color(0x783C3C43)
+    }
     Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
