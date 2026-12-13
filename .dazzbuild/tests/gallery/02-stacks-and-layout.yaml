@@ -13,3 +13,22 @@ steps:
     timeout_ms: 30000
   - name: Capture Stacks & Divider baseline
     action: capture_snapshot
+  - name: Confirm the initial top layer
+    action: assert_visible
+    locator: { kind: text, value: "Front layer: Orange" }
+  - name: Bring the blue layer to the front
+    action: tap
+    locator: { kind: text, value: "Swap Z-Order" }
+  - name: Confirm binding and z-order update
+    action: wait_visible
+    locator: { kind: text, value: "Front layer: Blue" }
+    timeout_ms: 30000
+  - name: Capture the reversed stacking order
+    action: capture_snapshot
+  - name: Restore the original order
+    action: tap
+    locator: { kind: text, value: "Swap Z-Order" }
+  - name: Confirm the second activation restores the initial state
+    action: wait_visible
+    locator: { kind: text, value: "Front layer: Orange" }
+    timeout_ms: 30000

@@ -22,6 +22,27 @@ steps:
     timeout_ms: 30000
   - name: Capture Picker baseline
     action: capture_snapshot
+  - name: Select the third segment
+    action: tap
+    locator: { kind: text, value: "Columns" }
+  - name: Confirm the segmented selection
+    action: wait_visible
+    locator: { kind: text, value: "Selected index: 2" }
+    timeout_ms: 30000
+  - name: Change the performance profile
+    action: tap
+    locator: { kind: text, value: "Efficiency" }
+  - name: Confirm the selected radio button
+    action: wait_visible
+    locator: { kind: text, value: "Profile: Efficiency" }
+    timeout_ms: 30000
+  - name: Select the compact density
+    action: tap
+    locator: { kind: text, value: "Compact" }
+  - name: Confirm the inline selection
+    action: wait_visible
+    locator: { kind: text, value: "Density: Compact" }
+    timeout_ms: 30000
   - name: Open Slider & Stepper page
     action: tap
     locator: { kind: test_id, value: "sidebar.slidersAndSteppers" }

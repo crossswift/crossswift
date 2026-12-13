@@ -1,0 +1,43 @@
+{
+  "stacksAndDivider": [
+    ["Swap Z-Order", "Front layer: Blue"],
+    ["Swap Z-Order", "Front layer: Orange"]
+  ],
+  "toggles": [
+    ["Show line numbers", "on"],
+    ["Show line numbers", "off"],
+    ["Dark Sidebar", "on"],
+    ["Dark Sidebar", "off"],
+    ["Disabled Off", "off"]
+  ],
+  "buttons": [
+    ["Automatic", "Automatic tapped (1)"],
+    ["Bordered", "Bordered tapped (2)"],
+    ["Bold", "ControlGroup: Bold"],
+    ["Prominent", "BorderedProminent tapped (3)"],
+    ["Borderless", "Borderless tapped (4)"],
+    ["Link Style", "Link tapped (5)"],
+    ["Cancel", "Cancel role triggered"],
+    ["Delete Item", "Destructive role triggered"],
+    ["Save (⌘S)", "Save triggered (⌘S / Ctrl+S)"],
+    ["Mini", "Mini button"],
+    ["Small", "Small button"],
+    ["Regular", "Regular button"],
+    ["Large", "Large button"],
+    ["Custom Style", "Custom Pill tapped (6)"],
+    ["Italic", "ControlGroup: Italic"],
+    ["Underline", "ControlGroup: Underline"]
+  ],
+  "pickers": [
+    ["List", "Selected index: 1"],
+    ["Columns", "Selected index: 2"],
+    ["Gallery", "Selected index: 3"],
+    ["Icons", "Selected index: 0"],
+    ["Efficiency", "Profile: Efficiency"],
+    ["High Performance", "Profile: High Performance"],
+    ["Balanced", "Profile: Balanced"],
+    ["Compact", "Density: Compact"],
+    ["Comfortable", "Density: Comfortable"],
+    ["Medium", "Density: Medium"]
+  ]
+}

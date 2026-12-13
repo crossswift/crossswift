@@ -13,3 +13,17 @@ steps:
     action: wait_visible
     locator: { kind: text, value: "ControlGroup: Bold", contains: true }
     timeout_ms: 30000
+  - name: Activate the default button
+    action: tap
+    locator: { kind: text, value: "Automatic" }
+  - name: Verify a single action
+    action: wait_visible
+    locator: { kind: text, value: "Automatic tapped (1)" }
+    timeout_ms: 30000
+  - name: Activate the bordered button
+    action: tap
+    locator: { kind: text, value: "Bordered" }
+  - name: Verify the shared state advances exactly once
+    action: wait_visible
+    locator: { kind: text, value: "Bordered tapped (2)" }
+    timeout_ms: 30000

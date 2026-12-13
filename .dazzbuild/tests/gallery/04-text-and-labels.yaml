@@ -13,3 +13,15 @@ steps:
     timeout_ms: 30000
   - name: Capture Text & Label baseline
     action: capture_snapshot
+  - name: Check system text with a middle dot and weight
+    action: assert_visible
+    locator: { kind: text, value: "Title 2 · 20pt Semibold" }
+  - name: Check mixed scripts and emoji in the same label
+    action: assert_visible
+    locator: { kind: text, value: "Body · 14pt Regular — Hello 世界 · 日本語 · 한국어 🌍✨" }
+  - name: Check that all runs belong to a single text element
+    action: assert_visible
+    locator: { kind: text, value: "Concatenated Bold + Italic + Colored" }
+  - name: Check the tracked heading
+    action: assert_visible
+    locator: { kind: text, value: "TRACKED UPPERCASE HEADING" }
