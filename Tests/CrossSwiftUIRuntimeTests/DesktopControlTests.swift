@@ -1433,4 +1433,58 @@ extension DesktopControlTests {
       }
     }
   }
+
+  @MainActor
+  func testHStackMeasuresFlexibleWrappingChildAtAllocatedWidth() async throws {
+    let source =
+      "Every colour, length and face is a token. A component reads the variable; it never invents a value."
+    let translation =
+      "Every token is shared across desktop and mobile platforms, so layout and typography stay aligned across screens."
+    let row = HStack(alignment: .top, spacing: 0) {
+      Button(action: {}) {
+        VStack(alignment: .leading, spacing: 0) {
+          Text("Gemma 3")
+            .font(.system(size: 11, weight: .semibold))
+            .lineLimit(1)
+            .fixedSize()
+          Spacer().frame(height: 7)
+          Text(source)
+            .font(.system(size: 13))
+            .lineLimit(2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+          Spacer().frame(height: 7)
+          Text(translation)
+            .font(.system(size: 16))
+            .lineLimit(3)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 15)
+      }
+      .buttonStyle(.plain)
+    }
+    .fixedSize(horizontal: false, vertical: true)
+    .frame(maxWidth: .infinity, alignment: .topLeading)
+
+    let (renderer, backend) = mount(row, size: Size(width: 420, height: 400))
+    defer { renderer.unmount() }
+
+    let headerID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == "Gemma 3" }?.key)
+    let sourceID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == source }?.key)
+    let translationID = try XCTUnwrap(
+      backend.liveNodes.first { $0.value.kind == .text && $0.value.props.text == translation }?.key)
+
+    let headerFrame = try frame(headerID, backend)
+    let sourceFrame = try frame(sourceID, backend)
+    let translationFrame = try frame(translationID, backend)
+
+    XCTAssertEqual(headerFrame.minY, 15, accuracy: 0.5)
+    XCTAssertEqual(sourceFrame.minY, headerFrame.maxY + 7, accuracy: 0.5)
+    XCTAssertEqual(translationFrame.minY, sourceFrame.maxY + 7, accuracy: 0.5)
+    XCTAssertGreaterThan(sourceFrame.height, 20)
+    XCTAssertGreaterThan(translationFrame.height, 30)
+  }
 }

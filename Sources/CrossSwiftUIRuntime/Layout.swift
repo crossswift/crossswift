@@ -2426,9 +2426,8 @@ public struct LayoutEngine {
       let flex =
         child.props.flex > 0 || fills(child, horizontal: !vertical) || boundedCap != nil
         ? max(1, child.props.flex) : 0
-      let crossFills = child.props.flex > 0 || fills(child, horizontal: vertical)
       let natural: Size
-      if flex > 0 && crossFills {
+      if flex > 0 {
         natural = .zero
       } else {
         natural = measure(child, proposal)
@@ -2540,6 +2539,17 @@ public struct LayoutEngine {
           active = remaining
         }
       }
+    }
+    for (pos, i) in indices.enumerated() where sizes[pos].flex > 0 {
+      let child = e.children[i]
+      guard child.kind != .spacer, !(child.props.flex > 0 || fills(child, horizontal: vertical))
+      else { continue }
+      let allocated = sizes[pos].flexExtent
+      sizes[pos].natural = measure(
+        child,
+        vertical
+          ? ProposedViewSize(width: CGFloat(rect.width), height: CGFloat(allocated))
+          : ProposedViewSize(width: CGFloat(allocated), height: CGFloat(rect.height)))
     }
     var customGuideShifts: [Double]? = nil
     if !vertical, alignment.vertical == .firstTextBaseline || alignment.vertical == .lastTextBaseline,
