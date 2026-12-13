@@ -496,7 +496,11 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
         || (shape as? AnyShape)?.isBoxShape == true
         || inferredRadius > 0)
     var e = Element(kind: .shape, props: p)
-    e.pathBuilder = { r in shape.path(in: inset ? r.insetBy(dx: lineWidth / 2, dy: lineWidth / 2) : r) }
+    e.pathBuilder = { rect in
+      guard inset else { return shape.path(in: rect) }
+      let bounds = rect.insetBy(dx: lineWidth / 2, dy: lineWidth / 2)
+      return bounds.isNull ? Path() : shape.path(in: bounds)
+    }
     if let insetInfo = shape as? _InsetShapeInfo, insetInfo._shapeInsetAmount > 0 {
       var wrapProps = NodeProps()
       wrapProps.padding = EdgeInsets.all(Double(insetInfo._shapeInsetAmount))

@@ -8,7 +8,10 @@ struct Actions: View {
   var body: some View {
     VStack {
       Button("Count \(count)") { count += 1 }
-      Button("Reverse") { order.reverse() }
+      Button("Reverse") {
+        order.reverse()
+        text = "Updated"
+      }
       Button("Remove") {
         if !order.isEmpty { order.removeLast() }
       }
@@ -29,6 +32,7 @@ struct ContentView: View {
   var body: some View {
     VStack {
       Actions()
+      Text("Wrapped text must stay inside its measured bounds.").frame(width: 140)
       ScrollView {
         VStack {
           ForEach(0..<1000, id: \.self) { item in Text("Static \(item)") }

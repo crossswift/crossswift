@@ -241,7 +241,6 @@ extension Text: _PrimitiveView {
         )
         child.foreground = run.color ?? props.foreground
         child.tracking = run.tracking
-        child.fixedWidth = true
         if trailingSpaces > 0 {
           let fontSize = Double(child.font?.size ?? 14)
           child.padding.trailing += Double(trailingSpaces) * fontSize * 0.28
@@ -253,13 +252,51 @@ extension Text: _PrimitiveView {
         child.accessibilityTraits = AccessibilityTraits.isLink.rawValue
         return Element(kind: .text, props: child, action: { _ = openURL(url) })
       }
-      var container = NodeProps()
-      container.spacing = 0
-      return Element(kind: .container(.horizontal), props: container, children: children)
+      var paragraph = Element(kind: .customLayout, children: children)
+      paragraph.layout = InlineTextLayout()
+      return paragraph
     }
     return Element(kind: .text, props: props)
   }
 }
+/// Hosts without native attributed text keep each link as its own hit target.
+/// Wrap at run boundaries before allowing a long run to wrap within a line.
+private struct InlineTextLayout: _LayoutBridge {
+  func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
+    layout(width: proposal.width, children: children, engine: engine) { _ in }
+  }
+
+  func placements(_ bounds: CGRect, children: [Element], engine: LayoutEngine) -> [CGRect] {
+    var frames: [CGRect] = []
+    _ = layout(width: bounds.width, children: children, engine: engine) { frame in
+      frames.append(frame.offsetBy(dx: bounds.minX, dy: bounds.minY))
+    }
+    return frames
+  }
+
+  private func layout(
+    width: CGFloat?, children: [Element], engine: LayoutEngine, place: (CGRect) -> Void
+  ) -> CGSize {
+    var x: CGFloat = 0
+    var y: CGFloat = 0
+    var height: CGFloat = 0
+    var widest: CGFloat = 0
+    for child in children {
+      let size = engine.sizeThatFits(child, proposal: .init(width: width, height: nil))
+      if let width, x > 0, x + size.width > width + 0.001 {
+        y += height
+        x = 0
+        height = 0
+      }
+      place(CGRect(x: x, y: y, width: size.width, height: size.height))
+      height = max(height, size.height)
+      x += size.width
+      widest = max(widest, x)
+    }
+    return CGSize(width: widest, height: y + height)
+  }
+}
+
 public enum ButtonRole { case cancel, destructive }
 
 public struct Button<Label: View>: View {

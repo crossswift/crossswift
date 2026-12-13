@@ -56,6 +56,7 @@ final class WebBackend: RenderBackend {
     let contentStyle: JSObject?
     var vectorSVG: JSObject?
     var childIDs: [NodeID] = []
+    var containsEditor = false
     var lastSeenPass: UInt64 = 0
     var styleClass: String = "cs-n"
     var props: NodeProps?
@@ -588,8 +589,10 @@ final class WebBackend: RenderBackend {
       width: element.frame.width, height: element.frame.height)
     let props = element.props
 
-    // Unchanged descendants stay reachable through the cached child IDs.
-    if !isNew, element.reusesLayout, element.kind != .textField,
+    // Reusing geometry does not imply an editor's bound value is unchanged.
+    // Keep walking only the branches with inputs so the IME-aware update below
+    // can reconcile same-size changes (including placeholder → short text).
+    if !isNew, element.reusesLayout, !node.containsEditor,
       node.origin == origin, node.parentOpacity == opacity,
       node.frame == frame, node.props == props
     {
@@ -684,12 +687,13 @@ final class WebBackend: RenderBackend {
     node.origin = origin
     node.parentOpacity = opacity
     node.relativeOpacity = relativeOpacity
-    nodes[id] = node
-
+    node.containsEditor = element.kind == .textField
     for (childIndex, child) in children.enumerated() {
       reconcile(
         child, parent: childParent, index: childIndex, needsMount: childOrderChanged,
         origin: childOrigin, opacity: props.opacity, focus: &focus, needsSweep: &needsSweep)
+      if nodes[child.id]?.containsEditor == true { node.containsEditor = true }
     }
+    nodes[id] = node
   }
 }

@@ -1718,8 +1718,8 @@ enum NativeNodeCoalescer {
       return
     }
 
-    // Lower masked shapes (`Color.mask { ZStack { Capsule() ... } }`) into NonZero filled `.path` nodes.
-    if element.kind == .shape, let clipBuilder = element.clipPathBuilder {
+    // Canvas gradient fills carry their outline as a clip, just like masked shapes.
+    if element.kind == .shape || element.kind == .gradient, let clipBuilder = element.clipPathBuilder {
       let frame = localFrame(element.frame, relativeTo: parentOrigin)
       let clipPath = clipBuilder(CGRect(origin: .zero, size: CGSize(width: frame.width, height: frame.height)))
       if !clipPath.commands.isEmpty {
@@ -1732,7 +1732,7 @@ enum NativeNodeCoalescer {
         )
         props.pathCommands = clipPath.commands
         props.pathFillRule = 1
-        if props.background == nil {
+        if props.background == nil && props.gradient == nil {
           props.background = (element.props.foreground ?? .primary).resolved(in: effectiveScheme)
         }
         applyHandlerFlags(handlers, onto: &props)

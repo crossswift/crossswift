@@ -105,7 +105,19 @@
       if let cached = controlCache.value(forKey: request) {
         return cached
       }
-      let measured = controlMeasurer?(request) ?? fallbackMeasurer.measureControl(request)
+      let measured: CrossSwiftUIRuntime.Size
+      if let control = controlMeasurer?(request) {
+        measured = control
+      } else if request.kind == .textEditor, request.isPlain, let width = request.maxWidth {
+        // Editors use the host font and line boxes directly. Applying the
+        // static label's fitted metrics can clip the last wrapped line.
+        let sample = request.label.isEmpty ? request.placeholder : request.label
+        let text = computeTextSize(TextMeasureRequest(
+          text: sample, font: request.font, maxWidth: width))
+        measured = CrossSwiftUIRuntime.Size(width: width, height: text.height)
+      } else {
+        measured = fallbackMeasurer.measureControl(request)
+      }
       controlCache.setValue(measured, forKey: request)
       return measured
     }

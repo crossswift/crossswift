@@ -198,7 +198,7 @@ extension WebBackend {
 
     switch kind {
     case .text:
-      let text = props.renderedText ?? props.text
+      let text = leafMeasurer.renderedText(props, width: element.frame.width)
       if node.textContent != text {
         dom.textContent = .string(text)
         node.textContent = text

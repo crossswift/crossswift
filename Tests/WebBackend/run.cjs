@@ -96,11 +96,15 @@ async function measure(demo) {
   watcher.disconnect()
   window.requestAnimationFrame = raf
   if (!demo) {
+    const [wrapped] = text('Wrapped')
+    check(wrapped.textContent.includes('\n') && wrapped.scrollWidth <= wrapped.clientWidth + 1,
+      'Measured line breaks lost during DOM rendering')
     check(last.isConnected, 'Static row remounted')
     const items = text('Item ')
     check(items.length === 3, 'Missing keyed items')
     button('Reverse').click()
     await frame()
+    check(root.querySelector('input').value === 'Updated', 'Same-size editor update was skipped')
     check(text('Item ').length === 3 && text('Item ').every((el, i) => el === items[2 - i]), 'Reorder lost identity')
     button('Remove').click()
     await frame()

@@ -733,6 +733,11 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
         }
       #endif
       if request.kind == .textEditor {
+        if request.isPlain {
+          size.height = layoutText(TextMeasureRequest(
+            text: sample, font: request.font, maxWidth: size.width)).size.height
+          return size
+        }
         let singleLineH = max(18.0, Double((request.font ?? .body).size) * 1.35)
         let minMultilineH = singleLineH * 3 + 8
         size.height = max(minMultilineH, size.height)

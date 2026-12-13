@@ -967,6 +967,8 @@ public struct LayoutEngine {
           let naturalH = max(minMultilineH, size.height)
           if let offeredH = offer.height, offeredH.isFinite {
             size.height = max(0, Double(offeredH))
+          } else if p.plainTextField {
+            size.height = textLayout(p, width: size.width).size.height
           } else {
             size.height = naturalH
           }
@@ -1056,16 +1058,14 @@ public struct LayoutEngine {
         let content = ProposedViewSize(
           width: p.scrollAxes.contains(.horizontal) ? nil : offer.width,
           height: p.scrollAxes.contains(.vertical) ? nil : offer.height)
+        // An unspecified scrolling axis asks for the content's ideal extent.
+        // Only a finite viewport constrains it (e.g. a height-capped panel).
         size = e.children.first.map { measure($0, content) } ?? .zero
         if let width = offer.width {
           size.width = min(Double(width), size.width)
-        } else if p.scrollAxes.contains(.horizontal) {
-          size.width = 10
         }
         if let height = offer.height {
           size.height = min(Double(height), size.height)
-        } else if p.scrollAxes.contains(.vertical) {
-          size.height = 10
         }
       }
     case .fragment, .container:

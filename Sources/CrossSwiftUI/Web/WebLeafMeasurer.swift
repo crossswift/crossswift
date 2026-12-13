@@ -32,6 +32,12 @@ final class WebLeafMeasurer: LeafMeasurer {
     return measured
   }
 
+  // The DOM uses white-space: pre. Preserve the exact breaks and truncation
+  // chosen by the canvas-backed measurer instead of laying out the raw string.
+  func renderedText(_ props: NodeProps, width: Double) -> String {
+    fallbackMeasurer.layoutText(TextMeasureRequest(props: props, maxWidth: width)).text
+  }
+
   func measureControl(_ request: ControlMeasureRequest) -> Size {
     if let cached = controlCache.value(forKey: request) {
       return cached
