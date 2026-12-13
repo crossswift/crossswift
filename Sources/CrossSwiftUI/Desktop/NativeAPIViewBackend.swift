@@ -74,6 +74,7 @@
     public var onPreKeyDown: ((Int, EventModifiers) -> Bool)?
     public var onResize: ((CrossSwiftUIRuntime.Size) -> Void)?
 
+    var onWindowEnvironmentChanged: (() -> Void)?
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     private lazy var baseHostingEnvironment: EnvironmentValues = {
       var env = EnvironmentValues.hosting(window)
@@ -81,6 +82,7 @@
       env.supportsNativeVirtualGrid = false
       env.usesNativeScroll = true
       env.configureDesktopControls()
+      env.desktopWindowActive = window.isFocused
       return env
     }()
     public var environment: EnvironmentValues {
@@ -90,14 +92,28 @@
     }
 
     private lazy var nativeLeafMeasurer: NativeAPILeafMeasurer = {
-      NativeAPILeafMeasurer(controlMeasurer: { [weak self] request in
+      let measurer = NativeAPILeafMeasurer(controlMeasurer: { [weak self] request in
         self?.measureNativeControlIntrinsicSize(request)
       })
+      #if os(Windows)
+        measurer.usesWinUILabels = usesWinUI
+      #endif
+      return measurer
     }()
     public var leafMeasurer: (any LeafMeasurer)? { nativeLeafMeasurer }
 
     private let window: NativeAPI.Window
     private let hostView: NativeAPI.View
+    #if os(Windows)
+      private lazy var usesWinUI = hostView.backend == .winUi3
+      private var centersNativeLabels: Bool { usesWinUI }
+      private var scrollResiduals: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
+      private var scrollPositions: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
+      private lazy var rasterScale = windowRasterScale()
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      private let centersNativeLabels = true
+      private var gtkRemainders: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
+    #endif
     private var hostListener: NativeAPI.ListenerId?
     private var windowListener: NativeAPI.ListenerId?
     private var pendingRender: (() -> Void)?
@@ -604,7 +620,33 @@
       #endif
     }
 
+    private func refreshFrameInsets() {
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        let cs = window.contentSize
+        let previous = baseHostingEnvironment.desktopFrameInsets
+        // Only count client-side decoration contained in the logical window.
+        // A window manager may add external borders around the same content.
+        let outer = window.size
+        let frame = window.frameInsets
+        if window.titleBarStyle == .normal, frame.top > 0,
+          abs(cs.width + frame.left + frame.right - outer.width) < 1,
+          abs(cs.height + frame.top + frame.bottom - outer.height) < 1
+        {
+          baseHostingEnvironment.desktopFrameInsets = CrossSwiftUIRuntime.EdgeInsets(
+            top: frame.top, leading: frame.left, bottom: frame.bottom, trailing: frame.right)
+        } else {
+          baseHostingEnvironment.desktopFrameInsets = .zero
+        }
+        // A GTK window maps after the first mount. Its content size may
+        // already be current, so resize alone need not re-evaluate the split.
+        if previous != baseHostingEnvironment.desktopFrameInsets {
+          onWindowEnvironmentChanged?()
+        }
+      #endif
+    }
+
     public func syncSize() {
+      refreshFrameInsets()
       let cs = window.contentSize
       if cs.width > 0 && cs.height > 0 {
         onResize?(CrossSwiftUIRuntime.Size(width: cs.width, height: cs.height))
@@ -746,6 +788,18 @@
         let brightness: NativeAPI.Brightness = (scheme == .dark) ? .dark : .light
         _ = NativeAPI.Application.shared.setBrightness(brightness)
         let primary = defaultLinuxPrimaryColor()
+        #if !CROSS_SWIFTUI_HARMONY
+          // GTK supplies its own header. Keep the native drag, system menu
+          // and window controls when the app explicitly requests an appearance.
+          if window.titleBarStyle == .normal {
+            if let scheme {
+              let surface = CrossSwiftUIRuntime.Color.desktopToolbarBackground.resolved(in: scheme)
+              _ = window.setTitleBarColors(Self.nativeColor(surface), foreground: primary)
+            } else {
+              _ = window.resetTitleBarColors()
+            }
+          }
+        #endif
         for (id, kind) in kinds {
           guard let props = propsCache[id], props.foreground == nil else { continue }
           if kind == .text, let label = views[id] as? NativeAPI.Label {
@@ -920,6 +974,139 @@
       }
     }
 
+    private func nativeFrame(
+      _ id: NativeNodeID, _ rect: CrossSwiftUIRuntime.Rect, offset: CrossSwiftUIRuntime.Point = .zero
+    ) -> NativeAPI.Rectangle {
+      let effectiveRect: CrossSwiftUIRuntime.Rect
+      if kinds[id] == .image, propsCache[id]?.aspectFit == true,
+        let natural = imageNaturalSizes[id], natural.width > 0 && natural.height > 0
+      {
+        effectiveRect = Self.aspectFitRect(natural: natural, inside: rect)
+      } else {
+        effectiveRect = rect
+      }
+      var nativeY = effectiveRect.origin.y
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        if kinds[id] == .text, centersNativeLabels, let props = propsCache[id] {
+          nativeY -= nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
+        }
+      #endif
+      return NativeAPI.Rectangle(
+        x: effectiveRect.origin.x + offset.x,
+        y: nativeY + offset.y,
+        width: max(0, effectiveRect.width),
+        height: max(0, effectiveRect.height)
+      )
+    }
+
+    #if os(Windows)
+      private func windowRasterScale() -> Double {
+        typealias DpiForWindow = @convention(c) (HWND?) -> UINT
+        guard let pointer = window.nativeObject,
+          let module = (Array("user32.dll".utf16) + [0]).withUnsafeBufferPointer({ GetModuleHandleW($0.baseAddress) }),
+          let proc = "GetDpiForWindow".withCString({ GetProcAddress(module, $0) })
+        else { return 1 }
+        let dpi = unsafeBitCast(proc, to: DpiForWindow.self)(pointer.assumingMemoryBound(to: HWND__.self))
+        return dpi > 0 ? Double(dpi) / 96 : 1
+      }
+
+      static func scrollResidual(_ position: Double, scale: Double) -> Double {
+        guard scale > 0, scale.isFinite else { return 0 }
+        let pixels = position * scale
+        return (pixels - pixels.rounded()) / scale
+      }
+
+      // ScrollContentPresenter snaps the content visual to physical pixels after
+      // layout. Offset just its direct children, leaving logical frames, scroll
+      // extents and the gesture tree unchanged. Resolve after the entire batch
+      // because ancestors can move independently and in any order.
+      private func compensateScrollOrigins(
+        _ updates: inout [NativeAPI.ViewFrameUpdate], indices: [NativeNodeID: Int]
+      ) {
+        guard !scrollResiduals.isEmpty else { return }
+        let origin = hostView.boundsInRoot
+        for (scroll, previous) in scrollResiduals {
+          var x = origin.x
+          var y = origin.y
+          var current: NativeNodeID? = scroll
+          while let id = current {
+            if let frame = nodeFrames[id] {
+              x += frame.origin.x
+              y += frame.origin.y
+            }
+            if id != scroll, let scrolled = scrollPositions[id] {
+              x -= scrolled.x
+              y -= scrolled.y
+            }
+            current = parentMap[id]
+          }
+          let offset = CrossSwiftUIRuntime.Point(
+            x: Self.scrollResidual(x, scale: rasterScale), y: Self.scrollResidual(y, scale: rasterScale))
+          if offset != previous { scrollResiduals[scroll] = offset }
+          if offset == .zero && previous == .zero { continue }
+          for child in childOrder[scroll] ?? [] {
+            if let index = indices[child] {
+              updates[index].frame.x += offset.x
+              updates[index].frame.y += offset.y
+            } else if previous != offset, let rect = nodeFrames[child], let view = views[child] {
+              updates.append(.init(viewId: view.id, frame: nativeFrame(child, rect, offset: offset)))
+            }
+          }
+        }
+      }
+
+      private func refreshScrollOrigins() {
+        var updates: [NativeAPI.ViewFrameUpdate] = []
+        compensateScrollOrigins(&updates, indices: [:])
+        if !updates.isEmpty { NativeAPI.View.setFrames(updates) }
+      }
+    #endif
+
+    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      // GtkFixed uses integer coordinates relative to each parent. Round
+      // once in root space, so three 0.4 pt offsets add up to one pixel.
+      // Pass only the fractional remainder to children. An ancestor-only
+      // move can change a retained child's allocation without a layout edit.
+      private func snapGtkOrigins(
+        _ updates: inout [NativeAPI.ViewFrameUpdate], ids: [NativeNodeID]
+      ) {
+        var cache: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
+        func remainder(_ id: NativeNodeID?) -> CrossSwiftUIRuntime.Point {
+          guard let id, virtualSlotParents[id] == nil, let frame = nodeFrames[id] else { return .zero }
+          if let value = cache[id] { return value }
+          let parent = remainder(parentMap[id])
+          let x = parent.x + frame.origin.x
+          let y = parent.y + frame.origin.y
+          let value = CrossSwiftUIRuntime.Point(x: x - floor(x + 0.5), y: y - floor(y + 0.5))
+          cache[id] = value
+          return value
+        }
+
+        var queue = ids
+        var scheduled = Set(ids)
+        var index = 0
+        while index < queue.count {
+          let id = queue[index]
+          let parent = remainder(parentMap[id])
+          let x = updates[index].frame.x + parent.x
+          let y = updates[index].frame.y + parent.y
+          updates[index].frame.x = floor(x + 0.5)
+          updates[index].frame.y = floor(y + 0.5)
+          index += 1
+          let current = remainder(id)
+          guard current != (gtkRemainders[id] ?? .zero) else { continue }
+          gtkRemainders[id] = current == .zero ? nil : current
+          for child in childOrder[id] ?? [] {
+            guard virtualSlotParents[child] == nil, let rect = nodeFrames[child],
+              let view = views[child], scheduled.insert(child).inserted
+            else { continue }
+            queue.append(child)
+            updates.append(.init(viewId: view.id, frame: nativeFrame(child, rect)))
+          }
+        }
+      }
+    #endif
+
     public func batchSetFrames(_ updates: [(NativeNodeID, CrossSwiftUIRuntime.Rect)]) {
       guard !updates.isEmpty else { return }
       let perf = DesktopPerfLogger.shared
@@ -946,6 +1133,12 @@
       var canvasRefreshIDs: [NativeNodeID] = []
       var popupRefreshIDs: [NativeNodeID] = []
       var hostedRefreshIDs: [NativeNodeID] = []
+      #if os(Windows)
+        var scrollIndices: [NativeNodeID: Int] = [:]
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        var gtkIDs: [NativeNodeID] = []
+        gtkIDs.reserveCapacity(updates.count)
+      #endif
 
       for (id, rect) in updates {
         let prevFrame = nodeFrames[id]
@@ -967,20 +1160,14 @@
           }
           continue
         }
-        let effectiveRect: CrossSwiftUIRuntime.Rect
-        if kinds[id] == .image, propsCache[id]?.aspectFit == true,
-          let natural = imageNaturalSizes[id], natural.width > 0 && natural.height > 0
-        {
-          effectiveRect = Self.aspectFitRect(natural: natural, inside: rect)
-        } else {
-          effectiveRect = rect
-        }
-        let nativeRect = NativeAPI.Rectangle(
-          x: effectiveRect.origin.x,
-          y: effectiveRect.origin.y,
-          width: max(0, effectiveRect.width),
-          height: max(0, effectiveRect.height)
-        )
+        let nativeRect = nativeFrame(id, rect)
+        #if os(Windows)
+          if let parent = parentMap[id], scrollResiduals[parent] != nil {
+            scrollIndices[id] = nativeUpdates.count
+          }
+        #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+          gtkIDs.append(id)
+        #endif
         nativeUpdates.append(NativeAPI.ViewFrameUpdate(viewId: view.id, frame: nativeRect))
         if let kind = kinds[id], kind == .gradient || kind == .shape || kind == .path {
           let sizeChanged =
@@ -994,6 +1181,11 @@
         }
       }
 
+      #if os(Windows)
+        compensateScrollOrigins(&nativeUpdates, indices: scrollIndices)
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        snapGtkOrigins(&nativeUpdates, ids: gtkIDs)
+      #endif
       if !nativeUpdates.isEmpty {
         NativeAPI.View.setFrames(nativeUpdates)
       }
@@ -1048,9 +1240,20 @@
       }
       windowListener = window.addListener { [weak self] event in
         MainActor.assumeIsolated {
-          if case .resized = event {
+          if case .focused = event {
+            self?.updateWindowActivation(true)
+          } else if case .blurred = event {
+            self?.updateWindowActivation(false)
+          } else if case .resized = event {
             self?.syncSize()
-          } else if case .scaleFactorChanged = event {
+          } else if case .scaleFactorChanged(_, let scale) = event {
+            #if os(Windows)
+              if let self, scale > 0 {
+                self.rasterScale = scale
+                self.refreshScrollOrigins()
+              }
+            #endif
+            self?.refreshFrameInsets()
             self?.invalidateMeasurementCaches()
           } else if case .closed = event {
             DesktopPerfLogger.shared?.flush()
@@ -1061,9 +1264,17 @@
       }
     }
 
+    private func updateWindowActivation(_ active: Bool) {
+      refreshFrameInsets()
+      guard baseHostingEnvironment.desktopWindowActive != active else { return }
+      baseHostingEnvironment.desktopWindowActive = active
+      onWindowEnvironmentChanged?()
+    }
+
     private func handleHostViewEvent(_ event: NativeAPI.ViewEvent) {
       switch event {
       case .resized(_, let newSize):
+        refreshFrameInsets()
         if newSize.width > 0 && newSize.height > 0 {
           let perf = DesktopPerfLogger.shared
           let t0 = perf?.nowNs() ?? 0
@@ -1215,6 +1426,9 @@
       guard let view = makeNativeView(id: id, kind: kind, props: props) else { return }
       views[id] = view
       kinds[id] = kind
+      #if os(Windows)
+        if kind == .scrollView && usesWinUI { scrollResiduals[id] = .zero }
+      #endif
       propsCache[id] = props
       childOrder[id] = []
       applyProps(id: id, view: view, kind: kind, changed: .all, props: props, isInitial: true)
@@ -1344,12 +1558,11 @@
           if prevProps == nil || (prevProps?.lineLimit ?? 0) > 0 {
             label.setLineLimit(0)
           }
-          if prevProps == nil || (prevProps?.lineSpacing ?? 0) != 0 {
-            label.setLineSpacing(0)
-          }
-          if prevProps == nil || (prevProps?.tracking ?? 0) != 0 {
-            label.setTracking(0)
-          }
+          // A zero SwiftUI spacing can still require negative Pango
+          // spacing to compensate for the host's extra leading.
+          label.setLineHeight(0)
+          label.setLineSpacing(0)
+          label.setTracking(0)
         }
       case .canvas:
         // Avoid calling `clearDrawing()` while detached in the pool: that queues a
@@ -1556,7 +1769,14 @@
         _ = oldContainer.removeSubview(child)
         childOrder[oldParent]?.removeAll { $0 == id }
       }
+      let changedParent = parentMap[id] != parent
       insertNode(id: id, parent: parent, index: index)
+      if changedParent {
+        invalidateBackdrop(id)
+        #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+          if let frame = nodeFrames[id] { batchSetFrames([(id, frame)]) }
+        #endif
+      }
     }
 
     private func removeNode(id: NativeNodeID) {
@@ -1608,6 +1828,12 @@
       hostedMounts.removeValue(forKey: id)?.dismantle()
       imageNaturalSizes.removeValue(forKey: id)
       scrollContentSizes.removeValue(forKey: id)
+      #if os(Windows)
+        scrollResiduals.removeValue(forKey: id)
+        scrollPositions.removeValue(forKey: id)
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        gtkRemainders.removeValue(forKey: id)
+      #endif
       canvasDrawCache.removeValue(forKey: id)
       pendingInitialCanvasDraws.remove(id)
       recycledCanvasIDs.remove(id)
@@ -1688,11 +1914,38 @@
         props.font?.isItalic != true, previous.font?.isItalic != true,
         previous.lineLimit == props.lineLimit, previous.textAlignment == props.textAlignment,
         previous.lineSpacing == props.lineSpacing, previous.tracking == props.tracking,
+        // Fallback faces may differ in ascent even for two one-line
+        // strings of the same logical height. Recheck the native frame.
+        TextMeasureRequest.usesDesktopMetrics(previous.text),
+        TextMeasureRequest.usesDesktopMetrics(props.text),
+        TextMeasureRequest.isDesktopParagraph(previous.text, font: previous.font ?? .body)
+          == TextMeasureRequest.isDesktopParagraph(props.text, font: props.font ?? .body),
         previous.fixedWidth == props.fixedWidth {
         label.setText(props.text)
+        #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+          // Equal fonts and line classes can still need different tracking.
+          let tracking = nativeLeafMeasurer.desktopTracking(
+            text: props.text, font: props.font, tracking: props.tracking, hasRuns: false)
+          let old = nativeLeafMeasurer.desktopTracking(
+            text: previous.text, font: previous.font, tracking: previous.tracking, hasRuns: false)
+          if tracking != old { label.setTracking(tracking) }
+        #endif
         return
       }
       applyProps(id: id, view: view, kind: kind, changed: changed, props: props)
+      if !changed.isDisjoint(with: [.background, .opacity, .gradient]) {
+        for child in childOrder[id] ?? [] { invalidateBackdrop(child) }
+      }
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        // A change of script or font need not change the logical frame.
+        if kind == .text, centersNativeLabels, !changed.isDisjoint(with: [.font, .text, .clip]), let previous,
+          let rect = nodeFrames[id],
+          nativeLeafMeasurer.labelOverflow(previous, height: rect.height)
+            != nativeLeafMeasurer.labelOverflow(props, height: rect.height)
+        {
+          batchSetFrames([(id, rect)])
+        }
+      #endif
       if changed.contains(.popup), overlayRootIDs.contains(id) {
         if props.popupStyle > 0 {
           if modalOverlayViews.remove(id) != nil {
@@ -1871,6 +2124,12 @@
               guard let self else { return }
               let perf = DesktopPerfLogger.shared
               let t0 = perf?.nowNs() ?? 0
+              #if os(Windows)
+                if self.usesWinUI {
+                  self.scrollPositions[id] = .init(x: ox, y: oy)
+                  if self.scrollResiduals.count > 1 { self.refreshScrollOrigins() }
+                }
+              #endif
               let viewport = self.nodeFrames[id]?.size ?? .zero
               let contentSize = self.scrollContentSizes[id] ?? viewport
               self.onScrollGeometryChanged?(
@@ -1951,13 +2210,18 @@
       props: NativeNodeProps,
       isInitial: Bool = false
     ) {
+      let displayFont = nativeLeafMeasurer.displayFont(
+        text: props.text, font: props.font, tracking: props.tracking, hasRuns: !props.textRuns.isEmpty)
       if changed.contains(.font) {
-        let font = props.font ?? .body
+        let font = displayFont
         if !isInitial || !font.family.isEmpty {
           label.setFontFamily(font.family.isEmpty ? nil : font.family)
         }
-        label.setFontSize(Double(font.size))
-        let weight = CInt(font.weight.value.rounded())
+      }
+      // A content update can move a system label between fitted Latin
+      // text and a fallback script without changing its nominal font.
+      if changed.contains(.font) || (changed.contains(.text) && props.font?.weight == .medium) {
+        let weight = CInt(displayFont.weight.value.rounded())
         if !isInitial || weight != 400 {
           label.setFontWeight(weight)
         }
@@ -1986,16 +2250,26 @@
         if !isInitial || limit > 0 {
           label.setLineLimit(limit)
         }
-        if !isInitial || props.lineSpacing != 0 {
-          label.setLineSpacing(props.lineSpacing)
-        }
-        if !isInitial || props.tracking != 0 {
-          label.setTracking(props.tracking)
-        }
         if !isInitial && props.textRuns.isEmpty && !needsSyntheticRun {
           label.clearTextRuns()
           label.setText(props.text)
         }
+      }
+      if !changed.isDisjoint(with: [.text, .font, .clip]) {
+        label.setFontSize(Double(displayFont.size))
+        var spacing = props.lineSpacing
+        #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+          if centersNativeLabels {
+            let height = nativeLeafMeasurer.labelLineHeight(props)
+            if !isInitial || height != 0 { label.setLineHeight(height) }
+            spacing = nativeLeafMeasurer.labelLineSpacing(props, face: displayFont)
+          }
+        #endif
+        if !isInitial || spacing != 0 { label.setLineSpacing(spacing) }
+        let tracking = nativeLeafMeasurer.desktopTracking(
+          text: props.text, font: props.font, tracking: props.tracking,
+          hasRuns: !props.textRuns.isEmpty)
+        if !isInitial || tracking != 0 { label.setTracking(tracking) }
       }
       if (!props.textRuns.isEmpty || needsSyntheticRun)
         && (changed.contains(.text) || changed.contains(.font) || changed.contains(.foreground))
@@ -2027,7 +2301,7 @@
             )
           }
         } else {
-          let rf = props.font ?? .body
+          let rf = displayFont
           let fg = props.foreground
           #if os(Linux)
             let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
@@ -2130,6 +2404,43 @@
       }
     }
 
+    // Defer until the hierarchy and any new colors are committed. Opaque
+    // surfaces isolate their descendants from changes further up the tree.
+    private func invalidateBackdrop(_ id: NativeNodeID) {
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        guard let props = propsCache[id] else { return }
+        if kinds[id] == .shape {
+          if let fill = props.background ?? props.foreground, fill.opacity > 0, fill.opacity < 1 {
+            pendingInitialCanvasDraws.insert(id)
+          }
+          return
+        }
+        if props.background?.opacity == 1 { return }
+        for child in childOrder[id] ?? [] { invalidateBackdrop(child) }
+      #endif
+    }
+
+    private func canvasFill(
+      id: NativeNodeID, kind: NativeNodeKind, props: NativeNodeProps
+    ) -> CrossSwiftUIRuntime.Color? {
+      let fill = props.background ?? props.foreground
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        if kind == .shape, let fill, fill.opacity > 0, fill.opacity < 1,
+          props.opacity == 1, props.gradient == nil
+        {
+          var parent = parentMap[id]
+          while let ancestor = parent, let surface = propsCache[ancestor] {
+            guard surface.opacity == 1, surface.gradient == nil else { break }
+            if let bg = surface.background, bg.opacity > 0 {
+              return fill.desktopFill(over: bg)
+            }
+            parent = parentMap[ancestor]
+          }
+        }
+      #endif
+      return fill
+    }
+
     private func applyCanvasDrawing(
       id: NativeNodeID,
       _ canvas: NativeAPI.CanvasView,
@@ -2141,7 +2452,7 @@
       let wasRecycled = recycledCanvasIDs.remove(id) != nil
       let w = max(0, frame?.width ?? 0)
       let h = max(0, frame?.height ?? 0)
-      let fill = props.background ?? props.foreground
+      let fill = canvasFill(id: id, kind: kind, props: props)
       let strokeColor: CrossSwiftUIRuntime.Color? =
         (props.borderWidth > 0) ? props.borderColor : nil
       let strokeWidth: Double = (strokeColor != nil) ? props.borderWidth : 0

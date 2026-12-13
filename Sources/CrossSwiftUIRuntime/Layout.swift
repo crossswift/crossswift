@@ -1203,7 +1203,29 @@ public struct LayoutEngine {
           }
         }
       }
-      let cross = measuredChildren.map { horizontal ? $0.height : $0.width }.max() ?? 0
+      if !horizontal, let height = offer.height, height.isFinite, Double(height) > main {
+        // Vertical children are measured with an unspecified height. Reserve
+        // room for bounded frames before placement distributes the surplus.
+        for index in children.indices {
+          if let cap = boundedFlexMax(children[index], horizontal: false) {
+            main += min(Double(height) - main, max(0, cap - measuredChildren[index].height))
+            if main >= Double(height) { break }
+          }
+        }
+      }
+      // Retain the remeasured minimum for a stack that fills via a spacer.
+      // Fixed-size siblings cannot shrink below their intrinsic extents.
+      if horizontal, EnvironmentValues.current.drawsDesktopControls,
+        children.contains(where: { $0.kind == .spacer })
+      {
+        main = measuredChildren.reduce(spacings) { $0 + $1.width }
+      }
+      let cross: Double
+      if horizontal, let row = baselineRow(e, sizes: measuredChildren) {
+        cross = row.height
+      } else {
+        cross = measuredChildren.map { horizontal ? $0.height : $0.width }.max() ?? 0
+      }
       size = horizontal ? Size(width: main, height: cross) : Size(width: cross, height: main)
     case .shape, .path, .gradient: size = Size(width: offer.width ?? 0, height: offer.height ?? 0)
     case .spacer, .empty: break
@@ -1211,8 +1233,14 @@ public struct LayoutEngine {
     if p.fillWidth, let width = offer.width, width.isFinite { size.width = width }
     if p.fillHeight, let height = offer.height, height.isFinite { size.height = height }
     if case .container = e.kind {
-      if let width = offer.width, fills(e, horizontal: true) { size.width = width }
-      if let height = offer.height, fills(e, horizontal: false) { size.height = height }
+      let reservesSpacer = EnvironmentValues.current.drawsDesktopControls
+        && e.children.contains { $0.kind == .spacer }
+      if let width = offer.width, fills(e, horizontal: true) {
+        size.width = reservesSpacer && e.kind == .container(.horizontal) ? max(width, size.width) : width
+      }
+      if let height = offer.height, fills(e, horizontal: false) {
+        size.height = reservesSpacer && e.kind == .container(.vertical) ? max(height, size.height) : height
+      }
     }
     size.width = p.frameWidth ?? min(p.maxWidth ?? .infinity, max(p.minWidth ?? 0, size.width))
     size.height = p.frameHeight ?? min(p.maxHeight ?? .infinity, max(p.minHeight ?? 0, size.height))
@@ -1779,6 +1807,53 @@ public struct LayoutEngine {
     let natural = measure(e, ProposedViewSize(width: size.width, height: size.height))
     return Size(width: knownWidth ?? natural.width, height: knownHeight ?? natural.height)
   }
+  // Measure and place using the same ascent and descent. A non-text
+  // child contributes its bottom edge unless it supplies an alignment guide.
+  private func baselineRow(_ stack: Element, sizes: [Size]) -> (height: Double, shifts: [Double])? {
+    let guide = stack.props.verticalAlignment
+    guard guide == .firstTextBaseline || guide == .lastTextBaseline,
+      EnvironmentValues.current.drawsDesktopControls
+    else { return nil }
+    let values = stack.children.indices.map { i in
+      baseline(of: stack.children[i], size: sizes[i], guide: guide)
+    }
+    let above = values.max() ?? 0
+    let below = sizes.indices.map { sizes[$0].height - values[$0] }.max() ?? 0
+    return (above + below, values.map { above - $0 })
+  }
+
+  private func baseline(of node: Element, size: Size, guide: VerticalAlignment) -> Double {
+    let props = node.props
+    var value = size.height
+    if node.kind == .text, props.textRuns.isEmpty,
+      let offset = TextMeasureRequest.desktopBaseline(
+        font: props.font, height: size.height, last: guide == .lastTextBaseline)
+    {
+      value = offset
+    } else if let child = node.children.first {
+      switch node.kind {
+      case .padding:
+        let inner = Size(
+          width: max(0, size.width - props.padding.horizontal),
+          height: max(0, size.height - props.padding.vertical))
+        value = props.padding.top + baseline(of: child, size: inner, guide: guide)
+      case .frame:
+        let inner = fit(child, in: size)
+        let origin = aligned(inner, in: Rect(origin: .zero, size: size), alignment: props.alignment)
+        value = origin.minY + baseline(of: child, size: inner, guide: guide)
+      case .layer, .styledButton, .presentation:
+        value = baseline(of: child, size: size, guide: guide)
+      default: break
+      }
+    }
+    if let compute = node.verticalGuides[guide] {
+      var dimensions = ViewDimensions(width: CGFloat(size.width), height: CGFloat(size.height))
+      dimensions.textBaseline = CGFloat(value)
+      return Double(compute(dimensions))
+    }
+    return value
+  }
+
   private func resolveHorizontalGuide(
     _ element: Element, size: Size, guide: HorizontalAlignment
   ) -> Double? {
@@ -2416,6 +2491,11 @@ public struct LayoutEngine {
       }
     }
     var customGuideShifts: [Double]? = nil
+    if !vertical, alignment.vertical == .firstTextBaseline || alignment.vertical == .lastTextBaseline,
+      let row = baselineRow(e, sizes: sizes.map { $0.natural })
+    {
+      customGuideShifts = row.shifts.map { $0 + (crossExtent - row.height) / 2 }
+    }
     if vertical, alignment.horizontal.isCustom || e.hasHorizontalGuides {
       let hAlign = alignment.horizontal
       let resolved: [Double?] = indices.enumerated().map { pos, i in
@@ -2459,7 +2539,10 @@ public struct LayoutEngine {
       } else {
         cross = min(crossExtent, vertical ? natural.width : natural.height)
       }
-      if let shifts = customGuideShifts, vertical {
+      if let shifts = customGuideShifts, !vertical {
+        let childRect = Rect(x: cursor, y: rect.minY + shifts[pos], width: main, height: cross)
+        place(&e.children[i], in: childRect)
+      } else if let shifts = customGuideShifts, vertical {
         let shift = shifts[pos]
         let availW = max(0, crossExtent - shift)
         let placedW = min(cross, availW)

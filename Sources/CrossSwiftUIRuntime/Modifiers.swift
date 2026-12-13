@@ -225,8 +225,11 @@ extension View {
       props.idealHeight = idealHeight.map { Double($0) }
       props.maxWidth = maxWidth.map { Double($0) }
       props.maxHeight = maxHeight.map { Double($0) }
-      props.fillWidth = maxWidth == .infinity
-      props.fillHeight = maxHeight == .infinity
+      // A finite maximum accepts a definite proposal up to that cap.
+      // An unspecified proposal (including fixedSize) keeps the ideal size.
+      let desktop = EnvironmentValues.current.drawsDesktopControls
+      props.fillWidth = maxWidth == .infinity || (desktop && maxWidth != nil)
+      props.fillHeight = maxHeight == .infinity || (desktop && maxHeight != nil)
       props.alignment = alignment
       element = Element(kind: .frame, props: props, children: [element])
     }

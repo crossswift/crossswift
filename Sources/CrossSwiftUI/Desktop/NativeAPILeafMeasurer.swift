@@ -14,6 +14,26 @@
     private let controlCache = TwoGenerationCache<ControlMeasureRequest, CrossSwiftUIRuntime.Size>(
       generationLimit: 512
     )
+    private let lineHeights = TwoGenerationCache<Font, Double>(generationLimit: 64)
+    private let fallbackLines = TwoGenerationCache<TextMeasureRequest, CrossSwiftUIRuntime.Size>(
+      generationLimit: 128
+    )
+    #if os(Windows)
+      var usesWinUILabels = false
+    #endif
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      private struct AdvanceKey: Hashable {
+        let face: Font
+        let paragraph: Bool
+      }
+      private var advances: [AdvanceKey: TextMeasureRequest.DesktopTextAdvances] = [:]
+      private let labelSpacing = TwoGenerationCache<TextMetricKey, (tracking: Double, trim: Double)>(
+        generationLimit: 512)
+    #endif
+    private var paragraphFonts: [Font: Font] = [:]
+    private var fittedFonts: [Font: TextMeasureRequest.SystemFontFit] = [:]
+    private var paragraphTracking: [Font: Double] = [:]
+    private var trackingByFont: [Font: Double] = [:]
     private let fallbackMeasurer: DeterministicLeafMeasurer
     private let controlMeasurer: ((ControlMeasureRequest) -> CrossSwiftUIRuntime.Size?)?
 
@@ -38,7 +58,45 @@
       if let cached = textCache.value(forKey: request) {
         return cached
       }
-      let measured = computeTextSize(request)
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        if request.lineSpacing > 0, request.desktopLineHeight != nil {
+          var plain = request
+          plain.lineSpacing = 0
+          if let spaced = request.spacedDesktopLineBox(for: measureText(plain)) {
+            textCache.setValue(spaced, forKey: request)
+            return spaced
+          }
+        }
+        var nativeRequest = request
+        nativeRequest.font = displayFont(
+          text: request.text, font: request.font, tracking: request.tracking, hasRuns: !request.runs.isEmpty)
+        nativeRequest.tracking = desktopTracking(
+          text: request.text, font: request.font, tracking: request.tracking, hasRuns: !request.runs.isEmpty)
+        var raw = computeTextSize(nativeRequest)
+        #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+          let face = request.font ?? .body
+          if request.runs.isEmpty, request.tracking == 0,
+            TextMeasureRequest.usesDesktopMetrics(request.text),
+            !TextMeasureRequest.isDesktopParagraph(request.text, font: face),
+            let fit = fittedFonts[face]
+          {
+            let key = TextMetricKey(text: request.text, font: face)
+            raw.width = fit.width(
+              raw.width, limit: request.maxWidth, labelTrim: labelSpacing.value(forKey: key)?.trim)
+          }
+        #endif
+        let measured: CrossSwiftUIRuntime.Size
+        if request.desktopLineHeight == nil,
+          let single = fallbackLine(request), let line = request.fallbackLineBox(for: raw, single: single)
+        {
+          measured = line
+        } else {
+          measured = request.desktopLineBox(
+            for: raw, nativeLineHeight: nativeLineHeight(nativeRequest.font ?? .body))
+        }
+      #else
+        let measured = computeTextSize(request)
+      #endif
       textCache.setValue(measured, forKey: request)
       return measured
     }
@@ -53,10 +111,240 @@
     }
 
     public func invalidateCaches() {
+      lineHeights.removeAll()
+      fallbackLines.removeAll()
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        advances.removeAll()
+        labelSpacing.removeAll()
+      #endif
+      paragraphFonts.removeAll()
+      fittedFonts.removeAll()
+      paragraphTracking.removeAll()
+      trackingByFont.removeAll()
       textCache.removeAll()
       controlCache.removeAll()
       fallbackMeasurer.invalidateCaches()
     }
+
+    private func nativeLineHeight(_ font: Font) -> Double? {
+      if let cached = lineHeights.value(forKey: font) { return cached }
+      guard let height = Self.measureSingleLineNative(text: "Hgj", font: font, tracking: 0)?.height
+      else { return nil }
+      lineHeights.setValue(height, forKey: font)
+      return height
+    }
+
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      private func fallbackLine(_ request: TextMeasureRequest) -> CrossSwiftUIRuntime.Size? {
+        guard request.fallbackLineHeight != nil else { return nil }
+        let key = TextMeasureRequest(text: request.text, font: request.font)
+        if let cached = fallbackLines.value(forKey: key) { return cached }
+        guard let size = Self.measureSingleLineNative(
+          text: request.text, font: request.font ?? .body, tracking: 0)
+        else { return nil }
+        fallbackLines.setValue(size, forKey: key)
+        return size
+      }
+
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        // Older Pango versions store the request but cannot apply it.
+        // Check a detached label once, without assuming a toolkit version.
+        private lazy var supportsFixedHeight: Bool = {
+          // A detached wrapping label can report more than one line
+          // at its minimum width. Keep the probe to a single glyph.
+          guard let probe = NativeAPI.Label.create("H") else { return false }
+          defer { probe.dispose() }
+          probe.setFontSize(13)
+          probe.setLineLimit(1)
+          probe.setLineHeight(40)
+          return abs(probe.intrinsicSize.height - 40) < 1
+        }()
+      #endif
+
+      func labelLineHeight(_ props: NativeNodeProps) -> Double {
+        guard props.lineSpacing >= 0, props.textRuns.isEmpty, props.tracking == 0,
+          let line = TextMeasureRequest(text: props.text, font: props.font).desktopLineHeight
+        else { return 0 }
+        #if os(Windows)
+          return props.lineLimit == 1 ? 0 : line
+        #else
+          // A compact Pango line may paint descenders outside the line box.
+          // Retain natural leading when GTK clips or ellipsizes the label.
+          guard (props.lineLimit ?? 0) == 0, !props.clipped,
+            !props.underline, !props.strikethrough, supportsFixedHeight
+          else { return 0 }
+          return line
+        #endif
+      }
+
+      func labelLineSpacing(_ props: NativeNodeProps, face: Font) -> Double {
+        #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+          if labelLineHeight(props) == 0, props.lineSpacing >= 0, props.lineLimit != 1,
+            props.textRuns.isEmpty, props.tracking == 0,
+            let line = TextMeasureRequest(text: props.text, font: props.font).desktopLineHeight,
+            let natural = nativeLineHeight(face)
+          {
+            return line + props.lineSpacing - natural
+          }
+        #endif
+        return props.lineSpacing
+      }
+
+      // WinUI's fixed baseline interval preserves the first line's natural
+      // ascent. Pango's fixed height already centers each line in its box.
+      func labelOverflow(_ props: NativeNodeProps, height: Double) -> Double {
+        guard height > 0, props.tracking == 0, props.lineSpacing >= 0 else { return 0 }
+        #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+          if labelLineHeight(props) > 0 { return 0 }
+        #endif
+        let request = TextMeasureRequest(
+          text: props.text, runs: props.textRuns.map(TextMeasureRun.init), font: props.font,
+          lineSpacing: props.lineSpacing)
+        guard let line = request.desktopLineHeight else {
+          guard request.fallbackLineHeight == height, let single = fallbackLine(request) else { return 0 }
+          #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+            // Tall Pango fallback lines grow asymmetrically. Mapped mixed
+            // labels at 11–20 pt have 13/17 ... 24/30 of the line above
+            // the baseline. Centering the excess loses up to two points.
+            let em = Double((props.font ?? .body).size)
+            if single.height >= 1.4 * em,
+              let target = TextMeasureRequest.desktopBaseline(font: props.font, height: height, last: false)
+            {
+              return max(0, (single.height * 0.79).rounded() - target)
+            }
+          #endif
+          return max(0, ((single.height - height) / 2).rounded())
+        }
+        guard height >= line else { return 0 }
+        let lines = (height + props.lineSpacing) / (line + props.lineSpacing)
+        guard lines.isFinite, lines.rounded() == lines else { return 0 }
+        // Explicit line stacking changes the baseline distance, not
+        // the first ascent. Center only the natural leading once.
+        let face = displayFont(
+          text: props.text, font: props.font, tracking: 0, hasRuns: !props.textRuns.isEmpty)
+        guard let natural = nativeLineHeight(face), natural.isFinite else { return 0 }
+        return max(0, ((natural - line) / 2).rounded())
+      }
+    #endif
+
+    // Use the same fitted face for label drawing and wrap decisions.
+    func displayFont(text: String, font: Font?, tracking: Double, hasRuns: Bool) -> Font {
+      let face = font ?? .body
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        guard !hasRuns, tracking == 0, TextMeasureRequest.usesDesktopMetrics(text) else { return face }
+        let prose = TextMeasureRequest.isDesktopParagraph(text, font: face)
+        if let cached = prose ? paragraphFonts[face] : fittedFonts[face]?.font { return cached }
+        let samples = prose ? TextMeasureRequest.paragraphSamples : TextMeasureRequest.desktopWidthSamples
+        func width(_ candidate: Font) -> Double? {
+          var sum = 0.0
+          for sample in samples {
+            guard let size = Self.measureSingleLineNative(text: sample, font: candidate, tracking: 0)
+            else { return nil }
+            sum += size.width
+          }
+          return sum
+        }
+        if prose {
+          let result = TextMeasureRequest.fittedParagraphFont(face, width: width)
+          if paragraphFonts.count >= 64 { paragraphFonts.removeAll(keepingCapacity: true) }
+          paragraphFonts[face] = result
+          return result
+        }
+        let result = TextMeasureRequest.fittedSystemFont(face, removablePadding: 2, width: width)
+        if fittedFonts.count >= 64 { fittedFonts.removeAll(keepingCapacity: true) }
+        fittedFonts[face] = result
+        return result.font
+      #else
+        return face
+      #endif
+    }
+
+    // Use identical tracking for native layout and drawing. Preserve explicit
+    // tracking, rich text, fallback scripts and custom typefaces.
+    func desktopTracking(text: String, font: Font?, tracking: Double, hasRuns: Bool) -> Double {
+      #if os(Windows)
+        let face = font ?? .body
+        guard tracking == 0, !hasRuns, TextMeasureRequest.usesDesktopMetrics(text)
+        else { return tracking }
+        if usesWinUILabels, let spacing = calibratedTracking(text, face: face) { return spacing }
+        let prose = TextMeasureRequest.isDesktopParagraph(text, font: face)
+        if let value = prose ? paragraphTracking[face] : trackingByFont[face] { return value }
+        guard let target = TextMeasureRequest.desktopReferenceWidth(face, paragraph: prose) else { return tracking }
+        let sample = prose ? TextMeasureRequest.extendedSample : TextMeasureRequest.desktopSample
+        let options = Self.makeOptions(
+          font: face, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
+        let width = NativeAPI.View.measureText(sample, options: options).width
+        guard width.isFinite, width > 0 else { return tracking }
+        let delta = (target - width) / Double(sample.utf8.count - 1)
+        let limit = Double(face.size) * 0.06
+        // WinUI does not measure negative tracking.
+        let value = min(limit, max(0, delta))
+        if prose {
+          paragraphTracking[face] = value
+        } else {
+          trackingByFont[face] = value
+        }
+        return value
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        guard tracking == 0, !hasRuns else { return tracking }
+        let face = font ?? .body
+        let paragraph = TextMeasureRequest.isDesktopParagraph(text, font: face)
+        return calibratedTracking(text, face: face, paragraph: paragraph) ?? tracking
+      #else
+        return tracking
+      #endif
+    }
+
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      private func calibratedTracking(_ text: String, face: Font, paragraph: Bool = false) -> Double? {
+        guard TextMeasureRequest.DesktopTextAdvances.supports(text, face: face, paragraph: paragraph)
+        else { return nil }
+        let key = TextMetricKey(text: text, font: face)
+        if let cached = labelSpacing.value(forKey: key) { return cached.tracking }
+        // Estimate unrounded advances at 8x. GTK adds a three-point cushion.
+        // The detached WinUI block rounds up, then reserves one more point.
+        var large = face
+        large.size *= 8
+        func advance(_ sample: String) -> Double? {
+          guard let width = Self.measureSingleLineNative(text: sample, font: large, tracking: 0)?.width
+          else { return nil }
+          #if os(Windows)
+            return (width - 1.5) / 8
+          #else
+            return (width - 3) / 8
+          #endif
+        }
+        let fitKey = AdvanceKey(face: face, paragraph: paragraph)
+        if advances[fitKey] == nil {
+          advances[fitKey] = TextMeasureRequest.DesktopTextAdvances(
+            face: face, paragraph: paragraph, advance: advance)
+        }
+        let fitted = displayFont(text: text, font: face, tracking: 0, hasRuns: false)
+        guard let estimate = advances[fitKey], let width = advance(text),
+          let raw = Self.measureSingleLineNative(text: text, font: fitted, tracking: 0)
+        else { return nil }
+        #if os(Windows)
+          guard let ideal = estimate.idealWidth(text, face: face, advance: width) else { return nil }
+          let result = (tracking: Self.winUITracking(
+            ideal: ideal, measured: raw.width, count: text.utf8.count, size: Double(face.size)), trim: 0.0)
+        #else
+          guard let result = estimate.spacing(text, face: face, advance: width, measured: raw.width)
+          else { return nil }
+        #endif
+        labelSpacing.setValue(result, forKey: key)
+        return result.tracking
+      }
+    #endif
+
+    #if os(Windows)
+      // CharacterSpacing applies to the last character too. Keep WinUI's
+      // clipping allowance and never request unmeasurable negative spacing.
+      static func winUITracking(ideal: Double, measured: Double, count: Int, size: Double) -> Double {
+        guard count > 0, size > 0, measured > 0, ideal > measured else { return 0 }
+        let spacing = (ideal - measured - 0.25) / Double(count)
+        return min(size * 0.06, max(0, spacing))
+      }
+    #endif
 
     private func computeTextSize(_ request: TextMeasureRequest) -> CrossSwiftUIRuntime.Size {
       if !request.runs.isEmpty {
@@ -96,7 +384,7 @@
         var totalWidth = 0.0
         var maxHeight = 0.0
         var anyNativeHit = false
-        for run in request.runs {
+        for (index, run) in request.runs.enumerated() {
           let runFont = run.font ?? request.font ?? .body
           let runTracking = run.tracking != 0 ? run.tracking : request.tracking
           let runRequest = TextMeasureRequest(
@@ -107,17 +395,33 @@
             lineSpacing: 0,
             tracking: runTracking
           )
-          if let cached = textCache.value(forKey: runRequest) {
-            totalWidth += cached.width
-            maxHeight = max(maxHeight, cached.height)
-            anyNativeHit = true
-          } else if let size = Self.measureSingleLineNative(
-            text: run.text,
-            font: runFont,
-            tracking: runTracking
+          // Rich text uses unadjusted host metrics. Do not share entries
+          // with standalone labels whose tracking and line boxes may differ.
+          if let size = Self.measureSingleLineNative(
+            text: run.text, font: runFont, tracking: runTracking
           ) {
-            textCache.setValue(size, forKey: runRequest)
-            totalWidth += size.width
+            var advance = size.width
+            #if os(Windows)
+              // A detached WinUI TextBlock trims trailing spaces. Inside
+              // Inlines they are visible between runs. Measure them before
+              // a neutral sentinel and remove its advance, keeping the
+              // host width when it already accounts for the whitespace.
+              if index + 1 < request.runs.count, run.text.last == " ",
+                let suffix = Self.measureSingleLineNative(text: "|", font: runFont, tracking: runTracking),
+                let padded = Self.measureSingleLineNative(
+                  text: run.text + "|", font: runFont, tracking: runTracking)
+              {
+                advance = max(advance, padded.width - suffix.width)
+              }
+            #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+              // GTK's View::MeasureText adds three points to the Pango
+              // layout as a clipping allowance. The label has one layout,
+              // so keep that allowance only once across inline runs.
+              if totalWidth > 0, !run.text.isEmpty {
+                advance = max(0, advance - 3)
+              }
+            #endif
+            totalWidth += advance
             maxHeight = max(maxHeight, size.height)
             anyNativeHit = true
           } else {

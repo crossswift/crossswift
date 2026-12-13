@@ -64,6 +64,260 @@ public struct TextMeasureRequest: Hashable, Sendable {
     self.truncationMode = truncationMode
   }
 
+  // Aggregate SwiftUI advances from scripts/gallery/advances.swift. A
+  // calibration string keeps the adjustment independent of app content and
+  // lets the host measure its current system font rather than assume a family.
+  package static let desktopSample = "The Quick Brown Fox Jumps Over the Lazy Dog"
+
+  package static let extendedSample = String(repeating: desktopSample, count: 8)
+
+  package static func isDesktopParagraph(_ text: String, font: Font) -> Bool {
+    font.weight == .regular && (11...16).contains(font.size)
+      && text.utf8.count > desktopSample.utf8.count && text.contains(" ")
+  }
+
+  package static func desktopReferenceWidth(_ face: Font, paragraph: Bool = false) -> Double? {
+    guard face.family == Font.body.family, !face.isItalic,
+      let size = Int(exactly: face.size), (11...16).contains(size)
+    else { return nil }
+    let widths: [Double]
+    switch face.weight {
+    case .regular:
+      // Measure several repetitions for prose so the host's one-time
+      // rounding cushion is not multiplied across the entire line.
+      widths = paragraph
+        ? [1993, 2150, 2303, 2456, 2606, 2758]
+        : [250, 269, 288, 307, 326, 345]
+    case .semibold: widths = [258, 278, 298, 318, 337, 357]
+    case .bold: widths = [262, 283, 304, 324, 344, 364]
+    default: return nil
+    }
+    return widths[size - 11]
+  }
+
+  // Aggregate ideal widths from scripts/gallery/fontWidths.swift. Several
+  // short labels balance the uppercase and whitespace in the longer phrase.
+  package static let desktopWidthSamples = [desktopSample, "Winter rain", "Orbit", "Quarterly report"]
+
+  // Longer lines accumulate rounding errors differently from isolated
+  // labels. Use prose for regular body text beyond the calibration phrase.
+  // Targets are the sums of samples 0 and 4 in paragraphWidths.swift.
+  package static let paragraphSamples = [
+    "At sunrise the last of the overnight trains drew into the quiet railway station.",
+    "To use this setting, connect the printer and choose the paper size from the list.",
+  ]
+
+  static func paragraphSampleTotal(_ face: Font) -> Double? {
+    guard face.family == Font.body.family, !face.isItalic, face.weight == .regular,
+      let point = Int(exactly: face.size), (11...16).contains(point)
+    else { return nil }
+    return [813.0, 875, 936, 996, 1055, 1116][point - 11]
+  }
+
+  package static func fittedParagraphFont(_ face: Font, width: (Font) -> Double?) -> Font {
+    guard let target = paragraphSampleTotal(face) else { return face }
+    guard let initial = width(face), initial.isFinite, initial > 0 else { return face }
+    var best = abs(initial - target)
+    var result = face
+    // Prefer the smallest change and stop at the first exact match.
+    // Pango hinting can change advances at eighth-point boundaries.
+    let steps = initial < target ? [1, 2] : [-1, -2, -3, -4, -5, -6, -7, -8]
+    for step in steps where best > 0 {
+      var candidate = face
+      candidate.size += CGFloat(step) / 8
+      guard let measured = width(candidate), measured.isFinite, measured > 0 else { continue }
+      let error = abs(measured - target)
+      if error < best {
+        best = error
+        result = candidate
+      }
+    }
+    return result
+  }
+
+  package struct SystemFontFit {
+    package let font: Font
+    package let trim: Double
+
+    // Never trim a capped proposal twice when a stack measures its
+    // child again at the ideal width returned by the first pass.
+    package func width(_ measured: Double, limit: Double?, labelTrim: Double? = nil) -> Double {
+      let trim = labelTrim ?? self.trim
+      guard measured > trim, limit.map({ measured < $0 }) ?? true else { return measured }
+      return measured - trim
+    }
+  }
+
+  static func desktopSampleTotal(_ face: Font) -> Double? {
+    guard face.family == Font.body.family, !face.isItalic,
+      let point = Int(exactly: face.size), let index = [11, 12, 13, 14, 15, 16, 20].firstIndex(of: point)
+    else { return nil }
+    let targets: [Double]
+    switch face.weight {
+    case .regular: targets = [420, 451, 484, 515, 546, 578, 697]
+    case .medium: targets = [429, 462, 496, 527, 560, 592, 716]
+    case .semibold: targets = [436, 470, 504, 538, 569, 603, 728]
+    case .bold: targets = [445, 480, 516, 550, 583, 617, 747]
+    default: return nil
+    }
+    return targets[index]
+  }
+
+  package static func fittedSystemFont(
+    _ face: Font, removablePadding: Int = 0, width: (Font) -> Double?
+  ) -> SystemFontFit {
+    let unchanged = SystemFontFit(font: face, trim: 0)
+    guard let target = desktopSampleTotal(face) else { return unchanged }
+    guard var initial = width(face), initial.isFinite, initial > 0 else { return unchanged }
+    var resolved = face
+    // A family with just regular and bold can resolve medium as regular.
+    // Verify the collision at both normal and large sizes before choosing
+    // the next weight. Fit the replacement to the original medium target.
+    if face.weight == .medium, width(face.weight(.regular)) == initial {
+      var large = face
+      large.size *= 8
+      let heavier = face.weight(.semibold)
+      if let advance = width(large), advance.isFinite, advance > 0,
+        width(large.weight(.regular)) == advance,
+        let candidate = width(heavier), candidate.isFinite, candidate > initial
+      {
+        resolved = heavier
+        initial = candidate
+      }
+    }
+    var result = SystemFontFit(font: resolved, trim: 0)
+    guard initial > target else { return result }
+    var best = initial - target
+    let count = Double(desktopWidthSamples.count)
+    // Pango advances change in discrete steps. Prefer the original size
+    // on ties, and reserve at least one point of GTK's clipping allowance.
+    for step in 0...8 {
+      var candidate = resolved
+      candidate.size -= CGFloat(step) / 8
+      guard let measured = step == 0 ? initial : width(candidate), measured.isFinite, measured > 0
+      else { continue }
+      for trim in 0...min(2, max(0, removablePadding)) {
+        let error = abs(measured - Double(trim) * count - target)
+        if error < best {
+          result = SystemFontFit(font: candidate, trim: Double(trim))
+          best = error
+        }
+      }
+      if best == 0 || initial - target <= count { break }
+    }
+    return result
+  }
+
+  package static func usesDesktopMetrics(_ text: String) -> Bool {
+    // Only extend the basic Latin fast path to common precomposed Latin
+    // letters and punctuation. Preserve fallback layout for mixed scripts,
+    // combining sequences, emoji, and explicit paragraph breaks.
+    guard !text.isEmpty else { return false }
+    if text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }) { return true }
+    return text.unicodeScalars.allSatisfy { scalar in
+      switch scalar.value {
+      case 0x20...0x7E, 0xB0, 0xB7, 0xC0...0xD6, 0xD8...0xF6, 0xF8...0xFF,
+        0x2010...0x2015, 0x2018...0x201F, 0x2022, 0x2026:
+        return true
+      default:
+        return false
+      }
+    }
+  }
+
+  // SwiftUI's single-line layout boxes exclude part of the leading reported
+  // by DirectWrite and Pango. See scripts/gallery/typography.swift. Keep the
+  // host's glyph advances, line breaking, rich and fallback-font metrics.
+  private static let desktopLineHeights: [Double] = [
+    10, 11, 13, 14, 15, 16, 17, 19, 19, 20, 21, 23, 24, 25, 26, 27, 28,
+    29, 30, 32, 33, 34, 35, 37, 38, 39, 40, 41, 43, 44, 45, 46, 47,
+  ]
+
+  // First baseline from the top of a SwiftUI Text line. The second optical
+  // size range starts at 16 pt (scripts/gallery/baselines.swift).
+  package static func desktopBaseline(font: Font?, height: Double, last: Bool) -> Double? {
+    let face = font ?? .body
+    guard face.family == Font.body.family, !face.isItalic,
+      let points = Int(exactly: face.size), (8...40).contains(points)
+    else { return nil }
+    let ascent = Double(points < 16 ? points : points - 1)
+    let descent = desktopLineHeights[points - 8] - ascent
+    return last ? max(0, height - descent) : min(height, ascent)
+  }
+
+  private var systemLineHeight: Double? {
+    let face = font ?? .body
+    guard face.family == Font.body.family, !face.isItalic,
+      let index = Int(exactly: face.size - 8), Self.desktopLineHeights.indices.contains(index)
+    else { return nil }
+    return Self.desktopLineHeights[index]
+  }
+
+  // baselines.swift --scripts: a fallback font changes ink and advances,
+  // but not the system line box. Require a matching native single-line
+  // measurement of the actual string. A Latin sample cannot prove this.
+  package var fallbackLineHeight: Double? {
+    guard !text.isEmpty, runs.isEmpty, tracking == 0, lineSpacing == 0,
+      !Self.usesDesktopMetrics(text),
+      !text.unicodeScalars.contains(where: { $0.value < 32 || $0.value == 127
+        || $0.value == 0x85 || $0.value == 0x2028 || $0.value == 0x2029 })
+    else { return nil }
+    return systemLineHeight
+  }
+
+  package func fallbackLineBox(for measured: Size, single: Size) -> Size? {
+    guard let height = fallbackLineHeight, single.width > 0, single.height > 0,
+      single.width.isFinite, single.height.isFinite, measured.height == single.height,
+      lineLimit == 1 || maxWidth.map({ single.width <= $0 }) ?? true
+    else { return nil }
+    return Size(width: measured.width, height: height)
+  }
+
+  package var desktopLineHeight: Double? {
+    guard let height = systemLineHeight, Self.usesDesktopMetrics(text) else { return nil }
+    let face = font ?? .body
+    if !runs.isEmpty {
+      // Style changes between same-size system runs preserve the line
+      // box. Preserve native metrics for attachments and fallback fonts.
+      guard tracking == 0, runs.allSatisfy({ run in
+        let style = run.font ?? face
+        return style.family == face.family && style.size == face.size && run.tracking == 0
+          && Self.usesDesktopMetrics(run.text)
+      }) else { return nil }
+    }
+    return height
+  }
+
+  /// Apply SwiftUI spacing between lines only. The host supplies line
+  /// breaks from the same proposal with additional spacing disabled.
+  package func spacedDesktopLineBox(for unspaced: Size) -> Size? {
+    guard lineSpacing.isFinite, lineSpacing >= 0, let line = desktopLineHeight,
+      unspaced.height.isFinite, unspaced.height >= line
+    else { return nil }
+    let count = unspaced.height / line
+    guard count == count.rounded(), lineLimit.map({ count <= Double($0) }) ?? true else { return nil }
+    return Size(width: unspaced.width, height: unspaced.height + (count - 1) * lineSpacing)
+  }
+
+  package func desktopLineBox(for measured: Size, nativeLineHeight: @autoclosure () -> Double? = nil) -> Size {
+    guard let height = desktopLineHeight else { return measured }
+    if maxWidth == nil || lineLimit == 1 {
+      return Size(width: measured.width, height: height)
+    }
+    // The host decides wrapping. Only normalize integral line boxes, allowing
+    // up to one point of accumulated pixel rounding in the native measurement.
+    guard lineSpacing == 0, let unit = nativeLineHeight(), unit.isFinite, unit > 0,
+      measured.height.isFinite
+    else { return measured }
+    let lines = (measured.height / unit).rounded()
+    // A stack can propose the exact ideal width during placement. A
+    // single line must retain its ideal height even on this tighter pass.
+    guard lines >= 1, lineLimit.map({ lines <= Double($0) }) ?? true,
+      abs(measured.height - lines * unit) <= 1
+    else { return measured }
+    return Size(width: measured.width, height: height * lines)
+  }
+
   /// Builds a layout-only text measurement request from `NodeProps`, stripping all
   /// paint-only properties.
   public init(props: NodeProps, maxWidth: Double?) {

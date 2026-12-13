@@ -59,6 +59,17 @@ public struct EnvironmentValues {
   /// The Windows/Linux host composes macOS-style controls from layout primitives.
   /// Preserve native editing, scrolling and row recycling independently of appearance.
   package private(set) var drawsDesktopControls = false
+  package var desktopWindowTitle: String?
+  // Only decorations drawn inside the requested desktop window count toward
+  // the split view's title bar and outer sidebar gutter.
+  package var desktopFrameInsets: EdgeInsets = .zero
+  var desktopSidebarInset: Double = 0
+  package var desktopWindowActive = true
+  var inactiveDesktopControls: Bool { drawsDesktopControls && !desktopWindowActive }
+
+  var inactiveSelection: Color {
+    colorScheme == .dark ? Color(hex: 0x4A494B) : Color(hex: 0xD4D4D4)
+  }
 
   package mutating func configureDesktopControls() {
     drawsDesktopControls = true
@@ -111,6 +122,10 @@ public struct EnvironmentValues {
   /// view can soundly skip re-evaluation when its inputs and environment match.
   func isEquivalent(to other: EnvironmentValues) -> Bool {
     guard drawsDesktopControls == other.drawsDesktopControls,
+      desktopWindowTitle == other.desktopWindowTitle,
+      desktopFrameInsets == other.desktopFrameInsets,
+      desktopSidebarInset == other.desktopSidebarInset,
+      desktopWindowActive == other.desktopWindowActive,
       foregroundColor == other.foregroundColor,
       isEnabled == other.isEnabled,
       layoutDirection == other.layoutDirection,

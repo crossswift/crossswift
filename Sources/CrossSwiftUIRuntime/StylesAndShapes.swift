@@ -289,7 +289,7 @@ public struct HierarchicalShapeStyle: ShapeStyle, Hashable, Sendable {
     let base = env.foregroundColor ?? Color.primary
     switch level {
     case .primary: return base
-    case .secondary: return base.opacity(0.60)
+    case .secondary: return env.drawsDesktopControls && env.foregroundColor == nil ? .secondary : base.opacity(0.60)
     case .tertiary: return base.opacity(0.38)
     case .quaternary: return base.opacity(0.22)
     case .quinary: return base.opacity(0.12)
@@ -365,7 +365,10 @@ public struct TintShapeStyle: ShapeStyle, Sendable {
 public struct SeparatorShapeStyle: ShapeStyle, Sendable {
   public init() {}
   public func _resolvePrimaryColor(in env: EnvironmentValues) -> Color {
-    Color { scheme in
+    if env.drawsDesktopControls {
+      return Color { $0 == .dark ? (1, 1, 1, 31.0 / 255) : (0, 0, 0, 26.0 / 255) }
+    }
+    return Color { scheme in
       scheme == .dark ? (1.0, 1.0, 1.0, 0.10) : (0.0, 0.0, 0.0, 0.12)
     }
   }

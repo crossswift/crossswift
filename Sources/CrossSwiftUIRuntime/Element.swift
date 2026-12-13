@@ -1659,7 +1659,12 @@ func resolveEnvironment(
     baseInheritedForeground =
       inheritedForeground ?? (effectiveScheme == .dark ? Color.primary.resolved(in: .dark) : nil)
   }
-  let foreground = (element.props.foreground ?? baseInheritedForeground)?.resolved(in: effectiveScheme)
+  // Resolve the desktop default only on text leaves, after explicit and
+  // inherited styles. Otherwise a nil light-mode label uses the host theme.
+  let defaultText: Color? =
+    element.kind == .text && EnvironmentValues.current.drawsDesktopControls ? .primary : nil
+  let foreground = (element.props.foreground ?? baseInheritedForeground ?? defaultText)?
+    .resolved(in: effectiveScheme)
   let disabled = element.props.disabledOverride ?? inheritedDisabled
 
   // Resolving into a retained tree must not force a copy of the property

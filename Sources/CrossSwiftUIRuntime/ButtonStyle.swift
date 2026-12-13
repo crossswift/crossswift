@@ -23,8 +23,9 @@ private struct DesktopButtonFace: View, Equatable {
   let isPressed: Bool
 
   var body: some View {
-    BorderedButtonStyle().makeBody(configuration: ButtonStyleConfiguration(
-      label: AnyView(Text(verbatim: title)), isPressed: isPressed, role: role))
+    let metrics = DesktopButtonMetrics(EnvironmentValues.current.controlSize)
+    return BorderedButtonStyle().makeBody(configuration: ButtonStyleConfiguration(
+      label: metrics.title(Text(verbatim: title)), isPressed: isPressed, role: role))
   }
 }
 
@@ -56,8 +57,16 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
         path: facePath)
     } else {
       plainTitle = nil
+      let label: AnyView
+      if env.drawsDesktopControls, Style.self == BorderedProminentButtonStyle.self,
+        !button.title.isEmpty, let text = button.label as? Text
+      {
+        label = DesktopButtonMetrics(env.controlSize).title(text)
+      } else {
+        label = AnyView(button.label)
+      }
       let config = ButtonStyleConfiguration(
-        label: AnyView(button.label), isPressed: isPressed, role: button.role)
+        label: label, isPressed: isPressed, role: button.role)
       let content: Style.Body
       if let graph = EvaluationGraph.active {
         content = graph.trackObservation { style.makeBody(configuration: config) }
@@ -144,6 +153,49 @@ public enum ControlSize: CaseIterable, Hashable, Sendable {
   case mini, small, regular, large, extraLarge
 }
 
+// SwiftUI fitting sizes for plain, bordered and prominent labels of
+// different lengths. Reproduce with scripts/gallery/buttonMetrics.swift.
+struct DesktopButtonMetrics {
+  let horizontal: CGFloat
+  let vertical: CGFloat
+  let height: CGFloat
+  let radius: CGFloat
+  let font: Font
+
+  init(_ size: ControlSize) {
+    switch size {
+    case .mini:
+      (horizontal, vertical, height, radius, font) = (8, 1, 13, 4, .system(size: 9))
+    case .small:
+      (horizontal, vertical, height, radius, font) = (10, 3, 20, 5, .system(size: 11))
+    case .regular:
+      (horizontal, vertical, height, radius, font) = (12, 4, 24, 6, .body)
+    case .large:
+      (horizontal, vertical, height, radius, font) = (14, 6, 28, 14, .body)
+    case .extraLarge:
+      (horizontal, vertical, height, radius, font) = (18, 10, 36, 18, .body)
+    }
+  }
+
+  // The native title initializer reserves one line even when a fallback
+  // font reports more leading. Custom labels retain their intrinsic height.
+  @MainActor
+  func title(_ text: Text) -> AnyView {
+    AnyView(text.lineLimit(1).frame(height: height - 2 * vertical))
+  }
+
+  // Native bordered faces keep their resting fill while the pointer is over
+  // them, including after mouse-up. Only the held state changes the fill.
+  static func background(enabled: Bool, pressed: Bool = false) -> Color {
+    Color { scheme in
+      if scheme == .dark {
+        return (1, 1, 1, !enabled ? 0.045 : pressed ? 0.166 : 0.076)
+      }
+      return (0, 0, 0, !enabled ? 0.04 : pressed ? 0.167 : 0.078)
+    }
+  }
+}
+
 private enum ControlSizeKey: EnvironmentKey {
   static let defaultValue: ControlSize = .regular
 }
@@ -218,22 +270,18 @@ public struct BorderedButtonStyle: ButtonStyle {
         scheme == .dark ? (0.98, 0.45, 0.45, 1.0) : (0.80, 0.14, 0.14, 1.0)
       }
       let desktop = EnvironmentValues.current.drawsDesktopControls
+      let metrics = desktop ? DesktopButtonMetrics(controlSize) : nil
+      let radius = metrics?.radius ?? cornerRadius
       let styled = configuration.label
-        .font(labelFont)
+        .font(metrics?.font ?? labelFont)
         .opacity(enabled ? 1.0 : 0.42)
-        .padding(.horizontal, hPad)
-        .padding(.vertical, vPad)
-        .frame(minHeight: minHeight)
+        .padding(.horizontal, metrics?.horizontal ?? hPad)
+        .padding(.vertical, metrics?.vertical ?? vPad)
+        .frame(minHeight: metrics?.height ?? minHeight)
         .background(
-          Color { scheme in
-            if desktop {
-              if scheme == .dark {
-                let level = !enabled ? 0.20 : isPressed ? 0.46 : isHovered ? 0.39 : 0.34
-                return (level, level, level, 1)
-              }
-              let level = !enabled ? 0.94 : isPressed ? 0.84 : isHovered ? 0.97 : 1
-              return (level, level, level, 1)
-            }
+          desktop ? DesktopButtonMetrics.background(
+            enabled: enabled, pressed: isPressed
+          ) : Color { scheme in
             if !enabled {
               return scheme == .dark ? (1, 1, 1, 0.05) : (0, 0, 0, 0.04)
             }
@@ -249,13 +297,13 @@ public struct BorderedButtonStyle: ButtonStyle {
             return scheme == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075)
             #endif
           },
-          in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          in: RoundedRectangle(cornerRadius: radius, style: .continuous)
         )
         .overlay {
-          RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+          RoundedRectangle(cornerRadius: radius, style: .continuous)
             .strokeBorder(
               Color { scheme in
-                let alpha = !enabled ? 0.04 : desktop ? 0.16 : (scheme == .dark ? 0.09 : 0.06)
+                let alpha = desktop ? 0 : !enabled ? 0.04 : (scheme == .dark ? 0.09 : 0.06)
                 return scheme == .dark ? (1, 1, 1, alpha) : (0, 0, 0, alpha)
               },
               lineWidth: 1
@@ -302,24 +350,29 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
       hPad = 11; vPad = 2; minHeight = 24; cornerRadius = 6; labelFont = .callout.weight(.medium)
     }
     #endif
+    let env = EnvironmentValues.current
+    let metrics = env.drawsDesktopControls ? DesktopButtonMetrics(controlSize) : nil
+    let tint: Color = env.drawsDesktopControls && env.tint == .blue
+      ? Color(hex: 0x007AFF) : (env.drawsDesktopControls ? env.tint : .accentColor)
     let activeBg: Color = configuration.role == .destructive
       ? Color(red: 0.86, green: 0.22, blue: 0.20)
-      : Color.accentColor
+      : tint
     return configuration.label
-      .font(labelFont)
+      .font(metrics?.font ?? labelFont)
       .foregroundStyle(
         isEnabled
-          ? Color.white
+          ? (env.inactiveDesktopControls ? Color.primary : Color.white)
           : Color { scheme in scheme == .dark ? (1, 1, 1, 0.42) : (0, 0, 0, 0.38) }
       )
-      .padding(.horizontal, hPad)
-      .padding(.vertical, vPad)
-      .frame(minHeight: minHeight)
+      .padding(.horizontal, metrics?.horizontal ?? hPad)
+      .padding(.vertical, metrics?.vertical ?? vPad)
+      .frame(minHeight: metrics?.height ?? minHeight)
       .background(
-        isEnabled
-          ? activeBg.opacity(isPressed ? 0.80 : 1.0)
+        env.inactiveDesktopControls || (metrics != nil && !isEnabled)
+          ? DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
+          : isEnabled ? activeBg.opacity(isPressed ? 0.80 : 1.0)
           : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
-        in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        in: RoundedRectangle(cornerRadius: metrics?.radius ?? cornerRadius, style: .continuous)
       )
   }
 }

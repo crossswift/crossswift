@@ -42,7 +42,7 @@ public struct Color: Hashable, Sendable {
   }
 
   public func resolve(in environment: EnvironmentValues) -> Color.Resolved {
-    let r = resolved(in: environment.colorScheme)
+    let r = resolved(in: environment.colorScheme, desktop: environment.drawsDesktopControls)
     return Color.Resolved(
       red: Float(r.red),
       green: Float(r.green),
@@ -56,7 +56,26 @@ public struct Color: Hashable, Sendable {
   public var blue: Double
   public var opacity: Double
   private var dynamicProvider: DynamicColorProvider?
-  var isDynamic: Bool { dynamicProvider != nil }
+  // Retain the semantic identity until the host and local appearance are
+  // known. An explicit RGB color must never be remapped by matching its value.
+  private var desktopSwatch: UInt64?
+  var isDynamic: Bool { dynamicProvider != nil || desktopSwatch != nil }
+
+  private func desktop(light: UInt32, dark: UInt32) -> Color {
+    var result = self
+    result.desktopSwatch = UInt64(light) << 32 | UInt64(dark)
+    return result
+  }
+
+  private func resolved(in scheme: ColorScheme, desktop: Bool) -> Color {
+    if desktop, let pair = desktopSwatch {
+      let rgba = UInt32(truncatingIfNeeded: scheme == .dark ? pair : pair >> 32)
+      return Color(hex: rgba >> 8, opacity: Double(rgba & 255) / 255 * dynamicOpacityScale)
+    }
+    guard let provider = dynamicProvider else { return self }
+    let c = provider.resolve(scheme)
+    return Color(red: c.0, green: c.1, blue: c.2, opacity: c.3 * dynamicOpacityScale)
+  }
   private var dynamicOpacityScale: Double = 1
 
   public init(red: Double, green: Double, blue: Double, opacity: Double = 1) {
@@ -97,12 +116,11 @@ public struct Color: Hashable, Sendable {
   }
 
   public func resolved(in scheme: ColorScheme) -> Color {
-    guard let provider = dynamicProvider else { return self }
-    let c = provider.resolve(scheme)
-    return Color(red: c.0, green: c.1, blue: c.2, opacity: c.3 * dynamicOpacityScale)
+    resolved(in: scheme, desktop: EnvironmentValues.current.drawsDesktopControls)
   }
 
   public static func == (lhs: Color, rhs: Color) -> Bool {
+    guard lhs.desktopSwatch == rhs.desktopSwatch else { return false }
     switch (lhs.dynamicProvider, rhs.dynamicProvider) {
     case (nil, nil):
       return lhs.red == rhs.red && lhs.green == rhs.green && lhs.blue == rhs.blue
@@ -115,6 +133,7 @@ public struct Color: Hashable, Sendable {
   }
 
   public func hash(into hasher: inout Hasher) {
+    hasher.combine(desktopSwatch)
     if let p = dynamicProvider {
       hasher.combine(true)
       hasher.combine(ObjectIdentifier(p))
@@ -138,26 +157,31 @@ public struct Color: Hashable, Sendable {
   public static let clear = Color(red: 0, green: 0, blue: 0, opacity: 0)
   public static let black = Color(red: 0, green: 0, blue: 0)
   public static let white = Color(red: 1, green: 1, blue: 1)
-  public static let red = Color(red: 1.0, green: 0.251, blue: 0.208)
-  public static let green = Color(red: 0.196, green: 0.800, blue: 0.349)
-  public static let blue = Color(red: 0.039, green: 0.518, blue: 1.0)
-  public static let yellow = Color(red: 1.0, green: 0.820, blue: 0.0)
-  public static let orange = Color(red: 1.0, green: 0.604, blue: 0.020)
-  public static let purple = Color(red: 0.718, green: 0.337, blue: 0.910)
-  public static let pink = Color(red: 1.0, green: 0.216, blue: 0.373)
-  public static let cyan = Color(red: 0.353, green: 0.784, blue: 0.980)
-  public static let mint = Color(red: 0.388, green: 0.902, blue: 0.886)
-  public static let teal = Color(red: 0.251, green: 0.784, blue: 0.878)
-  public static let indigo = Color(red: 0.369, green: 0.361, blue: 0.902)
-  public static let brown = Color(red: 0.635, green: 0.518, blue: 0.369)
-  public static let gray = Color(white: 0.5)
-  public static let accentColor = Color(red: 0.039, green: 0.518, blue: 1.0)
+  // SwiftUI sRGB values measured by scripts/gallery/palette.swift (macOS 27.2.1).
+  public static let red = Color(red: 1.0, green: 0.251, blue: 0.208).desktop(light: 0xFF383CFF, dark: 0xFF4245FF)
+  public static let green = Color(red: 0.196, green: 0.800, blue: 0.349).desktop(light: 0x34C759FF, dark: 0x30D158FF)
+  public static let blue = Color(red: 0.039, green: 0.518, blue: 1.0).desktop(light: 0x0088FFFF, dark: 0x0091FFFF)
+  public static let yellow = Color(red: 1.0, green: 0.820, blue: 0.0).desktop(light: 0xFFCC00FF, dark: 0xFFD600FF)
+  public static let orange = Color(red: 1.0, green: 0.604, blue: 0.020).desktop(light: 0xFF8D28FF, dark: 0xFF9230FF)
+  public static let purple = Color(red: 0.718, green: 0.337, blue: 0.910).desktop(light: 0xCB30E0FF, dark: 0xDB34F2FF)
+  public static let pink = Color(red: 1.0, green: 0.216, blue: 0.373).desktop(light: 0xFF2D55FF, dark: 0xFF375FFF)
+  public static let cyan = Color(red: 0.353, green: 0.784, blue: 0.980).desktop(light: 0x00C0E8FF, dark: 0x3CD3FEFF)
+  public static let mint = Color(red: 0.388, green: 0.902, blue: 0.886).desktop(light: 0x00C8B3FF, dark: 0x00DAC3FF)
+  public static let teal = Color(red: 0.251, green: 0.784, blue: 0.878).desktop(light: 0x00C3D0FF, dark: 0x00D2E0FF)
+  public static let indigo = Color(red: 0.369, green: 0.361, blue: 0.902).desktop(light: 0x6155F5FF, dark: 0x6D7CFFFF)
+  public static let brown = Color(red: 0.635, green: 0.518, blue: 0.369).desktop(light: 0xAC7F5EFF, dark: 0xB78A66FF)
+  public static let gray = Color(white: 0.5).desktop(light: 0x8E8E93FF, dark: 0x98989DFF)
+  public static let accentColor = Color(red: 0.039, green: 0.518, blue: 1.0).desktop(light: 0x0088FFFF, dark: 0x0091FFFF)
+  // The toolbar surface remains distinct from the document in dark mode.
+  package static let desktopToolbarBackground = Color { scheme in
+    scheme == .dark ? (42.0 / 255, 41.0 / 255, 42.0 / 255, 1) : (1, 1, 1, 1)
+  }
   public static let primary = Color { scheme in
     scheme == .dark ? (1, 1, 1, 1) : (0, 0, 0, 1)
-  }
+  }.desktop(light: 0x000000D8, dark: 0xFFFFFFD8)
   public static let secondary = Color { scheme in
     scheme == .dark ? (0.68, 0.68, 0.72, 1) : (0.35, 0.35, 0.35, 1)
-  }
+  }.desktop(light: 0x0000007F, dark: 0xFFFFFF8C)
 }
 extension Color: View {
   public var body: some View { ShapeView(radius: 0, fill: self) }
@@ -172,11 +196,10 @@ extension Color {
     self.init(white: white, opacity: opacity)
   }
   public func opacity(_ value: Double) -> Color {
-    if let provider = dynamicProvider {
+    if isDynamic {
       var copy = self
       copy.opacity = opacity * value
       copy.dynamicOpacityScale = dynamicOpacityScale * value
-      _ = provider
       return copy
     }
     return Color(red: red, green: green, blue: blue, opacity: opacity * value)

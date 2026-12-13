@@ -5,11 +5,15 @@ import Foundation
 
 public struct ViewDimensions {
   public let width: CGFloat, height: CGFloat
+  var textBaseline: CGFloat? = nil
   public subscript(_ alignment: HorizontalAlignment) -> CGFloat {
     alignment.defaultValue(in: self)
   }
   public subscript(_ alignment: VerticalAlignment) -> CGFloat {
-    alignment.defaultValue(in: self)
+    if let textBaseline, alignment == .firstTextBaseline || alignment == .lastTextBaseline {
+      return textBaseline
+    }
+    return alignment.defaultValue(in: self)
   }
 }
 public enum LayoutDirection { case leftToRight, rightToLeft }

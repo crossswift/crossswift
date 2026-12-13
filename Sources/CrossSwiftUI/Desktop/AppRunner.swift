@@ -205,7 +205,8 @@ private final class DesktopSceneCoordinator {
     }
 
     let title = scene._windowTitle
-    window.setTitle(title.isEmpty ? Self.defaultWindowTitle() : title)
+    let windowTitle = title.isEmpty ? Self.defaultWindowTitle() : title
+    window.setTitle(windowTitle)
 
     var initialWidth = scene._defaultSize.width
     var initialHeight = scene._defaultSize.height
@@ -240,13 +241,19 @@ private final class DesktopSceneCoordinator {
       self?.dismiss(id: targetID, fallbackKey: key)
     }
 
-    if scene._hidesTitleBar {
+    let hidesTitleBar = scene._hidesTitleBar
+    if hidesTitleBar {
       window.setTitleBarStyle(.hidden)
     }
     guard let nativeBackend = NativeAPIViewBackend(window: window) else {
       fatalError("NativeAPIViewBackend failed to initialize for window content view.")
     }
     nativeBackend.environmentTransform = { env in
+      // GTK already allocates its header bar within the requested surface.
+      // Win32 supplies a client rectangle below the system title bar.
+      #if os(Windows)
+        if !hidesTitleBar { env.desktopWindowTitle = windowTitle }
+      #endif
       env.openWindow = openAction
       env.dismissWindow = dismissAction
     }
@@ -254,6 +261,9 @@ private final class DesktopSceneCoordinator {
       backend: nativeBackend,
       root: rootView
     )
+    nativeBackend.onWindowEnvironmentChanged = { [weak nativeRenderer] in
+      nativeRenderer?.setNeedsRender()
+    }
     nativeBackend.onResize = { [weak nativeRenderer] size in
       nativeRenderer?.resize(to: size)
     }

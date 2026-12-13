@@ -356,8 +356,10 @@ public struct Spacer: View {
   public typealias Body = Never
 
   public let minLength: Double
+  private let usesDefaultMinimum: Bool
 
   public init(minLength: Double? = nil) {
+    self.usesDefaultMinimum = minLength == nil
     self.minLength = minLength ?? 0
   }
 
@@ -367,7 +369,9 @@ extension Spacer: _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
     var props = NodeProps()
     props.flex = 1
-    props.spacerMinLength = max(0, minLength)
+    // Resolve the platform default when rendering, preserving explicit zero.
+    props.spacerMinLength = usesDefaultMinimum && EnvironmentValues.current.drawsDesktopControls
+      ? 8 : max(0, minLength)
     return Element(kind: .spacer, props: props)
   }
 }

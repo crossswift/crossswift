@@ -283,6 +283,28 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
 
 private extension EnvironmentValues {
   var controlTint: Color { drawsDesktopControls ? tint : .accentColor }
+
+  func checkboxTint(pressed: Bool) -> Color {
+    if !isEnabled || inactiveDesktopControls { return inactiveSelection }
+    guard pressed else { return desktopSelectionTint }
+    // Native fill samples converted from the reference profile to sRGB.
+    // Keep the glyph independently opaque throughout the press.
+    if tint == .blue || tint == .accentColor {
+      return colorScheme == .dark ? Color(hex: 0x338AFF) : Color(hex: 0x036CE1)
+    }
+    let ink = tint.resolve(in: self)
+    let lift = colorScheme == .dark ? 0.095 : 0
+    return Color(
+      red: Double(ink.red) * 0.905 + lift, green: Double(ink.green) * 0.905 + lift,
+      blue: Double(ink.blue) * 0.905 + lift, opacity: Double(ink.opacity))
+  }
+
+  var desktopSelectionTint: Color {
+    if tint != .blue && tint != .accentColor { return tint }
+    return Color { scheme in
+      scheme == .dark ? (0.067, 0.49, 1, 1) : (0.008, 0.467, 0.973, 1)
+    }
+  }
 }
 
 public struct ToggleStyleConfiguration {
@@ -304,11 +326,73 @@ public protocol ToggleStyle {
   @ViewBuilder func makeBody(configuration: Configuration) -> Body
 }
 
+private struct DesktopSwitchButtonStyle: ButtonStyle {
+  let isOn: Bool
+  let tint: Color?
+
+  func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    let held = configuration.isPressed && env.isEnabled
+    let dark = env.colorScheme == .dark
+    let selected = env.inactiveDesktopControls ? env.inactiveSelection : (tint ?? env.desktopSelectionTint)
+    let unselected = dark
+      ? Color.white.opacity(held ? 0.20 : 0.098)
+      : Color.black.opacity(held ? 0.18 : 0.105)
+
+    // The pressed thumb expands past the track. Keep the normal 54 × 24
+    // hit area and the label position fixed while swapping the overlay.
+    Capsule()
+      .fill(isOn ? selected : unselected)
+      .frame(width: 54, height: 24)
+      .overlay {
+        if held {
+          Capsule()
+            // The expanded thumb darkens the unselected track in both
+            // appearances. Keep a flat fill and the original tint underneath.
+            .fill(dark ? Color.black.opacity(0.46) : Color.white.opacity(0.31))
+            .frame(width: 52, height: 34)
+            .offset(x: isOn ? 9 : -9)
+        } else {
+          configuration.label.offset(x: isOn ? 9 : -9)
+        }
+      }
+  }
+}
+
 public struct SwitchToggleStyle: ToggleStyle {
   public var tint: Color?
   public init(tint: Color? = nil) { self.tint = tint }
 
-  public func makeBody(configuration: Configuration) -> some View {
+  @ViewBuilder public func makeBody(configuration: Configuration) -> some View {
+    if EnvironmentValues.current.drawsDesktopControls {
+      let pill = SemanticControlWrapper(
+        semantic: SemanticControl(
+          kind: "switch", boolValue: configuration.isOn,
+          title: configuration.desktopTitle, tint: tint),
+        content: Button {
+          withAnimation(.easeOut(duration: 0.14)) { configuration.isOn.toggle() }
+        } label: {
+          Capsule().fill(Color.white).frame(width: 32, height: 20)
+        }
+        .buttonStyle(DesktopSwitchButtonStyle(isOn: configuration.isOn, tint: tint)),
+        boolAction: { newValue in
+          withAnimation(.easeOut(duration: 0.14)) { configuration.isOn = newValue }
+        }
+      )
+      if EnvironmentValues.current.labelsHidden {
+        pill.frame(width: 54, height: 24)
+      } else {
+        HStack(spacing: 8) {
+          configuration.label
+          pill
+        }
+      }
+    } else {
+      standardSwitch(configuration)
+    }
+  }
+
+  private func standardSwitch(_ configuration: Configuration) -> some View {
     @Environment(\.labelsHidden) var labelsHidden
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     let trackWidth: CGFloat = 64
@@ -371,9 +455,111 @@ public struct SwitchToggleStyle: ToggleStyle {
   }
 }
 
+// Intrinsic control and labeled-row measurements at 2×, captured by
+// scripts/gallery/toggleMetrics.swift. Keep fractional heights until placement.
+private struct DesktopCheckboxMetrics {
+  let side: CGFloat
+  let gap: CGFloat
+  let rowHeight: CGFloat
+
+  init(_ size: ControlSize) {
+    switch size {
+    case .mini: (side, gap, rowHeight) = (12, 1, 12)
+    case .small: (side, gap, rowHeight) = (14, 4, 14.124755859375)
+    case .regular: (side, gap, rowHeight) = (16, 5, 16.420166015625)
+    case .large, .extraLarge: (side, gap, rowHeight) = (18, 5, 18)
+    }
+  }
+}
+
+private struct DesktopCheckmark: Shape {
+  func path(in rect: CGRect) -> Path {
+    func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+      CGPoint(x: rect.minX + rect.width * x, y: rect.minY + rect.height * y)
+    }
+    var path = Path()
+    path.move(to: point(0.20, 0.56))
+    path.addCurve(to: point(0.30, 0.47), control1: point(0.14, 0.49), control2: point(0.24, 0.39))
+    path.addLine(to: point(0.42, 0.60))
+    path.addLine(to: point(0.69, 0.21))
+    path.addCurve(to: point(0.80, 0.29), control1: point(0.75, 0.13), control2: point(0.86, 0.21))
+    path.addLine(to: point(0.49, 0.76))
+    path.addCurve(to: point(0.37, 0.76), control1: point(0.46, 0.81), control2: point(0.41, 0.81))
+    path.closeSubpath()
+    return path
+  }
+}
+
+private struct DesktopCheckboxButtonStyle: ButtonStyle {
+  let isOn: Bool
+  let labelsHidden: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    let metrics = DesktopCheckboxMetrics(env.controlSize)
+    let side = metrics.side
+    let muted = !env.isEnabled || env.inactiveDesktopControls
+    let pressed = configuration.isPressed && env.isEnabled
+    // On the window background the unselected face moves from 222 to
+    // 200 in light appearance, and from 65 to 84 in dark appearance.
+    let emptyFill = Color { scheme in
+      scheme == .dark ? (1, 1, 1, pressed ? 0.19 : 0.10) : (0, 0, 0, pressed ? 0.187 : 0.098)
+    }
+    let indicator = ZStack {
+      RoundedRectangle(cornerRadius: side * 0.30)
+        .fill(isOn ? env.checkboxTint(pressed: pressed) : emptyFill)
+        .frame(width: side, height: side)
+      if isOn {
+        DesktopCheckmark()
+          .fill(muted ? Color.primary : Color.white)
+          .frame(width: side, height: side)
+      }
+    }
+    if labelsHidden {
+      indicator
+    } else {
+      HStack(spacing: metrics.gap) {
+        indicator
+        configuration.label.font(env.font ?? DesktopButtonMetrics(env.controlSize).font)
+      }
+      .frame(minHeight: metrics.rowHeight)
+    }
+  }
+}
+
 public struct CheckboxToggleStyle: ToggleStyle {
   public init() {}
-  public func makeBody(configuration: Configuration) -> some View {
+
+  @ViewBuilder public func makeBody(configuration: Configuration) -> some View {
+    if EnvironmentValues.current.drawsDesktopControls {
+      // The indicator, gap and title share the same press tracking and action.
+      let env = EnvironmentValues.current
+      let box = SemanticControlWrapper(
+        semantic: SemanticControl(
+          kind: "checkbox", boolValue: configuration.isOn,
+          title: configuration.desktopTitle, tint: EnvironmentValues.current.tint
+        ),
+        content: Button {
+          configuration.isOn.toggle()
+        } label: {
+          configuration.label
+        }
+        .buttonStyle(DesktopCheckboxButtonStyle(
+          isOn: configuration.isOn, labelsHidden: env.labelsHidden)),
+        boolAction: { configuration.isOn = $0 }
+      )
+      if env.labelsHidden {
+        let side = DesktopCheckboxMetrics(env.controlSize).side
+        box.frame(width: side, height: side)
+      } else {
+        box
+      }
+    } else {
+      standardCheckbox(configuration)
+    }
+  }
+
+  private func standardCheckbox(_ configuration: Configuration) -> some View {
     @Environment(\.labelsHidden) var labelsHidden
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     let boxSize: CGFloat = 28
@@ -459,18 +645,19 @@ public struct ButtonToggleStyle: ToggleStyle {
       .buttonStyle(.bordered)
     }
     #else
+    let env = EnvironmentValues.current
     Button {
       configuration.isOn.toggle()
     } label: {
       configuration.label
         .font(.callout.weight(configuration.isOn ? .medium : .regular))
-        .foregroundStyle(configuration.isOn ? Color.white : Color.primary)
+        .foregroundStyle(configuration.isOn && !env.inactiveDesktopControls ? Color.white : Color.primary)
         .padding(.horizontal, 10)
         .padding(.vertical, 2)
         .frame(minHeight: 24)
         .background(
           configuration.isOn
-            ? Color.accentColor
+            ? (env.inactiveDesktopControls ? env.inactiveSelection : Color.accentColor)
             : Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
           in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
@@ -619,6 +806,61 @@ private func extractTaggedOptions<C: View>(from content: C) -> [ExtractedOption]
   return results
 }
 
+// The native desktop segmented picker gives every item the ideal width
+// of the longest label, then contracts uniformly under a smaller proposal.
+private struct DesktopSegmentLayout: Layout {
+  let height: CGFloat
+  let inset: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    guard !subviews.isEmpty else { return .zero }
+    let labelWidth = subviews.map { $0.sizeThatFits(.unspecified).width }.max() ?? 0
+    let natural = (labelWidth + 2 * inset) * CGFloat(subviews.count)
+    return CGSize(width: min(natural, max(0, proposal.width ?? natural)), height: height)
+  }
+
+  func placeSubviews(
+    in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+  ) {
+    guard !subviews.isEmpty else { return }
+    let width = bounds.width / CGFloat(subviews.count)
+    for (index, item) in subviews.enumerated() {
+      item.place(
+        at: CGPoint(x: bounds.minX + CGFloat(index) * width, y: bounds.minY),
+        proposal: ProposedViewSize(width: width, height: height))
+    }
+  }
+}
+
+private struct DesktopPickerMetrics {
+  let font: Font
+  let segmentHeight: CGFloat
+  let inset: CGFloat
+  let diameter: CGFloat
+  let radioSpacing: CGFloat
+
+  // NSHostingView intrinsic sizes, see scripts/gallery/pickerMetrics.swift.
+  init(_ size: ControlSize) {
+    let button = DesktopButtonMetrics(size)
+    font = button.font
+    segmentHeight = size == .mini ? 16 : button.height
+    inset = button.horizontal
+    switch size {
+    case .mini: (diameter, radioSpacing) = (11, 6)
+    case .small: (diameter, radioSpacing) = (14, 7)
+    case .regular: (diameter, radioSpacing) = (16, 6.4)
+    case .large, .extraLarge: (diameter, radioSpacing) = (18, 6)
+    }
+  }
+
+  static func selection(_ environment: EnvironmentValues) -> Color {
+    if !environment.isEnabled || environment.inactiveDesktopControls {
+      return Color.primary.opacity(0.22)
+    }
+    return environment.desktopSelectionTint
+  }
+}
+
 public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View {
   let selection: Binding<SelectionValue>
   let label: Label
@@ -656,6 +898,72 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
     self.selection = selection
     self.content = content()
     self.label = Text(verbatim: String(title))
+  }
+
+  private func desktopSegments(_ options: [ExtractedOption], selected: Int) -> some View {
+    let env = EnvironmentValues.current
+    let metrics = DesktopPickerMetrics(env.controlSize)
+    // A deactivated segment keeps the standard label foreground. The
+    // track changes from 227 to 199 in light mode and from 60 to 84 in dark.
+    let inactive = env.inactiveDesktopControls && env.isEnabled
+    let fill = inactive
+      ? (env.colorScheme == .dark ? Color.white : Color.black).opacity(0.123)
+      : DesktopPickerMetrics.selection(env)
+    let shape = RoundedRectangle(cornerRadius: min(6, metrics.segmentHeight / 3), style: .continuous)
+    return DesktopSegmentLayout(height: metrics.segmentHeight, inset: metrics.inset) {
+      ForEach(Array(options.enumerated()), id: \.offset) { index, option in
+        let chosen = index == selected
+        Button {
+          if let value = option.tag.base as? SelectionValue { selection.wrappedValue = value }
+        } label: {
+          Text(verbatim: option.title)
+            .font(metrics.font)
+            .foregroundStyle(chosen && !inactive ? Color.white : Color.primary)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, minHeight: metrics.segmentHeight)
+            .background(chosen ? fill : Color.clear, in: shape)
+            .overlay(alignment: .trailing) {
+              if index + 1 < options.count && !chosen && index + 1 != selected {
+                Color.primary.opacity(0.25).frame(width: 1, height: metrics.segmentHeight - 10)
+              }
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option.title)
+      }
+    }
+    .background(DesktopButtonMetrics.background(enabled: env.isEnabled), in: shape)
+  }
+
+  private func desktopRadios(_ options: [ExtractedOption], current: AnyHashable) -> some View {
+    let env = EnvironmentValues.current
+    let metrics = DesktopPickerMetrics(env.controlSize)
+    let diameter = metrics.diameter
+    let tint = DesktopPickerMetrics.selection(env)
+    let neutral = Color { scheme in
+      scheme == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.10)
+    }
+    return VStack(alignment: .leading, spacing: metrics.radioSpacing) {
+      ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+        let selected = option.tag == current
+        Button {
+          if let value = option.tag.base as? SelectionValue { selection.wrappedValue = value }
+        } label: {
+          HStack(spacing: 5) {
+            Circle().fill(selected ? tint : neutral)
+              .frame(width: diameter, height: diameter)
+              .overlay {
+                if selected {
+                  Circle().fill(Color.white).frame(width: diameter / 3, height: diameter / 3)
+                }
+              }
+            Text(verbatim: option.title).font(metrics.font).foregroundStyle(Color.primary)
+          }
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(option.title)
+      }
+    }
   }
 
   public var body: some View {
@@ -700,73 +1008,77 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
             items: options.map(\.title),
             tint: EnvironmentValues.current.tint
           ),
-          content: HStack(spacing: 2) {
-            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
-              let isSelected = opt.tag == currentKey
-              Button {
-                if let typed = opt.tag.base as? SelectionValue {
-                  selection.wrappedValue = typed
+          content: EnvironmentValues.current.drawsDesktopControls
+            ? AnyView(desktopSegments(options, selected: selectedIdx))
+            : AnyView(
+              HStack(spacing: 2) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                  let isSelected = opt.tag == currentKey
+                  Button {
+                    if let typed = opt.tag.base as? SelectionValue {
+                      selection.wrappedValue = typed
+                    }
+                  } label: {
+                    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+                    Text(verbatim: opt.title)
+                      .font(.callout.weight(isSelected ? .medium : .regular))
+                      .lineLimit(1)
+                      .padding(.horizontal, segHPad)
+                      .padding(.vertical, segVPad)
+                      .frame(maxWidth: .infinity, minHeight: segMinHeight - 4)
+                      .background(
+                        isSelected
+                          ? Color { s in s == .dark ? (1, 1, 1, 0.16) : (1, 1, 1, 0.92) }
+                          : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5)
+                      )
+                    #else
+                    ZStack {
+                      // Reserve medium-weight width so switching segments never shifts outer bounds.
+                      Text(verbatim: opt.title)
+                        .font(.callout.weight(.medium))
+                        .lineLimit(1)
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                      Text(verbatim: opt.title)
+                        .font(.callout.weight(isSelected ? .medium : .regular))
+                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                        .lineLimit(1)
+                    }
+                    .padding(.horizontal, segHPad)
+                    .padding(.vertical, segVPad)
+                    .frame(minHeight: segMinHeight - 4)
+                    .background(
+                      isSelected
+                        ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.98) }
+                        : Color.clear,
+                      in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    )
+                    .shadow(
+                      color: isSelected ? Color.black.opacity(0.09) : Color.clear,
+                      radius: isSelected ? 1.5 : 0,
+                      x: 0,
+                      y: isSelected ? 0.5 : 0
+                    )
+                    #endif
+                  }
+                  .buttonStyle(.plain)
                 }
-              } label: {
-                #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-                Text(verbatim: opt.title)
-                  .font(.callout.weight(isSelected ? .medium : .regular))
-                  .lineLimit(1)
-                  .padding(.horizontal, segHPad)
-                  .padding(.vertical, segVPad)
-                  .frame(maxWidth: .infinity, minHeight: segMinHeight - 4)
-                  .background(
-                    isSelected
-                      ? Color { s in s == .dark ? (1, 1, 1, 0.16) : (1, 1, 1, 0.92) }
-                      : Color.clear,
-                    in: RoundedRectangle(cornerRadius: 5)
-                  )
-                #else
-                ZStack {
-                  // Reserve medium-weight width so switching segments never shifts outer bounds.
-                  Text(verbatim: opt.title)
-                    .font(.callout.weight(.medium))
-                    .lineLimit(1)
-                    .opacity(0)
-                    .accessibilityHidden(true)
-                  Text(verbatim: opt.title)
-                    .font(.callout.weight(isSelected ? .medium : .regular))
-                    .foregroundStyle(isSelected ? Color.primary : Color.secondary)
-                    .lineLimit(1)
-                }
-                .padding(.horizontal, segHPad)
-                .padding(.vertical, segVPad)
-                .frame(minHeight: segMinHeight - 4)
-                .background(
-                  isSelected
-                    ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.98) }
-                    : Color.clear,
-                  in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                )
-                .shadow(
-                  color: isSelected ? Color.black.opacity(0.09) : Color.clear,
-                  radius: isSelected ? 1.5 : 0,
-                  x: 0,
-                  y: isSelected ? 0.5 : 0
-                )
-                #endif
               }
-              .buttonStyle(.plain)
-            }
-          }
-          .padding(2)
-          .frame(minHeight: segMinHeight)
-          .background(
-            Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.065) },
-            in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-          )
-          .overlay {
-            RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-              .strokeBorder(
-                Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.05) },
-                lineWidth: 1
+              .padding(2)
+              .frame(minHeight: segMinHeight)
+              .background(
+                Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.065) },
+                in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
               )
-          },
+              .overlay {
+                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                  .strokeBorder(
+                    Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.05) },
+                    lineWidth: 1
+                  )
+              }
+            ),
           intAction: { idx in
             guard idx >= 0, idx < options.count else { return }
             if let typed = options[idx].tag.base as? SelectionValue {
@@ -776,27 +1088,31 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
         )
 
       case .inline, .radioGroup:
-        VStack(alignment: .leading, spacing: 6) {
-          ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
-            let isSelected = opt.tag == currentKey
-            Button {
-              if let typed = opt.tag.base as? SelectionValue {
-                selection.wrappedValue = typed
-              }
-            } label: {
-              HStack(spacing: 8) {
-                ZStack {
-                  Circle()
-                    .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.3), lineWidth: 1.5)
-                    .frame(width: 14, height: 14)
-                  if isSelected {
-                    Circle().fill(Color.accentColor).frame(width: 7, height: 7)
-                  }
+        if EnvironmentValues.current.drawsDesktopControls {
+          desktopRadios(options, current: currentKey)
+        } else {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+              let isSelected = opt.tag == currentKey
+              Button {
+                if let typed = opt.tag.base as? SelectionValue {
+                  selection.wrappedValue = typed
                 }
-                Text(verbatim: opt.title).font(.body)
+              } label: {
+                HStack(spacing: 8) {
+                  ZStack {
+                    Circle()
+                      .strokeBorder(isSelected ? Color.accentColor : Color.primary.opacity(0.3), lineWidth: 1.5)
+                      .frame(width: 14, height: 14)
+                    if isSelected {
+                      Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+                    }
+                  }
+                  Text(verbatim: opt.title).font(.body)
+                }
               }
+              .buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
           }
         }
 
@@ -875,6 +1191,13 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
 
     if labelsHidden {
       control
+    } else if EnvironmentValues.current.drawsDesktopControls && style.kind != .menu {
+      let radio = style.kind == .inline || style.kind == .radioGroup
+      let metrics = DesktopPickerMetrics(EnvironmentValues.current.controlSize)
+      HStack(alignment: radio ? .top : .center, spacing: 8) {
+        label.font(metrics.font).frame(height: radio ? metrics.diameter : nil)
+        control
+      }
     } else {
       HStack(alignment: .center, spacing: 0) {
         VStack(alignment: .leading, spacing: 2) {
@@ -1504,6 +1827,7 @@ private struct _ControlGroupSegmentButtonStyle: ButtonStyle {
 
     var body: some View {
       let env = EnvironmentValues.current
+      let metrics = env.drawsDesktopControls ? DesktopButtonMetrics(env.controlSize) : nil
       let enabled = env.isEnabled
       let isPressed = enabled && configuration.isPressed
       let isHovered = enabled && hovered
@@ -1521,10 +1845,10 @@ private struct _ControlGroupSegmentButtonStyle: ButtonStyle {
         return (0, 0, 0, 0)
       }
       configuration.label
-        .font(.callout)
+        .font(metrics?.font ?? .callout)
         .foregroundStyle(Color.primary)
-        .padding(.horizontal, horizontalPadding)
-        .frame(minHeight: minHeight)
+        .padding(.horizontal, horizontalPadding == 0 ? 0 : (metrics?.horizontal ?? horizontalPadding))
+        .frame(minHeight: metrics?.height ?? minHeight)
         .background(fill, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
         .opacity(enabled ? 1.0 : 0.45)
         .onHover { hovered = $0 }
@@ -1604,9 +1928,11 @@ public struct ControlGroup<Content: View>: View {
           .allowsHitTesting(false)
       }
     } else {
+      let desktop = EnvironmentValues.current.drawsDesktopControls
       _ControlGroupRow(content: content)
         .background(
-          Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
+          desktop ? DesktopButtonMetrics.background(enabled: EnvironmentValues.current.isEnabled)
+            : Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
           in: RoundedRectangle(cornerRadius: 6, style: .continuous)
         )
         .overlay {
@@ -1806,6 +2132,26 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
       }
       .frame(maxWidth: .infinity, alignment: .leading)
       #endif
+    } else if EnvironmentValues.current.isSidebarList {
+      let active = EnvironmentValues.current.desktopWindowActive
+      let heading = Color { scheme in
+        scheme == .dark ? (1, 1, 1, 0.24) : (0, 0, 0, active ? 0.325 : 0.315)
+      }
+      VStack(alignment: .leading, spacing: 0) {
+        if Parent.self != EmptyView.self {
+          header
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(heading)
+            .padding(.horizontal, 4)
+            .frame(height: 19)
+        }
+        content
+        if Footer.self != EmptyView.self {
+          footer.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.bottom, 13)
     } else {
       VStack(alignment: .leading, spacing: 2) {
         if Parent.self != EmptyView.self {
@@ -1872,18 +2218,32 @@ extension Section where Parent == EmptyView {
 
 // MARK: - List & ListStyle
 
+private enum SidebarListKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  fileprivate var isSidebarList: Bool {
+    get { drawsDesktopControls && self[SidebarListKey.self] }
+    set { self[SidebarListKey.self] = newValue }
+  }
+}
+
 public struct ListStyle: Sendable {
   public static let automatic = ListStyle()
   public static let plain = ListStyle()
   public static let inset = ListStyle()
   public static let insetGrouped = ListStyle()
   public static let grouped = ListStyle()
-  public static let sidebar = ListStyle()
+  fileprivate var isSidebar = false
+  public static let sidebar = ListStyle(isSidebar: true)
   public static let bordered = ListStyle()
 }
 
 extension View {
-  public func listStyle(_ style: ListStyle) -> some View { self }
+  public func listStyle(_ style: ListStyle) -> some View {
+    environment(\.isSidebarList, style.isSidebar)
+  }
   public func listRowInsets(_ insets: EdgeInsets?) -> some View { self }
   public func listRowSeparator(_ visibility: Visibility, edges: VerticalEdge.Set = .all) -> some View { self }
   public func listSectionSeparator(_ visibility: Visibility, edges: VerticalEdge.Set = .all) -> some View { self }
@@ -1903,11 +2263,34 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
   var body: Never { fatalError() }
 
   func _makeElement(path: ViewPath) -> Element {
+    let env = EnvironmentValues.current
+    let sidebar = env.isSidebarList
+    let active = env.desktopWindowActive
+    // Inherit the sidebar's contrast on the stack. A row's own tint,
+    // symbol style or nested foreground takes precedence.
+    let sidebarInk: Color? = sidebar ? Color { scheme in
+      scheme == .dark ? (1, 1, 1, active ? 1 : 0.36) : (0, 0, 0, active ? 1 : 0.42)
+    } : nil
+    // A selected sidebar row retains its colored symbol and primary label.
+    // Other list styles continue to use the accent and inverted foreground.
+    let selectionFill: Color
+    if sidebar {
+      if env.colorScheme == .dark {
+        selectionFill = Color(hex: env.desktopWindowActive ? 0x484347 : 0x383438)
+      } else {
+        selectionFill = Color(hex: env.desktopWindowActive ? 0xD8D6D8 : 0xE8E7E8)
+      }
+    } else {
+      selectionFill = .accentColor
+    }
+    let rowInsets = sidebar
+      ? EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
+      : EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
     let spacing: Double
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     spacing = 20
     #else
-    spacing = 2
+    spacing = sidebar ? 0 : 2
     #endif
     if EnvironmentValues.current.usesNativeVirtualization {
       let stackKey = path
@@ -1943,13 +2326,13 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
               btnProps.fillWidth = true
               btnProps.alignment = .leading
               btnProps.activatesOnPress = true
-              btnProps.background = isSel ? Color.accentColor : .clear
-              if isSel {
+              btnProps.background = isSel ? selectionFill : .clear
+              if isSel && !sidebar {
                 btnProps.foreground = .white
                 tintSelectedTexts(&node)
               }
               var padProps = NodeProps()
-              padProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+              padProps.padding = rowInsets
               padProps.fillWidth = true
               var innerProps = NodeProps()
               innerProps.fillWidth = true
@@ -2012,13 +2395,13 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
             btnProps.fillWidth = true
             btnProps.alignment = .leading
             btnProps.activatesOnPress = true
-            btnProps.background = isSel ? Color.accentColor : .clear
-            if isSel {
+            btnProps.background = isSel ? selectionFill : .clear
+            if isSel && !sidebar {
               btnProps.foreground = .white
               tintSelectedStaticTexts(&el)
             }
             var padProps = NodeProps()
-            padProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+            padProps.padding = rowInsets
             padProps.fillWidth = true
             var innerProps = NodeProps()
             innerProps.fillWidth = true
@@ -2052,6 +2435,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         decorateStatic(&root)
       }
       var vp = NodeProps()
+      vp.foreground = sidebarInk
       vp.spacing = spacing
       vp.horizontalAlignment = .leading
       vp.fillWidth = true
@@ -2077,11 +2461,15 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         buttonProps.cornerRadius = 7
         buttonProps.fillWidth = true
         buttonProps.alignment = .leading
-        buttonProps.background = isSel
-          ? Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
-          : .clear
+        if isSel {
+          buttonProps.background = sidebar
+            ? selectionFill
+            : Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
+        } else {
+          buttonProps.background = .clear
+        }
         var padProps = NodeProps()
-        padProps.padding = EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8)
+        padProps.padding = rowInsets
         padProps.fillWidth = true
         padProps.alignment = .leading
         el = Element(
@@ -2106,6 +2494,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
     }
     decorate(&root)
     var vp = NodeProps()
+    vp.foreground = sidebarInk
     vp.spacing = spacing
     vp.horizontalAlignment = .leading
     vp.fillWidth = true
@@ -2181,7 +2570,10 @@ public struct List<SelectionValue: Hashable, Content: View>: View {
     #else
     ScrollView(.vertical) {
       SelectableListBody(selection: selection, content: content)
-        .padding(8)
+        .padding(EnvironmentValues.current.isSidebarList
+          ? EdgeInsets(top: 0, leading: max(0, 10 - EnvironmentValues.current.desktopSidebarInset),
+            bottom: 10, trailing: 10)
+          : EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.inGroupedForm, false)
     }

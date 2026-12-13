@@ -324,7 +324,7 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
   let sidebar: Sidebar
   let content: Content
   let detail: Detail
-  @Binding var sidebarWidth: CGFloat
+  @Binding var sidebarWidth: CGFloat?
   @Binding var detailPrefTitle: String?
   let envTitle: String?
   let envToolbar: _ToolbarContentBox?
@@ -336,6 +336,7 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
   @State private var externalTitle: String = ""
   @State private var splitDestinationRegistry = _NavigationDestinationRegistry()
   @State private var splitHost = _SplitDetailNavigationHost()
+  @State private var sidebarHidden = false
   @State private var sidebarSelectionHandler = _SplitSidebarSelectionHandler()
   @State private var actionsToken = _EnvActionToken()
 
@@ -435,18 +436,52 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
     }()
     let hasHeaderBar = isPushed || envToolbar != nil || !activeTitle.isEmpty
 
+    let desktop = EnvironmentValues.current.drawsDesktopControls
+    let windowTitle = EnvironmentValues.current.desktopWindowTitle
+    let showsToolbar = desktop && windowTitle != nil
+    let frameInsets = desktop ? EnvironmentValues.current.desktopFrameInsets : .zero
+    let toolbarHeight = 52.0
+    let topInset = frameInsets.top > 0 && !showsToolbar ? max(0, toolbarHeight - frameInsets.top) : 0
+    // The default width includes decorations along the outside edge. An
+    // explicit column width always describes the content itself.
+    let defaultWidth = desktop ? max(0, 289 - frameInsets.leading) : 232
+    let active = EnvironmentValues.current.desktopWindowActive
+    let sidebarBackground = Color { s in
+      if desktop {
+        if s == .dark { return (0.165, 0.15, 0.165, 1) }
+        return active ? (0.933, 0.925, 0.933, 1) : (0.953, 0.949, 0.953, 1)
+      }
+      return s == .dark ? (0.13, 0.13, 0.145, 1) : (0.945, 0.945, 0.96, 1)
+    }
+    let detailBackground = Color { s in
+      if desktop { return s == .dark ? (0.137, 0.129, 0.137, 1) : (1, 1, 1, 1) }
+      return s == .dark ? (0.105, 0.105, 0.12, 1) : (0.965, 0.965, 0.973, 1)
+    }
     return HStack(spacing: 0) {
-      sidebar
-        .environment(\._navigationToolbarContent, nil)
-        .environment(\._navigationTitleOverride, nil)
-        .environment(\._splitSidebarDidSelect, sidebarHandler)
-        .frame(width: sidebarWidth)
+      if !sidebarHidden {
+        VStack(spacing: 0) {
+          if showsToolbar {
+            HStack {
+              Spacer()
+              sidebarButton
+            }
+            .padding(.horizontal, 8)
+            .frame(height: toolbarHeight)
+          }
+          sidebar
+            .environment(\.desktopSidebarInset, frameInsets.leading)
+            .environment(\._navigationToolbarContent, nil)
+            .environment(\._navigationTitleOverride, nil)
+            .environment(\._splitSidebarDidSelect, sidebarHandler)
+        }
+        .frame(width: sidebarWidth ?? defaultWidth)
         .frame(maxHeight: .infinity)
-        .background(Color { s in s == .dark ? (0.13, 0.13, 0.145, 1.0) : (0.945, 0.945, 0.96, 1.0) })
+        .background(sidebarBackground)
         .onPreferenceChange(SidebarColumnWidthPreferenceKey.self) { w in
           if let w, w > 0 { sidebarWidth = w }
         }
-      Divider()
+        Divider()
+      }
       if Content.self != EmptyView.self {
         content
           .environment(\._navigationToolbarContent, nil)
@@ -464,6 +499,17 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
           canGoBack: isPushed
         ),
         content: VStack(spacing: 0) {
+          if showsToolbar && !hasHeaderBar {
+            HStack(spacing: 8) {
+              if sidebarHidden { sidebarButton }
+              Text(verbatim: windowTitle ?? "")
+                .font(.system(size: 15, weight: .semibold))
+              Spacer()
+            }
+            .padding(.horizontal, 20)
+            .frame(height: toolbarHeight)
+            .background(Color.desktopToolbarBackground)
+          }
           if hasHeaderBar {
             SemanticControlWrapper(
               semantic: SemanticControl(
@@ -473,6 +519,7 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
                 canGoBack: isPushed
               ),
               content: HStack(spacing: 10) {
+                if sidebarHidden { sidebarButton }
                 if isPushed {
                   _MacOSBackButton {
                     popDetail()
@@ -498,6 +545,7 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
           let activeExternalView = hasExternal ? externalBox?.topView() : nil
           let hasPushedContent = activeExternalView != nil || detailEntries.last != nil
           _NavigationContentSwitch(
+            trailingDecoration: frameInsets.trailing,
             isPushed: hasPushedContent,
             root: {
               detail
@@ -546,11 +594,23 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
         .environment(\._navigationToolbarContent, nil)
         .environment(\._navigationTitleOverride, nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Color { s in s == .dark ? (0.105, 0.105, 0.12, 1.0) : (0.965, 0.965, 0.973, 1.0) }),
+        .background(detailBackground),
         backAction: { popDetail() }
       )
       .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
+    .padding(.top, topInset)
+    .environment(\.desktopFrameInsets, .zero)
+  }
+
+  private var sidebarButton: some View {
+    Button { sidebarHidden.toggle() } label: {
+      Image(systemName: "sidebar.left")
+        .frame(width: 38, height: 38)
+        .background(Color.primary.opacity(0.05), in: Circle())
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel(sidebarHidden ? "Show Sidebar" : "Hide Sidebar")
   }
 }
 
@@ -558,7 +618,7 @@ public struct NavigationSplitView<Sidebar: View, Content: View, Detail: View>: V
   let sidebar: Sidebar
   let content: Content
   let detail: Detail
-  @State private var sidebarWidth: CGFloat = 232
+  @State private var sidebarWidth: CGFloat? = nil
   @State private var detailPrefTitle: String? = nil
   @Environment(\._navigationTitleOverride) private var envTitle
   @Environment(\._navigationToolbarContent) private var envToolbar
@@ -1041,8 +1101,55 @@ public struct NavigationStack<Data, Root: View>: View {
   }
 }
 
+private extension Element {
+  // Only an unbounded row can reach the outside of the split. Avoid probing
+  // custom layouts or hosted views during evaluation.
+  var spansDetailWidth: Bool {
+    guard !hasDetailWidthLimit else { return false }
+    if props.fillWidth { return true }
+    switch kind {
+    case .frame, .padding, .layer: return children.first?.spansDetailWidth == true
+    case .fragment:
+      // Conditional content is still a transparent fragment before normalization.
+      return children.count == 1 && children[0].spansDetailWidth
+    case .container(let axis):
+      return children.contains { (axis == .horizontal && $0.kind == .spacer) || $0.spansDetailWidth }
+    default: return false
+    }
+  }
+
+  var hasDetailWidthLimit: Bool {
+    props.fixedWidth || props.frameWidth != nil || props.maxWidth?.isFinite == true || props.hasAspectConstraint
+  }
+
+  // A solid resize border occupies part of the outer margin. Count it once
+  // in each full-width branch and keep the scroll viewport inside the client.
+  mutating func includeTrailingDecoration(_ width: Double) -> Bool {
+    guard width > 0, !hasDetailWidthLimit, !children.isEmpty else { return false }
+    switch kind {
+    case .padding where props.padding.trailing != 0:
+      guard props.padding.trailing > 0, spansDetailWidth else { return false }
+      props.padding.trailing = max(0, props.padding.trailing - width)
+    case .frame, .padding, .layer, .scroll, .fragment:
+      guard kind != .fragment || children.count == 1 else { return false }
+      guard kind != .scroll || props.scrollAxes == .vertical else { return false }
+      guard children[0].includeTrailingDecoration(width) else { return false }
+    case .container(.vertical):
+      var changed = false
+      for index in children.indices where children[index].includeTrailingDecoration(width) {
+        changed = true
+      }
+      guard changed else { return false }
+    default: return false
+    }
+    markExternallyTransformedIfEvaluated()
+    return true
+  }
+}
+
 private struct _NavigationContentSwitch<Root: View, Pushed: View>: View, _PrimitiveView {
   typealias Body = Never
+  var trailingDecoration: Double = 0
   let isPushed: Bool
   let root: () -> Root
   let pushed: () -> Pushed
@@ -1051,13 +1158,16 @@ private struct _NavigationContentSwitch<Root: View, Pushed: View>: View, _Primit
 
   func _makeElement(path: ViewPath) -> Element {
     let rootPath = path.appending(index: 0)
+    var element: Element
     if isPushed {
       StateRegistry.shared.retainSubtree(under: rootPath)
       LifecycleRegistry.shared.retainSubtree(under: rootPath)
-      return _render(pushed(), path: path.appending(index: 1))
+      element = _render(pushed(), path: path.appending(index: 1))
     } else {
-      return _render(root(), path: rootPath)
+      element = _render(root(), path: rootPath)
     }
+    _ = element.includeTrailingDecoration(trailingDecoration)
+    return element
   }
 }
 
