@@ -3,12 +3,14 @@ import XCTest
 
 final class DesktopControlTests: XCTestCase {
   @MainActor
-  private func mount(_ view: some View) -> (NativeRenderer, FakeNativeBackend) {
+  private func mount(
+    _ view: some View, size: Size = Size(width: 360, height: 320)
+  ) -> (NativeRenderer, FakeNativeBackend) {
     let backend = FakeNativeBackend()
     backend.environment.configureDesktopControls()
     backend.leafMeasurer = DeterministicLeafMeasurer()
     let renderer = NativeRenderer(backend: backend, root: AnyView(view))
-    renderer.resize(to: Size(width: 360, height: 320))
+    renderer.resize(to: size)
     renderer.mount()
     return (renderer, backend)
   }
@@ -656,6 +658,81 @@ extension DesktopControlTests {
     XCTAssertEqual(hi.minX + hi.width / 2 - fixed.minX, 70, accuracy: 1)
     XCTAssertEqual(height.minY + height.height / 2 - fixed.maxY, 50, accuracy: 1)
     XCTAssertEqual(end.minY - fixed.maxY, 100, accuracy: 1)
+  }
+
+  @MainActor
+  func testDesktopBoundedAndFixedRangeFramesRedistributeSurplusToFillingSiblings() async throws {
+    // Fixed-range subheader (minHeight == maxHeight) above a filling ScrollView + LazyVStack.
+    let (vRenderer, vBackend) = mount(
+      VStack(spacing: 0) {
+        HStack {
+          Text("Header")
+          Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44, alignment: .center)
+        .overlay(alignment: .bottom) {
+          Rectangle().frame(height: 1)
+        }
+
+        ScrollView {
+          LazyVStack(spacing: 0) {
+            ForEach(0..<10, id: \.self) { index in
+              Text("Row \(index)")
+            }
+          }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      },
+      size: Size(width: 600, height: 500)
+    )
+    defer { vRenderer.unmount() }
+
+    let scrollID = try XCTUnwrap(vBackend.liveNodes.first { $0.value.kind == .scrollView }?.key)
+    let listID = try XCTUnwrap(vBackend.liveNodes.first { $0.value.kind == .virtualList }?.key)
+    XCTAssertEqual(try frame(scrollID, vBackend).minY, 44, accuracy: 0.5)
+    XCTAssertEqual(try frame(scrollID, vBackend).height, 456, accuracy: 0.5)
+    XCTAssertEqual(try frame(listID, vBackend).height, 456, accuracy: 0.5)
+
+    // Genuine bounded flex (maxHeight: 100) next to an unbounded filling sibling must
+    // redistribute the unused half of the stack back to the filling sibling.
+    let (boundedVRenderer, boundedVBackend) = mount(
+      VStack(spacing: 0) {
+        Text("Banner")
+          .frame(maxWidth: .infinity, maxHeight: 100)
+        Text("Body")
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .accessibilityLabel("bounded-v-body")
+      },
+      size: Size(width: 400, height: 600)
+    )
+    defer { boundedVRenderer.unmount() }
+
+    let bodyID = try XCTUnwrap(
+      boundedVBackend.liveNodes.first { $0.value.props.accessibilityLabel == "bounded-v-body" }?.key
+    )
+    let bodyFrame = try frame(bodyID, boundedVBackend)
+    XCTAssertEqual(bodyFrame.minY, 100, accuracy: 0.5)
+    XCTAssertEqual(bodyFrame.height, 500, accuracy: 0.5)
+
+    // Same water-filling redistribution in HStack (both measurement and placement).
+    let (boundedHRenderer, boundedHBackend) = mount(
+      HStack(spacing: 0) {
+        Text("Rail")
+          .frame(minWidth: 80, maxWidth: 120, maxHeight: .infinity)
+        Text("Main")
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
+          .accessibilityLabel("bounded-h-main")
+      },
+      size: Size(width: 600, height: 200)
+    )
+    defer { boundedHRenderer.unmount() }
+
+    let mainID = try XCTUnwrap(
+      boundedHBackend.liveNodes.first { $0.value.props.accessibilityLabel == "bounded-h-main" }?.key
+    )
+    let mainFrame = try frame(mainID, boundedHBackend)
+    XCTAssertEqual(mainFrame.minX, 120, accuracy: 0.5)
+    XCTAssertEqual(mainFrame.width, 480, accuracy: 0.5)
   }
 }
 

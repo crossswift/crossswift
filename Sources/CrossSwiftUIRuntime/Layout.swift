@@ -1134,6 +1134,10 @@ public struct LayoutEngine {
         if flexIndices.contains(where: { children[$0].kind != .spacer }) {
           let nonFlexUsed = nonFlex.reduce(0.0) { $0 + measuredChildren[$1].width }
           var available = max(0, Double(offeredWidth) - spacings - spacerReserve - nonFlexUsed)
+          var flexExtents = [Double](repeating: 0, count: children.count)
+          for idx in flexIndices where children[idx].kind == .spacer {
+            flexExtents[idx] = children[idx].props.spacerMinLength
+          }
           let effectivePriority: (Int) -> Double = { idx in
             let c = children[idx]
             if c.kind == .spacer && c.props.layoutPriority == 0 {
@@ -1143,30 +1147,49 @@ public struct LayoutEngine {
           }
           for tierIndices in priorityTiers(flexIndices, priority: effectivePriority) {
             guard available > 1e-6 else { break }
-            let tierFlex = tierIndices.reduce(0.0) { $0 + max(1, children[$1].props.flex) }
-            var used = 0.0
+            var active = tierIndices
+            while !active.isEmpty && available > 1e-6 {
+              let tierFlex = active.reduce(0.0) { $0 + max(1, children[$1].props.flex) }
+              var used = 0.0
+              var remaining: [Int] = []
+              remaining.reserveCapacity(active.count)
+              for idx in active {
+                let c = children[idx]
+                let flexWeight = max(1, c.props.flex)
+                let rawShare = available * flexWeight / max(1, tierFlex)
+                let maxCap = c.props.maxWidth ?? boundedFlexMax(c, horizontal: true)
+                let capped: Double
+                if let maxCap, maxCap.isFinite {
+                  let headroom = max(0, maxCap - flexExtents[idx])
+                  if rawShare >= headroom - 1e-6 {
+                    capped = headroom
+                  } else {
+                    capped = rawShare
+                    remaining.append(idx)
+                  }
+                } else {
+                  capped = rawShare
+                  remaining.append(idx)
+                }
+                flexExtents[idx] += capped
+                used += capped
+              }
+              available = max(0, available - used)
+              if used <= 1e-6 || remaining.count == active.count {
+                break
+              }
+              active = remaining
+            }
             for idx in tierIndices {
               let c = children[idx]
-              let flexWeight = max(1, c.props.flex)
-              let rawShare = available * flexWeight / max(1, tierFlex)
-              let minSpacer = c.kind == .spacer ? c.props.spacerMinLength : 0
-              let capped: Double
-              let maxCap = c.props.maxWidth ?? boundedFlexMax(c, horizontal: true)
-              if let maxCap, maxCap.isFinite {
-                capped = min(rawShare, max(0, maxCap - minSpacer))
-              } else {
-                capped = rawShare
-              }
-              used += capped
+              let shareWidth = flexExtents[idx]
               if c.kind != .spacer {
-                let shareWidth = minSpacer + capped
                 measuredChildren[idx] = measure(
                   c, ProposedViewSize(width: CGFloat(shareWidth), height: offer.height))
               } else {
-                measuredChildren[idx] = Size(width: minSpacer + capped, height: 0)
+                measuredChildren[idx] = Size(width: shareWidth, height: 0)
               }
             }
-            available = max(0, available - used)
           }
         }
         if main > Double(offeredWidth) || flexIndices.contains(where: { children[$0].kind != .spacer }) {
@@ -1658,7 +1681,19 @@ public struct LayoutEngine {
   private func boundedFlexMax(_ e: Element, horizontal: Bool) -> Double? {
     let p = e.props
     if p.hasAspectConstraint { return nil }
-    if horizontal ? (p.frameWidth != nil || p.fixedWidth) : (p.frameHeight != nil || p.fixedHeight) {
+    let fixedRange: Bool = {
+      if horizontal {
+        guard let minW = p.minWidth, let maxW = p.maxWidth, maxW.isFinite else { return false }
+        return minW >= maxW
+      } else {
+        guard let minH = p.minHeight, let maxH = p.maxHeight, maxH.isFinite else { return false }
+        return minH >= maxH
+      }
+    }()
+    if horizontal
+      ? (p.frameWidth != nil || p.fixedWidth || fixedRange)
+      : (p.frameHeight != nil || p.fixedHeight || fixedRange)
+    {
       return nil
     }
     let cap = horizontal ? p.maxWidth : p.maxHeight
@@ -2471,23 +2506,39 @@ public struct LayoutEngine {
       }
       for tierPositions in priorityTiers(flexPositions, priority: { effectivePriorities[$0] }) {
         guard available > 1e-6 else { break }
-        let tierFlex = tierPositions.reduce(0.0) { $0 + sizes[$1].flex }
-        var used = 0.0
-        for pos in tierPositions {
-          let rawShare = available * sizes[pos].flex / max(1, tierFlex)
-          let child = e.children[indices[pos]]
-          let maxCap = (vertical ? child.props.maxHeight : child.props.maxWidth)
-            ?? boundedFlexMax(child, horizontal: !vertical)
-          let capped: Double
-          if let maxCap, maxCap.isFinite {
-            capped = min(rawShare, max(0, maxCap - sizes[pos].flexExtent))
-          } else {
-            capped = rawShare
+        var active = tierPositions
+        while !active.isEmpty && available > 1e-6 {
+          let tierFlex = active.reduce(0.0) { $0 + sizes[$1].flex }
+          var used = 0.0
+          var remaining: [Int] = []
+          remaining.reserveCapacity(active.count)
+          for pos in active {
+            let rawShare = available * sizes[pos].flex / max(1, tierFlex)
+            let child = e.children[indices[pos]]
+            let maxCap = (vertical ? child.props.maxHeight : child.props.maxWidth)
+              ?? boundedFlexMax(child, horizontal: !vertical)
+            let capped: Double
+            if let maxCap, maxCap.isFinite {
+              let headroom = max(0, maxCap - sizes[pos].flexExtent)
+              if rawShare >= headroom - 1e-6 {
+                capped = headroom
+              } else {
+                capped = rawShare
+                remaining.append(pos)
+              }
+            } else {
+              capped = rawShare
+              remaining.append(pos)
+            }
+            sizes[pos].flexExtent += capped
+            used += capped
           }
-          sizes[pos].flexExtent += capped
-          used += capped
+          available = max(0, available - used)
+          if used <= 1e-6 || remaining.count == active.count {
+            break
+          }
+          active = remaining
         }
-        available = max(0, available - used)
       }
     }
     var customGuideShifts: [Double]? = nil
