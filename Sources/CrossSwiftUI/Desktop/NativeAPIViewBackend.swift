@@ -28,6 +28,21 @@
       _ = NativeAPI.Application.shared.isRunning()
     }
 
+    #if os(Windows)
+      /// Only for windows created by CrossSwift after application quit was accepted.
+      /// NativeAPI.close() queues a close request, but the message loop has stopped.
+      /// Deliver WM_DESTROY now so the XAML island can release its composition
+      /// resources on the UI thread before WinUI starts tearing down.
+      static func destroyWindowOnExit(_ window: NativeAPI.Window) {
+        guard let pointer = NativeAPI.WindowManager.shared.get(window.id)?.nativeObject,
+          pointer == window.nativeObject
+        else { return }
+        let hwnd = pointer.assumingMemoryBound(to: HWND__.self)
+        guard GetWindowThreadProcessId(hwnd, nil) == GetCurrentThreadId() else { return }
+        _ = DestroyWindow(hwnd)
+      }
+    #endif
+
     public static func setApplicationIdentifier(_ identifier: String) {
       #if os(Windows)
         guard !identifier.isEmpty else { return }

@@ -116,7 +116,11 @@
       nativeRenderer?.unmount()
       nativeRenderer = nil
       nativeAPIBackend = nil
-      _ = window.close()
+      #if os(Windows)
+        NativeAPIViewBackend.destroyWindowOnExit(window)
+      #else
+        _ = window.close()
+      #endif
     }
 
     public func show() {

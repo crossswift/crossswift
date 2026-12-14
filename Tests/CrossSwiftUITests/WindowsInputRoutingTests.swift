@@ -6,6 +6,26 @@ import XCTest
 
 final class WindowsInputRoutingTests: XCTestCase {
   @MainActor
+  func testExitDestroysOnlyTheOwnedWindowWithoutPumpingMessages() async throws {
+    NativeAPIViewBackend.prepareApplication()
+    let window = try XCTUnwrap(NativeAPI.Window.create())
+    let other = try XCTUnwrap(NativeAPI.Window.create())
+    defer { NativeAPIViewBackend.destroyWindowOnExit(other) }
+    let hwnd = try XCTUnwrap(window.nativeObject).assumingMemoryBound(to: HWND__.self)
+    let otherHWND = try XCTUnwrap(other.nativeObject).assumingMemoryBound(to: HWND__.self)
+    let listener = window.addListener { event in
+      // Tray applications normally intercept a close request and hide the window.
+      if case .closeRequested(_, let request) = event { _ = request?.cancel() }
+    }
+    defer { _ = window.removeListener(listener) }
+    XCTAssertTrue(IsWindow(hwnd))
+    NativeAPIViewBackend.destroyWindowOnExit(window)
+    XCTAssertFalse(IsWindow(hwnd))
+    NativeAPIViewBackend.destroyWindowOnExit(window)
+    XCTAssertTrue(IsWindow(otherHWND))
+  }
+
+  @MainActor
   func testNativeLabelStillForwardsInputAfterTextAndFrameUpdates() async throws {
     NativeAPIViewBackend.prepareApplication()
     let previous = NativeAPI.View.getDefaultBackend()
