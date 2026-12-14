@@ -32,7 +32,7 @@ final class WebBackend: RenderBackend {
   let document: JSObject
   let host: JSObject
   let leafMeasurer: WebLeafMeasurer
-  let styleDeduplicator = CSSStyleDeduplicator()
+  let styleDeduplicator: CSSStyleDeduplicator
   private var styleElement: JSObject?
   private var renderScheduled = false
   private var animationScheduled = false
@@ -99,7 +99,8 @@ final class WebBackend: RenderBackend {
   private var trackingPointer: Int?
   private var composing: NodeID?
 
-  init(document: JSObject, host: JSObject) {
+  init(document: JSObject, host: JSObject, windowID: UInt32? = nil) {
+    styleDeduplicator = CSSStyleDeduplicator(classPrefix: windowID.map { "cs-w\($0)-" } ?? "cs-")
     self.document = document
     self.host = host
     let measureContext = document.createElement!("canvas").object!.getContext!("2d").object!
@@ -237,7 +238,9 @@ final class WebBackend: RenderBackend {
         renderer?.input(id: id, event: 7, text: value)
       }
     }
-    listen("keydown", on: document) { [weak self, weak renderer] event in
+    // The window frame also receives focus when the user clicks its title.
+    let keyTarget = host.closest!(".nativeapi-frame").object ?? document
+    listen("keydown", on: keyTarget) { [weak self, weak renderer] event in
       guard let self, event.isComposing.boolean != true, let key = event.key.string else { return }
       let keys = [
         "Backspace": 8, "Tab": 9, "Enter": 13, "Escape": 27, " ": 32, "PageUp": 33,

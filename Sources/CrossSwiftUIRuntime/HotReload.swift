@@ -423,10 +423,17 @@ extension StateRegistry {
   /// `@AppStorage`, `NavigationPath`, and `Codable` `@StateObject`) into a UTF-8 JSON
   /// snapshot keyed by stable cross-instance paths.
   public func exportHotReloadSnapshot() -> Data {
+    exportHotReloadSnapshot(root: nil)
+  }
+
+  // Structural paths are local to a renderer. During a Web reload only
+  // restore the root being mounted, even if sibling windows use the same view.
+  func exportHotReloadSnapshot(root: ViewPath?) -> Data {
     var stateEntries: [HotReloadStateEntry] = []
     stateEntries.reserveCapacity(values.count)
 
     for (key, value) in values {
+      if let root, key.path.root !== root { continue }
       // `@AppStorage` values are exported under `appStorage` keyed by storage key.
       if appStorageBindings[key] != nil { continue }
       guard let owner = ownerTypeNames[key.owner],
@@ -454,14 +461,15 @@ extension StateRegistry {
     }
 
     var sceneEntries: [String: HotReloadEncodedValue] = [:]
-    for (name, value) in SceneStorageStore.shared.snapshotEntries() {
+    for (name, value) in SceneStorageStore.shared.snapshotEntries(root: root) {
       if let encoded = HotReloadCodec.encodeValue(value) {
         sceneEntries[name] = encoded
       }
     }
 
     var appEntries: [String: HotReloadAppStorageValue] = [:]
-    for binding in appStorageBindings.values {
+    for (key, binding) in appStorageBindings {
+      if let root, key.path.root !== root { continue }
       appEntries[binding.storageKey] = binding.export()
     }
 

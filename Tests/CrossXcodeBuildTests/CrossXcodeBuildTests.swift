@@ -444,6 +444,26 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertFalse(manifest.contains(".product(name: \"NativeAPI\""))
   }
 
+  func testWasmWindowHostRequiresBothAdapterAssets() throws {
+    let binding = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: binding) }
+    let web = binding.appendingPathComponent("Sources/CNativeAPI/core/web")
+    try FileManager.default.createDirectory(at: web, withIntermediateDirectories: true)
+    let project = try XcodeProjectLoader().load(
+      from: repositoryRoot.appendingPathComponent("Examples/WindowScenes/WindowScenes.xcodeproj"),
+      configuration: .debug)
+    func manifest() -> String {
+      SwiftPMBackend().generatePackageManifest(
+        project: project, platform: .wasm, configuration: .debug, consoleSubsystem: false,
+        crossSwiftRoot: repositoryRoot, nativeAPISwiftRoot: binding, compiledResourceURL: nil)
+    }
+    XCTAssertNil(SwiftPMBackend.windowHostDirectory(nil))
+    try Data().write(to: web.appendingPathComponent("window-host.js"))
+    XCTAssertFalse(manifest().contains("nativeapi_window_attach"))
+    try Data().write(to: web.appendingPathComponent("window-host.css"))
+    XCTAssertTrue(manifest().contains("--export=nativeapi_window_attach"))
+  }
+
   func testHarmonyBuilderDetectsMainAppTypeAndRendersHostExports() throws {
     let appSwift = repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo/XcodeDemoApp.swift")
     let detected = HarmonyBuilder.detectMainAppTypeName(in: [appSwift])

@@ -24,6 +24,60 @@ private struct WindowCounter: View {
 final class MultipleWindowsTests: XCTestCase {
   override func setUp() { StateRegistry.shared.reset() }
 
+  @MainActor
+  func testSceneResolutionByIdentifierAndValue() async {
+    let scenes: [any _WindowScene] = [
+      Settings { Text("Preferences") },
+      WindowGroup("Main") { Text("Workspace") },
+      Window("Inspector", id: "inspector") { Text("Details") },
+      WindowGroup("Document", id: "document", for: Int.self) { value in
+        Text("Document \(value.wrappedValue ?? 0)")
+      },
+    ]
+    XCTAssertEqual(resolveWindowScene(in: scenes, id: nil, value: nil)?._windowTitle, "Main")
+    XCTAssertEqual(resolveWindowScene(in: scenes, id: "inspector", value: nil)?._isSingleInstanceWindow, true)
+    XCTAssertEqual(resolveWindowScene(in: scenes, id: nil, value: 42)?._windowID, "document")
+    XCTAssertNil(resolveWindowScene(in: scenes, id: nil, value: "42"))
+    XCTAssertNil(resolveWindowScene(in: scenes, id: "missing", value: 42))
+    XCTAssertNil(resolveWindowScene(in: scenes, id: "document", value: "42"))
+    let group = resolveWindowScene(in: scenes, id: "document", value: 42)
+    guard let view = group?._makeRootView(for: 42) else { return XCTFail("Expected value scene") }
+    let renderer = Renderer(backend: FakeBackend(), root: view, size: Size(width: 300, height: 200))
+    renderer.mount()
+    XCTAssertNotNil(findNode(in: renderer.tree!, text: "Document 42"))
+    renderer.unmount()
+  }
+
+  @MainActor
+  func testHotReloadOnlyRestoresSelectedWindow() async {
+    let model = SharedWindowModel()
+    func makeRenderer(_ backend: FakeBackend) -> Renderer {
+      Renderer(
+        backend: backend,
+        root: AnyView(WindowCounter(model: model, appear: {}, disappear: {})),
+        size: Size(width: 320, height: 200)
+      )
+    }
+    let backend = FakeBackend()
+    let first = makeRenderer(backend)
+    let second = makeRenderer(FakeBackend())
+    first.mount()
+    second.mount()
+    backend.tap(findNode(in: first.tree!, kind: .button)!.id)
+    let firstState = first.exportHotReloadSnapshotJSON()
+    let secondState = second.exportHotReloadSnapshotJSON()
+    first.unmount()
+    second.unmount()
+    for (state, count) in [(firstState, 1), (secondState, 0)] {
+      StateRegistry.shared.reset()
+      XCTAssertTrue(StateRegistry.shared.importHotReloadSnapshot(state))
+      let restored = makeRenderer(FakeBackend())
+      restored.mount()
+      XCTAssertNotNil(findNode(in: restored.tree!, text: "Local: \(count), shared: 0"))
+      restored.unmount()
+    }
+  }
+
   func testWindowsKeepIndependentStateAndLifecyclesWhileSharingModels() {
     let model = SharedWindowModel()
     var appearances = 0

@@ -402,7 +402,7 @@ extension WebBackend {
         _ = shape.setAttribute!("fill", "none")
         return
       }
-      let id = "swiftui-gradient-\(node.id.rawValue)"
+      let id = "\(styleDeduplicator.classPrefix)gradient-\(node.id.rawValue)"
       let fill: JSObject
       if gradient.kind == .radial {
         fill = svgElement("radialGradient")

@@ -70,7 +70,7 @@ Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows �
 | `.id(_:)` | partial | 显式指定 diff 身份与局部状态作用域 |
 | `App` | supported | 应用入口协议，由 `CrossSwiftUI` 在桌面端、Wasm、Android 与 HarmonyOS 上统一提供运行器 |
 | `Scene` | partial | 基于 `@SceneBuilder` 组合 `WindowGroup`、`Window`、`Settings`、`MenuBarExtra` 与 `.commands`（`CommandMenu` / `CommandGroup`） |
-| `WindowGroup`, `Window`, `Settings` | partial | 桌面端多窗口声明式场景，支持 `defaultSize`、`OpenWindowAction`、`DismissWindowAction` 及接入原生主菜单的 `.commands` |
+| `WindowGroup`, `Window`, `Settings` | partial | 桌面端和接入窗口宿主的 Web 端支持多窗口场景、`defaultSize`、`OpenWindowAction` 和 `DismissWindowAction`。原生主菜单 `.commands` 仅限桌面端 |
 | `MenuBarExtra` | partial | 桌面端基于 `CrossAppKit.NSStatusItem`（`NativeAPI.TrayIcon`）的托盘/菜单栏项，支持 `.menu` 与 `.window` 浮动面板样式 |
 | `@main` | supported | `App.main()` 启动入口 |
 | `Preview` (`#Preview`) | supported | 在非 Apple 平台构建中可直接通过编译的独立预览宏 |

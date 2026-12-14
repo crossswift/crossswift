@@ -338,7 +338,8 @@ final class SceneStorageStore {
     valuesByRoot[ObjectIdentifier(root), default: [:]][key] = value
   }
 
-  func snapshotEntries() -> [String: Any] {
+  func snapshotEntries(root: ViewPath? = nil) -> [String: Any] {
+    if let root { return valuesByRoot[ObjectIdentifier(root)] ?? [:] }
     var result: [String: Any] = [:]
     for dict in valuesByRoot.values {
       for (k, v) in dict {

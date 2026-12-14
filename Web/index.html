@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CrossSwiftUI</title>
   <link rel="icon" href="data:,">
+  <!-- nativeapi-window-host -->
   <style>
     :root { color-scheme: light dark; font: 14px system-ui, sans-serif; }
     body { margin: 0; }
@@ -141,6 +142,41 @@
         return manifest;
       } catch {
         return null;
+      }
+    }
+
+    async function startApp(init, module) {
+      const previous = window.__crossSwiftUIWindowHost;
+      previous?.dispose();
+      delete window.__crossSwiftUIWindowHost;
+      if (!document.getElementById("nativeapi-window-host")) {
+        return init(module ? { module } : undefined);
+      }
+
+      const [{ createWindowHost }, { instantiate, MODULE_PATH }, { defaultBrowserSetup }] =
+        await Promise.all([
+          import("./app/window-host.js"),
+          import("./app/instantiate.js"),
+          import("./app/platforms/browser.js"),
+        ]);
+      const host = createWindowHost(document.getElementById("swiftui-root"));
+      const options = await defaultBrowserSetup({
+        module: module ?? fetch(new URL("./app/" + MODULE_PATH, document.baseURI)),
+      });
+      options.addToCoreImports = imports => { imports.nativeapi_window = host.imports; };
+      // PackageToJS runs Swift main immediately after WASI initialization.
+      const initialize = options.wasi.initialize.bind(options.wasi);
+      options.wasi.initialize = instance => {
+        initialize(instance);
+        host.attach(instance);
+        window.__crossSwiftUIWindowHost = host;
+      };
+      try {
+        await instantiate(options);
+      } catch (error) {
+        host.dispose();
+        delete window.__crossSwiftUIWindowHost;
+        throw error;
       }
     }
 
@@ -285,7 +321,7 @@
         window.__crossSwiftUIResources = manifest;
       }
 
-      await init(module ? { module } : undefined);
+      await startApp(init, module);
       document.getElementById("startup-status")?.remove();
       hideBuilding();
       hideError();
@@ -337,7 +373,7 @@
         if (manifest !== null) {
           window.__crossSwiftUIResources = manifest;
         }
-        await init(module ? { module } : undefined);
+        await startApp(init, module);
         status?.remove();
       } catch (error) {
         if (status && status.isConnected) {

@@ -9,8 +9,7 @@ private struct HotReloadEnvelope: Codable {
   let dom: DOMHotReloadState?
 }
 
-@MainActor private var browserRenderer: Renderer?
-@MainActor private var browserBackend: WebBackend?
+@MainActor private var browserScenes: WebSceneCoordinator?
 @MainActor private var hotReloadClosures: [JSClosure] = []
 @MainActor private var isUnmounted = false
 
@@ -77,14 +76,8 @@ private struct HotReloadEnvelope: Codable {
   guard !isUnmounted else { return }
   isUnmounted = true
 
-  if let renderer = browserRenderer {
-    renderer.unmount()
-    browserRenderer = nil
-  }
-  if let backend = browserBackend {
-    backend.disconnect()
-    browserBackend = nil
-  }
+  browserScenes?.stop()
+  browserScenes = nil
   JSObject.global.__crossSwiftUIHotReload = .undefined
   hotReloadClosures.removeAll()
 }
@@ -92,8 +85,9 @@ private struct HotReloadEnvelope: Codable {
 @MainActor private func installHotReloadBridge() {
   let exportState = JSClosure { _ in
     guard !isUnmounted else { return .string("") }
-    let swiftState = StateRegistry.shared.exportHotReloadSnapshotJSON()
-    let domState = browserBackend?.captureDOMState()
+    guard let primary = browserScenes?.primary else { return .string("") }
+    let swiftState = primary.renderer.exportHotReloadSnapshotJSON()
+    let domState = primary.backend.captureDOMState()
     let envelope = HotReloadEnvelope(version: 1, state: swiftState, dom: domState)
     if let data = try? JSONEncoder().encode(envelope),
        let json = String(data: data, encoding: .utf8)
@@ -112,8 +106,7 @@ private struct HotReloadEnvelope: Codable {
     guard !isUnmounted else { return .undefined }
     let manifest = args.first?.object
     installWebResources(manifest: manifest, resetCatalog: true)
-    browserRenderer?.reloadResources()
-    browserRenderer?.renderIfNeeded()
+    browserScenes?.reloadResources()
     return .undefined
   }
 
@@ -145,46 +138,22 @@ private struct HotReloadEnvelope: Codable {
     }
   }
 
-  let scenes = flattenScenes(app.body)
-  guard let scene = scenes.first(where: { ($0 as? any _WindowScene)?._opensAtLaunch == true }) as? any _WindowScene
-    ?? scenes.first(where: { $0 is any _WindowScene }) as? any _WindowScene
-  else {
-    fatalError("CrossSwiftUI requires WindowGroup as the top-level Scene")
-  }
+  let scenes = flattenScenes(app.body).compactMap { $0 as? any _WindowScene }
   let document = JSObject.global.document.object!
   guard let host = document.getElementById!("swiftui-root").object else {
     fatalError("CrossSwiftUI requires a #swiftui-root element")
   }
-  if !scene._windowTitle.isEmpty {
-    document.title = .string(scene._windowTitle)
-  } else if (document.title.string ?? "").isEmpty {
-    document.title = .string("CrossSwiftUI")
-  }
-
-  let backend = WebBackend(document: document, host: host)
-  backend.environment.openURL = OpenURLAction { url in
-    _ = JSObject.global.window.object?.open!(url.absoluteString, "_blank", "noopener")
-    return .handled
-  }
-  let renderer = Renderer(
-    backend: backend,
-    root: scene._makeRootView(),
-    size: backend.size,
-    layoutEngine: LayoutEngine(leafMeasurer: backend.leafMeasurer)
-  )
-  renderer.usesCustomScrollIndicators = false
-  browserBackend = backend
-  browserRenderer = renderer
-  backend.connect(renderer)
+  let coordinator = WebSceneCoordinator(scenes: scenes, document: document, desktop: host)
+  browserScenes = coordinator
   installHotReloadBridge()
-  renderer.mount()
+  coordinator.start()
 
   if didImportHotState {
     StateRegistry.shared.finishHotReloadRestore()
   }
-  if let domState = pendingDOMState {
-    backend.restoreDOMState(domState, renderer: renderer)
-    renderer.renderIfNeeded()
+  if let domState = pendingDOMState, let primary = coordinator.primary {
+    primary.backend.restoreDOMState(domState, renderer: primary.renderer)
+    primary.renderer.renderIfNeeded()
   }
 }
 

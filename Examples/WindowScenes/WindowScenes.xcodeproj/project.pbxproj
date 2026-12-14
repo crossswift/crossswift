@@ -1,0 +1,97 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {};
+	objectVersion = 77;
+	objects = {
+		B10000000000000000000001 = {
+			isa = PBXProject;
+			buildConfigurationList = B10000000000000000000007;
+			compatibilityVersion = "Xcode 16.0";
+			developmentRegion = en;
+			knownRegions = (en, Base);
+			mainGroup = B10000000000000000000002;
+			productRefGroup = B10000000000000000000003;
+			targets = (B10000000000000000000005);
+		};
+		B10000000000000000000002 = {
+			isa = PBXGroup;
+			children = (B10000000000000000000004, B10000000000000000000003);
+			sourceTree = "<group>";
+		};
+		B10000000000000000000003 = {
+			isa = PBXGroup;
+			children = (B10000000000000000000006);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		B10000000000000000000004 = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = WindowScenes;
+			sourceTree = "<group>";
+		};
+		B10000000000000000000005 = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B10000000000000000000008;
+			buildPhases = (B10000000000000000000009);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (B10000000000000000000004);
+			name = WindowScenes;
+			productName = WindowScenes;
+			productReference = B10000000000000000000006;
+			productType = "com.apple.product-type.application";
+		};
+		B10000000000000000000006 = {
+			isa = PBXFileReference;
+			explicitFileType = wrapper.application;
+			path = WindowScenes.app;
+			sourceTree = BUILT_PRODUCTS_DIR;
+		};
+		B10000000000000000000007 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B10000000000000000000010, B10000000000000000000011);
+			defaultConfigurationName = Release;
+		};
+		B10000000000000000000008 = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B10000000000000000000012, B10000000000000000000013);
+			defaultConfigurationName = Release;
+		};
+		B10000000000000000000009 = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B10000000000000000000010 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 5.0; SWIFT_OPTIMIZATION_LEVEL = "-Onone"; };
+			name = Debug;
+		};
+		B10000000000000000000011 = {
+			isa = XCBuildConfiguration;
+			buildSettings = { MACOSX_DEPLOYMENT_TARGET = 14.0; SWIFT_VERSION = 5.0; };
+			name = Release;
+		};
+		B10000000000000000000012 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.windowscenes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		B10000000000000000000013 = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				GENERATE_INFOPLIST_FILE = YES;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.windowscenes;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+	};
+	rootObject = B10000000000000000000001;
+}

@@ -129,6 +129,27 @@ Deploy the whole `XcodeDemo/` directory, including `index.html`, `app/`, and
 JavaScriptKit's `PackageToJS` plugin, and `CROSS_SWIFTUI_WEB=1 swift package --swift-sdk <id> js`.
 See the [HTML host template](../Web/index.html).
 
+### Multiple windows in a browser
+
+When the sibling `../nativeapi/bindings/swift` checkout includes the core Web
+window host, `crossxcodebuild` stages it automatically. Use `--nativeapi-path` to
+select a different Swift binding directory. Web builds without the host keep
+the single-window layout.
+
+```bash
+swift run crossxcodebuild \
+  -project Examples/WindowScenes/WindowScenes.xcodeproj \
+  -scheme WindowScenes -destination generic/platform=Wasm \
+  -derivedDataPath build dev
+```
+
+In [WindowScenes](../Examples/WindowScenes/WindowScenes/WindowScenesApp.swift),
+click **New document** twice. Each document has its own count. Clicking
+**Open inspector** again activates the existing window. `dismissWindow()`
+closes its caller, while `dismissWindow(id:)` lets the workspace close the
+inspector. All windows share one page. Resource updates refresh every window.
+A full WASM reload restores only the main window.
+
 ## Android
 
 On macOS or Linux, install Swift.org Swift 6.4.2, JDK 17, the Android SDK and

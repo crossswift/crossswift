@@ -119,7 +119,26 @@ extension _WindowScene {
   public func _makeRootView(for value: Any) -> AnyView? { _makeRootView() }
 }
 
-public struct WindowGroup<Content: View>: Scene {
+package protocol WindowValueScene {
+  var windowValueType: Any.Type? { get }
+}
+
+/// A value-only open request must select its typed group even when the
+/// application starts with a different, untyped WindowGroup.
+package func resolveWindowScene(
+  in scenes: [any _WindowScene], id: String?, value: Any?
+) -> (any _WindowScene)? {
+  if let value {
+    return scenes.first { scene in
+      (id == nil || id == scene._windowID)
+        && (scene as? any WindowValueScene)?.windowValueType == type(of: value)
+    }
+  }
+  if let id { return scenes.first { $0._windowID == id } }
+  return scenes.first { $0._opensAtLaunch } ?? scenes.first
+}
+
+public struct WindowGroup<Content: View>: Scene, WindowValueScene {
   public typealias Body = EmptyScene
 
   public let title: String
@@ -128,6 +147,7 @@ public struct WindowGroup<Content: View>: Scene {
   public var _defaultSize = Size(width: 480, height: 320)
   public var _hidesTitleBar = false
   private let content: () -> Content
+  package private(set) var windowValueType: Any.Type?
   private let valueContent: ((Any) -> AnyView?)?
 
   public init(
@@ -170,6 +190,7 @@ public struct WindowGroup<Content: View>: Scene {
   ) {
     self.title = title
     self.id = id
+    self.windowValueType = type
     self.content = { content(.constant(nil)) }
     self.valueContent = { raw in
       guard let typed = raw as? D else { return nil }

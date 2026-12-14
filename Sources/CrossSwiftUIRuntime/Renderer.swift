@@ -230,6 +230,10 @@ import Foundation
     return pointerArbiter.checkLongPressTimeout(at: now ?? clock(), in: tree)
   }
 
+  package func exportHotReloadSnapshotJSON() -> String {
+    String(decoding: StateRegistry.shared.exportHotReloadSnapshot(root: rootPath), as: UTF8.self)
+  }
+
   /// Builds and mounts the initial tree.
   public func mount() {
     if !isAttached {

@@ -129,11 +129,15 @@ public final class ApplicationStager {
       let webAppDir = appDir.appendingPathComponent("app")
       // Incrementally sync PackageToJS outputs while preserving node_modules and package-lock.json
       // so incremental rebuilds avoid wiping and re-running npm install.
-      try IncrementalFileWriter.syncDirectory(
-        from: wasmPkgDir,
-        to: webAppDir,
-        excluding: ["node_modules", "package-lock.json", ".crossswift-npm-stamp"]
-      )
+      var preserved: Set<String> = ["node_modules", "package-lock.json", ".crossswift-npm-stamp"]
+      if built.wasmWindowHostDirectory != nil { preserved.formUnion(SwiftPMBackend.windowHostFiles) }
+      try IncrementalFileWriter.syncDirectory(from: wasmPkgDir, to: webAppDir, excluding: preserved)
+      if let host = built.wasmWindowHostDirectory {
+        for name in SwiftPMBackend.windowHostFiles {
+          try IncrementalFileWriter.copyFileIfChanged(
+            from: host.appendingPathComponent(name), to: webAppDir.appendingPathComponent(name))
+        }
+      }
       try stageWasmResourcesOnly(
         project: project,
         compiledAssets: built.compiledAssets,
@@ -147,10 +151,15 @@ public final class ApplicationStager {
       let templateIndexHTML = built.crossSwiftRoot.appendingPathComponent("Web/index.html")
       let indexHTMLURL = appDir.appendingPathComponent("index.html")
       if let template = try? String(contentsOf: templateIndexHTML, encoding: .utf8) {
-        let rendered = template.replacingOccurrences(
+        var rendered = template.replacingOccurrences(
           of: "<title>CrossSwiftUI</title>",
           with: "<title>\(CodegenEscaping.html(displayName))</title>"
         )
+        if built.wasmWindowHostDirectory != nil {
+          rendered = rendered.replacingOccurrences(
+            of: "<!-- nativeapi-window-host -->",
+            with: #"<link id="nativeapi-window-host" rel="stylesheet" href="./app/window-host.css">"#)
+        }
         try IncrementalFileWriter.writeIfChanged(text: rendered, to: indexHTMLURL)
       } else {
         let fallback = """

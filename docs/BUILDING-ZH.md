@@ -118,6 +118,24 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory build/Build/Products/Re
 独立 SwiftPM 工程可依赖 `SwiftUI` 产物和 JavaScriptKit 的 `PackageToJS` 插件，
 运行 `CROSS_SWIFTUI_WEB=1 swift package --swift-sdk <id> js`，并参考 [HTML 宿主模板](../Web/index.html)。
 
+### 浏览器多窗口
+
+如果相邻的 `../nativeapi/bindings/swift` 包含带 Web 窗口宿主的 core 子模块，
+`crossxcodebuild` 会自动将宿主打包进应用。也可以用 `--nativeapi-path` 指定 Swift 绑定目录。
+没有宿主时，Web 应用仍以单窗口模式启动。
+
+```bash
+swift run crossxcodebuild \
+  -project Examples/WindowScenes/WindowScenes.xcodeproj \
+  -scheme WindowScenes -destination generic/platform=Wasm \
+  -derivedDataPath build dev
+```
+
+在 [WindowScenes 示例](../Examples/WindowScenes/WindowScenes/WindowScenesApp.swift) 中，
+点击两次 **New document**，每个文档的计数独立。再次点击 **Open inspector** 会激活已有窗口。
+`dismissWindow()` 关闭调用它的窗口，`dismissWindow(id:)` 可从主窗口关闭检查器。
+窗口都在同一页面内。资源热重载会刷新所有窗口，重新加载 WASM 模块时只恢复主窗口。
+
 ## Android
 
 在 macOS 或 Linux 上安装 Swift.org 发布的 Swift 6.4.2、JDK 17、Android SDK 和 NDK，

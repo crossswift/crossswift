@@ -48,6 +48,7 @@ import PackageDescription
 let buildForAndroid = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_ANDROID"] == "1"
 let buildForHarmony = !buildForAndroid && ProcessInfo.processInfo.environment["CROSS_SWIFTUI_HARMONY"] == "1"
 let buildForWeb = !buildForAndroid && !buildForHarmony && ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WEB"] == "1"
+let buildWebWindows = buildForWeb && ProcessInfo.processInfo.environment["NATIVEAPI_WASI_WEB"] == "1"
 let buildForDesktop = !buildForWeb && !buildForAndroid && !buildForHarmony
 let explicitNativeAPIPath = ProcessInfo.processInfo.environment["NATIVEAPI_SWIFT_PATH"]
 let defaultNativeAPIManifest = URL(fileURLWithPath: #filePath)
@@ -68,8 +69,9 @@ if buildForWeb {
   packageDependencies = [
     .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", exact: "0.63.0")
   ]
-} else if hasNativeAPI {
-  packageDependencies = [
+}
+if hasNativeAPI || buildWebWindows {
+  packageDependencies += [
     .package(
       name: "NativeAPI",
       path: explicitNativeAPIPath ?? "../nativeapi/bindings/swift")
@@ -205,8 +207,9 @@ if buildForWeb {
         "AppKit",
         .product(name: "JavaScriptKit", package: "JavaScriptKit"),
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
-      ],
-      exclude: ["Desktop", "Android", "Harmony"]
+      ] + (buildWebWindows ? [.product(name: "NativeAPI", package: "NativeAPI")] : []),
+      exclude: ["Desktop", "Android", "Harmony"],
+      swiftSettings: buildWebWindows ? [.define("NATIVEAPI_WASI_WEB")] : []
     ),
     .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]

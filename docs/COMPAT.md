@@ -81,7 +81,7 @@ applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 | `.id(_:)` | partial | diff identity and explicit state scope |
 | `App` | supported | entry point supplied by `CrossSwiftUI` across desktop, Wasm, Android, and HarmonyOS |
 | `Scene` | partial | `@SceneBuilder` composition of `WindowGroup`, `Window`, `Settings`, `MenuBarExtra`, and `.commands` (`CommandMenu` / `CommandGroup`) |
-| `WindowGroup`, `Window`, `Settings` | partial | multi-window desktop scenes with `defaultSize`, `OpenWindowAction`, `DismissWindowAction`, and native main-menu `.commands` |
+| `WindowGroup`, `Window`, `Settings` | partial | desktop and hosted Web multi-window scenes with `defaultSize`, `OpenWindowAction` and `DismissWindowAction`. Native main-menu `.commands` are desktop-only |
 | `MenuBarExtra` | partial | tray/status-bar item backed by `CrossAppKit.NSStatusItem` (`NativeAPI.TrayIcon`) supporting `.menu` and `.window` popover panels on desktop |
 | `@main` | supported | `App.main()` runner |
 | `Preview` (`#Preview`) | supported | freestanding preview macro accepted across non-Apple builds |

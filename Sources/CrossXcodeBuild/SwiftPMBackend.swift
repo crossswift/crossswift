@@ -10,6 +10,7 @@ public struct BuiltTargetArtifacts: Sendable {
   public let swiftExecutableURL: URL
   public let crossSwiftRoot: URL
   public let wasmPackageDirectory: URL?
+  public let wasmWindowHostDirectory: URL?
   public let harmonyArtifacts: HarmonyBuildArtifacts?
   public let androidArtifacts: AndroidBuildArtifacts?
   public let adaptedRemotePackageDirectories: [URL]
@@ -24,6 +25,7 @@ public struct BuiltTargetArtifacts: Sendable {
     swiftExecutableURL: URL,
     crossSwiftRoot: URL,
     wasmPackageDirectory: URL?,
+    wasmWindowHostDirectory: URL? = nil,
     harmonyArtifacts: HarmonyBuildArtifacts?,
     androidArtifacts: AndroidBuildArtifacts? = nil,
     adaptedRemotePackageDirectories: [URL] = []
@@ -37,6 +39,7 @@ public struct BuiltTargetArtifacts: Sendable {
     self.swiftExecutableURL = swiftExecutableURL
     self.crossSwiftRoot = crossSwiftRoot
     self.wasmPackageDirectory = wasmPackageDirectory
+    self.wasmWindowHostDirectory = wasmWindowHostDirectory
     self.harmonyArtifacts = harmonyArtifacts
     self.androidArtifacts = androidArtifacts
     self.adaptedRemotePackageDirectories = adaptedRemotePackageDirectories
@@ -257,26 +260,26 @@ public final class SwiftPMBackend {
         preferredSDK: project.mainTarget.buildSettings["SWIFT_WASM_SDK"]
           ?? ProcessRunner.environmentValue("SWIFT_WASM_SDK")
       )
+      let webHost = Self.windowHostDirectory(nativeAPISwiftRoot)
+      let windowFlags = webHost == nil ? [] : ["-Xcc", "-DNATIVEAPI_WASI_WEB"]
       let jsArgs = prefixArgs + [
         "package",
         "--package-path", buildRoot.path,
         "--scratch-path", scratchDir.path,
         "--swift-sdk", wasmSDK,
+      ] + windowFlags + [
         "js",
         "--product", project.mainTarget.executableName,
         "-c", configuration.swiftPMFlag,
       ]
       let logURL = buildRoot.appendingPathComponent("swift-wasm-build.log")
-      let wasmEnv: [String: String] = {
-        var env: [String: String] = ["CROSS_SWIFTUI_WEB": "1"]
-        if let resolvedNativeAPI = try? Self.resolveNativeAPISwiftRoot(
-          explicit: options.nativeAPISwiftPath,
-          crossSwiftRoot: crossSwiftRoot
-        ) {
-          env["NATIVEAPI_SWIFT_PATH"] = resolvedNativeAPI.path
-        }
-        return env
-      }()
+      var wasmEnv = [
+        "CROSS_SWIFTUI_WEB": "1",
+        "NATIVEAPI_WASI_WEB": webHost == nil ? "0" : "1",
+      ]
+      if let nativeAPISwiftRoot {
+        wasmEnv["NATIVEAPI_SWIFT_PATH"] = nativeAPISwiftRoot.path
+      }
       #if os(Windows)
         try ensureWindowsPackageToJSPatched(
           swiftTool: swiftTool,
@@ -348,6 +351,7 @@ public final class SwiftPMBackend {
         swiftExecutableURL: swiftTool,
         crossSwiftRoot: crossSwiftRoot,
         wasmPackageDirectory: wasmPkgDir,
+        wasmWindowHostDirectory: webHost,
         harmonyArtifacts: nil,
         adaptedRemotePackageDirectories: Array(adaptedPackages.remote.values) + Array(adaptedPackages.local.values)
       )
@@ -508,6 +512,18 @@ public final class SwiftPMBackend {
       }
     }
     throw BuildBackendError.crossSwiftNotFound
+  }
+
+  static let windowHostFiles = ["window-host.js", "window-host.css"]
+
+  // Older checkouts and standalone Web builds keep the single-root backend.
+  static func windowHostDirectory(_ binding: URL?) -> URL? {
+    guard let root = binding?.appendingPathComponent("Sources/CNativeAPI/core/web"),
+      windowHostFiles.allSatisfy({
+        FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
+      })
+    else { return nil }
+    return root
   }
 
   public static func resolveNativeAPISwiftRoot(
@@ -2155,6 +2171,9 @@ public final class SwiftPMBackend {
           linkerSettingLines.append("        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))])")
         } else if platform == .wasm {
           var flags = ["-Xlinker", "-z", "-Xlinker", "stack-size=\(CrossSwiftCatalog.defaultStackSizeBytes)"]
+          if Self.windowHostDirectory(nativeAPISwiftRoot) != nil {
+            flags += ["-Xlinker", "--export=nativeapi_window_attach"]
+          }
           if configuration == .release {
             flags += ["-Xlinker", "--gc-sections", "-Xlinker", "--strip-all"]
           }
