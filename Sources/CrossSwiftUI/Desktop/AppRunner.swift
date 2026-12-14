@@ -131,6 +131,14 @@ private final class DesktopSceneCoordinator {
     self.windowScenes = windowScenes
   }
 
+  #if os(Windows)
+    func destroyWindowsOnExit() {
+      for managed in openWindows.values {
+        NativeAPIViewBackend.destroyWindowOnExit(managed.window)
+      }
+    }
+  #endif
+
   func open(id: String?, value: Any?) {
     let scene: (any _WindowScene)?
     if let id {
@@ -555,6 +563,9 @@ public func runApp<A: App>(_ app: A) {
     UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
     withExtendedLifetime((coordinator, primary, menuHosts)) {
       _ = application.runWithWindow(primary.window)
+      #if os(Windows)
+        coordinator.destroyWindowsOnExit()
+      #endif
     }
     UIApplication.shared._notifyWillTerminate()
     return
@@ -567,6 +578,9 @@ public func runApp<A: App>(_ app: A) {
   UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
   withExtendedLifetime((coordinator, menuHosts)) {
     NSApplication.shared.run()
+    #if os(Windows)
+      coordinator.destroyWindowsOnExit()
+    #endif
   }
   UIApplication.shared._notifyWillTerminate()
   #endif
