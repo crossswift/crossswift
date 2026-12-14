@@ -289,6 +289,14 @@ final class ExtendedControlsTests: XCTestCase {
     XCTAssertEqual(FocusedValues.active.testNote, "ActiveDocument")
   }
 
+  func testNamedWindowCanUseCustomTitleBar() {
+    let scene = Window("Editor", id: "editor") { EmptyView() }
+    let custom: any _WindowScene = scene.windowStyle(.hiddenTitleBar)
+    XCTAssertTrue(custom._hidesTitleBar)
+    XCTAssertFalse(scene._hidesTitleBar)
+    XCTAssertEqual(custom._windowID, "editor")
+  }
+
   func testDeclarativeMultiWindowSettingsCommandsAndMenuBarWindowStyle() async throws {
     let app = TestMultiSceneApp()
     let rootScene = app.body

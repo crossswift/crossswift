@@ -136,6 +136,42 @@ swift run crossxcodebuild \
 `dismissWindow()` 关闭调用它的窗口，`dismissWindow(id:)` 可从主窗口关闭检查器。
 窗口都在同一页面内。资源热重载会刷新所有窗口，重新加载 WASM 模块时只恢复主窗口。
 
+### 嵌入网页
+
+部署整个产物目录，保留 `crossswift.js`、`app/node_modules` 和 `Resources`。
+将应用直接挂载到页面中的空容器。每个文档同时运行一个 Swift 应用，主窗口和子窗口
+共享同一个 Wasm 实例，都在容器内活动。启动时容器的宽度和高度都应大于零。
+保留 import map，并将导入路径指向部署目录。
+
+```html
+<div id="app" style="position:relative;height:480px;overflow:hidden"></div>
+<script type="importmap">
+  {"imports":{"@bjorn3/browser_wasi_shim":"./app/node_modules/@bjorn3/browser_wasi_shim/dist/index.js"}}
+</script>
+<script type="module">
+  import { startApp } from "./crossswift.js"
+  const app = await startApp({ root: document.getElementById("app"), embedded: true })
+  // Call app.unmount() when removing the container.
+</script>
+```
+
+`embedded: true` 会保留宿主网页的标题。移除容器前调用 `app.unmount()` 释放窗口和监听器。
+资源路径以 `crossswift.js` 为基准。启动模块会自动识别 NativeAPI 窗口导入。
+可以通过 `module` 传入自定义 Wasm 地址（包括 `.wasm.gz`）或已编译的
+`WebAssembly.Module`。`windowMode` 默认为 `"auto"`，指定 `"desktop"` 或
+`"single"` 时会校验构建是否匹配。如有其他运行时依赖，请在 `startApp` 前初始化。
+
+设置 `windowMode: "desktop"` 可让第一个窗口也浮动，并让窗口外的点击传给宿主页面。
+使用 `initialWindow` 指定启动场景，调用 `app.openWindow(id)` 打开或激活命名窗口。
+关闭最后一个窗口时会触发 `onEmpty`，宿主可在该回调中卸载应用。
+
+在 `Window` 或 `WindowGroup` 上使用 `.windowStyle(.hiddenTitleBar)`，即可用应用的工具栏替代系统标题栏。
+拖动顶部空白区域可以移动窗口，双击可最大化或还原，右键可打开窗口操作菜单。
+按钮、输入框和链接保留原有交互。
+
+安装 Playwright 和 Chrome 后，用 `node Tests/WebBackend/embed.cjs <WindowScenes产物目录>`
+验证自定义挂载和多窗口。
+
 ## Android
 
 在 macOS 或 Linux 上安装 Swift.org 发布的 Swift 6.4.2、JDK 17、Android SDK 和 NDK，

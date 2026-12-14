@@ -110,10 +110,15 @@ private struct HotReloadEnvelope: Codable {
     return .undefined
   }
 
-  hotReloadClosures = [exportState, unmount, reloadResources]
+  let openWindow = JSClosure { args in
+    guard let id = args.first?.string else { return .boolean(false) }
+    return .boolean(browserScenes?.openWindow(id: id) == true)
+  }
+  hotReloadClosures = [exportState, unmount, reloadResources, openWindow]
   let bridge: JSObject = [
     "exportState": exportState.jsValue,
     "unmount": unmount.jsValue,
+    "openWindow": openWindow.jsValue,
     "reloadResources": reloadResources.jsValue,
   ]
   JSObject.global.__crossSwiftUIHotReload = .object(bridge)
@@ -140,8 +145,10 @@ private struct HotReloadEnvelope: Codable {
 
   let scenes = flattenScenes(app.body).compactMap { $0 as? any _WindowScene }
   let document = JSObject.global.document.object!
-  guard let host = document.getElementById!("swiftui-root").object else {
-    fatalError("CrossSwiftUI requires a #swiftui-root element")
+  guard let host = JSObject.global.__crossSwiftUIRoot.object
+    ?? document.getElementById!("swiftui-root").object
+  else {
+    fatalError("CrossSwiftUI requires a root element")
   }
   let coordinator = WebSceneCoordinator(scenes: scenes, document: document, desktop: host)
   browserScenes = coordinator

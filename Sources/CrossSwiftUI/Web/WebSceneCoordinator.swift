@@ -2,6 +2,17 @@ import CrossSwiftUIRuntime
 import JavaScriptKit
 #if NATIVEAPI_WASI_WEB
   import NativeAPI
+
+  private struct NativeWindowKey: EnvironmentKey {
+    static let defaultValue: NativeAPI.Window? = nil
+  }
+
+  extension EnvironmentValues {
+    public var nativeWindow: NativeAPI.Window? {
+      get { self[NativeWindowKey.self] }
+      set { self[NativeWindowKey.self] = newValue }
+    }
+  }
 #endif
 
 /// Each mounted scene owns its renderer, DOM subscriptions and state root.
@@ -51,14 +62,19 @@ final class WebSceneCoordinator {
     self.desktop = desktop
   }
 
+  private var presentation: JSObject? { JSObject.global.__crossSwiftUIPresentation.object }
+
   func start() {
-    guard let scene = resolveWindowScene(in: scenes, id: nil, value: nil) else {
+    let initialID = presentation?.initialWindow.string
+    guard let scene = resolveWindowScene(in: scenes, id: initialID, value: nil) else {
       fatalError("CrossSwiftUI requires a window scene")
     }
-    if !scene._windowTitle.isEmpty {
-      document.title = .string(scene._windowTitle)
-    } else if (document.title.string ?? "").isEmpty {
-      document.title = .string("CrossSwiftUI")
+    if presentation?.embedded.boolean != true {
+      if !scene._windowTitle.isEmpty {
+        document.title = .string(scene._windowTitle)
+      } else if (document.title.string ?? "").isEmpty {
+        document.title = .string("CrossSwiftUI")
+      }
     }
     #if NATIVEAPI_WASI_WEB
       open(scene: scene, value: nil, primary: true)
@@ -100,12 +116,12 @@ final class WebSceneCoordinator {
       }
       let title = scene._windowTitle.isEmpty ? (document.title.string ?? "") : scene._windowTitle
       window.setTitle(title)
-      if primary {
+      if primary && presentation?.floating.boolean != true {
         _ = window.setFrameless(true)
         window.setAlwaysOnBottom(true)
         window.maximize()
       } else {
-        if scene._hidesTitleBar { _ = window.setFrameless(true) }
+        if scene._hidesTitleBar { window.setTitleBarStyle(.hidden) }
         let size = scene._defaultSize
         let width = desktop.clientWidth.number ?? size.width
         let height = (desktop.clientHeight.number ?? size.height) - window.frameInsets.top
@@ -124,6 +140,7 @@ final class WebSceneCoordinator {
       // Read clientWidth and clientHeight only once the frame participates in layout.
       window.show()
       let backend = WebBackend(document: document, host: content, windowID: key)
+      backend.environment.nativeWindow = window
       backend.environment.openWindow = OpenWindowAction { [weak self] id, value in
         guard let self, let target = resolveWindowScene(in: self.scenes, id: id, value: value)
         else { return }
@@ -138,7 +155,11 @@ final class WebSceneCoordinator {
       item.closeListener = window.addListener { [weak self] event in
         guard case .closed = event else { return }
         // Complete the current event and render transaction before unmounting.
-        Task { @MainActor in self?.windows.removeValue(forKey: key)?.disconnect() }
+        Task { @MainActor in
+          guard let self, !self.stopped else { return }
+          self.windows.removeValue(forKey: key)?.disconnect()
+          if self.windows.isEmpty { _ = self.presentation?.onEmpty.function?() }
+        }
       }
       mount(item, key: key, primary: primary)
     }
@@ -154,6 +175,16 @@ final class WebSceneCoordinator {
       }
     }
   #endif
+
+  func openWindow(id: String) -> Bool {
+    #if NATIVEAPI_WASI_WEB
+      guard !stopped, let scene = resolveWindowScene(in: scenes, id: id, value: nil) else { return false }
+      open(scene: scene, value: nil, primary: false)
+      return true
+    #else
+      return false
+    #endif
+  }
 
   func reloadResources() {
     for item in windows.values {

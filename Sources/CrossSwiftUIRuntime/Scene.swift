@@ -246,6 +246,7 @@ public struct Window<Content: View>: Scene, _WindowScene {
   public let title: String
   public let id: String
   public var _defaultSize = Size(width: 520, height: 380)
+  public var _hidesTitleBar = false
   private let content: () -> Content
 
   public init(
@@ -282,6 +283,12 @@ public struct Window<Content: View>: Scene, _WindowScene {
 
   public func defaultSize(_ size: CGSize) -> Self {
     defaultSize(width: Double(size.width), height: Double(size.height))
+  }
+
+  public func windowStyle<S: WindowStyle>(_ style: S) -> Self {
+    var copy = self
+    copy._hidesTitleBar = style is HiddenTitleBarWindowStyle
+    return copy
   }
 
   public func _makeRootView() -> AnyView {

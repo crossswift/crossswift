@@ -150,6 +150,44 @@ closes its caller, while `dismissWindow(id:)` lets the workspace close the
 inspector. All windows share one page. Resource updates refresh every window.
 A full WASM reload restores only the main window.
 
+### Embed an app
+
+Deploy the entire product directory, including `crossswift.js`, `app/node_modules`
+and `Resources`. Mount one Swift app per document in an empty, sized element.
+All its windows share the same Wasm instance and stay inside that element.
+Set the import map and module paths relative to the deployment directory.
+
+```html
+<div id="app" style="position:relative;height:480px;overflow:hidden"></div>
+<script type="importmap">
+  {"imports":{"@bjorn3/browser_wasi_shim":"./app/node_modules/@bjorn3/browser_wasi_shim/dist/index.js"}}
+</script>
+<script type="module">
+  import { startApp } from "./crossswift.js"
+  const app = await startApp({ root: document.getElementById("app"), embedded: true })
+  // Call app.unmount() when removing the container.
+</script>
+```
+
+The loader resolves assets relative to `crossswift.js` and detects NativeAPI
+imports automatically. Pass `module` to override the Wasm URL (including a
+`.wasm.gz` file) or supply a compiled `WebAssembly.Module`. Use `windowMode`
+to require a specific build (`"desktop"` or `"single"`). The default is `"auto"`.
+Run other runtime initialization before calling `startApp`.
+
+Use `windowMode: "desktop"` to float even the first window and let clicks
+outside the windows reach the host page. Set `initialWindow` to the starting
+scene ID. Call `app.openWindow(id)` to show or activate a named scene. Use
+`onEmpty` to unmount the app when its last window closes.
+
+Apply `.windowStyle(.hiddenTitleBar)` to a `Window` or `WindowGroup` to use
+your own toolbar. Drag its empty background to move the window, double-click
+to toggle maximization, or right-click for window actions. Buttons, links and
+text inputs keep their normal interactions.
+
+To test a custom mount, run `node Tests/WebBackend/embed.cjs <staged-WindowScenes>`
+with Playwright and Chrome installed.
+
 ## Android
 
 On macOS or Linux, install Swift.org Swift 6.4.2, JDK 17, the Android SDK and

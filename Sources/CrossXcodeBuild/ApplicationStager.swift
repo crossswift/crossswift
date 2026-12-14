@@ -150,44 +150,15 @@ public final class ApplicationStager {
       let displayName = target.infoPlistKeys["CFBundleDisplayName"] ?? target.productName
       let templateIndexHTML = built.crossSwiftRoot.appendingPathComponent("Web/index.html")
       let indexHTMLURL = appDir.appendingPathComponent("index.html")
-      if let template = try? String(contentsOf: templateIndexHTML, encoding: .utf8) {
-        var rendered = template.replacingOccurrences(
-          of: "<title>CrossSwiftUI</title>",
-          with: "<title>\(CodegenEscaping.html(displayName))</title>"
-        )
-        if built.wasmWindowHostDirectory != nil {
-          rendered = rendered.replacingOccurrences(
-            of: "<!-- nativeapi-window-host -->",
-            with: #"<link id="nativeapi-window-host" rel="stylesheet" href="./app/window-host.css">"#)
-        }
-        try IncrementalFileWriter.writeIfChanged(text: rendered, to: indexHTMLURL)
-      } else {
-        let fallback = """
-        <!doctype html>
-        <html lang="en">
-        <head>
-          <meta charset="utf-8">
-          <meta name="viewport" content="width=device-width, initial-scale=1">
-          <title>\(CodegenEscaping.html(displayName))</title>
-          <script type="importmap">
-            { "imports": { "@bjorn3/browser_wasi_shim": "./app/node_modules/@bjorn3/browser_wasi_shim/dist/index.js" } }
-          </script>
-        </head>
-        <body>
-          <main id="swiftui-root"></main>
-          <script type="module">
-            const { init } = await import("./app/index.js");
-            try {
-              const res = await fetch("./Resources/web-manifest.json");
-              if (res.ok) { window.__crossSwiftUIResources = await res.json(); }
-            } catch {}
-            await init();
-          </script>
-        </body>
-        </html>
-        """
-        try IncrementalFileWriter.writeIfChanged(text: fallback, to: indexHTMLURL)
-      }
+      try IncrementalFileWriter.copyFileIfChanged(
+        from: built.crossSwiftRoot.appendingPathComponent("Web/crossswift.js"),
+        to: appDir.appendingPathComponent("crossswift.js"))
+      let template = try String(contentsOf: templateIndexHTML, encoding: .utf8)
+      let rendered = template.replacingOccurrences(
+        of: "<title>CrossSwiftUI</title>",
+        with: "<title>\(CodegenEscaping.html(displayName))</title>"
+      )
+      try IncrementalFileWriter.writeIfChanged(text: rendered, to: indexHTMLURL)
       exeDestURL = indexHTMLURL
     case .harmonyos:
       guard let harmony = built.harmonyArtifacts else {
