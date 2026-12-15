@@ -270,3 +270,194 @@ public final class WebURLSession: @unchecked Sendable {
     return (Data(bytes), WebURLResponse(url: url, statusCode: status))
   }
 }
+
+public struct WebDispatchQoS: Equatable, Hashable, Sendable {
+  public enum QoSClass: Equatable, Hashable, Sendable {
+    case background
+    case utility
+    case `default`
+    case userInitiated
+    case userInteractive
+    case unspecified
+  }
+
+  public let qosClass: QoSClass
+  public static let background = WebDispatchQoS(qosClass: .background)
+  public static let utility = WebDispatchQoS(qosClass: .utility)
+  public static let `default` = WebDispatchQoS(qosClass: .default)
+  public static let userInitiated = WebDispatchQoS(qosClass: .userInitiated)
+  public static let userInteractive = WebDispatchQoS(qosClass: .userInteractive)
+  public static let unspecified = WebDispatchQoS(qosClass: .unspecified)
+
+  public init(qosClass: QoSClass = .default) {
+    self.qosClass = qosClass
+  }
+}
+
+public enum WebDispatchTimeInterval: Equatable, Hashable, Sendable {
+  case seconds(Int)
+  case milliseconds(Int)
+  case microseconds(Int)
+  case nanoseconds(Int)
+  case never
+
+  var timeInterval: TimeInterval? {
+    switch self {
+    case .seconds(let n): return TimeInterval(n)
+    case .milliseconds(let n): return TimeInterval(n) / 1_000.0
+    case .microseconds(let n): return TimeInterval(n) / 1_000_000.0
+    case .nanoseconds(let n): return TimeInterval(n) / 1_000_000_000.0
+    case .never: return nil
+    }
+  }
+}
+
+public struct WebDispatchTime: Equatable, Hashable, Sendable {
+  let uptimeSeconds: TimeInterval
+
+  public static func now() -> WebDispatchTime {
+    let ms = JSObject.global.performance.object?.now?().number ?? 0
+    return WebDispatchTime(uptimeSeconds: ms / 1_000.0)
+  }
+
+  public static func + (lhs: WebDispatchTime, rhs: Double) -> WebDispatchTime {
+    WebDispatchTime(uptimeSeconds: lhs.uptimeSeconds + rhs)
+  }
+
+  public static func + (lhs: WebDispatchTime, rhs: WebDispatchTimeInterval) -> WebDispatchTime {
+    guard let delta = rhs.timeInterval else {
+      return WebDispatchTime(uptimeSeconds: .infinity)
+    }
+    return WebDispatchTime(uptimeSeconds: lhs.uptimeSeconds + delta)
+  }
+}
+
+public final class WebDispatchQueue: @unchecked Sendable {
+  public static let main = WebDispatchQueue(label: "com.apple.main-thread")
+
+  public let label: String
+
+  public init(label: String = "", qos: WebDispatchQoS = .default) {
+    self.label = label
+    _ = qos
+  }
+
+  public static func global(qos: WebDispatchQoS.QoSClass = .default) -> WebDispatchQueue {
+    _ = qos
+    return main
+  }
+
+  public func async(execute work: @escaping () -> Void) {
+    scheduleAfter(milliseconds: 0, execute: work)
+  }
+
+  public func asyncAfter(deadline: WebDispatchTime, execute work: @escaping () -> Void) {
+    guard deadline.uptimeSeconds.isFinite else { return }
+    let delayMs = max(0, (deadline.uptimeSeconds - WebDispatchTime.now().uptimeSeconds) * 1_000.0)
+    scheduleAfter(milliseconds: delayMs, execute: work)
+  }
+
+  private func scheduleAfter(milliseconds: Double, execute work: @escaping () -> Void) {
+    guard let setTimeout = JSObject.global.setTimeout.function else {
+      work()
+      return
+    }
+    var closure: JSClosure?
+    closure = JSClosure { _ in
+      work()
+      closure = nil
+      return .undefined
+    }
+    if let closure {
+      _ = setTimeout(closure, milliseconds)
+    }
+  }
+}
+
+public final class WebTimer: @unchecked Sendable {
+  public var tolerance: TimeInterval = 0
+  public private(set) var isValid: Bool = true
+
+  private let interval: TimeInterval
+  private let repeats: Bool
+  private let block: (WebTimer) -> Void
+  private var jsTimerId: JSValue?
+  private var jsClosure: JSClosure?
+  private var isScheduled = false
+
+  public init(timeInterval interval: TimeInterval, repeats: Bool, block: @escaping (WebTimer) -> Void) {
+    self.interval = max(0, interval)
+    self.repeats = repeats
+    self.block = block
+  }
+
+  @discardableResult
+  public static func scheduledTimer(
+    withTimeInterval interval: TimeInterval,
+    repeats: Bool,
+    block: @escaping (WebTimer) -> Void
+  ) -> WebTimer {
+    let timer = WebTimer(timeInterval: interval, repeats: repeats, block: block)
+    timer.schedule()
+    return timer
+  }
+
+  public func schedule() {
+    guard isValid, !isScheduled else { return }
+    isScheduled = true
+    let ms = max(1, interval * 1_000.0)
+    let fn = repeats ? JSObject.global.setInterval.function : JSObject.global.setTimeout.function
+    guard let fn else { return }
+    let closure = JSClosure { [weak self] _ in
+      guard let self, self.isValid else { return .undefined }
+      self.block(self)
+      if !self.repeats {
+        self.invalidate()
+      }
+      return .undefined
+    }
+    self.jsClosure = closure
+    self.jsTimerId = fn(closure, ms)
+  }
+
+  public func fire() {
+    guard isValid else { return }
+    block(self)
+    if !repeats {
+      invalidate()
+    }
+  }
+
+  public func invalidate() {
+    guard isValid else { return }
+    isValid = false
+    isScheduled = false
+    if let jsTimerId {
+      let clearFn = repeats ? JSObject.global.clearInterval.function : JSObject.global.clearTimeout.function
+      _ = clearFn?(jsTimerId)
+      self.jsTimerId = nil
+    }
+    self.jsClosure = nil
+  }
+
+  deinit {
+    invalidate()
+  }
+}
+
+public final class WebRunLoop: @unchecked Sendable {
+  public struct Mode: RawRepresentable, Equatable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let `default` = Mode(rawValue: "kCFRunLoopDefaultMode")
+    public static let common = Mode(rawValue: "kCFRunLoopCommonModes")
+  }
+
+  public static let main = WebRunLoop()
+  public static var current: WebRunLoop { main }
+
+  public func add(_ timer: WebTimer, forMode mode: Mode) {
+    _ = mode
+    timer.schedule()
+  }
+}

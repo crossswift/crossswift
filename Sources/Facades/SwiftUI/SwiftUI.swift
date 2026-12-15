@@ -9,6 +9,11 @@
 #if os(WASI)
   public typealias URLSession = CrossSwiftUI.WebURLSession
   public typealias URLResponse = CrossSwiftUI.WebURLResponse
+  public typealias DispatchQueue = CrossSwiftUI.WebDispatchQueue
+  public typealias DispatchTime = CrossSwiftUI.WebDispatchTime
+  public typealias DispatchTimeInterval = CrossSwiftUI.WebDispatchTimeInterval
+  public typealias Timer = CrossSwiftUI.WebTimer
+  public typealias RunLoop = CrossSwiftUI.WebRunLoop
 #elseif os(Android)
   // Android backend is re-exported via `CrossSwiftUI` above.
 #elseif CROSS_SWIFTUI_HARMONY
