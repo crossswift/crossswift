@@ -98,8 +98,22 @@ extension ModifiedView: _PrimitiveView {
       props.alignment = alignment
       element = Element(kind: .frame, props: props, children: [element])
     case .background(let color):
-      element.props.background = color
-      element.markExternallyTransformedIfEvaluated()
+      if element.kind != .fragment,
+        element.props.background != nil || element.props.borderWidth > 0
+          || element.props.cornerRadius > 0 || element.props.clipped
+          || element.props.isGlassSurface || element.props.alphaMaskGradient != nil
+          || element.alphaMaskBuilder != nil || element.clipPathBuilder != nil
+          || element.roundedClipRadius != nil
+      {
+        var props = NodeProps()
+        props.background = color
+        props.layoutPriority = element.props.layoutPriority
+        props.zIndex = element.props.zIndex
+        element = Element(kind: .frame, props: props, children: [element])
+      } else {
+        element.props.background = color
+        element.markExternallyTransformedIfEvaluated()
+      }
     case .foregroundColor(let color):
       element.props.foreground = color
       element.markExternallyTransformedIfEvaluated()

@@ -282,6 +282,87 @@ final class RuntimeOwnershipAndFixesTests: XCTestCase {
     XCTAssertEqual(flattened[0].props.disabledOverride, true)
   }
 
+  func testFlattenChildrenPreservesFragmentBoxChromeAndStacksConflictingBackground() async throws {
+    let plainChild = Element(kind: .text)
+    var fragProps = NodeProps()
+    fragProps.background = Color(red: 0.1, green: 0.2, blue: 0.3, opacity: 1)
+    fragProps.borderWidth = 1
+    fragProps.borderColor = Color(red: 0.4, green: 0.5, blue: 0.6, opacity: 1)
+    fragProps.cornerRadius = 6
+    fragProps.clipped = true
+    let plainFragment = Element(kind: .fragment, props: fragProps, children: [plainChild])
+
+    let plainFlattened = flattenChildren(plainFragment)
+    XCTAssertEqual(plainFlattened.count, 1)
+    XCTAssertEqual(plainFlattened[0].props.background, fragProps.background)
+    XCTAssertEqual(plainFlattened[0].props.borderWidth, 1)
+    XCTAssertEqual(plainFlattened[0].props.borderColor, fragProps.borderColor)
+    XCTAssertEqual(plainFlattened[0].props.cornerRadius, 6)
+    XCTAssertTrue(plainFlattened[0].props.clipped)
+
+    // When the child already carries a background (e.g. a translucent hover wash),
+    // the fragment's outer background must wrap it instead of overwriting or dropping it.
+    var innerProps = NodeProps()
+    innerProps.background = Color(red: 1, green: 0, blue: 0, opacity: 0.1)
+    let paintedChild = Element(kind: .text, props: innerProps)
+    var outerProps = NodeProps()
+    outerProps.background = Color(red: 0.1, green: 0.1, blue: 0.1, opacity: 1)
+    let stackedFragment = Element(kind: .fragment, props: outerProps, children: [paintedChild])
+
+    let stackedFlattened = flattenChildren(stackedFragment)
+    XCTAssertEqual(stackedFlattened.count, 1)
+    XCTAssertEqual(stackedFlattened[0].kind, .frame)
+    XCTAssertEqual(stackedFlattened[0].props.background, outerProps.background)
+    XCTAssertEqual(stackedFlattened[0].children.count, 1)
+    XCTAssertEqual(stackedFlattened[0].children[0].props.background, innerProps.background)
+  }
+
+  func testConditionalViewBackgroundInsideVStackPreservesRowSurface() async throws {
+    let rowSurface = Color(red: 0.1, green: 0.1, blue: 0.1, opacity: 1)
+    let hoverWash = Color(red: 1, green: 0.5, blue: 0, opacity: 0.15)
+    struct ConditionalRow: View {
+      let interactive: Bool
+      let surface: Color
+      let wash: Color
+      var body: some View {
+        control.background(surface)
+      }
+      @ViewBuilder private var control: some View {
+        if interactive {
+          Text("Interactive").padding(8).background(wash)
+        } else {
+          Text("Static").padding(8).background {
+            if false { Color.clear }
+          }
+        }
+      }
+    }
+    struct Host: View {
+      let surface: Color
+      let wash: Color
+      var body: some View {
+        VStack(spacing: 1) {
+          ConditionalRow(interactive: false, surface: surface, wash: wash)
+          ConditionalRow(interactive: true, surface: surface, wash: wash)
+        }
+      }
+    }
+
+    let backend = FakeBackend()
+    let renderer = Renderer(
+      backend: backend,
+      root: AnyView(Host(surface: rowSurface, wash: hoverWash)),
+      size: Size(width: 400, height: 200)
+    )
+    renderer.mount()
+
+    let nodes = allNodes(renderer.tree!)
+    let surfaceNodes = nodes.filter { $0.props.background == rowSurface }
+    let washNodes = nodes.filter { $0.props.background == hoverWash }
+    XCTAssertEqual(surfaceNodes.count, 2, "Both conditional rows must retain their outer background inside VStack")
+    XCTAssertEqual(washNodes.count, 1, "Interactive row must keep its inner hover wash over the outer row surface")
+  }
+
   func testPresentingDataAlertEmitsAlertSemanticControl() async throws {
     struct Payload { let name: String }
     struct AlertHost: View {

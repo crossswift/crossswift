@@ -1265,6 +1265,91 @@ extension Element {
     from source: Element,
     inheritExplicitID: Bool
   ) {
+    let sourceHasBackground = source.props.background != nil
+    let sourceHasBorder = source.props.borderWidth > 0
+    let sourceHasClip =
+      source.props.clipped || source.props.cornerRadius > 0
+      || source.clipPathBuilder != nil || source.roundedClipRadius != nil
+    let sourceHasMask =
+      source.props.alphaMaskGradient != nil || source.alphaMaskBuilder != nil
+    let sourceHasGlass = source.props.isGlassSurface
+    let sourceHasBoxChrome =
+      sourceHasBackground || sourceHasBorder || sourceHasClip || sourceHasMask || sourceHasGlass
+
+    if sourceHasBoxChrome {
+      let selfHasAnyChrome =
+        props.background != nil || props.borderWidth > 0 || props.cornerRadius > 0
+        || props.clipped || props.isGlassSurface || props.alphaMaskGradient != nil
+        || alphaMaskBuilder != nil || clipPathBuilder != nil || roundedClipRadius != nil
+      let conflicts =
+        (sourceHasBackground && selfHasAnyChrome)
+        || (sourceHasBorder && (props.borderWidth > 0 || props.clipped))
+        || (sourceHasClip
+          && (props.clipped || props.cornerRadius > 0 || clipPathBuilder != nil
+            || roundedClipRadius != nil))
+        || (sourceHasMask && (props.alphaMaskGradient != nil || alphaMaskBuilder != nil))
+      if conflicts {
+        var wrapperProps = NodeProps()
+        wrapperProps.background = source.props.background
+        if sourceHasBorder {
+          wrapperProps.borderWidth = source.props.borderWidth
+          wrapperProps.borderColor = source.props.borderColor
+        }
+        wrapperProps.cornerRadius = source.props.cornerRadius
+        wrapperProps.clipped = source.props.clipped
+        wrapperProps.isGlassSurface = source.props.isGlassSurface
+        wrapperProps.alphaMaskGradient = source.props.alphaMaskGradient
+        wrapperProps.layoutPriority = props.layoutPriority
+        wrapperProps.zIndex = props.zIndex
+        var wrapper = Element(kind: .frame, props: wrapperProps, children: [self])
+        wrapper.clipPathBuilder = source.clipPathBuilder
+        wrapper.roundedClipRadius = source.roundedClipRadius
+        wrapper.alphaMaskBuilder = source.alphaMaskBuilder
+        self = wrapper
+      } else {
+        if let bg = source.props.background {
+          props.background = bg
+        }
+        if sourceHasBorder {
+          props.borderWidth = source.props.borderWidth
+          props.borderColor = source.props.borderColor
+        }
+        if source.props.cornerRadius > 0 {
+          props.cornerRadius = source.props.cornerRadius
+        }
+        if source.props.clipped {
+          props.clipped = true
+        }
+        if let builder = source.clipPathBuilder {
+          clipPathBuilder = builder
+        }
+        if let radius = source.roundedClipRadius {
+          roundedClipRadius = radius
+        }
+        if sourceHasGlass {
+          props.isGlassSurface = true
+        }
+        if let grad = source.props.alphaMaskGradient {
+          props.alphaMaskGradient = grad
+        }
+        if let builder = source.alphaMaskBuilder {
+          alphaMaskBuilder = builder
+        }
+      }
+    }
+    if source.props.blurRadius > 0 {
+      props.blurRadius = max(props.blurRadius, source.props.blurRadius)
+    }
+    if source.props.backdropBlurRadius > 0 {
+      props.backdropBlurRadius = max(props.backdropBlurRadius, source.props.backdropBlurRadius)
+    }
+    if source.props.brightness != 0 { props.brightness += source.props.brightness }
+    if source.props.contrast != 1 { props.contrast *= source.props.contrast }
+    if source.props.saturation != 1 { props.saturation *= source.props.saturation }
+    if source.props.compositingGroup { props.compositingGroup = true }
+    if !source.props.ignoredSafeAreaEdges.isEmpty {
+      props.ignoredSafeAreaEdges.formUnion(source.props.ignoredSafeAreaEdges)
+    }
     if props.lineLimit == nil, let limit = source.props.lineLimit {
       props.lineLimit = limit
     }
