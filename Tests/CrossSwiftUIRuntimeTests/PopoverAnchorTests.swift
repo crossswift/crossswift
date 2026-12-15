@@ -40,6 +40,44 @@ struct PopoverAnchorTests {
     #expect(abs(meta.contentSize.height - 200.0) < 1.0)
   }
 
+  @Test("A menu can cross the window edge and flip at the screen edge")
+  func menuUsesScreenBounds() throws {
+    final class WindowBackend: RenderBackend, PopupViewport {
+      var tapHandler: ((NodeID) -> Void)?
+      var popupBounds: Rect?
+      func perform(_ commands: [RenderCommand]) {}
+    }
+    struct Host: View {
+      @State var open = true
+      var body: some View {
+        Text("Trigger").frame(width: 80, height: 28)
+          ._menuPopover(isPresented: $open) {
+            Text("Menu").frame(width: 240, height: 200)
+          }
+      }
+    }
+
+    for nearBottom in [false, true] {
+      let backend = WindowBackend()
+      backend.popupBounds = Rect(x: -500, y: nearBottom ? -500 : -100, width: 670, height: 600)
+      let size = Size(width: 160, height: 80)
+      let renderer = Renderer(backend: backend, root: AnyView(Host()), size: size)
+      renderer.mount()
+      let tree = try #require(renderer.tree)
+      let anchor = try #require(tree.popupPresentations.first?.anchorRect)
+      let menu = try #require(tree.children.first { $0.popupPresentationRole == .content })
+      let backdrop = try #require(tree.children.first { $0.popupPresentationRole == .backdrop })
+      #expect(menu.frame.minX < 0)
+      #expect(menu.frame.maxX <= 166)
+      #expect(backdrop.frame == Rect(origin: .zero, size: size))
+      if nearBottom {
+        #expect(menu.frame.maxY == anchor.minY - 4)
+      } else {
+        #expect(menu.frame.minY == anchor.maxY + 4)
+      }
+    }
+  }
+
   @Test("Popups populate popupPresentations while modal sheets and alerts stay in-window")
   func popupVsModalSeparation() throws {
     struct SheetHost: View {

@@ -279,7 +279,13 @@ func makeMacOSPopoverPath(
   return p
 }
 
-func resolvePresentations(_ root: Element, in size: Size) -> Element {
+/// A backend that can draw above the window supplies its visible screen in client coordinates.
+package protocol PopupViewport {
+  var popupBounds: Rect? { get }
+}
+
+func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = nil) -> Element {
+  let windowBounds = Rect(origin: .zero, size: size)
   var panels: [Element] = []
   var popupMetas: [PopupPresentationMetadata] = []
   var blocksBackground = false
@@ -332,7 +338,10 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
     let arrowHeight = 10.0
     let arrowWidth = 22.0
     let anchorGap = 2.0
+    let bounds = isPopup ? popupBounds ?? windowBounds : windowBounds
     let margin = isPopover ? 8.0 : 4.0
+    let left = bounds.minX + margin, right = bounds.maxX - margin
+    let top = bounds.minY + margin, bottom = bounds.maxY - margin
 
     var resolvedEdge = node.presentationEdge ?? .top
     var x = anchor.minX
@@ -344,40 +353,40 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
       case .top:
         x = anchorMidX - width * 0.5
         y = anchor.maxY + gap
-        if y + height + margin > size.height && anchor.minY - gap - height >= margin {
+        if y + height > bottom && anchor.minY - gap - height >= top {
           resolvedEdge = .bottom
           y = anchor.minY - gap - height
         }
       case .bottom:
         x = anchorMidX - width * 0.5
         y = anchor.minY - gap - height
-        if y < margin && anchor.maxY + gap + height + margin <= size.height {
+        if y < top && anchor.maxY + gap + height <= bottom {
           resolvedEdge = .top
           y = anchor.maxY + gap
         }
       case .leading:
         x = anchor.maxX + gap
         y = anchorMidY - height * 0.5
-        if x + width + margin > size.width && anchor.minX - gap - width >= margin {
+        if x + width > right && anchor.minX - gap - width >= left {
           resolvedEdge = .trailing
           x = anchor.minX - gap - width
         }
       case .trailing:
         x = anchor.minX - gap - width
         y = anchorMidY - height * 0.5
-        if x < margin && anchor.maxX + gap + width + margin <= size.width {
+        if x < left && anchor.maxX + gap + width <= right {
           resolvedEdge = .leading
           x = anchor.maxX + gap
         }
       }
-      x = max(margin, min(x, size.width - width - margin))
-      y = max(margin, min(y, size.height - height - margin))
+      x = max(left, min(x, right - width))
+      y = max(top, min(y, bottom - height))
     } else {
       if let point = node.presentationPoint {
         let px = anchor.minX + point.x
         let py = anchor.minY + point.y
-        x = (px + width + margin > size.width && px - width >= margin) ? (px - width) : px
-        y = (py + height + margin > size.height && py - height >= margin) ? (py - height) : py
+        x = (px + width > right && px - width >= left) ? (px - width) : px
+        y = (py + height > bottom && py - height >= top) ? (py - height) : py
       } else if node.presentationCentered {
         x = (size.width - width) / 2
         y = (size.height - height) / 2
@@ -395,12 +404,12 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
             }
           }
           y = resolvedEdge == .bottom ? (anchor.minY - height - 4) : (anchor.maxY + 4)
-          if resolvedEdge == .top && y + height + margin > size.height
-            && anchor.minY - height - 4 >= margin
+          if resolvedEdge == .top && y + height > bottom
+            && anchor.minY - height - 4 >= top
           {
             y = anchor.minY - height - 4
-          } else if resolvedEdge == .bottom && y < margin
-            && anchor.maxY + 4 + height + margin <= size.height
+          } else if resolvedEdge == .bottom && y < top
+            && anchor.maxY + 4 + height <= bottom
           {
             y = anchor.maxY + 4
           }
@@ -417,7 +426,7 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
           } else {
             y = anchor.minY
           }
-          if x + width + margin > size.width && anchor.minX - width - 4 >= margin {
+          if x + width > right && anchor.minX - width - 4 >= left {
             x = anchor.minX - width - 4
           }
         case .trailing:
@@ -433,13 +442,13 @@ func resolvePresentations(_ root: Element, in size: Size) -> Element {
           } else {
             y = anchor.minY
           }
-          if x < margin && anchor.maxX + 4 + width + margin <= size.width {
+          if x < left && anchor.maxX + 4 + width <= right {
             x = anchor.maxX + 4
           }
         }
       }
-      x = max(margin, min(x, size.width - width - margin))
-      y = max(margin, min(y, size.height - height - margin))
+      x = max(left, min(x, right - width))
+      y = max(top, min(y, bottom - height))
     }
 
     translate(&panel, dx: x - panel.frame.minX, dy: y - panel.frame.minY)

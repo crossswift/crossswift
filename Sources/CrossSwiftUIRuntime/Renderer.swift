@@ -1376,7 +1376,8 @@ import Foundation
     lastTimings["layout"] = (Date.timeIntervalSinceReferenceDate - start) * 1000
     for (key, value) in layoutEngine.lastTimings { lastTimings["layout." + key] = value }
     start = Date.timeIntervalSinceReferenceDate
-    element = resolvePresentations(element, in: contentSize)
+    let popupBounds = element.hasPresentation ? (backend as? PopupViewport)?.popupBounds : nil
+    element = resolvePresentations(element, in: contentSize, popupBounds: popupBounds)
     assignKeys(&element)
     StateRegistry.shared.end(root: rootPath)
     _ = resolvePreferences(element)

@@ -23,7 +23,7 @@ struct DOMHotReloadState: Codable {
   let focus: DOMFocusSnapshot?
 }
 
-final class WebBackend: RenderBackend {
+final class WebBackend: RenderBackend, PopupViewport {
   var tapHandler: ((NodeID) -> Void)?
   var animationTickHandler: (() -> Bool)?
   var environment = EnvironmentValues()
@@ -47,6 +47,8 @@ final class WebBackend: RenderBackend {
   private var isDisconnected = false
   private var sweepPass: UInt64 = 0
   private var rootChildIDs: [NodeID] = []
+  private let supportsWindowPopups: Bool
+  private var popupNodes: [JSObject] = []
 
   struct Node {
     let dom: JSObject
@@ -103,12 +105,27 @@ final class WebBackend: RenderBackend {
     styleDeduplicator = CSSStyleDeduplicator(classPrefix: windowID.map { "cs-w\($0)-" } ?? "cs-")
     self.document = document
     self.host = host
+    supportsWindowPopups = windowID != nil && host.showPopover.function != nil
     let measureContext = document.createElement!("canvas").object!.getContext!("2d").object!
     self.leafMeasurer = WebLeafMeasurer(measureContext: measureContext)
   }
 
   var size: Size {
     Size(width: host.clientWidth.number ?? 0, height: host.clientHeight.number ?? 0)
+  }
+
+  // NativeAPI scales the client on narrow screens. Geometry and hit testing
+  // both use the same unscaled, window-local coordinates.
+  private var clientScale: Double { host.currentCSSZoom.number ?? 1 }
+
+  var popupBounds: Rect? {
+    guard supportsWindowPopups, let screen = document.documentElement.object else { return nil }
+    let rect = host.getBoundingClientRect!().object!
+    let scale = clientScale
+    return Rect(
+      x: -(rect.left.number ?? 0) / scale, y: -(rect.top.number ?? 0) / scale,
+      width: (screen.clientWidth.number ?? 0) / scale,
+      height: (screen.clientHeight.number ?? 0) / scale)
   }
 
   func measureText(_ text: String, _ font: Font) -> Size {
@@ -164,6 +181,29 @@ final class WebBackend: RenderBackend {
     let observer = JSObject.global.ResizeObserver.object!.new(resize)
     _ = observer.observe!(host)
     resizeObserver = observer
+
+    if supportsWindowPopups {
+      // The owning frame's backdrop cannot receive a press on another window
+      // or the surrounding page. Dismiss without swallowing that press.
+      listen("pointerdown", on: document, capture: true) { [weak self, weak renderer] event in
+        guard let self, !self.popupNodes.isEmpty, self.host.contains!(event.target).boolean != true
+        else { return }
+        renderer?.tree?.popupPresentations.first?.dismiss?()
+      }
+      listen("keydown", on: document, capture: true) { [weak self, weak renderer] event in
+        guard let self, !self.popupNodes.isEmpty, event.key.string == "Escape",
+          event.isComposing.boolean != true else { return }
+        renderer?.tree?.popupPresentations.last?.dismiss?()
+        _ = event.preventDefault!()
+        _ = event.stopPropagation!()
+      }
+      for type in ["resize", "scroll"] {
+        listen(type, on: JSObject.global) { [weak self, weak renderer] _ in
+          guard let self, !self.popupNodes.isEmpty else { return }
+          renderer?.tree?.popupPresentations.first?.dismiss?()
+        }
+      }
+    }
 
     listen("click", on: host) { [weak self] event in
       guard let self, let id = self.targetID(event, selector: "button[data-node]") else { return }
@@ -314,6 +354,7 @@ final class WebBackend: RenderBackend {
       _ = sheet.remove!()
       styleElement = nil
     }
+    popupNodes.removeAll()
     pressedButton = nil
     trackingPointer = nil
     composing = nil
@@ -465,9 +506,10 @@ final class WebBackend: RenderBackend {
 
   private func point(_ event: JSObject) -> CGPoint {
     let bounds = host.getBoundingClientRect!().object!
+    let scale = clientScale
     return CGPoint(
-      x: (event.clientX.number ?? 0) - (bounds.left.number ?? 0),
-      y: (event.clientY.number ?? 0) - (bounds.top.number ?? 0))
+      x: ((event.clientX.number ?? 0) - (bounds.left.number ?? 0)) / scale,
+      y: ((event.clientY.number ?? 0) - (bounds.top.number ?? 0)) / scale)
   }
 
   private func targetID(_ event: JSObject, selector: String = "[data-node]") -> NodeID? {
@@ -485,6 +527,8 @@ final class WebBackend: RenderBackend {
     _ = sheet.setAttribute!("data-crossswift-styles", "1")
     let baseCSS =
       ".cs-n{position:absolute;box-sizing:border-box;isolation:isolate;}"
+      + ".cs-n[popover]{position:fixed;inset:auto;margin:0;padding:0;border:0;"
+      + "background:transparent;color:inherit;overflow:visible;}"
       + ".cs-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;}"
       + ".cs-sf{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;}"
       + ".cs-img{display:block;width:100%;height:100%;}"
@@ -512,8 +556,34 @@ final class WebBackend: RenderBackend {
     }
   }
 
+  // Browser top-layer nodes retain their DOM parents, so event delegation,
+  // nested menus and scroll views keep the same owner outside its clip.
+  private func presentPopups(_ root: Element, in bounds: Rect?) {
+    guard bounds != nil || !popupNodes.isEmpty else { return }
+    var next: [JSObject] = []
+    if let bounds {
+      for child in root.children where child.popupPresentationRole == .content
+        || child.popupPresentationRole == .chrome
+      {
+        guard let node = nodes[child.id] else { continue }
+        node.style.translate = .string("\(-bounds.minX)px \(-bounds.minY)px")
+        if node.dom.matches!(":popover-open").boolean != true {
+          _ = node.dom.setAttribute!("popover", "manual")
+          _ = node.dom.showPopover!()
+        }
+        next.append(node.dom)
+      }
+    }
+    for dom in popupNodes where !next.contains(dom) {
+      _ = dom.removeAttribute!("popover")
+      dom.style.object?.translate = .string("")
+    }
+    popupNodes = next
+  }
+
   func didRender(_ root: Element) {
     guard !isDisconnected else { return }
+    let bounds = root.popupPresentations.isEmpty ? nil : popupBounds
     _ = ensureStyleSheet()
     var focus: JSObject?
     let expectedRoot = [root.id]
@@ -540,6 +610,7 @@ final class WebBackend: RenderBackend {
     }
 
     flushStyles()
+    presentPopups(root, in: bounds)
 
     if let focus, document.activeElement.object != focus {
       let options: JSObject = ["preventScroll": .boolean(true)]
