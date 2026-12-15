@@ -289,7 +289,7 @@ final class ExtendedControlsTests: XCTestCase {
     XCTAssertEqual(FocusedValues.active.testNote, "ActiveDocument")
   }
 
-  func testNamedWindowCanUseCustomTitleBar() {
+  func testNamedWindowCanUseCustomTitleBar() async {
     let scene = Window("Editor", id: "editor") { EmptyView() }
     let custom: any _WindowScene = scene.windowStyle(.hiddenTitleBar)
     XCTAssertTrue(custom._hidesTitleBar)
