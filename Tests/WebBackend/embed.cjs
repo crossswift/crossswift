@@ -19,9 +19,13 @@ async function test(product) {
         </script>
         <div id="mount" style="height:480px;width:720px"></div>
         <script type="module">
-          import { startApp } from '/product/crossswift.js'
-          window.mount = options => startApp({ embedded: true, root: document.querySelector('#mount'), ...options })
-          window.app = await window.mount({})
+          import { prepareApp, startApp } from '/product/crossswift.js'
+          const options = { embedded: true, root: document.querySelector('#mount') }
+          window.app = await startApp(options)
+          window.prepare = async () => {
+            const prepared = await prepareApp({ windowMode: 'desktop' })
+            window.mount = params => prepared.mount({ ...options, ...params })
+          }
         </script>`)
     }
     const mime = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.css': 'text/css', '.json': 'application/json' }
@@ -34,6 +38,8 @@ async function test(product) {
   try {
     const page = await browser.newPage()
     const errors = []
+    let requests = 0
+    page.on('request', req => { if (req.url().endsWith('.wasm')) requests++ })
     page.on('pageerror', error => errors.push(error.message))
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
     await page.goto(`http://127.0.0.1:${server.address().port}/`)
@@ -55,8 +61,9 @@ async function test(product) {
     assert.equal(await frames.count(), 0)
     assert.equal(await page.locator('[data-crossswift-styles]').count(), 0)
     await page.evaluate(async () => {
+      await window.prepare()
       window.app = await window.mount({
-        windowMode: 'desktop', initialWindow: 'inspector', onEmpty: () => { window.empty = true },
+        initialWindow: 'inspector', onEmpty: () => { window.empty = true },
       })
     })
     await frames.first().locator('.nativeapi-bar').waitFor()
@@ -66,6 +73,12 @@ async function test(product) {
     assert.equal(await page.title(), 'Host')
     await frames.first().locator('.nativeapi-close').click()
     await page.waitForFunction(() => window.empty)
+    await page.evaluate(() => window.app.unmount())
+    const previous = requests
+    await page.evaluate(async () => { window.app = await window.mount({}) })
+    await root.getByText('Open inspector', { exact: true }).first().waitFor()
+    assert.equal(await frames.count(), 1)
+    assert.equal(requests, previous)
     await page.evaluate(() => window.app.unmount())
     assert.deepEqual(errors, [])
     console.log('PASS: DOM mount, desktop mode, named window, resize and teardown')

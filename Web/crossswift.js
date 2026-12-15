@@ -23,6 +23,18 @@ export async function fetchManifest(version) {
   }
 }
 
+// Packages using .wasm.zst ship the fzstd ES module next to the WASI shim.
+// Feed blocks straight to compileStreaming instead of buffering the entire app.
+async function decodeZstd(body) {
+  const { Decompress } = await import("./app/fzstd.mjs");
+  let decoder;
+  return body.pipeThrough(new TransformStream({
+    start(controller) { decoder = new Decompress(block => controller.enqueue(block)); },
+    transform(chunk) { decoder.push(chunk); },
+    flush() { decoder.push(new Uint8Array(), true); },
+  }));
+}
+
 // Compile before replacing a live app so a bad rebuild leaves it running.
 async function compileModule(source, version, signal) {
   if (source instanceof WebAssembly.Module) return source;
@@ -30,11 +42,16 @@ async function compileModule(source, version, signal) {
   if (version != null) url.searchParams.set("t", version);
   let response = await fetch(url, { signal, cache: version == null ? "default" : "no-store" });
   if (!response.ok) throw new Error(`Failed to fetch ${url.pathname}: HTTP ${response.status}`);
-  // Static hosts may serve a .gz file as opaque bytes or decode it via Content-Encoding.
-  if (url.pathname.endsWith(".gz") && !response.headers.get("Content-Encoding")?.includes("gzip")) {
-    response = new Response(response.body.pipeThrough(new DecompressionStream("gzip")), {
-      headers: { "Content-Type": "application/wasm" },
-    });
+  // Static hosts may serve compressed files as opaque bytes or via Content-Encoding.
+  const encoding = response.headers.get("Content-Encoding");
+  let body = response.body;
+  if (url.pathname.endsWith(".gz") && !encoding?.includes("gzip")) {
+    body = body.pipeThrough(new DecompressionStream("gzip"));
+  } else if (url.pathname.endsWith(".zst") && !encoding?.includes("zstd")) {
+    body = await decodeZstd(body);
+  }
+  if (body !== response.body) {
+    response = new Response(body, { headers: { "Content-Type": "application/wasm" } });
   }
   if (WebAssembly.compileStreaming && response.headers.get("Content-Type") === "application/wasm") {
     return WebAssembly.compileStreaming(response);
@@ -58,42 +75,53 @@ async function loadWindowStyles() {
   });
 }
 
-let activeUnmount;
+async function loadWindowHost() {
+  const [{ createWindowHost }] = await Promise.all([
+    import("./app/window-host.js"),
+    loadWindowStyles(),
+  ]);
+  return createWindowHost;
+}
 
-/**
- * Start one Swift app in this document. Relative module paths resolve against
- * crossswift.js. The default window mode follows the compiled app's imports.
- */
-export async function startApp({
-  root = document.getElementById("swiftui-root"),
-  module,
-  windowMode = "auto",
-  version,
-  beforeMount,
-  signal,
-  embedded = false,
-  initialWindow,
-  onEmpty,
-} = {}) {
-  if (!(root instanceof HTMLElement)) throw new Error("CrossSwift requires a root element");
+// Only prepare reusable resources. Each mount gets a new WASI instance and window host.
+export async function prepareApp({ module, windowMode = "auto", version, signal } = {}) {
   signal?.throwIfAborted();
-  const { instantiate, MODULE_PATH } = await import("./app/instantiate.js");
-  const [compiled, manifest, { defaultBrowserSetup }] = await Promise.all([
-    compileModule(module ?? `./app/${MODULE_PATH}`, version, signal),
+  const loader = import("./app/instantiate.js");
+  const [compiled, manifest, { defaultBrowserSetup }, { instantiate }, hostFactory] = await Promise.all([
+    module != null
+      ? compileModule(module, version, signal)
+      : loader.then(({ MODULE_PATH }) => compileModule(`./app/${MODULE_PATH}`, version, signal)),
     fetchManifest(version),
     import("./app/platforms/browser.js"),
+    loader,
+    windowMode === "desktop" ? loadWindowHost() : null,
   ]);
   const desktop = WebAssembly.Module.imports(compiled).some(item => item.module === "nativeapi_window");
   if (windowMode !== "auto" && windowMode !== (desktop ? "desktop" : "single")) {
     throw new Error(`Window mode '${windowMode}' does not match this Wasm build`);
   }
+  const createWindowHost = desktop ? hostFactory ?? await loadWindowHost() : null;
+  signal?.throwIfAborted();
+  const resources = { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, windowMode };
+  return { mount: mountApp.bind(null, resources) };
+}
+
+let activeUnmount;
+
+export async function startApp(options = {}) {
+  const app = await prepareApp(options);
+  return app.mount(options);
+}
+
+async function mountApp(
+  { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, windowMode },
+  { root = document.getElementById("swiftui-root"), beforeMount, signal, embedded = false, initialWindow, onEmpty } = {},
+) {
+  if (!(root instanceof HTMLElement)) throw new Error("CrossSwift requires a root element");
+  signal?.throwIfAborted();
   const options = await defaultBrowserSetup({ module: compiled });
   let host;
-  if (desktop) {
-    const [{ createWindowHost }] = await Promise.all([
-      import("./app/window-host.js"),
-      loadWindowStyles(),
-    ]);
+  if (createWindowHost) {
     host = createWindowHost(root, { floating: windowMode === "desktop" });
     options.addToCoreImports = imports => { imports.nativeapi_window = host.imports; };
     // PackageToJS runs Swift main immediately after WASI initialization.

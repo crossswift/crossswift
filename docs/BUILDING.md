@@ -180,6 +180,17 @@ outside the windows reach the host page. Set `initialWindow` to the starting
 scene ID. Call `app.openWindow(id)` to show or activate a named scene. Use
 `onEmpty` to unmount the app when its last window closes.
 
+For repeated launches, import `prepareApp` from `crossswift.js` and retain the
+result of `await prepareApp({ module, windowMode, signal })`. Call
+`await prepared.mount({ root, embedded: true, initialWindow, signal })` on each
+launch and unmount the previous app first. This reuses the compiled module and
+manifest. Each mount creates new WASI state and windows. Prepare again after
+changing the build or resources.
+
+For a static `.wasm.zst` file, ship the `fzstd` ES module at `app/fzstd.mjs`
+along with its license. Serve the file as opaque bytes. The loader streams
+decoded blocks to the Wasm compiler. Gzip needs no extra decoder.
+
 Apply `.windowStyle(.hiddenTitleBar)` to a `Window` or `WindowGroup` to use
 your own toolbar. Drag its empty background to move the window, double-click
 to toggle maximization, or right-click for window actions. Buttons, links and
