@@ -538,7 +538,7 @@ public enum PackageDependencyAdapter {
     let localSources = resolveRelativePaths
       ? try swiftSourceStamp(in: sourceRoot, targets: inspection.targets)
       : ""
-    let stampText = patchedManifest + "\n// PRUNED-V15:\n" + stampSummary + "\n" + localSources
+    let stampText = patchedManifest + "\n// PRUNED-V16:\n" + stampSummary + "\n" + localSources
     let stampURL = outputDirectory.appendingPathComponent(".crossswift-adapt-stamp")
     let dstManifestURL = outputDirectory.appendingPathComponent("Package.swift")
     if let existingStamp = try? String(contentsOf: stampURL, encoding: .utf8),
@@ -620,6 +620,13 @@ public enum PackageDependencyAdapter {
             ?? ["Windows", "Linux"],
           guardDarwinCanImport: !useWasmBundleShim && target.hasCrossPlatformDarwinGuard,
           pruneEnumCases: keptEnumCases
+        )
+      }
+
+      if targetApplyDesktopRewrites {
+        try IncrementalFileWriter.writeIfChanged(
+          text: "#if os(Windows) || os(Linux)\n\(SwiftPMBackend.desktopBundleLookup)\n#endif\n",
+          to: dstTarget.appendingPathComponent("CrossSwiftBundleLookup.swift")
         )
       }
 

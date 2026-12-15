@@ -76,6 +76,65 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(resolved.inferredCrossSwiftModules.contains("CryptoKit"))
   }
 
+  func testDesktopTargetsStageBundleLookup() throws {
+    let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: tmp) }
+    let demo = repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo.xcodeproj")
+    let project = try XcodeProjectLoader().load(from: demo, configuration: .release)
+    for platform in [TargetPlatform.windows, .linux] {
+      try SwiftPMBackend().stageSources(
+        project: project, platform: platform, generatedAssetSymbolsURL: nil, buildRoot: tmp)
+      let file = tmp.appendingPathComponent("Sources/XcodeDemo/CrossSwiftTargetCompat.swift")
+      let text = try String(contentsOf: file, encoding: .utf8)
+      XCTAssertTrue(text.contains(SwiftPMBackend.desktopBundleLookup))
+    }
+  }
+
+  func testBundleLookupPreservesLocalizedValuesAndFallsBackPerKey() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: tmp) }
+    #if os(macOS)
+      let contents = tmp.appendingPathComponent("Probe.app/Contents")
+      let binary = contents.appendingPathComponent("MacOS/Probe")
+      let resources = contents.appendingPathComponent("Resources")
+      let plist = contents.appendingPathComponent("Info.plist")
+    #else
+      let resources = tmp.appendingPathComponent("Resources")
+      let plist = resources.appendingPathComponent("Info.plist")
+      #if os(Windows)
+        let binary = tmp.appendingPathComponent("Probe.exe")
+      #else
+        let binary = tmp.appendingPathComponent("Probe")
+      #endif
+    #endif
+    try fm.createDirectory(at: binary.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let locale = resources.appendingPathComponent("en.lproj")
+    try fm.createDirectory(at: locale, withIntermediateDirectories: true)
+    let info: [String: Any] = [
+      "CFBundleExecutable": binary.lastPathComponent, "CFBundleDevelopmentRegion": "en",
+      "CFBundleDisplayName": "Base", "CustomFlag": false, "BuildKey": "base-only",
+    ]
+    try PropertyListSerialization.data(fromPropertyList: info, format: .xml, options: 0).write(to: plist)
+    try #""CFBundleDisplayName" = "Localized";"#.write(
+      to: locale.appendingPathComponent("InfoPlist.strings"), atomically: true, encoding: .utf8)
+    let shim = tmp.appendingPathComponent("Compat.swift")
+    try SwiftPMBackend.desktopBundleLookup.write(to: shim, atomically: true, encoding: .utf8)
+    let main = tmp.appendingPathComponent("main.swift")
+    try """
+      import Foundation
+      let metadata = Bundle.main
+      precondition(Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String == "Localized")
+      precondition(metadata.object(forInfoDictionaryKey: "BuildKey") as? String == "base-only")
+      precondition(metadata.object(forInfoDictionaryKey: "CustomFlag") as? Bool == false)
+      precondition(metadata.object(forInfoDictionaryKey: "Missing") == nil)
+      """.write(to: main, atomically: true, encoding: .utf8)
+    let swiftc = try XCTUnwrap(ProcessRunner.findExecutable(named: ["swiftc"]))
+    try ProcessRunner.runChecked(
+      executable: swiftc, arguments: [shim.path, main.path, "-o", binary.path], workingDirectory: tmp)
+    try ProcessRunner.runChecked(executable: binary, arguments: [], workingDirectory: tmp)
+  }
+
   func testClassicPbxprojWithXCConfigRemotePackageAndDarwinGuardedSparkle() throws {
     let tmp = FileManager.default.temporaryDirectory
       .appendingPathComponent("crossswift-classic-\(UUID().uuidString)")
@@ -749,6 +808,8 @@ final class CrossXcodeBuildTests: XCTestCase {
         sourceRoot: source, outputDirectory: output, crossSwiftRoot: repositoryRoot,
         resolveRelativePaths: true)
       let staged = try String(contentsOf: output.appendingPathComponent("Sources/Kit/Platform.swift"))
+      let lookup = output.appendingPathComponent("Sources/Kit/CrossSwiftBundleLookup.swift")
+      XCTAssertTrue(try String(contentsOf: lookup, encoding: .utf8).contains(SwiftPMBackend.desktopBundleLookup))
       XCTAssertTrue(staged.contains("#if os(macOS)\n"))
       XCTAssertTrue(staged.contains("let version = \(revision)"))
     }
