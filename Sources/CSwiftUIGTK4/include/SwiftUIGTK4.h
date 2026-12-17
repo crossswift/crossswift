@@ -170,6 +170,10 @@ typedef struct SuiGTK4NodeProps {
   int32_t path_command_count;
   int32_t path_fill_rule;          /* 0=EvenOdd, 1=NonZero */
   int32_t non_sizing_layer;
+
+  /* Resolved fill intent from the Swift coalescer; hosts must not re-derive it. */
+  int32_t host_fill_width;
+  int32_t host_fill_height;
 } SuiGTK4NodeProps;
 
 typedef struct SuiGTK4Callbacks {

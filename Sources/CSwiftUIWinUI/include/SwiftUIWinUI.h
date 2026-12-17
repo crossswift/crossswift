@@ -256,6 +256,10 @@ typedef struct SuiWinUINodeProps {
   int32_t text_run_count;
   int32_t activates_on_press;
   int32_t has_double_tap_action;
+
+  /* Resolved fill intent from the Swift coalescer; hosts must not re-derive it. */
+  int32_t host_fill_width;
+  int32_t host_fill_height;
 } SuiWinUINodeProps;
 
 typedef struct SuiWinUICallbacks {

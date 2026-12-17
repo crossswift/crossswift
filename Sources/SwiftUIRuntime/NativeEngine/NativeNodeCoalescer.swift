@@ -312,9 +312,11 @@ enum NativeNodeCoalescer {
       context: ctx
     )
     normalizeRelativeOpacity(&root)
+    resolveHostFillIntent(&root)
     var overlays = ctx.hoistedOverlays
     for i in overlays.indices {
       normalizeRelativeOpacity(&overlays[i])
+      resolveHostFillIntent(&overlays[i])
     }
     return CoalesceResult(root: root, overlays: overlays)
   }
@@ -640,7 +642,8 @@ enum NativeNodeCoalescer {
       let h: Double = frameH ?? measuredH ?? fallbackH
       var built = builder(CGRect(x: originX, y: originY, width: w, height: h))
       built = normalize(built)
-      resolveEnvironment(&built, colorScheme: effectiveScheme)
+      resolveEnvironment(&built, colorScheme: effectiveScheme,
+                         inheritedHitTesting: element.props.hitTesting)
       if markHasPreferences(&built) {
         _ = resolvePreferences(built)
       }
@@ -2467,6 +2470,78 @@ enum NativeNodeCoalescer {
       if child.kind == .spacer && node.kind == .hStack { return true }
       if child.kind == .spacer { continue }
       if subtreeWantsFillWidth(child, depth: depth + 1) { return true }
+    }
+    return false
+  }
+
+  /// Resolves the fill intent every native host needs, once, over the coalesced tree.
+  ///
+  /// WinUI 3 and GTK 4 used to re-derive this recursively in their own node records
+  /// (`NodeWantsFillWidth`/`Height` in WinUIHost.cpp and GTK4Host.cpp), and the two
+  /// copies had already drifted (WinUI recursed into `.button`/`.grid` and honoured
+  /// `.fixedWidth` text; GTK 4 did neither). Computing it here keeps one definition
+  /// of the rule; hosts only apply `hostFillWidth` / `hostFillHeight`.
+  static func resolveHostFillIntent(
+    _ node: inout CoalescedNativeNode,
+    parentKind: NativeNodeKind? = nil,
+    depth: Int = 0
+  ) {
+    node.props.hostFillWidth = hostWantsFillWidth(node, parentKind: parentKind, depth: depth)
+    node.props.hostFillHeight = hostWantsFillHeight(node, parentKind: parentKind, depth: depth)
+    for i in node.children.indices {
+      resolveHostFillIntent(&node.children[i], parentKind: node.kind, depth: depth + 1)
+    }
+  }
+
+  private static func hostWantsFillWidth(
+    _ node: CoalescedNativeNode,
+    parentKind: NativeNodeKind?,
+    depth: Int
+  ) -> Bool {
+    // `fixedWidth` pins a single-line text to its content width in the host.
+    if node.props.width != nil || node.props.fixedWidth { return false }
+    if node.props.fillWidth || node.kind == .scrollView || node.kind == .virtualList {
+      return true
+    }
+    if node.kind == .spacer {
+      return parentKind == nil || parentKind == .hStack
+    }
+    guard depth < 16 else { return false }
+    switch node.kind {
+    case .hStack, .vStack, .zStack, .grid, .container, .button:
+      for child in node.children {
+        if child.props.nonSizingLayer { continue }
+        if child.kind == .spacer && (node.kind == .vStack || node.kind == .zStack) { continue }
+        if hostWantsFillWidth(child, parentKind: node.kind, depth: depth + 1) { return true }
+      }
+    default:
+      break
+    }
+    return false
+  }
+
+  private static func hostWantsFillHeight(
+    _ node: CoalescedNativeNode,
+    parentKind: NativeNodeKind?,
+    depth: Int
+  ) -> Bool {
+    if node.props.height != nil { return false }
+    if node.props.fillHeight || node.kind == .scrollView || node.kind == .virtualList {
+      return true
+    }
+    if node.kind == .spacer {
+      return parentKind == nil || parentKind == .vStack
+    }
+    guard depth < 16 else { return false }
+    switch node.kind {
+    case .hStack, .vStack, .zStack, .grid, .container, .button:
+      for child in node.children {
+        if child.props.nonSizingLayer { continue }
+        if child.kind == .spacer && (node.kind == .hStack || node.kind == .zStack) { continue }
+        if hostWantsFillHeight(child, parentKind: node.kind, depth: depth + 1) { return true }
+      }
+    default:
+      break
     }
     return false
   }

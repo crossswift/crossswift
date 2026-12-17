@@ -15,6 +15,75 @@ private final class NativeEngineTestItemModel {
 }
 
 final class NativeEngineTests: XCTestCase {
+  func testHostFillIntentIsResolvedOnceInSwiftForNativeHosts() {
+    MainActor.assumeIsolated {
+      struct ColumnProbeView: View {
+        var body: some View {
+          VStack(spacing: 4) {
+            Text("Title")
+            Spacer()
+          }
+        }
+      }
+
+      let columnBackend = FakeNativeBackend()
+      let columnRenderer = NativeRenderer(backend: columnBackend, root: AnyView(ColumnProbeView()))
+      columnRenderer.mount()
+
+      guard let columnID = columnBackend.rootID, let column = columnBackend.liveNodes[columnID] else {
+        return XCTFail("Expected a mounted root node")
+      }
+      XCTAssertEqual(column.kind, .vStack)
+      XCTAssertTrue(column.props.hostFillHeight, "a VStack holding a Spacer expands vertically")
+      XCTAssertFalse(column.props.hostFillWidth, "a Spacer in a VStack does not expand it horizontally")
+
+      struct RowProbeView: View {
+        var body: some View {
+          HStack(spacing: 4) {
+            Text("Lead")
+            Spacer()
+          }
+        }
+      }
+
+      let rowBackend = FakeNativeBackend()
+      let rowRenderer = NativeRenderer(backend: rowBackend, root: AnyView(RowProbeView()))
+      rowRenderer.mount()
+
+      guard let rowID = rowBackend.rootID, let row = rowBackend.liveNodes[rowID] else {
+        return XCTFail("Expected a mounted root node")
+      }
+      XCTAssertEqual(row.kind, .hStack)
+      XCTAssertTrue(row.props.hostFillWidth, "fill propagates from the Spacer child to the HStack")
+      XCTAssertFalse(row.props.hostFillHeight, "a Spacer in an HStack does not expand it vertically")
+    }
+  }
+
+  func testHostFillIntentHonoursExplicitFrameSize() {
+    MainActor.assumeIsolated {
+      struct PinnedView: View {
+        var body: some View {
+          VStack(spacing: 0) {
+            Text("Title")
+            Spacer()
+          }
+          .frame(width: 240)
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(backend: backend, root: AnyView(PinnedView()))
+      renderer.mount()
+
+      guard let rootID = backend.rootID, let root = backend.liveNodes[rootID] else {
+        return XCTFail("Expected a mounted root node")
+      }
+      XCTAssertEqual(root.props.width, 240, "the coalescer should fold the explicit width into the stack")
+      XCTAssertFalse(root.props.hostFillWidth, "explicit width pins horizontal fill off")
+      XCTAssertTrue(root.props.hostFillHeight, "the Spacer still expands the stack vertically")
+    }
+  }
+
   func testModifierCoalescingFoldsSingleChildWrappers() {
     MainActor.assumeIsolated {
     var tapped = false

@@ -440,6 +440,8 @@ struct NodeRecord {
   std::string last_image_path;
   bool fill_width = false;
   bool fill_height = false;
+  bool host_fill_w = false;
+  bool host_fill_h = false;
   bool has_explicit_width = false;
   bool has_explicit_height = false;
   double requested_height = -1.0;
@@ -609,78 +611,15 @@ bool IsLayoutContainerKind(uint8_t kind) {
          kind == SUI_WINUI_NODE_SCROLL_VIEW || kind == SUI_WINUI_NODE_CONTAINER;
 }
 
-bool NodeWantsFillWidth(SuiWinUIHost *host, const NodeRecord *n_const, int depth = 0) {
-  if (!n_const) return false;
-  auto *n = const_cast<NodeRecord *>(n_const);
-  if (n->fill_w_gen == host->fill_w_gen) {
-    return n->cached_fill_w;
-  }
-  bool result = false;
-  if (!n->has_explicit_width && !n->text_fixed_width) {
-    if (n->fill_width ||
-        n->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
-        n->kind == SUI_WINUI_NODE_VIRTUAL_LIST) {
-      result = true;
-    } else if (n->kind == SUI_WINUI_NODE_SPACER) {
-      auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
-      result = !p || p->kind == SUI_WINUI_NODE_HSTACK;
-    } else if (depth < 16 && (n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_VSTACK ||
-                              n->kind == SUI_WINUI_NODE_ZSTACK || n->kind == SUI_WINUI_NODE_GRID ||
-                              n->kind == SUI_WINUI_NODE_CONTAINER || n->kind == SUI_WINUI_NODE_BUTTON)) {
-      for (uint32_t cid : n->children) {
-        auto *c = host->FindNode(cid);
-        if (!c || c->non_sizing_layer) continue;
-        if (c->kind == SUI_WINUI_NODE_SPACER &&
-            (n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_ZSTACK)) continue;
-        if (NodeWantsFillWidth(host, c, depth + 1)) {
-          result = true;
-          break;
-        }
-      }
-    }
-  }
-  if (depth < 16) {
-    n->fill_w_gen = host->fill_w_gen;
-    n->cached_fill_w = result;
-  }
-  return result;
+// The fill intent is resolved once in Swift (`NativeNodeCoalescer.resolveHostFillIntent`)
+// and arrives as `host_fill_width` / `host_fill_height` on the node props. The host
+// only reads those flags; it no longer walks children to re-derive them.
+bool NodeWantsFillWidth(SuiWinUIHost *, const NodeRecord *n_const, int = 0) {
+  return n_const && n_const->host_fill_w;
 }
 
-bool NodeWantsFillHeight(SuiWinUIHost *host, const NodeRecord *n_const, int depth = 0) {
-  if (!n_const) return false;
-  auto *n = const_cast<NodeRecord *>(n_const);
-  if (n->fill_h_gen == host->fill_h_gen) {
-    return n->cached_fill_h;
-  }
-  bool result = false;
-  if (!n->has_explicit_height) {
-    if (n->fill_height ||
-        n->kind == SUI_WINUI_NODE_SCROLL_VIEW ||
-        n->kind == SUI_WINUI_NODE_VIRTUAL_LIST) {
-      result = true;
-    } else if (n->kind == SUI_WINUI_NODE_SPACER) {
-      auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
-      result = !p || p->kind == SUI_WINUI_NODE_VSTACK;
-    } else if (depth < 16 && (n->kind == SUI_WINUI_NODE_VSTACK || n->kind == SUI_WINUI_NODE_HSTACK ||
-                              n->kind == SUI_WINUI_NODE_ZSTACK || n->kind == SUI_WINUI_NODE_GRID ||
-                              n->kind == SUI_WINUI_NODE_CONTAINER || n->kind == SUI_WINUI_NODE_BUTTON)) {
-      for (uint32_t cid : n->children) {
-        auto *c = host->FindNode(cid);
-        if (!c || c->non_sizing_layer) continue;
-        if (c->kind == SUI_WINUI_NODE_SPACER &&
-            (n->kind == SUI_WINUI_NODE_HSTACK || n->kind == SUI_WINUI_NODE_ZSTACK)) continue;
-        if (NodeWantsFillHeight(host, c, depth + 1)) {
-          result = true;
-          break;
-        }
-      }
-    }
-  }
-  if (depth < 16) {
-    n->fill_h_gen = host->fill_h_gen;
-    n->cached_fill_h = result;
-  }
-  return result;
+bool NodeWantsFillHeight(SuiWinUIHost *, const NodeRecord *n_const, int = 0) {
+  return n_const && n_const->host_fill_h;
 }
 
 void UpdateVStackMaxWidthClamps(SuiWinUIHost *host, NodeRecord *parent, double grid_w) {
@@ -5825,6 +5764,8 @@ WINUI_EXPORT void winui_impl_node_apply_props(
       node->has_explicit_height = has_h;
       node->fill_width = (props->fill_width != 0);
       node->fill_height = (props->fill_height != 0);
+      node->host_fill_w = (props->host_fill_width != 0);
+      node->host_fill_h = (props->host_fill_height != 0);
       node->text_fixed_width = (props->fixed_width != 0);
       if (node->kind == SUI_WINUI_NODE_TEXT_FIELD) {
         node->tf_has_explicit_min_height = (has_h || node->requested_min_height > 0.0);

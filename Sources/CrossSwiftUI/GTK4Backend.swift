@@ -506,6 +506,8 @@
                           raw.max_height = props.maxHeight ?? -1
                           raw.fill_width = props.fillWidth ? 1 : 0
                           raw.fill_height = props.fillHeight ? 1 : 0
+                          raw.host_fill_width = props.hostFillWidth ? 1 : 0
+                          raw.host_fill_height = props.hostFillHeight ? 1 : 0
 
                           raw.spacing = props.spacing
                           raw.horizontal_alignment = mapHAlign(props.horizontalAlignment)

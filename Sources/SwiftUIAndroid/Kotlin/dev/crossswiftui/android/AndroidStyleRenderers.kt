@@ -18,7 +18,6 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -76,6 +75,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -97,9 +97,12 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
@@ -204,7 +207,7 @@ internal fun RenderDualStyleSwitch(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val interactionSource = remember { MutableInteractionSource() }
             val pressed by interactionSource.collectIsPressedAsState()
             val activeColor = tint ?: Ios27Palette.SystemGreen
@@ -287,6 +290,42 @@ internal fun RenderDualStyleSlider(
     onValueChange: (Double, Boolean) -> Unit,
 ) {
     val span = (maxValue - minValue).coerceAtLeast(1e-6)
+    if (!enabled) {
+        // Disabled sliders must not keep a pointer-input node: hidden overlays
+        // (`.allowsHitTesting(false)`) were still swallowing taps on controls
+        // beneath them. Render the disabled track without any gestures.
+        val fraction = ((value - minValue) / span).coerceIn(0.0, 1.0).toFloat()
+        val dark = LocalCrossSwiftDark.current
+        val trackColor = if (uiStyle == AndroidUIStyle.IOS) {
+            if (dark) Color(0x40FFFFFF) else Color(0x22787880)
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)
+        }
+        val thumbColor = if (uiStyle == AndroidUIStyle.IOS) {
+            Ios27Palette.DisabledGray.copy(alpha = 0.45f)
+        } else {
+            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+        }
+        Canvas(modifier = modifier.fillMaxSize()) {
+            val centerY = size.height / 2f
+            val inset = 18.dp.toPx()
+            val startX = inset.coerceAtMost(size.width / 2f)
+            val endX = (size.width - inset).coerceAtLeast(startX)
+            drawLine(
+                color = trackColor,
+                start = Offset(startX, centerY),
+                end = Offset(endX, centerY),
+                strokeWidth = 4.dp.toPx(),
+                cap = StrokeCap.Round,
+            )
+            drawCircle(
+                color = thumbColor,
+                radius = 9.dp.toPx(),
+                center = Offset(startX + (endX - startX) * fraction, centerY),
+            )
+        }
+        return
+    }
     var localValue by remember(value) { mutableFloatStateOf(value.toFloat()) }
     var isDragging by remember { mutableStateOf(false) }
     val displayValue = if (isDragging) localValue else value.toFloat()
@@ -345,7 +384,7 @@ internal fun RenderDualStyleSlider(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val activeColor = if (enabled) (tint ?: Ios27Palette.SystemBlue) else Ios27Palette.DisabledGray.copy(alpha = 0.45f)
             val inactiveColor = if (dark) Color(0x40FFFFFF) else Color(0x22787880)
             var trackWidthPx by remember { mutableFloatStateOf(1f) }
@@ -356,8 +395,11 @@ internal fun RenderDualStyleSlider(
                 label = "ios27SliderThumbScale",
             )
 
+            val thumbHalfWidth = with(LocalDensity.current) { 18.dp.toPx() * thumbExpand }
+
             fun valueAtX(x: Float): Double {
-                val f = (x / trackWidthPx).coerceIn(0f, 1f)
+                val endX = (trackWidthPx - thumbHalfWidth).coerceAtLeast(thumbHalfWidth + 1f)
+                val f = ((x - thumbHalfWidth) / (endX - thumbHalfWidth)).coerceIn(0f, 1f)
                 var raw = minValue + f * span
                 if (stepValue > 0.0) {
                     raw = minValue + ((raw - minValue) / stepValue).roundToInt() * stepValue
@@ -499,7 +541,7 @@ internal fun RenderDualStyleSegmentedControl(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val trackBg = if (dark) Ios27Palette.FillTertiaryDark else Ios27Palette.FillTertiaryLight
             val thumbBg = if (dark) Color(0xFF636366) else Color.White
             val textColor = if (dark) Color.White else Color.Black
@@ -596,7 +638,7 @@ internal fun RenderDualStyleStepper(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val bg = if (dark) Ios27Palette.FillTertiaryDark else Ios27Palette.FillTertiaryLight
             val fg = (if (dark) Color.White else Color.Black).copy(alpha = if (enabled) 1f else 0.35f)
             val div = if (dark) Color(0x33FFFFFF) else Color(0x22000000)
@@ -713,7 +755,7 @@ internal fun RenderDualStyleButton(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val interactionSource = remember { MutableInteractionSource() }
             val pressed by interactionSource.collectIsPressedAsState()
             val pressScale by animateFloatAsState(
@@ -809,8 +851,12 @@ internal fun RenderDualStyleTextField(
 ) {
     val visualTransformation = if (secure && !multiline) PasswordVisualTransformation() else VisualTransformation.None
     val keyboardOptions = if (multiline) KeyboardOptions.Default else KeyboardOptions(imeAction = ImeAction.Done)
-    val keyboardActions = if (!multiline && onSubmit != null) {
-        KeyboardActions(onDone = { onSubmit() })
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val keyboardActions = if (!multiline) {
+        KeyboardActions(onDone = {
+            keyboardController?.hide()
+            onSubmit?.invoke()
+        })
     } else {
         KeyboardActions.Default
     }
@@ -896,8 +942,8 @@ internal fun RenderDualStyleTextField(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                BasicTextField(
-                    value = text,
+                CrossSwiftTextInput(
+                    text = text,
                     onValueChange = onValueChange,
                     enabled = enabled,
                     singleLine = !multiline,
@@ -911,6 +957,43 @@ internal fun RenderDualStyleTextField(
             }
         }
     }
+}
+
+// Keep Compose's selection and IME composing range locally between updates.
+// The native SwiftUI binding can echo each keystroke on a later frame; feeding
+// that String straight back into BasicTextField used to reset cursor/composition.
+@Composable
+private fun CrossSwiftTextInput(
+    text: String,
+    onValueChange: (String) -> Unit,
+    enabled: Boolean,
+    singleLine: Boolean,
+    textStyle: TextStyle,
+    cursorBrush: Brush,
+    visualTransformation: VisualTransformation,
+    keyboardOptions: KeyboardOptions,
+    keyboardActions: KeyboardActions,
+    modifier: Modifier,
+) {
+    var value by remember { mutableStateOf(TextFieldValue(text)) }
+    LaunchedEffect(text) {
+        if (value.text != text) value = TextFieldValue(text)
+    }
+    BasicTextField(
+        value = value,
+        onValueChange = { next ->
+            value = next
+            onValueChange(next.text)
+        },
+        enabled = enabled,
+        singleLine = singleLine,
+        textStyle = textStyle,
+        cursorBrush = cursorBrush,
+        visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
+        modifier = modifier,
+    )
 }
 
 // MARK: - Material-style outlined TextField at the shared 40pt height
@@ -949,8 +1032,8 @@ private fun RenderMaterialOutlinedTextField(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        BasicTextField(
-            value = text,
+        CrossSwiftTextInput(
+            text = text,
             onValueChange = onValueChange,
             enabled = enabled,
             singleLine = !multiline,
@@ -1008,8 +1091,8 @@ private fun RenderPlainTextField(
                 overflow = TextOverflow.Ellipsis,
             )
         }
-        BasicTextField(
-            value = text,
+        CrossSwiftTextInput(
+            text = text,
             onValueChange = onValueChange,
             enabled = enabled,
             singleLine = !multiline,
@@ -1046,7 +1129,7 @@ internal fun RenderDualStyleLinearProgress(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val active = tint ?: Ios27Palette.SystemBlue
             val track = if (dark) Color(0x33FFFFFF) else Color(0x1F767680)
             Canvas(modifier = modifier.fillMaxSize()) {
@@ -1086,7 +1169,7 @@ internal fun RenderDualStyleCircularProgress(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val baseColor = tint ?: if (dark) Color(0xFFEBEBF5) else Color(0xFF3C3C43)
             val transition = rememberInfiniteTransition(label = "iosSpinner")
             val phase by transition.animateFloat(
@@ -1179,7 +1262,7 @@ internal fun RenderDualStyleNavigationBar(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val fg = if (dark) Color.White else Color.Black
             val interactionSource = remember { MutableInteractionSource() }
             val pressed by interactionSource.collectIsPressedAsState()
@@ -1305,7 +1388,7 @@ internal fun RenderDualStyleTabBar(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val pillBg = if (dark) Color(0x30FFFFFF) else Color(0x18007AFF)
             val inactiveFg = if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
 
@@ -1418,7 +1501,7 @@ internal fun RenderDualStyleAlert(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val surface = if (dark) Ios27Palette.AlertSurfaceDark else Ios27Palette.AlertSurfaceLight
             val btnFill = if (dark) Ios27Palette.AlertButtonDark else Ios27Palette.AlertButtonLight
             val titleColor = if (dark) Color.White else Color.Black
@@ -1620,7 +1703,7 @@ internal fun RenderDualStyleDivider(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val color = if (dark) Color(0x28FFFFFF) else Color(0x1E3C3C43)
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 HorizontalDivider(thickness = 0.5.dp, color = color)
@@ -1665,7 +1748,7 @@ internal fun RenderDualStyleCheckbox(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = isSystemInDarkTheme()
+            val dark = LocalCrossSwiftDark.current
             val accent = tint ?: Ios27Palette.SystemBlue
             val borderCol = if (dark) Color(0x66EBEBF5) else Color(0x4D3C3C43)
             Box(
@@ -1735,7 +1818,7 @@ internal fun RenderDualStyleMenu(
             }
 
             AndroidUIStyle.IOS -> {
-                val dark = isSystemInDarkTheme()
+                val dark = LocalCrossSwiftDark.current
                 val accent = tint ?: Ios27Palette.SystemBlue
                 val bg = if (dark) Ios27Palette.FillTertiaryDark else Ios27Palette.FillTertiaryLight
                 Box(
@@ -1791,7 +1874,7 @@ internal fun RenderDualStyleSheet(
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val dark = isSystemInDarkTheme()
+    val dark = LocalCrossSwiftDark.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shape = when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> MaterialTheme.shapes.extraLarge

@@ -1356,7 +1356,8 @@ func resolveEnvironment(
   inheritedVisible: Bool = true,
   inheritedLineLimit: Int? = nil,
   inheritedLineSpacing: Double = 0,
-  previous: Element? = nil
+  previous: Element? = nil,
+  inheritedHitTesting: Bool = true
 ) {
   let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
   let baseInheritedForeground: Color?
@@ -1400,6 +1401,9 @@ func resolveEnvironment(
   }
   element.props.enabled = !disabled
   element.props.visible = element.props.visible && inheritedVisible
+  // A container's `.allowsHitTesting(false)` disables the whole subtree, not
+  // just the container node; native hosts emit clickable areas per element.
+  element.props.hitTesting = element.props.hitTesting && inheritedHitTesting
   element.props.opacity *= inheritedOpacity
   element.props.blurRadius = max(element.props.blurRadius, inheritedBlurRadius)
   element.props.lineLimit = element.props.lineLimit ?? inheritedLineLimit
@@ -1465,7 +1469,8 @@ func resolveEnvironment(
       inheritedVisible: element.props.visible,
       inheritedLineLimit: element.props.lineLimit,
       inheritedLineSpacing: element.props.lineSpacing,
-      previous: counterpart
+      previous: counterpart,
+      inheritedHitTesting: element.props.hitTesting
     )
     if element.children[index].hasPresentation {
       hasPresentation = true

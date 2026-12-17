@@ -416,18 +416,36 @@ open class NSImage: NSObject, @unchecked Sendable {
     case tile = 1
   }
 
+  private static let hookLock = NSLock()
+  nonisolated(unsafe) private static var _symbolLookupHandler: (@Sendable (String) -> Bool)?
+  nonisolated(unsafe) private static var _offscreenRenderer: (@Sendable (NSSize, Bool, [_OffscreenDrawOp]) -> Data?)?
+  nonisolated(unsafe) private static var _vectorRasterizer: (@Sendable (String, NSSize) -> Data?)?
+  nonisolated(unsafe) private static var _resourceSearchPaths: [String] = []
+
   /// Registered by CrossSwiftUI's SF Symbol SVG catalog so `NSImage(systemSymbolName:)`
   /// returns non-nil for every known symbol and carries its symbol name for rendering.
-  nonisolated(unsafe) public static var symbolLookupHandler: (@Sendable (String) -> Bool)?
+  public static var symbolLookupHandler: (@Sendable (String) -> Bool)? {
+    get { hookLock.lock(); defer { hookLock.unlock() }; return _symbolLookupHandler }
+    set { hookLock.lock(); _symbolLookupHandler = newValue; hookLock.unlock() }
+  }
 
   /// Registered by CrossSwiftUI to rasterize `NSImage(size:flipped:drawingHandler:)` to PNG.
-  nonisolated(unsafe) public static var offscreenRenderer: (@Sendable (NSSize, Bool, [_OffscreenDrawOp]) -> Data?)?
+  public static var offscreenRenderer: (@Sendable (NSSize, Bool, [_OffscreenDrawOp]) -> Data?)? {
+    get { hookLock.lock(); defer { hookLock.unlock() }; return _offscreenRenderer }
+    set { hookLock.lock(); _offscreenRenderer = newValue; hookLock.unlock() }
+  }
 
   /// Registered by CrossSwiftUI to rasterize `.svg`, `.pdf`, and `sf://` vector assets to PNG.
-  nonisolated(unsafe) public static var vectorRasterizer: (@Sendable (String, NSSize) -> Data?)?
+  public static var vectorRasterizer: (@Sendable (String, NSSize) -> Data?)? {
+    get { hookLock.lock(); defer { hookLock.unlock() }; return _vectorRasterizer }
+    set { hookLock.lock(); _vectorRasterizer = newValue; hookLock.unlock() }
+  }
 
   /// Optional resource directory paths searched by `NSImage(named:)` for `.imageset` / PNG / SVG files.
-  nonisolated(unsafe) public static var resourceSearchPaths: [String] = []
+  public static var resourceSearchPaths: [String] {
+    get { hookLock.lock(); defer { hookLock.unlock() }; return _resourceSearchPaths }
+    set { hookLock.lock(); _resourceSearchPaths = newValue; hookLock.unlock() }
+  }
 
   public var size: NSSize
   public var isTemplate: Bool = false

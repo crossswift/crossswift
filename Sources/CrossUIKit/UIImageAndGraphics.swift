@@ -176,11 +176,21 @@ open class UIImage: NSObject, NSCopying, @unchecked Sendable {
     }
   }
 
+  private static let hookLock = NSLock()
+  nonisolated(unsafe) private static var _symbolLookupHandler: (@Sendable (String) -> Bool)?
+  nonisolated(unsafe) private static var _offscreenRenderer: (@Sendable (CGSize, Bool, [_OffscreenDrawOp]) -> Data?)?
+
   /// Registered by CrossSwiftUI so `UIImage(systemName:)` checks `SFSymbolCatalog`.
-  nonisolated(unsafe) public static var symbolLookupHandler: (@Sendable (String) -> Bool)?
+  public static var symbolLookupHandler: (@Sendable (String) -> Bool)? {
+    get { hookLock.lock(); defer { hookLock.unlock() }; return _symbolLookupHandler }
+    set { hookLock.lock(); _symbolLookupHandler = newValue; hookLock.unlock() }
+  }
 
   /// Registered by CrossSwiftUI to rasterize `UIGraphicsImageRenderer` ops to PNG.
-  nonisolated(unsafe) public static var offscreenRenderer: (@Sendable (CGSize, Bool, [_OffscreenDrawOp]) -> Data?)?
+  public static var offscreenRenderer: (@Sendable (CGSize, Bool, [_OffscreenDrawOp]) -> Data?)? {
+    get { hookLock.lock(); defer { hookLock.unlock() }; return _offscreenRenderer }
+    set { hookLock.lock(); _offscreenRenderer = newValue; hookLock.unlock() }
+  }
 
   public private(set) var size: CGSize
   public private(set) var scale: CGFloat

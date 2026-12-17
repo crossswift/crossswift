@@ -169,6 +169,12 @@ public struct NativeNodeProps: Equatable {
   public var maxHeight: Double? = nil
   public var fillWidth: Bool = false
   public var fillHeight: Bool = false
+  /// Resolved fill intent for the native host toolkit, computed once by
+  /// `NativeNodeCoalescer.resolveHostFillIntent` over the coalesced tree.
+  /// WinUI 3 and GTK 4 apply these flags directly; they must not re-derive
+  /// child-to-parent fill propagation from their own node records.
+  public var hostFillWidth: Bool = false
+  public var hostFillHeight: Bool = false
   public var spacing: Double = 0
   public var columnSpacing: Double = 0
   public var horizontalAlignment: HorizontalAlignment = .center
@@ -290,6 +296,7 @@ public struct NativeNodeProps: Equatable {
       || minWidth != other.minWidth || minHeight != other.minHeight
       || maxWidth != other.maxWidth || maxHeight != other.maxHeight
       || fillWidth != other.fillWidth || fillHeight != other.fillHeight
+      || hostFillWidth != other.hostFillWidth || hostFillHeight != other.hostFillHeight
       || fixedWidth != other.fixedWidth
     {
       mask.insert(.size)

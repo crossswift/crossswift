@@ -1170,7 +1170,8 @@ public struct LayoutEngine {
       let previous = cache.placements[e.layoutID],
       previous.offered == offered,
       previous.scrollViewport == pass?.activeScrollViewport,
-      previous.element.layoutContext == GeometryContext.current
+      previous.element.layoutContext == GeometryContext.current,
+      sameTreeShape(e, previous.element)
     {
       applyFrames(&e, from: previous.element)
       if pass?.boundarySubtreeIDs.contains(e.layoutID) == true {
@@ -1336,7 +1337,7 @@ public struct LayoutEngine {
             &child, inheritedForeground: e.props.foreground, inheritedDisabled: !e.props.enabled,
             inheritedOpacity: e.props.opacity, inheritedVisible: e.props.visible,
             inheritedLineLimit: e.props.lineLimit, inheritedLineSpacing: e.props.lineSpacing,
-            previous: priorMountedChild)
+            previous: priorMountedChild, inheritedHitTesting: e.props.hitTesting)
           if let pass, let animator = pass.animator {
             animator.applyGeometryChild(
               &child,
@@ -1732,6 +1733,19 @@ public struct LayoutEngine {
       }
       cursor += main + e.props.spacing
     }
+  }
+  /// Cached frames are copied child-for-child, so a cached placement is only
+  /// reusable while the subtree still has the same shape. Conditional content
+  /// (a selected-state stroke, a badge appearing) changes the child count; the
+  /// caller must lay that subtree out fresh instead of indexing stale children.
+  private func sameTreeShape(_ element: Element, _ previous: Element) -> Bool {
+    guard element.kind == previous.kind, element.children.count == previous.children.count else {
+      return false
+    }
+    for i in element.children.indices {
+      if !sameTreeShape(element.children[i], previous.children[i]) { return false }
+    }
+    return true
   }
   private func applyFrames(_ element: inout Element, from previous: Element) {
     if element.layoutID != 0, pass?.dirtyBoundaries.contains(element.layoutID) == true {

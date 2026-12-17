@@ -365,6 +365,7 @@ final class NativeTreeSession {
       context: rowCtx
     )
     NativeNodeCoalescer.normalizeRelativeOpacity(&coalesced)
+    NativeNodeCoalescer.resolveHostFillIntent(&coalesced)
     stats.coalesceMs += (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
     let recStart = Date.timeIntervalSinceReferenceDate

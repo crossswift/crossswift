@@ -326,6 +326,8 @@ struct NodeRecord {
 
   bool fill_width = false;
   bool fill_height = false;
+  bool host_fill_w = false;
+  bool host_fill_h = false;
   bool has_explicit_width = false;
   bool has_explicit_height = false;
   double explicit_width = -1.0;
@@ -514,60 +516,14 @@ void Gtk4HostImpl::FlushCss() {
 
 /* ---------------- Layout propagation (mirrors WinUIHost semantics) ---------------- */
 
-bool NodeWantsFillWidth(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
-  if (!n || n->has_explicit_width) return false;
-  if (n->fill_width ||
-      n->kind == SUI_GTK4_NODE_SCROLL_VIEW ||
-      n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
-    return true;
-  }
-  if (n->kind == SUI_GTK4_NODE_SPACER) {
-    auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
-    return !p || p->kind == SUI_GTK4_NODE_HSTACK;
-  }
-  if (depth < 16 && (n->kind == SUI_GTK4_NODE_HSTACK || n->kind == SUI_GTK4_NODE_VSTACK ||
-                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER)) {
-    for (uint32_t cid : n->children) {
-      auto *c = host->FindNode(cid);
-      if (c && n->kind == SUI_GTK4_NODE_ZSTACK && c->non_sizing_layer) {
-        continue;
-      }
-      if (c && c->kind == SUI_GTK4_NODE_SPACER &&
-          (n->kind == SUI_GTK4_NODE_VSTACK || n->kind == SUI_GTK4_NODE_ZSTACK)) {
-        continue;
-      }
-      if (NodeWantsFillWidth(host, c, depth + 1)) return true;
-    }
-  }
-  return false;
+/* The fill intent is resolved once in Swift (`NativeNodeCoalescer.resolveHostFillIntent`)
+ * and arrives as `host_fill_width` / `host_fill_height`; the host only reads the flags. */
+bool NodeWantsFillWidth(Gtk4HostImpl *, const NodeRecord *n, int = 0) {
+  return n && n->host_fill_w;
 }
 
-bool NodeWantsFillHeight(Gtk4HostImpl *host, const NodeRecord *n, int depth = 0) {
-  if (!n || n->has_explicit_height) return false;
-  if (n->fill_height ||
-      n->kind == SUI_GTK4_NODE_SCROLL_VIEW ||
-      n->kind == SUI_GTK4_NODE_VIRTUAL_LIST) {
-    return true;
-  }
-  if (n->kind == SUI_GTK4_NODE_SPACER) {
-    auto *p = n->parent_id ? host->FindNode(n->parent_id) : nullptr;
-    return !p || p->kind == SUI_GTK4_NODE_VSTACK;
-  }
-  if (depth < 16 && (n->kind == SUI_GTK4_NODE_VSTACK || n->kind == SUI_GTK4_NODE_HSTACK ||
-                     n->kind == SUI_GTK4_NODE_ZSTACK || n->kind == SUI_GTK4_NODE_CONTAINER)) {
-    for (uint32_t cid : n->children) {
-      auto *c = host->FindNode(cid);
-      if (c && n->kind == SUI_GTK4_NODE_ZSTACK && c->non_sizing_layer) {
-        continue;
-      }
-      if (c && c->kind == SUI_GTK4_NODE_SPACER &&
-          (n->kind == SUI_GTK4_NODE_HSTACK || n->kind == SUI_GTK4_NODE_ZSTACK)) {
-        continue;
-      }
-      if (NodeWantsFillHeight(host, c, depth + 1)) return true;
-    }
-  }
-  return false;
+bool NodeWantsFillHeight(Gtk4HostImpl *, const NodeRecord *n, int = 0) {
+  return n && n->host_fill_h;
 }
 
 void ApplySizeRequest(Gtk4HostImpl *host, NodeRecord *node) {
@@ -2049,6 +2005,8 @@ GTK4_EXPORT void gtk4_impl_node_apply_props(
     node->min_height = (props->min_height >= 0.0 && std::isfinite(props->min_height)) ? props->min_height : -1.0;
     node->fill_width = (props->fill_width != 0);
     node->fill_height = (props->fill_height != 0);
+    node->host_fill_w = (props->host_fill_width != 0);
+    node->host_fill_h = (props->host_fill_height != 0);
     ApplySizeRequest(host, node);
     layout_dirty = true;
   }

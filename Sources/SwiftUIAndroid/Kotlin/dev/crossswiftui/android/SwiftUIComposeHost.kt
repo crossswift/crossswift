@@ -41,6 +41,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +50,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -104,6 +106,11 @@ import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/// The colour scheme this control resolved inside the SwiftUI tree. Native
+/// chrome follows it instead of the device setting, so a forced-dark editor
+/// keeps dark switches and sliders on a light device.
+internal val LocalCrossSwiftDark = staticCompositionLocalOf { false }
 
 /** Presents one Swift renderer inside a bounded Compose layout with dual Android/iOS styling. */
 @Keep
@@ -436,6 +443,9 @@ class SwiftUIComposeHost(
         val style = control.font.style()
         val currentUIStyle = uiStyle
 
+        CompositionLocalProvider(
+            LocalCrossSwiftDark provides (control.dark ?: isSystemInDarkTheme()),
+        ) {
         when (control.kind) {
             "scroll" -> {
                 val vScroll = rememberScrollState()
@@ -458,11 +468,15 @@ class SwiftUIComposeHost(
                     }
                 }
                 var scrollMod = baseModifier.fillMaxSize().clipToBounds()
-                if (control.scrollVertical) {
-                    scrollMod = scrollMod.verticalScroll(vScroll)
-                }
-                if (control.scrollHorizontal) {
-                    scrollMod = scrollMod.horizontalScroll(hScroll)
+                // A disabled scroll container (e.g. a hidden hit-testing overlay)
+                // must not keep scrollable pointer input above the live page.
+                if (control.enabled) {
+                    if (control.scrollVertical) {
+                        scrollMod = scrollMod.verticalScroll(vScroll)
+                    }
+                    if (control.scrollHorizontal) {
+                        scrollMod = scrollMod.horizontalScroll(hScroll)
+                    }
                 }
                 val contentW = control.contentWidth.coerceAtLeast(control.width).dp
                 val extraBottom = if (control.scrollVertical) bottomSystemBarInsetDp else 0.dp
@@ -513,7 +527,7 @@ class SwiftUIComposeHost(
                     val isIosGroupedCard = (fill == Color.White || fill == Color(0xFF1C1C1E)) && radiusDp >= 22.0
                     if (isIosGroupedCard) {
                         RenderMaterial3SectionCard(modifier = baseModifier)
-                        return
+                        return@CompositionLocalProvider
                     }
                     if (isIosLightCanvas) {
                         fill = MaterialTheme.colorScheme.background
@@ -670,10 +684,10 @@ class SwiftUIComposeHost(
                 } else {
                     control.children
                 }
-                val clickModifier = if (hitNode != null) {
+                val clickModifier = if (hitNode != null && hitNode.enabled) {
                     baseModifier
                         .fillMaxSize()
-                        .clickable(enabled = hitNode.enabled) {
+                        .clickable {
                             if (handle != 0L) update(nativeTap(handle, hitNode.id))
                         }
                 } else {
@@ -907,53 +921,57 @@ class SwiftUIComposeHost(
             }
 
             "hitArea" -> {
-                Box(
-                    modifier = baseModifier
-                        .fillMaxSize()
-                        .clickable(enabled = control.enabled) {
-                            if (handle != 0L) update(nativeTap(handle, control.id))
-                        },
-                )
+                // Disabled controls must not keep a clickable node in the
+                // Compose tree: hidden `.allowsHitTesting(false)` overlays were
+                // still intercepting taps meant for the page beneath them.
+                val modifier = if (control.enabled) {
+                    baseModifier.fillMaxSize().clickable {
+                        if (handle != 0L) update(nativeTap(handle, control.id))
+                    }
+                } else {
+                    baseModifier.fillMaxSize()
+                }
+                Box(modifier = modifier)
             }
 
             "dragArea" -> {
                 val densityScale = metrics.density.density.toDouble()
                 val originX = control.minValue
                 val originY = control.maxValue
-                Box(
-                    modifier = baseModifier
-                        .fillMaxSize()
-                        .pointerInput(control.id, control.enabled, originX, originY) {
-                            if (!control.enabled) return@pointerInput
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                var lastX = originX + down.position.x / densityScale
-                                var lastY = originY + down.position.y / densityScale
-                                if (handle != 0L) {
-                                    update(nativeDrag(handle, 0L, 2, lastX, lastY))
-                                }
-                                do {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                                    if (change != null) {
-                                        lastX = originX + change.position.x / densityScale
-                                        lastY = originY + change.position.y / densityScale
-                                        if (change.pressed) {
-                                            if ((change.position - down.position).getDistance() > 2f) {
-                                                change.consume()
-                                            }
-                                            if (handle != 0L) {
-                                                update(nativeDrag(handle, 0L, 1, lastX, lastY))
-                                            }
+                val dragModifier = if (control.enabled) {
+                    Modifier.pointerInput(control.id, originX, originY) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var lastX = originX + down.position.x / densityScale
+                            var lastY = originY + down.position.y / densityScale
+                            if (handle != 0L) {
+                                update(nativeDrag(handle, 0L, 2, lastX, lastY))
+                            }
+                            do {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                if (change != null) {
+                                    lastX = originX + change.position.x / densityScale
+                                    lastY = originY + change.position.y / densityScale
+                                    if (change.pressed) {
+                                        if ((change.position - down.position).getDistance() > 2f) {
+                                            change.consume()
+                                        }
+                                        if (handle != 0L) {
+                                            update(nativeDrag(handle, 0L, 1, lastX, lastY))
                                         }
                                     }
-                                } while (event.changes.any { it.pressed })
-                                if (handle != 0L) {
-                                    update(nativeDrag(handle, 0L, 3, lastX, lastY))
                                 }
+                            } while (event.changes.any { it.pressed })
+                            if (handle != 0L) {
+                                update(nativeDrag(handle, 0L, 3, lastX, lastY))
                             }
-                        },
-                )
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+                Box(modifier = baseModifier.fillMaxSize().then(dragModifier))
             }
 
             "switch" -> {
@@ -1204,6 +1222,7 @@ class SwiftUIComposeHost(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
         }
     }
 
