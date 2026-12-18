@@ -4,6 +4,28 @@ import XCTest
 @testable import CrossXcodeBuild
 
 final class CrossXcodeBuildTests: XCTestCase {
+  func testOnlyWindowsDebugManglerCrashesRetryWithoutSymbols() {
+    let crash = """
+      While mangling type for debugger type 'some View'
+      Abort: function verify at Mangler.cpp:192
+      """
+    func shouldRetry(
+      _ platform: TargetPlatform, _ configuration: BuildConfiguration, _ output: String,
+      exitCode: Int32 = 1
+    ) -> Bool {
+      SwiftPMBackend.shouldRetryWithoutDebugInfo(
+        platform: platform, configuration: configuration,
+        result: ProcessResult(exitCode: exitCode, stdout: output, stderr: "")
+      )
+    }
+    XCTAssertTrue(shouldRetry(.windows, .debug, crash))
+    XCTAssertFalse(shouldRetry(.windows, .debug, crash, exitCode: 0))
+    XCTAssertFalse(shouldRetry(.linux, .debug, crash))
+    XCTAssertFalse(shouldRetry(.windows, .release, crash))
+    XCTAssertFalse(shouldRetry(.windows, .debug, "error: missing module"))
+    XCTAssertFalse(shouldRetry(.windows, .debug, "Abort: function verify at Mangler.cpp:192"))
+  }
+
   private var repositoryRoot: URL {
     URL(fileURLWithPath: #filePath)
       .deletingLastPathComponent()

@@ -72,6 +72,16 @@ public final class SwiftPMBackend {
 
   public init() {}
 
+  // Swift 6.4.2 on Windows can abort in IRGen while naming an opaque type
+  // for the debugger. Keep symbols for all builds that can emit them.
+  static func shouldRetryWithoutDebugInfo(
+    platform: TargetPlatform, configuration: BuildConfiguration, result: ProcessResult
+  ) -> Bool {
+    platform == .windows && configuration == .debug && result.exitCode != 0
+      && result.stdout.contains("While mangling type for debugger type")
+      && result.stdout.contains("Mangler.cpp")
+  }
+
   public func build(
     project: ResolvedXcodeProject,
     platform: TargetPlatform,
@@ -408,7 +418,7 @@ public final class SwiftPMBackend {
         "-Xcxx", "-fdata-sections",
       ]
     }
-    let productArgs = buildArgs + ["--product", project.mainTarget.executableName]
+    let productArgs = ["--product", project.mainTarget.executableName]
 
     let logURL = buildRoot.appendingPathComponent("swift-build.log")
     if !options.quiet {
@@ -416,17 +426,31 @@ public final class SwiftPMBackend {
         "Running swift build (\(platform.rawValue), \(configuration.rawValue)) — log: \(logURL.path)"
       )
     }
-    let buildResult = try ProcessRunner.run(
-      executable: swiftExe,
-      arguments: productArgs,
-      workingDirectory: buildRoot,
-      environmentOverrides: envOverrides,
-      logFile: logURL,
-      echoOutput: !options.quiet
-    )
+    func runBuild(_ arguments: [String], log: URL) throws -> ProcessResult {
+      try ProcessRunner.run(
+        executable: swiftExe,
+        arguments: arguments + productArgs,
+        workingDirectory: buildRoot,
+        environmentOverrides: envOverrides,
+        logFile: log,
+        echoOutput: !options.quiet
+      )
+    }
+    var buildResult = try runBuild(buildArgs, log: logURL)
+    if Self.shouldRetryWithoutDebugInfo(
+      platform: platform, configuration: configuration, result: buildResult
+    ) {
+      let retryLog = buildRoot.appendingPathComponent("swift-build-no-debug-info.log")
+      ProcessRunner.writeStderr(
+        "warning: Swift crashed generating Windows debug information. "
+          + "Retrying without debug symbols. See \(retryLog.path)\n"
+      )
+      buildArgs += ["-debug-info-format", "none"]
+      buildResult = try runBuild(buildArgs, log: retryLog)
+    }
     if buildResult.exitCode != 0 {
       throw ProcessRunnerError.commandFailed(
-        command: "\(swiftExe.path) \(productArgs.joined(separator: " "))",
+        command: "\(swiftExe.path) \((buildArgs + productArgs).joined(separator: " "))",
         exitCode: buildResult.exitCode,
         output: buildResult.stdout
       )
