@@ -3,11 +3,6 @@
 // Unofficial; not affiliated with Apple.
 
 @_exported import Combine
-#if CROSS_SWIFTUI_ESSENTIALS
-  @_exported import FoundationEssentials
-#else
-  @_exported import Foundation
-#endif
 @_exported import CrossSwiftUIRuntime
 @_exported import CrossSwiftUI
 #if os(WASI)

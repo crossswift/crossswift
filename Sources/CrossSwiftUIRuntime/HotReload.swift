@@ -1,4 +1,5 @@
-#if CROSS_SWIFTUI_ESSENTIALS
+#if CROSS_SWIFTUI_ZERO_FOUNDATION
+#elseif CROSS_SWIFTUI_ESSENTIALS
   import FoundationEssentials
 #else
   import Foundation
@@ -119,7 +120,7 @@ extension Optional: _HotReloadOptional {
 }
 
 enum HotReloadCodec {
-  #if DEBUG
+  #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
     private static func makeEncoder() -> JSONEncoder {
       let encoder = JSONEncoder()
       encoder.outputFormatting = [.sortedKeys]
@@ -178,7 +179,7 @@ enum HotReloadCodec {
   }
 
   static func encodeCodable<T: Encodable>(_ value: T) -> String? {
-    #if DEBUG
+    #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
       guard let data = try? makeEncoder().encode(EncodeBox(v: value)) else { return nil }
       return String(data: data, encoding: .utf8)
     #else
@@ -187,7 +188,7 @@ enum HotReloadCodec {
   }
 
   static func decodeCodable<T: Decodable>(_ type: T.Type, from payload: String) -> Any? {
-    #if DEBUG
+    #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
       guard let data = payload.data(using: .utf8) else { return nil }
       guard let box = try? JSONDecoder().decode(DecodeBox<T>.self, from: data) else { return nil }
       return box.v
@@ -443,7 +444,7 @@ extension StateRegistry {
   // Structural paths are local to a renderer. During a Web reload only
   // restore the root being mounted, even if sibling windows use the same view.
   func exportHotReloadSnapshot(root: ViewPath?) -> Data {
-    #if DEBUG
+    #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
       var stateEntries: [HotReloadStateEntry] = []
       stateEntries.reserveCapacity(values.count)
 
@@ -512,7 +513,7 @@ extension StateRegistry {
   /// removed views are gracefully skipped. Returns `true` if the snapshot parsed cleanly.
   @discardableResult
   public func importHotReloadSnapshot(_ data: Data) -> Bool {
-    #if DEBUG
+    #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
       guard !data.isEmpty,
             let snapshot = try? JSONDecoder().decode(HotReloadSnapshot.self, from: data),
             snapshot.version == 1

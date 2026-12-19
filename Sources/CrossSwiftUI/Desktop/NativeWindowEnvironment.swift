@@ -1,6 +1,4 @@
 #if CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-
   private func _crossNormalizeDialogFileExtensions(
     _ rawExtensions: [String],
     allowWildcard: Bool = false

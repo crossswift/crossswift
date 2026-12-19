@@ -1,8 +1,3 @@
-#if CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 import CrossSwiftUIRuntime
 
 #if CROSS_SWIFTUI_ESSENTIALS

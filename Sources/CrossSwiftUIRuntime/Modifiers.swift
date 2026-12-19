@@ -8,7 +8,8 @@
 /// Padding and frames create wrapper elements to preserve modifier order.
 /// Scalar properties are attached to the current node.
 
-#if CROSS_SWIFTUI_ESSENTIALS
+#if CROSS_SWIFTUI_ZERO_FOUNDATION
+#elseif CROSS_SWIFTUI_ESSENTIALS
   import FoundationEssentials
 #else
   import Foundation

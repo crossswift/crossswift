@@ -2,11 +2,6 @@
   import CrossAppKit
   import CrossUIKit
 #endif
-#if CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 import NativeAPI
 import Observation
 import CrossSwiftUIRuntime

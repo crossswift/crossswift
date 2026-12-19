@@ -1,6 +1,7 @@
 /// Lifecycle work is collected during evaluation and delivered only after the
 /// resulting tree is mounted. Re-evaluating body is not an appearance event.
-#if CROSS_SWIFTUI_ESSENTIALS
+#if CROSS_SWIFTUI_ZERO_FOUNDATION
+#elseif CROSS_SWIFTUI_ESSENTIALS
   import FoundationEssentials
 #else
   import Foundation

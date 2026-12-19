@@ -1,4 +1,5 @@
-#if CROSS_SWIFTUI_ESSENTIALS
+#if CROSS_SWIFTUI_ZERO_FOUNDATION
+#elseif CROSS_SWIFTUI_ESSENTIALS
   @_exported import FoundationEssentials
 #else
   @_exported import Foundation

@@ -50,8 +50,11 @@ let buildForHarmony = !buildForAndroid && ProcessInfo.processInfo.environment["C
 let buildForWeb = !buildForAndroid && !buildForHarmony && ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WEB"] == "1"
 let buildWebWindows = buildForWeb && ProcessInfo.processInfo.environment["NATIVEAPI_WASI_WEB"] == "1"
 let buildForDesktop = !buildForWeb && !buildForAndroid && !buildForHarmony
-let useFoundationEssentials = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_ESSENTIALS"] == "1"
-let essentialsSwiftSettings: [SwiftSetting] = useFoundationEssentials ? [.define("CROSS_SWIFTUI_ESSENTIALS")] : []
+let foundationMode = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_FOUNDATION"]?.lowercased() ?? "full"
+let useZeroFoundation = buildForWeb && foundationMode == "none"
+let useFoundationEssentials = useZeroFoundation || foundationMode == "essentials"
+let essentialsSwiftSettings: [SwiftSetting] = (useFoundationEssentials ? [.define("CROSS_SWIFTUI_ESSENTIALS")] : [])
+  + (useZeroFoundation ? [.define("CROSS_SWIFTUI_ZERO_FOUNDATION")] : [])
 let explicitNativeAPIPath = ProcessInfo.processInfo.environment["NATIVEAPI_SWIFT_PATH"]
 let defaultNativeAPIManifest = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent()
@@ -220,7 +223,7 @@ if buildForWeb {
     .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
     .target(
       name: "AppKit",
-      dependencies: useFoundationEssentials ? ["CrossSwiftUIRuntime"] : [],
+      dependencies: ["CrossSwiftUIRuntime"],
       path: "Sources/WebShims/AppKit",
       swiftSettings: essentialsSwiftSettings
     ),

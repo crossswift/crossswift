@@ -1,5 +1,7 @@
 #if CROSS_SWIFTUI_ESSENTIALS
-@_exported import FoundationEssentials
+#if !CROSS_SWIFTUI_ZERO_FOUNDATION
+  @_exported import FoundationEssentials
+#endif
 
 #if os(Windows)
   import WinSDK

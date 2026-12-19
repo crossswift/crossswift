@@ -1,10 +1,5 @@
 #if !os(macOS)
   import CrossSwiftUIRuntime
-  #if CROSS_SWIFTUI_ESSENTIALS
-    import FoundationEssentials
-  #else
-    import Foundation
-  #endif
   import NativeAPI
 
   /// Desktop `LeafMeasurer` backed by `NativeAPI.View.measureText(_:options:)`

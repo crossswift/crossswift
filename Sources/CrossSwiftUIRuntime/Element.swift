@@ -32,7 +32,8 @@
 /// values.
 
 /// Collects the current tap handlers keyed by node id.
-#if CROSS_SWIFTUI_ESSENTIALS
+#if CROSS_SWIFTUI_ZERO_FOUNDATION
+#elseif CROSS_SWIFTUI_ESSENTIALS
   import FoundationEssentials
 #else
   import Foundation

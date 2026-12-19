@@ -1,13 +1,8 @@
-#if CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 import JavaScriptEventLoop
 import JavaScriptKit
 import CrossSwiftUIRuntime
 
-#if DEBUG
+#if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
   private struct HotReloadEnvelope: Codable {
     let version: Int
     let state: String
@@ -89,7 +84,7 @@ import CrossSwiftUIRuntime
 }
 
 @MainActor private func installHotReloadBridge() {
-  #if DEBUG
+  #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
     let exportState = JSClosure { _ in
       guard !isUnmounted else { return .string("") }
       guard let primary = browserScenes?.primary else { return .string("") }
@@ -122,7 +117,7 @@ import CrossSwiftUIRuntime
     guard let id = args.first?.string else { return .boolean(false) }
     return .boolean(browserScenes?.openWindow(id: id) == true)
   }
-  #if DEBUG
+  #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
     hotReloadClosures = [exportState, unmount, reloadResources, openWindow]
     let bridge: JSObject = [
       "exportState": exportState.jsValue,
@@ -146,7 +141,7 @@ import CrossSwiftUIRuntime
   isUnmounted = false
   installWebResources()
 
-  #if DEBUG
+  #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
     var pendingDOMState: DOMHotReloadState?
     var didImportHotState = false
     if let rawHotState = JSObject.global.__crossSwiftUIHotState.string, !rawHotState.isEmpty {
@@ -174,7 +169,7 @@ import CrossSwiftUIRuntime
   installHotReloadBridge()
   coordinator.start()
 
-  #if DEBUG
+  #if DEBUG && !CROSS_SWIFTUI_ZERO_FOUNDATION
     if didImportHotState {
       StateRegistry.shared.finishHotReloadRestore()
     }

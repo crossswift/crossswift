@@ -11,7 +11,8 @@
 /// Rendering is synchronous on the calling thread, which must be the UI thread
 /// in a real app.
 
-#if CROSS_SWIFTUI_ESSENTIALS
+#if CROSS_SWIFTUI_ZERO_FOUNDATION
+#elseif CROSS_SWIFTUI_ESSENTIALS
   import FoundationEssentials
 #else
   import Foundation

@@ -1,11 +1,6 @@
 #if canImport(Dispatch) && !CROSS_SWIFTUI_ESSENTIALS
   import Dispatch
 #endif
-#if CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 import CrossSwiftUIRuntime
 
 public typealias ObservableObject = CrossSwiftUIRuntime.ObservableObject

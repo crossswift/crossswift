@@ -1,9 +1,4 @@
 import AppKit
-#if CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 import JavaScriptEventLoop
 import JavaScriptKit
 import CrossSwiftUIRuntime

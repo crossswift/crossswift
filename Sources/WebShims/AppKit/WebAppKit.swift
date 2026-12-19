@@ -1,5 +1,4 @@
 #if CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
   import CrossSwiftUIRuntime
 
   public typealias NSDictionary = [AnyHashable: Any]

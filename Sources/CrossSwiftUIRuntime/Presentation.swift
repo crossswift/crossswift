@@ -1,6 +1,7 @@
 /// Hoist presentations above scroll clipping while preserving the anchor's layout.
 
-#if CROSS_SWIFTUI_ESSENTIALS
+#if CROSS_SWIFTUI_ZERO_FOUNDATION
+#elseif CROSS_SWIFTUI_ESSENTIALS
   import FoundationEssentials
 #else
   import Foundation
