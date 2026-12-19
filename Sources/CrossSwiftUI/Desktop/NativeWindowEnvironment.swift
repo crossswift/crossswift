@@ -1,5 +1,26 @@
-import CrossAppKit
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+
+  private func _crossNormalizeDialogFileExtensions(
+    _ rawExtensions: [String],
+    allowWildcard: Bool = false
+  ) -> [String] {
+    var seen = Set<String>()
+    var result: [String] = []
+    for raw in rawExtensions {
+      let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " ."))
+      guard !trimmed.isEmpty else { continue }
+      let normalized = (allowWildcard && trimmed == "*") ? "*" : ".\(trimmed.lowercased())"
+      if seen.insert(normalized).inserted {
+        result.append(normalized)
+      }
+    }
+    return result
+  }
+#else
+  import CrossAppKit
+  import Foundation
+#endif
 import NativeAPI
 import CrossSwiftUIRuntime
 
@@ -19,7 +40,11 @@ extension EnvironmentValues {
     var values = EnvironmentValues()
     values.nativeWindow = window
     values.openURL = OpenURLAction { url in
-      NSWorkspace.shared.open(url) ? .handled : .discarded
+      #if CROSS_SWIFTUI_ESSENTIALS
+        NativeAPI.UrlOpener.shared.open(url.absoluteString).success ? .handled : .discarded
+      #else
+        NSWorkspace.shared.open(url) ? .handled : .discarded
+      #endif
     }
     values._fileDialogService = _FileDialogService(
       presentOpen: { [weak window] allowedExtensions, allowsMultiple, completion in

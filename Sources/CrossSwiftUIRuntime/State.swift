@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// State belongs to a mounted view/property, not the place its value was
 /// constructed. Two same-typed siblings therefore keep independent slots.
 

@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Aggregated duration statistics (in milliseconds) over a bounded window of
 /// render passes.
 public struct PerfStat: Equatable, Sendable {
@@ -136,18 +139,20 @@ public final class PerfMonitor: @unchecked Sendable {
     )
   }
 
-  public func record(nativeStats: NativeRenderStats) {
-    record(
-      PerfSample(
-        evaluateMs: nativeStats.evaluateMs,
-        normalizeMs: max(0, nativeStats.coalesceMs - nativeStats.layoutMs),
-        layoutMs: nativeStats.layoutMs,
-        diffMs: nativeStats.reconcileMs,
-        backendMs: nativeStats.commitMs,
-        mutationCount: nativeStats.mutationsCount
+  #if !os(WASI)
+    public func record(nativeStats: NativeRenderStats) {
+      record(
+        PerfSample(
+          evaluateMs: nativeStats.evaluateMs,
+          normalizeMs: max(0, nativeStats.coalesceMs - nativeStats.layoutMs),
+          layoutMs: nativeStats.layoutMs,
+          diffMs: nativeStats.reconcileMs,
+          backendMs: nativeStats.commitMs,
+          mutationCount: nativeStats.mutationsCount
+        )
       )
-    )
-  }
+    }
+  #endif
 
   public func reset() {
     lock.lock()

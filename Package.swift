@@ -50,6 +50,8 @@ let buildForHarmony = !buildForAndroid && ProcessInfo.processInfo.environment["C
 let buildForWeb = !buildForAndroid && !buildForHarmony && ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WEB"] == "1"
 let buildWebWindows = buildForWeb && ProcessInfo.processInfo.environment["NATIVEAPI_WASI_WEB"] == "1"
 let buildForDesktop = !buildForWeb && !buildForAndroid && !buildForHarmony
+let useFoundationEssentials = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_ESSENTIALS"] == "1"
+let essentialsSwiftSettings: [SwiftSetting] = useFoundationEssentials ? [.define("CROSS_SWIFTUI_ESSENTIALS")] : []
 let explicitNativeAPIPath = ProcessInfo.processInfo.environment["NATIVEAPI_SWIFT_PATH"]
 let defaultNativeAPIManifest = URL(fileURLWithPath: #filePath)
   .deletingLastPathComponent()
@@ -83,6 +85,19 @@ var targets: [Target] = [
   .target(
     name: "CrossSwiftUIRuntime",
     dependencies: ["CrossSwiftUIRuntimeMacros"],
+    exclude: buildForWeb
+      ? [
+        "NativeEngine/NativeNodeModel.swift",
+        "NativeEngine/NativeNodeCoalescer.swift",
+        "NativeEngine/NativeTreeSession.swift",
+        "NativeEngine/NativeRenderer.swift",
+        "NativeEngine/NativeTreeDeltaEncoder.swift",
+        "DesktopTextAdvances.swift",
+        "DesktopCompositing.swift",
+        "PDFVectorParser.swift",
+      ]
+      : [],
+    swiftSettings: essentialsSwiftSettings,
     linkerSettings: [
       // Deep declarative view trees exceed Windows' 1 MiB default in debug builds.
       .unsafeFlags(["-Xlinker", "/STACK:16777216"], .when(platforms: [.windows]))
@@ -195,11 +210,26 @@ if buildForHarmony {
 }
 if buildForWeb {
   targets += [
-    .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(
+      name: "Combine",
+      dependencies: ["CrossSwiftUIRuntime"],
+      path: "Sources/AppleShims/Combine",
+      swiftSettings: essentialsSwiftSettings
+    ),
     .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
     .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
-    .target(name: "AppKit", path: "Sources/WebShims/AppKit"),
-    .target(name: "CoreText", dependencies: ["AppKit"], path: "Sources/WebShims/CoreText"),
+    .target(
+      name: "AppKit",
+      dependencies: useFoundationEssentials ? ["CrossSwiftUIRuntime"] : [],
+      path: "Sources/WebShims/AppKit",
+      swiftSettings: essentialsSwiftSettings
+    ),
+    .target(
+      name: "CoreText",
+      dependencies: ["AppKit"],
+      path: "Sources/WebShims/CoreText",
+      swiftSettings: essentialsSwiftSettings
+    ),
     .target(
       name: "CrossSwiftUI",
       dependencies: [
@@ -209,9 +239,14 @@ if buildForWeb {
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
       ] + (buildWebWindows ? [.product(name: "NativeAPI", package: "NativeAPI")] : []),
       exclude: ["Desktop", "Android", "Harmony"],
-      swiftSettings: buildWebWindows ? [.define("NATIVEAPI_WASI_WEB")] : []
+      swiftSettings: (buildWebWindows ? [.define("NATIVEAPI_WASI_WEB")] : []) + essentialsSwiftSettings
     ),
-    .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
+    .target(
+      name: "SwiftUI",
+      dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"],
+      path: "Sources/Facades/SwiftUI",
+      swiftSettings: essentialsSwiftSettings
+    ),
   ]
   products += [
     .library(name: "Combine", targets: ["Combine"]),
@@ -240,12 +275,19 @@ if buildDesktopNative {
   let imageIODeps: [Target.Dependency] = ["CoreFoundation", "CoreGraphics", "CrossAppKit"]
   let qlThumbDeps: [Target.Dependency] = ["CrossAppKit", "CrossUIKit", "CoreGraphics"]
   let coreGraphicsDeps: [Target.Dependency] = ["CoreFoundation", "Carbon"]
-  let crossSwiftUIDeps: [Target.Dependency] = [
-    "CrossSwiftUIRuntime",
-    .product(name: "NativeAPI", package: "NativeAPI"),
-    "CrossAppKit",
-    "CrossUIKit",
-  ]
+  let crossSwiftUIDeps: [Target.Dependency] = useFoundationEssentials
+    ? [
+      "CrossSwiftUIRuntime",
+      "Combine",
+      .product(name: "NativeAPI", package: "NativeAPI"),
+    ]
+    : [
+      "CrossSwiftUIRuntime",
+      "Combine",
+      .product(name: "NativeAPI", package: "NativeAPI"),
+      "CrossAppKit",
+      "CrossUIKit",
+    ]
 
   let desktopTargets: [Target] = [
     .target(name: "CrossFoundation", dependencies: crossFoundationDeps),
@@ -346,28 +388,43 @@ if buildDesktopNative {
     .target(name: "UniformTypeIdentifiers", path: "Sources/AppleShims/UniformTypeIdentifiers"),
     .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
     .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
-    .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
+    .target(
+      name: "Combine",
+      dependencies: ["CrossSwiftUIRuntime"],
+      path: "Sources/AppleShims/Combine",
+      swiftSettings: essentialsSwiftSettings
+    ),
     .target(name: "CryptoKit", path: "Sources/AppleShims/CryptoKit"),
     .target(name: "AppKit", dependencies: ["CrossAppKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "ApplicationServices"], path: "Sources/Facades/AppKit"),
     .target(name: "UIKit", dependencies: ["CrossUIKit", "CrossFoundation", "CoreFoundation", "CoreGraphics", "CoreText", "UniformTypeIdentifiers", "QuartzCore"], path: "Sources/Facades/UIKit"),
     .target(
       name: "CrossSwiftUI",
       dependencies: crossSwiftUIDeps,
-      exclude: ["Web", "Android", "Harmony"]
+      exclude: useFoundationEssentials
+        ? ["Web", "Android", "Harmony", "Desktop/AppKitHosting.swift", "Desktop/UIKitHosting.swift"]
+        : ["Web", "Android", "Harmony"],
+      swiftSettings: essentialsSwiftSettings
     ),
     .target(
       name: "SwiftUI",
-      dependencies: [
-        "CrossSwiftUIRuntime",
-        "CrossSwiftUI",
-        "CrossAppKit",
-        "CrossUIKit",
-        "CrossFoundation",
-        "CoreGraphics",
-        "Combine",
-        "UniformTypeIdentifiers",
-      ],
-      path: "Sources/Facades/SwiftUI"
+      dependencies: useFoundationEssentials
+        ? [
+          "CrossSwiftUIRuntime",
+          "CrossSwiftUI",
+          "Combine",
+        ]
+        : [
+          "CrossSwiftUIRuntime",
+          "CrossSwiftUI",
+          "CrossAppKit",
+          "CrossUIKit",
+          "CrossFoundation",
+          "CoreGraphics",
+          "Combine",
+          "UniformTypeIdentifiers",
+        ],
+      path: "Sources/Facades/SwiftUI",
+      swiftSettings: essentialsSwiftSettings
     ),
     .testTarget(
       name: "CrossShimsTests",

@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Minimal, zero-dependency single-page vector PDF parser for icon assets
 /// (such as Apple `.xcassets` PDF vector imagesets used by Microsoft FluentIcons).
 /// Extracts `/MediaBox` (or `/CropBox`) and converts PDF path operators
@@ -61,38 +64,41 @@ package enum PDFVectorParser {
     return VectorImage(bounds: mediaBox, paths: paths, strokeWidth: 0)
   }
 
-  private static let boxRegexByName: [String: NSRegularExpression] = [
-    "CropBox": try! NSRegularExpression(
-      pattern: "/CropBox\\s*\\[\\s*([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s*\\]"
-    ),
-    "MediaBox": try! NSRegularExpression(
-      pattern: "/MediaBox\\s*\\[\\s*([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s*\\]"
-    ),
-  ]
-
   private static func extractBox(named name: String, in text: String) -> CGRect? {
-    let regex = boxRegexByName[name]
-      ?? (try? NSRegularExpression(
-        pattern: "/\(name)\\s*\\[\\s*([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s+([-+]?[0-9]*\\.?[0-9]+)\\s*\\]"
-      ))
-    guard let regex,
-          let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
-          match.numberOfRanges == 5
-    else {
-      return nil
+    let bytes = Array(text.utf8)
+    let marker = Array(("/\(name)").utf8)
+    var i = 0
+    while i + marker.count <= bytes.count {
+      var match = true
+      for k in 0..<marker.count where bytes[i + k] != marker[k] {
+        match = false
+        break
+      }
+      if match {
+        var j = i + marker.count
+        while j < bytes.count && (bytes[j] == 0x20 || bytes[j] == 0x09 || bytes[j] == 0x0A || bytes[j] == 0x0D) {
+          j += 1
+        }
+        if j < bytes.count && bytes[j] == 0x5B { // '['
+          j += 1
+          let start = j
+          while j < bytes.count && bytes[j] != 0x5D { j += 1 }
+          if j < bytes.count {
+            let inner = String(decoding: bytes[start..<j], as: UTF8.self)
+            let vals = inner.split(whereSeparator: { $0.isWhitespace }).compactMap { Double($0) }
+            if vals.count == 4 {
+              let minX = min(vals[0], vals[2])
+              let minY = min(vals[1], vals[3])
+              let w = abs(vals[2] - vals[0])
+              let h = abs(vals[3] - vals[1])
+              return CGRect(x: minX, y: minY, width: w, height: h)
+            }
+          }
+        }
+      }
+      i += 1
     }
-    var vals: [Double] = []
-    for i in 1...4 {
-      guard let range = Range(match.range(at: i), in: text),
-            let v = Double(text[range])
-      else { return nil }
-      vals.append(v)
-    }
-    let minX = min(vals[0], vals[2])
-    let minY = min(vals[1], vals[3])
-    let w = abs(vals[2] - vals[0])
-    let h = abs(vals[3] - vals[1])
-    return CGRect(x: minX, y: minY, width: w, height: h)
+    return nil
   }
 
   private static func extractContentStreams(bytes: [UInt8]) -> [String] {

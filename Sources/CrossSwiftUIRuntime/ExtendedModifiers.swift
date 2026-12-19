@@ -1,4 +1,8 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   import CoreGraphics
 #endif
@@ -189,10 +193,12 @@ extension Double: VectorArithmetic {
   public var magnitudeSquared: Double { self * self }
 }
 
+#if !CROSS_SWIFTUI_ESSENTIALS
 extension CGFloat: VectorArithmetic {
   public mutating func scale(by rhs: Double) { self *= CGFloat(rhs) }
   public var magnitudeSquared: Double { Double(self * self) }
 }
+#endif
 
 extension Float: VectorArithmetic {
   public mutating func scale(by rhs: Double) { self *= Float(rhs) }

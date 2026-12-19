@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   import CoreGraphics
 #endif
@@ -100,6 +103,7 @@ struct PointerTargetNode {
     self.linkActions = element.linkActions
   }
 
+  #if !os(WASI)
   init(
     id: Int,
     rootFrame: Rect,
@@ -138,6 +142,7 @@ struct PointerTargetNode {
     self.textRuns = textRuns
     self.linkActions = handlers.linkActions
   }
+  #endif
 }
 
 @MainActor
@@ -311,8 +316,10 @@ public final class PointerGestureArbiter {
   /// state transitions (`true` on press/re-enter, `false` on exit/up/cancel/drag).
   public var onPressedChange: ((NodeID, Bool) -> Void)?
 
-  /// Optional observer for retained native nodes when driven through `NativeRenderer`.
-  public var onPressedNativeChange: ((NativeNodeID, Bool) -> Void)?
+  #if !os(WASI)
+    /// Optional observer for retained native nodes when driven through `NativeRenderer`.
+    public var onPressedNativeChange: ((NativeNodeID, Bool) -> Void)?
+  #endif
 
   private var pendingTap: PendingTap?
   private var lastTap: LastTap?
@@ -331,20 +338,24 @@ public final class PointerGestureArbiter {
     hoveredRawIDs.map(NodeID.init(rawValue:))
   }
 
-  public var hoveredNativeNodeIDs: [NativeNodeID] {
-    hoveredRawIDs.compactMap { $0 >= 0 ? NativeNodeID(rawValue: UInt32($0)) : nil }
-  }
+  #if !os(WASI)
+    public var hoveredNativeNodeIDs: [NativeNodeID] {
+      hoveredRawIDs.compactMap { $0 >= 0 ? NativeNodeID(rawValue: UInt32($0)) : nil }
+    }
+  #endif
 
   /// The node currently in the visual pressed state, if any.
   public var pressedNodeID: NodeID? {
     pressedActive ? pressedTargetID.map(NodeID.init(rawValue:)) : nil
   }
 
-  /// The retained native node currently in the visual pressed state, if any.
-  public var pressedNativeNodeID: NativeNodeID? {
-    guard pressedActive, let raw = pressedTargetID, raw >= 0 else { return nil }
-    return NativeNodeID(rawValue: UInt32(raw))
-  }
+  #if !os(WASI)
+    /// The retained native node currently in the visual pressed state, if any.
+    public var pressedNativeNodeID: NativeNodeID? {
+      guard pressedActive, let raw = pressedTargetID, raw >= 0 else { return nil }
+      return NativeNodeID(rawValue: UInt32(raw))
+    }
+  #endif
 
   /// The node owning the currently active drag gesture, if any.
   public var activeDragNodeID: NodeID? {
@@ -352,11 +363,13 @@ public final class PointerGestureArbiter {
     return NodeID(rawValue: drag.nodeID)
   }
 
-  /// The retained native node owning the currently active drag gesture, if any.
-  public var activeDragNativeNodeID: NativeNodeID? {
-    guard let drag = pendingDrag, drag.active, drag.nodeID >= 0 else { return nil }
-    return NativeNodeID(rawValue: UInt32(drag.nodeID))
-  }
+  #if !os(WASI)
+    /// The retained native node owning the currently active drag gesture, if any.
+    public var activeDragNativeNodeID: NativeNodeID? {
+      guard let drag = pendingDrag, drag.active, drag.nodeID >= 0 else { return nil }
+      return NativeNodeID(rawValue: UInt32(drag.nodeID))
+    }
+  #endif
 
   /// Whether a long-press recognition is currently pending (waiting for duration).
   public var isLongPressPending: Bool {
@@ -922,9 +935,11 @@ public final class PointerGestureArbiter {
 
   private func notifyPressedChange(_ rawID: Int, _ pressed: Bool) {
     onPressedChange?(NodeID(rawValue: rawID), pressed)
-    if rawID >= 0 {
-      onPressedNativeChange?(NativeNodeID(rawValue: UInt32(rawID)), pressed)
-    }
+    #if !os(WASI)
+      if rawID >= 0 {
+        onPressedNativeChange?(NativeNodeID(rawValue: UInt32(rawID)), pressed)
+      }
+    #endif
   }
 
   private func emitDrag(

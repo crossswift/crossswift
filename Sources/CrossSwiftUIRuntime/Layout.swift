@@ -1,7 +1,10 @@
 /// Deterministic metrics for tests and backends without a text measurer.
 /// Windows supplies real font measurement to LayoutEngine instead.
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   import CoreGraphics
 #endif

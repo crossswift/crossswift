@@ -1,5 +1,9 @@
 import CrossSwiftUIRuntime
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 import JavaScriptKit
 
 /// Browser `LeafMeasurer` backed by an HTML5 Canvas 2D context, with bounded

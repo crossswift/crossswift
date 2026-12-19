@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Environment writes are value copies scoped to evaluating a subtree.
 
 public enum ScenePhase: Int, Comparable, Hashable, Sendable {

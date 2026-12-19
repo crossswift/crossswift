@@ -1,0 +1,1383 @@
+#if CROSS_SWIFTUI_ESSENTIALS
+@_exported import FoundationEssentials
+
+#if os(Windows)
+  import WinSDK
+  @_exported import ucrt
+#elseif canImport(Glibc)
+  @_exported import Glibc
+#elseif canImport(Musl)
+  @_exported import Musl
+#elseif canImport(WASILibc)
+  @_exported import WASILibc
+#elseif canImport(Darwin)
+  @_exported import Darwin
+#endif
+
+// Lightweight, zero-ICU Foundation compatibility layer used when building with
+// `CROSS_SWIFTUI_ESSENTIALS=1`. All core value types (`Data`, `Date`, `URL`,
+// `UUID`, `Locale`, `Calendar`, `TimeZone`, `AttributedString`, `Decimal`,
+// `FileManager`, `ProcessInfo`, `JSONDecoder`, `JSONEncoder`, `FormatStyle`)
+// come directly from `FoundationEssentials` without linking `Foundation`,
+// `FoundationInternationalization`, `_FoundationICU`, or `FoundationNetworking`.
+
+// MARK: - CoreGraphics Geometry Types (missing from FoundationEssentials)
+
+public typealias CGFloat = Double
+
+public struct CGPoint: Equatable, Hashable, Codable, Sendable {
+  public var x: CGFloat
+  public var y: CGFloat
+
+  public static let zero = CGPoint(x: 0, y: 0)
+
+  public init() { self.x = 0; self.y = 0 }
+  public init(x: CGFloat, y: CGFloat) { self.x = x; self.y = y }
+  public init(x: Int, y: Int) { self.x = CGFloat(x); self.y = CGFloat(y) }
+}
+
+public struct CGSize: Equatable, Hashable, Codable, Sendable {
+  public var width: CGFloat
+  public var height: CGFloat
+
+  public static let zero = CGSize(width: 0, height: 0)
+
+  public init() { self.width = 0; self.height = 0 }
+  public init(width: CGFloat, height: CGFloat) { self.width = width; self.height = height }
+  public init(width: Int, height: Int) { self.width = CGFloat(width); self.height = CGFloat(height) }
+}
+
+public struct CGVector: Equatable, Hashable, Codable, Sendable {
+  public var dx: CGFloat
+  public var dy: CGFloat
+
+  public static let zero = CGVector(dx: 0, dy: 0)
+
+  public init() { self.dx = 0; self.dy = 0 }
+  public init(dx: CGFloat, dy: CGFloat) { self.dx = dx; self.dy = dy }
+  public init(dx: Int, dy: Int) { self.dx = CGFloat(dx); self.dy = CGFloat(dy) }
+}
+
+public struct CGRect: Equatable, Hashable, Codable, Sendable {
+  public var origin: CGPoint
+  public var size: CGSize
+
+  public static let zero = CGRect(origin: .zero, size: .zero)
+  public static let null = CGRect(
+    origin: CGPoint(x: .infinity, y: .infinity),
+    size: CGSize(width: 0, height: 0)
+  )
+  public static let infinite = CGRect(
+    origin: CGPoint(x: -.greatestFiniteMagnitude / 2, y: -.greatestFiniteMagnitude / 2),
+    size: CGSize(width: .greatestFiniteMagnitude, height: .greatestFiniteMagnitude)
+  )
+
+  public init() { self.origin = .zero; self.size = .zero }
+  public init(origin: CGPoint, size: CGSize) { self.origin = origin; self.size = size }
+  public init(x: CGFloat, y: CGFloat, width: CGFloat, height: CGFloat) {
+    self.origin = CGPoint(x: x, y: y)
+    self.size = CGSize(width: width, height: height)
+  }
+  public init(x: Int, y: Int, width: Int, height: Int) {
+    self.origin = CGPoint(x: CGFloat(x), y: CGFloat(y))
+    self.size = CGSize(width: CGFloat(width), height: CGFloat(height))
+  }
+
+  public var width: CGFloat { abs(size.width) }
+  public var height: CGFloat { abs(size.height) }
+  public var minX: CGFloat { min(origin.x, origin.x + size.width) }
+  public var midX: CGFloat { minX + width / 2 }
+  public var maxX: CGFloat { max(origin.x, origin.x + size.width) }
+  public var minY: CGFloat { min(origin.y, origin.y + size.height) }
+  public var midY: CGFloat { minY + height / 2 }
+  public var maxY: CGFloat { max(origin.y, origin.y + size.height) }
+  public var isNull: Bool { origin.x.isInfinite || origin.y.isInfinite }
+  public var isEmpty: Bool { isNull || size.width == 0 || size.height == 0 }
+  public var standardized: CGRect {
+    isNull ? .null : CGRect(x: minX, y: minY, width: width, height: height)
+  }
+  public var integral: CGRect {
+    guard !isNull else { return .null }
+    let x1 = floor(minX), y1 = floor(minY)
+    let x2 = ceil(maxX), y2 = ceil(maxY)
+    return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+  }
+
+  public func insetBy(dx: CGFloat, dy: CGFloat) -> CGRect {
+    guard !isNull else { return .null }
+    let s = standardized
+    let nw = s.size.width - 2 * dx
+    let nh = s.size.height - 2 * dy
+    if nw < 0 || nh < 0 { return .null }
+    return CGRect(x: s.origin.x + dx, y: s.origin.y + dy, width: nw, height: nh)
+  }
+
+  public func offsetBy(dx: CGFloat, dy: CGFloat) -> CGRect {
+    isNull ? .null : CGRect(origin: CGPoint(x: origin.x + dx, y: origin.y + dy), size: size)
+  }
+
+  public func contains(_ point: CGPoint) -> Bool {
+    guard !isEmpty else { return false }
+    return point.x >= minX && point.x < maxX && point.y >= minY && point.y < maxY
+  }
+
+  public func contains(_ rect: CGRect) -> Bool {
+    guard !isNull, !rect.isNull else { return false }
+    return rect.minX >= minX && rect.maxX <= maxX && rect.minY >= minY && rect.maxY <= maxY
+  }
+
+  public func intersects(_ other: CGRect) -> Bool {
+    !intersection(other).isNull
+  }
+
+  public func intersection(_ other: CGRect) -> CGRect {
+    guard !isNull, !other.isNull else { return .null }
+    let x1 = max(minX, other.minX)
+    let y1 = max(minY, other.minY)
+    let x2 = min(maxX, other.maxX)
+    let y2 = min(maxY, other.maxY)
+    if x2 < x1 || y2 < y1 { return .null }
+    return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+  }
+
+  public func union(_ other: CGRect) -> CGRect {
+    if isNull { return other.standardized }
+    if other.isNull { return standardized }
+    let x1 = min(minX, other.minX)
+    let y1 = min(minY, other.minY)
+    let x2 = max(maxX, other.maxX)
+    let y2 = max(maxY, other.maxY)
+    return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
+  }
+}
+
+// MARK: - NSObject & NSNull
+
+open class NSObject: Hashable, CustomStringConvertible, @unchecked Sendable {
+  public init() {}
+
+  public static func == (lhs: NSObject, rhs: NSObject) -> Bool {
+    lhs === rhs
+  }
+
+  public func hash(into hasher: inout Hasher) {
+    hasher.combine(ObjectIdentifier(self))
+  }
+
+  open var description: String {
+    "<\(type(of: self)): \(ObjectIdentifier(self))>"
+  }
+}
+
+public final class NSNull: NSObject, @unchecked Sendable {
+  public static let shared = NSNull()
+}
+
+// MARK: - NSLock & NSRecursiveLock
+
+public final class NSLock: @unchecked Sendable {
+  #if os(Windows)
+    private var cs = CRITICAL_SECTION()
+    public init() { InitializeCriticalSection(&cs) }
+    deinit { DeleteCriticalSection(&cs) }
+    public func lock() { EnterCriticalSection(&cs) }
+    public func unlock() { LeaveCriticalSection(&cs) }
+  #elseif os(WASI)
+    public init() {}
+    public func lock() {}
+    public func unlock() {}
+  #else
+    private var mutex = pthread_mutex_t()
+    public init() { pthread_mutex_init(&mutex, nil) }
+    deinit { pthread_mutex_destroy(&mutex) }
+    public func lock() { pthread_mutex_lock(&mutex) }
+    public func unlock() { pthread_mutex_unlock(&mutex) }
+  #endif
+
+  public func withLock<R>(_ body: () throws -> R) rethrows -> R {
+    lock()
+    defer { unlock() }
+    return try body()
+  }
+}
+
+public final class NSRecursiveLock: @unchecked Sendable {
+  #if os(Windows)
+    private var cs = CRITICAL_SECTION()
+    public init() { InitializeCriticalSection(&cs) }
+    deinit { DeleteCriticalSection(&cs) }
+    public func lock() { EnterCriticalSection(&cs) }
+    public func unlock() { LeaveCriticalSection(&cs) }
+  #elseif os(WASI)
+    public init() {}
+    public func lock() {}
+    public func unlock() {}
+  #else
+    private var mutex = pthread_mutex_t()
+    public init() {
+      var attr = pthread_mutexattr_t()
+      pthread_mutexattr_init(&attr)
+      #if canImport(Glibc) || canImport(Musl)
+        pthread_mutexattr_settype(&attr, Int32(PTHREAD_MUTEX_RECURSIVE))
+      #else
+        pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE)
+      #endif
+      pthread_mutex_init(&mutex, &attr)
+      pthread_mutexattr_destroy(&attr)
+    }
+    deinit { pthread_mutex_destroy(&mutex) }
+    public func lock() { pthread_mutex_lock(&mutex) }
+    public func unlock() { pthread_mutex_unlock(&mutex) }
+  #endif
+
+  public func withLock<R>(_ body: () throws -> R) rethrows -> R {
+    lock()
+    defer { unlock() }
+    return try body()
+  }
+}
+
+// MARK: - Thread
+
+public enum Thread {
+  #if os(Windows)
+    private static let mainThreadID: DWORD = GetCurrentThreadId()
+    public static var isMainThread: Bool {
+      GetCurrentThreadId() == mainThreadID
+    }
+  #elseif os(WASI)
+    public static var isMainThread: Bool { true }
+  #else
+    private static let mainThreadID: pthread_t = pthread_self()
+    public static var isMainThread: Bool {
+      pthread_equal(pthread_self(), mainThreadID) != 0
+    }
+  #endif
+}
+
+// MARK: - CharacterSet
+
+public struct CharacterSet: Sendable, Equatable {
+  private let predicate: @Sendable (Unicode.Scalar) -> Bool
+  private let idTag: String
+
+  private init(idTag: String, predicate: @escaping @Sendable (Unicode.Scalar) -> Bool) {
+    self.idTag = idTag
+    self.predicate = predicate
+  }
+
+  public init(charactersIn string: String) {
+    let set = Set(string.unicodeScalars)
+    self.idTag = "chars:\(string)"
+    self.predicate = { set.contains($0) }
+  }
+
+  public static func == (lhs: CharacterSet, rhs: CharacterSet) -> Bool {
+    lhs.idTag == rhs.idTag
+  }
+
+  public func contains(_ member: Unicode.Scalar) -> Bool {
+    predicate(member)
+  }
+
+  public func union(_ other: CharacterSet) -> CharacterSet {
+    let p1 = predicate
+    let p2 = other.predicate
+    return CharacterSet(idTag: "(\(idTag)|\(other.idTag))") { p1($0) || p2($0) }
+  }
+
+  public var inverted: CharacterSet {
+    let p = predicate
+    return CharacterSet(idTag: "!\(idTag)") { !p($0) }
+  }
+
+  public static let whitespaces = CharacterSet(idTag: "whitespaces") { s in
+    s == " " || s == "\t" || s == "\u{00A0}" || s.properties.isWhitespace && !Self.isNewlineScalar(s)
+  }
+
+  public static let newlines = CharacterSet(idTag: "newlines") { s in
+    Self.isNewlineScalar(s)
+  }
+
+  public static let whitespacesAndNewlines = CharacterSet(idTag: "whitespacesAndNewlines") { s in
+    s.properties.isWhitespace || Self.isNewlineScalar(s)
+  }
+
+  public static let decimalDigits = CharacterSet(idTag: "decimalDigits") { s in
+    s.value >= 0x30 && s.value <= 0x39
+  }
+
+  public static let letters = CharacterSet(idTag: "letters") { s in
+    s.properties.isAlphabetic
+  }
+
+  public static let alphanumerics = CharacterSet(idTag: "alphanumerics") { s in
+    s.properties.isAlphabetic || (s.value >= 0x30 && s.value <= 0x39)
+  }
+
+  public static let controlCharacters = CharacterSet(idTag: "controlCharacters") { s in
+    s.value < 0x20 || (s.value >= 0x7F && s.value <= 0x9F)
+  }
+
+  public static let urlQueryAllowed = CharacterSet(idTag: "urlQueryAllowed") { s in
+    let v = s.value
+    return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
+      || v == 0x2D || v == 0x2E || v == 0x5F || v == 0x7E || v == 0x2F || v == 0x3F
+      || v == 0x3D || v == 0x26 || v == 0x2B
+  }
+
+  private static func isNewlineScalar(_ s: Unicode.Scalar) -> Bool {
+    s == "\n" || s == "\r" || s == "\u{000B}" || s == "\u{000C}"
+      || s == "\u{0085}" || s == "\u{2028}" || s == "\u{2029}"
+  }
+}
+
+// MARK: - IndexSet
+
+public struct IndexSet: Collection, ExpressibleByArrayLiteral, Equatable, Hashable, Sendable {
+  private var elements: [Int]
+
+  public init() { self.elements = [] }
+  public init(integer: Int) { self.elements = [integer] }
+  public init(integersIn range: Range<Int>) { self.elements = Array(range) }
+  public init(integersIn range: ClosedRange<Int>) { self.elements = Array(range) }
+  public init(arrayLiteral elements: Int...) {
+    self.elements = Array(Set(elements)).sorted()
+  }
+
+  public var startIndex: Int { elements.startIndex }
+  public var endIndex: Int { elements.endIndex }
+  public func index(after i: Int) -> Int { elements.index(after: i) }
+  public subscript(position: Int) -> Int { elements[position] }
+
+  public mutating func insert(_ integer: Int) {
+    if !elements.contains(integer) {
+      elements.append(integer)
+      elements.sort()
+    }
+  }
+
+  public func contains(_ integer: Int) -> Bool {
+    elements.contains(integer)
+  }
+}
+
+// MARK: - NSRange
+
+public struct NSRange: Equatable, Hashable, Sendable {
+  public var location: Int
+  public var length: Int
+
+  public init(location: Int = 0, length: Int = 0) {
+    self.location = location
+    self.length = length
+  }
+
+  public init<R: RangeExpression>(_ region: R, in target: String) where R.Bound == String.Index {
+    let r = region.relative(to: target)
+    let start = target.utf16.distance(from: target.utf16.startIndex, to: r.lowerBound)
+    let len = target.utf16.distance(from: r.lowerBound, to: r.upperBound)
+    self.location = start
+    self.length = len
+  }
+}
+
+extension Range where Bound == String.Index {
+  public init?(_ nsRange: NSRange, in string: String) {
+    guard nsRange.location >= 0, nsRange.length >= 0 else { return nil }
+    let utf16 = string.utf16
+    guard let from16 = utf16.index(utf16.startIndex, offsetBy: nsRange.location, limitedBy: utf16.endIndex),
+          let to16 = utf16.index(from16, offsetBy: nsRange.length, limitedBy: utf16.endIndex),
+          let from = String.Index(from16, within: string),
+          let to = String.Index(to16, within: string)
+    else { return nil }
+    self = from..<to
+  }
+}
+
+// MARK: - String Helpers Missing from FoundationEssentials
+
+extension String {
+  public func replacingOccurrences(of target: String, with replacement: String) -> String {
+    guard !target.isEmpty else { return self }
+    var out = ""
+    var cursor = startIndex
+    while cursor < endIndex {
+      if let found = self._findRange(of: target, startingAt: cursor, caseInsensitive: false) {
+        out.append(contentsOf: self[cursor..<found.lowerBound])
+        out.append(replacement)
+        cursor = found.upperBound
+      } else {
+        out.append(contentsOf: self[cursor..<endIndex])
+        break
+      }
+    }
+    return out
+  }
+
+  public func trimmingCharacters(in set: CharacterSet) -> String {
+    let scalars = unicodeScalars
+    var start = scalars.startIndex
+    while start < scalars.endIndex && set.contains(scalars[start]) {
+      start = scalars.index(after: start)
+    }
+    var end = scalars.endIndex
+    while end > start {
+      let prev = scalars.index(before: end)
+      if set.contains(scalars[prev]) {
+        end = prev
+      } else {
+        break
+      }
+    }
+    return String(scalars[start..<end])
+  }
+
+  public func components(separatedBy separator: CharacterSet) -> [String] {
+    var result: [String] = []
+    var current = String.UnicodeScalarView()
+    for scalar in unicodeScalars {
+      if separator.contains(scalar) {
+        result.append(String(current))
+        current = String.UnicodeScalarView()
+      } else {
+        current.append(scalar)
+      }
+    }
+    result.append(String(current))
+    return result
+  }
+
+  public func range(
+    of aString: String,
+    options mask: CompareOptions = [],
+    range searchRange: Range<String.Index>? = nil
+  ) -> Range<String.Index>? {
+    let bounds = searchRange ?? (startIndex..<endIndex)
+    guard !aString.isEmpty else { return nil }
+    let ci = mask.contains(.caseInsensitive)
+    if mask.contains(.backwards) {
+      var lastMatch: Range<String.Index>?
+      var cursor = bounds.lowerBound
+      while cursor < bounds.upperBound {
+        guard let m = _findRange(of: aString, startingAt: cursor, endingAt: bounds.upperBound, caseInsensitive: ci)
+        else { break }
+        lastMatch = m
+        cursor = index(after: m.lowerBound)
+      }
+      return lastMatch
+    }
+    return _findRange(of: aString, startingAt: bounds.lowerBound, endingAt: bounds.upperBound, caseInsensitive: ci)
+  }
+
+  private func _findRange(
+    of needle: String,
+    startingAt start: String.Index,
+    endingAt limit: String.Index? = nil,
+    caseInsensitive: Bool
+  ) -> Range<String.Index>? {
+    let end = limit ?? endIndex
+    let needleChars = caseInsensitive ? Array(needle.lowercased()) : Array(needle)
+    let count = needleChars.count
+    guard count > 0 else { return nil }
+    var cursor = start
+    while cursor < end {
+      var h = cursor
+      var matched = true
+      for j in 0..<count {
+        if h >= end { matched = false; break }
+        let hc = caseInsensitive ? Character(String(self[h]).lowercased()) : self[h]
+        if hc != needleChars[j] {
+          matched = false
+          break
+        }
+        h = index(after: h)
+      }
+      if matched {
+        return cursor..<h
+      }
+      cursor = index(after: cursor)
+    }
+    return nil
+  }
+
+  public func localizedCaseInsensitiveContains<T: StringProtocol>(_ other: T) -> Bool {
+    guard !other.isEmpty else { return false }
+    return range(of: String(other), options: .caseInsensitive) != nil
+  }
+
+  public func localizedStandardContains<T: StringProtocol>(_ other: T) -> Bool {
+    localizedCaseInsensitiveContains(other)
+  }
+
+  public var capitalized: String {
+    var out = ""
+    var atBoundary = true
+    for ch in self {
+      if ch.isLetter || ch.isNumber {
+        out.append(atBoundary ? ch.uppercased() : ch.lowercased())
+        atBoundary = false
+      } else {
+        out.append(ch)
+        atBoundary = true
+      }
+    }
+    return out
+  }
+
+  public init(format: String, _ arguments: any CVarArg...) {
+    self.init(format: format, arguments: arguments)
+  }
+
+  public init(format: String, arguments: [any CVarArg]) {
+    var out = ""
+    var argIdx = 0
+    var i = format.startIndex
+    while i < format.endIndex {
+      let ch = format[i]
+      if ch != "%" {
+        out.append(ch)
+        i = format.index(after: i)
+        continue
+      }
+      var j = format.index(after: i)
+      if j < format.endIndex && format[j] == "%" {
+        out.append("%")
+        i = format.index(after: j)
+        continue
+      }
+      var zeroPad = false
+      var widthStr = ""
+      var precStr: String? = nil
+      while j < format.endIndex && (format[j] == "-" || format[j] == "+" || format[j] == " " || format[j] == "0") {
+        if format[j] == "0" { zeroPad = true }
+        j = format.index(after: j)
+      }
+      while j < format.endIndex && format[j].isASCII && format[j].isNumber {
+        widthStr.append(format[j])
+        j = format.index(after: j)
+      }
+      if j < format.endIndex && format[j] == "." {
+        j = format.index(after: j)
+        var p = ""
+        while j < format.endIndex && format[j].isASCII && format[j].isNumber {
+          p.append(format[j])
+          j = format.index(after: j)
+        }
+        precStr = p
+      }
+      while j < format.endIndex && (format[j] == "l" || format[j] == "h" || format[j] == "z") {
+        j = format.index(after: j)
+      }
+      guard j < format.endIndex else {
+        out.append(contentsOf: format[i..<format.endIndex])
+        break
+      }
+      let spec = format[j]
+      let width = Int(widthStr) ?? 0
+      let arg: (any CVarArg)? = argIdx < arguments.count ? arguments[argIdx] : nil
+      argIdx += 1
+      var rendered = ""
+      switch spec {
+      case "d", "i", "u":
+        let val: Int64
+        if let v = arg as? Int { val = Int64(v) }
+        else if let v = arg as? Int64 { val = v }
+        else if let v = arg as? Int32 { val = Int64(v) }
+        else if let v = arg as? UInt { val = Int64(v) }
+        else if let v = arg as? UInt32 { val = Int64(v) }
+        else { val = 0 }
+        let neg = val < 0
+        var digits = String(neg ? -val : val)
+        if zeroPad && width > 0 {
+          let target = Swift.max(0, width - (neg ? 1 : 0))
+          while digits.count < target { digits = "0" + digits }
+        }
+        rendered = (neg ? "-" : "") + digits
+      case "x", "X":
+        let val: UInt64
+        if let v = arg as? Int { val = UInt64(bitPattern: Int64(v)) }
+        else if let v = arg as? UInt { val = UInt64(v) }
+        else if let v = arg as? UInt32 { val = UInt64(v) }
+        else if let v = arg as? UInt64 { val = v }
+        else { val = 0 }
+        var hex = String(val, radix: 16, uppercase: spec == "X")
+        if zeroPad && width > 0 {
+          while hex.count < width { hex = "0" + hex }
+        }
+        rendered = hex
+      case "f", "F", "g", "G":
+        let val: Double
+        if let v = arg as? Double { val = v }
+        else if let v = arg as? Float { val = Double(v) }
+        else if let v = arg as? Int { val = Double(v) }
+        else { val = 0 }
+        let prec = precStr.flatMap(Int.init) ?? 6
+        if !val.isFinite {
+          rendered = String(val)
+        } else if prec <= 0 {
+          rendered = String(Int64(val.rounded()))
+        } else {
+          let clamped = Swift.min(prec, 12)
+          var factor = 1.0
+          for _ in 0..<clamped { factor *= 10.0 }
+          let rounded = (val * factor).rounded() / factor
+          let neg = rounded < 0 || (rounded == 0 && val.sign == .minus)
+          let absVal = abs(rounded)
+          let whole = Int64(absVal)
+          let frac = Int64(((absVal - Double(whole)) * factor).rounded())
+          var fracStr = String(frac)
+          while fracStr.count < clamped { fracStr = "0" + fracStr }
+          if fracStr.count > clamped { fracStr = String(fracStr.prefix(clamped)) }
+          rendered = "\(neg ? "-" : "")\(whole).\(fracStr)"
+        }
+      default:
+        rendered = arg.map { String(describing: $0) } ?? ""
+      }
+      if !zeroPad && width > rendered.count {
+        rendered = String(repeating: " ", count: width - rendered.count) + rendered
+      }
+      out.append(rendered)
+      i = format.index(after: j)
+    }
+    self = out
+  }
+}
+
+// MARK: - UserDefaults
+
+public final class UserDefaults: @unchecked Sendable {
+  public static let standard = UserDefaults(suiteName: nil)
+
+  public static var externalReader: ((String) -> String?)?
+  public static var externalWriter: ((String, String?) -> Void)?
+
+  private let lock = NSLock()
+  private var storage: [String: Any] = [:]
+  private let persistenceURL: URL?
+
+  public init(suiteName: String? = nil) {
+    #if os(WASI)
+      self.persistenceURL = nil
+    #else
+      let appName = ProcessInfo.processInfo.processName.isEmpty
+        ? "CrossSwiftApp"
+        : ProcessInfo.processInfo.processName
+      let fileName = (suiteName?.isEmpty == false ? suiteName! : appName) + ".defaults.json"
+      #if os(Windows)
+        let base = ProcessInfo.processInfo.environment["LOCALAPPDATA"]
+          .map { URL(fileURLWithPath: $0).appendingPathComponent("CrossSwift", isDirectory: true) }
+          ?? FileManager.default.temporaryDirectory.appendingPathComponent("CrossSwift", isDirectory: true)
+      #else
+        let base = FileManager.default.homeDirectoryForCurrentUser
+          .appendingPathComponent(".local/share/CrossSwift", isDirectory: true)
+      #endif
+      let url = base.appendingPathComponent(fileName)
+      self.persistenceURL = url
+      if let data = try? Data(contentsOf: url),
+         let dict = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+      {
+        self.storage = dict
+      }
+    #endif
+  }
+
+  private func persistLocked() {
+    guard let url = persistenceURL else { return }
+    try? FileManager.default.createDirectory(
+      at: url.deletingLastPathComponent(),
+      withIntermediateDirectories: true
+    )
+    if let data = try? JSONSerialization.data(withJSONObject: storage) {
+      try? data.write(to: url)
+    }
+  }
+
+  public func object(forKey defaultName: String) -> Any? {
+    lock.lock()
+    let val = storage[defaultName]
+    lock.unlock()
+    if let val { return val }
+    if let ext = Self.externalReader?(defaultName) {
+      return ext
+    }
+    return nil
+  }
+
+  public func string(forKey defaultName: String) -> String? {
+    if let s = object(forKey: defaultName) as? String { return s }
+    return nil
+  }
+
+  public func stringArray(forKey defaultName: String) -> [String]? {
+    if let arr = object(forKey: defaultName) as? [String] { return arr }
+    if let raw = object(forKey: defaultName) as? [Any] {
+      return raw.compactMap { $0 as? String }
+    }
+    return nil
+  }
+
+  public func bool(forKey defaultName: String) -> Bool {
+    let val = object(forKey: defaultName)
+    if let b = val as? Bool { return b }
+    if let i = val as? Int { return i != 0 }
+    if let d = val as? Double { return d != 0 }
+    if let s = val as? String { return s == "true" || s == "1" }
+    return false
+  }
+
+  public func integer(forKey defaultName: String) -> Int {
+    let val = object(forKey: defaultName)
+    if let i = val as? Int { return i }
+    if let d = val as? Double { return Int(d) }
+    if let s = val as? String, let i = Int(s) { return i }
+    return 0
+  }
+
+  public func double(forKey defaultName: String) -> Double {
+    let val = object(forKey: defaultName)
+    if let d = val as? Double { return d }
+    if let i = val as? Int { return Double(i) }
+    if let s = val as? String, let d = Double(s) { return d }
+    return 0
+  }
+
+  public func float(forKey defaultName: String) -> Float {
+    Float(double(forKey: defaultName))
+  }
+
+  public func data(forKey defaultName: String) -> Data? {
+    let val = object(forKey: defaultName)
+    if let d = val as? Data { return d }
+    if let s = val as? String { return Data(base64Encoded: s) }
+    return nil
+  }
+
+  public func url(forKey defaultName: String) -> URL? {
+    guard let s = string(forKey: defaultName) else { return nil }
+    return URL(string: s)
+  }
+
+  public func set(_ value: Any?, forKey defaultName: String) {
+    lock.lock()
+    if let value {
+      if let data = value as? Data {
+        storage[defaultName] = data.base64EncodedString()
+      } else if let url = value as? URL {
+        storage[defaultName] = url.absoluteString
+      } else {
+        storage[defaultName] = value
+      }
+    } else {
+      storage.removeValue(forKey: defaultName)
+    }
+    persistLocked()
+    lock.unlock()
+    if let writer = Self.externalWriter {
+      if let s = value as? String {
+        writer(defaultName, s)
+      } else if let b = value as? Bool {
+        writer(defaultName, b ? "true" : "false")
+      } else if let i = value as? Int {
+        writer(defaultName, String(i))
+      } else if let d = value as? Double {
+        writer(defaultName, String(d))
+      } else if value == nil {
+        writer(defaultName, nil)
+      }
+    }
+  }
+
+  public func removeObject(forKey defaultName: String) {
+    set(nil, forKey: defaultName)
+  }
+
+  public func dictionaryRepresentation() -> [String: Any] {
+    lock.lock()
+    defer { lock.unlock() }
+    return storage
+  }
+}
+
+// MARK: - Bundle
+
+public final class Bundle: NSObject, @unchecked Sendable {
+  public static let main: Bundle = {
+    #if os(WASI)
+      return Bundle(resolvedURL: URL(fileURLWithPath: "/"))
+    #else
+      let exePath = CommandLine.arguments.first ?? FileManager.default.currentDirectoryPath
+      let exeDir = URL(fileURLWithPath: exePath).deletingLastPathComponent()
+      return Bundle(resolvedURL: exeDir)
+    #endif
+  }()
+
+  public let bundleURL: URL
+  public var bundlePath: String { bundleURL.path }
+
+  public var resourceURL: URL? {
+    let res = bundleURL.appendingPathComponent("Resources", isDirectory: true)
+    if FileManager.default.fileExists(atPath: res.path) {
+      return res
+    }
+    return bundleURL
+  }
+
+  public var resourcePath: String? { resourceURL?.path }
+  public var bundleIdentifier: String? { infoDictionary?["CFBundleIdentifier"] as? String }
+  public let infoDictionary: [String: Any]?
+
+  public func object(forInfoDictionaryKey key: String) -> Any? {
+    infoDictionary?[key]
+  }
+
+  private init(resolvedURL: URL) {
+    self.bundleURL = resolvedURL
+    self.infoDictionary = nil
+    super.init()
+  }
+
+  public init?(path: String) {
+    guard !path.isEmpty else { return nil }
+    self.bundleURL = URL(fileURLWithPath: path)
+    self.infoDictionary = nil
+    super.init()
+  }
+
+  public init?(url: URL) {
+    self.bundleURL = url
+    self.infoDictionary = nil
+    super.init()
+  }
+
+  public func url(
+    forResource name: String?,
+    withExtension ext: String?,
+    subdirectory subpath: String? = nil
+  ) -> URL? {
+    guard let name, !name.isEmpty else { return nil }
+    let fileName = (ext?.isEmpty == false) ? "\(name).\(ext!)" : name
+    let roots = [resourceURL, bundleURL].compactMap { $0 }
+    for root in roots {
+      let base = (subpath?.isEmpty == false)
+        ? root.appendingPathComponent(subpath!, isDirectory: true)
+        : root
+      let candidate = base.appendingPathComponent(fileName)
+      if FileManager.default.fileExists(atPath: candidate.path) {
+        return candidate
+      }
+    }
+    return nil
+  }
+
+  public func path(
+    forResource name: String?,
+    ofType ext: String?,
+    inDirectory subpath: String? = nil
+  ) -> String? {
+    url(forResource: name, withExtension: ext, subdirectory: subpath)?.path
+  }
+
+  public func localizedString(forKey key: String, value: String?, table tableName: String?) -> String {
+    value ?? key
+  }
+}
+
+// MARK: - Formatter & NumberFormatter
+
+public final class NSNumber: NSObject, @unchecked Sendable {
+  public let doubleValue: Double
+  public var intValue: Int { Int(doubleValue) }
+  public var floatValue: Float { Float(doubleValue) }
+  public var boolValue: Bool { doubleValue != 0 }
+
+  public init(value: Double) { self.doubleValue = value; super.init() }
+  public init(value: Int) { self.doubleValue = Double(value); super.init() }
+}
+
+open class Formatter: NSObject, @unchecked Sendable {
+  open func string(for obj: Any?) -> String? {
+    guard let obj else { return nil }
+    return String(describing: obj)
+  }
+}
+
+open class NumberFormatter: Formatter, @unchecked Sendable {
+  public enum Style: UInt, Sendable {
+    case none = 0
+    case decimal = 1
+    case currency = 2
+    case percent = 3
+    case scientific = 4
+  }
+
+  public var numberStyle: Style = .none
+  public var minimumFractionDigits: Int = 0
+  public var maximumFractionDigits: Int = 6
+  public var usesGroupingSeparator: Bool = false
+
+  open override func string(for obj: Any?) -> String? {
+    guard let obj else { return nil }
+    let value: Double
+    if let d = obj as? Double {
+      value = d
+    } else if let i = obj as? Int {
+      value = Double(i)
+    } else if let f = obj as? Float {
+      value = Double(f)
+    } else if let n = obj as? NSNumber {
+      value = n.doubleValue
+    } else {
+      return String(describing: obj)
+    }
+    switch numberStyle {
+    case .percent:
+      return "\(Int((value * 100).rounded()))%"
+    case .currency:
+      return "$\(Self.formatDecimal(value, minFrac: max(minimumFractionDigits, 2), maxFrac: max(maximumFractionDigits, 2)))"
+    default:
+      return Self.formatDecimal(value, minFrac: minimumFractionDigits, maxFrac: maximumFractionDigits)
+    }
+  }
+
+  open func number(from string: String) -> NSNumber? {
+    let cleaned = string
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .replacingOccurrences(of: ",", with: "")
+      .replacingOccurrences(of: "$", with: "")
+    if cleaned.hasSuffix("%"), let d = Double(cleaned.dropLast()) {
+      return NSNumber(value: d / 100.0)
+    }
+    guard let d = Double(cleaned) else { return nil }
+    return NSNumber(value: d)
+  }
+
+  private static func formatDecimal(_ value: Double, minFrac: Int, maxFrac: Int) -> String {
+    if value.isNaN || value.isInfinite { return String(value) }
+    if maxFrac <= 0 {
+      return String(Int(value.rounded()))
+    }
+    var factor = 1.0
+    for _ in 0..<maxFrac { factor *= 10.0 }
+    let rounded = (value * factor).rounded() / factor
+    let raw = String(rounded)
+    guard minFrac > 0 else {
+      if raw.hasSuffix(".0") { return String(raw.dropLast(2)) }
+      return raw
+    }
+    let parts = raw.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+    let intPart = String(parts[0])
+    var fracPart = parts.count > 1 ? String(parts[1]) : ""
+    while fracPart.count < minFrac { fracPart.append("0") }
+    if fracPart.count > maxFrac { fracPart = String(fracPart.prefix(maxFrac)) }
+    return "\(intPart).\(fracPart)"
+  }
+}
+
+// MARK: - JSONSerialization
+
+public enum JSONSerialization {
+  public struct ReadingOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+    public static let mutableContainers = ReadingOptions(rawValue: 1 << 0)
+    public static let fragmentsAllowed = ReadingOptions(rawValue: 1 << 2)
+  }
+
+  public enum JSONError: Error {
+    case invalidJSON
+  }
+
+  public static func jsonObject(with data: Data, options: ReadingOptions = []) throws -> Any {
+    var parser = Parser(bytes: Array(data))
+    let value = try parser.parseValue()
+    parser.skipWhitespace()
+    guard parser.index == parser.bytes.count else { throw JSONError.invalidJSON }
+    return value
+  }
+
+  public static func data(withJSONObject obj: Any) throws -> Data {
+    var out = ""
+    try serialize(obj, into: &out)
+    return Data(out.utf8)
+  }
+
+  private static func serialize(_ obj: Any, into out: inout String) throws {
+    if obj is NSNull {
+      out.append("null")
+    } else if let b = obj as? Bool {
+      out.append(b ? "true" : "false")
+    } else if let i = obj as? Int {
+      out.append(String(i))
+    } else if let d = obj as? Double {
+      out.append(d.isFinite ? String(d) : "0")
+    } else if let s = obj as? String {
+      appendEscapedString(s, into: &out)
+    } else if let arr = obj as? [Any] {
+      out.append("[")
+      for (idx, item) in arr.enumerated() {
+        if idx > 0 { out.append(",") }
+        try serialize(item, into: &out)
+      }
+      out.append("]")
+    } else if let dict = obj as? [String: Any] {
+      out.append("{")
+      var first = true
+      for (k, v) in dict {
+        if !first { out.append(",") }
+        first = false
+        appendEscapedString(k, into: &out)
+        out.append(":")
+        try serialize(v, into: &out)
+      }
+      out.append("}")
+    } else {
+      appendEscapedString(String(describing: obj), into: &out)
+    }
+  }
+
+  private static func appendEscapedString(_ s: String, into out: inout String) {
+    out.append("\"")
+    for ch in s {
+      switch ch {
+      case "\"": out.append("\\\"")
+      case "\\": out.append("\\\\")
+      case "\n": out.append("\\n")
+      case "\r": out.append("\\r")
+      case "\t": out.append("\\t")
+      default: out.append(ch)
+      }
+    }
+    out.append("\"")
+  }
+
+  private struct Parser {
+    let bytes: [UInt8]
+    var index: Int = 0
+
+    mutating func skipWhitespace() {
+      while index < bytes.count {
+        switch bytes[index] {
+        case 0x20, 0x09, 0x0A, 0x0D: index += 1
+        default: return
+        }
+      }
+    }
+
+    mutating func parseValue() throws -> Any {
+      skipWhitespace()
+      guard index < bytes.count else { throw JSONError.invalidJSON }
+      switch bytes[index] {
+      case 0x7B: return try parseObject()
+      case 0x5B: return try parseArray()
+      case 0x22: return try parseString()
+      case 0x74:
+        try expect([0x74, 0x72, 0x75, 0x65])
+        return true
+      case 0x66:
+        try expect([0x66, 0x61, 0x6C, 0x73, 0x65])
+        return false
+      case 0x6E:
+        try expect([0x6E, 0x75, 0x6C, 0x6C])
+        return NSNull.shared
+      default:
+        return try parseNumber()
+      }
+    }
+
+    mutating func expect(_ seq: [UInt8]) throws {
+      guard index + seq.count <= bytes.count else { throw JSONError.invalidJSON }
+      for (offset, b) in seq.enumerated() {
+        if bytes[index + offset] != b { throw JSONError.invalidJSON }
+      }
+      index += seq.count
+    }
+
+    mutating func parseObject() throws -> [String: Any] {
+      index += 1 // '{'
+      var dict: [String: Any] = [:]
+      skipWhitespace()
+      if index < bytes.count && bytes[index] == 0x7D {
+        index += 1
+        return dict
+      }
+      while true {
+        skipWhitespace()
+        guard index < bytes.count && bytes[index] == 0x22 else { throw JSONError.invalidJSON }
+        let key = try parseString()
+        skipWhitespace()
+        guard index < bytes.count && bytes[index] == 0x3A else { throw JSONError.invalidJSON }
+        index += 1
+        let val = try parseValue()
+        dict[key] = val
+        skipWhitespace()
+        guard index < bytes.count else { throw JSONError.invalidJSON }
+        if bytes[index] == 0x7D {
+          index += 1
+          return dict
+        }
+        guard bytes[index] == 0x2C else { throw JSONError.invalidJSON }
+        index += 1
+      }
+    }
+
+    mutating func parseArray() throws -> [Any] {
+      index += 1 // '['
+      var arr: [Any] = []
+      skipWhitespace()
+      if index < bytes.count && bytes[index] == 0x5D {
+        index += 1
+        return arr
+      }
+      while true {
+        let val = try parseValue()
+        arr.append(val)
+        skipWhitespace()
+        guard index < bytes.count else { throw JSONError.invalidJSON }
+        if bytes[index] == 0x5D {
+          index += 1
+          return arr
+        }
+        guard bytes[index] == 0x2C else { throw JSONError.invalidJSON }
+        index += 1
+      }
+    }
+
+    mutating func parseString() throws -> String {
+      index += 1 // '"'
+      var buf: [UInt8] = []
+      while index < bytes.count {
+        let b = bytes[index]
+        index += 1
+        if b == 0x22 {
+          return String(decoding: buf, as: UTF8.self)
+        }
+        if b == 0x5C {
+          guard index < bytes.count else { throw JSONError.invalidJSON }
+          let esc = bytes[index]
+          index += 1
+          switch esc {
+          case 0x22: buf.append(0x22)
+          case 0x5C: buf.append(0x5C)
+          case 0x2F: buf.append(0x2F)
+          case 0x62: buf.append(0x08)
+          case 0x66: buf.append(0x0C)
+          case 0x6E: buf.append(0x0A)
+          case 0x72: buf.append(0x0D)
+          case 0x74: buf.append(0x09)
+          case 0x75:
+            let cp = try parseHex4()
+            if cp >= 0xD800 && cp <= 0xDBFF,
+               index + 5 < bytes.count, bytes[index] == 0x5C, bytes[index + 1] == 0x75
+            {
+              index += 2
+              let low = try parseHex4()
+              let combined = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00)
+              if let scalar = Unicode.Scalar(combined) {
+                buf.append(contentsOf: String(scalar).utf8)
+              }
+            } else if let scalar = Unicode.Scalar(cp) {
+              buf.append(contentsOf: String(scalar).utf8)
+            }
+          default: throw JSONError.invalidJSON
+          }
+        } else {
+          buf.append(b)
+        }
+      }
+      throw JSONError.invalidJSON
+    }
+
+    mutating func parseHex4() throws -> UInt32 {
+      guard index + 4 <= bytes.count else { throw JSONError.invalidJSON }
+      var val: UInt32 = 0
+      for _ in 0..<4 {
+        let b = bytes[index]
+        index += 1
+        val <<= 4
+        if b >= 0x30 && b <= 0x39 { val |= UInt32(b - 0x30) }
+        else if b >= 0x41 && b <= 0x46 { val |= UInt32(b - 0x41 + 10) }
+        else if b >= 0x61 && b <= 0x66 { val |= UInt32(b - 0x61 + 10) }
+        else { throw JSONError.invalidJSON }
+      }
+      return val
+    }
+
+    mutating func parseNumber() throws -> Any {
+      let start = index
+      var isFloat = false
+      if index < bytes.count && bytes[index] == 0x2D { index += 1 }
+      while index < bytes.count && bytes[index] >= 0x30 && bytes[index] <= 0x39 { index += 1 }
+      if index < bytes.count && bytes[index] == 0x2E {
+        isFloat = true
+        index += 1
+        while index < bytes.count && bytes[index] >= 0x30 && bytes[index] <= 0x39 { index += 1 }
+      }
+      if index < bytes.count && (bytes[index] == 0x65 || bytes[index] == 0x45) {
+        isFloat = true
+        index += 1
+        if index < bytes.count && (bytes[index] == 0x2B || bytes[index] == 0x2D) { index += 1 }
+        while index < bytes.count && bytes[index] >= 0x30 && bytes[index] <= 0x39 { index += 1 }
+      }
+      let str = String(decoding: bytes[start..<index], as: UTF8.self)
+      if !isFloat, let i = Int(str) { return i }
+      guard let d = Double(str) else { throw JSONError.invalidJSON }
+      return d
+    }
+  }
+}
+
+// MARK: - FileHandle
+
+public final class FileHandle: @unchecked Sendable {
+  #if os(WASI)
+    public static let standardError = FileHandle()
+    public static let standardOutput = FileHandle()
+    private init() {}
+    public convenience init?(forWritingAtPath path: String) { return nil }
+    @discardableResult
+    public func seekToEndOfFile() -> UInt64 { 0 }
+    public func write(_ data: Data) {}
+    public func synchronizeFile() {}
+    public func closeFile() {}
+    public func close() throws {}
+  #else
+    #if os(Windows)
+      public static let standardError = FileHandle(stream: ucrt.__acrt_iob_func(2), ownsStream: false)
+      public static let standardOutput = FileHandle(stream: ucrt.__acrt_iob_func(1), ownsStream: false)
+    #else
+      public static let standardError = FileHandle(stream: stderr, ownsStream: false)
+      public static let standardOutput = FileHandle(stream: stdout, ownsStream: false)
+    #endif
+
+    private let stream: UnsafeMutablePointer<FILE>?
+    private let ownsStream: Bool
+
+    private init(stream: UnsafeMutablePointer<FILE>?, ownsStream: Bool) {
+      self.stream = stream
+      self.ownsStream = ownsStream
+    }
+
+    public convenience init?(forWritingAtPath path: String) {
+      guard let f = fopen(path, "r+b") ?? fopen(path, "wb") else { return nil }
+      self.init(stream: f, ownsStream: true)
+    }
+
+    deinit {
+      if ownsStream, let stream {
+        fclose(stream)
+      }
+    }
+
+    @discardableResult
+    public func seekToEndOfFile() -> UInt64 {
+      guard let stream else { return 0 }
+      fseek(stream, 0, SEEK_END)
+      let pos = ftell(stream)
+      return pos > 0 ? UInt64(pos) : 0
+    }
+
+    public func write(_ data: Data) {
+      guard let stream, !data.isEmpty else { return }
+      data.withUnsafeBytes { raw in
+        if let base = raw.baseAddress {
+          _ = fwrite(base, 1, raw.count, stream)
+        }
+      }
+    }
+
+    public func synchronizeFile() {
+      if let stream { fflush(stream) }
+    }
+
+    public func closeFile() {
+      if ownsStream, let stream {
+        fflush(stream)
+      }
+    }
+
+    public func close() throws {
+      closeFile()
+    }
+  #endif
+}
+
+// MARK: - RunLoop & Timer
+
+public final class RunLoop: @unchecked Sendable {
+  public struct Mode: RawRepresentable, Equatable, Hashable, Sendable {
+    public let rawValue: String
+    public init(rawValue: String) { self.rawValue = rawValue }
+    public static let `default` = Mode(rawValue: "kCFRunLoopDefaultMode")
+    public static let common = Mode(rawValue: "kCFRunLoopCommonModes")
+  }
+
+  public static let main = RunLoop()
+  public static var current: RunLoop { main }
+
+  public func add(_ timer: Timer, forMode mode: Mode) {
+    timer._startIfNeeded()
+  }
+}
+
+public final class Timer: @unchecked Sendable {
+  private let lock = NSLock()
+  private var task: Task<Void, Never>?
+  private var invalidated = false
+  private let interval: TimeInterval
+  private let repeats: Bool
+  private let block: @Sendable (Timer) -> Void
+
+  public init(
+    timeInterval interval: TimeInterval,
+    repeats: Bool,
+    block: @escaping @Sendable (Timer) -> Void
+  ) {
+    self.interval = max(0.001, interval)
+    self.repeats = repeats
+    self.block = block
+  }
+
+  @discardableResult
+  public static func scheduledTimer(
+    withTimeInterval interval: TimeInterval,
+    repeats: Bool,
+    block: @escaping @Sendable (Timer) -> Void
+  ) -> Timer {
+    let t = Timer(timeInterval: interval, repeats: repeats, block: block)
+    t._startIfNeeded()
+    return t
+  }
+
+  func _startIfNeeded() {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !invalidated, task == nil else { return }
+    let ns = UInt64(interval * 1_000_000_000)
+    let repeating = repeats
+    let cb = block
+    task = Task { @MainActor [weak self] in
+      repeat {
+        try? await Task.sleep(nanoseconds: ns)
+        guard let strongSelf = self, !strongSelf.isInvalidated else { return }
+        cb(strongSelf)
+      } while repeating && !(self?.isInvalidated ?? true)
+    }
+  }
+
+  private var isInvalidated: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return invalidated
+  }
+
+  public func invalidate() {
+    lock.lock()
+    invalidated = true
+    let t = task
+    task = nil
+    lock.unlock()
+    t?.cancel()
+  }
+}
+#endif

@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Binary Indexed Tree (Fenwick tree) storing `Double` prefix sums for
 /// `O(log n)` point updates, prefix queries, and offset-to-index searches.
 public struct FenwickTree: Sendable {

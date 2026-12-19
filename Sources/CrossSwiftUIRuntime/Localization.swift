@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Parses Xcode `.xcstrings` JSON catalogs at runtime so `String(localized:)`,
 /// `LocalizedStringResource`, and `Text("literal")` resolve translations and
 /// plural variations on Windows and Linux with zero build-time asset compilation.
@@ -479,10 +482,10 @@ public final class XCStringsCatalog: @unchecked Sendable {
     if !matches.isEmpty {
       return matches
     }
-    if let en = possibleLocalizations.first(where: { $0.caseInsensitiveCompare("en") == .orderedSame }) {
+    if let en = possibleLocalizations.first(where: { $0.lowercased() == "en" }) {
       return [en]
     }
-    if let base = possibleLocalizations.first(where: { $0.caseInsensitiveCompare("Base") == .orderedSame }) {
+    if let base = possibleLocalizations.first(where: { $0.lowercased() == "base" }) {
       return [base]
     }
     return [possibleLocalizations[0]]
@@ -756,7 +759,7 @@ public final class XCStringsCatalog: @unchecked Sendable {
       if arguments.indices.contains(argIndex) {
         let arg = arguments[argIndex]
         if (spec == "f" || spec == "F"), let prec = Int(precisionDigits), let num = arg.numericValue {
-          out.append(String(format: "%.\(prec)f", num))
+          out.append(Self.formatFixedPrecision(num, precision: max(0, min(prec, 12))))
         } else {
           out.append(arg.formattedString)
         }
@@ -764,6 +767,24 @@ public final class XCStringsCatalog: @unchecked Sendable {
       idx = template.index(after: scan)
     }
     return out
+  }
+
+  private static func formatFixedPrecision(_ value: Double, precision: Int) -> String {
+    guard value.isFinite else { return String(value) }
+    if precision == 0 {
+      return String(Int(value.rounded()))
+    }
+    var factor = 1.0
+    for _ in 0..<precision { factor *= 10.0 }
+    let rounded = (value * factor).rounded() / factor
+    let negative = rounded < 0 || (rounded == 0 && value.sign == .minus)
+    let absVal = abs(rounded)
+    let whole = Int64(absVal)
+    let frac = Int64(((absVal - Double(whole)) * factor).rounded())
+    var fracStr = String(frac)
+    while fracStr.count < precision { fracStr = "0" + fracStr }
+    if fracStr.count > precision { fracStr = String(fracStr.prefix(precision)) }
+    return "\(negative ? "-" : "")\(whole).\(fracStr)"
   }
 }
 
@@ -858,10 +879,12 @@ private func escapedLocalizationLiteral(_ literal: String) -> String {
           arguments.append(.double(Double(value)))
         }
 
+        #if !CROSS_SWIFTUI_ESSENTIALS
         public mutating func appendInterpolation(_ value: CGFloat) {
           key.append("%lf")
           arguments.append(.double(Double(value)))
         }
+        #endif
 
         public mutating func appendInterpolation<T: CustomStringConvertible>(_ value: T) {
           key.append("%@")
@@ -957,7 +980,7 @@ private func escapedLocalizationLiteral(_ literal: String) -> String {
         switch (lhs, rhs) {
         case (.main, .main): return true
         case (.atURL(let a), .atURL(let b)): return a == b
-        case (.forClass(let a), .forClass(let b)): return a === b
+        case (.forClass(let a), .forClass(let b)): return ObjectIdentifier(a) == ObjectIdentifier(b)
         default: return false
         }
       }
@@ -1057,10 +1080,12 @@ public struct LocalizedStringKey: ExpressibleByStringLiteral, ExpressibleByStrin
       arguments.append(.double(value))
     }
 
+    #if !CROSS_SWIFTUI_ESSENTIALS
     public mutating func appendInterpolation(_ value: CGFloat) {
       key.append("%lf")
       arguments.append(.double(Double(value)))
     }
+    #endif
 
     public mutating func appendInterpolation<T: CustomStringConvertible>(_ value: T) {
       key.append("%@")

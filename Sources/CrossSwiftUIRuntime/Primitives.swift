@@ -1,4 +1,8 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   import CoreGraphics
 #endif
@@ -100,14 +104,39 @@ public struct Text: View {
   }
 
   nonisolated public init(_ date: Date, style: Text.DateStyle) {
-    switch style {
-    case .time:
-      self.content = date.formatted(date: .omitted, time: .shortened)
-    case .date:
-      self.content = date.formatted(date: .abbreviated, time: .omitted)
-    default:
-      self.content = date.formatted(.relative(presentation: .numeric))
-    }
+    #if CROSS_SWIFTUI_ESSENTIALS
+      let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+      let y = comps.year ?? 2026
+      let mo = comps.month ?? 1
+      let d = comps.day ?? 1
+      let h = comps.hour ?? 0
+      let mi = comps.minute ?? 0
+      switch style {
+      case .time:
+        self.content = String(format: "%02d:%02d", h, mi)
+      case .date:
+        self.content = String(format: "%04d-%02d-%02d", y, mo, d)
+      default:
+        let delta = Int(Date().timeIntervalSince(date))
+        let absDelta = abs(delta)
+        if absDelta < 60 {
+          self.content = "\(absDelta)s"
+        } else if absDelta < 3600 {
+          self.content = "\(absDelta / 60)m"
+        } else {
+          self.content = "\(absDelta / 3600)h"
+        }
+      }
+    #else
+      switch style {
+      case .time:
+        self.content = date.formatted(date: .omitted, time: .shortened)
+      case .date:
+        self.content = date.formatted(date: .abbreviated, time: .omitted)
+      default:
+        self.content = date.formatted(.relative(presentation: .numeric))
+      }
+    #endif
   }
 
   @_disfavoredOverload

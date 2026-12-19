@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Tracks and interpolates layout-sizing properties across `withAnimation` and
 /// `.animation(_:value:)` transactions so sibling panes and native child controls
 /// reflow together frame by frame.

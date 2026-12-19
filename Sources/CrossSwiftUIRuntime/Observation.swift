@@ -1,4 +1,8 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 @_exported import Observation
 
 @propertyWrapper @dynamicMemberLookup

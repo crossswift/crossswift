@@ -1,4 +1,8 @@
-@_exported import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  @_exported import FoundationEssentials
+#else
+  @_exported import Foundation
+#endif
 
 /// Timing for the supported Windows drawing-property animations.
 

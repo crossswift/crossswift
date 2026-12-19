@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 // MARK: - @AppStorage
 
 /// Shared invalidation hook so `@AppStorage` writes notify all mounted renderers

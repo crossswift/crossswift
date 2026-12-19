@@ -1,6 +1,9 @@
-import Foundation
-
-#if canImport(FoundationNetworking) && !CROSS_SWIFTUI_HARMONY && !os(Android)
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
+#if canImport(FoundationNetworking) && !CROSS_SWIFTUI_HARMONY && !os(Android) && !CROSS_SWIFTUI_ESSENTIALS
   import FoundationNetworking
 #endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
@@ -708,8 +711,8 @@ public struct AsyncImage<Content: View>: View {
           phase = .success(Image(cached))
           return
         }
-        #if os(WASI) || CROSS_SWIFTUI_HARMONY || os(Android)
-          // Browsers, ArkUI Image(), and Android hosts load remote URLs directly without libcurl/OpenSSL.
+        #if os(WASI) || CROSS_SWIFTUI_HARMONY || os(Android) || CROSS_SWIFTUI_ESSENTIALS
+          // Browsers, ArkUI Image(), Android hosts, and Essentials builds avoid libcurl/FoundationNetworking.
           phase = .success(Image(url.absoluteString))
         #else
           do {

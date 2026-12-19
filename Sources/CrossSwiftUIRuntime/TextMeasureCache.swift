@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Bounded two-generation cache that preserves hot entries without per-entry
 /// linked-list bookkeeping or full-cache eviction cliffs.
 ///

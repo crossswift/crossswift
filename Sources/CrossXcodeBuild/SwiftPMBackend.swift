@@ -194,13 +194,6 @@ public final class SwiftPMBackend {
       compiledResURL = try compileWindowsResources(rcURL: rcURL, echoOutput: !options.quiet)
     }
 
-    try stageSources(
-      project: project,
-      platform: platform,
-      generatedAssetSymbolsURL: compiledAssets.generatedSymbolsSwiftURL,
-      buildRoot: buildRoot
-    )
-
     let adaptedPackages = try prepareAdaptedPackages(
       project: project,
       platform: platform,
@@ -208,6 +201,28 @@ public final class SwiftPMBackend {
       crossSwiftRoot: crossSwiftRoot,
       nativeAPISwiftRoot: nativeAPISwiftRoot,
       quiet: options.quiet
+    )
+    let adaptedPackageImports = Self.collectExternalPackageImports(
+      project: project,
+      adaptedRemotePackages: adaptedPackages.remote,
+      adaptedLocalPackages: adaptedPackages.local,
+      platform: platform
+    )
+    let useEssentials = Self.shouldUseFoundationEssentials(
+      for: project,
+      platform: platform,
+      additionalImports: adaptedPackageImports
+    )
+    let useWasmWindowHost =
+      platform == .wasm
+      && Self.shouldEnableWasmWindowHost(for: project, nativeAPISwiftRoot: nativeAPISwiftRoot)
+
+    try stageSources(
+      project: project,
+      platform: platform,
+      generatedAssetSymbolsURL: compiledAssets.generatedSymbolsSwiftURL,
+      buildRoot: buildRoot,
+      useFoundationEssentials: useEssentials
     )
 
     let consoleSubsystem = options.consoleSubsystem
@@ -221,7 +236,9 @@ public final class SwiftPMBackend {
       nativeAPISwiftRoot: nativeAPISwiftRoot,
       compiledResourceURL: compiledResURL,
       adaptedRemotePackages: adaptedPackages.remote,
-      adaptedLocalPackages: adaptedPackages.local
+      adaptedLocalPackages: adaptedPackages.local,
+      useFoundationEssentials: useEssentials,
+      useWasmWindowHost: useWasmWindowHost
     )
     let packageSwiftURL = buildRoot.appendingPathComponent("Package.swift")
     try writeIfChanged(text: manifestText, to: packageSwiftURL)
@@ -260,25 +277,60 @@ public final class SwiftPMBackend {
         preferredSDK: project.mainTarget.buildSettings["SWIFT_WASM_SDK"]
           ?? ProcessRunner.environmentValue("SWIFT_WASM_SDK")
       )
-      let webHost = Self.windowHostDirectory(nativeAPISwiftRoot)
+      let webHost = useWasmWindowHost ? Self.windowHostDirectory(nativeAPISwiftRoot) : nil
       let windowFlags = webHost == nil ? [] : ["-Xcc", "-DNATIVEAPI_WASI_WEB"]
+      var releaseSizeFlags: [String] = []
+      if configuration == .release {
+        releaseSizeFlags = [
+          "-Xswiftc", "-Osize",
+          "-Xswiftc", "-Xllvm", "-Xswiftc", "-function-sections",
+          "-Xswiftc", "-Xllvm", "-Xswiftc", "-data-sections",
+          "-Xcc", "-Oz",
+          "-Xcc", "-ffunction-sections",
+          "-Xcc", "-fdata-sections",
+          "-Xcxx", "-Oz",
+          "-Xcxx", "-ffunction-sections",
+          "-Xcxx", "-fdata-sections",
+        ]
+      }
+      var jsPluginArgs = [
+        "js",
+        "--product", project.mainTarget.executableName,
+        "-c", configuration.swiftPMFlag,
+      ]
+      if configuration == .release {
+        // ApplicationStager runs wasm-opt -Oz with --all-features so Binaryen 125+
+        // (which requires --enable-bulk-memory-opt) succeeds cleanly.
+        jsPluginArgs.append("--no-optimize")
+      }
       let jsArgs = prefixArgs + [
         "package",
         "--package-path", buildRoot.path,
         "--scratch-path", scratchDir.path,
         "--swift-sdk", wasmSDK,
-      ] + windowFlags + [
-        "js",
-        "--product", project.mainTarget.executableName,
-        "-c", configuration.swiftPMFlag,
-      ]
+      ] + windowFlags + releaseSizeFlags + jsPluginArgs
       let logURL = buildRoot.appendingPathComponent("swift-wasm-build.log")
       var wasmEnv = [
         "CROSS_SWIFTUI_WEB": "1",
         "NATIVEAPI_WASI_WEB": webHost == nil ? "0" : "1",
+        "CROSS_SWIFTUI_ESSENTIALS": useEssentials ? "1" : "0",
       ]
+      let currentPath = ProcessRunner.environmentValue("PATH") ?? ""
+      let extraBinDirs = ["/opt/homebrew/bin", "/usr/local/bin"].filter {
+        !currentPath.split(separator: ":").contains(Substring($0))
+      }
+      if !extraBinDirs.isEmpty {
+        wasmEnv["PATH"] = (extraBinDirs + [currentPath]).filter { !$0.isEmpty }.joined(separator: ":")
+      }
       if let nativeAPISwiftRoot {
         wasmEnv["NATIVEAPI_SWIFT_PATH"] = nativeAPISwiftRoot.path
+      }
+      if webHost != nil,
+         !project.allTargets.contains(where: {
+           $0.importedModules.contains("NativeAPI") || $0.importedModules.contains("CNativeAPI")
+         })
+      {
+        wasmEnv["NATIVEAPI_INCLUDE_MODULES"] = "window,window_manager,display,display_manager,application"
       }
       #if os(Windows)
         try ensureWindowsPackageToJSPatched(
@@ -358,20 +410,17 @@ public final class SwiftPMBackend {
     }
 
     let swiftExe = try locateSwiftExecutable()
-    var envOverrides: [String: String] = [:]
+    var envOverrides: [String: String] = [
+      "CROSS_SWIFTUI_ESSENTIALS": useEssentials ? "1" : "0"
+    ]
     if let nativeAPISwiftRoot {
       envOverrides["NATIVEAPI_SWIFT_PATH"] = nativeAPISwiftRoot.path
     }
-    let adaptedPackageImports = Self.collectExternalPackageImports(
-      project: project,
-      adaptedRemotePackages: adaptedPackages.remote,
-      adaptedLocalPackages: adaptedPackages.local,
-      platform: platform
-    )
     if let filter = Self.resolveNativeAPIModuleFilter(
       for: project,
       platform: platform,
-      additionalImports: adaptedPackageImports
+      additionalImports: adaptedPackageImports,
+      useFoundationEssentials: useEssentials
     ) {
       envOverrides[filter.key] = filter.value
     }
@@ -397,13 +446,19 @@ public final class SwiftPMBackend {
     if platform == .windows {
       buildArgs += [
         "--build-system", "native",
+        "-debug-info-format", configuration == .release ? "none" : "codeview",
         "-Xcxx", "-D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH",
       ]
     }
     if configuration == .release {
       buildArgs += [
+        "-Xswiftc", "-Osize",
+        "-Xswiftc", "-Xllvm", "-Xswiftc", "-function-sections",
+        "-Xswiftc", "-Xllvm", "-Xswiftc", "-data-sections",
+        "-Xcc", "-Oz",
         "-Xcc", "-ffunction-sections",
         "-Xcc", "-fdata-sections",
+        "-Xcxx", "-Oz",
         "-Xcxx", "-ffunction-sections",
         "-Xcxx", "-fdata-sections",
       ]
@@ -1141,13 +1196,15 @@ public final class SwiftPMBackend {
     project: ResolvedXcodeProject,
     platform: TargetPlatform,
     generatedAssetSymbolsURL: URL?,
-    buildRoot: URL
+    buildRoot: URL,
+    useFoundationEssentials: Bool = false
   ) throws {
     let fm = FileManager.default
     let sourcesRoot = buildRoot.appendingPathComponent("Sources")
     try fm.createDirectory(at: sourcesRoot, withIntermediateDirectories: true)
 
     let shouldPreprocessSwift = (platform == .linux || platform == .windows)
+      || (platform == .wasm && useFoundationEssentials)
     var expectedRelativePaths = Set<String>()
 
     for target in project.allTargets {
@@ -1186,7 +1243,15 @@ public final class SwiftPMBackend {
             if content.contains("typealias timespec ") || content.contains("typealias timespec=") {
               hasTimespecAlias = true
             }
-            let rewritten = Self.preprocessSwiftSourceForCrossPlatform(content)
+            let rewritten: String
+            if platform == .wasm && useFoundationEssentials {
+              rewritten = Self.rewriteFoundationImportToEssentials(content)
+            } else {
+              rewritten = Self.preprocessSwiftSourceForCrossPlatform(
+                content,
+                useFoundationEssentials: useFoundationEssentials
+              )
+            }
             if rewritten != content {
               if (try? fm.destinationOfSymbolicLink(atPath: destURL.path)) != nil {
                 try? fm.removeItem(at: destURL)
@@ -1205,7 +1270,7 @@ public final class SwiftPMBackend {
         destPrefix: target.name,
         preprocessSwift: shouldPreprocessSwift
       )
-      if (platform == .windows || platform == .linux) && !target.swiftSources.isEmpty {
+      if (platform == .windows || platform == .linux) && !target.swiftSources.isEmpty && !useFoundationEssentials {
         let osGuard = platform == .windows ? "os(Windows)" : "os(Linux)"
         var compatLines: [String] = [
           "// AUTO-GENERATED BY CrossXcodeBuild. DO NOT EDIT.",
@@ -1285,21 +1350,39 @@ public final class SwiftPMBackend {
   ///   FoundationXML, Dispatch, Observation, and LocalizedStringResource are available.
   /// - Strips `@objc` attributes where Objective-C interop is unavailable.
   /// - Rewrites `#selector(...)` expressions to `Selector("...")`.
-  public static func preprocessSwiftSourceForCrossPlatform(_ source: String) -> String {
+  public static func rewriteFoundationImportToEssentials(_ source: String) -> String {
+    guard let importRegex = try? NSRegularExpression(
+      pattern: #"(?m)^([ \t]*)import[ \t]+Foundation([ \t]*(?://.*)?)$"#
+    ) else {
+      return source
+    }
+    let ns = source as NSString
+    return importRegex.stringByReplacingMatches(
+      in: source,
+      range: NSRange(location: 0, length: ns.length),
+      withTemplate: "$1import FoundationEssentials$2"
+    )
+  }
+
+  public static func preprocessSwiftSourceForCrossPlatform(
+    _ source: String,
+    useFoundationEssentials: Bool = false
+  ) -> String {
     var result = source
 
-    // 1. Replace standalone `import Foundation` lines with `import CrossFoundation`,
-    //    and ensure `import CrossFoundation` is present so files that only import
-    //    Apple frameworks (e.g. AVFoundation, Carbon, ApplicationServices) also see
-    //    Foundation/CoreFoundation/Darwin/Dispatch/Observation like on Darwin.
+    // 1. Replace standalone `import Foundation` lines with `import CrossFoundation`
+    //    (or `import FoundationEssentials` when building in lightweight Essentials mode).
     if let importRegex = try? NSRegularExpression(
       pattern: #"(?m)^([ \t]*)import[ \t]+Foundation([ \t]*(?://.*)?)$"#
     ) {
       let ns = result as NSString
+      let replacement = useFoundationEssentials
+        ? "$1import FoundationEssentials$2"
+        : "$1import CrossFoundation$2"
       result = importRegex.stringByReplacingMatches(
         in: result,
         range: NSRange(location: 0, length: ns.length),
-        withTemplate: "$1import CrossFoundation$2"
+        withTemplate: replacement
       )
     }
     // Rewrite Apple Clang submodule imports (e.g. `import AppKit.NSImage`, `import Carbon.HIToolbox`,
@@ -1314,7 +1397,7 @@ public final class SwiftPMBackend {
         withTemplate: "$1$2$3"
       )
     }
-    if !result.contains("import CrossFoundation") {
+    if !useFoundationEssentials && !result.contains("import CrossFoundation") {
       result = "import CrossFoundation\n" + result
     }
 
@@ -1639,11 +1722,132 @@ public final class SwiftPMBackend {
   /// 2. Explicit main-target build setting (`NATIVEAPI_EXCLUDE_MODULES`, then
   ///    `NATIVEAPI_INCLUDE_MODULES`).
   /// 3. Automatic pruning via `inferredNativeAPIExcludeModules(...)`.
-  public static func resolveNativeAPIModuleFilter(
+  /// Determines whether a target can build against `FoundationEssentials`
+  /// without linking legacy `Foundation` / `FoundationInternationalization` / `_FoundationICU`.
+  public static func shouldUseFoundationEssentials(
     for project: ResolvedXcodeProject,
     platform: TargetPlatform,
     environment: [String: String]? = nil,
     additionalImports: Set<String> = []
+  ) -> Bool {
+    guard platform == .wasm || platform == .windows || platform == .linux else { return false }
+    let envVal = environment?["CROSS_SWIFTUI_ESSENTIALS"]
+      ?? ProcessRunner.environmentValue("CROSS_SWIFTUI_ESSENTIALS")
+      ?? project.mainTarget.buildSettings["CROSS_SWIFTUI_ESSENTIALS"]
+    if let envVal, !envVal.isEmpty {
+      let norm = envVal.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+      if norm == "1" || norm == "YES" || norm == "TRUE" { return true }
+      if norm == "0" || norm == "NO" || norm == "FALSE" { return false }
+    }
+    guard project.inferredCrossSwiftModules.contains("SwiftUI") else { return false }
+    if !project.remotePackages.isEmpty || !project.localPackages.isEmpty {
+      return false
+    }
+
+    let desktopHeavyImports: Set<String> = [
+      "AppKit", "UIKit", "Cocoa", "CrossAppKit", "CrossUIKit", "CrossFoundation",
+      "CoreGraphics", "CoreFoundation", "CoreText", "CoreServices", "ApplicationServices",
+      "Carbon", "QuartzCore", "AVFoundation", "AVKit", "Security", "ServiceManagement",
+      "JavaScriptCore", "SQLite3", "UniformTypeIdentifiers", "Network", "ImageIO",
+      "PDFKit", "QuickLookUI", "QuickLookThumbnailing", "SwiftData", "UserNotifications",
+      "FoundationNetworking", "FoundationXML", "Dispatch", "WinSDK", "CoreAudio",
+      "AudioToolbox", "CoreMedia", "EventKit", "CloudKit", "CryptoKit", "CommonCrypto",
+      "Compression", "Accelerate", "Vision", "StoreKit", "NaturalLanguage",
+      "AuthenticationServices", "SystemConfiguration", "IOKit", "Sparkle",
+    ]
+    let wasmHeavyImports: Set<String> = [
+      "AppKit", "CoreText", "FoundationNetworking", "FoundationXML", "FoundationInternationalization",
+    ]
+    let disallowedImports = platform == .wasm ? wasmHeavyImports : desktopHeavyImports
+
+    var activeImports = additionalImports
+    var allSourceText = ""
+    for target in project.allTargets {
+      let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
+      if !activeSources.isEmpty {
+        let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+        activeImports.formUnion(analysis.unconditionalImports)
+        activeImports.formUnion(analysis.conditionalImports)
+        for url in activeSources {
+          if let text = try? String(contentsOf: url, encoding: .utf8) {
+            allSourceText.append(text)
+            allSourceText.append("\n")
+          }
+        }
+      } else {
+        activeImports.formUnion(target.importedModules)
+      }
+    }
+    if !activeImports.isDisjoint(with: disallowedImports) {
+      return false
+    }
+
+    var disallowedTokens: [String] = [
+      "DateFormatter", "ISO8601DateFormatter", "RelativeDateTimeFormatter",
+      "ByteCountFormatter", "MeasurementFormatter", "DateComponentsFormatter",
+      "NSRegularExpression", "XMLParser", "PropertyListSerialization",
+      "NSKeyedArchiver", "NSKeyedUnarchiver", "NSAttributedString",
+      "NSMutableAttributedString", "NSString", "NSData", "NSURL",
+      "NSCoder", "NSCache", "Process(", "Pipe(", "OperationQueue",
+      "CFRunLoop", "CFString", "NotificationCenter.default.addObserver",
+      "NotificationCenter.default.post", "Notification.Name",
+    ]
+    if platform != .wasm {
+      disallowedTokens += [
+        "URLSession", "URLRequest", "HTTPURLResponse",
+        "DispatchQueue", "DispatchSource", "DispatchTime",
+        "MenuBarExtra", ".commands(", ".commands {",
+        "NSApplicationDelegateAdaptor", "UIApplicationDelegateAdaptor",
+        "NSViewRepresentable", "UIViewRepresentable",
+        "NSViewControllerRepresentable", "UIViewControllerRepresentable",
+        "NSHostingView", "UIHostingController", "NSWindow", "NSApp",
+      ]
+    }
+    for token in disallowedTokens {
+      if allSourceText.contains(token) {
+        return false
+      }
+    }
+    return true
+  }
+
+  /// Enables NativeAPI's WASI multi-window host only when the project uses multi-window
+  /// scenes or explicitly requests it, avoiding ~35 MiB of unused CNativeAPI/libc++ objects
+  /// in single-window WebAssembly apps.
+  public static func shouldEnableWasmWindowHost(
+    for project: ResolvedXcodeProject,
+    nativeAPISwiftRoot: URL?
+  ) -> Bool {
+    guard Self.windowHostDirectory(nativeAPISwiftRoot) != nil else { return false }
+    if let explicit = project.mainTarget.buildSettings["CROSS_SWIFTUI_WEB_MULTIWINDOW"]
+      ?? ProcessRunner.environmentValue("CROSS_SWIFTUI_WEB_MULTIWINDOW"),
+      !explicit.isEmpty
+    {
+      let norm = explicit.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+      if norm == "1" || norm == "YES" || norm == "TRUE" { return true }
+      if norm == "0" || norm == "NO" || norm == "FALSE" { return false }
+    }
+    let markers = [
+      "Window(", "openWindow", "dismissWindow", "Settings {", "Settings{",
+      "import NativeAPI", "import CNativeAPI",
+    ]
+    for target in project.allTargets {
+      for url in SwiftSourceUtilities.filterSources(target.swiftSources, for: .wasm) {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+        if markers.contains(where: { text.contains($0) }) {
+          return true
+        }
+      }
+    }
+    return false
+  }
+
+  public static func resolveNativeAPIModuleFilter(
+    for project: ResolvedXcodeProject,
+    platform: TargetPlatform,
+    environment: [String: String]? = nil,
+    additionalImports: Set<String> = [],
+    useFoundationEssentials: Bool = false
   ) -> (key: String, value: String)? {
     func envValue(_ key: String) -> String? {
       if let environment {
@@ -1671,7 +1875,8 @@ public final class SwiftPMBackend {
       for: project,
       platform: platform,
       environment: environment,
-      additionalImports: additionalImports
+      additionalImports: additionalImports,
+      useFoundationEssentials: useFoundationEssentials
     )
     guard !excluded.isEmpty else { return nil }
     return (key: "NATIVEAPI_EXCLUDE_MODULES", value: excluded.joined(separator: ","))
@@ -1685,7 +1890,8 @@ public final class SwiftPMBackend {
     for project: ResolvedXcodeProject,
     platform: TargetPlatform,
     environment: [String: String]? = nil,
-    additionalImports: Set<String> = []
+    additionalImports: Set<String> = [],
+    useFoundationEssentials: Bool = false
   ) -> [String] {
     guard platform == .linux || platform == .windows else { return [] }
     let pruned = prunedProductNames(
@@ -1730,7 +1936,23 @@ public final class SwiftPMBackend {
     if !activeImports.contains("Security") {
       excluded.append("secure_storage")
     }
-    return excluded.sorted()
+    if useFoundationEssentials {
+      excluded += [
+        "audio_capturer",
+        "clipboard",
+        "drag_source",
+        "message_dialog",
+        "shortcut",
+        "shortcut_manager",
+        "tray_icon",
+        "tray_manager",
+        "device_info",
+        "app_info",
+        "file_manager",
+        "window_drag_session",
+      ]
+    }
+    return Array(Set(excluded)).sorted()
   }
 
   private static func explicitExcludedProducts(
@@ -1977,8 +2199,12 @@ public final class SwiftPMBackend {
     nativeAPISwiftRoot: URL?,
     compiledResourceURL: URL?,
     adaptedRemotePackages: [String: URL] = [:],
-    adaptedLocalPackages: [String: URL] = [:]
+    adaptedLocalPackages: [String: URL] = [:],
+    useFoundationEssentials: Bool = false,
+    useWasmWindowHost: Bool? = nil
   ) -> String {
+    let resolvedWasmWindowHost =
+      useWasmWindowHost ?? Self.shouldEnableWasmWindowHost(for: project, nativeAPISwiftRoot: nativeAPISwiftRoot)
     let crossSwiftIdentity = crossSwiftRoot.lastPathComponent.lowercased()
     let nativeAPIIdentity = nativeAPISwiftRoot?.lastPathComponent.lowercased() ?? "swift"
 
@@ -2116,6 +2342,7 @@ public final class SwiftPMBackend {
         }
       }
       if (platform == .linux || platform == .windows)
+        && !useFoundationEssentials
         && (!target.swiftSources.isEmpty
           || target.importedModules.contains("Foundation")
           || target.importedModules.contains("CrossFoundation"))
@@ -2200,7 +2427,7 @@ public final class SwiftPMBackend {
           linkerSettingLines.append("        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))])")
         } else if platform == .wasm {
           var flags = ["-Xlinker", "-z", "-Xlinker", "stack-size=\(CrossSwiftCatalog.defaultStackSizeBytes)"]
-          if Self.windowHostDirectory(nativeAPISwiftRoot) != nil {
+          if resolvedWasmWindowHost {
             flags += ["-Xlinker", "--export=nativeapi_window_attach"]
           }
           if configuration == .release {

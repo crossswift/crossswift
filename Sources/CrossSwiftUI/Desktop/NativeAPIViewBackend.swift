@@ -3,7 +3,11 @@
     import WinSDK
   #endif
   import CrossSwiftUIRuntime
-  import Foundation
+  #if CROSS_SWIFTUI_ESSENTIALS
+    import FoundationEssentials
+  #else
+    import Foundation
+  #endif
   import NativeAPI
 
   /// Pure-Swift Layer-2 desktop backend implementing ``NativeNodeBackend`` solely
@@ -272,10 +276,19 @@
         return DesktopPerfLogger(path: path)
       }()
 
-      private let startNs: UInt64 = DispatchTime.now().uptimeNanoseconds
+      private let startNs: UInt64 = DesktopPerfLogger.monotonicNs()
       private let lock = NSLock()
       private let handle: FileHandle
       private var buffer: [String] = []
+
+      @inline(__always)
+      private static func monotonicNs() -> UInt64 {
+        #if CROSS_SWIFTUI_ESSENTIALS
+          UInt64(max(0, Date().timeIntervalSinceReferenceDate * 1_000_000_000))
+        #else
+          DispatchTime.now().uptimeNanoseconds
+        #endif
+      }
 
       private init?(path: String) {
         let fm = FileManager.default
@@ -290,7 +303,7 @@
 
       @inline(__always)
       func nowNs() -> UInt64 {
-        DispatchTime.now().uptimeNanoseconds
+        DesktopPerfLogger.monotonicNs()
       }
 
       func record(
@@ -301,7 +314,7 @@
         popups: Int,
         hosted: Int
       ) {
-        let end = DispatchTime.now().uptimeNanoseconds
+        let end = DesktopPerfLogger.monotonicNs()
         let tsUs = (end &- startNs) / 1_000
         let durUs10 = (end &- start) / 100
         let tsMsWhole = tsUs / 1_000
@@ -723,13 +736,23 @@
       pendingRender = render
       guard !renderScheduled else { return true }
       renderScheduled = true
-      DispatchQueue.main.async { [weak self] in
-        guard let self else { return }
-        self.renderScheduled = false
-        let block = self.pendingRender
-        self.pendingRender = nil
-        block?()
-      }
+      #if CROSS_SWIFTUI_ESSENTIALS
+        Task { @MainActor [weak self] in
+          guard let self else { return }
+          self.renderScheduled = false
+          let block = self.pendingRender
+          self.pendingRender = nil
+          block?()
+        }
+      #else
+        DispatchQueue.main.async { [weak self] in
+          guard let self else { return }
+          self.renderScheduled = false
+          let block = self.pendingRender
+          self.pendingRender = nil
+          block?()
+        }
+      #endif
       return true
     }
 

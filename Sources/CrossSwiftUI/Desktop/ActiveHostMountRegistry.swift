@@ -1,5 +1,41 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 import CrossSwiftUIRuntime
+
+#if CROSS_SWIFTUI_ESSENTIALS
+  protocol _HostedViewMount: AnyObject {
+    func dismantle()
+  }
+
+  struct _HostedMaterialSurface {
+    let fillColor: CrossSwiftUIRuntime.Color
+    let borderColor: CrossSwiftUIRuntime.Color
+    let cornerRadius: Double
+  }
+
+  protocol _HostedViewBackendBridge: AnyObject {
+    func createMount(frame: CGRect) -> any _HostedViewMount
+    func updateMount(_ mount: any _HostedViewMount, frame: CGRect)
+    func materialSurface() -> _HostedMaterialSurface?
+  }
+
+  extension _HostedViewBackendBridge {
+    func materialSurface() -> _HostedMaterialSurface? { nil }
+  }
+
+  internal final class _HeadlessRenderBackend: RenderBackend {
+    var tapHandler: ((NodeID) -> Void)?
+    var transactionHandler: ((() -> Void) -> Void)?
+    var animationTickHandler: (() -> Bool)?
+    var environment = EnvironmentValues()
+    var needsRenderCommands: Bool { false }
+    func perform(_ commands: [RenderCommand]) {}
+    func didRender(_ root: Element) {}
+  }
+#endif
 
 /// Shared host-scoped registry for active `NSViewRepresentable` / `UIViewRepresentable`
 /// mounted views, keyed by host identity and view path.

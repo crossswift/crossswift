@@ -1,5 +1,9 @@
 import AppKit
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 import JavaScriptEventLoop
 import JavaScriptKit
 import CrossSwiftUIRuntime
@@ -31,10 +35,10 @@ extension CrossSwiftUIRuntime.Font.Resolved {
     default: nsWeight = .black
     }
     let lower = family.lowercased()
-    if lower.contains("mono") || lower == "consolas" {
+    if lower.range(of: "mono") != nil || lower == "consolas" {
       return AppKit.NSFont.monospacedSystemFont(ofSize: pointSize, weight: nsWeight)
     }
-    if lower.contains("serif") || lower == "georgia" {
+    if lower.range(of: "serif") != nil || lower == "georgia" {
       let base = AppKit.NSFont.systemFont(ofSize: pointSize, weight: nsWeight)
       if let desc = base.fontDescriptor.withDesign(.serif),
          let serif = AppKit.NSFont(descriptor: desc, size: pointSize)

@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Flattened keyed snapshot entry passed to `SnapshotDeltaTracker` for
 /// cross-language incremental bridge synchronization.
 public struct SnapshotTreeItem<Key: Hashable, Payload: Equatable>: Equatable {

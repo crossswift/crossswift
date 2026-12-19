@@ -1,7 +1,11 @@
-#if canImport(Dispatch)
+#if canImport(Dispatch) && !CROSS_SWIFTUI_ESSENTIALS
   import Dispatch
 #endif
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 import CrossSwiftUIRuntime
 
 public typealias ObservableObject = CrossSwiftUIRuntime.ObservableObject
@@ -110,7 +114,7 @@ public struct DispatchQueueSchedulerInterval: SchedulerTimeIntervalConvertible, 
   public static func < (lhs: Self, rhs: Self) -> Bool { lhs.seconds < rhs.seconds }
 }
 
-#if canImport(Dispatch)
+#if canImport(Dispatch) && !CROSS_SWIFTUI_ESSENTIALS
   private final class _UncheckedActionBox: @unchecked Sendable {
     let run: () -> Void
     init(_ run: @escaping () -> Void) { self.run = run }
@@ -150,7 +154,7 @@ extension RunLoop: Scheduler {
   public typealias SchedulerTimeType = DispatchQueueSchedulerInterval
 
   public func schedule(options: SchedulerOptions? = nil, _ action: @escaping () -> Void) {
-    #if canImport(Dispatch)
+    #if canImport(Dispatch) && !CROSS_SWIFTUI_ESSENTIALS
       if self === RunLoop.main {
         DispatchQueue.main.async(execute: action)
         return
@@ -167,7 +171,7 @@ extension RunLoop: Scheduler {
     _ action: @escaping () -> Void
   ) {
     let interval = max(0, delay.seconds)
-    #if canImport(Dispatch)
+    #if canImport(Dispatch) && !CROSS_SWIFTUI_ESSENTIALS
       if self === RunLoop.main {
         DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: action)
         return
@@ -1409,7 +1413,7 @@ extension Publisher where Output: Equatable {
 
 // MARK: - Timer & NotificationCenter Publishers
 
-#if !os(WASI)
+#if !os(WASI) && !CROSS_SWIFTUI_ESSENTIALS
 extension Timer {
   public struct TimerPublisher: Publisher {
     public typealias Output = Date

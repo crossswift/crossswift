@@ -1,13 +1,19 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 import JavaScriptEventLoop
 import JavaScriptKit
 import CrossSwiftUIRuntime
 
-private struct HotReloadEnvelope: Codable {
-  let version: Int
-  let state: String
-  let dom: DOMHotReloadState?
-}
+#if DEBUG
+  private struct HotReloadEnvelope: Codable {
+    let version: Int
+    let state: String
+    let dom: DOMHotReloadState?
+  }
+#endif
 
 @MainActor private var browserScenes: WebSceneCoordinator?
 @MainActor private var hotReloadClosures: [JSClosure] = []
@@ -83,19 +89,21 @@ private struct HotReloadEnvelope: Codable {
 }
 
 @MainActor private func installHotReloadBridge() {
-  let exportState = JSClosure { _ in
-    guard !isUnmounted else { return .string("") }
-    guard let primary = browserScenes?.primary else { return .string("") }
-    let swiftState = primary.renderer.exportHotReloadSnapshotJSON()
-    let domState = primary.backend.captureDOMState()
-    let envelope = HotReloadEnvelope(version: 1, state: swiftState, dom: domState)
-    if let data = try? JSONEncoder().encode(envelope),
-       let json = String(data: data, encoding: .utf8)
-    {
-      return .string(json)
+  #if DEBUG
+    let exportState = JSClosure { _ in
+      guard !isUnmounted else { return .string("") }
+      guard let primary = browserScenes?.primary else { return .string("") }
+      let swiftState = primary.renderer.exportHotReloadSnapshotJSON()
+      let domState = primary.backend.captureDOMState()
+      let envelope = HotReloadEnvelope(version: 1, state: swiftState, dom: domState)
+      if let data = try? JSONEncoder().encode(envelope),
+         let json = String(data: data, encoding: .utf8)
+      {
+        return .string(json)
+      }
+      return .string(swiftState)
     }
-    return .string(swiftState)
-  }
+  #endif
 
   let unmount = JSClosure { _ in
     teardownBrowserApp()
@@ -114,13 +122,22 @@ private struct HotReloadEnvelope: Codable {
     guard let id = args.first?.string else { return .boolean(false) }
     return .boolean(browserScenes?.openWindow(id: id) == true)
   }
-  hotReloadClosures = [exportState, unmount, reloadResources, openWindow]
-  let bridge: JSObject = [
-    "exportState": exportState.jsValue,
-    "unmount": unmount.jsValue,
-    "openWindow": openWindow.jsValue,
-    "reloadResources": reloadResources.jsValue,
-  ]
+  #if DEBUG
+    hotReloadClosures = [exportState, unmount, reloadResources, openWindow]
+    let bridge: JSObject = [
+      "exportState": exportState.jsValue,
+      "unmount": unmount.jsValue,
+      "openWindow": openWindow.jsValue,
+      "reloadResources": reloadResources.jsValue,
+    ]
+  #else
+    hotReloadClosures = [unmount, reloadResources, openWindow]
+    let bridge: JSObject = [
+      "unmount": unmount.jsValue,
+      "openWindow": openWindow.jsValue,
+      "reloadResources": reloadResources.jsValue,
+    ]
+  #endif
   JSObject.global.__crossSwiftUIHotReload = .object(bridge)
 }
 
@@ -129,19 +146,21 @@ private struct HotReloadEnvelope: Codable {
   isUnmounted = false
   installWebResources()
 
-  var pendingDOMState: DOMHotReloadState?
-  var didImportHotState = false
-  if let rawHotState = JSObject.global.__crossSwiftUIHotState.string, !rawHotState.isEmpty {
-    JSObject.global.__crossSwiftUIHotState = .undefined
-    if let data = rawHotState.data(using: .utf8),
-       let envelope = try? JSONDecoder().decode(HotReloadEnvelope.self, from: data)
-    {
-      didImportHotState = StateRegistry.shared.importHotReloadSnapshot(envelope.state)
-      pendingDOMState = envelope.dom
-    } else {
-      didImportHotState = StateRegistry.shared.importHotReloadSnapshot(rawHotState)
+  #if DEBUG
+    var pendingDOMState: DOMHotReloadState?
+    var didImportHotState = false
+    if let rawHotState = JSObject.global.__crossSwiftUIHotState.string, !rawHotState.isEmpty {
+      JSObject.global.__crossSwiftUIHotState = .undefined
+      if let data = rawHotState.data(using: .utf8),
+         let envelope = try? JSONDecoder().decode(HotReloadEnvelope.self, from: data)
+      {
+        didImportHotState = StateRegistry.shared.importHotReloadSnapshot(envelope.state)
+        pendingDOMState = envelope.dom
+      } else {
+        didImportHotState = StateRegistry.shared.importHotReloadSnapshot(rawHotState)
+      }
     }
-  }
+  #endif
 
   let scenes = flattenScenes(app.body).compactMap { $0 as? any _WindowScene }
   let document = JSObject.global.document.object!
@@ -155,13 +174,15 @@ private struct HotReloadEnvelope: Codable {
   installHotReloadBridge()
   coordinator.start()
 
-  if didImportHotState {
-    StateRegistry.shared.finishHotReloadRestore()
-  }
-  if let domState = pendingDOMState, let primary = coordinator.primary {
-    primary.backend.restoreDOMState(domState, renderer: primary.renderer)
-    primary.renderer.renderIfNeeded()
-  }
+  #if DEBUG
+    if didImportHotState {
+      StateRegistry.shared.finishHotReloadRestore()
+    }
+    if let domState = pendingDOMState, let primary = coordinator.primary {
+      primary.backend.restoreDOMState(domState, renderer: primary.renderer)
+      primary.renderer.renderIfNeeded()
+    }
+  #endif
 }
 
 extension App {

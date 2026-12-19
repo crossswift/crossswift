@@ -1,4 +1,8 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 import Observation
 
 /// Tracks state reads while evaluating bodies. A local state write invalidates

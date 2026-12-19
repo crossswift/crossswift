@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   import CoreGraphics
 #endif
@@ -73,7 +76,7 @@ public struct TextMeasureRequest: Hashable, Sendable {
 
   package static func isDesktopParagraph(_ text: String, font: Font) -> Bool {
     font.weight == .regular && (11...16).contains(font.size)
-      && text.utf8.count > desktopSample.utf8.count && text.contains(" ")
+      && text.utf8.count > desktopSample.utf8.count && text.utf8.contains(0x20)
   }
 
   package static func desktopReferenceWidth(_ face: Font, paragraph: Bool = false) -> Double? {

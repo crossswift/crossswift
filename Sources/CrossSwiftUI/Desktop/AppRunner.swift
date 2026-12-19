@@ -1,6 +1,12 @@
-import CrossAppKit
-import CrossUIKit
-import Foundation
+#if !CROSS_SWIFTUI_ESSENTIALS
+  import CrossAppKit
+  import CrossUIKit
+#endif
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 import NativeAPI
 import Observation
 import CrossSwiftUIRuntime
@@ -66,6 +72,7 @@ private func findFirstText(in node: Element?) -> String {
   return ""
 }
 
+#if !CROSS_SWIFTUI_ESSENTIALS
 @MainActor
 private func populateMenu(_ menu: NSMenu, from content: AnyView) {
   guard let tree = evaluateDetachedTree(content) else { return }
@@ -98,6 +105,7 @@ private func populateMenu(_ menu: NSMenu, from content: AnyView) {
   }
   walk(tree)
 }
+#endif
 
 /// Manages primary and secondary desktop windows (`WindowGroup`, `Window`, `Settings`)
 /// and provides `@Environment(\.openWindow)` / `@Environment(\.dismissWindow)`.
@@ -325,6 +333,7 @@ private final class DesktopSceneCoordinator {
   }
 }
 
+#if !CROSS_SWIFTUI_ESSENTIALS
 /// Installs `.commands { ... }` sections into `NSApplication.shared.mainMenu`.
 @MainActor
 private func installMainMenuCommands(
@@ -478,6 +487,37 @@ private final class MenuBarExtraHost<A: App>: NSMenuDelegate {
     item.syncButtonAppearance()
   }
 }
+#else
+nonisolated(unsafe) private var didInstallEssentialsResolvers = false
+
+internal func installAssetResolversOnce() {
+  guard !didInstallEssentialsResolvers else { return }
+  didInstallEssentialsResolvers = true
+  #if !os(macOS)
+    let fm = FileManager.default
+    let exeDir = URL(fileURLWithPath: CommandLine.arguments.first ?? ".").deletingLastPathComponent()
+    let resDir = exeDir.appendingPathComponent("Resources", isDirectory: true)
+    let xcstrings = resDir.appendingPathComponent("Localizable.xcstrings")
+    if fm.fileExists(atPath: xcstrings.path) {
+      _ = XCStringsCatalog.shared.load(from: xcstrings)
+    }
+    let previous = CrossSwiftUIRuntime.Image.assetPathResolver
+    CrossSwiftUIRuntime.Image.assetPathResolver = { name, bundle in
+      let exts = ["", ".png", ".svg", ".pdf", ".jpg", ".jpeg"]
+      for root in [resDir, exeDir] {
+        for ext in exts {
+          let candidate = root.appendingPathComponent("\(name)\(ext)")
+          if fm.fileExists(atPath: candidate.path) {
+            return candidate.path
+          }
+        }
+      }
+      return previous?(name, bundle)
+    }
+  #endif
+  _ = VectorImage.hasSymbol("circle")
+}
+#endif
 
 #if CROSS_SWIFTUI_HARMONY
   @MainActor private var retainedHarmonyApps: [Any] = []
@@ -486,7 +526,9 @@ private final class MenuBarExtraHost<A: App>: NSMenuDelegate {
 @MainActor
 public func runApp<A: App>(_ app: A) {
   installAssetResolversOnce()
-  NSApplication.shared.ensureSingleInstance()
+  #if !CROSS_SWIFTUI_ESSENTIALS
+    NSApplication.shared.ensureSingleInstance()
+  #endif
 
   #if CROSS_SWIFTUI_HARMONY
     retainedHarmonyApps.append(app)
@@ -499,12 +541,14 @@ public func runApp<A: App>(_ app: A) {
     let scenes = flattenScenes(rootScene)
     let allWindowScenes = scenes.compactMap { $0 as? any _WindowScene }
     let primaryWindowScene = allWindowScenes.first(where: { $0._opensAtLaunch }) ?? allWindowScenes.first
-    NSApplication.shared.finishLaunching()
-    UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
-    let menuExtras = scenes.compactMap { $0 as? any _MenuBarExtraScene }
-    for idx in menuExtras.indices {
-      retainedHarmonyApps.append(MenuBarExtraHost(app: app, index: idx))
-    }
+    #if !CROSS_SWIFTUI_ESSENTIALS
+      NSApplication.shared.finishLaunching()
+      UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
+      let menuExtras = scenes.compactMap { $0 as? any _MenuBarExtraScene }
+      for idx in menuExtras.indices {
+        retainedHarmonyApps.append(MenuBarExtraHost(app: app, index: idx))
+      }
+    #endif
     if let windowScene = primaryWindowScene, windowScene._opensAtLaunch {
       HarmonyHost.mountRootView(windowScene._makeRootView())
     }
@@ -519,32 +563,40 @@ public func runApp<A: App>(_ app: A) {
       NativeAPIViewBackend.setApplicationIdentifier(identifier)
     }
   #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-    exportLinuxApplicationIDIfNeeded(
-      explicitID: primaryWindowScene?._applicationIdentifier
-        ?? NSRunningApplication.current.bundleIdentifier
-    )
+    #if CROSS_SWIFTUI_ESSENTIALS
+      exportLinuxApplicationIDIfNeeded(explicitID: primaryWindowScene?._applicationIdentifier)
+    #else
+      exportLinuxApplicationIDIfNeeded(
+        explicitID: primaryWindowScene?._applicationIdentifier
+          ?? NSRunningApplication.current.bundleIdentifier
+      )
+    #endif
   #endif
 
   let application = NativeAPI.Application.shared
   _ = application.isRunning()
 
-  // Install @NSApplicationDelegateAdaptor if present on `app`
-  for child in Mirror(reflecting: app).children {
-    if let provider = child.value as? any _ApplicationDelegateProvider {
-      provider._installDelegate()
+  #if !CROSS_SWIFTUI_ESSENTIALS
+    // Install @NSApplicationDelegateAdaptor if present on `app`
+    for child in Mirror(reflecting: app).children {
+      if let provider = child.value as? any _ApplicationDelegateProvider {
+        provider._installDelegate()
+      }
     }
-  }
+  #endif
 
   let coordinator = DesktopSceneCoordinator(windowScenes: allWindowScenes)
-  let commandSections = collectCommandSections(rootScene)
-  let hasSettings = allWindowScenes.contains(where: { $0._windowID == Settings<EmptyView>.windowID })
-  installMainMenuCommands(sections: commandSections, coordinator: coordinator, hasSettingsScene: hasSettings)
+  #if !CROSS_SWIFTUI_ESSENTIALS
+    let commandSections = collectCommandSections(rootScene)
+    let hasSettings = allWindowScenes.contains(where: { $0._windowID == Settings<EmptyView>.windowID })
+    installMainMenuCommands(sections: commandSections, coordinator: coordinator, hasSettingsScene: hasSettings)
 
-  let menuExtras = scenes.enumerated().compactMap { _, s in s as? any _MenuBarExtraScene }
-  var menuHosts: [MenuBarExtraHost<A>] = []
-  for idx in menuExtras.indices {
-    menuHosts.append(MenuBarExtraHost(app: app, index: idx))
-  }
+    let menuExtras = scenes.enumerated().compactMap { _, s in s as? any _MenuBarExtraScene }
+    var menuHosts: [MenuBarExtraHost<A>] = []
+    for idx in menuExtras.indices {
+      menuHosts.append(MenuBarExtraHost(app: app, index: idx))
+    }
+  #endif
 
   if let windowScene = primaryWindowScene, windowScene._opensAtLaunch {
     let primaryKey = windowScene._windowID ?? "primary"
@@ -553,21 +605,32 @@ public func runApp<A: App>(_ app: A) {
       key: primaryKey,
       rootView: windowScene._makeRootView()
     )
-    NSApplication.shared._primarySceneWindow = primary.window
+    #if !CROSS_SWIFTUI_ESSENTIALS
+      NSApplication.shared._primarySceneWindow = primary.window
+    #endif
 
     if CommandLine.arguments.contains("--smoke") {
       startSmokeTimer()
     }
 
-    NSApplication.shared.finishLaunching()
-    UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
-    withExtendedLifetime((coordinator, primary, menuHosts)) {
-      _ = application.runWithWindow(primary.window)
-      #if os(Windows)
-        coordinator.destroyWindowsOnExit()
-      #endif
-    }
-    UIApplication.shared._notifyWillTerminate()
+    #if !CROSS_SWIFTUI_ESSENTIALS
+      NSApplication.shared.finishLaunching()
+      UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
+      withExtendedLifetime((coordinator, primary, menuHosts)) {
+        _ = application.runWithWindow(primary.window)
+        #if os(Windows)
+          coordinator.destroyWindowsOnExit()
+        #endif
+      }
+      UIApplication.shared._notifyWillTerminate()
+    #else
+      withExtendedLifetime((coordinator, primary)) {
+        _ = application.runWithWindow(primary.window)
+        #if os(Windows)
+          coordinator.destroyWindowsOnExit()
+        #endif
+      }
+    #endif
     return
   }
 
@@ -575,14 +638,23 @@ public func runApp<A: App>(_ app: A) {
   if CommandLine.arguments.contains("--smoke") {
     startSmokeTimer()
   }
-  UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
-  withExtendedLifetime((coordinator, menuHosts)) {
-    NSApplication.shared.run()
-    #if os(Windows)
-      coordinator.destroyWindowsOnExit()
-    #endif
-  }
-  UIApplication.shared._notifyWillTerminate()
+  #if !CROSS_SWIFTUI_ESSENTIALS
+    UIApplication.shared._notifyFinishLaunchingFromSwiftUI()
+    withExtendedLifetime((coordinator, menuHosts)) {
+      NSApplication.shared.run()
+      #if os(Windows)
+        coordinator.destroyWindowsOnExit()
+      #endif
+    }
+    UIApplication.shared._notifyWillTerminate()
+  #else
+    withExtendedLifetime(coordinator) {
+      _ = application.run()
+      #if os(Windows)
+        coordinator.destroyWindowsOnExit()
+      #endif
+    }
+  #endif
   #endif
 }
 
@@ -697,9 +769,16 @@ public func runApp<A: App>(_ app: A) {
 #endif
 
 private func startSmokeTimer() {
-  DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
-    NativeAPI.Application.shared.quit(0)
-  }
+  #if CROSS_SWIFTUI_ESSENTIALS
+    Task { @MainActor in
+      try? await Task.sleep(nanoseconds: 3_000_000_000)
+      NativeAPI.Application.shared.quit(0)
+    }
+  #else
+    DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+      NativeAPI.Application.shared.quit(0)
+    }
+  #endif
 }
 
 #if os(Linux) && !CROSS_SWIFTUI_HARMONY
@@ -734,7 +813,9 @@ extension App {
       exportLinuxApplicationIDIfNeeded()
     #endif
     installAssetResolversOnce()
-    NSApplication.shared.ensureSingleInstance()
+    #if !CROSS_SWIFTUI_ESSENTIALS
+      NSApplication.shared.ensureSingleInstance()
+    #endif
     runApp(Self())
   }
 }

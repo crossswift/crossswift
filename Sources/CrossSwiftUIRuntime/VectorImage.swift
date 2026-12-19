@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// SVG path geometry for bundled template images. Parsing is cached by URL.
 /// Supports the SVG path grammar, including elliptical arcs and smooth curves.
 public struct VectorLayer {
@@ -98,11 +101,15 @@ public struct VectorImage {
     }
     lock.unlock()
     if file.lowercased().hasSuffix(".pdf") {
-      guard let image = PDFVectorParser.parse(filePath: file) else { return nil }
-      lock.lock()
-      cache[file] = image
-      lock.unlock()
-      return image
+      #if !os(WASI)
+        guard let image = PDFVectorParser.parse(filePath: file) else { return nil }
+        lock.lock()
+        cache[file] = image
+        lock.unlock()
+        return image
+      #else
+        return nil
+      #endif
     }
     guard let source = try? String(contentsOfFile: file, encoding: .utf8) else { return nil }
     let box =
@@ -111,19 +118,11 @@ public struct VectorImage {
       } ?? []
     guard box.count == 4, box[2] > 0, box[3] > 0 else { return nil }
 
-    let svgTag: String = {
-      guard let match = svgTagRegex.firstMatch(in: source, range: NSRange(source.startIndex..., in: source)),
-            let range = Range(match.range, in: source)
-      else { return "" }
-      return String(source[range])
-    }()
+    let svgTag = findTags(named: "svg", in: source, firstOnly: true).first ?? ""
     let defaultFillAttr = svgAttribute("fill", in: svgTag)
 
     var layers: [VectorLayer] = []
-    let matches = pathTagRegex.matches(in: source, range: NSRange(source.startIndex..., in: source))
-    for match in matches {
-      guard let range = Range(match.range, in: source) else { continue }
-      let tag = String(source[range])
+    for tag in findTags(named: "path", in: source, firstOnly: false) {
       guard let d = svgAttribute("d", in: tag) else { continue }
       let fillAttr = svgAttribute("fill", in: tag) ?? defaultFillAttr
       let fillColor: Color?
@@ -160,26 +159,124 @@ public struct VectorImage {
     return image
   }
 
-  private static let svgTagRegex = try! NSRegularExpression(pattern: "<svg\\b[^>]*>")
-  private static let pathTagRegex = try! NSRegularExpression(pattern: "<path\\b[^>]*/?>")
-  private static let pathTokenRegex = try! NSRegularExpression(
-    pattern: "[a-zA-Z]|[-+]?(?:[0-9]*[.])?[0-9]+(?:[eE][-+]?[0-9]+)?"
-  )
-  private static let attrRegexByName: [String: NSRegularExpression] = [
-    "viewBox": try! NSRegularExpression(pattern: "(?:^|\\s)viewBox\\s*=\\s*[\"']([^\"']*)[\"']"),
-    "fill": try! NSRegularExpression(pattern: "(?:^|\\s)fill\\s*=\\s*[\"']([^\"']*)[\"']"),
-    "d": try! NSRegularExpression(pattern: "(?:^|\\s)d\\s*=\\s*[\"']([^\"']*)[\"']"),
-    "stroke": try! NSRegularExpression(pattern: "(?:^|\\s)stroke\\s*=\\s*[\"']([^\"']*)[\"']"),
-    "stroke-width": try! NSRegularExpression(pattern: "(?:^|\\s)stroke-width\\s*=\\s*[\"']([^\"']*)[\"']"),
-  ]
+  private static func isWordByte(_ b: UInt8) -> Bool {
+    (b >= 0x30 && b <= 0x39) || (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) || b == 0x5F
+  }
+
+  private static func isSpaceByte(_ b: UInt8) -> Bool {
+    b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D
+  }
+
+  private static func findTags(named name: String, in source: String, firstOnly: Bool) -> [String] {
+    let bytes = Array(source.utf8)
+    let prefix = Array(("<\(name)").utf8)
+    var results: [String] = []
+    var i = 0
+    while i + prefix.count <= bytes.count {
+      if bytes[i] == 0x3C {
+        var match = true
+        for k in 0..<prefix.count where bytes[i + k] != prefix[k] {
+          match = false
+          break
+        }
+        if match {
+          let after = i + prefix.count
+          if after == bytes.count || !isWordByte(bytes[after]) {
+            var j = after
+            while j < bytes.count && bytes[j] != 0x3E { j += 1 }
+            if j < bytes.count {
+              results.append(String(decoding: bytes[i...j], as: UTF8.self))
+              if firstOnly { return results }
+              i = j + 1
+              continue
+            }
+          }
+        }
+      }
+      i += 1
+    }
+    return results
+  }
 
   private static func svgAttribute(_ name: String, in fragment: String) -> String? {
-    guard let regex = attrRegexByName[name]
-      ?? (try? NSRegularExpression(pattern: "(?:^|\\s)" + name + "\\s*=\\s*[\"']([^\"']*)[\"']")),
-      let match = regex.firstMatch(in: fragment, range: NSRange(fragment.startIndex..., in: fragment)),
-      let range = Range(match.range(at: 1), in: fragment)
-    else { return nil }
-    return String(fragment[range])
+    let bytes = Array(fragment.utf8)
+    let target = Array(name.utf8)
+    guard !target.isEmpty else { return nil }
+    var i = 0
+    while i + target.count <= bytes.count {
+      if i == 0 || isSpaceByte(bytes[i - 1]) {
+        var match = true
+        for k in 0..<target.count where bytes[i + k] != target[k] {
+          match = false
+          break
+        }
+        if match {
+          var j = i + target.count
+          while j < bytes.count && isSpaceByte(bytes[j]) { j += 1 }
+          if j < bytes.count && bytes[j] == 0x3D { // '='
+            j += 1
+            while j < bytes.count && isSpaceByte(bytes[j]) { j += 1 }
+            if j < bytes.count && (bytes[j] == 0x22 || bytes[j] == 0x27) {
+              let quote = bytes[j]
+              j += 1
+              let valStart = j
+              while j < bytes.count && bytes[j] != quote { j += 1 }
+              if j < bytes.count {
+                return String(decoding: bytes[valStart..<j], as: UTF8.self)
+              }
+            }
+          }
+        }
+      }
+      i += 1
+    }
+    return nil
+  }
+
+  private static func tokenizeSVGPath(_ source: String) -> [String] {
+    let bytes = Array(source.utf8)
+    var tokens: [String] = []
+    var i = 0
+    while i < bytes.count {
+      let b = bytes[i]
+      if (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A) {
+        tokens.append(String(UnicodeScalar(b)))
+        i += 1
+        continue
+      }
+      if b == 0x2B || b == 0x2D || b == 0x2E || (b >= 0x30 && b <= 0x39) {
+        let start = i
+        if b == 0x2B || b == 0x2D { i += 1 }
+        var hasDigits = false
+        while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 {
+          hasDigits = true
+          i += 1
+        }
+        if i < bytes.count && bytes[i] == 0x2E {
+          i += 1
+          while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 {
+            hasDigits = true
+            i += 1
+          }
+        }
+        if hasDigits, i < bytes.count && (bytes[i] == 0x65 || bytes[i] == 0x45) {
+          let expPos = i
+          i += 1
+          if i < bytes.count && (bytes[i] == 0x2B || bytes[i] == 0x2D) { i += 1 }
+          let expDigitStart = i
+          while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+          if i == expDigitStart { i = expPos }
+        }
+        if hasDigits {
+          tokens.append(String(decoding: bytes[start..<i], as: UTF8.self))
+        } else {
+          i = start + 1
+        }
+        continue
+      }
+      i += 1
+    }
+    return tokens
   }
 
   private static func parseSVGColor(_ raw: String) -> Color? {
@@ -219,9 +316,7 @@ public struct VectorImage {
   }
 
   private static func parse(_ source: String) -> Path {
-    let tokens = pathTokenRegex.matches(in: source, range: NSRange(source.startIndex..., in: source)).map {
-      String(source[Range($0.range, in: source)!])
-    }
+    let tokens = tokenizeSVGPath(source)
     var i = 0
     var command = "M"
     var previous = ""

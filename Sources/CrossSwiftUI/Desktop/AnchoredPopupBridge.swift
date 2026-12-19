@@ -1,6 +1,10 @@
 #if !os(macOS)
   import CrossSwiftUIRuntime
-  import Foundation
+  #if CROSS_SWIFTUI_ESSENTIALS
+    import FoundationEssentials
+  #else
+    import Foundation
+  #endif
   import NativeAPI
 
   /// Resolved anchored popup placement produced by Layer 1

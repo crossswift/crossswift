@@ -1,5 +1,9 @@
 #if (os(Windows) || os(Linux)) && !CROSS_SWIFTUI_HARMONY
-  import Foundation
+  #if CROSS_SWIFTUI_ESSENTIALS
+    import FoundationEssentials
+  #else
+    import Foundation
+  #endif
   import NativeAPI
   import Combine
   import CrossSwiftUIRuntime

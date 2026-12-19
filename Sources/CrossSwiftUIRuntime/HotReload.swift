@@ -1,4 +1,8 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   import CoreGraphics
 #endif
@@ -115,17 +119,19 @@ extension Optional: _HotReloadOptional {
 }
 
 enum HotReloadCodec {
-  private static func makeEncoder() -> JSONEncoder {
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    return encoder
-  }
+  #if DEBUG
+    private static func makeEncoder() -> JSONEncoder {
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      return encoder
+    }
+  #endif
 
   /// Strips unstable per-binary memory addresses from Swift private context reflection names
   /// (e.g. `MyApp.(unknown context at $104a3b2c0).Counter` -> `MyApp.(private).Counter`).
   static func normalizeTypeName(_ reflected: String) -> String {
     let marker = "(unknown context at "
-    guard reflected.contains(marker) else { return reflected }
+    guard reflected.range(of: marker) != nil else { return reflected }
     var result = ""
     var index = reflected.startIndex
     while index < reflected.endIndex {
@@ -172,14 +178,22 @@ enum HotReloadCodec {
   }
 
   static func encodeCodable<T: Encodable>(_ value: T) -> String? {
-    guard let data = try? makeEncoder().encode(EncodeBox(v: value)) else { return nil }
-    return String(data: data, encoding: .utf8)
+    #if DEBUG
+      guard let data = try? makeEncoder().encode(EncodeBox(v: value)) else { return nil }
+      return String(data: data, encoding: .utf8)
+    #else
+      return nil
+    #endif
   }
 
   static func decodeCodable<T: Decodable>(_ type: T.Type, from payload: String) -> Any? {
-    guard let data = payload.data(using: .utf8) else { return nil }
-    guard let box = try? JSONDecoder().decode(DecodeBox<T>.self, from: data) else { return nil }
-    return box.v
+    #if DEBUG
+      guard let data = payload.data(using: .utf8) else { return nil }
+      guard let box = try? JSONDecoder().decode(DecodeBox<T>.self, from: data) else { return nil }
+      return box.v
+    #else
+      return nil
+    #endif
   }
 
   private static func encodeRawRepresentable<T: RawRepresentable>(_ value: T) -> String? {
@@ -429,59 +443,63 @@ extension StateRegistry {
   // Structural paths are local to a renderer. During a Web reload only
   // restore the root being mounted, even if sibling windows use the same view.
   func exportHotReloadSnapshot(root: ViewPath?) -> Data {
-    var stateEntries: [HotReloadStateEntry] = []
-    stateEntries.reserveCapacity(values.count)
+    #if DEBUG
+      var stateEntries: [HotReloadStateEntry] = []
+      stateEntries.reserveCapacity(values.count)
 
-    for (key, value) in values {
-      if let root, key.path.root !== root { continue }
-      // `@AppStorage` values are exported under `appStorage` keyed by storage key.
-      if appStorageBindings[key] != nil { continue }
-      guard let owner = ownerTypeNames[key.owner],
-            let encoded = HotReloadCodec.encodeValue(value)
-      else {
-        continue
-      }
-      let label = propertyLabels[key.owner]?[key.property]
-      stateEntries.append(
-        HotReloadStateEntry(
-          path: key.path.stablePath,
-          owner: owner,
-          property: key.property,
-          label: label,
-          value: encoded
+      for (key, value) in values {
+        if let root, key.path.root !== root { continue }
+        // `@AppStorage` values are exported under `appStorage` keyed by storage key.
+        if appStorageBindings[key] != nil { continue }
+        guard let owner = ownerTypeNames[key.owner],
+              let encoded = HotReloadCodec.encodeValue(value)
+        else {
+          continue
+        }
+        let label = propertyLabels[key.owner]?[key.property]
+        stateEntries.append(
+          HotReloadStateEntry(
+            path: key.path.stablePath,
+            owner: owner,
+            property: key.property,
+            label: label,
+            value: encoded
+          )
         )
-      )
-    }
-
-    stateEntries.sort { lhs, rhs in
-      if lhs.path != rhs.path { return lhs.path < rhs.path }
-      if lhs.owner != rhs.owner { return lhs.owner < rhs.owner }
-      if lhs.property != rhs.property { return lhs.property < rhs.property }
-      return (lhs.label ?? "") < (rhs.label ?? "")
-    }
-
-    var sceneEntries: [String: HotReloadEncodedValue] = [:]
-    for (name, value) in SceneStorageStore.shared.snapshotEntries(root: root) {
-      if let encoded = HotReloadCodec.encodeValue(value) {
-        sceneEntries[name] = encoded
       }
-    }
 
-    var appEntries: [String: HotReloadAppStorageValue] = [:]
-    for (key, binding) in appStorageBindings {
-      if let root, key.path.root !== root { continue }
-      appEntries[binding.storageKey] = binding.export()
-    }
+      stateEntries.sort { lhs, rhs in
+        if lhs.path != rhs.path { return lhs.path < rhs.path }
+        if lhs.owner != rhs.owner { return lhs.owner < rhs.owner }
+        if lhs.property != rhs.property { return lhs.property < rhs.property }
+        return (lhs.label ?? "") < (rhs.label ?? "")
+      }
 
-    let snapshot = HotReloadSnapshot(
-      version: 1,
-      states: stateEntries,
-      sceneStorage: sceneEntries,
-      appStorage: appEntries
-    )
-    let encoder = JSONEncoder()
-    encoder.outputFormatting = [.sortedKeys]
-    return (try? encoder.encode(snapshot)) ?? Data("{}".utf8)
+      var sceneEntries: [String: HotReloadEncodedValue] = [:]
+      for (name, value) in SceneStorageStore.shared.snapshotEntries(root: root) {
+        if let encoded = HotReloadCodec.encodeValue(value) {
+          sceneEntries[name] = encoded
+        }
+      }
+
+      var appEntries: [String: HotReloadAppStorageValue] = [:]
+      for (key, binding) in appStorageBindings {
+        if let root, key.path.root !== root { continue }
+        appEntries[binding.storageKey] = binding.export()
+      }
+
+      let snapshot = HotReloadSnapshot(
+        version: 1,
+        states: stateEntries,
+        sceneStorage: sceneEntries,
+        appStorage: appEntries
+      )
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.sortedKeys]
+      return (try? encoder.encode(snapshot)) ?? Data("{}".utf8)
+    #else
+      return Data("{}".utf8)
+    #endif
   }
 
   /// Convenience UTF-8 JSON string wrapper around `exportHotReloadSnapshot()`.
@@ -494,15 +512,20 @@ extension StateRegistry {
   /// removed views are gracefully skipped. Returns `true` if the snapshot parsed cleanly.
   @discardableResult
   public func importHotReloadSnapshot(_ data: Data) -> Bool {
-    guard !data.isEmpty,
-          let snapshot = try? JSONDecoder().decode(HotReloadSnapshot.self, from: data),
-          snapshot.version == 1
-    else {
+    #if DEBUG
+      guard !data.isEmpty,
+            let snapshot = try? JSONDecoder().decode(HotReloadSnapshot.self, from: data),
+            snapshot.version == 1
+      else {
+        pendingHotReload = nil
+        return false
+      }
+      pendingHotReload = HotReloadRestoreBuffer(snapshot: snapshot)
+      return true
+    #else
       pendingHotReload = nil
       return false
-    }
-    pendingHotReload = HotReloadRestoreBuffer(snapshot: snapshot)
-    return true
+    #endif
   }
 
   /// Convenience UTF-8 JSON string wrapper around `importHotReloadSnapshot(_: Data)`.

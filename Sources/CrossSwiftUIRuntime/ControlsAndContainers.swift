@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   import CoreGraphics
 #endif
@@ -2621,15 +2624,11 @@ public enum ToolbarContentBuilder {
   public static func buildBlock() -> EmptyView { EmptyView() }
   public static func buildBlock<C: ToolbarContent>(_ content: C) -> C { content }
   public static func buildBlock<each C: ToolbarContent>(_ content: repeat each C) -> TupleView {
-    TupleView { path in
-      var elements: [Element] = []
-      var index = 0
-      for child in repeat each content {
-        elements.append(_render(child, path: path.appending(index: index)))
-        index += 1
-      }
-      return elements
+    var children: [any View] = []
+    for child in repeat each content {
+      children.append(child)
     }
+    return TupleView(children)
   }
   public static func buildOptional<C: ToolbarContent>(_ content: C?) -> OptionalView<C> {
     OptionalView(content)

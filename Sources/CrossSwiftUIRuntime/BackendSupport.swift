@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Pure-Swift backend primitives shared by all `CrossSwiftUI` platform hosts
 /// (Desktop, Web, Android, and HarmonyOS).
 
@@ -109,8 +112,7 @@ public enum BundleResourceLoader {
     }
     let fm = FileManager.default
     let rootURL = URL(fileURLWithPath: directory)
-    var rootIsDir: ObjCBool = false
-    guard fm.fileExists(atPath: rootURL.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+    guard (try? fm.contentsOfDirectory(atPath: rootURL.path)) != nil else {
       return
     }
 
@@ -124,16 +126,13 @@ public enum BundleResourceLoader {
     }
 
     func scan(directory dirURL: URL) {
-      guard let children = try? fm.contentsOfDirectory(
-        at: dirURL,
-        includingPropertiesForKeys: [.isDirectoryKey],
-        options: [.skipsHiddenFiles]
-      ) else {
+      guard let names = try? fm.contentsOfDirectory(atPath: dirURL.path) else {
         return
       }
-      for fileURL in children {
+      for name in names where !name.hasPrefix(".") {
+        let fileURL = dirURL.appendingPathComponent(name)
         let ext = fileURL.pathExtension.lowercased()
-        let isDirectory = (try? fileURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        let isDirectory = (try? fm.contentsOfDirectory(atPath: fileURL.path)) != nil
         if ext == "xcstrings" {
           if let data = try? Data(contentsOf: fileURL) {
             _ = XCStringsCatalog.shared.load(data: data, merge: true)
@@ -191,8 +190,13 @@ public enum BundleResourceLoader {
         return best.url
       }
     }
-    if let children = try? fm.contentsOfDirectory(at: imagesetDir, includingPropertiesForKeys: nil) {
-      return children.first { allowedExtensions.contains($0.pathExtension.lowercased()) }
+    if let names = try? fm.contentsOfDirectory(atPath: imagesetDir.path) {
+      for name in names {
+        let candidate = imagesetDir.appendingPathComponent(name)
+        if allowedExtensions.contains(candidate.pathExtension.lowercased()) {
+          return candidate
+        }
+      }
     }
     return nil
   }

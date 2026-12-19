@@ -1,4 +1,31 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+  import CrossSwiftUIRuntime
+
+  public typealias NSDictionary = [AnyHashable: Any]
+
+  open class NSAttributedString: NSObject, @unchecked Sendable {
+    public struct Key: RawRepresentable, Equatable, Hashable, Sendable {
+      public let rawValue: String
+      public init(rawValue: String) { self.rawValue = rawValue }
+      public init(_ rawValue: String) { self.rawValue = rawValue }
+    }
+
+    public let string: String
+
+    public init(string: String) {
+      self.string = string
+      super.init()
+    }
+
+    public init(string: String, attributes: [Key: Any]?) {
+      self.string = string
+      super.init()
+    }
+  }
+#else
+  import Foundation
+#endif
 
 // Lightweight pure-Swift AppKit font & attributed-string shims for WebAssembly (`os(WASI)`).
 

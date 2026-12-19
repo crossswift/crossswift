@@ -1,5 +1,8 @@
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 /// Persistent retained-node tree & pull-based virtual-list slot manager.
 ///
 /// Owns the live `NativeNodeID` arena, latest event closures, structural &

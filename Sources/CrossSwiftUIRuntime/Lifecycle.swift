@@ -1,7 +1,10 @@
 /// Lifecycle work is collected during evaluation and delivered only after the
 /// resulting tree is mounted. Re-evaluating body is not an appearance event.
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 final class LifecycleRegistry {
   static let shared = LifecycleRegistry()
   struct Entry {

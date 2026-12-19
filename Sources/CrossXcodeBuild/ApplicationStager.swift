@@ -146,6 +146,13 @@ public final class ApplicationStager {
       )
 
       try ensureWasmNodeModules(in: webAppDir, appDir: appDir, quiet: quiet)
+      if project.configuration == .release {
+        let stagedWasm = webAppDir.appendingPathComponent("\(target.executableName).wasm")
+        if fm.fileExists(atPath: stagedWasm.path) {
+          optimizeReleaseWasmIfPossible(wasmURL: stagedWasm, quiet: quiet)
+        }
+        pruneWasmNodeModulesDevFiles(in: webAppDir.appendingPathComponent("node_modules"))
+      }
 
       let displayName = target.infoPlistKeys["CFBundleDisplayName"] ?? target.productName
       let templateIndexHTML = built.crossSwiftRoot.appendingPathComponent("Web/index.html")
@@ -209,6 +216,62 @@ public final class ApplicationStager {
       desktopEntryURL: desktopURL,
       linuxIconsDirectory: linuxIconsDir
     )
+  }
+
+  private func optimizeReleaseWasmIfPossible(wasmURL: URL, quiet: Bool) {
+    let extraDirs = [
+      URL(fileURLWithPath: "/opt/homebrew/bin"),
+      URL(fileURLWithPath: "/usr/local/bin"),
+    ]
+    guard let wasmOpt = ProcessRunner.findExecutable(
+      named: ["wasm-opt"],
+      extraDirectories: extraDirs
+    ) else { return }
+    let tmpOut = wasmURL.appendingPathExtension("opt")
+    let args = [
+      "-Oz",
+      "--converge",
+      "--low-memory-unused",
+      "--zero-filled-memory",
+      "--all-features",
+      "--strip-debug",
+      "--strip-producers",
+      "--strip-dwarf",
+      wasmURL.path,
+      "-o",
+      tmpOut.path,
+    ]
+    if !quiet {
+      ProcessRunner.writeStdoutLine("Optimizing WebAssembly binary with wasm-opt -Oz...")
+    }
+    if let res = try? ProcessRunner.run(executable: wasmOpt, arguments: args),
+       res.exitCode == 0,
+       FileManager.default.fileExists(atPath: tmpOut.path)
+    {
+      try? FileManager.default.removeItem(at: wasmURL)
+      try? FileManager.default.moveItem(at: tmpOut, to: wasmURL)
+    } else {
+      try? FileManager.default.removeItem(at: tmpOut)
+    }
+  }
+
+  private func pruneWasmNodeModulesDevFiles(in nodeModulesDir: URL) {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: nodeModulesDir.path),
+          let enumerator = fm.enumerator(at: nodeModulesDir, includingPropertiesForKeys: [.isRegularFileKey])
+    else { return }
+    for case let fileURL as URL in enumerator {
+      let name = fileURL.lastPathComponent
+      if name.hasSuffix(".tsbuildinfo")
+        || name.hasSuffix(".d.ts")
+        || name.hasSuffix(".map")
+        || name == "tsconfig.json"
+        || name.hasPrefix("LICENSE")
+        || name.hasPrefix("README")
+      {
+        try? fm.removeItem(at: fileURL)
+      }
+    }
   }
 
   private func stripReleaseBinaryIfPossible(

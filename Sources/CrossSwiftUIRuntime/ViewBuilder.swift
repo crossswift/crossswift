@@ -30,94 +30,45 @@ public enum ViewBuilder {
   }
 
   public static func buildBlock<each C: View>(_ content: repeat each C) -> TupleView {
-    TupleView { path in
-      var elements: [Element] = []
-      var index = 0
-      for child in repeat each content {
-        elements.append(_render(child, path: path.appending(index: index)))
-        index += 1
-      }
-      return elements
+    var children: [any View] = []
+    for child in repeat each content {
+      children.append(child)
     }
+    return TupleView(children)
   }
 
   public static func buildBlock<C0: View, C1: View>(_ c0: C0, _ c1: C1) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-      ]
-    }
+    TupleView([c0, c1])
   }
 
   public static func buildBlock<C0: View, C1: View, C2: View>(
     _ c0: C0, _ c1: C1, _ c2: C2
   ) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-      ]
-    }
+    TupleView([c0, c1, c2])
   }
 
   public static func buildBlock<C0: View, C1: View, C2: View, C3: View>(
     _ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3
   ) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-        _render(c3, path: path.appending(index: 3)),
-      ]
-    }
+    TupleView([c0, c1, c2, c3])
   }
 
   public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View>(
     _ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4
   ) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-        _render(c3, path: path.appending(index: 3)),
-        _render(c4, path: path.appending(index: 4)),
-      ]
-    }
+    TupleView([c0, c1, c2, c3, c4])
   }
 
   public static func buildBlock<C0: View, C1: View, C2: View, C3: View, C4: View, C5: View>(
     _ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5
   ) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-        _render(c3, path: path.appending(index: 3)),
-        _render(c4, path: path.appending(index: 4)),
-        _render(c5, path: path.appending(index: 5)),
-      ]
-    }
+    TupleView([c0, c1, c2, c3, c4, c5])
   }
 
   public static func buildBlock<
     C0: View, C1: View, C2: View, C3: View, C4: View, C5: View, C6: View
   >(_ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-        _render(c3, path: path.appending(index: 3)),
-        _render(c4, path: path.appending(index: 4)),
-        _render(c5, path: path.appending(index: 5)),
-        _render(c6, path: path.appending(index: 6)),
-      ]
-    }
+    TupleView([c0, c1, c2, c3, c4, c5, c6])
   }
 
   public static func buildBlock<
@@ -125,18 +76,7 @@ public enum ViewBuilder {
   >(
     _ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6, _ c7: C7
   ) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-        _render(c3, path: path.appending(index: 3)),
-        _render(c4, path: path.appending(index: 4)),
-        _render(c5, path: path.appending(index: 5)),
-        _render(c6, path: path.appending(index: 6)),
-        _render(c7, path: path.appending(index: 7)),
-      ]
-    }
+    TupleView([c0, c1, c2, c3, c4, c5, c6, c7])
   }
 
   public static func buildBlock<
@@ -144,19 +84,7 @@ public enum ViewBuilder {
   >(
     _ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6, _ c7: C7, _ c8: C8
   ) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-        _render(c3, path: path.appending(index: 3)),
-        _render(c4, path: path.appending(index: 4)),
-        _render(c5, path: path.appending(index: 5)),
-        _render(c6, path: path.appending(index: 6)),
-        _render(c7, path: path.appending(index: 7)),
-        _render(c8, path: path.appending(index: 8)),
-      ]
-    }
+    TupleView([c0, c1, c2, c3, c4, c5, c6, c7, c8])
   }
 
   public static func buildBlock<
@@ -166,20 +94,7 @@ public enum ViewBuilder {
     _ c0: C0, _ c1: C1, _ c2: C2, _ c3: C3, _ c4: C4, _ c5: C5, _ c6: C6, _ c7: C7, _ c8: C8,
     _ c9: C9
   ) -> TupleView {
-    TupleView { path in
-      [
-        _render(c0, path: path.appending(index: 0)),
-        _render(c1, path: path.appending(index: 1)),
-        _render(c2, path: path.appending(index: 2)),
-        _render(c3, path: path.appending(index: 3)),
-        _render(c4, path: path.appending(index: 4)),
-        _render(c5, path: path.appending(index: 5)),
-        _render(c6, path: path.appending(index: 6)),
-        _render(c7, path: path.appending(index: 7)),
-        _render(c8, path: path.appending(index: 8)),
-        _render(c9, path: path.appending(index: 9)),
-      ]
-    }
+    TupleView([c0, c1, c2, c3, c4, c5, c6, c7, c8, c9])
   }
 
   public static func buildOptional<C: View>(_ component: C?) -> OptionalView<C> {
@@ -207,17 +122,22 @@ public enum ViewBuilder {
 public struct TupleView: View {
   public typealias Body = Never
 
-  nonisolated(unsafe) private let builder: @MainActor (ViewPath) -> [Element]
+  nonisolated(unsafe) private let children: [any View]
 
-  nonisolated init(_ builder: @escaping @MainActor (ViewPath) -> [Element]) {
-    self.builder = builder
+  nonisolated init(_ children: [any View]) {
+    self.children = children
   }
 
   public var body: Never { fatalError("TupleView is a fragment") }
 }
 extension TupleView: _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
-    Element(kind: .fragment, children: builder(path))
+    var elements: [Element] = []
+    elements.reserveCapacity(children.count)
+    for (index, child) in children.enumerated() {
+      elements.append(_render(child, path: path.appending(index: index)))
+    }
+    return Element(kind: .fragment, children: elements)
   }
 }
 public struct OptionalView<Content: View>: View {

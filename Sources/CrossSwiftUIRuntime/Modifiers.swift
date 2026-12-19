@@ -8,8 +8,11 @@
 /// Padding and frames create wrapper elements to preserve modifier order.
 /// Scalar properties are attached to the current node.
 
-import Foundation
-
+#if CROSS_SWIFTUI_ESSENTIALS
+  import FoundationEssentials
+#else
+  import Foundation
+#endif
 public enum ScenePadding: Hashable, Sendable {
   case minimum
   case navigationBar
