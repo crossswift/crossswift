@@ -668,24 +668,25 @@ public final class UserDefaults: @unchecked Sendable {
 
   private let lock = NSLock()
   private var storage: [String: Any] = [:]
-  private let persistenceURL: URL?
+  #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+    private var preferences: DesktopPreferences?
+  #else
+    private let persistenceURL: URL?
+  #endif
 
   public init(suiteName: String? = nil) {
-    #if os(WASI)
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      preferences = DesktopPreferences(suite: suiteName)
+      _ = preferences?.synchronize(&storage)
+    #elseif os(WASI)
       self.persistenceURL = nil
     #else
       let appName = ProcessInfo.processInfo.processName.isEmpty
         ? "CrossSwiftApp"
         : ProcessInfo.processInfo.processName
       let fileName = (suiteName?.isEmpty == false ? suiteName! : appName) + ".defaults.json"
-      #if os(Windows)
-        let base = ProcessInfo.processInfo.environment["LOCALAPPDATA"]
-          .map { URL(fileURLWithPath: $0).appendingPathComponent("CrossSwift", isDirectory: true) }
-          ?? FileManager.default.temporaryDirectory.appendingPathComponent("CrossSwift", isDirectory: true)
-      #else
-        let base = FileManager.default.homeDirectoryForCurrentUser
-          .appendingPathComponent(".local/share/CrossSwift", isDirectory: true)
-      #endif
+      let base = FileManager.default.homeDirectoryForCurrentUser
+        .appendingPathComponent(".local/share/CrossSwift", isDirectory: true)
       let url = base.appendingPathComponent(fileName)
       self.persistenceURL = url
       if let data = try? Data(contentsOf: url),
@@ -704,19 +705,23 @@ public final class UserDefaults: @unchecked Sendable {
   }
 
   @discardableResult
-  private func persistLocked() -> Bool {
-    guard let url = persistenceURL else { return true }
-    try? FileManager.default.createDirectory(
-      at: url.deletingLastPathComponent(),
-      withIntermediateDirectories: true
-    )
-    do {
-      let data = try JSONSerialization.data(withJSONObject: storage)
-      try data.write(to: url, options: .atomic)
-      return true
-    } catch {
-      return false
-    }
+  private func persistLocked(changing key: String? = nil) -> Bool {
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      return preferences?.synchronize(&storage, changing: key) ?? false
+    #else
+      guard let url = persistenceURL else { return true }
+      try? FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(),
+        withIntermediateDirectories: true
+      )
+      do {
+        let data = try JSONSerialization.data(withJSONObject: storage)
+        try data.write(to: url, options: .atomic)
+        return true
+      } catch {
+        return false
+      }
+    #endif
   }
 
   public func object(forKey defaultName: String) -> Any? {
@@ -787,17 +792,21 @@ public final class UserDefaults: @unchecked Sendable {
   public func set(_ value: Any?, forKey defaultName: String) {
     lock.lock()
     if let value {
-      if let data = value as? Data {
-        storage[defaultName] = data.base64EncodedString()
-      } else if let url = value as? URL {
-        storage[defaultName] = url.absoluteString
-      } else {
-        storage[defaultName] = value
-      }
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        storage[defaultName] = (value as? URL)?.absoluteString ?? value
+      #else
+        if let data = value as? Data {
+          storage[defaultName] = data.base64EncodedString()
+        } else if let url = value as? URL {
+          storage[defaultName] = url.absoluteString
+        } else {
+          storage[defaultName] = value
+        }
+      #endif
     } else {
       storage.removeValue(forKey: defaultName)
     }
-    persistLocked()
+    persistLocked(changing: defaultName)
     lock.unlock()
     if let writer = Self.externalWriter {
       if let s = value as? String {
@@ -832,7 +841,20 @@ public final class Bundle: NSObject, @unchecked Sendable {
     #if os(WASI)
       return Bundle(resolvedURL: URL(fileURLWithPath: "/"))
     #else
-      let exePath = CommandLine.arguments.first ?? FileManager.default.currentDirectoryPath
+      // A desktop launcher can provide just the program name in argv[0].
+      // The preferences domain must still follow the executable's Info.plist.
+      var exePath = CommandLine.arguments.first ?? FileManager.default.currentDirectoryPath
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        if let path = try? FileManager.default.destinationOfSymbolicLink(atPath: "/proc/self/exe") {
+          exePath = path
+        }
+      #elseif os(Windows)
+        var buffer = [WCHAR](repeating: 0, count: 32768)
+        let count = GetModuleFileNameW(nil, &buffer, DWORD(buffer.count))
+        if count > 0 && Int(count) < buffer.count {
+          exePath = String(decoding: buffer.prefix(Int(count)), as: UTF16.self)
+        }
+      #endif
       let exeDir = URL(fileURLWithPath: exePath).deletingLastPathComponent()
       return Bundle(resolvedURL: exeDir)
     #endif
@@ -862,7 +884,7 @@ public final class Bundle: NSObject, @unchecked Sendable {
       for name in ["Resources/Info.plist", "Info.plist"] {
         let url = root.appendingPathComponent(name)
         if let data = try? Data(contentsOf: url),
-          let info = try? PropertyListDecoder().decode([String: InfoValue].self, from: data)
+          let info = try? PropertyListDecoder().decode([String: PlistValue].self, from: data)
         {
           return info.mapValues(\.value)
         }
@@ -870,23 +892,6 @@ public final class Bundle: NSObject, @unchecked Sendable {
     #endif
     return nil
   }
-
-  #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
-    private struct InfoValue: Decodable {
-      let value: Any
-      init(from decoder: Decoder) throws {
-        let container = try decoder.singleValueContainer()
-        if let string = try? container.decode(String.self) { value = string }
-        else if let flag = try? container.decode(Bool.self) { value = flag }
-        else if let number = try? container.decode(Int.self) { value = number }
-        else if let real = try? container.decode(Double.self) { value = real }
-        else if let date = try? container.decode(Date.self) { value = date }
-        else if let data = try? container.decode(Data.self) { value = data }
-        else if let array = try? container.decode([InfoValue].self) { value = array.map(\.value) }
-        else { value = try container.decode([String: InfoValue].self).mapValues(\.value) }
-      }
-    }
-  #endif
 
   private init(resolvedURL: URL) {
     self.bundleURL = resolvedURL
