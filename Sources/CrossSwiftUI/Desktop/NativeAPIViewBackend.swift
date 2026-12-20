@@ -541,7 +541,7 @@
           popupPointerListener = content.addListener { [weak self] event in
             MainActor.assumeIsolated {
               switch event {
-              case .pointer(_, let kind, let rootX, let rootY, let modifiers):
+              case .pointer(_, let kind, let rootX, let rootY, let modifiers, clickCount: _):
                 let pad = self?.activePopups[nodeID]?.shadowPadding ?? shadowPad
                 let localX = rootX - pad
                 let localY = rootY - pad
@@ -564,7 +564,7 @@
                   rootY: localY + origin.y,
                   modifiers: modifiers
                 )
-              case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
+              case .key(_, let keyCode, let keyDown, let modifiers, _, request: _) where keyDown:
                 _ = self?.onPreKeyDown?(Int(keyCode), EventModifiers(rawValue: Int(modifiers)))
               default:
                 break
@@ -1321,7 +1321,7 @@
             hosted: hostedMounts.count
           )
         }
-      case .pointer(_, let kind, let rootX, let rootY, let modifiers):
+      case .pointer(_, let kind, let rootX, let rootY, let modifiers, clickCount: _):
         if !inWindowPopupOrder.isEmpty {
           var hasInteractivePopup = false
           for popupID in inWindowPopupOrder.reversed() {
@@ -1378,7 +1378,7 @@
         } else {
           dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
         }
-      case .key(_, let keyCode, let keyDown, let modifiers, _) where keyDown:
+      case .key(_, let keyCode, let keyDown, let modifiers, _, request: _) where keyDown:
         if keyCode == 0xff1b || keyCode == 27 {
           let openIDs = inWindowPopupOrder.filter { inWindowPopups[$0]?.interactive == true }
           if !openIDs.isEmpty {
