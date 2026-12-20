@@ -41,8 +41,8 @@ final class WindowsInputRoutingTests: XCTestCase {
     var keys: [Bool] = []
     let listener = root.addListener { event in
       switch event {
-      case .pointer(_, .move, _, _, _): moves += 1
-      case .key(_, let code, let down, _, _) where code == CInt(VK_F6): keys.append(down)
+      case .pointer(_, .move, _, _, _, clickCount: _): moves += 1
+      case .key(_, let code, let down, _, _, request: _) where code == CInt(VK_F6): keys.append(down)
       default: break
       }
     }
