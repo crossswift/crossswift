@@ -299,6 +299,8 @@ class GalleryModel {
 struct MemoryFrameImage {
   @Prop @Watch('onPathChanged') path: string = '';
   @State private frame: image.PixelMap | undefined = undefined;
+  @State private targetWidth: number = 0;
+  @State private targetHeight: number = 0;
   private loadToken: number = 0;
 
   aboutToAppear(): void {
@@ -317,14 +319,40 @@ struct MemoryFrameImage {
     this.reload();
   }
 
-  private reload(): void {
+  private onAreaChange(_old: Area, area: Area): void {
+    const scale = this.getUIContext().vp2px(1);
+    const width = Math.max(1, Math.round(Number(area.width) * scale));
+    const height = Math.max(1, Math.round(Number(area.height) * scale));
+    if (width === this.targetWidth && height === this.targetHeight) return;
+    this.targetWidth = width;
+    this.targetHeight = height;
+    this.reload();
+  }
+
+  private async reload(): Promise<void> {
     const token = ++this.loadToken;
-    const bytes = nativeApp.imageBytes(this.path);
-    if (!bytes || bytes.byteLength === 0) return;
+    if (this.path.length === 0) return;
+    // The N-API worker resolves this off the UI thread and hands ArkTS an
+    // external ArrayBuffer backed by the retained Swift frame; no byte copy
+    // happens on the UI thread.
+    const bytes = await nativeApp.imageBytesAsync(this.path);
+    if (token !== this.loadToken || !bytes || bytes.byteLength === 0) return;
     const source = image.createImageSource(bytes);
     if (!source) return;
-    source.createPixelMap().then((pixelMap: image.PixelMap) => {
-      source.release().catch(() => {});
+    try {
+      const info = await source.getImageInfo();
+      if (token !== this.loadToken) return;
+      const targetWidth = this.targetWidth > 0 ? this.targetWidth : 512;
+      const targetHeight = this.targetHeight > 0 ? this.targetHeight : 512;
+      const scale = Math.min(targetWidth / Math.max(1, info.size.width),
+        targetHeight / Math.max(1, info.size.height), 1);
+      const options: image.DecodingOptions = {
+        desiredSize: {
+          width: Math.max(1, Math.round(info.size.width * scale)),
+          height: Math.max(1, Math.round(info.size.height * scale)),
+        },
+      };
+      const pixelMap = await source.createPixelMap(options);
       if (token !== this.loadToken) {
         pixelMap.release().catch(() => {});
         return;
@@ -332,25 +360,31 @@ struct MemoryFrameImage {
       const previous = this.frame;
       this.frame = pixelMap;
       if (previous !== undefined) previous.release().catch(() => {});
-    }).catch(() => {
+    } finally {
       source.release().catch(() => {});
-    });
+    }
   }
 
   build() {
-    if (this.frame !== undefined) {
-      Image(this.frame)
-        .objectFit(ImageFit.Contain)
-        .width('100%')
-        .height('100%')
-        .hitTestBehavior(HitTestMode.None)
-    } else {
-      Row()
-        .width('100%')
-        .height('100%')
-        .backgroundColor('#000000')
-        .hitTestBehavior(HitTestMode.None)
+    Column() {
+      if (this.frame !== undefined) {
+        Image(this.frame)
+          .objectFit(ImageFit.Contain)
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.None)
+      } else {
+        Row()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#000000')
+          .hitTestBehavior(HitTestMode.None)
+      }
     }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .onAreaChange((_old: Area, area: Area) => { this.onAreaChange(_old, area); })
   }
 }
 
