@@ -8,12 +8,10 @@ on:
 permissions:
   contents: read
 
-# Pin the workspace revision that exposes Swift main-queue pumping, RunLoopTimer,
-# borderless TextField styling, label line height, accessibility, view resize events,
-# brightness, clipboard, and frameless window APIs.
+# Match the pointer click count and key request consumed by the desktop backend.
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: 2f91b5d47ee869b49b7dc51e20cbcb1a637c9cb7
+  NATIVEAPI_REF: 2eeefdc74bb91067e3da53cac56b7bd2ea2b135f
 
 jobs:
   runtime-macos:
