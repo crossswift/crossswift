@@ -542,6 +542,7 @@ public struct Element {
     var roundedClipRadius: CGFloat?
     var horizontalGuides: [HorizontalAlignment: (ViewDimensions) -> CGFloat] = [:]
     var verticalGuides: [VerticalAlignment: (ViewDimensions) -> CGFloat] = [:]
+    var layoutValues: [ObjectIdentifier: Any] = [:]
     var preferences: [ObjectIdentifier: PreferenceValue] = [:]
     var anchorPreferences: [(CGRect, inout [ObjectIdentifier: PreferenceValue]) -> Void] = []
     var preferenceTransforms: [(inout [ObjectIdentifier: PreferenceValue]) -> Void] = []
@@ -611,6 +612,7 @@ public struct Element {
       roundedClipRadius = other.roundedClipRadius
       horizontalGuides = other.horizontalGuides
       verticalGuides = other.verticalGuides
+      layoutValues = other.layoutValues
       preferences = other.preferences
       anchorPreferences = other.anchorPreferences
       preferenceTransforms = other.preferenceTransforms
@@ -707,6 +709,13 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.verticalGuides
+    }
+  }
+  var layoutValues: [ObjectIdentifier: Any] {
+    get { extras.layoutValues }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.layoutValues
     }
   }
   var preferences: [ObjectIdentifier: PreferenceValue] {
@@ -1395,6 +1404,9 @@ extension Element {
       } else {
         hoverAction = outerHover
       }
+    }
+    if !source.layoutValues.isEmpty {
+      layoutValues.merge(source.layoutValues) { _, outer in outer }
     }
     if props.layoutPriority == 0, source.props.layoutPriority != 0 {
       props.layoutPriority = source.props.layoutPriority

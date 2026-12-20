@@ -734,6 +734,7 @@
       return true
     }
     if event == 2 {
+      cancelDrag()
       pendingLongPress?.cancelTimer()
       pendingLongPress = nil
       if let high = chain.reversed().first(where: { $0.highPriorityAction != nil }) {
@@ -1108,13 +1109,28 @@
     return false
   }
 
+  private func cancelDrag() {
+    guard let drag = dragging else { return }
+    dragging = nil
+    guard drag.active else { return }
+    let value = DragGesture.Value(
+      location: .zero, startLocation: .zero, translation: .zero, time: Date(), cancelled: true)
+    if let node = find(drag.id, in: tree) {
+      let action = drag.isHighPriority ? node.highPriorityDragAction : node.dragAction
+      action?(value, true)
+    }
+    for id in drag.simultaneousIDs {
+      for action in find(id, in: tree)?.simultaneousDragActions ?? [] { action(value, true) }
+    }
+  }
+
   package func cancelPointer() {
     pointerDown = nil
     pointerDownHighPriority = false
     pointerDownSimultaneous.removeAll()
     pendingLongPress?.cancelTimer()
     pendingLongPress = nil
-    dragging = nil
+    cancelDrag()
     scrollDrag = nil
   }
 

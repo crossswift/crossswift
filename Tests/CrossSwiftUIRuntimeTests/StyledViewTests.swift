@@ -190,6 +190,40 @@ final class StyledViewTests: XCTestCase {
     XCTAssertEqual(shape.frame.height, 1)
   }
 
+  func testLayoutValueIsScopedToEachSubview() throws {
+    struct Position: LayoutValueKey { static let defaultValue: CGFloat = 5 }
+    struct Row: Layout {
+      static var layoutProperties: LayoutProperties {
+        var properties = LayoutProperties()
+        properties.stackOrientation = .horizontal
+        return properties
+      }
+      func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        CGSize(width: proposal.width ?? 200, height: 40)
+      }
+      func placeSubviews(
+        in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
+      ) {
+        for child in subviews {
+          let x = bounds.minX + child[Position.self]
+          child.place(at: CGPoint(x: x, y: bounds.minY), proposal: .unspecified)
+        }
+      }
+    }
+    let renderer = render(
+      Row {
+        Text("First")
+        Text("Second").layoutValue(key: Position.self, value: 105)
+        Divider().layoutValue(key: Position.self, value: 85)
+      })
+    let children = nodes(try XCTUnwrap(renderer.tree))
+    let first = try XCTUnwrap(children.first { $0.props.text == "First" })
+    let second = try XCTUnwrap(children.first { $0.props.text == "Second" })
+    XCTAssertEqual(second.frame.minX - first.frame.minX, 100)
+    let rule = try XCTUnwrap(children.first { $0.props.accessibilityIdentifier == "SwiftUI.Divider" })
+    XCTAssertEqual(rule.props.frameWidth, 1)
+  }
+
   func testCustomLayoutUsesChildStackExpansion() throws {
     struct Fill: Layout {
       func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

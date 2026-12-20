@@ -76,18 +76,54 @@ public protocol Gesture {
   var changed: ((DragGesture.Value) -> Void)? { get }
   var ended: ((DragGesture.Value) -> Void)? { get }
 }
+/// A transient value restored when its gesture ends or is cancelled.
+@propertyWrapper public struct GestureState<Value>: _StateProperty {
+  private let initial: Value
+  fileprivate let state: State<Value>
+
+  public init(wrappedValue: Value) {
+    initial = wrappedValue
+    state = State(initialValue: wrappedValue)
+  }
+
+  public var wrappedValue: Value { state.wrappedValue }
+  public var projectedValue: Self { self }
+  func install(_ key: StateKey) { state.install(key) }
+  fileprivate func reset() { state.wrappedValue = initial }
+}
+
 public struct DragGesture: Gesture {
   public struct Value {
     public let location: CGPoint
     public let startLocation: CGPoint
     public let translation: CGSize
     public let time: Date
+    var cancelled = false
   }
+  fileprivate var updateState: ((Value) -> Void)?
+  fileprivate var resetState: (() -> Void)?
   public let minimumDistance: CGFloat
   public var changed: ((Value) -> Void)?
   public var ended: ((Value) -> Void)?
   public init(minimumDistance: CGFloat = 10, coordinateSpace: CoordinateSpace = .local) {
     self.minimumDistance = minimumDistance
+  }
+  public func updating<T>(
+    _ state: GestureState<T>, body: @escaping (Value, inout T, inout Transaction) -> Void
+  ) -> Self {
+    var gesture = self
+    gesture.updateState = { [updateState] value in
+      updateState?(value)
+      var next = state.wrappedValue
+      var transaction = Transaction()
+      body(value, &next, &transaction)
+      withTransaction(transaction) { state.state.wrappedValue = next }
+    }
+    gesture.resetState = { [resetState] in
+      resetState?()
+      state.reset()
+    }
+    return gesture
   }
   public func onChanged(_ action: @escaping (Value) -> Void) -> Self {
     var g = self
@@ -390,7 +426,14 @@ extension View {
       } else {
         let minDist = Double((gesture as? DragGesture)?.minimumDistance ?? 0)
         let dragHandler: (DragGesture.Value, Bool) -> Void = { value, ended in
-          if ended { gesture.ended?(value) } else { gesture.changed?(value) }
+          let drag = gesture as? DragGesture
+          if ended {
+            if !value.cancelled { gesture.ended?(value) }
+            drag?.resetState?()
+          } else {
+            drag?.updateState?(value)
+            gesture.changed?(value)
+          }
         }
         switch priority {
         case .standard:
@@ -478,6 +521,8 @@ extension View {
   public func focusable(_ focusable: Bool = true) -> some View {
     TransformView(content: self) { $0.props.focusable = focusable }
   }
+  // The host delivers activation clicks together with ordinary pointer events.
+  public func allowsWindowActivationEvents(_ allows: Bool = true) -> some View { self }
   public func focusEffectDisabled(_ disabled: Bool = true) -> some View { self }  // all custom focus decoration belongs to view styles
   public func focused<Value: Hashable>(_ binding: FocusState<Value?>.Binding, equals value: Value?)
     -> some View

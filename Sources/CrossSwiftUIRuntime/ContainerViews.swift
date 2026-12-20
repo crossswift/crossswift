@@ -1199,17 +1199,43 @@ public struct UnitPoint: Equatable, Hashable, Sendable {
   public static let top = UnitPoint(x: 0.5, y: 0), bottom = UnitPoint(x: 0.5, y: 1)
   public static let bottomLeading = UnitPoint(x: 0, y: 1), bottomTrailing = UnitPoint(x: 1, y: 1)
 }
+public protocol LayoutValueKey {
+  associatedtype Value
+  static var defaultValue: Value { get }
+}
+
+extension View {
+  public func layoutValue<K: LayoutValueKey>(key: K.Type, value: K.Value) -> some View {
+    TransformView(content: self) { element in
+      element.layoutValues[ObjectIdentifier(key)] = value
+    }
+  }
+}
+
 public final class LayoutSubview: Equatable {
+  private let values: [ObjectIdentifier: Any]
+  public subscript<K: LayoutValueKey>(key: K.Type) -> K.Value {
+    values[ObjectIdentifier(key)] as? K.Value ?? K.defaultValue
+  }
   let measure: (ProposedViewSize) -> CGSize
   var placement: (CGPoint, UnitPoint, ProposedViewSize)?
-  init(measure: @escaping (ProposedViewSize) -> CGSize) { self.measure = measure }
+  init(values: [ObjectIdentifier: Any] = [:], measure: @escaping (ProposedViewSize) -> CGSize) {
+    self.values = values
+    self.measure = measure
+  }
   public static func == (lhs: LayoutSubview, rhs: LayoutSubview) -> Bool { lhs === rhs }
   public func sizeThatFits(_ proposal: ProposedViewSize) -> CGSize { measure(proposal) }
   public func place(at point: CGPoint, anchor: UnitPoint = .topLeading, proposal: ProposedViewSize)
   { placement = (point, anchor, proposal) }
 }
 public typealias LayoutSubviews = [LayoutSubview]
+public struct LayoutProperties: Sendable {
+  public var stackOrientation: Axis?
+  public init() {}
+}
+
 public protocol Layout {
+  static var layoutProperties: LayoutProperties { get }
   associatedtype Cache = Void
   typealias Subviews = LayoutSubviews
   func makeCache(subviews: Subviews) -> Cache
@@ -1219,6 +1245,7 @@ public protocol Layout {
 }
 extension Layout where Cache == Void { public func makeCache(subviews: Subviews) {} }
 extension Layout {
+  public static var layoutProperties: LayoutProperties { LayoutProperties() }
   public func callAsFunction<Content: View>(@ViewBuilder content: () -> Content) -> some View {
     LayoutContainer(layout: self, content: content())
   }
@@ -1234,7 +1261,9 @@ extension _LayoutBridge {
 struct LayoutBridge<L: Layout>: _LayoutBridge {
   let layout: L
   func subviews(_ children: [Element], engine: LayoutEngine) -> LayoutSubviews {
-    children.map { child in LayoutSubview { p in engine.sizeThatFits(child, proposal: p) } }
+    children.map { child in
+      LayoutSubview(values: child.layoutValues) { p in engine.sizeThatFits(child, proposal: p) }
+    }
   }
   func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
     let views = subviews(children, engine: engine)
@@ -1261,6 +1290,9 @@ struct LayoutContainer<L: Layout, Content: View>: View, _PrimitiveView {
   let content: Content
   var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
+    let previous = EnvironmentValues.current.enclosingStackAxis
+    EnvironmentValues.current.enclosingStackAxis = L.layoutProperties.stackOrientation ?? previous
+    defer { EnvironmentValues.current.enclosingStackAxis = previous }
     var result = Element(
       kind: .customLayout, children: flattenChildren(_render(content, path: path)))
     result.layout = LayoutBridge(layout: layout)

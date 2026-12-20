@@ -9,6 +9,45 @@ import XCTest
 
 final class PointerGestureArbiterTests: XCTestCase {
   @MainActor
+  func testDragStateResetsOnCompletionAndCancellation() async {
+    StateRegistry.shared.reset()
+    final class Recorder {
+      var changes: [Int] = []
+      var completions = 0
+    }
+    struct Draggable: View {
+      let recorder: Recorder
+      @GestureState private var count = 0
+
+      var body: some View {
+        Text("Drag")
+          .frame(width: 100, height: 40)
+          .gesture(
+            DragGesture(minimumDistance: 2)
+              .updating($count) { _, state, _ in state += 1 }
+              .onChanged { _ in recorder.changes.append(count) }
+              .onEnded { _ in recorder.completions += 1 }
+          )
+          .allowsWindowActivationEvents()
+      }
+    }
+    let recorder = Recorder()
+    let renderer = Renderer(
+      backend: FakeBackend(), root: AnyView(Draggable(recorder: recorder)),
+      size: Size(width: 100, height: 40))
+    renderer.mount()
+    defer { renderer.unmount() }
+    for end in [PointerEventKind.up, .cancel, .up] {
+      renderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 10, y: 20), timestamp: 1))
+      renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 15, y: 20), timestamp: 2))
+      renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 20, y: 20), timestamp: 3))
+      renderer.dispatchPointer(PointerEvent(kind: end, location: Point(x: 20, y: 20), timestamp: 4))
+    }
+    XCTAssertEqual(recorder.changes, [1, 2, 1, 2, 1, 2])
+    XCTAssertEqual(recorder.completions, 2)
+  }
+
+  @MainActor
   func testSingleTapInsideOutsideAndCancel() async {
     StateRegistry.shared.reset()
     var tapCount = 0

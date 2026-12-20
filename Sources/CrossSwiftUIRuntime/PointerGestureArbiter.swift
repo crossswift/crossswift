@@ -394,7 +394,7 @@ public final class PointerGestureArbiter {
     }
     pendingLongPress = nil
     pendingTap = nil
-    pendingDrag = nil
+    cancelDrag(in: scene)
     lastTap = nil
     clearHover()
   }
@@ -427,7 +427,7 @@ public final class PointerGestureArbiter {
     lp.fired = true
     pendingLongPress = lp
     pendingTap = nil
-    pendingDrag = nil
+    cancelDrag(in: scene)
     releasePressed(in: scene)
     lp.config.onEnded()
     lp.config.onPressingChanged?(false)
@@ -504,7 +504,7 @@ public final class PointerGestureArbiter {
       }
       pendingLongPress = nil
       pendingTap = nil
-      pendingDrag = nil
+      cancelDrag(in: scene)
       lastTap = nil
       return hadActive
 
@@ -546,7 +546,7 @@ public final class PointerGestureArbiter {
     }
     pendingLongPress = nil
     pendingTap = nil
-    pendingDrag = nil
+    cancelDrag(in: scene)
 
     guard let scene else { return false }
     let chain = scene.hitTestTargets(at: event.location, hover: false)
@@ -943,11 +943,20 @@ public final class PointerGestureArbiter {
     #endif
   }
 
+  private func cancelDrag(in scene: (any PointerTargetScene)?) {
+    guard let drag = pendingDrag else { return }
+    pendingDrag = nil
+    if drag.active {
+      emitDrag(drag, point: drag.startRoot, timestamp: 0, ended: true, cancelled: true, scene: scene)
+    }
+  }
+
   private func emitDrag(
     _ drag: PendingDrag,
     point: Point,
     timestamp: TimeInterval,
     ended: Bool,
+    cancelled: Bool = false,
     scene: (any PointerTargetScene)?
   ) {
     let translation = CGSize(
@@ -966,7 +975,8 @@ public final class PointerGestureArbiter {
       location: currentLocal,
       startLocation: startLocal,
       translation: translation,
-      time: Date(timeIntervalSinceReferenceDate: timestamp)
+      time: Date(timeIntervalSinceReferenceDate: timestamp),
+      cancelled: cancelled
     )
 
     if let node = scene?.targetNode(for: drag.nodeID) {
