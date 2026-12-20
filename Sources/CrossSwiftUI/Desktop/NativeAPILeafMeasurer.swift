@@ -123,6 +123,9 @@
 
     public func invalidateCaches() {
       lineHeights.removeAll()
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        baselineOffsets.removeAll()
+      #endif
       fallbackLines.removeAll()
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
         advances.removeAll()
@@ -158,6 +161,22 @@
       }
 
       #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        private let baselineOffsets = TwoGenerationCache<Font, Double>(generationLimit: 64)
+
+        private func baselineOffsetFromCenter(_ font: Font) -> Double? {
+          if let cached = baselineOffsets.value(forKey: font) { return cached }
+          let metrics = NativeAPI.View.measureFontMetrics(.init(
+            fontFamily: font.family.isEmpty ? nil : font.family,
+            fontSize: Double(font.size), fontWeight: CInt(font.weight.value.rounded()),
+            italic: font.isItalic))
+          guard metrics.valid, metrics.ascent.isFinite, metrics.ascent > 0,
+            metrics.descent.isFinite, metrics.descent >= 0
+          else { return nil }
+          let offset = (metrics.ascent - metrics.descent) / 2
+          baselineOffsets.setValue(offset, forKey: font)
+          return offset
+        }
+
         // Older Pango versions store the request but cannot apply it.
         // Check a detached label once, without assuming a toolkit version.
         private lazy var supportsFixedHeight: Bool = {
@@ -214,14 +233,12 @@
         guard let line = request.desktopLineHeight else {
           guard request.fallbackLineHeight == height, let single = fallbackLine(request) else { return 0 }
           #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-            // Tall Pango fallback lines grow asymmetrically. Mapped mixed
-            // labels at 11–20 pt have 13/17 ... 24/30 of the line above
-            // the baseline. Centering the excess loses up to two points.
-            let em = Double((props.font ?? .body).size)
-            if single.height >= 1.4 * em,
+            // Center the primary face in the measured fallback line, leaving
+            // any odd pixel of extra leading below the baseline.
+            if let offset = baselineOffsetFromCenter(props.font ?? .body),
               let target = TextMeasureRequest.desktopBaseline(font: props.font, height: height, last: false)
             {
-              return max(0, (single.height * 0.79).rounded() - target)
+              return max(0, (single.height / 2 + offset).rounded(.down) - target)
             }
           #endif
           return max(0, ((single.height - height) / 2).rounded())
