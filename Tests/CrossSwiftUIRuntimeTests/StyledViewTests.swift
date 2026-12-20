@@ -92,6 +92,14 @@ final class StyledViewTests: XCTestCase {
   }
   private func nodes(_ node: Element) -> [Element] { [node] + node.children.flatMap(nodes) }
 
+  func testCustomFontResolvesFixedPointSize() {
+    let resolved = Font.custom("Menlo", fixedSize: 12.5).resolve(in: .init())
+    XCTAssertEqual(resolved.family, "Menlo")
+    XCTAssertEqual(resolved.pointSize, 12.5)
+    XCTAssertEqual(resolved.weight, .regular)
+    XCTAssertFalse(resolved.isItalic)
+  }
+
   func testEnvironmentAndFontAreScopedThroughErasureAndSiblings() {
     let renderer = render(
       VStack {
