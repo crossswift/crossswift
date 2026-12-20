@@ -182,6 +182,7 @@ public final class NSLock: @unchecked Sendable {
     private var cs = CRITICAL_SECTION()
     public init() { InitializeCriticalSection(&cs) }
     deinit { DeleteCriticalSection(&cs) }
+    public func `try`() -> Bool { TryEnterCriticalSection(&cs) }
     public func lock() { EnterCriticalSection(&cs) }
     public func unlock() { LeaveCriticalSection(&cs) }
   #elseif os(WASI)
@@ -192,10 +193,12 @@ public final class NSLock: @unchecked Sendable {
     private var mutex = pthread_mutex_t()
     public init() { pthread_mutex_init(&mutex, nil) }
     deinit { pthread_mutex_destroy(&mutex) }
+    public func `try`() -> Bool { pthread_mutex_trylock(&mutex) == 0 }
     public func lock() { pthread_mutex_lock(&mutex) }
     public func unlock() { pthread_mutex_unlock(&mutex) }
   #endif
 
+  @_disfavoredOverload
   public func withLock<R>(_ body: () throws -> R) rethrows -> R {
     lock()
     defer { unlock() }
@@ -457,6 +460,15 @@ extension String {
   ) -> Range<String.Index>? {
     let bounds = searchRange ?? (startIndex..<endIndex)
     guard !aString.isEmpty else { return nil }
+    #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
+      if mask.contains(.regularExpression) {
+        guard let expression = try? Regex(aString) else { return nil }
+        let regex = mask.contains(.caseInsensitive) ? expression.ignoresCase() : expression
+        let text = self[bounds]
+        if mask.contains(.backwards) { return text.matches(of: regex).last?.range }
+        return text.firstMatch(of: regex)?.range
+      }
+    #endif
     let ci = mask.contains(.caseInsensitive)
     if mask.contains(.backwards) {
       var lastMatch: Range<String.Index>?
@@ -684,14 +696,26 @@ public final class UserDefaults: @unchecked Sendable {
     #endif
   }
 
-  private func persistLocked() {
-    guard let url = persistenceURL else { return }
+  @discardableResult
+  public func synchronize() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return persistLocked()
+  }
+
+  @discardableResult
+  private func persistLocked() -> Bool {
+    guard let url = persistenceURL else { return true }
     try? FileManager.default.createDirectory(
       at: url.deletingLastPathComponent(),
       withIntermediateDirectories: true
     )
-    if let data = try? JSONSerialization.data(withJSONObject: storage) {
-      try? data.write(to: url)
+    do {
+      let data = try JSONSerialization.data(withJSONObject: storage)
+      try data.write(to: url, options: .atomic)
+      return true
+    } catch {
+      return false
     }
   }
 
@@ -833,22 +857,53 @@ public final class Bundle: NSObject, @unchecked Sendable {
     infoDictionary?[key]
   }
 
+  private static func readInfo(at root: URL) -> [String: Any]? {
+    #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
+      for name in ["Resources/Info.plist", "Info.plist"] {
+        let url = root.appendingPathComponent(name)
+        if let data = try? Data(contentsOf: url),
+          let info = try? PropertyListDecoder().decode([String: InfoValue].self, from: data)
+        {
+          return info.mapValues(\.value)
+        }
+      }
+    #endif
+    return nil
+  }
+
+  #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
+    private struct InfoValue: Decodable {
+      let value: Any
+      init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let string = try? container.decode(String.self) { value = string }
+        else if let flag = try? container.decode(Bool.self) { value = flag }
+        else if let number = try? container.decode(Int.self) { value = number }
+        else if let real = try? container.decode(Double.self) { value = real }
+        else if let date = try? container.decode(Date.self) { value = date }
+        else if let data = try? container.decode(Data.self) { value = data }
+        else if let array = try? container.decode([InfoValue].self) { value = array.map(\.value) }
+        else { value = try container.decode([String: InfoValue].self).mapValues(\.value) }
+      }
+    }
+  #endif
+
   private init(resolvedURL: URL) {
     self.bundleURL = resolvedURL
-    self.infoDictionary = nil
+    self.infoDictionary = Self.readInfo(at: bundleURL)
     super.init()
   }
 
   public init?(path: String) {
     guard !path.isEmpty else { return nil }
     self.bundleURL = URL(fileURLWithPath: path)
-    self.infoDictionary = nil
+    self.infoDictionary = Self.readInfo(at: bundleURL)
     super.init()
   }
 
   public init?(url: URL) {
     self.bundleURL = url
-    self.infoDictionary = nil
+    self.infoDictionary = Self.readInfo(at: bundleURL)
     super.init()
   }
 
@@ -1327,6 +1382,11 @@ public final class Timer: @unchecked Sendable {
   private var task: Task<Void, Never>?
   private var invalidated = false
   private let interval: TimeInterval
+  private var leeway: TimeInterval = 0
+  public var tolerance: TimeInterval {
+    get { lock.withLock { leeway } }
+    set { lock.withLock { leeway = max(0, newValue) } }
+  }
   private let repeats: Bool
   private let block: @Sendable (Timer) -> Void
 
@@ -1360,7 +1420,11 @@ public final class Timer: @unchecked Sendable {
     let cb = block
     task = Task { @MainActor [weak self] in
       repeat {
-        try? await Task.sleep(nanoseconds: ns)
+        if let tolerance = self?.tolerance, tolerance > 0 {
+          try? await Task.sleep(for: .nanoseconds(ns), tolerance: .seconds(tolerance))
+        } else {
+          try? await Task.sleep(nanoseconds: ns)
+        }
         guard let strongSelf = self, !strongSelf.isInvalidated else { return }
         cb(strongSelf)
       } while repeating && !(self?.isInvalidated ?? true)

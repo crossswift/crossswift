@@ -293,7 +293,9 @@ if buildDesktopNative {
     ]
 
   let desktopTargets: [Target] = [
-    .target(name: "CrossFoundation", dependencies: crossFoundationDeps),
+    useFoundationEssentials
+      ? .target(name: "CrossFoundation", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/CrossFoundationEssentials")
+      : .target(name: "CrossFoundation", dependencies: crossFoundationDeps),
     .target(name: "CoreFoundation", path: "Sources/AppleShims/CoreFoundation"),
     .target(name: "CDarwinShims", path: "Sources/AppleShims/CDarwinShims", publicHeadersPath: "include"),
     .target(
@@ -388,9 +390,15 @@ if buildDesktopNative {
       path: "Sources/AppleShims/CoreGraphics",
       linkerSettings: [.linkedLibrary("user32", .when(platforms: [.windows]))]
     ),
-    .target(name: "UniformTypeIdentifiers", path: "Sources/AppleShims/UniformTypeIdentifiers"),
+    .target(
+      name: "UniformTypeIdentifiers", dependencies: useFoundationEssentials ? ["CrossSwiftUIRuntime"] : [],
+      path: "Sources/AppleShims/UniformTypeIdentifiers", swiftSettings: essentialsSwiftSettings
+    ),
     .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),
-    .target(name: "os", dependencies: ["OSLog"], path: "Sources/AppleShims/os"),
+    .target(
+      name: "os", dependencies: useFoundationEssentials ? ["OSLog", "CrossSwiftUIRuntime"] : ["OSLog"],
+      path: "Sources/AppleShims/os", swiftSettings: essentialsSwiftSettings
+    ),
     .target(
       name: "Combine",
       dependencies: ["CrossSwiftUIRuntime"],

@@ -1,4 +1,8 @@
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import CrossSwiftUIRuntime
+#else
+  import Foundation
+#endif
 
 public struct UTType: Hashable, Codable, Sendable, CustomStringConvertible {
   public let identifier: String
@@ -186,7 +190,7 @@ public struct UTType: Hashable, Codable, Sendable, CustomStringConvertible {
   }()
 }
 
-#if !os(macOS)
+#if !os(macOS) && !CROSS_SWIFTUI_ESSENTIALS
   extension URLResourceKey {
     public static let contentTypeKey = URLResourceKey("NSURLContentTypeKey")
   }

@@ -1,5 +1,3 @@
-import Foundation
-
 public enum OSLogPrivacy: Sendable {
   case auto, `public`, `private`, sensitive
 }

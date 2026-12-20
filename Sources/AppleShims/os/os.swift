@@ -1,5 +1,9 @@
 @_exported import OSLog
-import Foundation
+#if CROSS_SWIFTUI_ESSENTIALS
+  import CrossSwiftUIRuntime
+#else
+  import Foundation
+#endif
 
 public struct OSAllocatedUnfairLock<State>: @unchecked Sendable {
   private final class Storage: @unchecked Sendable {
