@@ -1271,6 +1271,7 @@ public enum HarmonyBuilder {
       export const resizeApp: (width: number, height: number) => void;
       export const setColorScheme: (isDark: boolean) => void;
       export const appEvent: (id: number, event: number, text: string) => void;
+      export const imageBytes: (path: string) => ArrayBuffer | undefined;
       export const unmountApp: () => void;
       export const mountSurface: (surfaceId: number, onTree: (json: string) => void, width: number, height: number, scale: number) => void;
       export const resizeSurface: (surfaceId: number, width: number, height: number) => void;
@@ -2077,6 +2078,8 @@ public enum HarmonyBuilder {
     extern "C" void swift_resize_surface(std::int32_t surfaceId, double width, double height);
     extern "C" void swift_set_color_scheme(std::int32_t isDark);
     extern "C" void swift_app_event(std::intptr_t id, std::int32_t event, const char* text);
+    extern "C" std::int64_t crossswift_harmony_image_bytes(const char* path, std::uint8_t* out,
+                                                           std::size_t capacity);
     extern "C" void swift_surface_event(std::int32_t surfaceId, std::intptr_t id,
                                         std::int32_t event, const char* text);
     extern "C" void swift_unmount_app();
@@ -2701,6 +2704,37 @@ public enum HarmonyBuilder {
       return Undefined(env);
     }
 
+    static std::string TextArgument(napi_env env, napi_value value) {
+      size_t length = 0;
+      if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok) return {};
+      std::string text(length + 1, '\0');
+      if (napi_get_value_string_utf8(env, value, text.data(), text.size(), nullptr) != napi_ok) return {};
+      text.resize(length);
+      return text;
+    }
+
+    static napi_value ImageBytes(napi_env env, napi_callback_info info) {
+      napi_value arg;
+      size_t count = 1;
+      if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) != napi_ok || count != 1) {
+        return Undefined(env);
+      }
+      const std::string path = TextArgument(env, arg);
+      if (path.empty()) return Undefined(env);
+      const std::int64_t size = crossswift_harmony_image_bytes(path.c_str(), nullptr, 0);
+      if (size <= 0) return Undefined(env);
+      void* data = nullptr;
+      napi_value buffer;
+      if (napi_create_arraybuffer(env, static_cast<std::size_t>(size), &data, &buffer) != napi_ok ||
+          data == nullptr) {
+        return Undefined(env);
+      }
+      const std::int64_t copied = crossswift_harmony_image_bytes(
+          path.c_str(), static_cast<std::uint8_t*>(data), static_cast<std::size_t>(size));
+      if (copied != size) return Undefined(env);
+      return buffer;
+    }
+
     static napi_value SurfaceEvent(napi_env env, napi_callback_info info) {
       napi_value args[4];
       size_t count = 4, length;
@@ -2836,6 +2870,7 @@ public enum HarmonyBuilder {
           {"resizeApp", nullptr, ResizeApp, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"setColorScheme", nullptr, SetColorScheme, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"appEvent", nullptr, AppEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
+          {"imageBytes", nullptr, ImageBytes, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"unmountApp", nullptr, UnmountApp, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"mountSurface", nullptr, MountSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"resizeSurface", nullptr, ResizeSurface, nullptr, nullptr, nullptr, napi_default, nullptr},

@@ -1,6 +1,7 @@
 import { displaySync } from '@kit.ArkGraphics2D';
 import { LengthMetrics, PathShape } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { image } from '@kit.ImageKit';
 import nativeApp from 'lib{{NATIVE_LIB_NAME}}.so';
 
 // Empty unless the app opts in with HARMONY_SURFACE_LIBRARY. The named module
@@ -287,6 +288,69 @@ class GalleryModel {
       return retained;
     });
     this.setChildrenIfChanged(next);
+  }
+}
+
+/// Renders an in-memory image frame (`mem://frame/…`) by decoding its bytes
+/// with ImageKit. The Swift runtime owns the bytes; this component asks the
+/// native host for them and keeps the previous PixelMap until the new decode
+/// finishes, so a slow decode drops stale frames instead of flickering.
+@Component
+struct MemoryFrameImage {
+  @Prop @Watch('onPathChanged') path: string = '';
+  @State private frame: image.PixelMap | undefined = undefined;
+  private loadToken: number = 0;
+
+  aboutToAppear(): void {
+    this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.loadToken++;
+    if (this.frame !== undefined) {
+      this.frame.release().catch(() => {});
+      this.frame = undefined;
+    }
+  }
+
+  private onPathChanged(): void {
+    this.reload();
+  }
+
+  private reload(): void {
+    const token = ++this.loadToken;
+    const bytes = nativeApp.imageBytes(this.path);
+    if (!bytes || bytes.byteLength === 0) return;
+    const source = image.createImageSource(bytes);
+    if (!source) return;
+    source.createPixelMap().then((pixelMap: image.PixelMap) => {
+      source.release().catch(() => {});
+      if (token !== this.loadToken) {
+        pixelMap.release().catch(() => {});
+        return;
+      }
+      const previous = this.frame;
+      this.frame = pixelMap;
+      if (previous !== undefined) previous.release().catch(() => {});
+    }).catch(() => {
+      source.release().catch(() => {});
+    });
+  }
+
+  build() {
+    if (this.frame !== undefined) {
+      Image(this.frame)
+        .objectFit(ImageFit.Contain)
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+    } else {
+      Row()
+        .width('100%')
+        .height('100%')
+        .backgroundColor('#000000')
+        .hitTestBehavior(HitTestMode.None)
+    }
   }
 }
 
@@ -931,7 +995,14 @@ struct GalleryElement {
         .align(this.resolvedTextAlignment())
         .hitTestBehavior(HitTestMode.None)
     } else if (this.model.snapshot.kind === 'image' && this.model.snapshot.image.length > 0) {
-      if (this.model.snapshot.imageTemplate) {
+      if (this.model.snapshot.image.startsWith('mem://')) {
+        Row() {
+          MemoryFrameImage({ path: this.model.snapshot.image })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+      } else if (this.model.snapshot.imageTemplate) {
         Image(this.imageSource(this.model.snapshot.image))
           .objectFit(ImageFit.Contain)
           .fillColor(this.color(this.model.snapshot.foreground, this.isDark ? '#ffffffff' : '#ff000000'))

@@ -69,6 +69,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
@@ -100,6 +101,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withContext
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
@@ -111,6 +115,9 @@ import kotlin.math.roundToInt
 /// chrome follows it instead of the device setting, so a forced-dark editor
 /// keeps dark switches and sliders on a light device.
 internal val LocalCrossSwiftDark = staticCompositionLocalOf { false }
+
+/// Node path prefix for images whose bytes live in SwiftUI's ImageFrameStore.
+private const val MEM_IMAGE_PREFIX = "mem://"
 
 /** Presents one Swift renderer inside a bounded Compose layout with dual Android/iOS styling. */
 @Keep
@@ -402,6 +409,31 @@ class SwiftUIComposeHost(
                 }
             }
         }
+    }
+
+    /// Decodes a frame-backed image off the main thread. Frames that arrive
+    /// while the decoder is busy are conflated to the newest one, so a slow
+    /// decode drops stale viewfinder frames instead of queueing a backlog.
+    @Composable
+    private fun rememberMemoryImage(path: String): ImageBitmap? {
+        val channel = remember { Channel<ByteArray>(Channel.CONFLATED) }
+        var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+        DisposableEffect(channel) {
+            onDispose { channel.close() }
+        }
+        LaunchedEffect(channel) {
+            for (bytes in channel) {
+                val decoded = withContext(Dispatchers.Default) {
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                }
+                if (decoded != null) frame = decoded
+            }
+        }
+        LaunchedEffect(path) {
+            val bytes = if (handle != 0L) nativeImageBytes(handle, path) else null
+            if (bytes != null) channel.trySend(bytes)
+        }
+        return frame
     }
 
     @Composable
@@ -901,12 +933,13 @@ class SwiftUIComposeHost(
 
             "image" -> {
                 val path = control.imagePath
-                val bitmap = remember(path) {
-                    if (path != null && !path.startsWith("sf://")) {
+                val bitmap = when {
+                    path == null -> null
+                    path.startsWith(MEM_IMAGE_PREFIX) -> rememberMemoryImage(path)
+                    !path.startsWith("sf://") -> remember(path) {
                         BitmapFactory.decodeFile(path)?.asImageBitmap()
-                    } else {
-                        null
                     }
+                    else -> null
                 }
                 if (bitmap != null) {
                     Image(
@@ -1692,5 +1725,6 @@ class SwiftUIComposeHost(
     private external fun nativeSurfaceDestroyed(handle: Long, token: Int)
     private external fun nativeSurfaceFrame(handle: Long, token: Int): Int
     private external fun nativeSubmit(handle: Long, id: Long): String?
+    private external fun nativeImageBytes(handle: Long, path: String): ByteArray?
     private external fun nativeDestroy(handle: Long)
 }

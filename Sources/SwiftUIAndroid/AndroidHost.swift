@@ -1318,3 +1318,20 @@ public func androidDestroy(_ env: SwiftUIJNIEnvironment, _ host: jobject, _ hand
   unmanaged.takeUnretainedValue().destroyBridge(env: env)
   unmanaged.release()
 }
+
+/// Resolves a `mem://frame/…` image node to its encoded bytes for the Compose
+/// host, which decodes in memory instead of reading a temporary file.
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeImageBytes")
+public func androidImageBytes(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ path: jstring?
+) -> jbyteArray? {
+  _ = host
+  _ = handle
+  guard let path, let cStr = swiftui_android_get_utf8(env, path) else { return nil }
+  let key = String(cString: cStr)
+  swiftui_android_release_utf8(env, path, cStr)
+  guard let data = ImageFrameStore.shared.bytes(for: key) else { return nil }
+  return data.withUnsafeBytes { buffer in
+    swiftui_android_byte_array(env, buffer.baseAddress, buffer.count)
+  }
+}
