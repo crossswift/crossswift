@@ -716,6 +716,16 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertEqual(original, "import Foundation\npublic let value = 1\n")
   }
 
+  func testDesktopLocaleImportPreservesTheRequestedIdentifier() {
+    let source = "import SwiftUI\nimport Foundation\nlet locale: Locale = Locale(identifier: \"fr\")"
+    let scoped = "import struct CrossSwiftUIRuntime.Locale"
+    let slim = SwiftPMBackend.preprocessSwiftSourceForCrossPlatform(source, useFoundationEssentials: true)
+    XCTAssertTrue(slim.contains(scoped))
+    let repeated = SwiftPMBackend.preprocessSwiftSourceForCrossPlatform(slim, useFoundationEssentials: true)
+    XCTAssertEqual(repeated.components(separatedBy: scoped).count, 2)
+    XCTAssertFalse(SwiftPMBackend.preprocessSwiftSourceForCrossPlatform(source).contains(scoped))
+  }
+
   func testDesktopFoundationSettingIsScopedToDesktopAndCanBeOverridden() throws {
     let project = try XcodeProjectLoader().load(
       from: repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo.xcodeproj"),

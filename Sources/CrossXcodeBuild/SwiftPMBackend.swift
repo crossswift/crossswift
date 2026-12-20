@@ -1425,6 +1425,12 @@ public final class SwiftPMBackend {
       )
     }
     if useFoundationEssentials {
+      // SwiftUI and FoundationEssentials both export Locale. Select the runtime
+      // type explicitly so even uncontextualized Locale(identifier:) keeps its ID.
+      let localeImport = "import struct CrossSwiftUIRuntime.Locale"
+      if result.contains("Locale") && !result.contains(localeImport) {
+        result = localeImport + "\n" + result
+      }
       // Module-qualified references are common in generated Swift bindings.
       result = result.replacingOccurrences(
         of: #"\bFoundation\.(Calendar|FileManager|LocalizedError)\b"#,

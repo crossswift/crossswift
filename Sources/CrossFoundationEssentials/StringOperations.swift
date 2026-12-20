@@ -35,7 +35,9 @@ extension String {
       let result = strcoll(lowercased(), other.lowercased())
       return result < 0 ? .orderedAscending : result > 0 ? .orderedDescending : .orderedSame
     #endif
-    let lhs = lowercased(), rhs = other.lowercased()
-    return lhs == rhs ? .orderedSame : lhs < rhs ? .orderedAscending : .orderedDescending
+    #if !canImport(Glibc)
+      let lhs = lowercased(), rhs = other.lowercased()
+      return lhs == rhs ? .orderedSame : lhs < rhs ? .orderedAscending : .orderedDescending
+    #endif
   }
 }

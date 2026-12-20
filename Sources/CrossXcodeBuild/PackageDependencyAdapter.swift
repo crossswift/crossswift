@@ -545,7 +545,7 @@ public enum PackageDependencyAdapter {
     let localSources = resolveRelativePaths
       ? try swiftSourceStamp(in: sourceRoot, targets: inspection.targets)
       : ""
-    let stampText = patchedManifest + "\n// PRUNED-V17-\(desktopEssentials):\n" + stampSummary + "\n" + localSources
+    let stampText = patchedManifest + "\n// PRUNED-V18-\(desktopEssentials):\n" + stampSummary + "\n" + localSources
     let stampURL = outputDirectory.appendingPathComponent(".crossswift-adapt-stamp")
     let dstManifestURL = outputDirectory.appendingPathComponent("Package.swift")
     if let existingStamp = try? String(contentsOf: stampURL, encoding: .utf8),

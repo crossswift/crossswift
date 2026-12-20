@@ -1,3 +1,4 @@
+import struct CrossSwiftUIRuntime.Locale
 import CrossSwiftUIRuntime
 import FoundationEssentials
 
@@ -18,11 +19,19 @@ extension BinaryFloatingPoint {
   }
 }
 
-/// Gregorian date patterns used by desktop controls without FoundationInternationalization.
-/// Calendar supplies the offset at the instant being formatted, including DST.
+/// Leave the default locale and time zone to the OS. FoundationEssentials
+/// alone can report en_001 and GMT regardless of the user's settings.
 public final class DateFormatter {
-  public var locale = Locale.current
-  public var timeZone = TimeZone.current
+  private var explicitLocale: Locale?
+  private var explicitZone: TimeZone?
+  public var locale: Locale {
+    get { explicitLocale ?? .current }
+    set { explicitLocale = newValue }
+  }
+  public var timeZone: TimeZone {
+    get { explicitZone ?? .current }
+    set { explicitZone = newValue }
+  }
   public enum Style { case none, medium }
   public var dateStyle: Style = .none
   public var dateFormat = "yyyy-MM-dd"
@@ -30,6 +39,11 @@ public final class DateFormatter {
   public init() {}
 
   public func string(from date: Date) -> String {
+    if let formatted = SystemDateFormat.shared?.string(
+      from: date, locale: explicitLocale, timeZone: explicitZone,
+      pattern: dateStyle == .medium ? nil : dateFormat
+    ) { return formatted }
+    // Minimal Gregorian fallback for installations without a system ICU.
     var calendar = Calendar(identifier: .gregorian)
     calendar.timeZone = timeZone
     let parts = calendar.dateComponents([.year, .month, .day, .weekday, .hour, .minute, .second], from: date)

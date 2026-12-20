@@ -58,13 +58,22 @@ CrossSwift package must support the same mode. Use
 Desktop builds in essentials mode use a separate SwiftPM scratch directory
 and define `CROSS_SWIFTUI_ESSENTIALS` for application sources.
 
-Check that dependencies work without AppKit, FoundationNetworking and ICU.
-The lightweight CrossFoundation module provides a subset of Foundation APIs.
-Date formatting supports basic Gregorian patterns, with English month and
-weekday names. UserDefaults uses CrossSwift's own JSON store. Test settings
-and localized content before switching an existing application. The build
-tool stages adapted asset catalogs beside the executable so resource lookup
-does not require SwiftPM's Foundation-based bundle accessor.
+Check that dependencies work without AppKit and FoundationNetworking.
+CrossFoundation preserves requested locale identifiers and formats dates
+with the operating system's ICU library. Install the distribution's ICU
+runtime on Linux for localized month and weekday names. Without system ICU
+the formatter has a limited Gregorian fallback. The build tool stages adapted
+asset catalogs next to the executable for lightweight resource lookup.
+
+UserDefaults shares the current user's Foundation property lists. The domain
+is the requested suite, the bundle identifier, or the executable name in that
+order. Linux uses `XDG_CONFIG_HOME` or `~/.config`. Windows uses local
+application data. An existing lightweight JSON store is read only when
+the property list is absent. Unreadable property lists are left intact.
+
+Run `bash Tests/DesktopEssentials/check-linux.sh` on Linux to compare the
+two implementations in separate processes, including local dates across
+three time zones, typed preferences, deletions and corrupt files.
 
 ## Windows
 

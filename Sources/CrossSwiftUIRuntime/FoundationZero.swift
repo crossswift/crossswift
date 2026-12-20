@@ -759,35 +759,6 @@ public struct UUID: Equatable, Hashable, Codable, Sendable, CustomStringConverti
 
 // MARK: - Locale & TimeZone
 
-public struct Locale: Equatable, Hashable, Codable, Sendable {
-  public struct Language: Equatable, Hashable, Sendable {
-    public struct LanguageCode: Equatable, Hashable, Sendable {
-      public let identifier: String
-      public init(_ identifier: String) { self.identifier = identifier }
-    }
-    public let languageCode: LanguageCode?
-    public init(identifier: String) {
-      let base = identifier.split(whereSeparator: { $0 == "_" || $0 == "-" }).first.map(String.init)
-      self.languageCode = base.map(LanguageCode.init)
-    }
-  }
-
-  public let identifier: String
-  public static let current = Locale(identifier: "en_US")
-  public static let autoupdatingCurrent = Locale(identifier: "en_US")
-
-  public init(identifier: String) {
-    self.identifier = identifier
-  }
-
-  public var language: Language { Language(identifier: identifier) }
-  public var languageCode: String? { language.languageCode?.identifier }
-  public var regionCode: String? {
-    let parts = identifier.split(whereSeparator: { $0 == "_" || $0 == "-" })
-    return parts.count >= 2 ? String(parts[1]) : nil
-  }
-}
-
 public struct TimeZone: Equatable, Hashable, Sendable {
   public let identifier: String
   private let offsetSeconds: Int
