@@ -49,6 +49,24 @@ final class ImageFrameStoreTests: XCTestCase {
     XCTAssertNil(ImageFrameStore.shared.bytes(for: "mem://frame/999999999"))
   }
 
+  func testHistoryRespectsByteAndCountBudgets() {
+    let small = ImageFrameStore(historyLimit: 8, byteLimit: 200)
+    var tokens: [String] = []
+    for index in 0..<5 {
+      tokens.append(small.store(Data(repeating: UInt8(index), count: 100), key: "test.bytes"))
+    }
+    XCTAssertNil(small.bytes(for: tokens[0]), "old frame is evicted once history exceeds the byte budget")
+    XCTAssertEqual(small.bytes(for: tokens[4]), Data(repeating: 4, count: 100))
+
+    let short = ImageFrameStore(historyLimit: 2, byteLimit: 1_000_000)
+    var frameTokens: [String] = []
+    for index in 0..<4 {
+      frameTokens.append(short.store(Data([UInt8(index)]), key: "test.count"))
+    }
+    XCTAssertNil(short.bytes(for: frameTokens[0]), "frame beyond the count limit is evicted")
+    XCTAssertEqual(short.bytes(for: frameTokens[3]), Data([3]))
+  }
+
   func testOldFramesAgeOutButTheLatestTokenStaysResolvable() {
     let key = "test.aging"
     var first = ""

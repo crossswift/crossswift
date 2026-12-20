@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -49,6 +50,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.viewinterop.AndroidView
@@ -104,6 +106,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
@@ -411,26 +414,79 @@ class SwiftUIComposeHost(
         }
     }
 
+    /// Decodes a JPEG/PNG frame at no more than the pixels the composable
+    /// draws. On API 28+ ImageDecoder sets a bounded target size and keeps the
+    /// immutable UI bitmap in graphics memory; older releases sample with
+    /// BitmapFactory. A decode failure leaves the previous frame visible.
+    private fun decodeMemoryFrame(bytes: ByteArray, targetWidth: Int, targetHeight: Int): ImageBitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return try {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_HARDWARE
+                    if (targetWidth > 0 && targetHeight > 0) {
+                        val scale = min(
+                            min(targetWidth.toFloat() / info.size.width, targetHeight.toFloat() / info.size.height),
+                            1f,
+                        )
+                        if (scale < 1f) {
+                            decoder.setTargetSize(
+                                (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                                (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                            )
+                        }
+                    }
+                }.asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val options = BitmapFactory.Options()
+        if (targetWidth > 0 && targetHeight > 0) {
+            options.inJustDecodeBounds = true
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (options.outWidth > 0 && options.outHeight > 0) {
+                val factor = max(
+                    options.outWidth.toFloat() / targetWidth,
+                    options.outHeight.toFloat() / targetHeight,
+                )
+                if (factor >= 2f) {
+                    var sample = 1
+                    while (sample * 2 <= factor) sample *= 2
+                    options.inSampleSize = sample
+                }
+            }
+            options.inJustDecodeBounds = false
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+    }
+
     /// Decodes a frame-backed image off the main thread. Frames that arrive
     /// while the decoder is busy are conflated to the newest one, so a slow
     /// decode drops stale viewfinder frames instead of queueing a backlog.
     @Composable
-    private fun rememberMemoryImage(path: String): ImageBitmap? {
+    private fun rememberMemoryImage(path: String, targetWidth: Int, targetHeight: Int): ImageBitmap? {
         val channel = remember { Channel<ByteArray>(Channel.CONFLATED) }
         var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+        val target = rememberUpdatedState(targetWidth to targetHeight)
         DisposableEffect(channel) {
             onDispose { channel.close() }
         }
         LaunchedEffect(channel) {
             for (bytes in channel) {
+                val (width, height) = target.value
                 val decoded = withContext(Dispatchers.Default) {
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                    decodeMemoryFrame(bytes, width, height)
                 }
                 if (decoded != null) frame = decoded
             }
         }
         LaunchedEffect(path) {
-            val bytes = if (handle != 0L) nativeImageBytes(handle, path) else null
+            // The JNI byte-array copy is proportional to the frame size; run
+            // it on the decode pool too so the UI thread only posts the path.
+            val bytes = withContext(Dispatchers.Default) {
+                if (handle != 0L) nativeImageBytes(handle, path) else null
+            }
             if (bytes != null) channel.trySend(bytes)
         }
         return frame
@@ -933,9 +989,14 @@ class SwiftUIComposeHost(
 
             "image" -> {
                 val path = control.imagePath
+                val scale = metrics.density.density
                 val bitmap = when {
                     path == null -> null
-                    path.startsWith(MEM_IMAGE_PREFIX) -> rememberMemoryImage(path)
+                    path.startsWith(MEM_IMAGE_PREFIX) -> rememberMemoryImage(
+                        path,
+                        (control.width * scale).roundToInt(),
+                        (control.height * scale).roundToInt(),
+                    )
                     !path.startsWith("sf://") -> remember(path) {
                         BitmapFactory.decodeFile(path)?.asImageBitmap()
                     }

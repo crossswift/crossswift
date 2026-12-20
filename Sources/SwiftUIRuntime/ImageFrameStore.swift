@@ -20,13 +20,19 @@ public final class ImageFrameStore: @unchecked Sendable {
   private let lock = NSLock()
   private var latestByKey: [String: Entry] = [:]
   private var history: [Entry] = []
+  private var historyBytes = 0
   private var nextSequence: UInt64 = 1
   /// Old tokens stay resolvable for a few frames so a host still rendering
-  /// the previous tree can finish its decode. Each entry keeps the JPEG
-  /// payload alive until it ages out.
-  private let historyLimit = 8
+  /// the previous tree can finish its decode. History is bounded by both
+  /// count and total payload bytes: viewfinders send small JPEGs, while a
+  /// caller passing full-resolution frames must not retain eight copies.
+  private let historyLimit: Int
+  private let byteLimit: Int
 
-  private init() {}
+  internal init(historyLimit: Int = 8, byteLimit: Int = 32 * 1024 * 1024) {
+    self.historyLimit = max(1, historyLimit)
+    self.byteLimit = max(1, byteLimit)
+  }
 
   /// Registers `data` under `key` and returns the `mem://` node path.
   public func store(_ data: Data, key: String = "image") -> String {
@@ -41,8 +47,12 @@ public final class ImageFrameStore: @unchecked Sendable {
     let entry = Entry(path: path, data: data)
     latestByKey[key] = entry
     history.append(entry)
-    if history.count > historyLimit {
-      history.removeFirst(history.count - historyLimit)
+    historyBytes += entry.data.count
+    // Keep at least the newest entry for the current decode handoff; the
+    // latest-per-key map still resolves it after older frames age out.
+    while history.count > historyLimit || (historyBytes > byteLimit && history.count > 1) {
+      let evicted = history.removeFirst()
+      historyBytes -= evicted.data.count
     }
     return path
   }

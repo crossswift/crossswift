@@ -1320,8 +1320,11 @@ public func androidDestroy(_ env: SwiftUIJNIEnvironment, _ host: jobject, _ hand
 }
 
 /// Resolves a `mem://frame/…` image node to its encoded bytes for the Compose
-/// host, which decodes in memory instead of reading a temporary file.
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeImageBytes")
+/// host, which decodes in memory instead of reading a temporary file. The
+/// store is lock-protected and the call only uses the caller's JNIEnv, so the
+/// host may invoke this off the main thread and keep large byte copies away
+/// from the UI thread.
+@_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeImageBytes")
 public func androidImageBytes(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ path: jstring?
 ) -> jbyteArray? {
