@@ -319,7 +319,7 @@ struct MemoryFrameImage {
     this.reload();
   }
 
-  private onAreaChange(_old: Area, area: Area): void {
+  private handleAreaChange(_old: Area, area: Area): void {
     const scale = this.getUIContext().vp2px(1);
     const width = Math.max(1, Math.round(Number(area.width) * scale));
     const height = Math.max(1, Math.round(Number(area.height) * scale));
@@ -384,7 +384,7 @@ struct MemoryFrameImage {
     .width('100%')
     .height('100%')
     .hitTestBehavior(HitTestMode.None)
-    .onAreaChange((_old: Area, area: Area) => { this.onAreaChange(_old, area); })
+    .onAreaChange((_old: Area, area: Area) => { this.handleAreaChange(_old, area); })
   }
 }
 
