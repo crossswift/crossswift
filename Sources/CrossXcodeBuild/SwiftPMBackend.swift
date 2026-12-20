@@ -107,7 +107,11 @@ public final class SwiftPMBackend {
       derivedDataURL: derivedDataURL,
       scratchDirectory: options.scratchDirectory
     )
-    let scratchDir = buildRoot.appendingPathComponent(".b")
+    // A package requires an explicit opt-in, so its mode is known before adaptation.
+    // Keep full-mode modules (especially Darwin) out of canImport checks in slim builds.
+    let foundationMode = Self.resolveFoundationMode(for: project, platform: platform)
+    let desktopEssentials = (platform == .windows || platform == .linux) && foundationMode == .essentials
+    let scratchDir = buildRoot.appendingPathComponent(desktopEssentials ? ".be" : ".b")
     try fm.createDirectory(at: buildRoot, withIntermediateDirectories: true)
     try fm.createDirectory(at: scratchDir, withIntermediateDirectories: true)
 
@@ -195,6 +199,7 @@ public final class SwiftPMBackend {
     }
 
     let adaptedPackages = try prepareAdaptedPackages(
+      desktopEssentials: desktopEssentials,
       project: project,
       platform: platform,
       buildRoot: buildRoot,
@@ -207,11 +212,6 @@ public final class SwiftPMBackend {
       adaptedRemotePackages: adaptedPackages.remote,
       adaptedLocalPackages: adaptedPackages.local,
       platform: platform
-    )
-    let foundationMode = Self.resolveFoundationMode(
-      for: project,
-      platform: platform,
-      additionalImports: adaptedPackageImports
     )
     let useWasmWindowHost =
       platform == .wasm
@@ -530,7 +530,9 @@ public final class SwiftPMBackend {
       swiftExecutableURL: swiftExe,
       crossSwiftRoot: crossSwiftRoot,
       wasmPackageDirectory: nil,
-      harmonyArtifacts: nil
+      harmonyArtifacts: nil,
+      adaptedRemotePackageDirectories: desktopEssentials
+        ? Array(adaptedPackages.remote.values) + Array(adaptedPackages.local.values) : []
     )
   }
 
@@ -1382,6 +1384,13 @@ public final class SwiftPMBackend {
     )
   }
 
+  // These facades pull in AppKit or corelibs Foundation. An explicit lightweight
+  // build keeps Apple-only imports behind their original platform guards.
+  static let legacyDesktopModules: Set<String> = [
+    "AppKit", "UIKit", "Cocoa", "CrossAppKit", "CrossUIKit", "CoreGraphics",
+    "CoreFoundation", "ImageIO", "Carbon", "StoreKit", "CoreText", "Darwin",
+  ]
+
   public static func preprocessSwiftSourceForCrossPlatform(
     _ source: String,
     useFoundationEssentials: Bool = false
@@ -1415,7 +1424,13 @@ public final class SwiftPMBackend {
         withTemplate: "$1$2$3"
       )
     }
-    if !useFoundationEssentials && !result.contains("import CrossFoundation") {
+    if useFoundationEssentials {
+      // Module-qualified references are common in generated Swift bindings.
+      result = result.replacingOccurrences(
+        of: #"\bFoundation\.(Calendar|FileManager|LocalizedError)\b"#,
+        with: "FoundationEssentials.$1", options: .regularExpression)
+    }
+    if !result.contains("import CrossFoundation") {
       result = "import CrossFoundation\n" + result
     }
 
@@ -1741,8 +1756,8 @@ public final class SwiftPMBackend {
   ///    `NATIVEAPI_INCLUDE_MODULES`).
   /// 3. Automatic pruning via `inferredNativeAPIExcludeModules(...)`.
   /// Resolves the Foundation linkage mode (`none`, `essentials`, or `full`) for a target.
-  /// Controlled by a single `CROSS_SWIFTUI_FOUNDATION` env var / build setting (`none` | `essentials` | `full`),
-  /// or inferred automatically from the project's active imports and source usage.
+  /// CROSS_SWIFTUI_FOUNDATION overrides the project defaults. Windows and Linux can
+  /// opt in via CROSS_SWIFTUI_DESKTOP_FOUNDATION without affecting web builds.
   public static func resolveFoundationMode(
     for project: ResolvedXcodeProject,
     platform: TargetPlatform,
@@ -1750,8 +1765,11 @@ public final class SwiftPMBackend {
     additionalImports: Set<String> = []
   ) -> FoundationMode {
     guard platform == .wasm || platform == .windows || platform == .linux else { return .full }
+    let desktopSetting = platform == .windows || platform == .linux
+      ? project.mainTarget.buildSettings["CROSS_SWIFTUI_DESKTOP_FOUNDATION"] : nil
     let envVal = environment?["CROSS_SWIFTUI_FOUNDATION"]
       ?? ProcessRunner.environmentValue("CROSS_SWIFTUI_FOUNDATION")
+      ?? desktopSetting
       ?? project.mainTarget.buildSettings["CROSS_SWIFTUI_FOUNDATION"]
     if let envVal, !envVal.isEmpty {
       switch envVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -2100,6 +2118,7 @@ public final class SwiftPMBackend {
   }
 
   private func prepareAdaptedPackages(
+    desktopEssentials: Bool = false,
     project: ResolvedXcodeProject,
     platform: TargetPlatform,
     buildRoot: URL,
@@ -2174,6 +2193,7 @@ public final class SwiftPMBackend {
         crossSwiftRoot: crossSwiftRoot,
         consumerReferences: consumerRefs,
         allowedCrossSwiftModules: allowedModules,
+        desktopEssentials: desktopEssentials,
         useWasmBundleShim: platform == .wasm || platform == .android || platform == .harmonyos
       ) {
         adaptedRemote[remote.id] = adaptedURL
@@ -2211,6 +2231,7 @@ public final class SwiftPMBackend {
         crossSwiftRoot: crossSwiftRoot,
         consumerReferences: consumerRefs,
         allowedCrossSwiftModules: allowedModules,
+        desktopEssentials: desktopEssentials,
         useWasmBundleShim: platform == .wasm || platform == .android || platform == .harmonyos,
         adaptedRemoteOverrides: remoteOverrides,
         resolveRelativePaths: true
@@ -2365,6 +2386,8 @@ public final class SwiftPMBackend {
       let allowedPlatformModules = CrossSwiftCatalog.allowedModules(for: platform)
       for mod in project.inferredCrossSwiftModules {
         guard allowedPlatformModules.contains(mod) else { continue }
+        if foundationMode == .essentials, platform == .windows || platform == .linux,
+           Self.legacyDesktopModules.contains(mod) { continue }
         guard !prunedProducts.contains(mod) else { continue }
         if mod == "SQLite3" && platform != .windows && platform != .linux { continue }
         if target.importedModules.contains(mod)
@@ -2374,7 +2397,7 @@ public final class SwiftPMBackend {
         }
       }
       if (platform == .linux || platform == .windows)
-        && foundationMode == .full
+        && foundationMode != .none
         && (!target.swiftSources.isEmpty
           || target.importedModules.contains("Foundation")
           || target.importedModules.contains("CrossFoundation"))
@@ -2405,6 +2428,9 @@ public final class SwiftPMBackend {
       }
 
       var swiftSettingsLines: [String] = []
+      if foundationMode == .essentials && (platform == .windows || platform == .linux) {
+        swiftSettingsLines.append(#"        .define("CROSS_SWIFTUI_ESSENTIALS")"#)
+      }
       if usesSwift6Tools && !targetUsesSwift6 {
         swiftSettingsLines.append("        .swiftLanguageMode(.v5)")
       }

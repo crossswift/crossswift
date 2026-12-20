@@ -664,6 +664,26 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(patchedManifest.contains(".product(name: \"CrossFoundation\""))
     XCTAssertTrue(patchedManifest.contains(".copy(\"Assets/IconKit.xcassets\")"))
 
+    // Switching mode in the same scratch directory must replace SwiftPM's
+    // Foundation-backed bundle accessor without dropping the pruned resources.
+    let light = try XCTUnwrap(PackageDependencyAdapter.adaptCheckoutIfNeeded(
+      sourceRoot: upstream, outputDirectory: adaptedDir, crossSwiftRoot: repositoryRoot,
+      desktopEssentials: true))
+    let lightManifest = try String(contentsOf: light.appendingPathComponent("Package.swift"), encoding: .utf8)
+    XCTAssertFalse(lightManifest.contains(".product(name: \"AppKit\""))
+    XCTAssertFalse(lightManifest.contains(".copy("))
+    XCTAssertTrue(lightManifest.contains(".product(name: \"CrossFoundation\""))
+    let rewritten = try String(
+      contentsOf: light.appendingPathComponent("ios/IconKit/Classes/SampleIcon.swift"), encoding: .utf8)
+    XCTAssertTrue(rewritten.contains("import FoundationEssentials"))
+    let accessor = try String(
+      contentsOf: light.appendingPathComponent("ios/IconKit/CrossSwiftBundleLookup.swift"), encoding: .utf8)
+    XCTAssertTrue(accessor.contains("IconKit.resources"))
+    XCTAssertFalse(accessor.contains("import Foundation"))
+    let icon = light.appendingPathComponent(".crossswift-bundles/IconKit.resources/IconKit.xcassets")
+      .appendingPathComponent("ic_sample_20_regular.imageset/ic_sample_20_regular.pdf")
+    XCTAssertEqual(try String(contentsOf: icon, encoding: .utf8), "%PDF-1.4\n")
+
     // Pure Swift packages without Apple imports or undeclared .xcassets are left untouched.
     let purePkg = tmp.appendingPathComponent("PureSwift")
     try FileManager.default.createDirectory(at: purePkg.appendingPathComponent("Sources/PureSwift"), withIntermediateDirectories: true)
@@ -686,6 +706,35 @@ final class CrossXcodeBuildTests: XCTestCase {
       outputDirectory: tmp.appendingPathComponent("adapted/pureswift"),
       crossSwiftRoot: repositoryRoot
     ))
+    let pureAdapted = try XCTUnwrap(PackageDependencyAdapter.adaptCheckoutIfNeeded(
+      sourceRoot: purePkg, outputDirectory: tmp.appendingPathComponent("adapted/pureswift"),
+      crossSwiftRoot: repositoryRoot, desktopEssentials: true))
+    let relativeFile = "Sources/PureSwift/Pure.swift"
+    let transformed = try String(contentsOf: pureAdapted.appendingPathComponent(relativeFile), encoding: .utf8)
+    XCTAssertTrue(transformed.contains("import FoundationEssentials"))
+    let original = try String(contentsOf: purePkg.appendingPathComponent(relativeFile), encoding: .utf8)
+    XCTAssertEqual(original, "import Foundation\npublic let value = 1\n")
+  }
+
+  func testDesktopFoundationSettingIsScopedToDesktopAndCanBeOverridden() throws {
+    let project = try XcodeProjectLoader().load(
+      from: repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo.xcodeproj"),
+      configuration: .release,
+      buildSettingOverrides: [
+        "CROSS_SWIFTUI_DESKTOP_FOUNDATION": "essentials", "CROSS_SWIFTUI_FOUNDATION": "full"
+      ])
+    for platform in [TargetPlatform.windows, .linux] {
+      let mode = SwiftPMBackend.resolveFoundationMode(for: project, platform: platform)
+      XCTAssertEqual(mode, .essentials)
+      let manifest = SwiftPMBackend().generatePackageManifest(
+        project: project, platform: platform, configuration: .release, consoleSubsystem: false,
+        crossSwiftRoot: repositoryRoot, nativeAPISwiftRoot: nil, compiledResourceURL: nil,
+        foundationMode: mode)
+      XCTAssertTrue(manifest.contains(#".define("CROSS_SWIFTUI_ESSENTIALS")"#))
+      XCTAssertEqual(SwiftPMBackend.resolveFoundationMode(
+        for: project, platform: platform, environment: ["CROSS_SWIFTUI_FOUNDATION": "full"]), .full)
+    }
+    XCTAssertEqual(SwiftPMBackend.resolveFoundationMode(for: project, platform: .wasm), .full)
   }
 
   func testSwiftPMBackendGeneratesSwift6ManifestWhenSwiftVersionIs6() throws {

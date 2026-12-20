@@ -48,6 +48,24 @@ The CLI also accepts `--nativeapi-path`. See `NATIVEAPI_REF` in
 [CI](../.github/workflows/ci.yml) for a tested revision. SwiftPM compiles
 the native sources directly on desktop.
 
+## Foundation on Windows and Linux
+
+Applications with package dependencies default to full Foundation. Set
+`CROSS_SWIFTUI_DESKTOP_FOUNDATION = essentials` on the Xcode application
+target to opt into FoundationEssentials on both desktops. The CLI and
+CrossSwift package must support the same mode. Use
+`CROSS_SWIFTUI_FOUNDATION=full` in the environment to override the setting.
+Desktop builds in essentials mode use a separate SwiftPM scratch directory
+and define `CROSS_SWIFTUI_ESSENTIALS` for application sources.
+
+Check that dependencies work without AppKit, FoundationNetworking and ICU.
+The lightweight CrossFoundation module provides a subset of Foundation APIs.
+Date formatting supports basic Gregorian patterns, with English month and
+weekday names. UserDefaults uses CrossSwift's own JSON store. Test settings
+and localized content before switching an existing application. The build
+tool stages adapted asset catalogs beside the executable so resource lookup
+does not require SwiftPM's Foundation-based bundle accessor.
+
 ## Windows
 
 Install Swift 6.4.2 or newer, Visual Studio Build Tools with C++ support, and

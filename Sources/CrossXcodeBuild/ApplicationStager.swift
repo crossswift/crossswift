@@ -59,10 +59,7 @@ public final class ApplicationStager {
         )
       }
       try fm.copyItem(at: built.compiledAssets.resourcesDirectory, to: resourcesDestURL)
-      try copySwiftPMResourceBundles(
-        from: built.executableURL.deletingLastPathComponent(),
-        to: appDir
-      )
+      try copyDesktopBundles(built, to: appDir)
       let extraDLLDirs = SwiftPMBackend.resolvedLibrarySearchPaths(
         for: project.mainTarget,
         projectRoot: project.projectRootURL
@@ -91,10 +88,7 @@ public final class ApplicationStager {
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeDestURL.path)
       #endif
       try fm.copyItem(at: built.compiledAssets.resourcesDirectory, to: resourcesDestURL)
-      try copySwiftPMResourceBundles(
-        from: built.executableURL.deletingLastPathComponent(),
-        to: appDir
-      )
+      try copyDesktopBundles(built, to: appDir)
       let libDir = appDir.appendingPathComponent("lib")
       try fm.createDirectory(at: libDir, withIntermediateDirectories: true)
       let extraLibDirs = SwiftPMBackend.resolvedLibrarySearchPaths(
@@ -287,6 +281,13 @@ public final class ApplicationStager {
       executable: stripTool,
       arguments: ["--strip-all", executableURL.path]
     )
+  }
+
+  private func copyDesktopBundles(_ built: BuiltTargetArtifacts, to appDir: URL) throws {
+    try copySwiftPMResourceBundles(from: built.executableURL.deletingLastPathComponent(), to: appDir)
+    for package in built.adaptedRemotePackageDirectories {
+      try copySwiftPMResourceBundles(from: package.appendingPathComponent(".crossswift-bundles"), to: appDir)
+    }
   }
 
   private func copySwiftPMResourceBundles(from binDir: URL, to appDir: URL) throws {

@@ -162,6 +162,7 @@ public enum PackageDependencyAdapter {
   public static func inspect(
     packageRoot: URL,
     allowedCrossSwiftModules: Set<String> = crossSwiftProvidedModules,
+    desktopEssentials: Bool = false,
     includeJavaScriptKit: Bool = false
   ) -> InspectionResult {
     let manifestURL = packageRoot.appendingPathComponent("Package.swift")
@@ -194,6 +195,10 @@ public enum PackageDependencyAdapter {
         && !scan.unconditionalModules.contains("UIKit")
       {
         filteredImports.remove("UIKit")
+      }
+      if desktopEssentials {
+        filteredImports.subtract(SwiftPMBackend.legacyDesktopModules)
+        if scan.modules.contains("Foundation") { filteredImports.insert("CrossFoundation") }
       }
       let supportsCrossFoundation =
         allowedCrossSwiftModules.contains("CrossFoundation")
@@ -478,6 +483,7 @@ public enum PackageDependencyAdapter {
     crossSwiftRoot: URL,
     consumerReferences: ConsumerReferences? = nil,
     allowedCrossSwiftModules: Set<String> = crossSwiftProvidedModules,
+    desktopEssentials: Bool = false,
     useWasmBundleShim: Bool = false,
     adaptedRemoteOverrides: [String: URL] = [:],
     resolveRelativePaths: Bool = false
@@ -485,6 +491,7 @@ public enum PackageDependencyAdapter {
     let inspection = inspect(
       packageRoot: sourceRoot,
       allowedCrossSwiftModules: allowedCrossSwiftModules,
+      desktopEssentials: desktopEssentials,
       includeJavaScriptKit: useWasmBundleShim
     )
 
@@ -523,7 +530,7 @@ public enum PackageDependencyAdapter {
       inspection: inspection,
       crossSwiftRoot: crossSwiftRoot,
       prunedLargeCatalogs: prunedLargeCatalogRelPaths,
-      useWasmBundleShim: useWasmBundleShim,
+      useWasmBundleShim: useWasmBundleShim || desktopEssentials,
       adaptedRemoteOverrides: adaptedRemoteOverrides,
       sourceRoot: resolveRelativePaths ? sourceRoot : nil
     )
@@ -538,7 +545,7 @@ public enum PackageDependencyAdapter {
     let localSources = resolveRelativePaths
       ? try swiftSourceStamp(in: sourceRoot, targets: inspection.targets)
       : ""
-    let stampText = patchedManifest + "\n// PRUNED-V16:\n" + stampSummary + "\n" + localSources
+    let stampText = patchedManifest + "\n// PRUNED-V17-\(desktopEssentials):\n" + stampSummary + "\n" + localSources
     let stampURL = outputDirectory.appendingPathComponent(".crossswift-adapt-stamp")
     let dstManifestURL = outputDirectory.appendingPathComponent("Package.swift")
     if let existingStamp = try? String(contentsOf: stampURL, encoding: .utf8),
@@ -616,6 +623,7 @@ public enum PackageDependencyAdapter {
           stripObjCInSwiftFiles: target.hasObjCAttributes,
           dedupeCTFontConformances: target.hasRedundantCTFontConformance,
           applyDesktopRewrites: targetApplyDesktopRewrites,
+          desktopEssentials: desktopEssentials,
           macOSFallbackPlatforms: declarations.first { $0.name == target.name }?.macOSFallbackPlatforms
             ?? ["Windows", "Linux"],
           guardDarwinCanImport: !useWasmBundleShim && target.hasCrossPlatformDarwinGuard,
@@ -623,7 +631,7 @@ public enum PackageDependencyAdapter {
         )
       }
 
-      if targetApplyDesktopRewrites {
+      if targetApplyDesktopRewrites && !desktopEssentials {
         try IncrementalFileWriter.writeIfChanged(
           text: "#if os(Windows) || os(Linux)\n\(SwiftPMBackend.desktopBundleLookup)\n#endif\n",
           to: dstTarget.appendingPathComponent("CrossSwiftBundleLookup.swift")
@@ -659,6 +667,28 @@ public enum PackageDependencyAdapter {
         } else {
           fallbackCatalogPaths.append(srcCatalog.standardizedFileURL.path)
         }
+      }
+
+      if desktopEssentials && (!target.undeclaredAssetCatalogs.isEmpty || !target.largeAssetCatalogs.isEmpty) {
+        // SwiftPM's resource_bundle_accessor.swift always imports full Foundation.
+        // Stage the same catalogs ourselves and resolve them relative to the executable.
+        let name = ProcessRunner.sanitizedSlug(target.name) + ".resources"
+        let bundle = outputDirectory.appendingPathComponent(".crossswift-bundles/\(name)")
+        try fm.createDirectory(at: bundle, withIntermediateDirectories: true)
+        for catalog in target.undeclaredAssetCatalogs + target.largeAssetCatalogs {
+          let staged = dstTarget.appendingPathComponent(catalog)
+          let source = fm.fileExists(atPath: staged.path) ? staged : srcTarget.appendingPathComponent(catalog)
+          try fm.copyItem(at: source.resolvingSymlinksInPath(),
+                          to: bundle.appendingPathComponent(source.lastPathComponent))
+        }
+        let accessor = """
+        import CrossFoundation
+        extension Bundle {
+          static let module = Bundle(url: Bundle.main.bundleURL.appendingPathComponent(\(swiftStringLiteral(name))))!
+        }
+        """
+        try IncrementalFileWriter.writeIfChanged(
+          text: accessor, to: dstTarget.appendingPathComponent("CrossSwiftBundleLookup.swift"))
       }
 
       if useWasmBundleShim && (!target.undeclaredAssetCatalogs.isEmpty || !target.largeAssetCatalogs.isEmpty) {
@@ -772,6 +802,7 @@ public enum PackageDependencyAdapter {
     stripObjCInSwiftFiles: Bool,
     dedupeCTFontConformances: Bool = false,
     applyDesktopRewrites: Bool = false,
+    desktopEssentials: Bool = false,
     macOSFallbackPlatforms: [String] = ["Windows", "Linux"],
     guardDarwinCanImport: Bool = false,
     pruneEnumCases: Set<String>? = nil
@@ -800,6 +831,7 @@ public enum PackageDependencyAdapter {
             stripObjCInSwiftFiles: stripObjCInSwiftFiles,
             dedupeCTFontConformances: dedupeCTFontConformances,
             applyDesktopRewrites: applyDesktopRewrites,
+            desktopEssentials: desktopEssentials,
             macOSFallbackPlatforms: macOSFallbackPlatforms,
             guardDarwinCanImport: guardDarwinCanImport,
             pruneEnumCases: pruneEnumCases
@@ -809,8 +841,11 @@ public enum PackageDependencyAdapter {
                 var text = try? String(contentsOf: srcItem, encoding: .utf8)
       {
         if applyDesktopRewrites {
-          text = SwiftPMBackend.preprocessSwiftSourceForCrossPlatform(text)
-          text = rewriteMacOSGuardsForDesktop(text, platforms: macOSFallbackPlatforms)
+          text = SwiftPMBackend.preprocessSwiftSourceForCrossPlatform(
+            text, useFoundationEssentials: desktopEssentials)
+          if !desktopEssentials {
+            text = rewriteMacOSGuardsForDesktop(text, platforms: macOSFallbackPlatforms)
+          }
           text = workaroundSwiftPackNestedFuncCrash(text)
           text = fixCGFloatDefaultsSerialization(text)
         } else if stripObjCInSwiftFiles {
