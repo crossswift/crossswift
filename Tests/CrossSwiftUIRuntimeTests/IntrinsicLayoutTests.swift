@@ -45,14 +45,23 @@ extension IntrinsicLayoutTests {
       path: ViewPath()))
     let engine = LayoutEngine(leafMeasurer: DeterministicLeafMeasurer())
     let layout = try XCTUnwrap(paragraph.layout)
-    let proposal = ProposedViewSize(width: 90, height: nil)
-    let size = layout.measure(proposal, children: paragraph.children, engine: engine)
-    let placements = layout.placements(
-      CGRect(origin: .zero, size: size), children: paragraph.children, engine: engine)
-    XCTAssertEqual(placements.count, 3)
-    XCTAssertGreaterThan(size.height, try XCTUnwrap(placements.first).height)
-    for (first, second) in zip(placements, placements.dropFirst()) {
-      XCTAssertFalse(first.intersects(second))
+    // Check wrapping inside a run, between runs, and next to a shorter bold run.
+    for (width, rows) in [(50, 3), (90, 3), (120, 2), (300, 1)] {
+      let proposal = ProposedViewSize(width: CGFloat(width), height: nil)
+      let size = layout.measure(proposal, children: paragraph.children, engine: engine)
+      let frames = layout.placements(
+        CGRect(origin: .zero, size: size), children: paragraph.children, engine: engine)
+      XCTAssertEqual(frames.count, 3)
+      XCTAssertEqual(Set(frames.map(\.minY)).count, rows, "width \(width)")
+      XCTAssertLessThanOrEqual(size.width, CGFloat(width))
+      XCTAssertEqual(frames.map(\.maxY).max(), size.height)
+      for (index, frame) in frames.enumerated() {
+        XCTAssertFalse(frame.isEmpty)
+        for other in frames.dropFirst(index + 1) {
+          // Foundation on Linux and Windows counts shared edges as intersections.
+          XCTAssertTrue(frame.intersection(other).isEmpty, "\(frame) overlaps \(other)")
+        }
+      }
     }
   }
 }
