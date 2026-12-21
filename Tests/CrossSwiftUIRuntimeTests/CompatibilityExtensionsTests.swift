@@ -104,6 +104,35 @@ final class CompatibilityExtensionsTests: XCTestCase {
     XCTAssertEqual(findNode(in: renderer.tree!, kind: .scroll)?.props.scrollOffset.y, 200)
   }
 
+  func testGroupedRowAnchorsSurviveLayoutFlattening() throws {
+    struct Bounds: PreferenceKey {
+      static var defaultValue: [Anchor<CGRect>] { [] }
+      static func reduce(value: inout [Anchor<CGRect>], nextValue: () -> [Anchor<CGRect>]) {
+        value += nextValue()
+      }
+    }
+    var rows: [CGRect] = []
+    let view = VStackLayout(spacing: 1) {
+      Group {
+        Text("First").frame(height: 20)
+        Text("Second").frame(height: 30)
+      }
+      .anchorPreference(key: Bounds.self, value: .bounds) { [$0] }
+    }
+    .backgroundPreferenceValue(Bounds.self) { anchors in
+      GeometryReader { proxy in
+        let _ = { rows = anchors.map { proxy[$0] } }()
+        Color.clear
+      }
+    }
+
+    _ = render(view)
+    XCTAssertEqual(rows.map { $0.height }, [20, 30])
+    let first = try XCTUnwrap(rows.first)
+    let last = try XCTUnwrap(rows.last)
+    XCTAssertEqual(last.minY - first.maxY, 1, accuracy: 0.01)
+  }
+
   func testPreferenceTransformsReduceChildrenAndUpdateOverlay() throws {
     final class Model: CrossSwiftUIRuntime.ObservableObject { @CrossSwiftUIRuntime.Published var value = 3 }
     struct Content: View {

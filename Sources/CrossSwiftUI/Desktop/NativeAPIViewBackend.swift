@@ -2485,9 +2485,12 @@
       let wasRecycled = recycledCanvasIDs.remove(id) != nil
       let w = max(0, frame?.width ?? 0)
       let h = max(0, frame?.height ?? 0)
-      let fill = canvasFill(id: id, kind: kind, props: props)
+      // Empty custom paths draw nothing. Only implicit box shapes and
+      // gradients use the canvas bounds as their geometry.
+      let emptyPath = kind == .path && props.pathCommands.isEmpty
+      let fill = emptyPath ? nil : canvasFill(id: id, kind: kind, props: props)
       let strokeColor: CrossSwiftUIRuntime.Color? =
-        (props.borderWidth > 0) ? props.borderColor : nil
+        (!emptyPath && props.borderWidth > 0) ? props.borderColor : nil
       let strokeWidth: Double = (strokeColor != nil) ? props.borderWidth : 0
       let next = CanvasDrawState(
         width: w,
@@ -2495,7 +2498,7 @@
         pathCommands: props.pathCommands,
         pathFillRule: props.pathFillRule,
         cornerRadius: props.cornerRadius,
-        gradient: props.gradient,
+        gradient: emptyPath ? nil : props.gradient,
         fillColor: fill,
         strokeColor: strokeColor,
         strokeWidth: strokeWidth
@@ -2538,7 +2541,7 @@
         if !props.pathCommands.isEmpty {
           let cmds = Self.decodePathCommands(props.pathCommands)
           canvas.setPath(cmds, evenOdd: props.pathFillRule == 0)
-        } else if w > 0 && h > 0 {
+        } else if !emptyPath && w > 0 && h > 0 {
           // Inset stroked box shapes by half the stroke width so strokes drawn
           // centered on the path lie completely within the canvas bounds instead
           // of being clipped in half along all four edges by GtkDrawingArea/Win2D.
@@ -2558,7 +2561,7 @@
       }
 
       if fillChanged {
-        if let grad = props.gradient, !grad.colors.isEmpty {
+        if let grad = next.gradient, !grad.colors.isEmpty {
           let stops = Self.nativeGradientStops(grad)
           switch grad.kind {
           case .linear:
@@ -2596,7 +2599,6 @@
           canvas.clearStroke()
         }
       }
-      _ = kind
     }
 
     // MARK: - Native control intrinsic measurement

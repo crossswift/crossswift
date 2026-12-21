@@ -1360,6 +1360,11 @@ extension Element {
     if source.props.contrast != 1 { props.contrast *= source.props.contrast }
     if source.props.saturation != 1 { props.saturation *= source.props.saturation }
     if source.props.compositingGroup { props.compositingGroup = true }
+    // A builder fragment has no frame of its own. Resolve its anchors on
+    // each layout child, including children of nested groups and ForEach.
+    if !source.anchorPreferences.isEmpty {
+      anchorPreferences.append(contentsOf: source.anchorPreferences)
+    }
     if !source.props.ignoredSafeAreaEdges.isEmpty {
       props.ignoredSafeAreaEdges.formUnion(source.props.ignoredSafeAreaEdges)
     }
@@ -1694,7 +1699,6 @@ func normalize(_ element: Element, previous: Element? = nil) -> Element {
           single.preferences[k] = v
         }
       }
-      single.anchorPreferences.append(contentsOf: result.anchorPreferences)
       single.preferenceTransforms.append(contentsOf: result.preferenceTransforms)
       if let outerAction = result.preferenceAction {
         let innerAction = single.preferenceAction
