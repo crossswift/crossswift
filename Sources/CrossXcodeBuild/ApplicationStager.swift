@@ -99,7 +99,8 @@ public final class ApplicationStager {
         executableURL: built.executableURL,
         swiftExecutableURL: built.swiftExecutableURL,
         extraSearchDirectories: extraLibDirs,
-        libDir: libDir
+        libDir: libDir,
+        stripLibraries: project.configuration == .release
       )
       desktopURL = try writeLinuxDesktopEntry(
         target: target,
@@ -270,7 +271,8 @@ public final class ApplicationStager {
 
   private func stripReleaseBinaryIfPossible(
     executableURL: URL,
-    swiftExecutableURL: URL
+    swiftExecutableURL: URL,
+    sharedLibrary: Bool = false
   ) {
     let toolchainBin = swiftExecutableURL.deletingLastPathComponent()
     guard let stripTool = ProcessRunner.findExecutable(
@@ -279,7 +281,7 @@ public final class ApplicationStager {
     ) else { return }
     _ = try? ProcessRunner.run(
       executable: stripTool,
-      arguments: ["--strip-all", executableURL.path]
+      arguments: [sharedLibrary ? "--strip-unneeded" : "--strip-all", executableURL.path]
     )
   }
 
@@ -447,7 +449,8 @@ public final class ApplicationStager {
     executableURL: URL,
     swiftExecutableURL: URL,
     extraSearchDirectories: [URL] = [],
-    libDir: URL
+    libDir: URL,
+    stripLibraries: Bool
   ) throws {
     let fm = FileManager.default
     guard let lddURL = ProcessRunner.findExecutable(named: ["ldd"]) else { return }
@@ -502,6 +505,12 @@ public final class ApplicationStager {
       if !fm.fileExists(atPath: destURL.path) {
         let resolvedSrc = srcURL.resolvingSymlinksInPath()
         try fm.copyItem(at: resolvedSrc, to: destURL)
+        // Only strip the private staging copy, never the toolchain or a dependency.
+        if stripLibraries {
+          stripReleaseBinaryIfPossible(
+            executableURL: destURL, swiftExecutableURL: swiftExecutableURL, sharedLibrary: true
+          )
+        }
       }
     }
   }
