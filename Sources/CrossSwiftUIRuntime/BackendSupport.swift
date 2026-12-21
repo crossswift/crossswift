@@ -161,6 +161,26 @@ public enum BundleResourceLoader {
     }
   }
 
+  /// SwiftPM packages stage their own catalogs next to the executable. Look up
+  /// only the requested image set, keeping same-named assets scoped to their bundle.
+  package static func desktopImage(named name: String, in bundle: Bundle) -> URL? {
+    let fm = FileManager.default
+    let resources = bundle.resourceURL ?? bundle.bundleURL
+    let roots = resources == bundle.bundleURL ? [resources] : [resources, bundle.bundleURL]
+    for root in roots {
+      for suffix in ["", ".png", ".svg", ".pdf", ".jpg", ".jpeg"] {
+        let candidate = root.appendingPathComponent(name + suffix)
+        if fm.fileExists(atPath: candidate.path) { return candidate }
+      }
+      guard let entries = try? fm.contentsOfDirectory(atPath: root.path) else { continue }
+      for catalog in entries.sorted() where catalog.lowercased().hasSuffix(".xcassets") {
+        let set = root.appendingPathComponent(catalog).appendingPathComponent(name + ".imageset")
+        if let image = resolveImagesetFile(in: set) { return image }
+      }
+    }
+    return nil
+  }
+
   public static func resolveImagesetFile(
     in imagesetDir: URL,
     allowedExtensions: Set<String> = defaultSupportedImageExtensions

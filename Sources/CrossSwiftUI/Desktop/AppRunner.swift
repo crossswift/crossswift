@@ -490,7 +490,7 @@ internal func installAssetResolversOnce() {
   didInstallEssentialsResolvers = true
   #if !os(macOS)
     let fm = FileManager.default
-    let exeDir = URL(fileURLWithPath: CommandLine.arguments.first ?? ".").deletingLastPathComponent()
+    let exeDir = Bundle.main.bundleURL
     let resDir = exeDir.appendingPathComponent("Resources", isDirectory: true)
     let xcstrings = resDir.appendingPathComponent("Localizable.xcstrings")
     if fm.fileExists(atPath: xcstrings.path) {
@@ -498,14 +498,8 @@ internal func installAssetResolversOnce() {
     }
     let previous = CrossSwiftUIRuntime.Image.assetPathResolver
     CrossSwiftUIRuntime.Image.assetPathResolver = { name, bundle in
-      let exts = ["", ".png", ".svg", ".pdf", ".jpg", ".jpeg"]
-      for root in [resDir, exeDir] {
-        for ext in exts {
-          let candidate = root.appendingPathComponent("\(name)\(ext)")
-          if fm.fileExists(atPath: candidate.path) {
-            return candidate.path
-          }
-        }
+      if let url = BundleResourceLoader.desktopImage(named: name, in: bundle ?? .main) {
+        return url.path
       }
       return previous?(name, bundle)
     }

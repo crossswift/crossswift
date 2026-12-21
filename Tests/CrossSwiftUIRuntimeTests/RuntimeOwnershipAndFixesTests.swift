@@ -494,6 +494,30 @@ final class RuntimeOwnershipAndFixesTests: XCTestCase {
     XCTAssertEqual(path.svgPathData(scale: 2, offsetX: 10, offsetY: 20, pixelScale: 1), "M12.0 24.0 L16.0 28.0 Z")
   }
 
+  func testDesktopImageResolvesOnlyTheRequestedPackageCatalog() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    for package in ["First", "Second"] {
+      let folder = root.appendingPathComponent(package + ".resources")
+      let set = folder.appendingPathComponent("IconAssets.xcassets/Settings.imageset")
+      try fm.createDirectory(at: set, withIntermediateDirectories: true)
+      let vector = set.appendingPathComponent("glyph.svg")
+      try Data().write(to: vector)
+      try Data().write(to: set.appendingPathComponent("fallback.png"))
+      try Data(#"{"images":[{"filename":"fallback.png"},{"filename":"glyph.svg"}]}"#.utf8)
+        .write(to: set.appendingPathComponent("Contents.json"))
+      let bundle = try XCTUnwrap(Bundle(url: folder))
+      let image = try XCTUnwrap(BundleResourceLoader.desktopImage(named: "Settings", in: bundle))
+      XCTAssertEqual(image.resolvingSymlinksInPath().path, vector.resolvingSymlinksInPath().path)
+      XCTAssertNil(BundleResourceLoader.desktopImage(named: "Missing", in: bundle))
+      let loose = folder.appendingPathComponent("Settings.png")
+      try Data().write(to: loose)
+      XCTAssertEqual(BundleResourceLoader.desktopImage(named: "Settings", in: bundle)?
+        .resolvingSymlinksInPath().path, loose.resolvingSymlinksInPath().path)
+    }
+  }
+
   func testBackendSupportBundleResourceLoaderPrefersHigherScaleAndVector() async throws {
     let fm = FileManager.default
     let root = fm.temporaryDirectory.appendingPathComponent("crossswift-res-\(UUID().uuidString)")
