@@ -108,10 +108,12 @@ public enum IncrementalFileWriter {
   /// Recursively synchronizes `sourceDir` into `destDir`, copying only new/changed files
   /// atomically and pruning stale entries that are no longer in `sourceDir`.
   /// Entries whose top-level names are in `excluding` are left completely untouched in `destDir`.
+  /// Omitted directory extensions apply recursively and are pruned from previous builds.
   public static func syncDirectory(
     from sourceDir: URL,
     to destDir: URL,
-    excluding excludedTopLevelNames: Set<String> = []
+    excluding excludedTopLevelNames: Set<String> = [],
+    omittingDirectoryExtensions omitted: Set<String> = []
   ) throws {
     let fm = FileManager.default
     try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
@@ -120,18 +122,19 @@ public enum IncrementalFileWriter {
     let sourceEntries = try fm.contentsOfDirectory(atPath: sourceDir.path)
     for name in sourceEntries {
       if excludedTopLevelNames.contains(name) { continue }
-      expectedNames.insert(name)
       let srcItem = sourceDir.appendingPathComponent(name)
       let dstItem = destDir.appendingPathComponent(name)
       var srcIsDir: ObjCBool = false
       guard fm.fileExists(atPath: srcItem.path, isDirectory: &srcIsDir) else { continue }
 
+      if srcIsDir.boolValue && omitted.contains(srcItem.pathExtension.lowercased()) { continue }
+      expectedNames.insert(name)
       if srcIsDir.boolValue {
         var dstIsDir: ObjCBool = false
         if fm.fileExists(atPath: dstItem.path, isDirectory: &dstIsDir), !dstIsDir.boolValue {
           try fm.removeItem(at: dstItem)
         }
-        try syncDirectory(from: srcItem, to: dstItem)
+        try syncDirectory(from: srcItem, to: dstItem, omittingDirectoryExtensions: omitted)
       } else {
         var dstIsDir: ObjCBool = false
         if fm.fileExists(atPath: dstItem.path, isDirectory: &dstIsDir), dstIsDir.boolValue {

@@ -41,7 +41,8 @@ public final class AssetAndIconCompiler {
 
   public func compile(
     project: ResolvedXcodeProject,
-    stagingRoot: URL
+    stagingRoot: URL,
+    platform: TargetPlatform? = nil
   ) throws -> CompiledAssets {
     let fm = FileManager.default
     let resourcesDir = stagingRoot.appendingPathComponent("Resources")
@@ -57,7 +58,12 @@ public final class AssetAndIconCompiler {
       let name = xcassets.lastPathComponent
       expectedResourceTopNames.insert(name)
       let dest = resourcesDir.appendingPathComponent(name)
-      try IncrementalFileWriter.syncDirectory(from: xcassets, to: dest)
+      // Desktop icons are compiled below from the original catalogs. The runtime
+      // reads AppIcon.png / AppIcon.ico, never the source sets for every variant.
+      try IncrementalFileWriter.syncDirectory(
+        from: xcassets, to: dest,
+        omittingDirectoryExtensions: platform == .windows || platform == .linux ? ["appiconset"] : []
+      )
     }
     for xcstrings in target.stringCatalogs {
       let name = xcstrings.lastPathComponent

@@ -2388,6 +2388,32 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertNotNil(IconImageProcessor.contentBounds(in: decoded))
   }
 
+  func testDesktopCatalogSyncOmitsIconSourcesButKeepsCompiledIconsAndImages() throws {
+    let demoProject = repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo.xcodeproj")
+    let project = try XcodeProjectLoader().load(from: demoProject, configuration: .release)
+    let fm = FileManager.default
+    let staging = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: staging) }
+    let compiler = AssetAndIconCompiler()
+    for platform in [TargetPlatform.windows, .linux] {
+      // Seed the previous unfiltered output to exercise incremental builds.
+      let before = try compiler.compile(project: project, stagingRoot: staging)
+      let root = before.resourcesDirectory
+      let paths = try fm.subpathsOfDirectory(atPath: root.path)
+      let icons = paths.filter { $0.hasSuffix(".appiconset") }
+      XCTAssertFalse(icons.isEmpty)
+      let png = try Data(contentsOf: root.appendingPathComponent("AppIcon.png"))
+      let ico = try Data(contentsOf: root.appendingPathComponent("AppIcon.ico"))
+      let after = try compiler.compile(project: project, stagingRoot: staging, platform: platform)
+      let kept = try fm.subpathsOfDirectory(atPath: after.resourcesDirectory.path)
+      XCTAssertEqual(Set(kept), Set(paths.filter { path in
+        !icons.contains { path == $0 || path.hasPrefix($0 + "/") }
+      }))
+      XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("AppIcon.png")), png)
+      XCTAssertEqual(try Data(contentsOf: root.appendingPathComponent("AppIcon.ico")), ico)
+    }
+  }
+
   func testAssetAndIconCompilerRespectsPlatformSpecificAppIconOverrides() throws {
     let fm = FileManager.default
     let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-icon-override-\(UUID().uuidString)")

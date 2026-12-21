@@ -121,7 +121,9 @@ public final class SwiftPMBackend {
       ProcessRunner.writeStdoutLine("Compiling assets and resources...")
     }
     let assetCompiler = AssetAndIconCompiler()
-    let compiledAssets = try assetCompiler.compile(project: project, stagingRoot: assetsStaging)
+    let compiledAssets = try assetCompiler.compile(
+      project: project, stagingRoot: assetsStaging, platform: platform
+    )
 
     if platform == .harmonyos {
       guard let nativeAPISwiftRoot else {
