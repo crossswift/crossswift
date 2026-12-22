@@ -1263,6 +1263,18 @@
       list.setSlotExtent(Int64(bitPattern: slotID), extent: extent)
     }
 
+    public func virtualSlotFrame(_ listID: NativeNodeID, slotID: UInt64) -> CrossSwiftUIRuntime.Rect? {
+      guard let list = views[listID] as? NativeAPI.VirtualList else { return nil }
+      let rect = list.getSlotFrame(Int64(bitPattern: slotID))
+      guard rect.width > 0 || rect.height > 0 else { return nil }
+      return CrossSwiftUIRuntime.Rect(
+        x: rect.x,
+        y: rect.y,
+        width: rect.width,
+        height: rect.height
+      )
+    }
+
     // MARK: - Root & window listeners
 
     private func installRootListeners() {
@@ -1652,6 +1664,18 @@
             self?.onTeardownVirtualRow?(id, UInt64(bitPattern: slotID))
           }
         }
+        vl.setScrolledHandler { [weak self] ox, oy in
+          MainActor.assumeIsolated {
+            guard let self else { return }
+            let viewport = self.nodeFrames[id]?.size ?? .zero
+            self.onScrollGeometryChanged?(
+              id,
+              CrossSwiftUIRuntime.Point(x: ox, y: oy),
+              viewport,
+              viewport
+            )
+          }
+        }
         return vl
 
       case .text:
@@ -1884,6 +1908,7 @@
           vl.setBindSlotHandler(nil)
           vl.setRecycleSlotHandler(nil)
           vl.setTeardownSlotHandler(nil)
+          vl.setScrolledHandler(nil)
         } else if let toggle = view as? NativeAPI.Toggle {
           toggle.setChangedHandler(nil)
         } else if let cb = view as? NativeAPI.Checkbox {

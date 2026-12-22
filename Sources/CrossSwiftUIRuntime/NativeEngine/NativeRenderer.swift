@@ -280,6 +280,9 @@ public final class NativeRenderer {
     session.onScrollTargetRequested = { [weak self] in
       self?.scheduleScrollTargetFlush()
     }
+    session.virtualSlotFrameProvider = { [weak self] listID, slotID in
+      self?.backend.virtualSlotFrame(listID, slotID: slotID)
+    }
 
     backend.onTap = { [weak self] id in
       self?.dispatchTap(id)
@@ -357,6 +360,7 @@ public final class NativeRenderer {
     evaluations.onObservableChange = nil
     session.onSlotInvalidated = nil
     session.onScrollTargetRequested = nil
+    session.virtualSlotFrameProvider = nil
     backend.onTap = nil
     backend.onDoubleTap = nil
     backend.onLinkTap = nil

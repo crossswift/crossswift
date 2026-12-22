@@ -415,6 +415,9 @@ public protocol NativeNodeBackend: AnyObject {
   func setScrollContentSize(_ scrollID: NativeNodeID, size: Size)
   /// Updates the measured main-axis extent of a bound `VirtualList` slot when its content resizes.
   func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double)
+  /// Returns the live visual frame of a bound `VirtualList` slot relative to the
+  /// list viewport's top-left corner, or `nil` when unavailable.
+  func virtualSlotFrame(_ listID: NativeNodeID, slotID: UInt64) -> Rect?
   /// Requests a host frame timer callback for active animations; returns `true` if scheduled.
   func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool
   /// Begins a batched commit transaction covering mutations, frame updates,
@@ -482,6 +485,7 @@ extension NativeNodeBackend {
   public func batchSetFrames(_ updates: [(NativeNodeID, Rect)]) {}
   public func setScrollContentSize(_ scrollID: NativeNodeID, size: Size) {}
   public func setVirtualSlotExtent(_ listID: NativeNodeID, slotID: UInt64, extent: Double) {}
+  public func virtualSlotFrame(_ listID: NativeNodeID, slotID: UInt64) -> Rect? { nil }
   public func requestAnimationFrame(_ tick: @escaping () -> Bool) -> Bool { false }
   public func beginCommit() {}
   public func endCommit() {}
@@ -505,6 +509,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public private(set) var scrollContentSizeUpdates: [(NativeNodeID, Size)] = []
   public private(set) var virtualSlotExtents: [NativeNodeID: [UInt64: Double]] = [:]
   public private(set) var virtualSlotExtentUpdates: [(NativeNodeID, UInt64, Double)] = []
+  public var virtualSlotFrames: [NativeNodeID: [UInt64: Rect]] = [:]
   public private(set) var hostedSyncs: [NativeNodeID: AnyObject] = [:]
   public private(set) var hostedSyncHistory: [(NativeNodeID, AnyObject?)] = []
   public private(set) var beginCommitCount = 0
@@ -568,6 +573,10 @@ public final class FakeNativeBackend: NativeNodeBackend {
     virtualSlotExtentUpdates.append((listID, slotID, extent))
   }
 
+  public func virtualSlotFrame(_ listID: NativeNodeID, slotID: UInt64) -> Rect? {
+    virtualSlotFrames[listID]?[slotID]
+  }
+
   public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {
     if let adapter {
       hostedSyncs[id] = adapter
@@ -625,6 +634,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
           nodeFrames.removeValue(forKey: nodeID)
           scrollContentSizes.removeValue(forKey: nodeID)
           virtualSlotExtents.removeValue(forKey: nodeID)
+          virtualSlotFrames.removeValue(forKey: nodeID)
           hostedSyncs.removeValue(forKey: nodeID)
           overlayRootIDs.removeAll { $0 == nodeID }
         }
