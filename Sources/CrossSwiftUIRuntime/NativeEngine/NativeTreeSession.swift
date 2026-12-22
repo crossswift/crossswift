@@ -120,8 +120,11 @@ final class NativeTreeSession {
   private var nodes: [NativeNodeID: MountedNode] = [:]
   private var nativeIDByElementID: [NodeID: NativeNodeID] = [:]
   private var virtualSlots: [NativeNodeID: [UInt64: VirtualRowSlot]] = [:]
+  private var measuredRowExtents: [NativeNodeID: [Int: Double]] = [:]
   private var sortedBoundSlotsCache: [NativeNodeID: [VirtualRowSlot]] = [:]
   private var slotOwnerByRootID: [NativeNodeID: (listID: NativeNodeID, slotID: UInt64)] = [:]
+  /// Optional host callback returning a bound slot's live viewport-relative frame.
+  var virtualSlotFrameProvider: ((NativeNodeID, UInt64) -> Rect?)?
   private(set) var rootID: NativeNodeID?
   private(set) var overlayIDs: [NativeNodeID] = []
   private var anchorNodeIDs: [AnyHashable: NativeNodeID] = [:]
@@ -272,6 +275,7 @@ final class NativeTreeSession {
       }
     }
     virtualSlots.removeAll()
+    measuredRowExtents.removeAll()
     sortedBoundSlotsCache.removeAll()
     slotOwnerByRootID.removeAll()
     bridgeChanges = nil
@@ -768,6 +772,9 @@ final class NativeTreeSession {
     stats.reconcileMs += (Date.timeIntervalSinceReferenceDate - recStart) * 1000
 
     let extent = source.axis == .vertical ? slotSize.height : slotSize.width
+    if extent > 0 {
+      measuredRowExtents[listID, default: [:]][rowIndex] = extent
+    }
     if let prevExtent = slot.lastExtent {
       if abs(prevExtent - extent) > 1e-3 && extent > 0 {
         slotExtentUpdates.append((listID, slotID, extent))
@@ -1079,6 +1086,7 @@ final class NativeTreeSession {
     stats: inout NativeRenderStats
   ) {
     if let slots = virtualSlots.removeValue(forKey: id) {
+      measuredRowExtents.removeValue(forKey: id)
       sortedBoundSlotsCache.removeValue(forKey: id)
       for slot in slots.values {
         slot.evaluationGraph.reset()
@@ -1212,6 +1220,18 @@ final class NativeTreeSession {
 
     let changed = new.props.changedFields(from: old.props)
     if !changed.isEmpty {
+      if old.kind == .virtualList, changed.contains(.virtualList) {
+        if new.props.virtualListAxis != old.props.virtualListAxis
+          || new.props.virtualListCount <= 0
+        {
+          measuredRowExtents.removeValue(forKey: oldID)
+        } else if new.props.virtualListCount < old.props.virtualListCount,
+          var cached = measuredRowExtents[oldID]
+        {
+          cached = cached.filter { $0.key < new.props.virtualListCount }
+          measuredRowExtents[oldID] = cached.isEmpty ? nil : cached
+        }
+      }
       bridgeChanges?.dirty.insert(oldID)
       old.props = new.props
       mutations.append(.updateProps(id: oldID, changed: changed, props: new.props))
@@ -1382,6 +1402,11 @@ final class NativeTreeSession {
   }
 
   private func virtualSlotOrigin(listNode: MountedNode, slot: VirtualRowSlot) -> Point {
+    if let liveFrame = virtualSlotFrameProvider?(listNode.id, slot.slotID),
+      liveFrame.width > 0 || liveFrame.height > 0
+    {
+      return liveFrame.origin
+    }
     guard let rowIndex = slot.boundRowIndex, let source = listNode.virtualListSource else {
       return .zero
     }
@@ -1424,7 +1449,7 @@ final class NativeTreeSession {
       }
     }
 
-    var knownExtents: [Int: Double] = [:]
+    var knownExtents = measuredRowExtents[listNode.id] ?? [:]
     if let slots = virtualSlots[listNode.id] {
       for other in slots.values {
         guard let idx = other.boundRowIndex else { continue }

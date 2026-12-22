@@ -3143,6 +3143,91 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     backend.onFocusChanged?(tfID, false)
     XCTAssertTrue(backend.liveNodes.values.contains { $0.kind == .text && $0.props.text == "BLURRED" })
   }
+
+  @MainActor
+  func testVirtualListScrolledVariableHeightAndLiveSlotFrameHitTesting() async throws {
+    StateRegistry.shared.reset()
+
+    var tappedRows: [Int] = []
+    let heights: [CGFloat] = [120, 90, 140, 60, 80, 50, 70, 60]
+    struct VariableHeightVirtualList: View {
+      let heights: [CGFloat]
+      let onTap: (Int) -> Void
+      var body: some View {
+        ScrollView(.vertical) {
+          LazyVStack(alignment: .leading, spacing: 0) {
+            ForEach(0..<heights.count, id: \.self) { idx in
+              Button(action: { onTap(idx) }) {
+                Text("Row \(idx)")
+                  .frame(width: 240, height: heights[idx], alignment: .leading)
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+        .frame(width: 240, height: 200)
+      }
+    }
+
+    let backend = FakeNativeBackend()
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(VariableHeightVirtualList(heights: heights) { tappedRows.append($0) })
+    )
+    renderer.resize(to: Size(width: 240, height: 200))
+    renderer.mount()
+
+    let listID = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .virtualList }?.key)
+
+    // Bind rows 0..3 initially (cumulative Y: 0, 120, 210, 350, 410).
+    for i in 0..<4 {
+      XCTAssertNotNil(backend.simulateBindRow(listID: listID, slotID: UInt64(i + 1), rowIndex: i))
+    }
+
+    // Recycle rows 0 and 1 as the user scrolls down, then bind rows 4 and 5 (Y: 410..490, 490..540).
+    backend.simulateRecycleRow(listID: listID, slotID: 1)
+    backend.simulateRecycleRow(listID: listID, slotID: 2)
+    XCTAssertNotNil(backend.simulateBindRow(listID: listID, slotID: 1, rowIndex: 4))
+    XCTAssertNotNil(backend.simulateBindRow(listID: listID, slotID: 2, rowIndex: 5))
+
+    // Scroll to y=360 so:
+    //   Row 3 (350..410) -> viewport -10..50
+    //   Row 4 (410..490) -> viewport  50..130
+    //   Row 5 (490..540) -> viewport 130..180
+    renderer.dispatchScrollGeometry(
+      listID,
+      offset: Point(x: 0, y: 360),
+      contentSize: Size(width: 240, height: 670),
+      containerSize: Size(width: 240, height: 200)
+    )
+
+    // Even though rows 0 and 1 were recycled, persisted measured heights keep row 5 at y=130..180.
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 60, y: 155), timestamp: 1.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 60, y: 155), timestamp: 1.05))
+    XCTAssertEqual(tappedRows, [5], "Clicking scrolled bottom row after earlier variable-height rows recycled must hit row 5")
+
+    // Clicking row 4 (viewport y=90) must hit row 4, not an upper row.
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 60, y: 90), timestamp: 2.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 60, y: 90), timestamp: 2.05))
+    XCTAssertEqual(tappedRows, [5, 4])
+
+    // When the host provides live viewport-relative slot frames (e.g. WinUI TransformToVisual /
+    // GTK gtk_widget_compute_bounds after jumping straight to unmeasured bottom rows), hit-testing
+    // must honor the live frame directly even when scrollOffset lags or earlier rows were never bound.
+    backend.simulateRecycleRow(listID: listID, slotID: 3)
+    backend.simulateRecycleRow(listID: listID, slotID: 4)
+    XCTAssertNotNil(backend.simulateBindRow(listID: listID, slotID: 3, rowIndex: 6))
+    XCTAssertNotNil(backend.simulateBindRow(listID: listID, slotID: 4, rowIndex: 7))
+    backend.virtualSlotFrames[listID] = [
+      1: Rect(x: 0, y: -120, width: 240, height: 80),
+      2: Rect(x: 0, y: -40, width: 240, height: 50),
+      3: Rect(x: 0, y: 10, width: 240, height: 70),
+      4: Rect(x: 0, y: 80, width: 240, height: 60),
+    ]
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 60, y: 110), timestamp: 3.0))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 60, y: 110), timestamp: 3.05))
+    XCTAssertEqual(tappedRows, [5, 4, 7], "Live slot viewport frames must accurately hit row 7")
+  }
 }
 
 @MainActor private final class ReproOverlayStack: CrossSwiftUIRuntime.ObservableObject {
