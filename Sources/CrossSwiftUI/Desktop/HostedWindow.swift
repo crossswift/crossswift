@@ -7,6 +7,13 @@
   /// Closing hides the window so its renderer and view state survive reopening.
   @MainActor
   public final class CrossHostedWindow {
+    public enum ChromeStyle: Sendable {
+      case standard
+      case frameless
+      case hiddenTitlebar
+      case compactTitlebar
+    }
+
     private let window: NativeAPI.Window
     public var nativeWindow: NativeAPI.Window { window }
     public var onBlur: (@MainActor () -> Void)?
@@ -36,6 +43,7 @@
       centered: Bool = false,
       frameless: Bool = false,
       nonActivating: Bool = false,
+      chromeStyle: ChromeStyle? = nil,
       root: Content, onHide: @escaping @MainActor () -> Void = {}
     ) {
       NativeAPIViewBackend.prepareApplication()
@@ -44,7 +52,7 @@
       window.setResizable(resizable)
       window.setMinimizable(minimizable)
       window.setMaximizable(maximizable)
-      if frameless {
+      if frameless || chromeStyle == .frameless {
         _ = window.setFrameless(true)
       }
       if nonActivating {
@@ -192,6 +200,10 @@
 
     public func setAccessibilityTitle(_ title: String) {
       window.setTitle(title)
+    }
+
+    public func setCloseButtonAccessibilityIdentifier(_ identifier: String) {
+      _ = identifier
     }
 
     public var isVisible: Bool {
