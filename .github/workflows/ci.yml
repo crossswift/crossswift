@@ -8,10 +8,10 @@ on:
 permissions:
   contents: read
 
-# Match the pointer click count and key request consumed by the desktop backend.
+# Match the pointer click count, key request, and VirtualList scroll/slot-frame APIs consumed by the desktop backend.
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: 2eeefdc74bb91067e3da53cac56b7bd2ea2b135f
+  NATIVEAPI_REF: da0b9ebe60bc66958015890afef215765c438f9f
 
 jobs:
   runtime-macos:

@@ -3145,7 +3145,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testVirtualListScrolledVariableHeightAndLiveSlotFrameHitTesting() throws {
+  func testVirtualListScrolledVariableHeightAndLiveSlotFrameHitTesting() async throws {
     StateRegistry.shared.reset()
 
     var tappedRows: [Int] = []
