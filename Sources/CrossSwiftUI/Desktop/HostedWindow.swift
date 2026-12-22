@@ -35,6 +35,7 @@
       maximizable: Bool = true,
       centered: Bool = false,
       frameless: Bool = false,
+      nonActivating: Bool = false,
       root: Content, onHide: @escaping @MainActor () -> Void = {}
     ) {
       NativeAPIViewBackend.prepareApplication()
@@ -45,6 +46,12 @@
       window.setMaximizable(maximizable)
       if frameless {
         _ = window.setFrameless(true)
+      }
+      if nonActivating {
+        // Match macOS `NSPanel(.nonactivatingPanel)` with `becomesKeyOnlyIfNeeded = false`:
+        // keep the floating inspector out of the taskbar while allowing keyboard focus
+        // (e.g. Esc / Ctrl+W) without pulling unrelated app windows forward.
+        window.setVisibleInTaskbar(false)
       }
       window.setContentSize(NativeAPI.Size(width: width, height: height))
       window.setMinimumSize(NativeAPI.Size(width: minimumWidth, height: minimumHeight))
@@ -75,6 +82,22 @@
         #endif
         nativeRenderer?.resize(to: size)
       }
+      #if os(Windows)
+        backend.onPreKeyDown = { [weak nativeRenderer] vk, modifiers in
+          guard let press = win32KeyPress(forVK: vk, modifiers: modifiers) else {
+            return false
+          }
+          return nativeRenderer?.dispatchKeyPress(press) ?? false
+        }
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        backend.onPreKeyDown = { [weak nativeRenderer] rawKeyval, modifiers in
+          let keyval = UInt32(truncatingIfNeeded: rawKeyval)
+          guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
+            return false
+          }
+          return nativeRenderer?.dispatchKeyPress(press) ?? false
+        }
+      #endif
       nativeRenderer.resize(to: initialSize)
       nativeRenderer.mount()
 
@@ -165,6 +188,10 @@
 
     public func setAlwaysOnTop(_ alwaysOnTop: Bool) {
       window.setAlwaysOnTop(alwaysOnTop)
+    }
+
+    public func setAccessibilityTitle(_ title: String) {
+      window.setTitle(title)
     }
 
     public var isVisible: Bool {
