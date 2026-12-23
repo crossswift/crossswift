@@ -713,6 +713,7 @@ public final class HarmonyBackend: RenderBackend {
     "switch", "checkbox", "slider", "segmented", "stepper",
     "progressLinear", "progressCircular", "button",
     "navBar", "tabBar", "alert", "menu", "divider",
+    "nativeSurface",
   ]
   #endif
 
@@ -861,7 +862,14 @@ public final class HarmonyBackend: RenderBackend {
         kind = path.isEmpty ? "group" : "path"
       default: kind = "group"
       }
-      if kind == "group" && element.acceptsPointerInput { kind = "button" }
+      // A pointer-input region with no tap action is a drag surface, not a
+      // button. Calling it a button turned every DragGesture into a tap, so the
+      // crop frame, the marquee and the canvas move did nothing on Harmony
+      // while Android's `dragArea` handled them. Children stay in the tree: the
+      // overlay is transparent and the content below still paints.
+      if kind == "group" && element.acceptsPointerInput {
+        kind = element.action != nil ? "button" : "dragArea"
+      }
     }
     let effectiveCorner =
       props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)

@@ -59,6 +59,17 @@ public struct VectorImage {
     lock.unlock()
   }
 
+  /// Insert under `lock`; a document that cycles through many images must not grow the
+  /// process cache without bound, so the cache is dropped once it reaches the limit.
+  /// Rasterizing an evicted entry again is cheap compared to holding every image forever.
+  private static let cacheLimit = 512
+  private static func storeInCache(_ key: String, _ image: VectorImage) {
+    if cache.count >= cacheLimit, cache[key] == nil {
+      cache.removeAll(keepingCapacity: true)
+    }
+    cache[key] = image
+  }
+
   private static func strippedSymbolVariant(_ name: String) -> String {
     name
       .replacingOccurrences(of: ".filled", with: "")
@@ -87,7 +98,7 @@ public struct VectorImage {
       ?? symbolDefinitions["circle"]
     guard let def else { return nil }
     let img = VectorImage(bounds: def.viewBox, paths: def.paths.map { parse($0) }, strokeWidth: def.strokeWidth)
-    cache[key] = img
+    storeInCache(key, img)
     return img
   }
 
@@ -155,7 +166,7 @@ public struct VectorImage {
       strokeWidth: 0
     )
     lock.lock()
-    cache[file] = image
+    storeInCache(file, image)
     lock.unlock()
     return image
   }

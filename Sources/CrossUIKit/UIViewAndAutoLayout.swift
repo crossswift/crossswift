@@ -1024,17 +1024,31 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
 
   // MARK: - UIView Class Animation Helpers
 
-  nonisolated(unsafe) private static var animationsEnabledFlag = true
-  public static var areAnimationsEnabled: Bool { animationsEnabledFlag }
+  private static let animationsLock = NSLock()
+  /// Nesting depth of `performWithoutAnimation` plus the explicit `setAnimationsEnabled(false)` state.
+  nonisolated(unsafe) private static var animationsSuppressedDepth = 0
+
+  public static var areAnimationsEnabled: Bool {
+    animationsLock.lock()
+    defer { animationsLock.unlock() }
+    return animationsSuppressedDepth == 0
+  }
 
   public static func setAnimationsEnabled(_ enabled: Bool) {
-    animationsEnabledFlag = enabled
+    animationsLock.lock()
+    animationsSuppressedDepth = enabled ? 0 : 1
+    animationsLock.unlock()
   }
 
   public static func performWithoutAnimation(_ actionsWithoutAnimation: () -> Void) {
-    let prev = animationsEnabledFlag
-    animationsEnabledFlag = false
-    defer { animationsEnabledFlag = prev }
+    animationsLock.lock()
+    animationsSuppressedDepth += 1
+    animationsLock.unlock()
+    defer {
+      animationsLock.lock()
+      animationsSuppressedDepth -= 1
+      animationsLock.unlock()
+    }
     actionsWithoutAnimation()
   }
 

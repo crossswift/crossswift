@@ -621,10 +621,35 @@ public struct Image: View, _PrimitiveView {
   var template = false
   var flexible = false
   var imageData: Data? = nil
+  /// Encoded image bytes for a frame that exists only in memory. The runtime
+  /// keeps them in `ImageFrameStore` and publishes a `mem://` token so hosts
+  /// decode the frame without a temporary file.
+  var frameData: Data? = nil
+  var frameKey = "image"
 
   nonisolated public init(_ name: String, bundle: Bundle? = nil) {
     self.name = name
     self.bundle = bundle
+  }
+
+  /// An image backed by encoded bytes (JPEG, PNG, HEIF). Hosts decode it in
+  /// memory; `key` names the stream so consecutive frames of the same stream
+  /// replace each other instead of accumulating in the store.
+  nonisolated public init(data: Data, key: String = "image") {
+    self.name = ""
+    self.bundle = nil
+    self.frameData = data
+    self.frameKey = key
+  }
+
+  /// An image backed by encoded bytes (JPEG, PNG, HEIF). Hosts decode it in
+  /// memory; `key` names the stream so consecutive frames of the same stream
+  /// replace each other instead of accumulating in the store.
+  nonisolated public init(data: Data, key: String = "image") {
+    self.name = ""
+    self.bundle = nil
+    self.frameData = data
+    self.frameKey = key
   }
 
   nonisolated public init(systemName: String) {
@@ -680,7 +705,9 @@ public struct Image: View, _PrimitiveView {
 
   func _makeElement(path: ViewPath) -> Element {
     var p = NodeProps()
-    if isSystemSymbol {
+    if let frameData {
+      p.imagePath = ImageFrameStore.shared.store(frameData, key: frameKey)
+    } else if isSystemSymbol {
       let resolvedName: String
       if EnvironmentValues.current.colorScheme == .dark {
         switch name {

@@ -1,7 +1,12 @@
 import { displaySync } from '@kit.ArkGraphics2D';
 import { LengthMetrics, PathShape } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { image } from '@kit.ImageKit';
 import nativeApp from 'lib{{NATIVE_LIB_NAME}}.so';
+
+// Empty unless the app opts in with HARMONY_SURFACE_LIBRARY. The named module
+// must register an XComponent surface with the engine.
+const NATIVE_SURFACE_LIBRARY: string = '{{NATIVE_SURFACE_LIB_NAME}}';
 
 interface AlertActionNode {
   title: string;
@@ -286,6 +291,103 @@ class GalleryModel {
   }
 }
 
+/// Renders an in-memory image frame (`mem://frame/…`) by decoding its bytes
+/// with ImageKit. The Swift runtime owns the bytes; this component asks the
+/// native host for them and keeps the previous PixelMap until the new decode
+/// finishes, so a slow decode drops stale frames instead of flickering.
+@Component
+struct MemoryFrameImage {
+  @Prop @Watch('onPathChanged') path: string = '';
+  @State private frame: image.PixelMap | undefined = undefined;
+  @State private targetWidth: number = 0;
+  @State private targetHeight: number = 0;
+  private loadToken: number = 0;
+
+  aboutToAppear(): void {
+    this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.loadToken++;
+    if (this.frame !== undefined) {
+      this.frame.release().catch(() => {});
+      this.frame = undefined;
+    }
+  }
+
+  private onPathChanged(): void {
+    this.reload();
+  }
+
+  private handleAreaChange(_old: Area, area: Area): void {
+    const scale = this.getUIContext().vp2px(1);
+    const width = Math.max(1, Math.round(Number(area.width) * scale));
+    const height = Math.max(1, Math.round(Number(area.height) * scale));
+    if (width === this.targetWidth && height === this.targetHeight) return;
+    this.targetWidth = width;
+    this.targetHeight = height;
+    this.reload();
+  }
+
+  private async reload(): Promise<void> {
+    const token = ++this.loadToken;
+    if (this.path.length === 0) return;
+    // The N-API worker resolves this off the UI thread and hands ArkTS an
+    // external ArrayBuffer backed by the retained Swift frame; no byte copy
+    // happens on the UI thread.
+    const bytes = await nativeApp.imageBytesAsync(this.path);
+    if (token !== this.loadToken || !bytes || bytes.byteLength === 0) return;
+    const source = image.createImageSource(bytes);
+    if (!source) return;
+    try {
+      const info = await source.getImageInfo();
+      if (token !== this.loadToken) return;
+      const targetWidth = this.targetWidth > 0 ? this.targetWidth : 512;
+      const targetHeight = this.targetHeight > 0 ? this.targetHeight : 512;
+      const scale = Math.min(targetWidth / Math.max(1, info.size.width),
+        targetHeight / Math.max(1, info.size.height), 1);
+      const options: image.DecodingOptions = {
+        desiredSize: {
+          width: Math.max(1, Math.round(info.size.width * scale)),
+          height: Math.max(1, Math.round(info.size.height * scale)),
+        },
+      };
+      const pixelMap = await source.createPixelMap(options);
+      if (token !== this.loadToken) {
+        pixelMap.release().catch(() => {});
+        return;
+      }
+      const previous = this.frame;
+      this.frame = pixelMap;
+      if (previous !== undefined) previous.release().catch(() => {});
+    } finally {
+      source.release().catch(() => {});
+    }
+  }
+
+  build() {
+    Column() {
+      if (this.frame !== undefined) {
+        Image(this.frame)
+          .objectFit(ImageFit.Contain)
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.None)
+      } else {
+        Row()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#000000')
+          .hitTestBehavior(HitTestMode.None)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .onAreaChange((_old: Area, area: Area) => { this.handleAreaChange(_old, area); })
+  }
+}
+
 @Component
 struct GalleryElement {
   @ObjectLink model: GalleryModel;
@@ -556,7 +658,9 @@ struct GalleryElement {
           const minV = this.model.snapshot.minValue ?? 0;
           const maxV = this.model.snapshot.maxValue ?? 1;
           const val = minV + frac * (maxV - minV);
-          this.emitEvent(this.model.snapshot.id, 11, String(val));
+          // 11 is a move (gesture still open); 20 ends it, so one drag is one
+          // undo step instead of one per sample.
+          this.emitEvent(this.model.snapshot.id, event.type === TouchType.Up ? 20 : 11, String(val));
         }
       })
     } else {
@@ -571,8 +675,10 @@ struct GalleryElement {
         .enabled(this.model.snapshot.enabled)
         .width('100%')
         .onChange((value: number, mode: SliderChangeMode) => {
-          if (mode === SliderChangeMode.Moving || mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+          if (mode === SliderChangeMode.Moving) {
             this.emitEvent(this.model.snapshot.id, 11, String(value));
+          } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            this.emitEvent(this.model.snapshot.id, 20, String(value));
           }
         })
     }
@@ -787,6 +893,28 @@ struct GalleryElement {
   }
 
   @Builder
+  private renderNativeSurface() {
+    if (NATIVE_SURFACE_LIBRARY.length > 0) {
+      XComponent({
+        id: 'swift-native-surface-' + String(this.surfaceId) + '-' + String(this.model.snapshot.id),
+        type: XComponentType.SURFACE,
+        libraryname: NATIVE_SURFACE_LIBRARY
+      })
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+    } else {
+      XComponent({
+        id: 'swift-native-surface-' + String(this.surfaceId) + '-' + String(this.model.snapshot.id),
+        type: XComponentType.SURFACE
+      })
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
   private content() {
     if (this.model.snapshot.kind === 'navStack') {
       NavStackHost({ model: this.model })
@@ -806,6 +934,8 @@ struct GalleryElement {
       this.renderStepper()
     } else if (this.model.snapshot.kind === 'semanticButton') {
       this.renderSemanticButton()
+    } else if (this.model.snapshot.kind === 'nativeSurface') {
+      this.renderNativeSurface()
     } else if (this.model.snapshot.kind === 'divider') {
       Divider().color(this.isIOS() ? '#1e3c3c43' : '#14000000').strokeWidth(0.5)
     } else if (this.model.snapshot.kind === 'checkbox') {
@@ -899,7 +1029,14 @@ struct GalleryElement {
         .align(this.resolvedTextAlignment())
         .hitTestBehavior(HitTestMode.None)
     } else if (this.model.snapshot.kind === 'image' && this.model.snapshot.image.length > 0) {
-      if (this.model.snapshot.imageTemplate) {
+      if (this.model.snapshot.image.startsWith('mem://')) {
+        Row() {
+          MemoryFrameImage({ path: this.model.snapshot.image })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+      } else if (this.model.snapshot.imageTemplate) {
         Image(this.imageSource(this.model.snapshot.image))
           .objectFit(ImageFit.Contain)
           .fillColor(this.color(this.model.snapshot.foreground, this.isDark ? '#ffffffff' : '#ff000000'))
@@ -1033,6 +1170,35 @@ struct GalleryElement {
       })
       .onFocus(() => this.action(8))
       .onBlur(() => this.action(9))
+    } else if (this.model.snapshot.kind === 'dragArea') {
+      // Transparent hit region over the content: cursor drags (crop frame,
+      // marquee, canvas move) need a pointer stream, not a tap. Points are sent
+      // in root space like the Android host does, so the same DragGesture code
+      // sees the same coordinates on both platforms.
+      //
+      // A drag area can be disabled with allowsHitTesting(false) (e.g. the
+      // canvas under an open inspector). Honour it here: ArkUI's Transparent
+      // mode would otherwise keep forwarding touches to the canvas even when
+      // the Swift side has taken it out of hit-testing, so a slider drag or a
+      // layer-list scroll would also pan the document. This matches the Apple
+      // hosts, where a disabled hit region never receives the gesture.
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.content()
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(this.model.snapshot.hitTesting && this.model.snapshot.enabled
+        ? HitTestMode.Transparent : HitTestMode.None)
+      .onTouch((event: TouchEvent) => {
+        if (!this.model.snapshot.hitTesting || !this.model.snapshot.enabled
+          || event.touches.length === 0) return;
+        const touch = event.touches[0];
+        const pointX = this.model.snapshot.x + touch.x;
+        const pointY = this.model.snapshot.y + touch.y;
+        const phase = event.type === TouchType.Down ? 2
+          : (event.type === TouchType.Up || event.type === TouchType.Cancel) ? 3 : 1;
+        this.emitEvent(this.model.snapshot.id, 19, `${phase}|${pointX}|${pointY}`);
+      })
     } else {
       this.content()
     }

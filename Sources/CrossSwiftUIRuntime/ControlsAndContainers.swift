@@ -1325,7 +1325,7 @@ public struct Slider<Label: View, ValueLabel: View>: View {
             }
         )
       }
-      .frame(minWidth: 120, idealWidth: 160, minHeight: sliderHeight, maxHeight: sliderHeight),
+      .frame(minWidth: 120, idealWidth: 160, maxWidth: .infinity, minHeight: sliderHeight, maxHeight: sliderHeight),
       doubleAction: { newValue, ended in
         onEditingChanged(!ended)
         var raw = newValue

@@ -36,6 +36,14 @@ static inline jlong swiftui_android_measure_text(
   return measured;
 }
 
+static inline jbyteArray swiftui_android_byte_array(JNIEnv *env, const void *bytes, size_t length) {
+  if (!env || !bytes || length > 0x7fffffff) return NULL;
+  jbyteArray out = (*env)->NewByteArray(env, (jsize)length);
+  if (!out) return NULL;
+  (*env)->SetByteArrayRegion(env, out, 0, (jsize)length, (const jbyte *)bytes);
+  return out;
+}
+
 static inline const char *swiftui_android_get_utf8(JNIEnv *env, jstring str) {
   if (!str) return NULL;
   return (*env)->GetStringUTFChars(env, str, NULL);

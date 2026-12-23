@@ -17,6 +17,8 @@ private struct EncodedVectorLayer: Equatable, Encodable {
   let fill: UInt32?
   let stroke: UInt32?
   let strokeWidth: Double
+  /// Dash pattern in points; nil draws a solid stroke.
+  var dash: [Double]? = nil
 }
 
 private struct EncodedAlertAction: Equatable, Encodable {
@@ -42,6 +44,13 @@ private struct RenderNode: Equatable, Encodable {
   let placeholder: String?
   let secure: Bool
   let multiline: Bool
+  let plainTextField: Bool
+  /// The color scheme this node resolved, when it is a text field. Compose's
+  /// renderers paint a field's placeholder and inset themselves and used to
+  /// read the system setting instead; a page that forces a scheme on a device
+  /// set the other way then painted light chrome on a dark page. nil means the
+  /// node said nothing, and the host falls back to the system value.
+  let dark: Bool?
   let imagePath: String?
   let vectorBounds: [Double]?
   let vectorLayers: [EncodedVectorLayer]?
@@ -104,7 +113,7 @@ private struct RenderNode: Equatable, Encodable {
   let alertActions: [EncodedAlertAction]?
 
   private enum CodingKeys: String, CodingKey {
-    case id, kind, button, text, placeholder, secure, multiline, imagePath
+    case id, kind, button, text, placeholder, secure, multiline, plainTextField, imagePath, dark
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
     case enabled, opacity, blurRadius, rotation, scaleX, scaleY
@@ -130,6 +139,8 @@ private struct RenderNode: Equatable, Encodable {
     try c.encodeIfPresent(placeholder, forKey: .placeholder)
     if secure { try c.encode(true, forKey: .secure) }
     if multiline { try c.encode(true, forKey: .multiline) }
+    if plainTextField { try c.encode(true, forKey: .plainTextField) }
+    try c.encodeIfPresent(dark, forKey: .dark)
     try c.encodeIfPresent(imagePath, forKey: .imagePath)
     try c.encodeIfPresent(vectorBounds, forKey: .vectorBounds)
     try c.encodeIfPresent(vectorLayers, forKey: .vectorLayers)
@@ -225,7 +236,31 @@ private struct RenderNode: Equatable, Encodable {
       case .button: resolvedKind = "button"
       case .styledButton: resolvedKind = "hitArea"
       case .textField: resolvedKind = "textField"
-      case .shape: resolvedKind = "shape"
+      case .shape:
+        // A shape drawn by a Path (Path.stroke/fill, custom Shape) carries its
+        // geometry in `pathBuilder`, not in cornerRadius. Rendering it as a
+        // rounded rectangle throws that geometry away and paints a border
+        // around the whole frame instead, so route it through the vector path
+        // renderer the way NativeNodeCoalescer.mapKind does for the other hosts.
+        if let builder = element.pathBuilder, !props.isBoxShape {
+          resolvedKind = "vector"
+          let frame = element.frame
+          let vw = frame.width > 0 ? Double(frame.width) : Double(props.idealWidth ?? 100)
+          let vh = frame.height > 0 ? Double(frame.height) : Double(props.idealHeight ?? 100)
+          resolvedVectorBounds = [0, 0, vw, vh]
+          let commands = builder(CGRect(x: 0, y: 0, width: vw, height: vh)).commands
+          resolvedVectorLayers = [
+            EncodedVectorLayer(
+              commands: commands,
+              fill: (props.background ?? props.foreground).flatMap { $0.opacity > 0 ? encodeARGB($0) : nil },
+              stroke: props.borderWidth > 0 ? encodeARGB(props.borderColor) : nil,
+              strokeWidth: props.borderWidth,
+              dash: props.dash.isEmpty ? nil : props.dash
+            )
+          ]
+        } else {
+          resolvedKind = "shape"
+        }
       case .gradient:
         resolvedKind = "gradient"
         if let grad = props.gradient {
@@ -261,7 +296,8 @@ private struct RenderNode: Equatable, Encodable {
             commands: props.path.commands,
             fill: (props.background ?? props.foreground).map(encodeARGB),
             stroke: props.borderWidth > 0 ? encodeARGB(props.borderColor) : nil,
-            strokeWidth: props.borderWidth
+            strokeWidth: props.borderWidth,
+            dash: props.dash.isEmpty ? nil : props.dash
           )
         ]
       case .image:
@@ -306,6 +342,8 @@ private struct RenderNode: Equatable, Encodable {
     placeholder = element.kind == .textField ? props.placeholder : nil
     secure = props.secure
     multiline = props.multiline
+    plainTextField = props.plainTextField
+    dark = props.colorSchemeOverride.map { $0 == .dark }
     imagePath = resolvedImagePath
     vectorBounds = resolvedVectorBounds.map(finiteArray)
     vectorLayers = resolvedVectorLayers?.map { layer in
@@ -313,7 +351,8 @@ private struct RenderNode: Equatable, Encodable {
         commands: finiteArray(layer.commands),
         fill: layer.fill,
         stroke: layer.stroke,
-        strokeWidth: finiteDouble(layer.strokeWidth)
+        strokeWidth: finiteDouble(layer.strokeWidth),
+        dash: layer.dash.map(finiteArray)
       )
     }
     x = finiteDouble(element.frame.minX - originX)
@@ -1362,4 +1401,24 @@ public func androidDestroy(_ env: SwiftUIJNIEnvironment, _ host: jobject, _ hand
   let unmanaged = AndroidHost.fromHandle(handle)
   unmanaged.takeUnretainedValue().destroyBridge(env: env)
   unmanaged.release()
+}
+
+/// Resolves a `mem://frame/…` image node to its encoded bytes for the Compose
+/// host, which decodes in memory instead of reading a temporary file. The
+/// store is lock-protected and the call only uses the caller's JNIEnv, so the
+/// host may invoke this off the main thread and keep large byte copies away
+/// from the UI thread.
+@_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeImageBytes")
+public func androidImageBytes(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ path: jstring?
+) -> jbyteArray? {
+  _ = host
+  _ = handle
+  guard let path, let cStr = swiftui_android_get_utf8(env, path) else { return nil }
+  let key = String(cString: cStr)
+  swiftui_android_release_utf8(env, path, cStr)
+  guard let data = ImageFrameStore.shared.bytes(for: key) else { return nil }
+  return data.withUnsafeBytes { buffer in
+    swiftui_android_byte_array(env, buffer.baseAddress, buffer.count)
+  }
 }

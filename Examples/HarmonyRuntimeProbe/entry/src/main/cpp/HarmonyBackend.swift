@@ -149,6 +149,7 @@ final class HarmonyBackend: RenderBackend {
       "switch", "checkbox", "slider", "segmented", "stepper",
       "progressLinear", "progressCircular", "button",
       "navBar", "tabBar", "alert", "menu", "divider",
+      "nativeSurface",
     ]
     var kind: String
     var path = ""
@@ -206,7 +207,12 @@ final class HarmonyBackend: RenderBackend {
         kind = path.isEmpty ? "group" : "path"
       default: kind = "group"
       }
-      if kind == "group" && element.acceptsPointerInput { kind = "button" }
+      // Keep in step with Sources/SwiftUIHarmony/HarmonyBackend.swift: a
+      // pointer-input region without a tap action is a drag surface, not a
+      // button, so DragGesture reaches the renderer instead of becoming a tap.
+      if kind == "group" && element.acceptsPointerInput {
+        kind = element.action != nil ? "button" : "dragArea"
+      }
     }
     return Node(
       id: element.id.rawValue, kind: kind,

@@ -1,12 +1,124 @@
 import { LengthMetrics, PathShape } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { fileIo, picker } from '@kit.CoreFileKit';
+import { photoAccessHelper } from '@kit.MediaLibraryKit';
+import { common } from '@kit.AbilityKit';
 import swiftProbe from 'libswiftprobe.so';
+
+// A real XComponent canvas owned by the SwiftUI `nativeSurface` node. The
+// native module (libswiftprobe.so) receives the OHNativeWindow and paints real
+// RGBA pixels; `revision` is the SwiftUI -> native paint command channel.
+@Component
+struct CanvasSlice {
+  @Prop token: number = 0;
+  @Prop @Watch('onRevisionChanged') revision: number = 0;
+  @State private ready: boolean = false;
+
+  private doPaint(): void {
+    swiftProbe.canvasPaint(this.revision);
+  }
+
+  onRevisionChanged(): void {
+    this.doPaint();
+  }
+
+  // First paint after the XComponent surface is created.
+  private onSurfaceReady(): void {
+    this.ready = true;
+    // The surface callback may land slightly after onLoad; defer one frame.
+    setTimeout(() => { this.doPaint(); }, 0);
+  }
+
+  build() {
+    Stack() {
+      XComponent({
+        id: 'swift-native-surface-' + String(this.token),
+        type: XComponentType.SURFACE,
+        libraryname: 'swiftprobe'
+      })
+        .width('100%')
+        .height('100%')
+        .onLoad(() => { this.onSurfaceReady(); })
+        .hitTestBehavior(HitTestMode.None)
+      Text('nativeSurface token=' + String(this.token) + ' rev=' + String(this.revision))
+        .fontSize(18)
+        .fontColor('#ffffffff')
+        .shadow({ radius: 4, color: '#cc000000' })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height('100%')
+    .borderRadius(12)
+    .clip(true)
+    .onAreaChange((_old: Area, newValue: Area) => {
+      // Repaint after layout so the buffer matches the final frame size.
+      if (this.ready) {
+        setTimeout(() => { swiftProbe.canvasPaint(this.revision); }, 0);
+      }
+    })
+    .accessibilityText('swift-native-surface-' + String(this.token))
+    .id('swift-native-surface-' + String(this.token))
+  }
+}
 
 interface AlertActionNode {
   title: string;
   role: string;
   enabled: boolean;
 }
+
+interface HistoryReply {
+  ok: boolean;
+  result?: HistoryResult;
+}
+
+interface HistoryResult {
+  labels: string[];
+  current: number;
+}
+
+interface FilterSpec {
+  id: string;
+  title: string;
+  command: string;
+  params: string;
+}
+
+// Mirrors FilterCatalog.ets / SmartFilterKind.library (31 filters). Kept in the
+// probe adapter so SwiftUI stays data-driven and free of platform/engine APIs.
+const FILTER_ITEMS: FilterSpec[] = [
+  { id: 'gaussianBlur', title: '高斯模糊', command: 'filter.blur.gaussianBlur', params: '{"radius":4}' },
+  { id: 'average', title: '平均', command: 'filter.blur.average', params: '{}' },
+  { id: 'blur', title: '模糊', command: 'filter.blur.blur', params: '{}' },
+  { id: 'blurMore', title: '进一步模糊', command: 'filter.blur.blurMore', params: '{}' },
+  { id: 'boxBlur', title: '方框模糊', command: 'filter.blur.boxBlur', params: '{"radius":4}' },
+  { id: 'motionBlur', title: '动感模糊', command: 'filter.blur.motionBlur', params: '{"angle":0,"distance":10}' },
+  { id: 'radialBlur', title: '径向模糊', command: 'filter.blur.radialBlur', params: '{"amount":10,"method":"spin","quality":"good","centerX":0.5,"centerY":0.5}' },
+  { id: 'surfaceBlur', title: '表面模糊', command: 'filter.blur.surfaceBlur', params: '{"radius":5,"threshold":15}' },
+  { id: 'sharpen', title: '锐化', command: 'filter.sharpen.sharpen', params: '{}' },
+  { id: 'sharpenMore', title: '进一步锐化', command: 'filter.sharpen.sharpenMore', params: '{}' },
+  { id: 'sharpenEdges', title: '锐化边缘', command: 'filter.sharpen.sharpenEdges', params: '{}' },
+  { id: 'unsharpMask', title: 'USM 锐化', command: 'filter.sharpen.unsharpMask', params: '{"amount":50,"radius":1,"threshold":0}' },
+  { id: 'smartSharpen', title: '智能锐化', command: 'filter.sharpen.smartSharpen', params: '{"amount":100,"radius":1,"reduceNoise":10}' },
+  { id: 'despeckle', title: '去斑点', command: 'filter.noise.despeckle', params: '{}' },
+  { id: 'addNoise', title: '添加杂色', command: 'filter.noise.addNoise', params: '{"amount":12.5,"distribution":"uniform","monochromatic":false,"seed":0}' },
+  { id: 'median', title: '中间值', command: 'filter.noise.median', params: '{"radius":2}' },
+  { id: 'dustAndScratches', title: '蒙尘与划痕', command: 'filter.noise.dustAndScratches', params: '{"radius":2,"threshold":10}' },
+  { id: 'mosaic', title: '马赛克', command: 'filter.pixelate.mosaic', params: '{"cellSize":12}' },
+  { id: 'emboss', title: '浮雕', command: 'filter.stylize.emboss', params: '{"angle":135,"height":3,"amount":100}' },
+  { id: 'findEdges', title: '查找边缘', command: 'filter.stylize.findEdges', params: '{}' },
+  { id: 'solarize', title: '曝光过度', command: 'filter.stylize.solarize', params: '{}' },
+  { id: 'twirl', title: '旋转扭曲', command: 'filter.distort.twirl', params: '{"angle":40}' },
+  { id: 'pinch', title: '挤压', command: 'filter.distort.pinch', params: '{"amount":50}' },
+  { id: 'spherize', title: '球面化', command: 'filter.distort.spherize', params: '{"amount":50,"mode":"normal"}' },
+  { id: 'wave', title: '波浪', command: 'filter.distort.wave', params: '{"generators":3,"wavelengthMin":10,"wavelengthMax":80,"amplitudeMin":5,"amplitudeMax":20,"type":"sine","undefinedAreas":"wrap"}' },
+  { id: 'ripple', title: '波纹', command: 'filter.distort.ripple', params: '{"amount":50,"size":"medium"}' },
+  { id: 'polarCoordinates', title: '极坐标', command: 'filter.distort.polarCoordinates', params: '{"mode":"rectangularToPolar"}' },
+  { id: 'highPass', title: '高反差保留', command: 'filter.other.highPass', params: '{"radius":10}' },
+  { id: 'minimum', title: '最小值', command: 'filter.other.minimum', params: '{"radius":2,"preserve":"squareness"}' },
+  { id: 'maximum', title: '最大值', command: 'filter.other.maximum', params: '{"radius":2,"preserve":"squareness"}' },
+  { id: 'offset', title: '位移', command: 'filter.other.offset', params: '{"horizontal":4,"vertical":4,"undefinedAreas":"wrap"}' },
+]
 
 interface GalleryNode {
   id: number;
@@ -115,6 +227,11 @@ struct GalleryElement {
 
   private makeClipShape(path: string | undefined): PathShape | undefined {
     return path ? new PathShape({ commands: path }) : undefined;
+  }
+
+  private nativeSurfaceColor(revision: number): string {
+    const palette: string[] = ['#ff1a73e8', '#ff34a853', '#fffbbc05', '#ffea4335'];
+    return palette[Math.floor(revision) % palette.length];
   }
 
   private resolvedBackground(): string {
@@ -581,6 +698,14 @@ struct GalleryElement {
       this.renderSemanticButton()
     } else if (this.model.snapshot.kind === 'divider') {
       Divider().color(this.isIOS() ? '#1e3c3c43' : '#14000000').strokeWidth(0.5)
+    } else if (this.model.snapshot.kind === 'nativeSurface') {
+      // The SwiftUI tree positions this node; revision (stepValue) is the paint
+      // command. A real XComponent + native_drawing fills real pixels, proving
+      // the SwiftUI -> ArkTS -> native canvas chain end to end.
+      CanvasSlice({
+        token: this.model.snapshot.intValue ?? 0,
+        revision: this.model.snapshot.stepValue ?? 0
+      })
     } else if (this.model.snapshot.kind === 'checkbox') {
       Toggle({ type: ToggleType.Checkbox, isOn: this.model.snapshot.boolValue ?? false })
         .selectedColor(this.color(this.model.snapshot.tint, this.isIOS() ? '#ff007aff' : '#ff007dff'))
@@ -734,6 +859,27 @@ struct GalleryElement {
       })
       .onFocus(() => this.action(8))
       .onBlur(() => this.action(9))
+    } else if (this.model.snapshot.kind === 'dragArea') {
+      // Pointer region: crop/marquee/move need drag phases, not a tap. Points go
+      // up in root space ("phase|x|y") so the same DragGesture code sees the
+      // same coordinates it would see on Android.
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.content()
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(HitTestMode.Transparent)
+      .onTouch((event: TouchEvent) => {
+        if (event.touches.length === 0) return;
+        const touch = event.touches[0];
+        const pointX = this.model.snapshot.x + touch.x;
+        const pointY = this.model.snapshot.y + touch.y;
+        const phase = event.type === TouchType.Down ? 2
+          : (event.type === TouchType.Up || event.type === TouchType.Cancel) ? 3 : 1;
+        hilog.info(0x0000, 'SwiftRuntimeProbe', 'dragArea id=%{public}d phase=%{public}d x=%{public}f y=%{public}f',
+          this.model.snapshot.id, phase, pointX, pointY);
+        swiftProbe.galleryEvent(this.model.snapshot.id, 19, `${phase}|${pointX}|${pointY}`);
+      })
     } else {
       this.content()
     }
@@ -873,18 +1019,205 @@ struct NavStackHost {
 @Component
 struct Gallery {
   @State private tree: GalleryModel | undefined = undefined;
+  @State private importMessage: string = '';
   @Provide('uiStyle') uiStyle: string = 'ios';
   private mounted: boolean = false;
+  private imageImported: boolean = false;
+  private filterApplied: boolean = false;
+  private layerSmart: boolean = false;
+  private appliedFilterId: string = '';
+  private filterStatus: string = '请选择图片';
+
+  aboutToAppear(): void {
+    // SwiftUI asks for a photo/file through a C ABI; ArkTS owns the picker.
+    swiftProbe.setOpenPhotoHandler(() => { this.openPhotoFromHost(); });
+    swiftProbe.setOpenFileHandler(() => { this.openFileFromHost(); });
+    swiftProbe.setHistoryHandlers(
+      () => { this.refreshHistoryFromEngine(); },
+      (index: number) => { this.jumpHistoryFromEngine(index); });
+    swiftProbe.setFilterHandlers(
+      () => { this.pushFiltersToHost(); },
+      (id: string) => { this.applyFilterFromHost(id); });
+  }
 
   aboutToDisappear(): void {
+    swiftProbe.setOpenPhotoHandler(null);
+    swiftProbe.setOpenFileHandler(null);
+    swiftProbe.setHistoryHandlers(null, null);
+    swiftProbe.setFilterHandlers(null, null);
     if (this.mounted) swiftProbe.unmountGallery();
     this.mounted = false;
   }
 
+  private openPhotoFromHost(): void {
+    void this.pickAndImportPhoto();
+  }
+
+  private openFileFromHost(): void {
+    void this.pickAndImportFile();
+  }
+
+  private async pickAndImportPhoto(): Promise<void> {
+    try {
+      const options = new photoAccessHelper.PhotoSelectOptions();
+      options.MIMEType = photoAccessHelper.PhotoViewMIMETypes.IMAGE_TYPE;
+      options.maxSelectNumber = 1;
+      const selection = await new photoAccessHelper.PhotoViewPicker().select(options);
+      const uri = selection.photoUris[0];
+      if (uri) await this.importUri(uri);
+    } catch (_) {
+      this.importMessage = 'Picker failed';
+    }
+  }
+
+  private async pickAndImportFile(): Promise<void> {
+    try {
+      const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+      const options = new picker.DocumentSelectOptions();
+      options.maxSelectNumber = 1;
+      const uris = await new picker.DocumentViewPicker(context).select(options);
+      const uri = uris[0];
+      if (uri) await this.importUri(uri);
+    } catch (_) {
+      this.importMessage = 'Picker failed';
+    }
+  }
+
+  private async importUri(uri: string): Promise<void> {
+    const file = await fileIo.open(uri, fileIo.OpenMode.READ_ONLY);
+    try {
+      const rc = swiftProbe.engineImportFd(file.fd);
+      this.importMessage = rc === 0 ? 'Imported' : 'Import rc=' + String(rc);
+      hilog.info(0x0000, 'SwiftRuntimeProbe', 'engineImportFd fd=%{public}d rc=%{public}d', file.fd, rc);
+      if (rc === 0) {
+        this.imageImported = true;
+        this.filterApplied = false;
+        this.layerSmart = false;
+        this.appliedFilterId = '';
+        this.filterStatus = '图片已导入，请选择滤镜';
+        this.pushFiltersToHost();
+        this.refreshHistoryFromEngine();
+      }
+    } finally {
+      fileIo.closeSync(file);
+    }
+  }
+
+  private refreshHistoryFromEngine(): void {
+    try {
+      const reply = JSON.parse(swiftProbe.engineHistory()) as HistoryReply;
+      if (reply.ok && reply.result) {
+        const labels = reply.result.labels;
+        const current = reply.result.current;
+        const lines = labels.map((label: string, index: number): string =>
+          (index === current ? '✓ ' : '  ') + String(index + 1) + ' ' + label);
+        swiftProbe.swiftUpdateHistory(lines.length > 0 ? lines.join('\n') : '历史为空');
+      } else {
+        swiftProbe.swiftUpdateHistory('历史不可用');
+      }
+    } catch (_) {
+      swiftProbe.swiftUpdateHistory('历史读取失败');
+    }
+  }
+
+  private jumpHistoryFromEngine(index: number): void {
+    const params = '{"state":' + String(index) + '}';
+    swiftProbe.engineExecute('history.selectState', params);
+    swiftProbe.enginePresent();
+    this.refreshHistoryFromEngine();
+  }
+
+  private pushFiltersToHost(): void {
+    const lines: string[] = ['status|' + this.filterStatus];
+    if (this.appliedFilterId.length > 0) lines.push('selected|' + this.appliedFilterId);
+    for (const item of FILTER_ITEMS) {
+      lines.push('filter|' + item.id + '|' + item.title);
+    }
+    swiftProbe.swiftUpdateFilters(lines.join('\n'));
+  }
+
+  private replyOk(reply: string): boolean {
+    try {
+      return (JSON.parse(reply) as HistoryReply).ok === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  private applyFilterFromHost(id: string): void {
+    let spec: FilterSpec | undefined = undefined;
+    for (const item of FILTER_ITEMS) {
+      if (item.id === id) {
+        spec = item;
+        break;
+      }
+    }
+    if (!spec) {
+      this.filterStatus = '滤镜不存在';
+      this.pushFiltersToHost();
+      return;
+    }
+    if (!this.imageImported) {
+      this.filterStatus = '请先打开图片';
+      this.pushFiltersToHost();
+      return;
+    }
+    // Same contract as DesktopToolPanel.chooseFilter: replace on filter change
+    // or parameterless re-entry, otherwise update params in place. Deleting a
+    // filter keeps the layer smart, so only convert once per imported image.
+    const wasSmart = this.layerSmart;
+    const replace = wasSmart && (this.appliedFilterId !== id || spec.params === '{}');
+    if (replace) {
+      const deleted = swiftProbe.engineExecute('layer.smartFilter.delete', '{"index":0}');
+      if (!this.replyOk(deleted)) {
+        this.filterStatus = '替换滤镜失败';
+        this.pushFiltersToHost();
+        return;
+      }
+      this.filterApplied = false;
+    }
+    if (!wasSmart) {
+      const converted = swiftProbe.engineExecute('filter.convertForSmartFilters', '{}');
+      if (!this.replyOk(converted)) {
+        this.filterStatus = '转换智能对象失败';
+        this.pushFiltersToHost();
+        return;
+      }
+      this.layerSmart = true;
+    }
+    const useSetParams = wasSmart && !replace && this.appliedFilterId === id && spec.params !== '{}';
+    const command = useSetParams ? 'layer.smartFilter.setParams' : spec.command;
+    const payload = useSetParams
+      ? '{"index":0,"params":' + spec.params + ',"coalesce":"crossswift-filter"}'
+      : spec.params;
+    const reply = swiftProbe.engineExecute(command, payload);
+    if (!this.replyOk(reply)) {
+      this.filterStatus = spec.title + ' 应用失败';
+      this.pushFiltersToHost();
+      return;
+    }
+    this.filterApplied = true;
+    this.layerSmart = true;
+    this.appliedFilterId = id;
+    this.filterStatus = spec.title + ' · 可再编辑';
+    swiftProbe.enginePresent();
+    this.refreshHistoryFromEngine();
+    this.pushFiltersToHost();
+  }
+
   build() {
-    Stack({ alignContent: Alignment.TopStart }) {
+    Stack({ alignContent: Alignment.TopEnd }) {
       if (this.tree) {
         GalleryElement({ model: this.tree })
+      }
+      if (this.importMessage.length > 0) {
+        Text(this.importMessage)
+          .fontSize(12)
+          .fontColor('#ffffffff')
+          .backgroundColor('#cc1a73e8')
+          .padding({ left: 10, right: 10, top: 4, bottom: 4 })
+          .margin({ right: 8, top: 8 })
+          .hitTestBehavior(HitTestMode.None)
       }
     }
     .width('100%')

@@ -15,6 +15,10 @@ napi_value ResizeGallery(napi_env env, napi_callback_info info);
 napi_value GalleryEvent(napi_env env, napi_callback_info info);
 napi_value UnmountGallery(napi_env env, napi_callback_info info);
 
+// Defined in canvas_slice.cpp: registers canvasPaint/canvasReady and binds the
+// XComponent surface callback so a SwiftUI-owned nativeSurface can be painted.
+void RegisterCanvasSliceApi(napi_env env, napi_value exports);
+
 static napi_value Number(napi_env env, std::int32_t value) {
   napi_value result;
   if (napi_create_int32(env, value, &result) != napi_ok) {
@@ -124,6 +128,7 @@ static napi_value Init(napi_env env, napi_value exports) {
       {"unmountGallery", nullptr, UnmountGallery, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   if (napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties) != napi_ok) return nullptr;
+  RegisterCanvasSliceApi(env, exports);
   return exports;
 }
 
