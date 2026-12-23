@@ -2353,12 +2353,29 @@ extension EnvironmentValues {
   }
 }
 
+public struct TextContentType: RawRepresentable, Equatable, Hashable, Sendable {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+  public static let username = TextContentType(rawValue: "username")
+  public static let password = TextContentType(rawValue: "password")
+  public static let newPassword = TextContentType(rawValue: "newPassword")
+  public static let oneTimeCode = TextContentType(rawValue: "oneTimeCode")
+  public static let emailAddress = TextContentType(rawValue: "emailAddress")
+  public static let name = TextContentType(rawValue: "name")
+  public static let telephoneNumber = TextContentType(rawValue: "telephoneNumber")
+  public static let URL = TextContentType(rawValue: "URL")
+}
+
 extension View {
   public func labelsHidden() -> some View {
     environment(\.labelsHidden, true)
   }
 
   public func dynamicTypeSize(_ size: DynamicTypeSize) -> some View {
+    environment(\.dynamicTypeSize, size)
+  }
+
+  public func textContentType(_ textContentType: TextContentType?) -> some View {
     self
   }
 }
