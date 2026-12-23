@@ -367,7 +367,7 @@ extension View {
     self
   }
   public func textCase(_ textCase: Text.Case?) -> some View {
-    self
+    environment(\.textCase, textCase)
   }
   public func selectionDisabled(_ isDisabled: Bool = true) -> some View {
     self

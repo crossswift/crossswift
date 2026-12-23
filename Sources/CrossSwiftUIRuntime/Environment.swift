@@ -97,6 +97,30 @@ public struct EnvironmentValues {
   public var font: Font? = nil
   public var fontResolutionContext: Font.Context { Font.Context() }
   public var accessibilityReduceMotion = false
+  public var accessibilityReduceTransparency: Bool {
+    get { self[AccessibilityReduceTransparencyKey.self] }
+    set { self[AccessibilityReduceTransparencyKey.self] = newValue }
+  }
+  public var accessibilityDifferentiateWithoutColor: Bool {
+    get { self[AccessibilityDifferentiateWithoutColorKey.self] }
+    set { self[AccessibilityDifferentiateWithoutColorKey.self] = newValue }
+  }
+  public var colorSchemeContrast: ColorSchemeContrast {
+    get { self[ColorSchemeContrastKey.self] }
+    set { self[ColorSchemeContrastKey.self] = newValue }
+  }
+  public var dynamicTypeSize: DynamicTypeSize {
+    get { self[DynamicTypeSizeKey.self] }
+    set { self[DynamicTypeSizeKey.self] = newValue }
+  }
+  public var legibilityWeight: LegibilityWeight? {
+    get { self[LegibilityWeightKey.self] }
+    set { self[LegibilityWeightKey.self] = newValue }
+  }
+  public var textCase: Text.Case? {
+    get { self[TextCaseKey.self] }
+    set { self[TextCaseKey.self] = newValue }
+  }
   public var safeAreaInsets: EdgeInsets = .zero
 
   /// Internal plumbing from `List(selection:)` to `ForEach` virtual rows; tracked
@@ -316,4 +340,38 @@ private enum LocaleKey: EnvironmentKey {
 
 private enum OpenURLKey: EnvironmentKey {
   static let defaultValue = OpenURLAction { _ in .systemAction }
+}
+
+public enum ColorSchemeContrast: Hashable, Sendable {
+  case standard
+  case increased
+}
+
+public enum LegibilityWeight: Hashable, Sendable {
+  case regular
+  case bold
+}
+
+private enum AccessibilityReduceTransparencyKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+private enum AccessibilityDifferentiateWithoutColorKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+private enum ColorSchemeContrastKey: EnvironmentKey {
+  static let defaultValue = ColorSchemeContrast.standard
+}
+
+private enum DynamicTypeSizeKey: EnvironmentKey {
+  static let defaultValue = DynamicTypeSize.large
+}
+
+private enum LegibilityWeightKey: EnvironmentKey {
+  static let defaultValue: LegibilityWeight? = nil
+}
+
+private enum TextCaseKey: EnvironmentKey {
+  static let defaultValue: Text.Case? = nil
 }
