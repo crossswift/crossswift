@@ -642,16 +642,6 @@ public struct Image: View, _PrimitiveView {
     self.frameKey = key
   }
 
-  /// An image backed by encoded bytes (JPEG, PNG, HEIF). Hosts decode it in
-  /// memory; `key` names the stream so consecutive frames of the same stream
-  /// replace each other instead of accumulating in the store.
-  nonisolated public init(data: Data, key: String = "image") {
-    self.name = ""
-    self.bundle = nil
-    self.frameData = data
-    self.frameKey = key
-  }
-
   nonisolated public init(systemName: String) {
     self.name = systemName
     self.bundle = nil

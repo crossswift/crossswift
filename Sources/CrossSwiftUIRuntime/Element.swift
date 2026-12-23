@@ -1226,23 +1226,24 @@ struct PreviousChildren {
 }
 
 extension Element {
-  /// True when this element paints nothing but glyphs, so a backend may stand in
-  /// for it with a native text-only control (a push button showing a title).
-  ///
-  /// A kind that draws on its own answers false even when it has no children,
-  /// because "no children" says nothing about what the element itself paints. A
-  /// label of `ZStack { RoundedRectangle(cornerRadius: 10).fill(tint); Text("滤镜") }`
-  /// draws a filled card, and a label of `HStack { Image(systemName: "crop"); Text("裁剪") }`
-  /// draws an icon. Both were reported as text-only, so the card and the icon
-  /// were dropped and only the word survived.
   var hasOnlyTextContent: Bool {
+    if kind == .image || kind == .path || kind == .textField || kind == .hostedView {
+      return false
+    }
+    return children.allSatisfy(\.hasOnlyTextContent)
+  }
+
+  /// Strict text-only check for the native default-button shortcut on mobile
+  /// hosts: a label that paints a card, icon or gradient must stay a styled
+  /// button instead of collapsing to a native title.
+  var hasOnlyTextContentForNativeButton: Bool {
     switch kind {
-    case .text, .empty, .fragment, .container, .padding, .frame, .layer,
-      .zStack, .grid, .scroll, .geometry, .customLayout, .virtualList, .spacer:
-      return children.allSatisfy(\.hasOnlyTextContent)
     case .image, .path, .shape, .gradient, .textField, .hostedView,
       .presentation, .button, .styledButton:
       return false
+    case .text, .empty, .fragment, .container, .padding, .frame, .layer,
+      .zStack, .grid, .scroll, .geometry, .customLayout, .virtualList, .spacer:
+      return children.allSatisfy(\.hasOnlyTextContentForNativeButton)
     }
   }
 
@@ -1825,7 +1826,11 @@ func resolveEnvironment(
   if !inheritedVisible && element.props.visible { element.props.visible = false }
   // A container's `.allowsHitTesting(false)` disables the whole subtree, not
   // just the container node; native hosts emit clickable areas per element.
+  #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+  // A container's `.allowsHitTesting(false)` disables the whole subtree on
+  // native mobile hosts, which emit clickable areas per element.
   element.props.hitTesting = element.props.hitTesting && inheritedHitTesting
+  #endif
   if inheritedOpacity != 1 { element.props.opacity *= inheritedOpacity }
   if inheritedBlurRadius > element.props.blurRadius { element.props.blurRadius = inheritedBlurRadius }
   if element.props.lineLimit == nil, let inheritedLineLimit {
@@ -1912,8 +1917,7 @@ func resolveEnvironment(
   for index in element.children.indices {
     // Only earlier indices have been changed. Read the old child from
     // the working array to avoid scanning a second copy of the mounted tree.
-    if reuseBuffer, element.props.hitTesting,
-       Element.canReuseText(source, inputs: inputs, mounted: element.children, at: index) {
+    if reuseBuffer, Element.canReuseText(source, inputs: inputs, mounted: element.children, at: index) {
       if !element.children[index].reusesLayout { element.children[index].reusesLayout = true }
     } else {
       if reuseBuffer { element.children[index] = source[index] }

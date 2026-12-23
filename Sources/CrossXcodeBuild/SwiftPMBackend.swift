@@ -2497,9 +2497,10 @@ public final class SwiftPMBackend {
           // loaded alone (without an FFI dependency that pulls libandroid in)
           // otherwise fails dlopen with "cannot locate symbol".
           var flags: [String] = []
-          let environment = ProcessInfo.processInfo.environment
-          if let ndkPath = environment["ANDROID_NDK_HOME"] ?? environment["ANDROID_NDK_ROOT"] {
-            let api = environment["ANDROID_API_LEVEL"] ?? "23"
+          let ndkPath = ProcessRunner.environmentValue("ANDROID_NDK_HOME")
+            ?? ProcessRunner.environmentValue("ANDROID_NDK_ROOT")
+          if let ndkPath, !ndkPath.isEmpty {
+            let api = ProcessRunner.environmentValue("ANDROID_API_LEVEL") ?? "23"
             let prebuilt = URL(fileURLWithPath: ndkPath)
               .appendingPathComponent("toolchains/llvm/prebuilt")
             let hosts = (try? FileManager.default.contentsOfDirectory(

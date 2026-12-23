@@ -970,12 +970,9 @@ public struct LayoutEngine {
         }
         #endif
         if p.multiline {
-          // A multiline field starts at one line and grows with its text up to
-          // `.lineLimit`; only a field without a limit keeps the three-line
-          // text-area floor.
           let singleLineH = max(18.0, Double((p.font ?? .body).size) * 1.35)
-          let maxLines = Double(max(1, p.lineLimit ?? 3))
-          let naturalH = min(max(singleLineH, size.height + 8), singleLineH * maxLines + 8)
+          let minMultilineH = singleLineH * 3 + 8
+          let naturalH = max(minMultilineH, size.height)
           if let offeredH = offer.height, offeredH.isFinite {
             size.height = max(0, Double(offeredH))
           } else if p.plainTextField {

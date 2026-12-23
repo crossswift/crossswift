@@ -395,7 +395,7 @@ extension Button: _PrimitiveView {
       if Label.self == Text.self, !title.isEmpty { return nativeButton(title) }
       let renderedLabel = _render(label, path: path.appending(index: 0))
       let resolvedTitle = title.isEmpty ? renderedLabel.joinedText : title
-      if renderedLabel.hasOnlyTextContent && !resolvedTitle.isEmpty {
+      if renderedLabel.hasOnlyTextContentForNativeButton && !resolvedTitle.isEmpty {
         return nativeButton(resolvedTitle)
       }
     }
