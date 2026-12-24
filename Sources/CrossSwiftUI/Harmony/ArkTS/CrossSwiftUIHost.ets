@@ -27,6 +27,7 @@ interface GalleryNode {
   secure?: boolean;
   multiline?: boolean;
   plainTextField?: boolean;
+  dark?: boolean;
   image: string;
   imageTemplate?: boolean;
   fontSize: number;
@@ -100,6 +101,7 @@ interface RawGalleryNode {
   secure?: boolean;
   multiline?: boolean;
   plainTextField?: boolean;
+  dark?: boolean;
   image?: string;
   imageTemplate?: boolean;
   fontSize?: number;
@@ -195,6 +197,7 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     secure: raw.secure ?? false,
     multiline: raw.multiline ?? false,
     plainTextField: raw.plainTextField,
+    dark: raw.dark,
     image: raw.image ?? '',
     imageTemplate: raw.imageTemplate,
     fontSize: raw.fontSize ?? 14,
@@ -618,6 +621,16 @@ struct GalleryElement {
     }
   }
 
+  private isNodeDark(): boolean {
+    return this.model.snapshot.dark ?? this.isDark;
+  }
+
+  private resolveButtonHorizontalPadding(): number {
+    const style = this.model.snapshot.styleName ?? 'bordered';
+    if (style === 'borderless' || style === 'link' || style === 'plain') return 0;
+    return 6;
+  }
+
   @Builder
   private renderSlider() {
     if (this.isIOS()) {
@@ -627,7 +640,7 @@ struct GalleryElement {
           .width('100%')
           .height(6)
           .borderRadius(3)
-          .backgroundColor('#22787880')
+          .backgroundColor(this.isNodeDark() ? '#40ffffff' : '#22787880')
         Row()
           .width(`${Math.max(0, Math.min(100, (((this.model.snapshot.doubleValue ?? 0) - (this.model.snapshot.minValue ?? 0)) / Math.max(0.0001, (this.model.snapshot.maxValue ?? 1) - (this.model.snapshot.minValue ?? 0))) * 100))}%`)
           .height(6)
@@ -672,6 +685,7 @@ struct GalleryElement {
         step: (this.model.snapshot.stepValue ?? 0) > 0 ? this.model.snapshot.stepValue : 0.01
       })
         .selectedColor(this.color(this.model.snapshot.tint, '#ff007dff'))
+        .trackColor(this.isNodeDark() ? '#47ffffff' : '#1f000000')
         .enabled(this.model.snapshot.enabled)
         .width('100%')
         .onChange((value: number, mode: SliderChangeMode) => {
@@ -780,12 +794,21 @@ struct GalleryElement {
 
   @Builder
   private renderSemanticButton() {
-    Button(this.model.snapshot.title ?? this.model.snapshot.text, { type: ButtonType.Capsule })
+    Button({ type: ButtonType.Capsule }) {
+      Text(this.model.snapshot.title ?? this.model.snapshot.text)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.resolveButtonFg())
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({
+          left: this.resolveButtonHorizontalPadding(),
+          right: this.resolveButtonHorizontalPadding(),
+        })
+    }
       .width('100%')
       .height('100%')
-      .fontSize(14)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(this.resolveButtonFg())
+      .padding(0)
       .backgroundColor(this.resolveButtonBg())
       .enabled(this.model.snapshot.enabled)
       .opacity(this.model.snapshot.enabled ? 1 : 0.45)
@@ -1065,19 +1088,19 @@ struct GalleryElement {
       if (this.model.snapshot.multiline) {
         TextArea({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
-            : (this.isDesktop ? (this.isDark ? '#14ffffff' : '#ffffffff') : (this.isIOS() ? '#14767680' : '#0d000000')))
+            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : (this.isIOS() ? '#14767680' : '#0d000000'))))
           .padding(this.model.snapshot.plainTextField ? 0
             : (this.isDesktop ? { left: 8, right: 8, top: 6, bottom: 6 } : { left: 12, right: 12, top: 8, bottom: 8 }))
           .borderRadius(this.model.snapshot.plainTextField ? 0 : (this.isDesktop ? 6 : (this.isIOS() ? 14 : 12)))
           .border(this.isDesktop && !this.model.snapshot.plainTextField
-            ? { width: 1, color: this.isDark ? '#26ffffff' : '#24000000', radius: 6 }
+            ? { width: 1, color: this.isNodeDark() ? '#26ffffff' : '#24000000', radius: 6 }
             : { width: 0, color: '#00000000' })
           .fontSize(this.model.snapshot.fontSize + 'vp')
           .fontWeight(this.model.snapshot.fontWeight)
-          .fontColor(this.color(this.model.snapshot.foreground, this.isDark ? '#ffffffff' : '#ff000000'))
+          .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#ffffffff' : '#ff000000'))
           .placeholderFont({ size: this.model.snapshot.fontSize + 'vp', weight: this.model.snapshot.fontWeight })
-          .placeholderColor(this.isDark ? '#66ffffff' : '#66000000')
-          .caretColor(this.isDark ? '#ff409cff' : '#ff007aff')
+          .placeholderColor(this.isNodeDark() ? '#ff9a9aa0' : '#ff6c6c72')
+          .caretColor(this.isNodeDark() ? '#ff409cff' : '#ff007aff')
           .hoverEffect(this.model.snapshot.plainTextField ? HoverEffect.None : HoverEffect.Auto)
           .width('100%')
           .height('100%')
@@ -1090,19 +1113,19 @@ struct GalleryElement {
         TextInput({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
           .type(this.model.snapshot.secure ? InputType.Password : InputType.Normal)
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
-            : (this.isDesktop ? (this.isDark ? '#14ffffff' : '#ffffffff') : (this.isIOS() ? '#14767680' : '#0d000000')))
+            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : (this.isIOS() ? '#14767680' : '#0d000000'))))
           .padding(this.model.snapshot.plainTextField ? 0
-            : (this.isDesktop ? { left: 8, right: 8 } : { left: 12, right: 12 }))
+            : (this.isDesktop ? { left: 8, right: 8, top: 0, bottom: 0 } : { left: 12, right: 12, top: 0, bottom: 0 }))
           .borderRadius(this.model.snapshot.plainTextField ? 0 : (this.isDesktop ? 6 : (this.isIOS() ? 14 : 12)))
           .border(this.isDesktop && !this.model.snapshot.plainTextField
-            ? { width: 1, color: this.isDark ? '#26ffffff' : '#24000000', radius: 6 }
+            ? { width: 1, color: this.isNodeDark() ? '#26ffffff' : '#24000000', radius: 6 }
             : { width: 0, color: '#00000000' })
           .fontSize(this.model.snapshot.fontSize + 'vp')
           .fontWeight(this.model.snapshot.fontWeight)
-          .fontColor(this.color(this.model.snapshot.foreground, this.isDark ? '#ffffffff' : '#ff000000'))
+          .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#ffffffff' : '#ff000000'))
           .placeholderFont({ size: this.model.snapshot.fontSize + 'vp', weight: this.model.snapshot.fontWeight })
-          .placeholderColor(this.isDark ? '#66ffffff' : '#66000000')
-          .caretColor(this.isDark ? '#ff409cff' : '#ff007aff')
+          .placeholderColor(this.isNodeDark() ? '#ff9a9aa0' : '#ff6c6c72')
+          .caretColor(this.isNodeDark() ? '#ff409cff' : '#ff007aff')
           .hoverEffect(this.model.snapshot.plainTextField ? HoverEffect.None : HoverEffect.Auto)
           .width('100%')
           .height('100%')

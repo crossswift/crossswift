@@ -260,6 +260,9 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
     var descriptor = semantic
     descriptor.usesComposedContent = EnvironmentValues.current.drawsDesktopControls
     element.props.semanticControl = descriptor
+    if element.props.colorSchemeOverride == nil {
+      element.props.colorSchemeOverride = EnvironmentValues.current.colorScheme
+    }
     if descriptor.usesComposedContent {
       if element.props.accessibilityLabel.isEmpty {
         element.props.accessibilityLabel = descriptor.title

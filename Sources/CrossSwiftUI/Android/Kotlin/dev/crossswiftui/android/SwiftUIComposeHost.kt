@@ -1084,6 +1084,7 @@ class SwiftUIComposeHost(
             "slider" -> {
                 RenderDualStyleSlider(
                     uiStyle = currentUIStyle,
+                    dark = control.dark ?: LocalCrossSwiftDark.current,
                     value = control.doubleValue,
                     minValue = control.minValue,
                     maxValue = control.maxValue,

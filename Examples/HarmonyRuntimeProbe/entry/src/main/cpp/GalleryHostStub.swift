@@ -318,6 +318,7 @@ private struct ComponentGateView: View {
           .font(.system(size: 12))
           .foregroundColor(.white)
         Button("层上按钮") { overlayTaps += 1 }
+          .foregroundColor(.white)
       }
       .padding(10)
       .background(RoundedRectangle(cornerRadius: 10).fill(gateScrim))

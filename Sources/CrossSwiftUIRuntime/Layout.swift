@@ -951,6 +951,8 @@ public struct LayoutEngine {
             size.height = max(0, Double(offeredH))
           } else if p.fillHeight {
             size.height = max(size.height, Double(offeredH))
+          } else if offeredH > 0 {
+            size.height = min(size.height, Double(offeredH))
           }
         }
       } else {
@@ -980,6 +982,8 @@ public struct LayoutEngine {
           } else {
             size.height = naturalH
           }
+        } else if let offeredH = offer.height, offeredH.isFinite, offeredH > 0, !p.fillHeight {
+          size.height = min(size.height, Double(offeredH))
         }
       }
     case .image:

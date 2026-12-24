@@ -102,6 +102,7 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -280,6 +281,7 @@ internal fun RenderDualStyleSwitch(
 @Composable
 internal fun RenderDualStyleSlider(
     uiStyle: AndroidUIStyle,
+    dark: Boolean = LocalCrossSwiftDark.current,
     value: Double,
     minValue: Double,
     maxValue: Double,
@@ -295,11 +297,10 @@ internal fun RenderDualStyleSlider(
         // (`.allowsHitTesting(false)`) were still swallowing taps on controls
         // beneath them. Render the disabled track without any gestures.
         val fraction = ((value - minValue) / span).coerceIn(0.0, 1.0).toFloat()
-        val dark = LocalCrossSwiftDark.current
         val trackColor = if (uiStyle == AndroidUIStyle.IOS) {
             if (dark) Color(0x40FFFFFF) else Color(0x22787880)
         } else {
-            MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f)
+            (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.24f else 0.16f)
         }
         val thumbColor = if (uiStyle == AndroidUIStyle.IOS) {
             Ios27Palette.DisabledGray.copy(alpha = 0.45f)
@@ -337,12 +338,14 @@ internal fun RenderDualStyleSlider(
             val stepCount = if (stepValue > 0.0) ((span / stepValue).roundToInt() - 1).coerceAtLeast(0) else 0
             val steps = if (stepCount <= 20) stepCount else 0
             val activeTint = tint ?: MaterialTheme.colorScheme.primary
+            val inactiveTrack = (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.28f else 0.16f)
+            val inactiveTick = (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.36f else 0.25f)
             val sliderColors = SliderDefaults.colors(
                 thumbColor = activeTint,
                 activeTrackColor = activeTint,
-                inactiveTrackColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.15f),
-                activeTickColor = MaterialTheme.colorScheme.surface,
-                inactiveTickColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.25f),
+                inactiveTrackColor = inactiveTrack,
+                activeTickColor = if (dark) Color.Black else Color.White,
+                inactiveTickColor = inactiveTick,
             )
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Slider(
@@ -384,7 +387,6 @@ internal fun RenderDualStyleSlider(
         }
 
         AndroidUIStyle.IOS -> {
-            val dark = LocalCrossSwiftDark.current
             val activeColor = if (enabled) (tint ?: Ios27Palette.SystemBlue) else Ios27Palette.DisabledGray.copy(alpha = 0.45f)
             val inactiveColor = if (dark) Color(0x40FFFFFF) else Color(0x22787880)
             var trackWidthPx by remember { mutableFloatStateOf(1f) }
@@ -975,15 +977,24 @@ private fun CrossSwiftTextInput(
     keyboardActions: KeyboardActions,
     modifier: Modifier,
 ) {
-    var value by remember { mutableStateOf(TextFieldValue(text)) }
+    var value by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    var lastDispatched by remember { mutableStateOf(text) }
     LaunchedEffect(text) {
-        if (value.text != text) value = TextFieldValue(text)
+        // Only apply genuine external mutations (e.g. Clear/Reset from Swift);
+        // ignore stale echoes of earlier keystrokes while newer input is local.
+        if (text != value.text && text != lastDispatched) {
+            value = TextFieldValue(text, TextRange(text.length))
+            lastDispatched = text
+        }
     }
     BasicTextField(
         value = value,
         onValueChange = { next ->
             value = next
-            onValueChange(next.text)
+            if (next.text != lastDispatched) {
+                lastDispatched = next.text
+                onValueChange(next.text)
+            }
         },
         enabled = enabled,
         singleLine = singleLine,

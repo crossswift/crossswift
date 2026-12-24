@@ -56,15 +56,19 @@ nativeapi_headers="$nativeapi/Sources/CNativeAPI/include"
 bash "$nativeapi/scripts/build-ohos.sh" "$sdk" "$inputs"
 observation="$sdk/usr/lib/swift_static/linux-static/libswiftObservation.a"
 if [[ -f "$observation" ]]; then cp "$observation" "$inputs/"; fi
-compile CrossSwiftUIRuntime CrossSwiftUIRuntime -package-name CrossSwiftUI ../../Sources/CrossSwiftUIRuntime/*.swift
-compile SwiftUI SwiftUI ../../Sources/Facades/SwiftUI/SwiftUI.swift
-compile FluentIcons FluentIcons "$dazzui/Windows/FluentIcons/FluentIcon.swift"
+runtime_sources=()
+while IFS= read -r -d '' source; do runtime_sources+=("$source"); done \
+  < <(find ../../Sources/CrossSwiftUIRuntime -name '*.swift' -print0 | sort -z)
+compile CrossSwiftUIRuntime CrossSwiftUIRuntime -package-name CrossSwiftUI "${runtime_sources[@]}"
 
 if [[ "$probe_only" == 1 ]]; then
   compile HarmonyRuntimeProbe Probe -package-name CrossSwiftUI -I "$nativeapi_headers" \
     entry/src/main/cpp/{Probe,HarmonyBackend,GalleryHostStub}.swift
 else
-  compile SwiftUI SwiftUI ../../Sources/SwiftUI/SwiftUI.swift
+  compile Combine Combine ../../Sources/AppleShims/Combine/*.swift
+  compile CrossSwiftUI CrossSwiftUI -package-name CrossSwiftUI -I "$nativeapi_headers" \
+    ../../Sources/CrossSwiftUI/Harmony/*.swift
+  compile SwiftUI SwiftUI ../../Sources/Facades/SwiftUI/SwiftUI.swift
   compile FluentIcons FluentIcons "$dazzui/Windows/FluentIcons/FluentIcon.swift"
 
   swift_sources() {

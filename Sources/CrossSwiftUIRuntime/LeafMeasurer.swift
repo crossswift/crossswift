@@ -728,7 +728,7 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
       var size = singleLineSize(sample, font: request.font, tracking: 0)
       size.width = request.maxWidth ?? max(80, size.width)
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-        size.height = max(size.height + 28, 56)
+        if !request.isPlain { size.height = max(size.height + 20, 40) }
       #else
         if singleLineTextMeasurer == nil {
           size.height = max(size.height, (request.isPlain ? 18 : 24) * scale)

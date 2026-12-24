@@ -568,6 +568,7 @@ public final class HarmonyBackend: RenderBackend {
     var secure: Bool
     var multiline: Bool
     var plainTextField: Bool?
+    var dark: Bool?
     var image: String
     var imageTemplate: Bool?
     var fontSize: Double
@@ -622,7 +623,7 @@ public final class HarmonyBackend: RenderBackend {
 
     private enum CodingKeys: String, CodingKey {
       case id, kind, x, y, width, height, text, label, placeholder
-      case secure, multiline, plainTextField, image, imageTemplate
+      case secure, multiline, plainTextField, dark, image, imageTemplate
       case fontSize, fontWeight, fontFamily, textAlignment, lineSpacing, tracking, underline, lineLimit
       case path, clipPath, rotation, scaleX, scaleY, dash
       case foreground, background, border, borderWidth, radius, opacity
@@ -650,6 +651,7 @@ public final class HarmonyBackend: RenderBackend {
       if secure { try c.encode(true, forKey: .secure) }
       if multiline { try c.encode(true, forKey: .multiline) }
       try c.encodeIfPresent(plainTextField, forKey: .plainTextField)
+      try c.encodeIfPresent(dark, forKey: .dark)
       if !image.isEmpty { try c.encode(image, forKey: .image) }
       try c.encodeIfPresent(imageTemplate, forKey: .imageTemplate)
       if fontSize != 14 { try c.encode(fontSize, forKey: .fontSize) }
@@ -890,6 +892,7 @@ public final class HarmonyBackend: RenderBackend {
       secure: props.secure,
       multiline: props.multiline,
       plainTextField: props.plainTextField ? true : nil,
+      dark: props.colorSchemeOverride.map { $0 == .dark },
       image: props.imagePath,
       imageTemplate: props.imageTemplate ? true : nil,
       fontSize: number(font.size), fontWeight: fontWeight(font), fontFamily: fontFamily(font),
