@@ -297,6 +297,10 @@ public enum HarmonyBuilder {
         case 10: renderer.performBoolInput(nodeID, value: payload == "1" || payload == "true")
         case 11:
           if let v = Double(payload) {
+            renderer.performDoubleInput(nodeID, value: v, ended: false)
+          }
+        case 20:
+          if let v = Double(payload) {
             renderer.performDoubleInput(nodeID, value: v, ended: true)
           }
         case 12:
@@ -321,6 +325,14 @@ public enum HarmonyBuilder {
             session.backend.resetDeltaBaseline()
             session.renderer?.setNeedsRender()
             session.renderer?.renderIfNeeded()
+          }
+        case 20:
+          // Pointer stream for a drag region: "phase|x|y" in root points.
+          let parts = payload.split(separator: "|")
+          if parts.count == 3, let phase = Int(parts[0]),
+            let px = Double(parts[1]), let py = Double(parts[2])
+          {
+            _ = renderer.input(id: nodeID, event: phase, point: CGPoint(x: px, y: py))
           }
         default: break
         }
@@ -473,6 +485,10 @@ public enum HarmonyBuilder {
       case 10: renderer.performBoolInput(nodeID, value: payload == "1" || payload == "true")
       case 11:
         if let v = Double(payload) {
+          renderer.performDoubleInput(nodeID, value: v, ended: false)
+        }
+      case 20:
+        if let v = Double(payload) {
           renderer.performDoubleInput(nodeID, value: v, ended: true)
         }
       case 12:
@@ -496,6 +512,14 @@ public enum HarmonyBuilder {
         _harmonyAppBackend?.resetDeltaBaseline()
         renderer.setNeedsRender()
         renderer.renderIfNeeded()
+      case 20:
+        // Pointer stream for a drag region: "phase|x|y" in root points.
+        let parts = payload.split(separator: "|")
+        if parts.count == 3, let phase = Int(parts[0]),
+          let px = Double(parts[1]), let py = Double(parts[2])
+        {
+          _ = renderer.input(id: nodeID, event: phase, point: CGPoint(x: px, y: py))
+        }
       default: break
       }
     }
@@ -785,6 +809,23 @@ public enum HarmonyBuilder {
         allowCache: true
       )
     } else {
+      let combineDir = crossSwiftRoot.appendingPathComponent("Sources/AppleShims/Combine")
+      let combineSources = collectSwiftFiles(in: combineDir)
+      var swiftUIDeps: [URL] = [runtimeModURL]
+      if !combineSources.isEmpty {
+        _ = try compileSwiftModule(
+          moduleName: "Combine",
+          outputStem: "Combine",
+          sources: combineSources,
+          extraFlags: ["-swift-version", "5"],
+          dependencyOutputs: [],
+          allowCache: true
+        )
+        let combineModURL = runtimeDir.appendingPathComponent("Combine.swiftmodule")
+        compiledModules.insert("Combine")
+        internalObjectNames.append("Combine.o")
+        swiftUIDeps.append(combineModURL)
+      }
       _ = try compileSwiftModule(
         moduleName: "CrossSwiftUI",
         outputStem: "CrossSwiftUI",
@@ -794,6 +835,7 @@ public enum HarmonyBuilder {
         allowCache: true
       )
       let crossSwiftUIModURL = runtimeDir.appendingPathComponent("CrossSwiftUI.swiftmodule")
+      swiftUIDeps.append(crossSwiftUIModURL)
       // 4. Compile SwiftUI facade
       let swiftUISrc = crossSwiftRoot.appendingPathComponent("Sources/Facades/SwiftUI/SwiftUI.swift")
       _ = try compileSwiftModule(
@@ -801,7 +843,7 @@ public enum HarmonyBuilder {
         outputStem: "SwiftUI",
         sources: [swiftUISrc],
         extraFlags: ["-swift-version", "5"],
-        dependencyOutputs: [runtimeModURL, crossSwiftUIModURL],
+        dependencyOutputs: swiftUIDeps,
         allowCache: true
       )
     }
@@ -1256,6 +1298,8 @@ public enum HarmonyBuilder {
       export const resizeApp: (width: number, height: number) => void;
       export const setColorScheme: (isDark: boolean) => void;
       export const appEvent: (id: number, event: number, text: string) => void;
+      export const imageBytes: (path: string) => ArrayBuffer | undefined;
+      export const imageBytesAsync: (path: string) => Promise<ArrayBuffer | undefined>;
       export const unmountApp: () => void;
       export const mountSurface: (surfaceId: number, onTree: (json: string) => void, width: number, height: number, scale: number) => void;
       export const resizeSurface: (surfaceId: number, width: number, height: number) => void;
@@ -1914,6 +1958,11 @@ public enum HarmonyBuilder {
     let initialUIStyle = (target.buildSettings["HARMONY_UI_STYLE"]
       ?? ProcessRunner.environmentValue("HARMONY_UI_STYLE")
       ?? defaultStyle).lowercased() == "harmony" ? "harmony" : "ios"
+    // A native surface hosts an XComponent whose library registers the surface
+    // with the app's engine. Empty keeps a plain, module-less surface.
+    let nativeSurfaceLibrary = target.buildSettings["HARMONY_SURFACE_LIBRARY"]
+      ?? ProcessRunner.environmentValue("HARMONY_SURFACE_LIBRARY")
+      ?? ""
 
     let hostTemplate = crossSwiftRoot.appendingPathComponent(
       "Sources/CrossSwiftUI/Harmony/ArkTS/CrossSwiftUIHost.ets"
@@ -1925,6 +1974,7 @@ public enum HarmonyBuilder {
     }
     let adapted = rawEts
       .replacingOccurrences(of: "{{NATIVE_LIB_NAME}}", with: nativeLibName)
+      .replacingOccurrences(of: "{{NATIVE_SURFACE_LIB_NAME}}", with: nativeSurfaceLibrary)
       .replacingOccurrences(of: "{{INITIAL_UI_STYLE}}", with: initialUIStyle)
       .replacingOccurrences(of: "{{IS_DESKTOP}}", with: isDesktopApp ? "true" : "false")
     try writeText(adapted, to: etsPagesDir.appendingPathComponent("Index.ets"))
@@ -2063,6 +2113,11 @@ public enum HarmonyBuilder {
     extern "C" void swift_resize_surface(std::int32_t surfaceId, double width, double height);
     extern "C" void swift_set_color_scheme(std::int32_t isDark);
     extern "C" void swift_app_event(std::intptr_t id, std::int32_t event, const char* text);
+    extern "C" std::int64_t crossswift_harmony_image_bytes(const char* path, std::uint8_t* out,
+                                                           std::size_t capacity);
+    extern "C" std::int64_t crossswift_harmony_image_bytes_retain(const char* path, const void** out,
+                                                                  std::size_t* sizeOut);
+    extern "C" void crossswift_harmony_image_bytes_release(std::int64_t token);
     extern "C" void swift_surface_event(std::int32_t surfaceId, std::intptr_t id,
                                         std::int32_t event, const char* text);
     extern "C" void swift_unmount_app();
@@ -2687,6 +2742,105 @@ public enum HarmonyBuilder {
       return Undefined(env);
     }
 
+    static std::string TextArgument(napi_env env, napi_value value) {
+      size_t length = 0;
+      if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok) return {};
+      std::string text(length + 1, '\\0');
+      if (napi_get_value_string_utf8(env, value, text.data(), text.size(), nullptr) != napi_ok) return {};
+      text.resize(length);
+      return text;
+    }
+
+    static napi_value ImageBytes(napi_env env, napi_callback_info info) {
+      napi_value arg;
+      size_t count = 1;
+      if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) != napi_ok || count != 1) {
+        return Undefined(env);
+      }
+      const std::string path = TextArgument(env, arg);
+      if (path.empty()) return Undefined(env);
+      const std::int64_t size = crossswift_harmony_image_bytes(path.c_str(), nullptr, 0);
+      if (size <= 0) return Undefined(env);
+      void* data = nullptr;
+      napi_value buffer;
+      if (napi_create_arraybuffer(env, static_cast<std::size_t>(size), &data, &buffer) != napi_ok ||
+          data == nullptr) {
+        return Undefined(env);
+      }
+      const std::int64_t copied = crossswift_harmony_image_bytes(
+          path.c_str(), static_cast<std::uint8_t*>(data), static_cast<std::size_t>(size));
+      if (copied != size) return Undefined(env);
+      return buffer;
+    }
+
+    struct ImageBytesAsyncJob {
+      napi_async_work work = nullptr;
+      napi_deferred deferred = nullptr;
+      std::string path;
+      std::int64_t token = -1;
+      const void* data = nullptr;
+      std::size_t size = 0;
+    };
+
+    static void ReleaseRetainedImageBytes(napi_env, void*, void* hint) {
+      crossswift_harmony_image_bytes_release(static_cast<std::int64_t>(reinterpret_cast<std::intptr_t>(hint)));
+    }
+
+    static void ExecuteImageBytesAsync(napi_env, void* raw) {
+      auto* job = static_cast<ImageBytesAsyncJob*>(raw);
+      job->token = crossswift_harmony_image_bytes_retain(job->path.c_str(), &job->data, &job->size);
+    }
+
+    static void CompleteImageBytesAsync(napi_env env, napi_status status, void* raw) {
+      std::unique_ptr<ImageBytesAsyncJob> job(static_cast<ImageBytesAsyncJob*>(raw));
+      napi_value result = Undefined(env);
+      if (status == napi_ok && job->token >= 0 && job->data != nullptr && job->size > 0) {
+        napi_value buffer = nullptr;
+        if (napi_create_external_arraybuffer(
+                env, const_cast<void*>(job->data), job->size, ReleaseRetainedImageBytes,
+                reinterpret_cast<void*>(static_cast<std::intptr_t>(job->token)), &buffer) == napi_ok) {
+          result = buffer;
+          job->token = -1;
+        }
+      }
+      if (job->token >= 0) {
+        crossswift_harmony_image_bytes_release(job->token);
+      }
+      napi_resolve_deferred(env, job->deferred, result);
+      napi_delete_async_work(env, job->work);
+    }
+
+    static napi_value ImageBytesAsync(napi_env env, napi_callback_info info) {
+      napi_value promise = nullptr;
+      napi_deferred deferred = nullptr;
+      if (napi_create_promise(env, &deferred, &promise) != napi_ok) return nullptr;
+      napi_value arg = nullptr;
+      size_t count = 1;
+      if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) != napi_ok || count != 1) {
+        napi_resolve_deferred(env, deferred, Undefined(env));
+        return promise;
+      }
+      const std::string path = TextArgument(env, arg);
+      if (path.empty()) {
+        napi_resolve_deferred(env, deferred, Undefined(env));
+        return promise;
+      }
+      auto* job = new ImageBytesAsyncJob();
+      job->deferred = deferred;
+      job->path = path;
+      napi_value workName = nullptr;
+      napi_create_string_utf8(env, "CrossSwiftImageBytesAsync", NAPI_AUTO_LENGTH, &workName);
+      if (napi_create_async_work(env, nullptr, workName, ExecuteImageBytesAsync, CompleteImageBytesAsync,
+                                 job, &job->work) != napi_ok ||
+          napi_queue_async_work(env, job->work) != napi_ok) {
+        if (job->work != nullptr) napi_delete_async_work(env, job->work);
+        delete job;
+        napi_resolve_deferred(env, deferred, Undefined(env));
+        return promise;
+      }
+      return promise;
+    }
+
     static napi_value SurfaceEvent(napi_env env, napi_callback_info info) {
       napi_value args[4];
       size_t count = 4, length;
@@ -2822,6 +2976,8 @@ public enum HarmonyBuilder {
           {"resizeApp", nullptr, ResizeApp, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"setColorScheme", nullptr, SetColorScheme, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"appEvent", nullptr, AppEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
+          {"imageBytes", nullptr, ImageBytes, nullptr, nullptr, nullptr, napi_default, nullptr},
+          {"imageBytesAsync", nullptr, ImageBytesAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"unmountApp", nullptr, UnmountApp, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"mountSurface", nullptr, MountSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"resizeSurface", nullptr, ResizeSurface, nullptr, nullptr, nullptr, napi_default, nullptr},

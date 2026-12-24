@@ -454,6 +454,7 @@ public final class HarmonyBackend: RenderBackend {
     var secure: Bool
     var multiline: Bool
     var plainTextField: Bool?
+    var dark: Bool?
     var image: String
     var imageTemplate: Bool?
     var fontSize: Double
@@ -508,7 +509,7 @@ public final class HarmonyBackend: RenderBackend {
 
     private enum CodingKeys: String, CodingKey {
       case id, kind, x, y, width, height, text, label, placeholder
-      case secure, multiline, plainTextField, image, imageTemplate
+      case secure, multiline, plainTextField, dark, image, imageTemplate
       case fontSize, fontWeight, fontFamily, textAlignment, lineSpacing, tracking, underline, lineLimit
       case path, clipPath, rotation, scaleX, scaleY, dash
       case foreground, background, border, borderWidth, radius, opacity
@@ -536,6 +537,7 @@ public final class HarmonyBackend: RenderBackend {
       if secure { try c.encode(true, forKey: .secure) }
       if multiline { try c.encode(true, forKey: .multiline) }
       try c.encodeIfPresent(plainTextField, forKey: .plainTextField)
+      try c.encodeIfPresent(dark, forKey: .dark)
       if !image.isEmpty { try c.encode(image, forKey: .image) }
       try c.encodeIfPresent(imageTemplate, forKey: .imageTemplate)
       if fontSize != 14 { try c.encode(fontSize, forKey: .fontSize) }
@@ -599,6 +601,7 @@ public final class HarmonyBackend: RenderBackend {
     "switch", "checkbox", "slider", "segmented", "stepper",
     "progressLinear", "progressCircular", "button",
     "navBar", "tabBar", "alert", "menu", "divider",
+    "nativeSurface",
   ]
   #endif
 
@@ -727,7 +730,14 @@ public final class HarmonyBackend: RenderBackend {
         kind = path.isEmpty ? "group" : "path"
       default: kind = "group"
       }
-      if kind == "group" && element.acceptsPointerInput { kind = "button" }
+      // A pointer-input region with no tap action is a drag surface, not a
+      // button. Calling it a button turned every DragGesture into a tap, so the
+      // crop frame, the marquee and the canvas move did nothing on Harmony
+      // while Android's `dragArea` handled them. Children stay in the tree: the
+      // overlay is transparent and the content below still paints.
+      if kind == "group" && element.acceptsPointerInput {
+        kind = element.action != nil ? "button" : "dragArea"
+      }
     }
     let effectiveCorner =
       props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)
@@ -748,6 +758,7 @@ public final class HarmonyBackend: RenderBackend {
       secure: props.secure,
       multiline: props.multiline,
       plainTextField: props.plainTextField ? true : nil,
+      dark: props.colorSchemeOverride.map { $0 == .dark },
       image: props.imagePath,
       imageTemplate: props.imageTemplate ? true : nil,
       fontSize: number(font.size), fontWeight: fontWeight(font), fontFamily: fontFamily(font),

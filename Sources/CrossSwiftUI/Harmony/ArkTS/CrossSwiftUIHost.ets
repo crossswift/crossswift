@@ -1,7 +1,12 @@
 import { displaySync } from '@kit.ArkGraphics2D';
 import { LengthMetrics, PathShape } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
+import { image } from '@kit.ImageKit';
 import nativeApp from 'lib{{NATIVE_LIB_NAME}}.so';
+
+// Empty unless the app opts in with HARMONY_SURFACE_LIBRARY. The named module
+// must register an XComponent surface with the engine.
+const NATIVE_SURFACE_LIBRARY: string = '{{NATIVE_SURFACE_LIB_NAME}}';
 
 interface AlertActionNode {
   title: string;
@@ -22,6 +27,7 @@ interface GalleryNode {
   secure?: boolean;
   multiline?: boolean;
   plainTextField?: boolean;
+  dark?: boolean;
   image: string;
   imageTemplate?: boolean;
   fontSize: number;
@@ -95,6 +101,7 @@ interface RawGalleryNode {
   secure?: boolean;
   multiline?: boolean;
   plainTextField?: boolean;
+  dark?: boolean;
   image?: string;
   imageTemplate?: boolean;
   fontSize?: number;
@@ -191,6 +198,7 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     secure: raw.secure ?? false,
     multiline: raw.multiline ?? false,
     plainTextField: raw.plainTextField,
+    dark: raw.dark,
     image: raw.image ?? '',
     imageTemplate: raw.imageTemplate,
     fontSize: raw.fontSize ?? 14,
@@ -284,6 +292,103 @@ class GalleryModel {
       return retained;
     });
     this.setChildrenIfChanged(next);
+  }
+}
+
+/// Renders an in-memory image frame (`mem://frame/…`) by decoding its bytes
+/// with ImageKit. The Swift runtime owns the bytes; this component asks the
+/// native host for them and keeps the previous PixelMap until the new decode
+/// finishes, so a slow decode drops stale frames instead of flickering.
+@Component
+struct MemoryFrameImage {
+  @Prop @Watch('onPathChanged') path: string = '';
+  @State private frame: image.PixelMap | undefined = undefined;
+  @State private targetWidth: number = 0;
+  @State private targetHeight: number = 0;
+  private loadToken: number = 0;
+
+  aboutToAppear(): void {
+    this.reload();
+  }
+
+  aboutToDisappear(): void {
+    this.loadToken++;
+    if (this.frame !== undefined) {
+      this.frame.release().catch(() => {});
+      this.frame = undefined;
+    }
+  }
+
+  private onPathChanged(): void {
+    this.reload();
+  }
+
+  private handleAreaChange(_old: Area, area: Area): void {
+    const scale = this.getUIContext().vp2px(1);
+    const width = Math.max(1, Math.round(Number(area.width) * scale));
+    const height = Math.max(1, Math.round(Number(area.height) * scale));
+    if (width === this.targetWidth && height === this.targetHeight) return;
+    this.targetWidth = width;
+    this.targetHeight = height;
+    this.reload();
+  }
+
+  private async reload(): Promise<void> {
+    const token = ++this.loadToken;
+    if (this.path.length === 0) return;
+    // The N-API worker resolves this off the UI thread and hands ArkTS an
+    // external ArrayBuffer backed by the retained Swift frame; no byte copy
+    // happens on the UI thread.
+    const bytes = await nativeApp.imageBytesAsync(this.path);
+    if (token !== this.loadToken || !bytes || bytes.byteLength === 0) return;
+    const source = image.createImageSource(bytes);
+    if (!source) return;
+    try {
+      const info = await source.getImageInfo();
+      if (token !== this.loadToken) return;
+      const targetWidth = this.targetWidth > 0 ? this.targetWidth : 512;
+      const targetHeight = this.targetHeight > 0 ? this.targetHeight : 512;
+      const scale = Math.min(targetWidth / Math.max(1, info.size.width),
+        targetHeight / Math.max(1, info.size.height), 1);
+      const options: image.DecodingOptions = {
+        desiredSize: {
+          width: Math.max(1, Math.round(info.size.width * scale)),
+          height: Math.max(1, Math.round(info.size.height * scale)),
+        },
+      };
+      const pixelMap = await source.createPixelMap(options);
+      if (token !== this.loadToken) {
+        pixelMap.release().catch(() => {});
+        return;
+      }
+      const previous = this.frame;
+      this.frame = pixelMap;
+      if (previous !== undefined) previous.release().catch(() => {});
+    } finally {
+      source.release().catch(() => {});
+    }
+  }
+
+  build() {
+    Column() {
+      if (this.frame !== undefined) {
+        Image(this.frame)
+          .objectFit(ImageFit.Contain)
+          .width('100%')
+          .height('100%')
+          .hitTestBehavior(HitTestMode.None)
+      } else {
+        Row()
+          .width('100%')
+          .height('100%')
+          .backgroundColor('#000000')
+          .hitTestBehavior(HitTestMode.None)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .hitTestBehavior(HitTestMode.None)
+    .onAreaChange((_old: Area, area: Area) => { this.handleAreaChange(_old, area); })
   }
 }
 
@@ -635,6 +740,16 @@ struct GalleryElement {
     }
   }
 
+  private isNodeDark(): boolean {
+    return this.model.snapshot.dark ?? this.isDark;
+  }
+
+  private resolveButtonHorizontalPadding(): number {
+    const style = this.model.snapshot.styleName ?? 'bordered';
+    if (style === 'borderless' || style === 'link' || style === 'plain') return 0;
+    return 6;
+  }
+
   @Builder
   private renderSlider() {
     if (this.isIOS()) {
@@ -644,7 +759,7 @@ struct GalleryElement {
           .width('100%')
           .height(6)
           .borderRadius(3)
-          .backgroundColor('#22787880')
+          .backgroundColor(this.isNodeDark() ? '#40ffffff' : '#22787880')
         Row()
           .width(`${Math.max(0, Math.min(100, (((this.model.snapshot.doubleValue ?? 0) - (this.model.snapshot.minValue ?? 0)) / Math.max(0.0001, (this.model.snapshot.maxValue ?? 1) - (this.model.snapshot.minValue ?? 0))) * 100))}%`)
           .height(6)
@@ -675,7 +790,9 @@ struct GalleryElement {
           const minV = this.model.snapshot.minValue ?? 0;
           const maxV = this.model.snapshot.maxValue ?? 1;
           const val = minV + frac * (maxV - minV);
-          this.emitEvent(this.model.snapshot.id, 11, String(val));
+          // 11 is a move (gesture still open); 20 ends it, so one drag is one
+          // undo step instead of one per sample.
+          this.emitEvent(this.model.snapshot.id, event.type === TouchType.Up ? 20 : 11, String(val));
         }
       })
     } else {
@@ -687,11 +804,14 @@ struct GalleryElement {
         step: (this.model.snapshot.stepValue ?? 0) > 0 ? this.model.snapshot.stepValue : 0.01
       })
         .selectedColor(this.color(this.model.snapshot.tint, '#ff007dff'))
+        .trackColor(this.isNodeDark() ? '#47ffffff' : '#1f000000')
         .enabled(this.model.snapshot.enabled)
         .width('100%')
         .onChange((value: number, mode: SliderChangeMode) => {
-          if (mode === SliderChangeMode.Moving || mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+          if (mode === SliderChangeMode.Moving) {
             this.emitEvent(this.model.snapshot.id, 11, String(value));
+          } else if (mode === SliderChangeMode.End || mode === SliderChangeMode.Click) {
+            this.emitEvent(this.model.snapshot.id, 20, String(value));
           }
         })
     }
@@ -793,12 +913,21 @@ struct GalleryElement {
 
   @Builder
   private renderSemanticButton() {
-    Button(this.model.snapshot.title ?? this.model.snapshot.text, { type: ButtonType.Capsule })
+    Button({ type: ButtonType.Capsule }) {
+      Text(this.model.snapshot.title ?? this.model.snapshot.text)
+        .fontSize(14)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.resolveButtonFg())
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .padding({
+          left: this.resolveButtonHorizontalPadding(),
+          right: this.resolveButtonHorizontalPadding(),
+        })
+    }
       .width('100%')
       .height('100%')
-      .fontSize(14)
-      .fontWeight(FontWeight.Medium)
-      .fontColor(this.resolveButtonFg())
+      .padding(0)
       .backgroundColor(this.resolveButtonBg())
       .enabled(this.model.snapshot.enabled)
       .opacity(this.model.snapshot.enabled ? 1 : 0.45)
@@ -906,6 +1035,28 @@ struct GalleryElement {
   }
 
   @Builder
+  private renderNativeSurface() {
+    if (NATIVE_SURFACE_LIBRARY.length > 0) {
+      XComponent({
+        id: 'swift-native-surface-' + String(this.surfaceId) + '-' + String(this.model.snapshot.id),
+        type: XComponentType.SURFACE,
+        libraryname: NATIVE_SURFACE_LIBRARY
+      })
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+    } else {
+      XComponent({
+        id: 'swift-native-surface-' + String(this.surfaceId) + '-' + String(this.model.snapshot.id),
+        type: XComponentType.SURFACE
+      })
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+    }
+  }
+
+  @Builder
   private content() {
     if (this.model.snapshot.kind === 'navStack') {
       NavStackHost({ model: this.model })
@@ -925,6 +1076,8 @@ struct GalleryElement {
       this.renderStepper()
     } else if (this.model.snapshot.kind === 'semanticButton') {
       this.renderSemanticButton()
+    } else if (this.model.snapshot.kind === 'nativeSurface') {
+      this.renderNativeSurface()
     } else if (this.model.snapshot.kind === 'divider') {
       Divider().color(this.isIOS() ? '#1e3c3c43' : '#14000000').strokeWidth(0.5)
     } else if (this.model.snapshot.kind === 'checkbox') {
@@ -1018,7 +1171,14 @@ struct GalleryElement {
         .align(this.resolvedTextAlignment())
         .hitTestBehavior(HitTestMode.None)
     } else if (this.model.snapshot.kind === 'image' && this.model.snapshot.image.length > 0) {
-      if (this.model.snapshot.imageTemplate) {
+      if (this.model.snapshot.image.startsWith('mem://')) {
+        Row() {
+          MemoryFrameImage({ path: this.model.snapshot.image })
+        }
+        .width('100%')
+        .height('100%')
+        .hitTestBehavior(HitTestMode.None)
+      } else if (this.model.snapshot.imageTemplate) {
         Image(this.imageSource(this.model.snapshot.image))
           .objectFit(ImageFit.Contain)
           .fillColor(this.color(this.model.snapshot.foreground, this.isDark ? '#ffffffff' : '#ff000000'))
@@ -1047,19 +1207,19 @@ struct GalleryElement {
       if (this.model.snapshot.multiline) {
         TextArea({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
-            : (this.isDesktop ? (this.isDark ? '#14ffffff' : '#ffffffff') : (this.isIOS() ? '#14767680' : '#0d000000')))
+            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : (this.isIOS() ? '#14767680' : '#0d000000'))))
           .padding(this.model.snapshot.plainTextField ? 0
             : (this.isDesktop ? { left: 8, right: 8, top: 6, bottom: 6 } : { left: 12, right: 12, top: 8, bottom: 8 }))
           .borderRadius(this.model.snapshot.plainTextField ? 0 : (this.isDesktop ? 6 : (this.isIOS() ? 14 : 12)))
           .border(this.isDesktop && !this.model.snapshot.plainTextField
-            ? { width: 1, color: this.isDark ? '#26ffffff' : '#24000000', radius: 6 }
+            ? { width: 1, color: this.isNodeDark() ? '#26ffffff' : '#24000000', radius: 6 }
             : { width: 0, color: '#00000000' })
           .fontSize(this.model.snapshot.fontSize + 'vp')
           .fontWeight(this.model.snapshot.fontWeight)
-          .fontColor(this.color(this.model.snapshot.foreground, this.isDark ? '#ffffffff' : '#ff000000'))
+          .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#ffffffff' : '#ff000000'))
           .placeholderFont({ size: this.model.snapshot.fontSize + 'vp', weight: this.model.snapshot.fontWeight })
-          .placeholderColor(this.isDark ? '#66ffffff' : '#66000000')
-          .caretColor(this.isDark ? '#ff409cff' : '#ff007aff')
+          .placeholderColor(this.isNodeDark() ? '#ff9a9aa0' : '#ff6c6c72')
+          .caretColor(this.isNodeDark() ? '#ff409cff' : '#ff007aff')
           .hoverEffect(this.model.snapshot.plainTextField ? HoverEffect.None : HoverEffect.Auto)
           .width('100%')
           .height('100%')
@@ -1072,19 +1232,19 @@ struct GalleryElement {
         TextInput({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
           .type(this.model.snapshot.secure ? InputType.Password : InputType.Normal)
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
-            : (this.isDesktop ? (this.isDark ? '#14ffffff' : '#ffffffff') : (this.isIOS() ? '#14767680' : '#0d000000')))
+            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : (this.isIOS() ? '#14767680' : '#0d000000'))))
           .padding(this.model.snapshot.plainTextField ? 0
-            : (this.isDesktop ? { left: 8, right: 8 } : { left: 12, right: 12 }))
+            : (this.isDesktop ? { left: 8, right: 8, top: 0, bottom: 0 } : { left: 12, right: 12, top: 0, bottom: 0 }))
           .borderRadius(this.model.snapshot.plainTextField ? 0 : (this.isDesktop ? 6 : (this.isIOS() ? 14 : 12)))
           .border(this.isDesktop && !this.model.snapshot.plainTextField
-            ? { width: 1, color: this.isDark ? '#26ffffff' : '#24000000', radius: 6 }
+            ? { width: 1, color: this.isNodeDark() ? '#26ffffff' : '#24000000', radius: 6 }
             : { width: 0, color: '#00000000' })
           .fontSize(this.model.snapshot.fontSize + 'vp')
           .fontWeight(this.model.snapshot.fontWeight)
-          .fontColor(this.color(this.model.snapshot.foreground, this.isDark ? '#ffffffff' : '#ff000000'))
+          .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#ffffffff' : '#ff000000'))
           .placeholderFont({ size: this.model.snapshot.fontSize + 'vp', weight: this.model.snapshot.fontWeight })
-          .placeholderColor(this.isDark ? '#66ffffff' : '#66000000')
-          .caretColor(this.isDark ? '#ff409cff' : '#ff007aff')
+          .placeholderColor(this.isNodeDark() ? '#ff9a9aa0' : '#ff6c6c72')
+          .caretColor(this.isNodeDark() ? '#ff409cff' : '#ff007aff')
           .hoverEffect(this.model.snapshot.plainTextField ? HoverEffect.None : HoverEffect.Auto)
           .width('100%')
           .height('100%')
@@ -1152,6 +1312,35 @@ struct GalleryElement {
       })
       .onFocus(() => this.action(8))
       .onBlur(() => this.action(9))
+    } else if (this.model.snapshot.kind === 'dragArea') {
+      // Transparent hit region over the content: cursor drags (crop frame,
+      // marquee, canvas move) need a pointer stream, not a tap. Points are sent
+      // in root space like the Android host does, so the same DragGesture code
+      // sees the same coordinates on both platforms.
+      //
+      // A drag area can be disabled with allowsHitTesting(false) (e.g. the
+      // canvas under an open inspector). Honour it here: ArkUI's Transparent
+      // mode would otherwise keep forwarding touches to the canvas even when
+      // the Swift side has taken it out of hit-testing, so a slider drag or a
+      // layer-list scroll would also pan the document. This matches the Apple
+      // hosts, where a disabled hit region never receives the gesture.
+      Stack({ alignContent: Alignment.TopStart }) {
+        this.content()
+      }
+      .width('100%')
+      .height('100%')
+      .hitTestBehavior(this.model.snapshot.hitTesting && this.model.snapshot.enabled
+        ? HitTestMode.Transparent : HitTestMode.None)
+      .onTouch((event: TouchEvent) => {
+        if (!this.model.snapshot.hitTesting || !this.model.snapshot.enabled
+          || event.touches.length === 0) return;
+        const touch = event.touches[0];
+        const pointX = this.model.snapshot.x + touch.x;
+        const pointY = this.model.snapshot.y + touch.y;
+        const phase = event.type === TouchType.Down ? 2
+          : (event.type === TouchType.Up || event.type === TouchType.Cancel) ? 3 : 1;
+        this.emitEvent(this.model.snapshot.id, 20, `${phase}|${pointX}|${pointY}`);
+      })
     } else {
       this.content()
     }

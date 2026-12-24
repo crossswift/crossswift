@@ -31,6 +31,7 @@ final class NativeEngineTests: XCTestCase {
       guardDepth += 1
     }
     return Rect(origin: origin, size: local.size)
+
   }
 
   func testModifierCoalescingFoldsSingleChildWrappers() {

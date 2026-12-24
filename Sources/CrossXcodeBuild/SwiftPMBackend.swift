@@ -2572,6 +2572,33 @@ public final class SwiftPMBackend {
             flags += ["-l\(lib)"]
           }
           linkerSettingLines.append("        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))])")
+        } else if platform == .android {
+          // NativeAPI's Android loop references ALooper_forThread, so the
+          // platform library must be a direct dependency: an app library
+          // loaded alone (without an FFI dependency that pulls libandroid in)
+          // otherwise fails dlopen with "cannot locate symbol".
+          var flags: [String] = []
+          let ndkPath = ProcessRunner.environmentValue("ANDROID_NDK_HOME")
+            ?? ProcessRunner.environmentValue("ANDROID_NDK_ROOT")
+          if let ndkPath, !ndkPath.isEmpty {
+            let api = ProcessRunner.environmentValue("ANDROID_API_LEVEL") ?? "23"
+            let prebuilt = URL(fileURLWithPath: ndkPath)
+              .appendingPathComponent("toolchains/llvm/prebuilt")
+            let hosts = (try? FileManager.default.contentsOfDirectory(
+              at: prebuilt, includingPropertiesForKeys: nil)) ?? []
+            for host in hosts {
+              for arch in ["aarch64-linux-android", "x86_64-linux-android"] {
+                let dir = host.appendingPathComponent("sysroot/usr/lib")
+                  .appendingPathComponent(arch).appendingPathComponent(api)
+                if FileManager.default.fileExists(
+                  atPath: dir.appendingPathComponent("libandroid.so").path) {
+                  flags.append("-L\(dir.path)")
+                }
+              }
+            }
+          }
+          flags += ["-landroid", "-llog"]
+          linkerSettingLines.append("        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))])")
         } else if platform == .wasm {
           var flags = ["-Xlinker", "-z", "-Xlinker", "stack-size=\(CrossSwiftCatalog.defaultStackSizeBytes)"]
           if resolvedWasmWindowHost {

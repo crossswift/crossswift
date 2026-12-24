@@ -372,11 +372,16 @@ public enum AndroidBuilder {
           "Building Android \(abi) target \(libName) (\(configuration.rawValue)) — log: \(logURL.path)"
         )
       }
+      let swiftEnv = [
+        "CROSS_SWIFTUI_ANDROID": "1",
+        "ANDROID_NDK_HOME": ndkURL.path,
+        "ANDROID_NDK_ROOT": ndkURL.path,
+      ]
       let buildResult = try ProcessRunner.run(
         executable: swiftTool,
         arguments: buildArgs,
         workingDirectory: buildRoot,
-        environmentOverrides: ["CROSS_SWIFTUI_ANDROID": "1"],
+        environmentOverrides: swiftEnv,
         logFile: logURL,
         echoOutput: !quiet
       )
@@ -392,7 +397,7 @@ public enum AndroidBuilder {
         executable: swiftTool,
         arguments: buildArgs + ["--show-bin-path"],
         workingDirectory: buildRoot,
-        environmentOverrides: ["CROSS_SWIFTUI_ANDROID": "1"]
+        environmentOverrides: swiftEnv
       )
       if binPathResult.exitCode != 0 {
         throw ProcessRunnerError.commandFailed(

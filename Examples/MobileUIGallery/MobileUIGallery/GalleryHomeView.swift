@@ -2,6 +2,21 @@ import SwiftUI
 
 struct GalleryHomeView: View {
   var body: some View {
+    switch ProcessInfo.processInfo.environment["GALLERY_PAGE"] {
+    case "parity":
+      NavigationStack {
+        ControlParityGalleryView()
+      }
+    case "native-surface":
+      NavigationStack {
+        NativeSurfaceGalleryView()
+      }
+    default:
+      home
+    }
+  }
+
+  private var home: some View {
     NavigationStack {
       List {
         Section("Controls") {
@@ -106,6 +121,15 @@ struct GalleryHomeView: View {
           }
           navRow("Sign Up Form", icon: "person", color: .purple) {
             SignUpFormGalleryView()
+          }
+        }
+
+        Section("Cross-Platform") {
+          navRow("Control Parity", icon: "square.split.2x1", color: .orange) {
+            ControlParityGalleryView()
+          }
+          navRow("Native Surface", icon: "rectangle.dashed", color: .gray) {
+            NativeSurfaceGalleryView()
           }
         }
       }

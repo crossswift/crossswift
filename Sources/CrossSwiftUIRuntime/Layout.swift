@@ -51,6 +51,7 @@ public struct LayoutEngine {
       let size: Size
     }
     struct PlacedNode {
+      let kind: ElementKind
       let frame: Rect
       let hasOverflow: Bool
       let text: String?
@@ -59,6 +60,7 @@ public struct LayoutEngine {
       let children: [PlacedNode]
 
       init(_ element: Element) {
+        self.kind = element.kind
         self.frame = element.frame
         self.hasOverflow = element.hasOverflow
         self.text = element.kind == .text ? element.props.text : nil
@@ -1051,13 +1053,19 @@ public struct LayoutEngine {
             size.height = max(0, Double(offeredH))
           } else if p.fillHeight {
             size.height = max(size.height, Double(offeredH))
+          } else if offeredH > 0 {
+            size.height = min(size.height, Double(offeredH))
           }
         }
       } else {
         size = textSize(p.text.isEmpty ? " " : p.text, p.font)
         size.width = offer.width.map { Double($0) } ?? max(80, size.width)
         #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-        size.height = max(size.height + 28, 56)
+        // A default-styled field is 40pt on every host: iOS's native text field
+        // already lands there, while Material used to insist on a 56dp touch
+        // target. The shared layout now proposes one height so the same source
+        // draws the same box; a plain field still sizes to its own text.
+        if !p.plainTextField { size.height = max(size.height + 20, 40) }
         #else
         if textMeasurer == nil {
           size.height = max(size.height, p.plainTextField ? 18 : 24)
@@ -1076,6 +1084,8 @@ public struct LayoutEngine {
           } else {
             size.height = naturalH
           }
+        } else if let offeredH = offer.height, offeredH.isFinite, offeredH > 0, !p.fillHeight {
+          size.height = min(size.height, Double(offeredH))
         }
       }
     case .image:
@@ -2126,7 +2136,9 @@ public struct LayoutEngine {
       !(pass?.dirtyBoundaries.contains(e.layoutID) == true),
       let previous = cache.placements[e.layoutID],
       (!e.hasLazyCache || previous.scrollViewport == pass?.activeScrollViewport),
-      previous.offered.size == offered.size
+      previous.offered.size == offered.size,
+      previous.layoutContext == GeometryContext.current,
+      sameTreeShape(e, previous.tree)
     {
       let dx = offered.minX - previous.offered.minX
       let dy = offered.minY - previous.offered.minY
@@ -2322,7 +2334,7 @@ public struct LayoutEngine {
             &child, inheritedForeground: e.props.foreground, inheritedDisabled: !e.props.enabled,
             inheritedOpacity: e.props.opacity, inheritedVisible: e.props.visible,
             inheritedLineLimit: e.props.lineLimit, inheritedLineSpacing: e.props.lineSpacing,
-            previous: priorMountedChild)
+            previous: priorMountedChild, inheritedHitTesting: e.props.hitTesting)
           if let pass, let animator = pass.animator {
             animator.applyGeometryChild(
               &child,
@@ -2790,6 +2802,19 @@ public struct LayoutEngine {
       }
       cursor += main + e.props.spacing
     }
+  }
+  /// Cached frames are copied child-for-child, so a cached placement is only
+  /// reusable while the subtree still has the same shape. Conditional content
+  /// (a selected-state stroke, a badge appearing) changes the child count; the
+  /// caller must lay that subtree out fresh instead of indexing stale children.
+  private func sameTreeShape(_ element: Element, _ previous: Cache.PlacedNode) -> Bool {
+    guard element.kind == previous.kind, element.children.count == previous.children.count else {
+      return false
+    }
+    for i in element.children.indices {
+      if !sameTreeShape(element.children[i], previous.children[i]) { return false }
+    }
+    return true
   }
   // Keep the stationary test small enough to inline in the child loop.
   // Dirty boundaries and refreshed text both mark their complete ancestor chain.
