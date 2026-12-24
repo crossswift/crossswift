@@ -1,12 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 enum NativeNodeKey: Hashable {
   case explicit(AnyHashable)
@@ -674,13 +665,36 @@ enum NativeNodeCoalescer {
   }
 
   private static func assignFlattenedKeys(_ nodes: inout [CoalescedNativeNode]) {
+    var usedKeys: Set<NativeNodeKey> = []
+    usedKeys.reserveCapacity(nodes.count)
+    var nextDisambiguator = 2_000_000
     for index in nodes.indices {
-      nodes[index].key = makeKey(
+      let baseIndex = nodes[index].structuralIndexOverride ?? index
+      var candidate = makeKey(
         kind: nodes[index].kind,
         explicitID: nodes[index].explicitID,
-        index: nodes[index].structuralIndexOverride ?? index
+        index: baseIndex
       )
+      if nodes[index].explicitID == nil && !usedKeys.insert(candidate).inserted {
+        repeat {
+          candidate = .structural(nodes[index].kind, nextDisambiguator)
+          nextDisambiguator += 1
+        } while !usedKeys.insert(candidate).inserted
+      }
+      nodes[index].key = candidate
     }
+  }
+
+  /// Bijective Cantor pairing into a high non-overlapping namespace so flattened
+  /// multi-node children (even >64 nodes) and nested `.zIndex` sibling stacks
+  /// never collide on `structuralIndexOverride`.
+  @inline(__always)
+  private static func pairStructuralIndex(slot: Int, subIndex: Int, nested: Bool) -> Int {
+    let a = max(0, slot)
+    let b = max(0, subIndex)
+    let s = a &+ b
+    let paired = (s &* (s &+ 1)) / 2 &+ b
+    return (nested ? 500_000 : 100_000) &+ paired
   }
 
   private static func makeKey(
@@ -933,12 +947,20 @@ enum NativeNodeCoalescer {
           let slot = primarySlot
           primarySlot += 1
           for i in emitted.indices {
-            if emitted[i].structuralIndexOverride == nil {
+            if let nestedIndex = emitted[i].structuralIndexOverride {
+              // Scope nested structural overrides by outer `slot` so two flattened
+              // sibling stacks with `.zIndex` never collide on `0, 1, ...`.
+              emitted[i].structuralIndexOverride = pairStructuralIndex(
+                slot: slot,
+                subIndex: nestedIndex,
+                nested: true
+              )
+            } else {
               // Keep child's primary node on its stable non-empty flattened index so
               // sibling IDs stay identical when zIndex toggles or an overlay/tooltip
               // dynamically mounts extra flattened nodes on an earlier sibling.
               emitted[i].structuralIndexOverride =
-                i == 0 ? slot : (10_000 + slot * 64 + i)
+                i == 0 ? slot : pairStructuralIndex(slot: slot, subIndex: i, nested: false)
             }
           }
         }
@@ -1094,13 +1116,16 @@ enum NativeNodeCoalescer {
       let isModal = element.presentationCentered || element.presentationStyle == .modal
       let overlaySeq = hoistedOverlays.count
       let overlayKey: AnyHashable = element.presentationID.map { AnyHashable($0) }
-        ?? AnyHashable("engine-overlay-\(overlaySeq)")
+        ?? (element.id.rawValue != 0
+          ? AnyHashable("engine-overlay-node-\(element.id.rawValue)")
+          : AnyHashable("engine-overlay-\(overlaySeq)"))
 
       var anchorEl = element.children[0]
       if let sec = element.secondaryAction, anchorEl.secondaryAction == nil {
         anchorEl.secondaryAction = sec
       }
       let beforeAnchorCount = result.count
+      let beforeOverlayCount = hoistedOverlays.count
       emitEngineElement(
         anchorEl,
         parentOrigin: parentOrigin,
@@ -1122,6 +1147,11 @@ enum NativeNodeCoalescer {
             result[beforeAnchorCount].subtreeFlags.insert(.hasAnchorToken)
           }
         } else if result.count > beforeAnchorCount + 1 {
+          // Roll back any nested overlays collected during the speculative flat
+          // emission before re-emitting `anchorEl` inside its stable container.
+          if hoistedOverlays.count > beforeOverlayCount {
+            hoistedOverlays.removeSubrange(beforeOverlayCount..<hoistedOverlays.count)
+          }
           // Always wrap a multi-node non-modal presentation anchor in a stable
           // container so presenting/dismissing a popover or tooltip never
           // alters node topology and drops hover/focus state on the anchor.
@@ -1133,6 +1163,7 @@ enum NativeNodeCoalescer {
             colorScheme: effectiveScheme,
             usesNativeMenuPicker: usesNativeMenuPicker,
             cache: cache,
+            ancestorReusesLayout: ancestorReusesLayout,
             hoistedOverlays: &hoistedOverlays,
             into: &wrappedChildren
           )

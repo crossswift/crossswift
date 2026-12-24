@@ -34,11 +34,6 @@ public final class ApplicationStager {
     let stageRoot = builtProductsDirectory ?? built.buildDirectory.appendingPathComponent("stage")
     try fm.createDirectory(at: stageRoot, withIntermediateDirectories: true)
     let appDir = stageRoot.appendingPathComponent(appName)
-    if built.targetPlatform != .wasm {
-      if fm.fileExists(atPath: appDir.path) {
-        try fm.removeItem(at: appDir)
-      }
-    }
     try fm.createDirectory(at: appDir, withIntermediateDirectories: true)
 
     var exeDestURL = appDir.appendingPathComponent(built.executableURL.lastPathComponent)
@@ -51,14 +46,17 @@ public final class ApplicationStager {
       if !quiet {
         ProcessRunner.writeStdoutLine("Staging Windows application bundle and runtime DLLs...")
       }
-      try fm.copyItem(at: built.executableURL, to: exeDestURL)
-      if project.configuration == .release {
+      let exeChanged = try IncrementalFileWriter.copyFileIfChanged(from: built.executableURL, to: exeDestURL)
+      if exeChanged && project.configuration == .release {
         stripReleaseBinaryIfPossible(
           executableURL: exeDestURL,
           swiftExecutableURL: built.swiftExecutableURL
         )
       }
-      try fm.copyItem(at: built.compiledAssets.resourcesDirectory, to: resourcesDestURL)
+      try IncrementalFileWriter.syncDirectory(
+        from: built.compiledAssets.resourcesDirectory,
+        to: resourcesDestURL
+      )
       try copyDesktopBundles(built, to: appDir)
       let extraDLLDirs = SwiftPMBackend.resolvedLibrarySearchPaths(
         for: project.mainTarget,
@@ -77,8 +75,8 @@ public final class ApplicationStager {
       if !quiet {
         ProcessRunner.writeStdoutLine("Staging Linux application bundle and runtime libraries...")
       }
-      try fm.copyItem(at: built.executableURL, to: exeDestURL)
-      if project.configuration == .release {
+      let exeChanged = try IncrementalFileWriter.copyFileIfChanged(from: built.executableURL, to: exeDestURL)
+      if exeChanged && project.configuration == .release {
         stripReleaseBinaryIfPossible(
           executableURL: exeDestURL,
           swiftExecutableURL: built.swiftExecutableURL
@@ -87,7 +85,10 @@ public final class ApplicationStager {
       #if !os(Windows)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: exeDestURL.path)
       #endif
-      try fm.copyItem(at: built.compiledAssets.resourcesDirectory, to: resourcesDestURL)
+      try IncrementalFileWriter.syncDirectory(
+        from: built.compiledAssets.resourcesDirectory,
+        to: resourcesDestURL
+      )
       try copyDesktopBundles(built, to: appDir)
       let libDir = appDir.appendingPathComponent("lib")
       try fm.createDirectory(at: libDir, withIntermediateDirectories: true)
@@ -113,7 +114,7 @@ public final class ApplicationStager {
             .appendingPathComponent("hicolor/\(variant.size)x\(variant.size)/apps")
           try fm.createDirectory(at: destDir, withIntermediateDirectories: true)
           let destFile = destDir.appendingPathComponent("\(target.bundleIdentifier).png")
-          try fm.copyItem(at: variant.url, to: destFile)
+          try IncrementalFileWriter.copyFileIfChanged(from: variant.url, to: destFile)
         }
         linuxIconsDir = iconsBase
       }
@@ -298,10 +299,7 @@ public final class ApplicationStager {
     for entry in entries where entry.hasSuffix(".resources") || entry.hasSuffix(".bundle") {
       let src = binDir.appendingPathComponent(entry)
       let dst = appDir.appendingPathComponent(entry)
-      if fm.fileExists(atPath: dst.path) {
-        try? fm.removeItem(at: dst)
-      }
-      try fm.copyItem(at: src, to: dst)
+      try IncrementalFileWriter.syncDirectory(from: src, to: dst)
     }
   }
 
@@ -311,7 +309,6 @@ public final class ApplicationStager {
     extraSearchDirectories: [URL] = [],
     destinationDir: URL
   ) throws {
-    let fm = FileManager.default
     let searchDirs = extraSearchDirectories + windowsRuntimeSearchDirectories(
       executableDir: executableURL.deletingLastPathComponent(),
       swiftExecutableURL: swiftExecutableURL
@@ -333,9 +330,7 @@ public final class ApplicationStager {
         if copiedDLLs.contains(lower) { continue }
         guard let sourceURL = findDLL(named: dllName, in: searchDirs) else { continue }
         let destURL = destinationDir.appendingPathComponent(sourceURL.lastPathComponent)
-        if !fm.fileExists(atPath: destURL.path) {
-          try fm.copyItem(at: sourceURL, to: destURL)
-        }
+        try IncrementalFileWriter.copyFileIfChanged(from: sourceURL, to: destURL)
         copiedDLLs.insert(lower)
         queue.append(sourceURL)
       }
@@ -502,14 +497,23 @@ public final class ApplicationStager {
       }
       let srcURL = URL(fileURLWithPath: pathToken)
       let destURL = libDir.appendingPathComponent(soname)
-      if !fm.fileExists(atPath: destURL.path) {
-        let resolvedSrc = srcURL.resolvingSymlinksInPath()
-        try fm.copyItem(at: resolvedSrc, to: destURL)
+      let resolvedSrc = srcURL.resolvingSymlinksInPath()
+      let stampURL = libDir.appendingPathComponent(".\(soname).stamp")
+      let srcStamp = IncrementalFileWriter.fileStamp(for: resolvedSrc)
+      let alreadyCurrent =
+        fm.fileExists(atPath: destURL.path)
+        && srcStamp != nil
+        && (try? String(contentsOf: stampURL, encoding: .utf8)) == srcStamp
+      if !alreadyCurrent {
+        try IncrementalFileWriter.copyFileIfChanged(from: resolvedSrc, to: destURL)
         // Only strip the private staging copy, never the toolchain or a dependency.
         if stripLibraries {
           stripReleaseBinaryIfPossible(
             executableURL: destURL, swiftExecutableURL: swiftExecutableURL, sharedLibrary: true
           )
+        }
+        if let srcStamp {
+          _ = try? IncrementalFileWriter.writeIfChanged(text: srcStamp, to: stampURL)
         }
       }
     }
@@ -562,7 +566,7 @@ public final class ApplicationStager {
     StartupWMClass=\(target.executableName)
     """
     let url = appDir.appendingPathComponent("\(target.bundleIdentifier).desktop")
-    try contents.write(to: url, atomically: true, encoding: .utf8)
+    try IncrementalFileWriter.writeIfChanged(text: contents, to: url)
     return url
   }
 
@@ -744,12 +748,28 @@ public final class ApplicationStager {
           guard let fileURL = resolveImagesetFile(in: url) else { return .skipDescendants }
           let ext = fileURL.pathExtension.lowercased()
           if ext == "pdf" {
-            if let vector = PDFVectorParser.parse(filePath: fileURL.path) {
-              try? fm.createDirectory(at: webAssetsDir, withIntermediateDirectories: true)
-              let safeName = ProcessRunner.sanitizedSlug(assetName) + "-" + ProcessRunner.fnv1aHex(assetName) + ".svg"
-              let svgURL = webAssetsDir.appendingPathComponent(safeName)
+            let safeName = ProcessRunner.sanitizedSlug(assetName) + "-" + ProcessRunner.fnv1aHex(assetName) + ".svg"
+            let svgURL = webAssetsDir.appendingPathComponent(safeName)
+            let stampName = safeName + ".stamp"
+            let stampURL = webAssetsDir.appendingPathComponent(stampName)
+            let srcStamp = IncrementalFileWriter.fileStamp(for: fileURL).map { "\(fileURL.path)|\($0)" }
+            if let srcStamp,
+               fm.fileExists(atPath: svgURL.path),
+               (try? String(contentsOf: stampURL, encoding: .utf8)) == srcStamp
+            {
               keptWebAssets.insert(safeName)
+              keptWebAssets.insert(stampName)
+              if let rel = relativeResourceURL(for: svgURL) {
+                images[assetName] = rel
+              }
+            } else if let vector = PDFVectorParser.parse(filePath: fileURL.path) {
+              try? fm.createDirectory(at: webAssetsDir, withIntermediateDirectories: true)
+              keptWebAssets.insert(safeName)
+              keptWebAssets.insert(stampName)
               _ = try? IncrementalFileWriter.writeIfChanged(text: vector.toSVG(), to: svgURL)
+              if let srcStamp {
+                _ = try? IncrementalFileWriter.writeIfChanged(text: srcStamp, to: stampURL)
+              }
               if let rel = relativeResourceURL(for: svgURL) {
                 images[assetName] = rel
               }

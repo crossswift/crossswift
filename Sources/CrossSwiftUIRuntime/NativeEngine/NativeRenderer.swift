@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 #if os(Windows)
   #if canImport(ucrt)
     import ucrt
@@ -64,7 +58,7 @@ final class NativePerfCSVTracer: @unchecked Sendable {
       try? FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true)
     }
     if !FileManager.default.fileExists(atPath: path) {
-      FileManager.default.createFile(atPath: path, contents: nil, attributes: nil)
+      _ = FileManager.default.createFile(atPath: path, contents: nil, attributes: nil)
     }
     guard let fh = FileHandle(forWritingAtPath: path) else { return }
     let fileEnd = fh.seekToEndOfFile()
@@ -1125,6 +1119,7 @@ public final class NativeRenderer {
       let resolvePrev = (previousResolvedScheme == env.colorScheme) ? previousLaidOut : nil
       let geometryPrev = (previousResolvedScheme == env.colorScheme) ? mountedGeometryChildren : [:]
       resolveEnvironment(&raw, colorScheme: env.colorScheme, previous: resolvePrev, previousInput: previousInput)
+      let schemeChanged = previousResolvedScheme != env.colorScheme
       layoutAnimations.beginPass()
       layoutAnimations.apply(
         to: &raw,
@@ -1132,7 +1127,8 @@ public final class NativeRenderer {
         inheritedAnimation: nil,
         renderPass: layoutRenderPass,
         now: now,
-        transactionDisabled: disablesAnimations
+        transactionDisabled: disablesAnimations,
+        colorScheme: schemeChanged ? env.colorScheme : nil
       )
       let measureStart = Date.timeIntervalSinceReferenceDate
       let targetViewport: Size

@@ -129,6 +129,11 @@ func reconcile(
 }
 /// Generic keyed sibling reconciliation shared by `Diff.swift` (Element tree)
 /// and `NativeTreeSession` (retained native node arena).
+///
+/// Guarantees a strict partial bijection between `old` and `new` occurrences
+/// (disambiguating duplicate sibling keys in FIFO order so every unmatched old
+/// item calls `removeOld` and zero zombie native views can leak), with an
+/// `O(N)` prefix/suffix fast path and `O(M log M)` LIS minimal-move emission.
 func reconcileKeyedChildren<Key: Hashable, OldItem, NewItem, Output>(
   old: [OldItem],
   new: [NewItem],
@@ -141,64 +146,203 @@ func reconcileKeyedChildren<Key: Hashable, OldItem, NewItem, Output>(
   reconcileMatch: (OldItem, NewItem, Int) -> Output,
   createNew: (NewItem, Int) -> Output
 ) -> [Output] {
-  var oldByKey: [Key: OldItem] = [:]
-  oldByKey.reserveCapacity(old.count)
-  for item in old {
-    if let k = oldKey(item), oldByKey[k] == nil {
-      oldByKey[k] = item
-    }
-  }
-
-  var liveKeys: [Key]?
-  if trackOrder {
-    let newKeySet = Set(new.map(newKey))
-    // Remove old-only children in reverse order before calculating moves and insertions.
-    for item in old.reversed() {
-      if let k = oldKey(item), !newKeySet.contains(k) {
-        removeOld(item)
+  if !trackOrder {
+    var headForKey: [Key: Int] = [:]
+    headForKey.reserveCapacity(old.count)
+    var nextInBucket = [Int](repeating: -1, count: old.count)
+    for oi in stride(from: old.count - 1, through: 0, by: -1) {
+      if let k = oldKey(old[oi]) {
+        nextInBucket[oi] = headForKey[k] ?? -1
+        headForKey[k] = oi
       }
     }
-    liveKeys = old.compactMap { item -> Key? in
-      guard let k = oldKey(item), newKeySet.contains(k) else { return nil }
-      return k
+    var result: [Output] = []
+    result.reserveCapacity(new.count)
+    for (index, child) in new.enumerated() {
+      let key = newKey(child)
+      if let oi = headForKey[key], oi != -1 {
+        headForKey[key] = nextInBucket[oi]
+        result.append(reconcileMatch(old[oi], child, index))
+      } else {
+        result.append(createNew(child, index))
+      }
     }
+    return result
   }
+
+  var oldStart = 0
+  var oldEnd = old.count
+  var newStart = 0
+  var newEnd = new.count
 
   var result: [Output] = []
   result.reserveCapacity(new.count)
 
-  for (index, child) in new.enumerated() {
-    let key = newKey(child)
-    if let oldChild = oldByKey.removeValue(forKey: key) {
-      let currentPosition = liveKeys?.firstIndex(of: key) ?? index
-      let replaced = kindChanged(oldChild, child)
-      if !replaced && currentPosition != index {
-        moveOld(oldChild, index)
-        if let count = liveKeys?.count, currentPosition < count {
-          liveKeys?.remove(at: currentPosition)
+  // 1. Common prefix fast path: zero allocations, zero moves.
+  while oldStart < oldEnd && newStart < newEnd {
+    guard let ok = oldKey(old[oldStart]), ok == newKey(new[newStart]) else { break }
+    result.append(reconcileMatch(old[oldStart], new[newStart], newStart))
+    oldStart += 1
+    newStart += 1
+  }
+
+  // 2. Common suffix trim (reconciled after middle settles at final indices).
+  while oldEnd > oldStart && newEnd > newStart {
+    guard let ok = oldKey(old[oldEnd - 1]), ok == newKey(new[newEnd - 1]) else { break }
+    oldEnd -= 1
+    newEnd -= 1
+  }
+
+  let midOldCount = oldEnd - oldStart
+  let midNewCount = newEnd - newStart
+
+  // 3. Reconcile middle window.
+  if midOldCount == 0 {
+    for ni in newStart..<newEnd {
+      result.append(createNew(new[ni], ni))
+    }
+  } else if midNewCount == 0 {
+    for oi in stride(from: oldEnd - 1, through: oldStart, by: -1) {
+      removeOld(old[oi])
+    }
+  } else {
+    // FIFO per-key linked list over midOld so duplicate sibling keys match 1-to-1.
+    var headForKey: [Key: Int] = [:]
+    headForKey.reserveCapacity(midOldCount)
+    var nextInBucket = [Int](repeating: -1, count: midOldCount)
+    for rel in stride(from: midOldCount - 1, through: 0, by: -1) {
+      if let k = oldKey(old[oldStart + rel]) {
+        nextInBucket[rel] = headForKey[k] ?? -1
+        headForKey[k] = rel
+      }
+    }
+
+    var matchedOldRel = [Int](repeating: -1, count: midNewCount)
+    var oldIsMatched = [Bool](repeating: false, count: midOldCount)
+    for relNew in 0..<midNewCount {
+      let k = newKey(new[newStart + relNew])
+      if let relOld = headForKey[k], relOld != -1 {
+        headForKey[k] = nextInBucket[relOld]
+        matchedOldRel[relNew] = relOld
+        oldIsMatched[relOld] = true
+      }
+    }
+
+    // Remove EVERY unmatched old child (including nil-keyed or excess duplicate keys)
+    // in reverse order before emitting moves and inserts.
+    for relOld in stride(from: midOldCount - 1, through: 0, by: -1) where !oldIsMatched[relOld] {
+      removeOld(old[oldStart + relOld])
+    }
+
+    // Compress surviving matched old items to dense ranks 0..<survivingCount.
+    var rankOfOldRel = [Int](repeating: -1, count: midOldCount)
+    var survivingCount = 0
+    for relOld in 0..<midOldCount where oldIsMatched[relOld] {
+      rankOfOldRel[relOld] = survivingCount
+      survivingCount += 1
+    }
+
+    var isKindChanged = [Bool](repeating: false, count: midNewCount)
+    var lisInputNewIdx: [Int] = []
+    var lisInputRanks: [Int] = []
+    lisInputNewIdx.reserveCapacity(midNewCount)
+    lisInputRanks.reserveCapacity(midNewCount)
+
+    for relNew in 0..<midNewCount {
+      let relOld = matchedOldRel[relNew]
+      guard relOld != -1 else { continue }
+      let changed = kindChanged(old[oldStart + relOld], new[newStart + relNew])
+      isKindChanged[relNew] = changed
+      if !changed {
+        lisInputNewIdx.append(relNew)
+        lisInputRanks.append(rankOfOldRel[relOld])
+      }
+    }
+
+    // O(M log M) Longest Increasing Subsequence over surviving non-kind-changed ranks.
+    var inLIS = [Bool](repeating: false, count: midNewCount)
+    if !lisInputRanks.isEmpty {
+      var tailPos: [Int] = [] // indices into lisInputRanks
+      tailPos.reserveCapacity(lisInputRanks.count)
+      var prevLink = [Int](repeating: -1, count: lisInputRanks.count)
+      for i in 0..<lisInputRanks.count {
+        let rank = lisInputRanks[i]
+        var lo = 0
+        var hi = tailPos.count
+        while lo < hi {
+          let mid = (lo + hi) >> 1
+          if lisInputRanks[tailPos[mid]] < rank {
+            lo = mid + 1
+          } else {
+            hi = mid
+          }
         }
-        if let count = liveKeys?.count {
-          liveKeys?.insert(key, at: min(index, count))
+        if lo > 0 {
+          prevLink[i] = tailPos[lo - 1]
+        }
+        if lo == tailPos.count {
+          tailPos.append(i)
+        } else {
+          tailPos[lo] = i
         }
       }
-      let reconciled = reconcileMatch(oldChild, child, index)
-      if replaced {
-        if let pos = liveKeys?.firstIndex(of: key) {
-          liveKeys?.remove(at: pos)
+      var cur = tailPos.last ?? -1
+      while cur != -1 {
+        inLIS[lisInputNewIdx[cur]] = true
+        cur = prevLink[cur]
+      }
+    }
+
+    // Right-to-left placement: LIS items never move; every non-LIS item moves or
+    // inserts at `newStart + leftUnmovedCount` in O(1) amortized time.
+    var unmoved = [Bool](repeating: true, count: survivingCount)
+    var lastLISRank = survivingCount
+    var leftUnmovedCount = survivingCount
+    var midResults = [Output?](repeating: nil, count: midNewCount)
+
+    for relNew in stride(from: midNewCount - 1, through: 0, by: -1) {
+      let relOld = matchedOldRel[relNew]
+      let newItem = new[newStart + relNew]
+      if relOld == -1 {
+        let targetIdx = newStart + leftUnmovedCount
+        midResults[relNew] = createNew(newItem, targetIdx)
+      } else if inLIS[relNew] {
+        let rank = rankOfOldRel[relOld]
+        while lastLISRank > rank {
+          lastLISRank -= 1
+          if unmoved[lastLISRank] {
+            leftUnmovedCount -= 1
+          }
         }
-        if let count = liveKeys?.count {
-          liveKeys?.insert(key, at: min(index, count))
+        midResults[relNew] = reconcileMatch(old[oldStart + relOld], newItem, newStart + leftUnmovedCount)
+      } else {
+        let rank = rankOfOldRel[relOld]
+        unmoved[rank] = false
+        if rank < lastLISRank {
+          leftUnmovedCount -= 1
+        }
+        let targetIdx = newStart + leftUnmovedCount
+        let oldItem = old[oldStart + relOld]
+        if isKindChanged[relNew] {
+          midResults[relNew] = reconcileMatch(oldItem, newItem, targetIdx)
+        } else {
+          moveOld(oldItem, targetIdx)
+          midResults[relNew] = reconcileMatch(oldItem, newItem, targetIdx)
         }
       }
-      result.append(reconciled)
-    } else {
-      let created = createNew(child, index)
-      if let count = liveKeys?.count {
-        liveKeys?.insert(key, at: min(index, count))
-      }
-      result.append(created)
+    }
+
+    for item in midResults {
+      if let item { result.append(item) }
     }
   }
+
+  // 4. Reconcile suffix items at their final post-middle indices.
+  let suffixCount = old.count - oldEnd
+  for k in 0..<suffixCount {
+    result.append(reconcileMatch(old[oldEnd + k], new[newEnd + k], newEnd + k))
+  }
+
   return result
 }
 

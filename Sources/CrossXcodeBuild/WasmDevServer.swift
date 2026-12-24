@@ -333,46 +333,69 @@ public final class WasmDevServer: @unchecked Sendable {
     }
 
     private func handleClient(fd: Int32) {
-      guard let requestHead = readHTTPRequestHeader(from: fd) else {
-        _ = close(fd)
-        return
+      var requestsHandled = 0
+      while requestsHandled < 64 {
+        guard let requestHead = readHTTPRequestHeader(from: fd) else {
+          break
+        }
+        requestsHandled += 1
+
+        let lines = requestHead.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
+        guard let firstLine = lines.first, !firstLine.isEmpty else {
+          sendSimpleResponse(fd: fd, status: "400 Bad Request", body: "Bad Request", keepAlive: false)
+          break
+        }
+
+        let parts = firstLine.split(separator: " ")
+        guard parts.count >= 2 else {
+          sendSimpleResponse(fd: fd, status: "400 Bad Request", body: "Bad Request", keepAlive: false)
+          break
+        }
+
+        let method = String(parts[0]).uppercased()
+        let rawTarget = String(parts[1])
+        let httpVersion = parts.count >= 3 ? String(parts[2]).uppercased() : "HTTP/1.1"
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+          if line.isEmpty { break }
+          if let colon = line.firstIndex(of: ":") {
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[key] = val
+          }
+        }
+
+        let connectionHeader = headers["connection"]?.lowercased() ?? ""
+        let keepAlive = (httpVersion == "HTTP/1.1" && !connectionHeader.contains("close"))
+          || (httpVersion == "HTTP/1.0" && connectionHeader.contains("keep-alive"))
+
+        guard method == "GET" || method == "HEAD" else {
+          sendSimpleResponse(fd: fd, status: "405 Method Not Allowed", body: "Method Not Allowed", keepAlive: false)
+          break
+        }
+
+        // Strip query string (?t=...) and fragment before resolving routes or files on disk.
+        let withoutFragment = rawTarget.split(separator: "#", maxSplits: 1).first.map(String.init) ?? rawTarget
+        let rawPath = withoutFragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? withoutFragment
+        let decodedPath = rawPath.removingPercentEncoding ?? rawPath
+
+        if decodedPath == configuration.hmrEndpoint {
+          handleSSEClient(fd: fd)
+          return
+        }
+
+        let sentOK = serveStaticFile(
+          requestPath: decodedPath,
+          headOnly: method == "HEAD",
+          ifNoneMatch: headers["if-none-match"],
+          keepAlive: keepAlive,
+          fd: fd
+        )
+        if !sentOK || !keepAlive {
+          break
+        }
       }
-
-      guard let firstLine = requestHead.split(separator: "\r\n", maxSplits: 1).first
-        ?? requestHead.split(separator: "\n", maxSplits: 1).first
-      else {
-        sendSimpleResponse(fd: fd, status: "400 Bad Request", body: "Bad Request")
-        _ = close(fd)
-        return
-      }
-
-      let parts = firstLine.split(separator: " ")
-      guard parts.count >= 2 else {
-        sendSimpleResponse(fd: fd, status: "400 Bad Request", body: "Bad Request")
-        _ = close(fd)
-        return
-      }
-
-      let method = String(parts[0]).uppercased()
-      let rawTarget = String(parts[1])
-
-      guard method == "GET" || method == "HEAD" else {
-        sendSimpleResponse(fd: fd, status: "405 Method Not Allowed", body: "Method Not Allowed")
-        _ = close(fd)
-        return
-      }
-
-      // Strip query string (?t=...) and fragment before resolving routes or files on disk.
-      let withoutFragment = rawTarget.split(separator: "#", maxSplits: 1).first.map(String.init) ?? rawTarget
-      let rawPath = withoutFragment.split(separator: "?", maxSplits: 1).first.map(String.init) ?? withoutFragment
-      let decodedPath = rawPath.removingPercentEncoding ?? rawPath
-
-      if decodedPath == configuration.hmrEndpoint {
-        handleSSEClient(fd: fd)
-        return
-      }
-
-      serveStaticFile(requestPath: decodedPath, headOnly: method == "HEAD", fd: fd)
       _ = close(fd)
     }
 
@@ -445,7 +468,14 @@ public final class WasmDevServer: @unchecked Sendable {
       }
     }
 
-    private func serveStaticFile(requestPath: String, headOnly: Bool, fd: Int32) {
+    @discardableResult
+    private func serveStaticFile(
+      requestPath: String,
+      headOnly: Bool,
+      ifNoneMatch: String?,
+      keepAlive: Bool,
+      fd: Int32
+    ) -> Bool {
       let fm = FileManager.default
       let trimmed = requestPath.hasPrefix("/") ? String(requestPath.dropFirst()) : requestPath
       let relative = trimmed.isEmpty ? "index.html" : trimmed
@@ -454,8 +484,7 @@ public final class WasmDevServer: @unchecked Sendable {
       let rootPath = rootDirectory.path
       let rootPrefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
       guard candidate.path == rootPath || candidate.path.hasPrefix(rootPrefix) else {
-        sendSimpleResponse(fd: fd, status: "403 Forbidden", body: "Forbidden")
-        return
+        return sendSimpleResponse(fd: fd, status: "403 Forbidden", body: "Forbidden", keepAlive: keepAlive)
       }
 
       var fileURL = candidate
@@ -464,52 +493,102 @@ public final class WasmDevServer: @unchecked Sendable {
         fileURL = fileURL.appendingPathComponent("index.html")
       }
 
-      guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue,
-            var bodyData = try? Data(contentsOf: fileURL)
-      else {
-        sendSimpleResponse(fd: fd, status: "404 Not Found", body: "Not Found")
-        return
+      guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir), !isDir.boolValue else {
+        return sendSimpleResponse(fd: fd, status: "404 Not Found", body: "Not Found", keepAlive: keepAlive)
       }
 
       let rootIndexURL = rootDirectory.appendingPathComponent("index.html").standardizedFileURL
-      if configuration.injectHMR,
-         fileURL.standardizedFileURL == rootIndexURL,
-         let html = String(data: bodyData, encoding: .utf8)
-      {
+      let willInjectHMR = configuration.injectHMR && fileURL.standardizedFileURL == rootIndexURL
+      let isImmutableVendor = relative.contains("node_modules/")
+      let cacheControl = isImmutableVendor
+        ? "public, max-age=31536000, immutable"
+        : "no-cache"
+      let connectionValue = keepAlive ? "keep-alive" : "close"
+
+      let etag: String? = IncrementalFileWriter.fileStamp(for: fileURL).map { stamp in
+        let suffix = willInjectHMR ? "-hmr" : ""
+        return "W/\"\(stamp)\(suffix)\""
+      }
+
+      if let etag, let ifNoneMatch, Self.etagMatches(ifNoneMatch, current: etag) {
+        let headerText = [
+          "HTTP/1.1 304 Not Modified",
+          "ETag: \(etag)",
+          "Cache-Control: \(cacheControl)",
+          "Connection: \(connectionValue)",
+          "Content-Length: 0",
+          "",
+          "",
+        ].joined(separator: "\r\n")
+        return sendAll(fd: fd, data: Data(headerText.utf8))
+      }
+
+      guard var bodyData = try? Data(contentsOf: fileURL) else {
+        return sendSimpleResponse(fd: fd, status: "404 Not Found", body: "Not Found", keepAlive: keepAlive)
+      }
+
+      if willInjectHMR, let html = String(data: bodyData, encoding: .utf8) {
         let injected = Self.injectHMRMeta(into: html, endpoint: configuration.hmrEndpoint)
         bodyData = Data(injected.utf8)
       }
 
       let mime = Self.mimeType(forPath: fileURL.path)
-      let headerText = [
+      var headerLines = [
         "HTTP/1.1 200 OK",
         "Content-Type: \(mime)",
         "Content-Length: \(bodyData.count)",
-        "Cache-Control: no-store",
-        "Connection: close",
-        "",
-        "",
-      ].joined(separator: "\r\n")
-
-      guard sendAll(fd: fd, data: Data(headerText.utf8)) else { return }
-      if !headOnly && !bodyData.isEmpty {
-        _ = sendAll(fd: fd, data: bodyData)
+        "Cache-Control: \(cacheControl)",
+      ]
+      if let etag {
+        headerLines.append("ETag: \(etag)")
       }
+      headerLines += [
+        "Connection: \(connectionValue)",
+        "",
+        "",
+      ]
+      let headerText = headerLines.joined(separator: "\r\n")
+
+      guard sendAll(fd: fd, data: Data(headerText.utf8)) else { return false }
+      if !headOnly && !bodyData.isEmpty {
+        return sendAll(fd: fd, data: bodyData)
+      }
+      return true
     }
 
-    private func sendSimpleResponse(fd: Int32, status: String, body: String) {
+    private static func etagMatches(_ headerValue: String, current: String) -> Bool {
+      let trimmed = headerValue.trimmingCharacters(in: .whitespaces)
+      if trimmed == "*" { return true }
+      let normalizedCurrent = current.hasPrefix("W/") ? String(current.dropFirst(2)) : current
+      for candidate in trimmed.split(separator: ",") {
+        let token = candidate.trimmingCharacters(in: .whitespaces)
+        let normalizedToken = token.hasPrefix("W/") ? String(token.dropFirst(2)) : token
+        if normalizedToken == normalizedCurrent {
+          return true
+        }
+      }
+      return false
+    }
+
+    @discardableResult
+    private func sendSimpleResponse(
+      fd: Int32,
+      status: String,
+      body: String,
+      keepAlive: Bool = false
+    ) -> Bool {
       let bodyData = Data(body.utf8)
       let headerText = [
         "HTTP/1.1 \(status)",
         "Content-Type: text/plain; charset=utf-8",
         "Content-Length: \(bodyData.count)",
         "Cache-Control: no-store",
-        "Connection: close",
+        "Connection: \(keepAlive ? "keep-alive" : "close")",
         "",
         "",
       ].joined(separator: "\r\n")
-      _ = sendAll(fd: fd, data: Data(headerText.utf8))
-      _ = sendAll(fd: fd, data: bodyData)
+      guard sendAll(fd: fd, data: Data(headerText.utf8)) else { return false }
+      return sendAll(fd: fd, data: bodyData)
     }
 
     private func readHTTPRequestHeader(from fd: Int32) -> String? {

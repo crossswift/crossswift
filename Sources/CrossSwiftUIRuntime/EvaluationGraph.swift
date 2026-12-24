@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 import Observation
 
 /// Tracks state reads while evaluating bodies. A local state write invalidates
@@ -69,6 +63,7 @@ final class EvaluationGraph {
     }
     deinit {
       graph?.nodesByID.removeValue(forKey: id)
+      graph?.scrollViewportReaders.remove(id)
       for key in reads {
         graph?.removeReader(id, of: key)
       }
@@ -122,6 +117,7 @@ final class EvaluationGraph {
   private var readers: [StateKey: [Int: WeakNode]] = [:]
   private var stateOwners: [StateKey: (id: Int, ref: WeakNode)] = [:]
   private var nodesByID: [Int: WeakNode] = [:]
+  private var scrollViewportReaders: Set<Int> = []
 
   private func removeReader(_ id: Int, of key: StateKey) {
     readers[key]?.removeValue(forKey: id)
@@ -141,6 +137,7 @@ final class EvaluationGraph {
     readers.removeAll()
     stateOwners.removeAll()
     nodesByID.removeAll()
+    scrollViewportReaders.removeAll()
     globalInvalidationEpoch += 1
   }
 
@@ -174,10 +171,17 @@ final class EvaluationGraph {
   /// have been registered yet.
   func invalidateScrollViewportReaders() {
     var found = false
-    for entry in nodesByID.values {
-      guard let node = entry.value, node.readsScrollViewport else { continue }
+    var staleIDs: [Int] = []
+    for id in scrollViewportReaders {
+      guard let node = nodesByID[id]?.value, node.readsScrollViewport else {
+        staleIDs.append(id)
+        continue
+      }
       found = true
       markNodeDirty(node)
+    }
+    for id in staleIDs {
+      scrollViewportReaders.remove(id)
     }
     if !found {
       invalidateAll()
@@ -233,6 +237,7 @@ final class EvaluationGraph {
     while let node = item {
       if node.readsScrollViewport { break }
       node.readsScrollViewport = true
+      scrollViewportReaders.insert(node.id)
       item = node.parent
     }
   }

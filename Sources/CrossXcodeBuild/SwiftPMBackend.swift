@@ -243,7 +243,7 @@ public final class SwiftPMBackend {
       useWasmWindowHost: useWasmWindowHost
     )
     let packageSwiftURL = buildRoot.appendingPathComponent("Package.swift")
-    try writeIfChanged(text: manifestText, to: packageSwiftURL)
+    try IncrementalFileWriter.writeIfChanged(text: manifestText, to: packageSwiftURL)
 
     if platform == .android {
       let android = try AndroidBuilder.build(
@@ -1025,10 +1025,7 @@ public final class SwiftPMBackend {
     let fm = FileManager.default
     let destURL = directory.appendingPathComponent(sourceURL.lastPathComponent)
     guard fm.fileExists(atPath: sourceURL.path) else { return }
-    if fm.fileExists(atPath: destURL.path) {
-      return
-    }
-    try? fm.copyItem(at: sourceURL, to: destURL)
+    _ = try? IncrementalFileWriter.copyFileIfChanged(from: sourceURL, to: destURL)
   }
 
   public static func locateWindowsAppSDK16() -> URL? {
@@ -1237,7 +1234,7 @@ public final class SwiftPMBackend {
           let destURL = destRoot.appendingPathComponent(relPath)
           expectedRelativePaths.insert("\(destPrefix)/\(relPath)")
           try fm.createDirectory(at: destURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-          if preprocessSwift, let content = try? String(contentsOf: fileURL, encoding: .utf8) {
+          if preprocessSwift, let content = Self.cachedSourceText(at: fileURL) {
             if content.contains("typealias NSCache ") || content.contains("typealias NSCache=") {
               hasNSCacheAlias = true
             }
@@ -1360,12 +1357,133 @@ public final class SwiftPMBackend {
     case none
   }
 
+  // MARK: - Hoisted Preprocessing Regexes & Single-Pass Source Cache
+
+  private static let foundationAnyImportRegex = try? NSRegularExpression(
+    pattern: #"(?m)^([ \t]*)import[ \t]+Foundation(?:Essentials)?([ \t]*(?://.*)?)$"#
+  )
+  private static let foundationImportRegex = try? NSRegularExpression(
+    pattern: #"(?m)^([ \t]*)import[ \t]+Foundation([ \t]*(?://.*)?)$"#
+  )
+  private static let appleSubmoduleImportRegex = try? NSRegularExpression(
+    pattern: #"(?m)^([ \t]*(?:@_[a-zA-Z]+[ \t]+)?import[ \t]+)(AppKit|Carbon|Cocoa|os)\.[A-Za-z0-9_.]+([ \t]*(?://.*)?)$"#
+  )
+  private static let foundationQualifiedRegex = try? NSRegularExpression(
+    pattern: #"\bFoundation\.(Calendar|FileManager|LocalizedError)\b"#
+  )
+  private static let kvoNSObjectRegex = try? NSRegularExpression(
+    pattern: #"(class[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*)NSObject\b"#
+  )
+  private static let objcAttrRegex = try? NSRegularExpression(
+    pattern: #"(?<![A-Za-z0-9_])@objc(?:\([^)]*\))?[ \t]*"#
+  )
+  private static let selectorRegex = try? NSRegularExpression(
+    pattern: #"#selector\(([^()\n]*(?:\([^()\n]*\))?[^()\n]*)\)"#
+  )
+  private static let convCRegex = try? NSRegularExpression(
+    pattern: #"@convention\(c\)[ \t]*(\([^)]*(?:CFArray|CFString|CFURL|CFTypeRef|DCSDictionary|AXUIElement|AnyObject)[^)]*\)|[^;\n]*Unmanaged<)"#
+  )
+  private static let appMainRegex = try? NSRegularExpression(
+    pattern: #"(?<![A-Za-z0-9_])@(?:UI|NS)ApplicationMain(?![A-Za-z0-9_])"#
+  )
+  private static let timerScheduledRegex = try? NSRegularExpression(
+    pattern: #"Timer\.scheduledTimer\(\s*timeInterval:\s*([^,\n]+),\s*target:\s*self,\s*selector:\s*Selector\("([A-Za-z_][A-Za-z0-9_]*)"\),\s*userInfo:\s*[^,\n]+,\s*repeats:\s*([^)\n]+)\s*\)"#
+  )
+  private static let cgWindowBoundsRegex = try? NSRegularExpression(
+    pattern: #"([A-Za-z_][A-Za-z0-9_]*)\["kCGWindowBounds"\]\?\["#
+  )
+  private static let selfAssignRegex = try? NSRegularExpression(
+    pattern: #"(?m)^([ \t]*)self\.(firstCopiedAt|lastCopiedAt)[ \t]*=[ \t]*\2([ \t]*)$"#
+  )
+  private static let appDelegateRegex = try? NSRegularExpression(
+    pattern: #"(?m)^([ \t]*(?:(?:public|internal|open)[ \t]+)?class[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*NSObject[ \t]*,[ \t]*NSApplicationDelegate[^{]*\{)"#
+  )
+  private static let btnActionRegex = try? NSRegularExpression(
+    pattern: #"(?m)^([ \t]*)([A-Za-z_][A-Za-z0-9_.]*\.button\?)\.action[ \t]*=[ \t]*Selector\("([A-Za-z_][A-Za-z0-9_]*)"\)"#
+  )
+  private static let forEachBindingRegex = try? NSRegularExpression(
+    pattern: #"ForEach\(\s*\$([A-Za-z_][A-Za-z0-9_.]*)\s*\)\s*\{\s*\$([A-Za-z_][A-Za-z0-9_]*)\s+in\b"#
+  )
+  private static let toolbarActionRegex = try? NSRegularExpression(
+    pattern: #"(?m)^([ \t]*)([A-Za-z_][A-Za-z0-9_]*)\.action[ \t]*=[ \t]*Selector\("([A-Za-z_][A-Za-z0-9_]*)"\)"#
+  )
+  private static let extensionDeclRegex = try? NSRegularExpression(
+    pattern: #"(?m)^[ \t]*extension[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\{"#
+  )
+
+  private struct CachedSourceEntry {
+    let stamp: String
+    let text: String
+    var imports: XcodeProjectLoader.ImportAnalysis?
+  }
+
+  private static let sourceCacheLock = NSLock()
+  private static var sourceCache: [String: CachedSourceEntry] = [:]
+
+  /// Reads a Swift source file once per `(size, mtime)` stamp so repeated build phases
+  /// (`resolveFoundationMode`, `prunedProductNames`, `inferredNativeAPIExcludeModules`,
+  /// `shouldEnableWasmWindowHost`, `stageSources`) never re-read unchanged files from disk.
+  internal static func cachedSourceText(at url: URL) -> String? {
+    let key = url.standardizedFileURL.path
+    guard let stamp = IncrementalFileWriter.fileStamp(for: url) else {
+      return try? String(contentsOf: url, encoding: .utf8)
+    }
+    sourceCacheLock.lock()
+    if let cached = sourceCache[key], cached.stamp == stamp {
+      let text = cached.text
+      sourceCacheLock.unlock()
+      return text
+    }
+    sourceCacheLock.unlock()
+
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+    sourceCacheLock.lock()
+    if sourceCache.count > 4096 {
+      sourceCache.removeAll(keepingCapacity: true)
+    }
+    sourceCache[key] = CachedSourceEntry(stamp: stamp, text: text, imports: nil)
+    sourceCacheLock.unlock()
+    return text
+  }
+
+  internal static func cachedAnalyzeSwiftImports(in files: [URL]) -> XcodeProjectLoader.ImportAnalysis {
+    var combined = XcodeProjectLoader.ImportAnalysis()
+    for url in files {
+      let key = url.standardizedFileURL.path
+      let stamp = IncrementalFileWriter.fileStamp(for: url)
+      var perFile: XcodeProjectLoader.ImportAnalysis?
+      if let stamp {
+        sourceCacheLock.lock()
+        if let cached = sourceCache[key], cached.stamp == stamp, let cachedImports = cached.imports {
+          perFile = cachedImports
+        }
+        sourceCacheLock.unlock()
+      }
+      if perFile == nil {
+        guard let text = cachedSourceText(at: url) else { continue }
+        var analyzed = XcodeProjectLoader.ImportAnalysis()
+        XcodeProjectLoader.analyzeSwiftImports(inText: text, into: &analyzed)
+        perFile = analyzed
+        if let stamp {
+          sourceCacheLock.lock()
+          if var existing = sourceCache[key], existing.stamp == stamp {
+            existing.imports = analyzed
+            sourceCache[key] = existing
+          }
+          sourceCacheLock.unlock()
+        }
+      }
+      if let perFile {
+        combined.unconditionalImports.formUnion(perFile.unconditionalImports)
+        combined.conditionalImports.formUnion(perFile.conditionalImports)
+        combined.darwinGuardedModules.formUnion(perFile.darwinGuardedModules)
+      }
+    }
+    return combined
+  }
+
   public static func rewriteFoundationImport(_ source: String, mode: FoundationMode) -> String {
-    guard mode != .full,
-          let importRegex = try? NSRegularExpression(
-            pattern: #"(?m)^([ \t]*)import[ \t]+Foundation(?:Essentials)?([ \t]*(?://.*)?)$"#
-          )
-    else {
+    guard mode != .full, let importRegex = Self.foundationAnyImportRegex else {
       return source
     }
     let replacement: String
@@ -1390,7 +1508,7 @@ public final class SwiftPMBackend {
   // build keeps Apple-only imports behind their original platform guards.
   static let legacyDesktopModules: Set<String> = [
     "AppKit", "UIKit", "Cocoa", "CrossAppKit", "CrossUIKit", "CoreGraphics",
-    "CoreFoundation", "ImageIO", "Carbon", "StoreKit", "CoreText", "Darwin",
+    "CoreFoundation", "ImageIO", "Carbon", "CoreText", "Darwin",
   ]
 
   public static func preprocessSwiftSourceForCrossPlatform(
@@ -1401,9 +1519,7 @@ public final class SwiftPMBackend {
 
     // 1. Replace standalone `import Foundation` lines with `import CrossFoundation`
     //    (or `import FoundationEssentials` when building in lightweight Essentials mode).
-    if let importRegex = try? NSRegularExpression(
-      pattern: #"(?m)^([ \t]*)import[ \t]+Foundation([ \t]*(?://.*)?)$"#
-    ) {
+    if let importRegex = Self.foundationImportRegex {
       let ns = result as NSString
       let replacement = useFoundationEssentials
         ? "$1import FoundationEssentials$2"
@@ -1416,9 +1532,7 @@ public final class SwiftPMBackend {
     }
     // Rewrite Apple Clang submodule imports (e.g. `import AppKit.NSImage`, `import Carbon.HIToolbox`,
     // `import os.log`) to top-level Swift module imports.
-    if let submodRegex = try? NSRegularExpression(
-      pattern: #"(?m)^([ \t]*(?:@_[a-zA-Z]+[ \t]+)?import[ \t]+)(AppKit|Carbon|Cocoa|os)\.[A-Za-z0-9_.]+([ \t]*(?://.*)?)$"#
-    ) {
+    if let submodRegex = Self.appleSubmoduleImportRegex {
       let ns = result as NSString
       result = submodRegex.stringByReplacingMatches(
         in: result,
@@ -1434,9 +1548,14 @@ public final class SwiftPMBackend {
         result = localeImport + "\n" + result
       }
       // Module-qualified references are common in generated Swift bindings.
-      result = result.replacingOccurrences(
-        of: #"\bFoundation\.(Calendar|FileManager|LocalizedError)\b"#,
-        with: "FoundationEssentials.$1", options: .regularExpression)
+      if result.contains("Foundation."), let qualRegex = Self.foundationQualifiedRegex {
+        let ns = result as NSString
+        result = qualRegex.stringByReplacingMatches(
+          in: result,
+          range: NSRange(location: 0, length: ns.length),
+          withTemplate: "FoundationEssentials.$1"
+        )
+      }
     }
     if !result.contains("import CrossFoundation") {
       result = "import CrossFoundation\n" + result
@@ -1444,23 +1563,17 @@ public final class SwiftPMBackend {
 
     // Rewrite `: NSObject` to `: CrossKVOObject` when a file overrides `observeValue(forKeyPath:...)`
     // because swift-corelibs-foundation's NSObject does not declare `observeValue` as overridable.
-    if result.contains("override func observeValue(") {
-      if let nsObjRegex = try? NSRegularExpression(
-        pattern: #"(class[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*)NSObject\b"#
-      ) {
-        let ns = result as NSString
-        result = nsObjRegex.stringByReplacingMatches(
-          in: result,
-          range: NSRange(location: 0, length: ns.length),
-          withTemplate: "$1CrossKVOObject"
-        )
-      }
+    if result.contains("override func observeValue("), let nsObjRegex = Self.kvoNSObjectRegex {
+      let ns = result as NSString
+      result = nsObjRegex.stringByReplacingMatches(
+        in: result,
+        range: NSRange(location: 0, length: ns.length),
+        withTemplate: "$1CrossKVOObject"
+      )
     }
 
     // 2. Strip `@objc` / `@objc(...)` attributes.
-    if let objcRegex = try? NSRegularExpression(
-      pattern: #"(?<![A-Za-z0-9_])@objc(?:\([^)]*\))?[ \t]*"#
-    ) {
+    if result.contains("@objc"), let objcRegex = Self.objcAttrRegex {
       let ns = result as NSString
       result = objcRegex.stringByReplacingMatches(
         in: result,
@@ -1470,9 +1583,7 @@ public final class SwiftPMBackend {
     }
 
     // 3. Rewrite `#selector(...)` to `Selector("...")`.
-    if let selRegex = try? NSRegularExpression(
-      pattern: #"#selector\(([^()\n]*(?:\([^()\n]*\))?[^()\n]*)\)"#
-    ) {
+    if result.contains("#selector("), let selRegex = Self.selectorRegex {
       let ns = result as NSString
       let matches = selRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
       if !matches.isEmpty {
@@ -1500,9 +1611,7 @@ public final class SwiftPMBackend {
     // 5. Strip `@convention(c)` on signatures that reference bridged CF/ObjC reference types
     //    (e.g. `Unmanaged<CFArray>`, `CFString`, `AXUIElement`, `AnyObject`), which Swift
     //    rejects without Objective-C interop.
-    if let convCRegex = try? NSRegularExpression(
-      pattern: #"@convention\(c\)[ \t]*(\([^)]*(?:CFArray|CFString|CFURL|CFTypeRef|DCSDictionary|AXUIElement|AnyObject)[^)]*\)|[^;\n]*Unmanaged<)"#
-    ) {
+    if result.contains("@convention(c)"), let convCRegex = Self.convCRegex {
       let ns = result as NSString
       result = convCRegex.stringByReplacingMatches(
         in: result,
@@ -1512,9 +1621,7 @@ public final class SwiftPMBackend {
     }
 
     // 6. Rewrite legacy `@UIApplicationMain` / `@NSApplicationMain` attributes to `@main`.
-    if let appMainRegex = try? NSRegularExpression(
-      pattern: #"(?<![A-Za-z0-9_])@(?:UI|NS)ApplicationMain(?![A-Za-z0-9_])"#
-    ) {
+    if result.contains("ApplicationMain"), let appMainRegex = Self.appMainRegex {
       let ns = result as NSString
       result = appMainRegex.stringByReplacingMatches(
         in: result,
@@ -1531,11 +1638,7 @@ public final class SwiftPMBackend {
 
     // 8. Rewrite `Timer.scheduledTimer(timeInterval: ..., target: self, selector: Selector("fn"), userInfo: ..., repeats: ...)`
     //    into block-based `Timer.scheduledTimer(withTimeInterval: ..., repeats: ...)` so timers actually fire without ObjC runtime.
-    if result.contains("Timer.scheduledTimer("),
-       let timerRegex = try? NSRegularExpression(
-         pattern: #"Timer\.scheduledTimer\(\s*timeInterval:\s*([^,\n]+),\s*target:\s*self,\s*selector:\s*Selector\("([A-Za-z_][A-Za-z0-9_]*)"\),\s*userInfo:\s*[^,\n]+,\s*repeats:\s*([^)\n]+)\s*\)"#
-       )
-    {
+    if result.contains("Timer.scheduledTimer("), let timerRegex = Self.timerScheduledRegex {
       let ns = result as NSString
       result = timerRegex.stringByReplacingMatches(
         in: result,
@@ -1546,57 +1649,45 @@ public final class SwiftPMBackend {
 
     // 9. Rewrite ObjC dynamic AnyObject subscripting `info["kCGWindowBounds"]?["X"]`
     //    into dictionary cast `(info["kCGWindowBounds"] as? [String: Any])?["X"]`.
-    if result.contains(#"["kCGWindowBounds"]?["#) {
-      if let boundsRegex = try? NSRegularExpression(
-        pattern: #"([A-Za-z_][A-Za-z0-9_]*)\["kCGWindowBounds"\]\?\["#
-      ) {
-        let ns = result as NSString
-        result = boundsRegex.stringByReplacingMatches(
-          in: result,
-          range: NSRange(location: 0, length: ns.length),
-          withTemplate: "($1[\"kCGWindowBounds\"] as? [String: Any])?["
-        )
-      }
+    if result.contains(#"["kCGWindowBounds"]?["#), let boundsRegex = Self.cgWindowBoundsRegex {
+      let ns = result as NSString
+      result = boundsRegex.stringByReplacingMatches(
+        in: result,
+        range: NSRange(location: 0, length: ns.length),
+        withTemplate: "($1[\"kCGWindowBounds\"] as? [String: Any])?["
+      )
     }
 
     // 10. In `@Model` classes, strip redundant self-assignment lines (`self.x = x`) in `init`
     //     when `x` is a stored property with a default value rather than an `init` parameter.
-    if result.contains("@Model") {
-      if let selfAssignRegex = try? NSRegularExpression(
-        pattern: #"(?m)^([ \t]*)self\.(firstCopiedAt|lastCopiedAt)[ \t]*=[ \t]*\2([ \t]*)$"#
-      ) {
-        let ns = result as NSString
-        result = selfAssignRegex.stringByReplacingMatches(
-          in: result,
-          range: NSRange(location: 0, length: ns.length),
-          withTemplate: "$1// self.$2 = $2$3"
-        )
-      }
+    if result.contains("@Model"), let selfAssignRegex = Self.selfAssignRegex {
+      let ns = result as NSString
+      result = selfAssignRegex.stringByReplacingMatches(
+        in: result,
+        range: NSRange(location: 0, length: ns.length),
+        withTemplate: "$1// self.$2 = $2$3"
+      )
     }
 
     // 11. On non-Darwin, `NSObject.init()` is not `required`, so a non-final class
     //     conforming to `NSApplicationDelegate` (used with `@NSApplicationDelegateAdaptor`)
     //     needs `required override init()` injected if it doesn't declare one.
-    if result.contains("NSApplicationDelegate") && !result.contains("required override init()") && !result.contains("required init()") {
-      if let delegateRegex = try? NSRegularExpression(
-        pattern: #"(?m)^([ \t]*(?:(?:public|internal|open)[ \t]+)?class[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]*:[ \t]*NSObject[ \t]*,[ \t]*NSApplicationDelegate[^{]*\{)"#
-      ) {
-        let ns = result as NSString
-        result = delegateRegex.stringByReplacingMatches(
-          in: result,
-          range: NSRange(location: 0, length: ns.length),
-          withTemplate: "$1\n  required override init() { super.init() }"
-        )
-      }
+    if result.contains("NSApplicationDelegate")
+      && !result.contains("required override init()")
+      && !result.contains("required init()"),
+      let delegateRegex = Self.appDelegateRegex
+    {
+      let ns = result as NSString
+      result = delegateRegex.stringByReplacingMatches(
+        in: result,
+        range: NSRange(location: 0, length: ns.length),
+        withTemplate: "$1\n  required override init() { super.init() }"
+      )
     }
 
     // 12. Wire `statusItem.button?.action = Selector("fn")` to `actionHandler` so clicking
     //     the native tray icon invokes the zero-arg `@objc` action method without ObjC runtime.
-    if result.contains(".button?.action = Selector("),
-       let btnActionRegex = try? NSRegularExpression(
-         pattern: #"(?m)^([ \t]*)([A-Za-z_][A-Za-z0-9_.]*\.button\?)\.action[ \t]*=[ \t]*Selector\("([A-Za-z_][A-Za-z0-9_]*)"\)"#
-       )
-    {
+    if result.contains(".button?.action = Selector("), let btnActionRegex = Self.btnActionRegex {
       let ns = result as NSString
       let matches = btnActionRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
       if !matches.isEmpty {
@@ -1618,11 +1709,7 @@ public final class SwiftPMBackend {
     // 13. Work around a Swift 6.4+Asserts compiler assertion (`LocalDiscriminator is set multiple times`)
     //     triggered by property-wrapper closure parameters (`ForEach($xs) { $x in ... }`) inside
     //     `@ViewBuilder` closures with nested closures under `-default-isolation MainActor`.
-    if result.contains("ForEach($"),
-       let forEachBindingRegex = try? NSRegularExpression(
-         pattern: #"ForEach\(\s*\$([A-Za-z_][A-Za-z0-9_.]*)\s*\)\s*\{\s*\$([A-Za-z_][A-Za-z0-9_]*)\s+in\b"#
-       )
-    {
+    if result.contains("ForEach($"), let forEachBindingRegex = Self.forEachBindingRegex {
       let ns = result as NSString
       let matches = forEachBindingRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
       if !matches.isEmpty {
@@ -1644,11 +1731,7 @@ public final class SwiftPMBackend {
 
     // 14. Wire `toolbarItem.action = Selector("fn")` to `actionHandler` so clicking
     //     an NSToolbarItem invokes its target action without ObjC runtime.
-    if result.contains(".action = Selector("),
-       let tbActionRegex = try? NSRegularExpression(
-         pattern: #"(?m)^([ \t]*)([A-Za-z_][A-Za-z0-9_]*)\.action[ \t]*=[ \t]*Selector\("([A-Za-z_][A-Za-z0-9_]*)"\)"#
-       )
-    {
+    if result.contains(".action = Selector("), let tbActionRegex = Self.toolbarActionRegex {
       let ns = result as NSString
       let matches = tbActionRegex.matches(in: result, range: NSRange(location: 0, length: ns.length))
       if !matches.isEmpty {
@@ -1674,9 +1757,7 @@ public final class SwiftPMBackend {
   }
 
   private static func foldOverridingExtensionsIntoSameFileClass(_ source: String) -> String {
-    guard let extRegex = try? NSRegularExpression(
-      pattern: #"(?m)^[ \t]*extension[ \t]+([A-Za-z_][A-Za-z0-9_]*)[ \t]*\{"#
-    ) else { return source }
+    guard let extRegex = Self.extensionDeclRegex else { return source }
 
     var out = source
     let matches = extRegex.matches(in: out, range: NSRange(location: 0, length: (out as NSString).length))
@@ -1797,11 +1878,11 @@ public final class SwiftPMBackend {
       "CoreGraphics", "CoreFoundation", "CoreText", "CoreServices", "ApplicationServices",
       "Carbon", "QuartzCore", "AVFoundation", "AVKit", "Security", "ServiceManagement",
       "JavaScriptCore", "SQLite3", "UniformTypeIdentifiers", "Network", "ImageIO",
-      "PDFKit", "QuickLookUI", "QuickLookThumbnailing", "SwiftData", "UserNotifications",
+      "PDFKit", "QuickLookUI", "QuickLookThumbnailing",
       "FoundationNetworking", "FoundationXML", "Dispatch", "WinSDK", "CoreAudio",
       "AudioToolbox", "CoreMedia", "EventKit", "CloudKit", "CryptoKit", "CommonCrypto",
-      "Compression", "Accelerate", "Vision", "StoreKit", "NaturalLanguage",
-      "AuthenticationServices", "SystemConfiguration", "IOKit", "Sparkle",
+      "Compression", "Accelerate", "Vision", "NaturalLanguage",
+      "AuthenticationServices", "SystemConfiguration", "IOKit",
     ]
     let wasmHeavyImports: Set<String> = [
       "AppKit", "CoreText", "FoundationNetworking", "FoundationXML", "FoundationInternationalization",
@@ -1813,11 +1894,11 @@ public final class SwiftPMBackend {
     for target in project.allTargets {
       let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
       if !activeSources.isEmpty {
-        let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+        let analysis = Self.cachedAnalyzeSwiftImports(in: activeSources)
         activeImports.formUnion(analysis.unconditionalImports)
         activeImports.formUnion(analysis.conditionalImports)
         for url in activeSources {
-          if let text = try? String(contentsOf: url, encoding: .utf8) {
+          if let text = Self.cachedSourceText(at: url) {
             allSourceText.append(text)
             allSourceText.append("\n")
           }
@@ -1891,7 +1972,7 @@ public final class SwiftPMBackend {
     ]
     for target in project.allTargets {
       for url in SwiftSourceUtilities.filterSources(target.swiftSources, for: .wasm) {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { continue }
+        guard let text = Self.cachedSourceText(at: url) else { continue }
         if markers.contains(where: { text.contains($0) }) {
           return true
         }
@@ -1962,7 +2043,7 @@ public final class SwiftPMBackend {
     for target in project.allTargets {
       if !target.swiftSources.isEmpty {
         let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
-        let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+        let analysis = Self.cachedAnalyzeSwiftImports(in: activeSources)
         activeImports.formUnion(analysis.unconditionalImports)
         activeImports.formUnion(analysis.conditionalImports)
       } else {
@@ -2071,7 +2152,7 @@ public final class SwiftPMBackend {
       }
     }
     let activeSources = SwiftSourceUtilities.filterSources(swiftFiles, for: platform)
-    let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+    let analysis = Self.cachedAnalyzeSwiftImports(in: activeSources)
     return analysis.unconditionalImports.union(analysis.conditionalImports)
   }
 
@@ -2092,7 +2173,7 @@ public final class SwiftPMBackend {
       }
       if !target.swiftSources.isEmpty {
         let activeSources = SwiftSourceUtilities.filterSources(target.swiftSources, for: platform)
-        let analysis = XcodeProjectLoader.analyzeSwiftImports(in: activeSources)
+        let analysis = Self.cachedAnalyzeSwiftImports(in: activeSources)
         for mod in analysis.unconditionalImports.union(analysis.conditionalImports) {
           activeImported.insert(mod.replacingOccurrences(of: "-", with: "_"))
         }
@@ -2529,6 +2610,10 @@ public final class SwiftPMBackend {
           linkerSettingLines.append(
             "        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))], .when(platforms: [.wasi]))"
           )
+        } else if platform == .android && configuration == .release {
+          linkerSettingLines.append(
+            "        .unsafeFlags([\"-Xlinker\", \"--gc-sections\"])"
+          )
         }
       }
 
@@ -2719,14 +2804,7 @@ public final class SwiftPMBackend {
     return major >= 6
   }
 
-  private func writeIfChanged(text: String, to url: URL) throws {
-    try IncrementalFileWriter.writeIfChanged(text: text, to: url)
-  }
-
   private func swiftStringLiteral(_ value: String) -> String {
-    let escaped = value
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
-    return "\"\(escaped)\""
+    CodegenEscaping.swiftStringLiteral(value)
   }
 }

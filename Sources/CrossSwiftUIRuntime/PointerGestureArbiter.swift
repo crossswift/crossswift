@@ -1,12 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 /// Platform-neutral raw pointer event kind consumed by ``PointerGestureArbiter``
 /// in the Layer 3 control plane.

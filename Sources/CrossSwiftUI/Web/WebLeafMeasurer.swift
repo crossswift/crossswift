@@ -1,20 +1,16 @@
 import CrossSwiftUIRuntime
 import JavaScriptKit
 
-/// Browser `LeafMeasurer` backed by an HTML5 Canvas 2D context, with bounded
-/// two-generation caches (2048 text / 512 control) that strictly exclude
-/// paint-only properties from cache keys.
+/// Browser `LeafMeasurer` backed by an HTML5 Canvas 2D context, delegating
+/// bounded two-generation caching (2048 text / 512 control) to `CachedLeafMeasurer`.
 final class WebLeafMeasurer: LeafMeasurer {
   private let measureContext: JSObject
   private var lastMeasureFontCSS: String?
-  private let textCache = TwoGenerationCache<TextMeasureRequest, Size>(generationLimit: 2048)
-  private let controlCache = TwoGenerationCache<ControlMeasureRequest, Size>(generationLimit: 512)
-  private let fallbackMeasurer: DeterministicLeafMeasurer
+  private var cached: CachedLeafMeasurer!
 
   init(measureContext: JSObject, metrics: TextMetrics = .default) {
     self.measureContext = measureContext
-    self.fallbackMeasurer = DeterministicLeafMeasurer(metrics: metrics)
-    self.fallbackMeasurer.singleLineTextMeasurer = { [weak self] text, font in
+    self.cached = CachedLeafMeasurer(metrics: metrics) { [weak self] text, font in
       guard let self else {
         return Size(width: Double(text.count) * metrics.characterWidth, height: Double(font.size))
       }
@@ -23,33 +19,21 @@ final class WebLeafMeasurer: LeafMeasurer {
   }
 
   func measureText(_ request: TextMeasureRequest) -> Size {
-    if let cached = textCache.value(forKey: request) {
-      return cached
-    }
-    let measured = fallbackMeasurer.measureText(request)
-    textCache.setValue(measured, forKey: request)
-    return measured
+    cached.measureText(request)
   }
 
   // The DOM uses white-space: pre. Preserve the exact breaks and truncation
   // chosen by the canvas-backed measurer instead of laying out the raw string.
   func renderedText(_ props: NodeProps, width: Double) -> String {
-    fallbackMeasurer.layoutText(TextMeasureRequest(props: props, maxWidth: width)).text
+    cached.layoutText(TextMeasureRequest(props: props, maxWidth: width)).text
   }
 
   func measureControl(_ request: ControlMeasureRequest) -> Size {
-    if let cached = controlCache.value(forKey: request) {
-      return cached
-    }
-    let measured = fallbackMeasurer.measureControl(request)
-    controlCache.setValue(measured, forKey: request)
-    return measured
+    cached.measureControl(request)
   }
 
   func invalidateCaches() {
-    textCache.removeAll()
-    controlCache.removeAll()
-    fallbackMeasurer.invalidateCaches()
+    cached.invalidateCaches()
     lastMeasureFontCSS = nil
   }
 

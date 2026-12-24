@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Minimal, zero-dependency single-page vector PDF parser for icon assets
 /// (such as Apple `.xcassets` PDF vector imagesets used by Microsoft FluentIcons).
 /// Extracts `/MediaBox` (or `/CropBox`) and converts PDF path operators
@@ -45,11 +39,9 @@ package enum PDFVectorParser {
   package static func parse(data: Data) -> VectorImage? {
     guard data.count >= 8 else { return nil }
     let bytes = [UInt8](data)
-    let latin1 = String(decoding: bytes, as: UTF8.self)
-    let headerText = String(bytes: bytes, encoding: .isoLatin1) ?? latin1
 
-    guard let mediaBox = extractBox(named: "CropBox", in: headerText)
-      ?? extractBox(named: "MediaBox", in: headerText),
+    guard let mediaBox = extractBox(named: "CropBox", in: bytes)
+      ?? extractBox(named: "MediaBox", in: bytes),
       mediaBox.width > 0, mediaBox.height > 0
     else {
       return nil
@@ -57,16 +49,15 @@ package enum PDFVectorParser {
 
     let streams = extractContentStreams(bytes: bytes)
     var paths: [Path] = []
-    for streamText in streams {
-      let parsed = parseContentStream(streamText, mediaBox: mediaBox)
+    for streamBytes in streams {
+      let parsed = parseContentStream(streamBytes, mediaBox: mediaBox)
       paths.append(contentsOf: parsed)
     }
     guard !paths.isEmpty else { return nil }
     return VectorImage(bounds: mediaBox, paths: paths, strokeWidth: 0)
   }
 
-  private static func extractBox(named name: String, in text: String) -> CGRect? {
-    let bytes = Array(text.utf8)
+  private static func extractBox(named name: String, in bytes: [UInt8]) -> CGRect? {
     let marker = Array(("/\(name)").utf8)
     var i = 0
     while i + marker.count <= bytes.count {
@@ -87,7 +78,7 @@ package enum PDFVectorParser {
           if j < bytes.count {
             let inner = String(decoding: bytes[start..<j], as: UTF8.self)
             let vals = inner.split(whereSeparator: { $0.isWhitespace }).compactMap { Double($0) }
-            if vals.count == 4 {
+            if vals.count == 4, vals.allSatisfy(\.isFinite) {
               let minX = min(vals[0], vals[2])
               let minY = min(vals[1], vals[3])
               let w = abs(vals[2] - vals[0])
@@ -102,10 +93,10 @@ package enum PDFVectorParser {
     return nil
   }
 
-  private static func extractContentStreams(bytes: [UInt8]) -> [String] {
+  private static func extractContentStreams(bytes: [UInt8]) -> [[UInt8]] {
     let streamMarker: [UInt8] = Array("stream".utf8)
     let endMarker: [UInt8] = Array("endstream".utf8)
-    var results: [String] = []
+    var results: [[UInt8]] = []
     var idx = 0
 
     func matches(_ pattern: [UInt8], at pos: Int) -> Bool {
@@ -175,8 +166,8 @@ package enum PDFVectorParser {
         } else {
           decodedBytes = rawSlice
         }
-        if let decodedBytes, let text = String(bytes: decodedBytes, encoding: .isoLatin1) {
-          results.append(text)
+        if let decodedBytes {
+          results.append(decodedBytes)
         }
       }
 
@@ -190,8 +181,8 @@ package enum PDFVectorParser {
     (b >= 0x41 && b <= 0x5A) || (b >= 0x61 && b <= 0x7A)
   }
 
-  private static func parseContentStream(_ text: String, mediaBox: CGRect) -> [Path] {
-    let tokens = tokenize(text)
+  private static func parseContentStream(_ bytes: [UInt8], mediaBox: CGRect) -> [Path] {
+    let tokens = tokenize(bytes)
     var paths: [Path] = []
     var currentPath = Path()
     var hasSubpath = false
@@ -327,9 +318,8 @@ package enum PDFVectorParser {
     return paths
   }
 
-  private static func tokenize(_ source: String) -> [String] {
+  private static func tokenize(_ bytes: [UInt8]) -> [String] {
     var tokens: [String] = []
-    let bytes = Array(source.utf8)
     var i = 0
     let count = bytes.count
 
@@ -405,255 +395,5 @@ package enum PDFVectorParser {
       }
     }
     return tokens
-  }
-}
-
-/// Pure-Swift RFC 1950 (zlib) / RFC 1951 (DEFLATE) inflater for PDF `/FlateDecode` streams and PNG IDAT chunks.
-package enum ZlibInflater {
-  private struct BitReader {
-    let bytes: [UInt8]
-    var bytePos: Int
-    var bitBuf: UInt32 = 0
-    var bitCount: Int = 0
-
-    init(bytes: [UInt8], offset: Int) {
-      self.bytes = bytes
-      self.bytePos = offset
-    }
-
-    mutating func readBits(_ n: Int) -> Int? {
-      if n == 0 { return 0 }
-      while bitCount < n {
-        guard bytePos < bytes.count else { return nil }
-        bitBuf |= UInt32(bytes[bytePos]) << UInt32(bitCount)
-        bytePos += 1
-        bitCount += 8
-      }
-      let mask = (UInt32(1) << UInt32(n)) - 1
-      let val = Int(bitBuf & mask)
-      bitBuf >>= UInt32(n)
-      bitCount -= n
-      return val
-    }
-
-    mutating func alignToByte() {
-      let drop = bitCount & 7
-      bitBuf >>= UInt32(drop)
-      bitCount -= drop
-    }
-
-    mutating func readUInt16LE() -> Int? {
-      alignToByte()
-      guard let lo = readBits(8), let hi = readBits(8) else { return nil }
-      return lo | (hi << 8)
-    }
-  }
-
-  private struct HuffmanTable {
-    var counts: [Int]
-    var symbols: [Int]
-
-    init?(codeLengths: [Int]) {
-      let maxBits = 15
-      var blCount = [Int](repeating: 0, count: maxBits + 1)
-      for len in codeLengths where len > 0 {
-        guard len <= maxBits else { return nil }
-        blCount[len] += 1
-      }
-      var offsets = [Int](repeating: 0, count: maxBits + 1)
-      var total = 0
-      for bits in 1...maxBits {
-        offsets[bits] = total
-        total += blCount[bits]
-      }
-      var syms = [Int](repeating: 0, count: total)
-      for (sym, len) in codeLengths.enumerated() where len > 0 {
-        syms[offsets[len]] = sym
-        offsets[len] += 1
-      }
-      self.counts = blCount
-      self.symbols = syms
-    }
-
-    func decode(_ reader: inout BitReader) -> Int? {
-      var code = 0
-      var first = 0
-      var index = 0
-      for len in 1...15 {
-        guard let bit = reader.readBits(1) else { return nil }
-        code |= bit
-        let count = counts[len]
-        if code - count < first {
-          return symbols[index + (code - first)]
-        }
-        index += count
-        first = (first + count) << 1
-        code <<= 1
-      }
-      return nil
-    }
-  }
-
-  private static let lengthBase = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
-  ]
-  private static let lengthExtra = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
-  ]
-  private static let distBase = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
-  ]
-  private static let distExtra = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
-  ]
-  private static let codeLengthOrder = [
-    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-  ]
-
-  package static func decompress(_ input: [UInt8]) -> [UInt8]? {
-    guard input.count >= 2 else { return nil }
-    var offset = 0
-    let cmf = Int(input[0])
-    let flg = Int(input[1])
-    if (cmf & 0x0F) == 8 && ((cmf << 8) | flg) % 31 == 0 {
-      offset = 2
-      if (flg & 0x20) != 0 {
-        offset += 4
-      }
-    }
-    guard offset < input.count else { return nil }
-    return inflateRaw(input, offset: offset)
-  }
-
-  private static func inflateRaw(_ input: [UInt8], offset: Int) -> [UInt8]? {
-    var reader = BitReader(bytes: input, offset: offset)
-    var output: [UInt8] = []
-    output.reserveCapacity(input.count * 2)
-
-    while true {
-      guard let bfinal = reader.readBits(1),
-            let btype = reader.readBits(2)
-      else { return nil }
-
-      switch btype {
-      case 0:
-        guard let len = reader.readUInt16LE(),
-              let nlen = reader.readUInt16LE(),
-              (len ^ 0xFFFF) == nlen
-        else { return nil }
-        for _ in 0..<len {
-          guard let b = reader.readBits(8) else { return nil }
-          output.append(UInt8(b))
-        }
-
-      case 1:
-        var litLengths = [Int](repeating: 0, count: 288)
-        for i in 0...143 { litLengths[i] = 8 }
-        for i in 144...255 { litLengths[i] = 9 }
-        for i in 256...279 { litLengths[i] = 7 }
-        for i in 280...287 { litLengths[i] = 8 }
-        let distLengths = [Int](repeating: 5, count: 32)
-        guard let litTable = HuffmanTable(codeLengths: litLengths),
-              let distTable = HuffmanTable(codeLengths: distLengths),
-              decodeBlock(&reader, litTable: litTable, distTable: distTable, output: &output)
-        else { return nil }
-
-      case 2:
-        guard let hlitRaw = reader.readBits(5),
-              let hdistRaw = reader.readBits(5),
-              let hclenRaw = reader.readBits(4)
-        else { return nil }
-        let hlit = hlitRaw + 257
-        let hdist = hdistRaw + 1
-        let hclen = hclenRaw + 4
-
-        var clLengths = [Int](repeating: 0, count: 19)
-        for i in 0..<hclen {
-          guard let v = reader.readBits(3) else { return nil }
-          clLengths[codeLengthOrder[i]] = v
-        }
-        guard let clTable = HuffmanTable(codeLengths: clLengths) else { return nil }
-
-        let totalCodes = hlit + hdist
-        var lengths = [Int](repeating: 0, count: totalCodes)
-        var pos = 0
-        while pos < totalCodes {
-          guard let sym = clTable.decode(&reader) else { return nil }
-          if sym < 16 {
-            lengths[pos] = sym
-            pos += 1
-          } else if sym == 16 {
-            guard pos > 0, let rep = reader.readBits(2) else { return nil }
-            let count = rep + 3
-            let prev = lengths[pos - 1]
-            guard pos + count <= totalCodes else { return nil }
-            for _ in 0..<count { lengths[pos] = prev; pos += 1 }
-          } else if sym == 17 {
-            guard let rep = reader.readBits(3) else { return nil }
-            let count = rep + 3
-            guard pos + count <= totalCodes else { return nil }
-            for _ in 0..<count { lengths[pos] = 0; pos += 1 }
-          } else if sym == 18 {
-            guard let rep = reader.readBits(7) else { return nil }
-            let count = rep + 11
-            guard pos + count <= totalCodes else { return nil }
-            for _ in 0..<count { lengths[pos] = 0; pos += 1 }
-          } else {
-            return nil
-          }
-        }
-
-        let litLengths = Array(lengths[0..<hlit])
-        let distLengths = Array(lengths[hlit..<totalCodes])
-        guard let litTable = HuffmanTable(codeLengths: litLengths),
-              let distTable = HuffmanTable(codeLengths: distLengths),
-              decodeBlock(&reader, litTable: litTable, distTable: distTable, output: &output)
-        else { return nil }
-
-      default:
-        return nil
-      }
-
-      if bfinal == 1 { break }
-    }
-
-    return output
-  }
-
-  private static func decodeBlock(
-    _ reader: inout BitReader,
-    litTable: HuffmanTable,
-    distTable: HuffmanTable,
-    output: inout [UInt8]
-  ) -> Bool {
-    while true {
-      guard let sym = litTable.decode(&reader) else { return false }
-      if sym < 256 {
-        output.append(UInt8(sym))
-      } else if sym == 256 {
-        return true
-      } else {
-        let lenIdx = sym - 257
-        guard lenIdx >= 0, lenIdx < lengthBase.count,
-              let extraLen = reader.readBits(lengthExtra[lenIdx])
-        else { return false }
-        let length = lengthBase[lenIdx] + extraLen
-
-        guard let distSym = distTable.decode(&reader),
-              distSym >= 0, distSym < distBase.count,
-              let extraDist = reader.readBits(distExtra[distSym])
-        else { return false }
-        let distance = distBase[distSym] + extraDist
-        guard distance > 0, distance <= output.count else { return false }
-
-        for _ in 0..<length {
-          output.append(output[output.count - distance])
-        }
-      }
-    }
   }
 }

@@ -1,14 +1,5 @@
 /// Deterministic metrics for tests and backends without a text measurer.
 /// Windows supplies real font measurement to LayoutEngine instead.
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 /// Optional refinement for built-in `_LayoutBridge` implementations (such as
 /// `GridLayout` / `HGridLayout`) that know their axis-filling behavior in O(1)
@@ -59,10 +50,37 @@ public struct LayoutEngine {
       let text: String
       let size: Size
     }
+    struct PlacedNode {
+      let kind: ElementKind
+      let frame: Rect
+      let hasOverflow: Bool
+      let text: String?
+      let renderedText: String?
+      let scrollOffset: Point
+      let children: [PlacedNode]
+
+      init(_ element: Element) {
+        self.kind = element.kind
+        self.frame = element.frame
+        self.hasOverflow = element.hasOverflow
+        self.text = element.kind == .text ? element.props.text : nil
+        self.renderedText = element.props.renderedText
+        self.scrollOffset = element.props.scrollOffset
+        self.children = element.children.map(PlacedNode.init)
+      }
+    }
     struct Placement {
       let offered: Rect
       let scrollViewport: Rect?
-      let element: Element
+      let layoutContext: [AnyHashable: CGPoint]
+      let tree: PlacedNode
+
+      init(offered: Rect, scrollViewport: Rect?, element: Element) {
+        self.offered = offered
+        self.scrollViewport = scrollViewport
+        self.layoutContext = element.layoutContext
+        self.tree = PlacedNode(element)
+      }
     }
     struct Identity {
       let kind: ElementKind
@@ -227,6 +245,13 @@ public struct LayoutEngine {
     var viewportFillingChainIDs: [Int] = []
     var needsLazyViewportRefinement = false
     var gridWidthChanges = 0
+    /// Pass-scoped memoization tables for `boundedFlexMax` and standalone
+    /// un-identified `measure(...)` subtrees (negative `layoutID`s).
+    var localMeasurements: [Int: Cache.Measurements] = [:]
+    var localFlexibility: [Int: Cache.Flexibility] = [:]
+    var boundedFlexMaxH: [Int: Double?] = [:]
+    var boundedFlexMaxV: [Int: Double?] = [:]
+    var nextLocalID: Int = -1
   }
   private var pass: Pass?
 
@@ -634,8 +659,8 @@ public struct LayoutEngine {
       &root,
       in: Rect(
         x: safeAreaInsets.leading, y: safeAreaInsets.top,
-        width: root.props.frameWidth ?? extent.width,
-        height: root.props.frameHeight ?? extent.height))
+        width: root.props.frameWidth.map(Self.clampNonNegative) ?? extent.width,
+        height: root.props.frameHeight.map(Self.clampNonNegative) ?? extent.height))
   }
   private func expandSafeArea(in base: Rect, edges: Edge.Set) -> (Rect, EdgeInsets) {
     guard let pass, !edges.isEmpty, pass.activeSafeAreaInsets != .zero else {
@@ -721,16 +746,18 @@ public struct LayoutEngine {
     cache.controlMeasure.setValue(measured, forKey: request)
     return measured
   }
+  private func textSizeUncached(_ text: String, _ font: Font?) -> Size {
+    textMeasurer?(text, font ?? .body)
+      ?? Size(
+        width: Double(text.count) * metrics.characterWidth,
+        height: font.map { Double($0.size) } ?? metrics.lineHeight)
+  }
   private func textSize(_ text: String, _ font: Font?) -> Size {
     let key = TextMetricKey(text: text, font: font)
     if let cached = cache.singleLineText.value(forKey: key) {
       return cached
     }
-    let measured =
-      textMeasurer?(text, font ?? .body)
-      ?? Size(
-        width: Double(text.count) * metrics.characterWidth,
-        height: font.map { Double($0.size) } ?? metrics.lineHeight)
+    let measured = textSizeUncached(text, font)
     cache.singleLineText.setValue(measured, forKey: key)
     return measured
   }
@@ -788,20 +815,60 @@ public struct LayoutEngine {
           }
           continue
         }
-        while textSize(line, p.font).width > width && line.count > 1 {
+        if textSizeUncached(line, p.font).width > width && line.count > 1 {
           let chars = Array(line)
-          var lo = 1
-          var hi = chars.count - 1
-          while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if textSize(String(chars[..<mid]), p.font).width <= width {
-              lo = mid
+          let totalChars = chars.count
+          var start = 0
+          var estSpan = max(1, Int((width / max(1.0, metrics.characterWidth)).rounded(.down)))
+          while start < totalChars {
+            let remaining = totalChars - start
+            if remaining == 1 {
+              line = String(chars[start])
+              start = totalChars
+              break
+            }
+            if start > 0 {
+              let restStr = String(chars[start..<totalChars])
+              if textSizeUncached(restStr, p.font).width <= width {
+                line = restStr
+                start = totalChars
+                break
+              }
+            }
+            var lo = 1
+            var hi = min(remaining - 1, max(1, estSpan))
+            if textSizeUncached(String(chars[start..<(start + hi)]), p.font).width <= width {
+              lo = hi
+              var step = max(1, hi)
+              while hi < remaining - 1 {
+                let probe = min(remaining - 1, hi + step)
+                if textSizeUncached(String(chars[start..<(start + probe)]), p.font).width <= width {
+                  lo = probe
+                  hi = probe
+                  step &*= 2
+                } else {
+                  hi = probe - 1
+                  break
+                }
+              }
             } else {
-              hi = mid - 1
+              hi -= 1
+            }
+            while lo < hi {
+              let mid = (lo + hi + 1) / 2
+              if textSizeUncached(String(chars[start..<(start + mid)]), p.font).width <= width {
+                lo = mid
+              } else {
+                hi = mid - 1
+              }
+            }
+            estSpan = lo
+            result.append(String(chars[start..<(start + lo)]))
+            start += lo
+            if start >= totalChars {
+              line = ""
             }
           }
-          result.append(String(chars[..<lo]))
-          line = String(chars[lo...])
         }
       }
       result.append(line)
@@ -819,7 +886,7 @@ public struct LayoutEngine {
           while lo < hi {
             let mid = (lo + hi + 1) / 2
             let candidate = "…" + String(chars[(chars.count - mid)...])
-            if textSize(candidate, p.font).width <= width {
+            if textSizeUncached(candidate, p.font).width <= width {
               lo = mid
             } else {
               hi = mid - 1
@@ -830,7 +897,7 @@ public struct LayoutEngine {
           while lo < hi {
             let mid = (lo + hi + 1) / 2
             let candidate = String(chars[..<mid]) + "…"
-            if textSize(candidate, p.font).width <= width {
+            if textSizeUncached(candidate, p.font).width <= width {
               lo = mid
             } else {
               hi = mid - 1
@@ -842,9 +909,44 @@ public struct LayoutEngine {
     }
     return result
   }
+  @inline(__always)
+  private static func clampNonNegative(_ value: Double) -> Double {
+    value.isFinite ? max(0, value) : 0
+  }
+  @inline(__always)
+  private static func clampExtent(_ value: Double, min minVal: Double?, max maxVal: Double?) -> Double {
+    let clamped = Swift.min(maxVal ?? .infinity, Swift.max(minVal ?? 0, value))
+    return clamped.isFinite ? Swift.max(0, clamped) : 0
+  }
+  private static func assignLocalIDs(_ element: inout Element, nextID: inout Int) {
+    if element.layoutID == 0 {
+      element.layoutID = nextID
+      nextID -= 1
+    }
+    for i in element.children.indices {
+      assignLocalIDs(&element.children[i], nextID: &nextID)
+    }
+  }
   func measure(_ e: Element, _ proposal: ProposedViewSize = .unspecified) -> Size {
     if isViewportFillingVirtualList(e) { return measureUncached(e, proposal) }
-    guard pass != nil, e.layoutID != 0 else { return measureUncached(e, proposal) }
+    guard let activePass = pass, e.layoutID != 0 else {
+      if e.children.isEmpty {
+        return measureUncached(e, proposal)
+      }
+      var engine = self
+      if engine.pass == nil {
+        engine.pass = Pass()
+      }
+      var local = e
+      Self.assignLocalIDs(&local, nextID: &engine.pass!.nextLocalID)
+      return engine.measure(local, proposal)
+    }
+    if e.layoutID < 0 {
+      if let result = activePass.localMeasurements[e.layoutID]?.size(for: proposal) { return result }
+      let result = measureUncached(e, proposal)
+      activePass.localMeasurements[e.layoutID, default: Cache.Measurements()].record(proposal, size: result)
+      return result
+    }
     if let result = cache.measurements[e.layoutID]?.size(for: proposal) { return result }
     let result = measureUncached(e, proposal)
     cache.measurements[e.layoutID, default: Cache.Measurements()].record(proposal, size: result)
@@ -1128,7 +1230,15 @@ public struct LayoutEngine {
           return c.props.flex > 0 || fills(c, horizontal: true)
             || boundedFlexMax(c, horizontal: true) != nil
         }
-        let spacerReserve = children.reduce(0.0) { $0 + ($1.kind == .spacer ? $1.props.spacerMinLength : 0) }
+        let flexMinReserve: (Int) -> Double = { idx in
+          let c = children[idx]
+          if c.kind == .spacer { return max(0, c.props.spacerMinLength) }
+          guard let minW = c.props.minWidth, minW.isFinite, minW > 0 else { return 0 }
+          let cap = c.props.maxWidth ?? boundedFlexMax(c, horizontal: true)
+          if let cap, cap.isFinite { return max(0, min(minW, cap)) }
+          return minW
+        }
+        let spacerReserve = flexIndices.reduce(0.0) { $0 + flexMinReserve($1) }
         let nonFlexBudget = max(0, Double(offeredWidth) - spacings - spacerReserve)
         let nonFlexNatural = nonFlex.reduce(0.0) { $0 + measuredChildren[$1].width }
         if nonFlexNatural > nonFlexBudget + 0.5 {
@@ -1145,11 +1255,18 @@ public struct LayoutEngine {
         }
         if flexIndices.contains(where: { children[$0].kind != .spacer }) {
           let nonFlexUsed = nonFlex.reduce(0.0) { $0 + measuredChildren[$1].width }
-          var available = max(0, Double(offeredWidth) - spacings - spacerReserve - nonFlexUsed)
+          let flexBudget = max(0, Double(offeredWidth) - spacings - nonFlexUsed)
           var flexExtents = [Double](repeating: 0, count: children.count)
-          for idx in flexIndices where children[idx].kind == .spacer {
-            flexExtents[idx] = children[idx].props.spacerMinLength
+          let totalMinReserve = flexIndices.reduce(0.0) { $0 + flexMinReserve($1) }
+          let reserveScale = totalMinReserve > flexBudget && totalMinReserve > 1e-6
+            ? flexBudget / totalMinReserve : 1.0
+          var reservedUsed = 0.0
+          for idx in flexIndices {
+            let r = flexMinReserve(idx) * reserveScale
+            flexExtents[idx] = r
+            reservedUsed += r
           }
+          var available = max(0, flexBudget - reservedUsed)
           let effectivePriority: (Int) -> Double = { idx in
             let c = children[idx]
             if c.kind == .spacer && c.props.layoutPriority == 0 {
@@ -1623,9 +1740,18 @@ public struct LayoutEngine {
         : (p.frameHeight != nil || p.fixedHeight || p.maxHeight?.isFinite == true)
       if !constrained { return true }
     }
-    guard pass != nil, e.layoutID != 0 else { return fillsUncached(e, horizontal: horizontal) }
+    guard let activePass = pass, e.layoutID != 0 else { return fillsUncached(e, horizontal: horizontal) }
     let flexibility: Cache.Flexibility
-    if let result = cache.flexibility[e.layoutID] {
+    if e.layoutID < 0 {
+      if let result = activePass.localFlexibility[e.layoutID] {
+        flexibility = result
+      } else {
+        let width = fillsUncached(e, horizontal: true)
+        let height = fillsUncached(e, horizontal: false)
+        flexibility = width ? (height ? .both : .horizontal) : (height ? .vertical : .neither)
+        activePass.localFlexibility[e.layoutID] = flexibility
+      }
+    } else if let result = cache.flexibility[e.layoutID] {
       flexibility = result
     } else {
       let width = fillsUncached(e, horizontal: true)
@@ -1691,6 +1817,23 @@ public struct LayoutEngine {
     return ProposedViewSize(width: CGFloat(max(0, w)), height: CGFloat(max(0, h)))
   }
   private func boundedFlexMax(_ e: Element, horizontal: Bool) -> Double? {
+    if let activePass = pass, e.layoutID != 0 {
+      if horizontal {
+        if let cached = activePass.boundedFlexMaxH[e.layoutID] { return cached }
+      } else {
+        if let cached = activePass.boundedFlexMaxV[e.layoutID] { return cached }
+      }
+      let result = boundedFlexMaxUncached(e, horizontal: horizontal)
+      if horizontal {
+        activePass.boundedFlexMaxH[e.layoutID] = result
+      } else {
+        activePass.boundedFlexMaxV[e.layoutID] = result
+      }
+      return result
+    }
+    return boundedFlexMaxUncached(e, horizontal: horizontal)
+  }
+  private func boundedFlexMaxUncached(_ e: Element, horizontal: Bool) -> Double? {
     let p = e.props
     if p.hasAspectConstraint { return nil }
     let fixedRange: Bool = {
@@ -1803,17 +1946,15 @@ public struct LayoutEngine {
     let p = e.props
     if !p.hasAspectConstraint && p.gridUnsizedAxes.isEmpty {
       let knownWidth: Double? =
-        p.frameWidth
+        p.frameWidth.map(Self.clampNonNegative)
         ?? (fills(e, horizontal: true)
-          ? max(p.minWidth ?? 0, min(Double(slotSize.width), p.maxWidth ?? .infinity)) : nil)
+          ? Self.clampExtent(Double(slotSize.width), min: p.minWidth, max: p.maxWidth) : nil)
       let knownHeight: Double? =
-        p.frameHeight
+        p.frameHeight.map(Self.clampNonNegative)
         ?? (fills(e, horizontal: false)
-          ? max(p.minHeight ?? 0, min(Double(slotSize.height), p.maxHeight ?? .infinity)) : nil)
+          ? Self.clampExtent(Double(slotSize.height), min: p.minHeight, max: p.maxHeight) : nil)
       if let knownWidth, let knownHeight {
-        return CGSize(
-          width: knownWidth.isFinite ? max(0, knownWidth) : 0,
-          height: knownHeight.isFinite ? max(0, knownHeight) : 0)
+        return CGSize(width: knownWidth, height: knownHeight)
       }
       if isHeightProposalInvariant(e) {
         return widthOnlySize
@@ -1841,13 +1982,13 @@ public struct LayoutEngine {
   private func fit(_ e: Element, in size: Size) -> Size {
     let p = e.props
     let knownWidth: Double? =
-      p.frameWidth
+      p.frameWidth.map(Self.clampNonNegative)
       ?? (fills(e, horizontal: true)
-        ? max(p.minWidth ?? 0, min(size.width, p.maxWidth ?? .infinity)) : nil)
+        ? Self.clampExtent(size.width, min: p.minWidth, max: p.maxWidth) : nil)
     let knownHeight: Double? =
-      p.frameHeight
+      p.frameHeight.map(Self.clampNonNegative)
       ?? (fills(e, horizontal: false)
-        ? max(p.minHeight ?? 0, min(size.height, p.maxHeight ?? .infinity)) : nil)
+        ? Self.clampExtent(size.height, min: p.minHeight, max: p.maxHeight) : nil)
     if let knownWidth, let knownHeight {
       return Size(width: knownWidth, height: knownHeight)
     }
@@ -1996,13 +2137,13 @@ public struct LayoutEngine {
       let previous = cache.placements[e.layoutID],
       (!e.hasLazyCache || previous.scrollViewport == pass?.activeScrollViewport),
       previous.offered.size == offered.size,
-      previous.element.layoutContext == GeometryContext.current,
-      sameTreeShape(e, previous.element)
+      previous.layoutContext == GeometryContext.current,
+      sameTreeShape(e, previous.tree)
     {
       let dx = offered.minX - previous.offered.minX
       let dy = offered.minY - previous.offered.minY
-      if dx == 0 && dy == 0 && previous.element.layoutContext == GeometryContext.current {
-        applyFrames(&e, from: previous.element)
+      if dx == 0 && dy == 0 && previous.layoutContext == GeometryContext.current {
+        applyFrames(&e, from: previous.tree)
         // A size-preserving leaf text patch does not change any cached
         // placement. restorePlacement refreshes rendered text against the
         // stored input. Only a relaid-out fixed boundary changes descendants.
@@ -2012,7 +2153,7 @@ public struct LayoutEngine {
         }
         return
       } else if !e.hasLazyCache && e.supportsTranslation {
-        applyFrames(&e, from: previous.element, dx: dx, dy: dy)
+        applyFrames(&e, from: previous.tree, dx: dx, dy: dy)
         cache.placements[e.layoutID] = Cache.Placement(
           offered: offered, scrollViewport: pass?.activeScrollViewport, element: e)
         return
@@ -2435,25 +2576,33 @@ public struct LayoutEngine {
       Array(repeating: (.zero, 0, 0, 0), count: indices.count)
     for (pos, i) in indices.enumerated() where !e.children[i].props.isLazyPlaceholder {
       let child = e.children[i]
-      let minSpacer = child.kind == .spacer ? child.props.spacerMinLength : 0
       let boundedCap = boundedFlexMax(child, horizontal: !vertical)
       let flex =
         child.props.flex > 0 || fills(child, horizontal: !vertical) || boundedCap != nil
         ? max(1, child.props.flex) : 0
+      let minFlexReserve: Double = {
+        guard flex > 0 else { return 0 }
+        if child.kind == .spacer { return max(0, child.props.spacerMinLength) }
+        let rawMin = vertical ? child.props.minHeight : child.props.minWidth
+        guard let rawMin, rawMin.isFinite, rawMin > 0 else { return 0 }
+        let rawMax = (vertical ? child.props.maxHeight : child.props.maxWidth) ?? boundedCap
+        if let rawMax, rawMax.isFinite { return max(0, min(rawMin, rawMax)) }
+        return rawMin
+      }()
       let natural: Size
       if flex > 0 {
         natural = .zero
       } else {
         natural = measure(child, proposal)
       }
-      sizes[pos] = (natural, flex, minSpacer, child.props.layoutPriority)
+      sizes[pos] = (natural, flex, minFlexReserve, child.props.layoutPriority)
       if let stackKey = e.lazyCacheKey, let itemID = child.explicitID, flex == 0
       {
         LazyHeightCache.shared.record(
           stack: stackKey, item: itemID, height: vertical ? natural.height : natural.width)
       }
       if flex > 0 {
-        fixed += minSpacer
+        fixed += minFlexReserve
       } else {
         fixed += vertical ? natural.height : natural.width
       }
@@ -2608,9 +2757,10 @@ public struct LayoutEngine {
         ? sizing.flexExtent : (vertical ? natural.height : natural.width)
       let cross: Double
       if fills(child, horizontal: vertical) || child.props.flex > 0 {
-        let minCross = (vertical ? child.props.minWidth : child.props.minHeight) ?? 0
-        let maxCross = (vertical ? child.props.maxWidth : child.props.maxHeight) ?? .infinity
-        cross = max(minCross, min(crossExtent, maxCross))
+        cross = Self.clampExtent(
+          crossExtent,
+          min: vertical ? child.props.minWidth : child.props.minHeight,
+          max: vertical ? child.props.maxWidth : child.props.maxHeight)
       } else {
         cross = min(crossExtent, vertical ? natural.width : natural.height)
       }
@@ -2657,7 +2807,7 @@ public struct LayoutEngine {
   /// reusable while the subtree still has the same shape. Conditional content
   /// (a selected-state stroke, a badge appearing) changes the child count; the
   /// caller must lay that subtree out fresh instead of indexing stale children.
-  private func sameTreeShape(_ element: Element, _ previous: Element) -> Bool {
+  private func sameTreeShape(_ element: Element, _ previous: Cache.PlacedNode) -> Bool {
     guard element.kind == previous.kind, element.children.count == previous.children.count else {
       return false
     }
@@ -2670,7 +2820,7 @@ public struct LayoutEngine {
   // Dirty boundaries and refreshed text both mark their complete ancestor chain.
   @inline(__always)
   private func applyFrames(
-    _ element: inout Element, from previous: Element, dx: Double = 0, dy: Double = 0
+    _ element: inout Element, from previous: Cache.PlacedNode, dx: Double = 0, dy: Double = 0
   ) {
     let targetFrame =
       (dx == 0 && dy == 0)
@@ -2692,7 +2842,7 @@ public struct LayoutEngine {
       dx: dx, dy: dy, hasLocalPatch: hasLocalPatch)
   }
   private func restorePlacement(
-    _ element: inout Element, from previous: Element, targetFrame: Rect,
+    _ element: inout Element, from previous: Cache.PlacedNode, targetFrame: Rect,
     dx: Double, dy: Double, hasLocalPatch: Bool
   ) {
     if element.layoutID != 0, pass?.dirtyBoundaries.contains(element.layoutID) == true {
@@ -2726,17 +2876,17 @@ public struct LayoutEngine {
         x: targetFrame.minX, y: targetFrame.minY)
     }
     defer { GeometryContext.current = savedContext }
-    if element.kind == .text && element.props.text != previous.props.text {
+    if element.kind == .text && element.props.text != (previous.text ?? "") {
       if leafMeasurer != nil {
         element.props.renderedText = element.props.text
       } else {
         element.props.renderedText = textLayout(element.props, width: targetFrame.width).text
       }
-    } else if element.props.renderedText != previous.props.renderedText {
-      element.props.renderedText = previous.props.renderedText
+    } else if element.props.renderedText != previous.renderedText {
+      element.props.renderedText = previous.renderedText
     }
-    if element.props.scrollOffset != previous.props.scrollOffset {
-      element.props.scrollOffset = previous.props.scrollOffset
+    if element.props.scrollOffset != previous.scrollOffset {
+      element.props.scrollOffset = previous.scrollOffset
     }
     for i in element.children.indices {
       applyFrames(&element.children[i], from: previous.children[i], dx: dx, dy: dy)

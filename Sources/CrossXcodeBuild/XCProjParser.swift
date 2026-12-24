@@ -7,6 +7,7 @@ public enum XCProjParserError: Error, LocalizedError {
   case invalidEscapeSequence(offset: Int)
   case invalidNumber(String, offset: Int)
   case invalidUTF8
+  case nestingDepthExceeded(offset: Int)
 
   public var errorDescription: String? {
     switch self {
@@ -22,6 +23,8 @@ public enum XCProjParserError: Error, LocalizedError {
       return "Invalid number '\(raw)' at offset \(offset) in project.xcproj"
     case .invalidUTF8:
       return "project.xcproj is not valid UTF-8 text"
+    case .nestingDepthExceeded(let offset):
+      return "Maximum nesting depth exceeded at offset \(offset) in project.xcproj"
     }
   }
 }
@@ -33,6 +36,7 @@ public enum XCProjParserError: Error, LocalizedError {
 /// commas, `//` line comments, `/* ... */` block comments, and UTF-8 BOMs.
 public struct XCProjParser {
   private var scanner: ScalarTextScanner
+  private var depth: Int = 0
 
   public static func parse(fileAt url: URL) throws -> Any {
     let data = try Data(contentsOf: url)
@@ -102,6 +106,12 @@ public struct XCProjParser {
   }
 
   private mutating func parseObject() throws -> [String: Any] {
+    guard depth < ScalarTextScanner.maxNestingDepth else {
+      throw XCProjParserError.nestingDepthExceeded(offset: index)
+    }
+    depth += 1
+    defer { depth -= 1 }
+
     _ = advance() // '{'
     var dict: [String: Any] = [:]
     while true {
@@ -139,6 +149,12 @@ public struct XCProjParser {
   }
 
   private mutating func parseArray() throws -> [Any] {
+    guard depth < ScalarTextScanner.maxNestingDepth else {
+      throw XCProjParserError.nestingDepthExceeded(offset: index)
+    }
+    depth += 1
+    defer { depth -= 1 }
+
     _ = advance() // '['
     var items: [Any] = []
     while true {
@@ -193,20 +209,19 @@ public struct XCProjParser {
       case "r": out.append("\r")
       case "t": out.append("\t")
       case "u":
-        let codeUnit = try parseHex4(offset: escOffset)
+        guard let codeUnit = scanner.readHexUInt16Exact() else {
+          throw XCProjParserError.invalidEscapeSequence(offset: escOffset)
+        }
         if codeUnit >= 0xD800 && codeUnit <= 0xDBFF {
-          // UTF-16 high surrogate; expect trailing \uXXXX low surrogate
           guard peek() == "\\", peek(1) == "u" else {
             throw XCProjParserError.invalidEscapeSequence(offset: escOffset)
           }
           _ = advance()
           _ = advance()
-          let low = try parseHex4(offset: index)
-          guard low >= 0xDC00 && low <= 0xDFFF else {
-            throw XCProjParserError.invalidEscapeSequence(offset: escOffset)
-          }
-          let combined = 0x10000 + ((UInt32(codeUnit) - 0xD800) << 10) + (UInt32(low) - 0xDC00)
-          guard let scalar = UnicodeScalar(combined) else {
+          guard let low = scanner.readHexUInt16Exact(),
+                let scalar = ScalarTextScanner.combineUTF16Surrogates(
+                  high: UInt32(codeUnit), low: UInt32(low))
+          else {
             throw XCProjParserError.invalidEscapeSequence(offset: escOffset)
           }
           out.append(Character(scalar))
@@ -221,20 +236,6 @@ public struct XCProjParser {
       }
     }
     throw XCProjParserError.unexpectedEndOfInput
-  }
-
-  private mutating func parseHex4(offset: Int) throws -> UInt16 {
-    var digits = ""
-    for _ in 0..<4 {
-      guard let s = peek(), isHexDigit(s) else {
-        throw XCProjParserError.invalidEscapeSequence(offset: offset)
-      }
-      digits.append(Character(advance()))
-    }
-    guard let value = UInt16(digits, radix: 16) else {
-      throw XCProjParserError.invalidEscapeSequence(offset: offset)
-    }
-    return value
   }
 
   private mutating func parseNumber() throws -> Any {
@@ -286,9 +287,5 @@ public struct XCProjParser {
       }
       _ = advance()
     }
-  }
-
-  private func isHexDigit(_ s: UnicodeScalar) -> Bool {
-    ScalarTextScanner.isHexDigit(s)
   }
 }

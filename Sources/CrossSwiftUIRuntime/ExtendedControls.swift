@@ -1,14 +1,5 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 #if canImport(FoundationNetworking) && !CROSS_SWIFTUI_HARMONY && !os(Android) && !CROSS_SWIFTUI_ESSENTIALS
   import FoundationNetworking
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
 #endif
 
 // MARK: - DisclosureGroup

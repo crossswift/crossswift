@@ -7,8 +7,16 @@
   /// Closing hides the window so its renderer and view state survive reopening.
   @MainActor
   public final class CrossHostedWindow {
+    public enum ChromeStyle {
+      case standard
+      case frameless
+      case hiddenTitlebar
+      case compactTitlebar
+    }
+
     private let window: NativeAPI.Window
     public var nativeWindow: NativeAPI.Window { window }
+    private let nonActivating: Bool
     public var onBlur: (@MainActor () -> Void)?
     private final class ContentModel: ObservableObject {
       @Published var content: AnyView
@@ -35,16 +43,27 @@
       maximizable: Bool = true,
       centered: Bool = false,
       frameless: Bool = false,
+      nonActivating: Bool = false,
+      chromeStyle: ChromeStyle? = nil,
       root: Content, onHide: @escaping @MainActor () -> Void = {}
     ) {
       NativeAPIViewBackend.prepareApplication()
       guard let window = NativeAPI.Window.create() else { return nil }
+      let style = chromeStyle ?? (frameless ? .frameless : .standard)
       window.setTitle(title)
       window.setResizable(resizable)
       window.setMinimizable(minimizable)
       window.setMaximizable(maximizable)
-      if frameless {
+      switch style {
+      case .standard:
+        break
+      case .frameless:
         _ = window.setFrameless(true)
+      case .hiddenTitlebar, .compactTitlebar:
+        window.setTitleBarStyle(.hidden)
+      }
+      if nonActivating {
+        window.setNonActivating(true)
       }
       window.setContentSize(NativeAPI.Size(width: width, height: height))
       window.setMinimumSize(NativeAPI.Size(width: minimumWidth, height: minimumHeight))
@@ -57,6 +76,7 @@
         self.lastSize = initialSize
       #endif
       self.window = window
+      self.nonActivating = nonActivating
 
       guard let backend = NativeAPIViewBackend(window: window) else {
         return nil
@@ -124,8 +144,12 @@
 
     public func show() {
       if window.isMinimized { window.restore() }
-      window.show()
-      window.focus()
+      if nonActivating {
+        window.showInactive()
+      } else {
+        window.show()
+        window.focus()
+      }
       nativeAPIBackend?.syncSize()
       let shownSize = window.contentSize
       if shownSize.width > 1, shownSize.height > 1 {
@@ -165,6 +189,14 @@
 
     public func setAlwaysOnTop(_ alwaysOnTop: Bool) {
       window.setAlwaysOnTop(alwaysOnTop)
+    }
+
+    public func setAccessibilityTitle(_ title: String) {
+      window.setTitle(title)
+    }
+
+    public func setCloseButtonAccessibilityIdentifier(_ identifier: String) {
+      _ = identifier
     }
 
     public var isVisible: Bool {

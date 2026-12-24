@@ -1,6 +1,7 @@
 #include "CSwiftUIAndroid.h"
 
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -35,6 +36,7 @@ static void swiftui_android_install_main_queue_looper_once(void) {
 #endif
 
 struct SwiftUIAndroidBridge {
+  _Atomic int refcount;
   pthread_mutex_t lock;
   JavaVM *vm;
   jobject hostGlobalRef;
@@ -90,6 +92,7 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
     (*env)->DeleteGlobalRef(env, globalHost);
     return NULL;
   }
+  atomic_init(&bridge->refcount, 1);
   pthread_mutex_init(&bridge->lock, NULL);
   bridge->vm = vm;
   bridge->hostGlobalRef = globalHost;
@@ -99,6 +102,19 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
   bridge->setSystemBarsHiddenMethod = setSystemBarsHiddenMethod;
   bridge->alive = true;
   return bridge;
+}
+
+void swiftui_android_bridge_retain(SwiftUIAndroidBridge *bridge) {
+  if (!bridge) return;
+  atomic_fetch_add_explicit(&bridge->refcount, 1, memory_order_relaxed);
+}
+
+void swiftui_android_bridge_release(SwiftUIAndroidBridge *bridge) {
+  if (!bridge) return;
+  if (atomic_fetch_sub_explicit(&bridge->refcount, 1, memory_order_acq_rel) == 1) {
+    pthread_mutex_destroy(&bridge->lock);
+    free(bridge);
+  }
 }
 
 void swiftui_android_bridge_destroy(JNIEnv *env, SwiftUIAndroidBridge *bridge) {
@@ -116,8 +132,7 @@ void swiftui_android_bridge_destroy(JNIEnv *env, SwiftUIAndroidBridge *bridge) {
   if (env && ref) {
     (*env)->DeleteGlobalRef(env, ref);
   }
-  pthread_mutex_destroy(&bridge->lock);
-  free(bridge);
+  swiftui_android_bridge_release(bridge);
 }
 
 static bool attach_env(JavaVM *vm, JNIEnv **outEnv, bool *outDidAttach) {

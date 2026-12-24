@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Aggregated duration statistics (in milliseconds) over a bounded window of
 /// render passes.
 public struct PerfStat: Equatable, Sendable {

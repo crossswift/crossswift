@@ -1,12 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 /// Layout-relevant attributes of a styled text run.
 ///
@@ -533,11 +524,7 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
     return result
   }
 
-  private func singleLineSize(_ text: String, font: Font?, tracking: Double) -> Size {
-    let key = SingleLineKey(text: text, font: font, tracking: tracking)
-    if let cached = singleLineCache.value(forKey: key) {
-      return cached
-    }
+  private func singleLineSizeUncached(_ text: String, font: Font?, tracking: Double) -> Size {
     var measured =
       singleLineTextMeasurer?(text, font ?? .body)
       ?? Size(
@@ -547,6 +534,15 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
     if tracking != 0 && text.count > 1 {
       measured.width = max(0, measured.width + Double(text.count - 1) * tracking)
     }
+    return measured
+  }
+
+  private func singleLineSize(_ text: String, font: Font?, tracking: Double) -> Size {
+    let key = SingleLineKey(text: text, font: font, tracking: tracking)
+    if let cached = singleLineCache.value(forKey: key) {
+      return cached
+    }
+    let measured = singleLineSizeUncached(text, font: font, tracking: tracking)
     singleLineCache.setValue(measured, forKey: key)
     return measured
   }
@@ -617,20 +613,62 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
           }
           continue
         }
-        while singleLineSize(line, font: font, tracking: tracking).width > width && line.count > 1 {
+        if singleLineSizeUncached(line, font: font, tracking: tracking).width > width && line.count > 1 {
           let chars = Array(line)
-          var lo = 1
-          var hi = chars.count - 1
-          while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            if singleLineSize(String(chars[..<mid]), font: font, tracking: tracking).width <= width {
-              lo = mid
+          let totalChars = chars.count
+          var start = 0
+          // Maintain a running estimate of characters per line so galloping
+          // finds the upper bracket in O(1) probes instead of O(log(remaining)).
+          var estSpan = max(1, Int((width / max(1.0, metrics.characterWidth)).rounded(.down)))
+          while start < totalChars {
+            let remaining = totalChars - start
+            if remaining == 1 {
+              line = String(chars[start])
+              start = totalChars
+              break
+            }
+            if start > 0 {
+              let restStr = String(chars[start..<totalChars])
+              if singleLineSizeUncached(restStr, font: font, tracking: tracking).width <= width {
+                line = restStr
+                start = totalChars
+                break
+              }
+            }
+            var lo = 1
+            var hi = min(remaining - 1, max(1, estSpan))
+            if singleLineSizeUncached(String(chars[start..<(start + hi)]), font: font, tracking: tracking).width <= width {
+              lo = hi
+              var step = max(1, hi)
+              while hi < remaining - 1 {
+                let probe = min(remaining - 1, hi + step)
+                if singleLineSizeUncached(String(chars[start..<(start + probe)]), font: font, tracking: tracking).width <= width {
+                  lo = probe
+                  hi = probe
+                  step &*= 2
+                } else {
+                  hi = probe - 1
+                  break
+                }
+              }
             } else {
-              hi = mid - 1
+              hi -= 1
+            }
+            while lo < hi {
+              let mid = (lo + hi + 1) / 2
+              if singleLineSizeUncached(String(chars[start..<(start + mid)]), font: font, tracking: tracking).width <= width {
+                lo = mid
+              } else {
+                hi = mid - 1
+              }
+            }
+            estSpan = lo
+            result.append(String(chars[start..<(start + lo)]))
+            start += lo
+            if start >= totalChars {
+              line = ""
             }
           }
-          result.append(String(chars[..<lo]))
-          line = String(chars[lo...])
         }
       }
       result.append(line)
@@ -651,7 +689,7 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
           while lo < hi {
             let mid = (lo + hi + 1) / 2
             let candidate = "…" + String(chars[(chars.count - mid)...])
-            if singleLineSize(candidate, font: font, tracking: tracking).width <= width {
+            if singleLineSizeUncached(candidate, font: font, tracking: tracking).width <= width {
               lo = mid
             } else {
               hi = mid - 1
@@ -665,7 +703,7 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
             let tailCount = mid / 2
             let candidate =
               String(chars[..<headCount]) + "…" + String(chars[(chars.count - tailCount)...])
-            if singleLineSize(candidate, font: font, tracking: tracking).width <= width {
+            if singleLineSizeUncached(candidate, font: font, tracking: tracking).width <= width {
               lo = mid
             } else {
               hi = mid - 1
@@ -678,7 +716,7 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
           while lo < hi {
             let mid = (lo + hi + 1) / 2
             let candidate = String(chars[..<mid]) + "…"
-            if singleLineSize(candidate, font: font, tracking: tracking).width <= width {
+            if singleLineSizeUncached(candidate, font: font, tracking: tracking).width <= width {
               lo = mid
             } else {
               hi = mid - 1
@@ -789,5 +827,78 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
         height: max(24 * scale, textSize.height + 8 * scale)
       )
     }
+  }
+}
+
+/// Shared bounded two-generation caching wrapper around `DeterministicLeafMeasurer`
+/// for platform backends (Web Canvas, Android JNI, HarmonyOS ArkUI) that provide
+/// a single-line native text measurer.
+public final class CachedLeafMeasurer: LeafMeasurer {
+  private let textCache: TwoGenerationCache<TextMeasureRequest, Size>
+  private let controlCache: TwoGenerationCache<ControlMeasureRequest, Size>
+  private let nativeMeasurer: DeterministicLeafMeasurer
+  private let uncachedFallback: DeterministicLeafMeasurer
+  private let isNativeReady: (() -> Bool)?
+
+  public init(
+    metrics: TextMetrics = .default,
+    textCacheLimit: Int = 2048,
+    controlCacheLimit: Int = 512,
+    isNativeReady: (() -> Bool)? = nil,
+    singleLineMeasurer: @escaping (String, Font) -> Size
+  ) {
+    self.textCache = TwoGenerationCache<TextMeasureRequest, Size>(generationLimit: max(1, textCacheLimit))
+    self.controlCache = TwoGenerationCache<ControlMeasureRequest, Size>(generationLimit: max(1, controlCacheLimit))
+    self.nativeMeasurer = DeterministicLeafMeasurer(
+      metrics: metrics,
+      singleLineTextMeasurer: singleLineMeasurer
+    )
+    self.uncachedFallback = DeterministicLeafMeasurer(metrics: metrics)
+    self.isNativeReady = isNativeReady
+  }
+
+  private var ready: Bool {
+    isNativeReady?() ?? true
+  }
+
+  public func measureText(_ request: TextMeasureRequest) -> Size {
+    guard ready else {
+      uncachedFallback.invalidateCaches()
+      return uncachedFallback.measureText(request)
+    }
+    if let cached = textCache.value(forKey: request) {
+      return cached
+    }
+    let measured = nativeMeasurer.measureText(request)
+    textCache.setValue(measured, forKey: request)
+    return measured
+  }
+
+  public func measureControl(_ request: ControlMeasureRequest) -> Size {
+    guard ready else {
+      uncachedFallback.invalidateCaches()
+      return uncachedFallback.measureControl(request)
+    }
+    if let cached = controlCache.value(forKey: request) {
+      return cached
+    }
+    let measured = nativeMeasurer.measureControl(request)
+    controlCache.setValue(measured, forKey: request)
+    return measured
+  }
+
+  public func layoutText(_ request: TextMeasureRequest) -> (text: String, size: Size) {
+    guard ready else {
+      uncachedFallback.invalidateCaches()
+      return uncachedFallback.layoutText(request)
+    }
+    return nativeMeasurer.layoutText(request)
+  }
+
+  public func invalidateCaches() {
+    textCache.removeAll()
+    controlCache.removeAll()
+    nativeMeasurer.invalidateCaches()
+    uncachedFallback.invalidateCaches()
   }
 }

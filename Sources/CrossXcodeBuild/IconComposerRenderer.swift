@@ -1,8 +1,8 @@
 import Foundation
 import CrossSwiftUIRuntime
 
-/// Pure-Swift rasterizer for Apple `.icon` (Icon Composer) bundles into multi-size
-/// uncompressed RGBA PNG frames suitable for Windows `.ico` and Linux hicolor icons.
+/// Pure-Swift active-edge scanline rasterizer for Apple `.icon` (Icon Composer) bundles into
+/// compressed multi-size RGBA PNG frames suitable for Windows `.ico` and Linux hicolor icons.
 enum IconComposerRenderer {
   struct RGBA {
     var r: Double
@@ -121,7 +121,7 @@ enum IconComposerRenderer {
         bgBottom: bgBottom,
         layers: layerSpecs.map { ($0.vector, $0.scale, $0.offsetX, $0.offsetY, $0.shadowOpacity) }
       )
-      let pngData = encodeUncompressedPNG(width: size, height: size, rgba: rgbaBytes)
+      let pngData = CrossImageCodec.encodePNG(rgba: rgbaBytes, width: size, height: size)
       return ICOEncoder.PNGEntry(width: size, height: size, data: pngData)
     }
   }
@@ -173,26 +173,36 @@ enum IconComposerRenderer {
     return nil
   }
 
-  private struct Edge {
-    let x0: Double
-    let y0: Double
-    let x1: Double
-    let y1: Double
+  /// Normalized downward edge for active-edge scanline rasterization (`yMin < yMax`).
+  private struct ScanEdge {
+    let yMin: Double
+    let yMax: Double
+    let xAtYMin: Double
+    let dxPerY: Double
+    let dir: Int
   }
 
   private static func flattenPath(
     _ path: Path,
     transform: (Double, Double) -> (Double, Double)
-  ) -> [Edge] {
-    var edges: [Edge] = []
+  ) -> [ScanEdge] {
+    var edges: [ScanEdge] = []
     let cmds = path.commands
     var i = 0
     var cur = (0.0, 0.0)
     var subStart = (0.0, 0.0)
 
     func addSeg(_ a: (Double, Double), _ b: (Double, Double)) {
-      if abs(a.1 - b.1) > 1e-9 {
-        edges.append(Edge(x0: a.0, y0: a.1, x1: b.0, y1: b.1))
+      let dy = b.1 - a.1
+      guard abs(dy) > 1e-9 else { return }
+      if dy > 0 {
+        edges.append(ScanEdge(
+          yMin: a.1, yMax: b.1, xAtYMin: a.0, dxPerY: (b.0 - a.0) / dy, dir: 1
+        ))
+      } else {
+        edges.append(ScanEdge(
+          yMin: b.1, yMax: a.1, xAtYMin: b.0, dxPerY: (a.0 - b.0) / -dy, dir: -1
+        ))
       }
     }
 
@@ -245,25 +255,126 @@ enum IconComposerRenderer {
         break
       }
     }
+    edges.sort { $0.yMin < $1.yMin }
     return edges
   }
 
-  private static func isInsideNonZero(_ edges: [Edge], x: Double, y: Double) -> Bool {
-    var winding = 0
-    for e in edges {
-      if e.y0 <= y {
-        if e.y1 > y {
-          let isLeft = (e.x1 - e.x0) * (y - e.y0) - (x - e.x0) * (e.y1 - e.y0)
-          if isLeft > 0 { winding += 1 }
+  /// Active-edge scanline rasterizer with `sub × sub` supersampling and non-zero winding rule.
+  private static func rasterizeEdgesScanline(
+    sortedEdges: [ScanEdge],
+    size: Int,
+    yStart: Int,
+    yEnd: Int,
+    xStart: Int,
+    xEnd: Int,
+    sub: Int,
+    yOffset: Double,
+    clipXMin: (Double) -> Double,
+    clipXMax: (Double) -> Double,
+    applyRowHits: (_ y: Int, _ rowHits: [Int], _ xBase: Int) -> Void
+  ) {
+    let rowWidth = xEnd - xStart + 1
+    guard rowWidth > 0, yStart <= yEnd, !sortedEdges.isEmpty else { return }
+
+    var active: [ScanEdge] = []
+    active.reserveCapacity(min(sortedEdges.count, 64))
+    var nextEdgeIdx = 0
+    let edgeCount = sortedEdges.count
+    var crossings: [(x: Double, dir: Int)] = []
+    crossings.reserveCapacity(32)
+    var rowHits = [Int](repeating: 0, count: rowWidth)
+    let fSub = Double(sub)
+    let invSub = 1.0 / fSub
+
+    for y in yStart...yEnd {
+      var anyHit = false
+      for k in 0..<rowWidth { rowHits[k] = 0 }
+
+      for sy in 0..<sub {
+        let screenY = Double(y) + (Double(sy) + 0.5) * invSub
+        let py = screenY - yOffset
+
+        while nextEdgeIdx < edgeCount && sortedEdges[nextEdgeIdx].yMin <= py {
+          let e = sortedEdges[nextEdgeIdx]
+          if e.yMax > py {
+            active.append(e)
+          }
+          nextEdgeIdx += 1
         }
-      } else {
-        if e.y1 <= y {
-          let isLeft = (e.x1 - e.x0) * (y - e.y0) - (x - e.x0) * (e.y1 - e.y0)
-          if isLeft < 0 { winding -= 1 }
+        if active.isEmpty { continue }
+
+        // Prune expired active edges in-place and collect crossings.
+        crossings.removeAll(keepingCapacity: true)
+        var writeIdx = 0
+        for readIdx in 0..<active.count {
+          let e = active[readIdx]
+          if e.yMax > py {
+            if writeIdx != readIdx { active[writeIdx] = e }
+            writeIdx += 1
+            crossings.append((x: e.xAtYMin + (py - e.yMin) * e.dxPerY, dir: e.dir))
+          }
+        }
+        if writeIdx < active.count {
+          active.removeSubrange(writeIdx..<active.count)
+        }
+        guard crossings.count >= 2 else { continue }
+
+        // Insertion sort — crossings per scanline are typically 2..16.
+        for i in 1..<crossings.count {
+          let key = crossings[i]
+          var j = i - 1
+          while j >= 0 && crossings[j].x > key.x {
+            crossings[j + 1] = crossings[j]
+            j -= 1
+          }
+          crossings[j + 1] = key
+        }
+
+        let clipLo = clipXMin(screenY)
+        let clipHi = clipXMax(screenY)
+        guard clipHi > clipLo else { continue }
+
+        var winding = 0
+        var spanStart = 0.0
+        for c in crossings {
+          let prev = winding
+          winding += c.dir
+          if prev == 0 && winding != 0 {
+            spanStart = c.x
+          } else if prev != 0 && winding == 0 {
+            let s0 = max(spanStart, clipLo)
+            let s1 = min(c.x, clipHi)
+            guard s1 > s0 else { continue }
+
+            // Subsample centers lie at `(Double(k) + 0.5) / sub` for integer sub-column `k`.
+            let kStart = max(xStart * sub, Int(ceil(s0 * fSub - 0.5)))
+            let kEnd = min((xEnd + 1) * sub - 1, Int(floor(s1 * fSub - 0.5)))
+            guard kStart <= kEnd else { continue }
+            anyHit = true
+
+            let firstPix = kStart / sub
+            let lastPix = kEnd / sub
+            if firstPix == lastPix {
+              rowHits[firstPix - xStart] += (kEnd - kStart + 1)
+            } else {
+              let firstCount = (firstPix + 1) * sub - kStart
+              rowHits[firstPix - xStart] += firstCount
+              let lastCount = kEnd - lastPix * sub + 1
+              rowHits[lastPix - xStart] += lastCount
+              if firstPix + 1 < lastPix {
+                for px in (firstPix + 1)..<lastPix {
+                  rowHits[px - xStart] += sub
+                }
+              }
+            }
+          }
         }
       }
+
+      if anyHit {
+        applyRowHits(y, rowHits, xStart)
+      }
     }
-    return winding != 0
   }
 
   private static func rasterizeIcon(
@@ -279,28 +390,26 @@ enum IconComposerRenderer {
     let cardMax = fSize - inset
     let cardSize = cardMax - cardMin
     let cornerR = cardSize * 0.225
+    let innerMinX = cardMin + cornerR
+    let innerMaxX = cardMax - cornerR
+    let innerMinY = cardMin + cornerR
+    let innerMaxY = cardMax - cornerR
     let sub = 4
+    let invSub = 1.0 / Double(sub)
     let invSub2 = 1.0 / Double(sub * sub)
 
-    func inRoundedRect(_ px: Double, _ py: Double) -> Bool {
-      if px < cardMin || px > cardMax || py < cardMin || py > cardMax { return false }
-      let innerMinX = cardMin + cornerR
-      let innerMaxX = cardMax - cornerR
-      let innerMinY = cardMin + cornerR
-      let innerMaxY = cardMax - cornerR
-      let dx: Double
-      if px < innerMinX { dx = innerMinX - px }
-      else if px > innerMaxX { dx = px - innerMaxX }
-      else { dx = 0 }
+    // For a given `py`, returns the horizontal squircle interval `[xMin, xMax]` (or empty if outside).
+    func squircleXBounds(at py: Double) -> (Double, Double) {
+      if py < cardMin || py > cardMax { return (1.0, 0.0) }
       let dy: Double
       if py < innerMinY { dy = innerMinY - py }
       else if py > innerMaxY { dy = py - innerMaxY }
-      else { dy = 0 }
-      if dx == 0 || dy == 0 { return true }
-      // Continuous squircle exponent (n = 4.4)
-      let nx = dx / cornerR
+      else { return (cardMin, cardMax) }
       let ny = dy / cornerR
-      return pow(nx, 4.4) + pow(ny, 4.4) <= 1.0
+      let nyPow = pow(ny, 4.4)
+      guard nyPow <= 1.0 else { return (1.0, 0.0) }
+      let dx = cornerR * pow(max(0.0, 1.0 - nyPow), 1.0 / 4.4)
+      return (innerMinX - dx, innerMaxX + dx)
     }
 
     var pmR = [Double](repeating: 0, count: size * size)
@@ -317,41 +426,84 @@ enum IconComposerRenderer {
       pmA[idx] = sa + pmA[idx] * inv
     }
 
-    // 1. Squircle background + subtle top specular rim
+    // 1. Squircle background + subtle top specular rim using analytical row bounds.
+    let rimShift = max(1.0, fSize * 0.012)
+    let hasRim = size >= 32
+    var rowBgHits = [Int](repeating: 0, count: size)
+    var rowRimHits = [Int](repeating: 0, count: size)
     for y in 0..<size {
       let t = max(0, min(1, (Double(y) + 0.5 - cardMin) / max(1, cardSize)))
       let baseR = bgTop.r + (bgBottom.r - bgTop.r) * t
       let baseG = bgTop.g + (bgBottom.g - bgTop.g) * t
       let baseB = bgTop.b + (bgBottom.b - bgTop.b) * t
       let baseA = bgTop.a + (bgBottom.a - bgTop.a) * t
-      for x in 0..<size {
-        var hits = 0
-        var rimHits = 0
-        for sy in 0..<sub {
-          let py = Double(y) + (Double(sy) + 0.5) / Double(sub)
+
+      let yRowBase = y * size
+      // Fast path for rows completely inside the straight-edged interior below the top rim.
+      if Double(y) >= innerMinY + rimShift && Double(y + 1) <= innerMaxY {
+        let fullX0 = Int(ceil(cardMin))
+        let fullX1 = Int(floor(cardMax)) - 1
+        if fullX0 <= fullX1 {
+          for x in fullX0...fullX1 {
+            blendPixel(idx: yRowBase + x, sr: baseR, sg: baseG, sb: baseB, sa: baseA)
+          }
+        }
+        // Only supersample the 1-2 border pixels on left & right edges.
+        let edgeXs = [fullX0 - 1, fullX1 + 1]
+        for x in edgeXs where x >= 0 && x < size {
+          var hits = 0
           for sx in 0..<sub {
-            let px = Double(x) + (Double(sx) + 0.5) / Double(sub)
-            if inRoundedRect(px, py) {
-              hits += 1
-              if size >= 32 && !inRoundedRect(px, py - max(1.0, fSize * 0.012)) {
-                rimHits += 1
-              }
+            let px = Double(x) + (Double(sx) + 0.5) * invSub
+            if px >= cardMin && px <= cardMax { hits += sub }
+          }
+          if hits > 0 {
+            blendPixel(idx: yRowBase + x, sr: baseR, sg: baseG, sb: baseB, sa: Double(hits) * invSub2 * baseA)
+          }
+        }
+        continue
+      }
+
+      for x in 0..<size {
+        rowBgHits[x] = 0
+        rowRimHits[x] = 0
+      }
+      var anyRowHit = false
+      for sy in 0..<sub {
+        let py = Double(y) + (Double(sy) + 0.5) * invSub
+        let (xLo, xHi) = squircleXBounds(at: py)
+        guard xHi > xLo else { continue }
+        let (rimLo, rimHi) = hasRim ? squircleXBounds(at: py - rimShift) : (xLo, xHi)
+        let kStart = max(0, Int(ceil(xLo * Double(sub) - 0.5)))
+        let kEnd = min(size * sub - 1, Int(floor(xHi * Double(sub) - 0.5)))
+        guard kStart <= kEnd else { continue }
+        anyRowHit = true
+        for k in kStart...kEnd {
+          let pxPix = k / sub
+          rowBgHits[pxPix] += 1
+          if hasRim {
+            let px = (Double(k) + 0.5) * invSub
+            if px < rimLo || px > rimHi || rimHi <= rimLo {
+              rowRimHits[pxPix] += 1
             }
           }
         }
-        if hits > 0 {
-          let cov = Double(hits) * invSub2 * baseA
-          let idx = y * size + x
-          blendPixel(idx: idx, sr: baseR, sg: baseG, sb: baseB, sa: cov)
-          if rimHits > 0 {
-            let rimAlpha = Double(rimHits) * invSub2 * 0.14
-            blendPixel(idx: idx, sr: 1.0, sg: 1.0, sb: 1.0, sa: rimAlpha)
+      }
+      if anyRowHit {
+        for x in 0..<size {
+          let hits = rowBgHits[x]
+          if hits > 0 {
+            let idx = yRowBase + x
+            blendPixel(idx: idx, sr: baseR, sg: baseG, sb: baseB, sa: Double(hits) * invSub2 * baseA)
+            let rHits = rowRimHits[x]
+            if rHits > 0 {
+              blendPixel(idx: idx, sr: 1.0, sg: 1.0, sb: 1.0, sa: Double(rHits) * invSub2 * 0.14)
+            }
           }
         }
       }
     }
 
-    // 2. Foreground vector layers + soft shadow
+    // 2. Foreground vector layers + soft shadow using active-edge scanline rasterizer.
     for item in layers {
       let vb = item.vector.bounds
       guard vb.width > 0, vb.height > 0 else { continue }
@@ -364,20 +516,21 @@ enum IconComposerRenderer {
 
       for vLayer in item.vector.layers {
         guard let fill = vLayer.fill, fill.opacity > 0 else { continue }
-        let edges = flattenPath(vLayer.path) { vx, vy in
+        let sortedEdges = flattenPath(vLayer.path) { vx, vy in
           (originX + (vx - vb.minX) * scaleFactor, originY + (vy - vb.minY) * scaleFactor)
         }
-        guard !edges.isEmpty else { continue }
+        guard !sortedEdges.isEmpty else { continue }
 
         var minX = Double.greatestFiniteMagnitude
         var minY = Double.greatestFiniteMagnitude
         var maxX = -Double.greatestFiniteMagnitude
         var maxY = -Double.greatestFiniteMagnitude
-        for e in edges {
-          minX = min(minX, min(e.x0, e.x1))
-          minY = min(minY, min(e.y0, e.y1))
-          maxX = max(maxX, max(e.x0, e.x1))
-          maxY = max(maxY, max(e.y0, e.y1))
+        for e in sortedEdges {
+          let xEnd = e.xAtYMin + (e.yMax - e.yMin) * e.dxPerY
+          minX = min(minX, min(e.xAtYMin, xEnd))
+          minY = min(minY, e.yMin)
+          maxX = max(maxX, max(e.xAtYMin, xEnd))
+          maxY = max(maxY, e.yMax)
         }
 
         if item.shadowOpacity > 0 && size >= 24 {
@@ -386,23 +539,24 @@ enum IconComposerRenderer {
           let y1 = min(size - 1, Int(ceil(maxY + shOffsetY)) + 1)
           let x0 = max(0, Int(floor(minX)) - 1)
           let x1 = min(size - 1, Int(ceil(maxX)) + 1)
-          if x0 <= x1 && y0 <= y1 {
-            for y in y0...y1 {
-              for x in x0...x1 {
-                var shHits = 0
-                for sy in 0..<2 {
-                  let py = Double(y) + (Double(sy) + 0.5) * 0.5 - shOffsetY
-                  for sx in 0..<2 {
-                    let px = Double(x) + (Double(sx) + 0.5) * 0.5
-                    if inRoundedRect(Double(x) + 0.5, Double(y) + 0.5) && isInsideNonZero(edges, x: px, y: py) {
-                      shHits += 1
-                    }
-                  }
-                }
-                if shHits > 0 {
-                  let sa = Double(shHits) * 0.25 * item.shadowOpacity * 0.45
-                  blendPixel(idx: y * size + x, sr: 0, sg: 0, sb: 0, sa: sa)
-                }
+          let shScale = 0.25 * item.shadowOpacity * 0.45
+          rasterizeEdgesScanline(
+            sortedEdges: sortedEdges,
+            size: size,
+            yStart: y0,
+            yEnd: y1,
+            xStart: x0,
+            xEnd: x1,
+            sub: 2,
+            yOffset: shOffsetY,
+            clipXMin: { squircleXBounds(at: $0).0 },
+            clipXMax: { squircleXBounds(at: $0).1 }
+          ) { y, rowHits, xBase in
+            let rowBase = y * size
+            for i in 0..<rowHits.count {
+              let hits = rowHits[i]
+              if hits > 0 {
+                blendPixel(idx: rowBase + xBase + i, sr: 0, sg: 0, sb: 0, sa: Double(hits) * shScale)
               }
             }
           }
@@ -412,22 +566,30 @@ enum IconComposerRenderer {
         let py1 = min(size - 1, Int(ceil(maxY)))
         let px0 = max(0, Int(floor(minX)))
         let px1 = min(size - 1, Int(ceil(maxX)))
-        guard px0 <= px1, py0 <= py1 else { continue }
-        for y in py0...py1 {
-          for x in px0...px1 {
-            var hits = 0
-            for sy in 0..<sub {
-              let py = Double(y) + (Double(sy) + 0.5) / Double(sub)
-              for sx in 0..<sub {
-                let px = Double(x) + (Double(sx) + 0.5) / Double(sub)
-                if inRoundedRect(px, py) && isInsideNonZero(edges, x: px, y: py) {
-                  hits += 1
-                }
-              }
-            }
+        let fillScale = invSub2 * fill.opacity
+        rasterizeEdgesScanline(
+          sortedEdges: sortedEdges,
+          size: size,
+          yStart: py0,
+          yEnd: py1,
+          xStart: px0,
+          xEnd: px1,
+          sub: sub,
+          yOffset: 0.0,
+          clipXMin: { squircleXBounds(at: $0).0 },
+          clipXMax: { squircleXBounds(at: $0).1 }
+        ) { y, rowHits, xBase in
+          let rowBase = y * size
+          for i in 0..<rowHits.count {
+            let hits = rowHits[i]
             if hits > 0 {
-              let cov = Double(hits) * invSub2 * fill.opacity
-              blendPixel(idx: y * size + x, sr: fill.red, sg: fill.green, sb: fill.blue, sa: cov)
+              blendPixel(
+                idx: rowBase + xBase + i,
+                sr: fill.red,
+                sg: fill.green,
+                sb: fill.blue,
+                sa: Double(hits) * fillScale
+              )
             }
           }
         }
@@ -450,94 +612,9 @@ enum IconComposerRenderer {
     return out
   }
 
+  /// Encodes 8-bit straight RGBA pixels as a compressed PNG using `CrossImageCodec`.
+  /// Retained under this symbol for compatibility with existing test callers.
   static func encodeUncompressedPNG(width: Int, height: Int, rgba: [UInt8]) -> Data {
-    var rawScanlines = [UInt8]()
-    rawScanlines.reserveCapacity(height * (1 + width * 4))
-    for y in 0..<height {
-      rawScanlines.append(0) // filter type 0 (None)
-      let start = y * width * 4
-      rawScanlines.append(contentsOf: rgba[start..<(start + width * 4)])
-    }
-
-    // Wrap rawScanlines in valid zlib stream with stored (BTYPE=00) DEFLATE blocks
-    var zlib = [UInt8]()
-    zlib.reserveCapacity(rawScanlines.count + (rawScanlines.count / 65535 + 2) * 5 + 6)
-    zlib.append(0x78)
-    zlib.append(0x01)
-    var offset = 0
-    let total = rawScanlines.count
-    while true {
-      let chunkLen = min(65535, total - offset)
-      let isFinal = (offset + chunkLen >= total)
-      zlib.append(isFinal ? 0x01 : 0x00)
-      let len16 = UInt16(chunkLen)
-      let nlen16 = ~len16
-      zlib.append(UInt8(len16 & 0xFF))
-      zlib.append(UInt8(len16 >> 8))
-      zlib.append(UInt8(nlen16 & 0xFF))
-      zlib.append(UInt8(nlen16 >> 8))
-      if chunkLen > 0 {
-        zlib.append(contentsOf: rawScanlines[offset..<(offset + chunkLen)])
-      }
-      offset += chunkLen
-      if isFinal { break }
-    }
-    let adler = adler32(rawScanlines)
-    zlib.append(UInt8((adler >> 24) & 0xFF))
-    zlib.append(UInt8((adler >> 16) & 0xFF))
-    zlib.append(UInt8((adler >> 8) & 0xFF))
-    zlib.append(UInt8(adler & 0xFF))
-
-    var out = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
-    func appendChunk(_ type: [UInt8], _ payload: [UInt8]) {
-      var lenBE = UInt32(payload.count).bigEndian
-      withUnsafeBytes(of: &lenBE) { out.append(contentsOf: $0) }
-      out.append(contentsOf: type)
-      out.append(contentsOf: payload)
-      var crcInput = type
-      crcInput.append(contentsOf: payload)
-      var crcBE = crc32(crcInput).bigEndian
-      withUnsafeBytes(of: &crcBE) { out.append(contentsOf: $0) }
-    }
-
-    var ihdr = [UInt8]()
-    for v in [UInt32(width), UInt32(height)] {
-      ihdr.append(UInt8((v >> 24) & 0xFF))
-      ihdr.append(UInt8((v >> 16) & 0xFF))
-      ihdr.append(UInt8((v >> 8) & 0xFF))
-      ihdr.append(UInt8(v & 0xFF))
-    }
-    ihdr.append(contentsOf: [8, 6, 0, 0, 0]) // 8-bit RGBA
-    appendChunk([0x49, 0x48, 0x44, 0x52], ihdr)
-    appendChunk([0x49, 0x44, 0x41, 0x54], zlib)
-    appendChunk([0x49, 0x45, 0x4E, 0x44], [])
-    return out
-  }
-
-  private static func adler32(_ bytes: [UInt8]) -> UInt32 {
-    var s1: UInt32 = 1
-    var s2: UInt32 = 0
-    for b in bytes {
-      s1 = (s1 + UInt32(b)) % 65521
-      s2 = (s2 + s1) % 65521
-    }
-    return (s2 << 16) | s1
-  }
-
-  private static let crcTable: [UInt32] = (0..<256).map { n -> UInt32 in
-    var c = UInt32(n)
-    for _ in 0..<8 {
-      c = (c & 1) != 0 ? (0xEDB88320 ^ (c >> 1)) : (c >> 1)
-    }
-    return c
-  }
-
-  private static func crc32(_ bytes: [UInt8]) -> UInt32 {
-    var c: UInt32 = 0xFFFFFFFF
-    for b in bytes {
-      let idx = Int((c ^ UInt32(b)) & 0xFF)
-      c = crcTable[idx] ^ (c >> 8)
-    }
-    return c ^ 0xFFFFFFFF
+    CrossImageCodec.encodePNG(rgba: rgba, width: width, height: height)
   }
 }

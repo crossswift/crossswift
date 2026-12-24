@@ -169,6 +169,7 @@ interface ChildOrderPatch {
 
 interface HarmonyFrameEnvelope {
   mode?: string;
+  sessionGeneration?: number;
   rootId?: number;
   isDark?: boolean;
   windowTransparent?: boolean;
@@ -391,6 +392,84 @@ struct MemoryFrameImage {
   }
 }
 
+class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
+  private snap: GalleryNode;
+  private resetClipShape: boolean;
+  private resetShadow: boolean;
+  private resetRotate: boolean;
+  private resetScale: boolean;
+  private resetBlur: boolean;
+  private resetGrayscale: boolean;
+
+  constructor(
+    snap: GalleryNode,
+    resetClipShape: boolean,
+    resetShadow: boolean,
+    resetRotate: boolean,
+    resetScale: boolean,
+    resetBlur: boolean,
+    resetGrayscale: boolean
+  ) {
+    this.snap = snap;
+    this.resetClipShape = resetClipShape;
+    this.resetShadow = resetShadow;
+    this.resetRotate = resetRotate;
+    this.resetScale = resetScale;
+    this.resetBlur = resetBlur;
+    this.resetGrayscale = resetGrayscale;
+  }
+
+  applyNormalAttribute(instance: StackAttribute): void {
+    const snap = this.snap;
+    if (snap.clipPath) {
+      instance.clipShape(new PathShape({ commands: snap.clipPath }));
+    } else if (this.resetClipShape) {
+      instance.clipShape(undefined);
+    }
+
+    if (snap.shadowRadius && snap.shadowRadius > 0) {
+      const shadowColor = snap.shadowColor === undefined
+        ? '#28000000'
+        : '#' + snap.shadowColor.toString(16).padStart(8, '0');
+      instance.shadow({
+        radius: snap.shadowRadius,
+        color: shadowColor,
+        offsetX: snap.shadowX ?? 0,
+        offsetY: snap.shadowY ?? 0,
+        fill: false
+      });
+    } else if (this.resetShadow) {
+      instance.shadow({ radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 });
+    }
+
+    if (snap.rotation !== 0) {
+      instance.rotate({ angle: snap.rotation });
+    } else if (this.resetRotate) {
+      instance.rotate({ angle: 0 });
+    }
+
+    if (snap.scaleX !== 1 || snap.scaleY !== 1) {
+      instance.scale({ x: snap.scaleX, y: snap.scaleY });
+    } else if (this.resetScale) {
+      instance.scale({ x: 1, y: 1 });
+    }
+
+    const blur = snap.blurRadius ?? 0;
+    if (blur > 0) {
+      instance.blur(blur);
+    } else if (this.resetBlur) {
+      instance.blur(0);
+    }
+
+    const gray = snap.grayscale ?? 0;
+    if (gray > 0) {
+      instance.grayscale(gray);
+    } else if (this.resetGrayscale) {
+      instance.grayscale(0);
+    }
+  }
+}
+
 @Component
 struct GalleryElement {
   @ObjectLink model: GalleryModel;
@@ -403,6 +482,50 @@ struct GalleryElement {
   @Consume('effectiveDark') isDark: boolean;
 
   private scroller: Scroller = new Scroller();
+  private hadClipShape: boolean = false;
+  private hadShadow: boolean = false;
+  private hadRotate: boolean = false;
+  private hadScale: boolean = false;
+  private hadBlur: boolean = false;
+  private hadGrayscale: boolean = false;
+
+  private resolveEffectModifier(): GalleryEffectModifier | undefined {
+    const snap = this.model.snapshot;
+    const hasClipShape = Boolean(snap.clipPath);
+    const hasShadow = Boolean(snap.shadowRadius && snap.shadowRadius > 0);
+    const hasRotate = snap.rotation !== 0;
+    const hasScale = snap.scaleX !== 1 || snap.scaleY !== 1;
+    const hasBlur = (snap.blurRadius ?? 0) > 0;
+    const hasGrayscale = (snap.grayscale ?? 0) > 0;
+
+    const resetClipShape = !hasClipShape && this.hadClipShape;
+    const resetShadow = !hasShadow && this.hadShadow;
+    const resetRotate = !hasRotate && this.hadRotate;
+    const resetScale = !hasScale && this.hadScale;
+    const resetBlur = !hasBlur && this.hadBlur;
+    const resetGrayscale = !hasGrayscale && this.hadGrayscale;
+
+    this.hadClipShape = hasClipShape;
+    this.hadShadow = hasShadow;
+    this.hadRotate = hasRotate;
+    this.hadScale = hasScale;
+    this.hadBlur = hasBlur;
+    this.hadGrayscale = hasGrayscale;
+
+    if (!hasClipShape && !hasShadow && !hasRotate && !hasScale && !hasBlur && !hasGrayscale &&
+      !resetClipShape && !resetShadow && !resetRotate && !resetScale && !resetBlur && !resetGrayscale) {
+      return undefined;
+    }
+    return new GalleryEffectModifier(
+      snap,
+      resetClipShape,
+      resetShadow,
+      resetRotate,
+      resetScale,
+      resetBlur,
+      resetGrayscale
+    );
+  }
 
   private isIOS(): boolean {
     return this.uiStyle === 'ios';
@@ -443,10 +566,6 @@ struct GalleryElement {
     if (this.model.snapshot.enabled && this.model.snapshot.hitTesting) {
       this.emitEvent(this.model.snapshot.id, event, '');
     }
-  }
-
-  private makeClipShape(path: string | undefined): PathShape | undefined {
-    return path ? new PathShape({ commands: path }) : undefined;
   }
 
   private resolvedBackground(): string {
@@ -1220,7 +1339,7 @@ struct GalleryElement {
         const pointY = this.model.snapshot.y + touch.y;
         const phase = event.type === TouchType.Down ? 2
           : (event.type === TouchType.Up || event.type === TouchType.Cancel) ? 3 : 1;
-        this.emitEvent(this.model.snapshot.id, 19, `${phase}|${pointX}|${pointY}`);
+        this.emitEvent(this.model.snapshot.id, 20, `${phase}|${pointX}|${pointY}`);
       })
     } else {
       this.content()
@@ -1242,7 +1361,6 @@ struct GalleryElement {
     })
     .borderRadius(this.resolvedRadius())
     .clip(this.model.snapshot.clip && !this.model.snapshot.clipPath)
-    .clipShape(this.makeClipShape(this.model.snapshot.clipPath))
     .backgroundEffect(this.model.snapshot.backdropBlurRadius && this.model.snapshot.backdropBlurRadius > 0
       ? {
           radius: this.model.snapshot.backdropBlurRadius,
@@ -1252,20 +1370,8 @@ struct GalleryElement {
           policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
         }
       : undefined)
-    .shadow(this.model.snapshot.shadowRadius && this.model.snapshot.shadowRadius > 0
-      ? {
-          radius: this.model.snapshot.shadowRadius,
-          color: this.color(this.model.snapshot.shadowColor, '#28000000'),
-          offsetX: this.model.snapshot.shadowX ?? 0,
-          offsetY: this.model.snapshot.shadowY ?? 0,
-          fill: false
-        }
-      : { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 })
-    .rotate({ angle: this.model.snapshot.rotation })
-    .scale({ x: this.model.snapshot.scaleX, y: this.model.snapshot.scaleY })
+    .attributeModifier(this.resolveEffectModifier())
     .opacity(this.parentOpacity > 0 ? Math.min(1, this.model.snapshot.opacity / this.parentOpacity) : 0)
-    .blur(this.model.snapshot.blurRadius ?? 0)
-    .grayscale(this.model.snapshot.grayscale ?? 0)
     .enabled(this.model.snapshot.enabled)
     .hitTestBehavior(this.model.snapshot.hitTesting ? HitTestMode.Transparent : HitTestMode.None)
   }
@@ -1402,6 +1508,8 @@ struct Index {
   @StorageProp('crossSwiftIsDark') @Watch('onColorModeChange') isDark: boolean = false;
   private mounted: boolean = false;
   private modelById: Map<number, GalleryModel> = new Map<number, GalleryModel>();
+  private sessionGeneration: number = -1;
+  private awaitingFullSync: boolean = false;
   private frameSync: displaySync.DisplaySync | undefined = undefined;
   private frameSyncRunning: boolean = false;
   private onFrameSync: (info: displaySync.IntervalInfo) => void = (_info: displaySync.IntervalInfo): void => {
@@ -1492,11 +1600,24 @@ struct Index {
     this.contentHeight = contentH;
     this.syncAnimationDriver(Boolean(envelope.hasActiveAnimations));
 
+    const incomingGen = typeof envelope.sessionGeneration === 'number' ? envelope.sessionGeneration : -1;
+    const generationMismatch = incomingGen >= 0 &&
+      this.sessionGeneration >= 0 &&
+      incomingGen !== this.sessionGeneration;
+
     if (envelope.mode === 'noop') {
+      if ((this.modelById.size === 0 || generationMismatch) && this.mounted && !this.awaitingFullSync) {
+        this.awaitingFullSync = true;
+        this.emitEvent(0, 19, '');
+      }
       return;
     }
 
     if (envelope.mode === 'full') {
+      this.awaitingFullSync = false;
+      if (incomingGen >= 0) {
+        this.sessionGeneration = incomingGen;
+      }
       const nextModels = new Map<number, GalleryModel>();
       const upserts = envelope.upserts ?? [];
       for (let i = 0; i < upserts.length; i++) {
@@ -1535,6 +1656,19 @@ struct Index {
     }
 
     if (envelope.mode === 'delta') {
+      if (this.modelById.size === 0 || generationMismatch) {
+        this.modelById.clear();
+        this.tree = undefined;
+        this.sessionGeneration = -1;
+        if (this.mounted && !this.awaitingFullSync) {
+          this.awaitingFullSync = true;
+          this.emitEvent(0, 19, '');
+        }
+        return;
+      }
+      if (incomingGen >= 0) {
+        this.sessionGeneration = incomingGen;
+      }
       const removes = envelope.removes ?? [];
       for (let i = 0; i < removes.length; i++) {
         this.modelById.delete(removes[i]);
@@ -1587,6 +1721,9 @@ struct Index {
   aboutToDisappear(): void {
     this.stopAnimationDriver();
     this.modelById.clear();
+    this.tree = undefined;
+    this.sessionGeneration = -1;
+    this.awaitingFullSync = false;
     if (this.mounted) {
       if (this.surfaceId === 0) {
         nativeApp.unmountApp();

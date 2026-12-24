@@ -230,7 +230,13 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
   public var tag: Int = 0
   public var contentMode: ContentMode = .scaleToFill
   public var autoresizingMask: AutoresizingMask = []
-  public var translatesAutoresizingMaskIntoConstraints: Bool = true
+  public var translatesAutoresizingMaskIntoConstraints: Bool = true {
+    didSet {
+      if oldValue != translatesAutoresizingMaskIntoConstraints {
+        superview?.setNeedsLayout()
+      }
+    }
+  }
   public var semanticContentAttribute: Int = 0
 
   private var explicitTintColor: UIColor?
@@ -291,6 +297,7 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
         trailing: layoutMargins.right
       )
       layoutMarginsDidChange()
+      setNeedsLayout()
     }
   }
 
@@ -333,6 +340,8 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
     .vertical: .defaultHigh,
   ]
   private var needsLayoutFlag = true
+  private var hasDirtyDescendant = false
+  private var lastConstraintEpoch: UInt64 = 0
   private var traitObservers: [UUID: (UIView, UITraitCollection) -> Void] = [:]
 
   public var ownedNativeView: NativeAPI.View?
@@ -634,6 +643,7 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
       constraints.append(constraint)
     }
     constraint.isActive = true
+    setNeedsLayout()
   }
 
   public func addConstraints(_ newConstraints: [NSLayoutConstraint]) {
@@ -643,6 +653,7 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
   public func removeConstraint(_ constraint: NSLayoutConstraint) {
     constraint.isActive = false
     constraints.removeAll { $0 === constraint }
+    setNeedsLayout()
   }
 
   public func removeConstraints(_ oldConstraints: [NSLayoutConstraint]) {
@@ -726,17 +737,42 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
 
   open func setNeedsLayout() {
     needsLayoutFlag = true
+    var cur = superview
+    while let parent = cur, !parent.hasDirtyDescendant {
+      parent.hasDirtyDescendant = true
+      cur = parent.superview
+    }
   }
 
   open func layoutIfNeeded() {
-    owningViewController?.viewWillLayoutSubviews()
-    solveChildAutoLayoutConstraints()
-    layoutSubviews()
+    _layoutIfNeeded(constraintEpoch: NSLayoutConstraint._mutationEpoch)
+  }
+
+  private func _layoutIfNeeded(constraintEpoch: UInt64) {
+    let shouldLayoutSelf = needsLayoutFlag
+    let constraintsChanged = lastConstraintEpoch != constraintEpoch
+    guard shouldLayoutSelf || hasDirtyDescendant || constraintsChanged else { return }
+
     needsLayoutFlag = false
-    owningViewController?.viewDidLayoutSubviews()
-    for sub in subviews {
-      sub.layoutIfNeeded()
+    hasDirtyDescendant = false
+    lastConstraintEpoch = constraintEpoch
+
+    if shouldLayoutSelf {
+      owningViewController?.viewWillLayoutSubviews()
     }
+    if shouldLayoutSelf || constraintsChanged {
+      solveChildAutoLayoutConstraints()
+    }
+    if shouldLayoutSelf {
+      layoutSubviews()
+      owningViewController?.viewDidLayoutSubviews()
+    }
+    for sub in subviews {
+      if sub.needsLayoutFlag || sub.hasDirtyDescendant || sub.lastConstraintEpoch != constraintEpoch {
+        sub._layoutIfNeeded(constraintEpoch: constraintEpoch)
+      }
+    }
+    hasDirtyDescendant = subviews.contains { $0.needsLayoutFlag || $0.hasDirtyDescendant }
   }
 
   open func layoutSubviews() {}
@@ -783,17 +819,10 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
     let managedChildren = subviews.filter { !$0.translatesAutoresizingMaskIntoConstraints }
     guard !managedChildren.isEmpty else { return }
 
-    let active = NSLayoutConstraint._allActiveConstraints
-    guard !active.isEmpty else { return }
+    let relevant = NSLayoutConstraint._activeConstraints(for: managedChildren)
+    guard !relevant.isEmpty else { return }
 
     let childSet = Set(managedChildren.map(ObjectIdentifier.init))
-    let relevant = active.filter { c in
-      guard let first = c.firstItem else { return false }
-      if childSet.contains(ObjectIdentifier(first)) { return true }
-      if let second = c.secondItem, childSet.contains(ObjectIdentifier(second)) { return true }
-      return false
-    }
-    guard !relevant.isEmpty else { return }
 
     struct BoxEdges {
       var minX: CGFloat?
@@ -1002,7 +1031,10 @@ open class UIView: UIResponder, UICoordinateSpace, UITraitEnvironment {
     guard isUserInteractionEnabled, !isHidden, alpha > 0.01 else { return nil }
     guard self.point(inside: point, with: event) else { return nil }
     for sub in subviews.reversed() {
-      let local = sub.convert(point, from: self)
+      let local = CGPoint(
+        x: point.x - sub.frame.origin.x + sub.bounds.origin.x,
+        y: point.y - sub.frame.origin.y + sub.bounds.origin.y
+      )
       if let hit = sub.hitTest(local, with: event) {
         return hit
       }

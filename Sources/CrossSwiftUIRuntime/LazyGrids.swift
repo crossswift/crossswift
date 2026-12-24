@@ -1,12 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 public struct GridItem: Sendable {
   public enum Size: Sendable {
@@ -40,10 +31,13 @@ private enum GridTrackSolver {
     defaultSpacing: CGFloat
   ) -> CGFloat {
     guard index + 1 < totalTracks else { return 0 }
+    let raw: CGFloat
     if index < items.count, let itemSpacing = items[index].spacing {
-      return itemSpacing
+      raw = itemSpacing
+    } else {
+      raw = defaultSpacing
     }
-    return defaultSpacing
+    return raw.isFinite ? max(0, raw) : 0
   }
 
   static func trackSizes(
@@ -54,31 +48,51 @@ private enum GridTrackSolver {
     defaultFlexibleTrackExtent: CGFloat = 60
   ) -> [CGFloat] {
     if items.count == 1, case .adaptive(let minimum, let maximum) = items[0].size {
-      let extent = proposedExtent ?? defaultAdaptiveExtent
-      let trackSpacing = items[0].spacing ?? defaultSpacing
-      let count = max(1, Int((extent + trackSpacing) / (minimum + trackSpacing)))
-      let size = min(maximum, (extent - CGFloat(count - 1) * trackSpacing) / CGFloat(count))
-      return Array(repeating: size, count: count)
+      let rawExtent = proposedExtent ?? defaultAdaptiveExtent
+      let extent = rawExtent.isFinite ? max(0, rawExtent) : defaultAdaptiveExtent
+      let rawSpacing = items[0].spacing ?? defaultSpacing
+      let trackSpacing = rawSpacing.isFinite ? max(0, rawSpacing) : 0
+      let minTrack = minimum.isFinite ? max(0, minimum) : 0
+      let maxTrack = maximum.isNaN ? .infinity : max(minTrack, maximum)
+      let step = minTrack + trackSpacing
+      let count: Int
+      if step > 0 && extent.isFinite {
+        let ratio = (extent + trackSpacing) / step
+        if ratio.isFinite && ratio > 1 {
+          count = min(10_000, max(1, Int(ratio)))
+        } else {
+          count = 1
+        }
+      } else {
+        count = 1
+      }
+      let computed = (extent - CGFloat(count - 1) * trackSpacing) / CGFloat(count)
+      let clamped = computed.isFinite ? max(minTrack, min(maxTrack, computed)) : minTrack
+      return Array(repeating: max(0, clamped), count: count)
     }
     let flexibleCount = items.filter {
       if case .fixed = $0.size { return false }
       return true
     }.count
     let fixedSum = items.reduce(CGFloat(0)) { sum, item in
-      if case .fixed(let v) = item.size { return sum + v }
+      if case .fixed(let v) = item.size { return sum + (v.isFinite ? max(0, v) : 0) }
       return sum
     }
     let totalGaps = (0..<max(0, items.count - 1)).reduce(CGFloat(0)) {
-      $0 + gap(after: $1, totalTracks: items.count, items: items, defaultSpacing: defaultSpacing)
+      let g = gap(after: $1, totalTracks: items.count, items: items, defaultSpacing: defaultSpacing)
+      return $0 + (g.isFinite ? max(0, g) : 0)
     }
-    let extent = proposedExtent ?? (fixedSum + totalGaps + CGFloat(flexibleCount) * defaultFlexibleTrackExtent)
+    let finiteProposed = proposedExtent.flatMap { $0.isFinite ? max(0, $0) : nil }
+    let extent = finiteProposed ?? (fixedSum + totalGaps + CGFloat(flexibleCount) * defaultFlexibleTrackExtent)
     let remaining = max(0, extent - fixedSum - totalGaps) / CGFloat(max(1, flexibleCount))
     return items.map {
       switch $0.size {
       case .fixed(let v):
-        return v
+        return v.isFinite ? max(0, v) : 0
       case .flexible(let minVal, let maxVal), .adaptive(let minVal, let maxVal):
-        return Swift.min(maxVal, Swift.max(minVal, remaining))
+        let lo = minVal.isFinite ? max(0, minVal) : 0
+        let hi = maxVal.isNaN ? .infinity : max(lo, maxVal)
+        return Swift.min(hi, Swift.max(lo, remaining))
       }
     }
   }
@@ -89,8 +103,14 @@ private enum GridTrackSolver {
     defaultSpacing: CGFloat
   ) -> Int {
     if items.count == 1, case .adaptive(let minExtent, _) = items[0].size {
-      let trackSpacing = Double(items[0].spacing ?? defaultSpacing)
-      return max(1, Int((viewportExtent + trackSpacing) / (Double(minExtent) + trackSpacing)))
+      let rawSpacing = Double(items[0].spacing ?? defaultSpacing)
+      let trackSpacing = rawSpacing.isFinite ? max(0, rawSpacing) : 0
+      let minVal = Double(minExtent).isFinite ? max(0, Double(minExtent)) : 0
+      let step = minVal + trackSpacing
+      guard viewportExtent.isFinite, viewportExtent > 0, step > 0 else { return 1 }
+      let ratio = (viewportExtent + trackSpacing) / step
+      guard ratio.isFinite, ratio > 1 else { return 1 }
+      return min(10_000, max(1, Int(ratio)))
     }
     return max(1, items.count)
   }
@@ -377,7 +397,8 @@ private struct GridLayout: _FillsHintingLayoutBridge {
         maxX = max(maxX, x + w)
         x += w + GridTrackSolver.gap(after: col, totalTracks: widths.count, items: columns, defaultSpacing: spacing)
       }
-      y += height + (end < children.count ? spacing : 0)
+      let safeRowSpacing: CGFloat = spacing.isFinite ? max(0, spacing) : 0
+      y += height + (end < children.count ? safeRowSpacing : 0)
     }
     var totalTrackWidth: CGFloat = 0
     for col in widths.indices {
@@ -583,16 +604,19 @@ private struct HGridLayout: _FillsHintingLayoutBridge {
         frames.append(CGRect(x: x, y: y, width: width, height: h))
         y += h + GridTrackSolver.gap(after: row, totalTracks: heights.count, items: rows, defaultSpacing: spacing)
       }
-      x += width + (end < children.count ? spacing : 0)
+      let safeColSpacing: CGFloat = spacing.isFinite ? max(0, spacing) : 0
+      x += width + (end < children.count ? safeColSpacing : 0)
     }
     return frames
   }
 
   func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
     let boxes = frames(proposal, children: children, engine: engine)
+    let contentH = boxes.map(\.maxY).max() ?? 0
+    let resolvedH = proposal.height.flatMap { $0.isFinite ? max(contentH, max(0, $0)) : nil } ?? contentH
     return CGSize(
       width: boxes.map(\.maxX).max() ?? 0,
-      height: proposal.height ?? (boxes.map(\.maxY).max() ?? 0))
+      height: resolvedH)
   }
 
   func placements(_ bounds: CGRect, children: [Element], engine: LayoutEngine) -> [CGRect] {

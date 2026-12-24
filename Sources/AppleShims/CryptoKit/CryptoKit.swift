@@ -835,6 +835,33 @@ private enum _AESGCM {
   }
 }
 
+@_spi(CrossSwiftInternal)
+public enum _CrossCryptoCore {
+  public static func sha1(_ message: [UInt8]) -> [UInt8] {
+    Insecure.SHA1.pureSHA1(message)
+  }
+
+  public static func sha256(_ message: [UInt8]) -> [UInt8] {
+    SHA256.pureSHA256(message)
+  }
+
+  public static func sha512(_ message: [UInt8], is384: Bool) -> [UInt8] {
+    SHA512.pureSHA512(message, is384: is384)
+  }
+
+  public static func xtime(_ x: UInt8) -> UInt8 {
+    _AESCore.xtime(x)
+  }
+
+  public static func aesExpandKey(_ key: [UInt8]) -> [UInt8]? {
+    _AESCore.expandKey(key)
+  }
+
+  public static func aesEncryptBlock(_ input: [UInt8], roundKeys: [UInt8]) -> [UInt8] {
+    _AESCore.encryptBlock(input, roundKeys: roundKeys)
+  }
+}
+
 public enum Curve25519 {
   public enum Signing {
     public struct PublicKey: Sendable {

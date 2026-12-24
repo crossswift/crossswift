@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Persistent retained-node tree & pull-based virtual-list slot manager.
 ///
 /// Owns the live `NativeNodeID` arena, latest event closures, structural &
@@ -120,7 +114,12 @@ final class NativeTreeSession {
   private var nodes: [NativeNodeID: MountedNode] = [:]
   private var nativeIDByElementID: [NodeID: NativeNodeID] = [:]
   private var virtualSlots: [NativeNodeID: [UInt64: VirtualRowSlot]] = [:]
-  private var measuredRowExtents: [NativeNodeID: [Int: Double]] = [:]
+  /// Per-list `O(log N)` Fenwick extent index (replaces `O(rowIndex)` linear scan
+  /// and full dictionary copy on every pointer/hit-test query).
+  private var measuredExtentIndices: [NativeNodeID: MeasuredExtentIndex] = [:]
+  /// Cached `itemID -> rowIndex` lookup table per `(listID, source.revision)` for
+  /// `O(1)` `ScrollViewReader.scrollTo(id)` lookups.
+  private var virtualListIDIndices: [NativeNodeID: (revision: UInt64, map: [AnyHashable: Int])] = [:]
   private var sortedBoundSlotsCache: [NativeNodeID: [VirtualRowSlot]] = [:]
   private var slotOwnerByRootID: [NativeNodeID: (listID: NativeNodeID, slotID: UInt64)] = [:]
   /// Optional host callback returning a bound slot's live viewport-relative frame.
@@ -275,7 +274,8 @@ final class NativeTreeSession {
       }
     }
     virtualSlots.removeAll()
-    measuredRowExtents.removeAll()
+    measuredExtentIndices.removeAll()
+    virtualListIDIndices.removeAll()
     sortedBoundSlotsCache.removeAll()
     slotOwnerByRootID.removeAll()
     bridgeChanges = nil
@@ -409,13 +409,14 @@ final class NativeTreeSession {
           removeSubtree(id, emitRemove: true, into: &mutations, stats: &stats)
         },
         kindChanged: { oldID, newChild in
-          nodes[oldID]?.kind != newChild.kind
+          guard let old = nodes[oldID] else { return true }
+          return !isStructurallyCompatible(old: old, new: newChild)
         },
         moveOld: { oldID, index in
           mutations.append(.move(id: oldID, parent: nil, index: index))
         },
         reconcileMatch: { oldID, newChild, index in
-          reconcileNode(
+          let mountedID = reconcileNode(
             oldID: oldID,
             new: newChild,
             parent: nil,
@@ -426,6 +427,10 @@ final class NativeTreeSession {
             scrollContentSizes: &scrollContentSizes,
             stats: &stats
           )
+          if mountedID != oldID {
+            mutations.append(.insert(id: mountedID, parent: nil, index: index))
+          }
+          return mountedID
         },
         createNew: { newChild, index in
           let mountedID = mountNewSubtree(
@@ -477,10 +482,29 @@ final class NativeTreeSession {
   ) -> (NativeNodeID, Int)? {
     guard let node = nodes[nodeID] else { return nil }
     if node.kind == .virtualList, let source = node.virtualListSource {
-      for idx in 0..<source.count {
-        if source.itemID(at: idx) == targetID {
+      if let boundIdx = measuredExtentIndices[nodeID]?.index(for: targetID),
+        boundIdx >= 0, boundIdx < source.count,
+        source.itemID(at: boundIdx) == targetID
+      {
+        return (nodeID, boundIdx)
+      }
+      if let cached = virtualListIDIndices[nodeID], cached.revision == source.revision {
+        if let idx = cached.map[targetID] {
           return (nodeID, idx)
         }
+        return nil
+      }
+      var idMap: [AnyHashable: Int] = [:]
+      idMap.reserveCapacity(source.count)
+      for idx in 0..<source.count {
+        let itemID = source.itemID(at: idx)
+        if idMap[itemID] == nil {
+          idMap[itemID] = idx
+        }
+      }
+      virtualListIDIndices[nodeID] = (revision: source.revision, map: idMap)
+      if let idx = idMap[targetID] {
+        return (nodeID, idx)
       }
       return nil
     }
@@ -640,7 +664,9 @@ final class NativeTreeSession {
       source.makeRowElement(at: rowIndex, path: rowPath)
     }
     LifecycleRegistry.shared.activeRoot = savedActiveRoot
-    LifecycleRegistry.shared.commit(root: slot.slotRootPath)
+    StateRegistry.shared.withCommittedLiveSet(root: slot.slotRootPath) {
+      LifecycleRegistry.shared.commit(root: slot.slotRootPath)
+    }
     StateRegistry.shared.end(root: slot.slotRootPath)
     stats.evaluateMs += (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
@@ -773,7 +799,13 @@ final class NativeTreeSession {
 
     let extent = source.axis == .vertical ? slotSize.height : slotSize.width
     if extent > 0 {
-      measuredRowExtents[listID, default: [:]][rowIndex] = extent
+      recordMeasuredRowExtent(
+        listID: listID,
+        source: source,
+        rowIndex: rowIndex,
+        itemID: itemID,
+        extent: extent
+      )
     }
     if let prevExtent = slot.lastExtent {
       if abs(prevExtent - extent) > 1e-3 && extent > 0 {
@@ -843,7 +875,11 @@ final class NativeTreeSession {
     sortedBoundSlotsCache.removeValue(forKey: listID)
     slot.resetRenderState()
     slot.evaluationGraph.reset()
-    LifecycleRegistry.shared.remove(slot.slotRootPath)
+    StateRegistry.shared.begin(root: slot.slotRootPath)
+    StateRegistry.shared.withCommittedLiveSet(root: slot.slotRootPath) {
+      LifecycleRegistry.shared.remove(slot.slotRootPath, fireDisappear: true)
+    }
+    StateRegistry.shared.end(root: slot.slotRootPath)
   }
 
   /// Destroys a recycled row slot when the native pool discards it.
@@ -860,8 +896,19 @@ final class NativeTreeSession {
     }
     virtualSlots[listID] = listSlots.isEmpty ? nil : listSlots
     sortedBoundSlotsCache.removeValue(forKey: listID)
+    let wasBound = slot.boundRowIndex != nil
+    slot.boundRowIndex = nil
+    slot.boundItemID = nil
+    slot.lastExtent = nil
     slot.resetRenderState()
     slot.evaluationGraph.reset()
+    if wasBound {
+      StateRegistry.shared.begin(root: slot.slotRootPath)
+      StateRegistry.shared.withCommittedLiveSet(root: slot.slotRootPath) {
+        LifecycleRegistry.shared.remove(slot.slotRootPath, fireDisappear: true)
+      }
+      StateRegistry.shared.end(root: slot.slotRootPath)
+    }
     StateRegistry.shared.removeObserver(slot.slotRootPath)
     if let root = slot.rootNodeID {
       slotOwnerByRootID.removeValue(forKey: root)
@@ -1086,7 +1133,8 @@ final class NativeTreeSession {
     stats: inout NativeRenderStats
   ) {
     if let slots = virtualSlots.removeValue(forKey: id) {
-      measuredRowExtents.removeValue(forKey: id)
+      measuredExtentIndices.removeValue(forKey: id)
+      virtualListIDIndices.removeValue(forKey: id)
       sortedBoundSlotsCache.removeValue(forKey: id)
       for slot in slots.values {
         slot.evaluationGraph.reset()
@@ -1221,15 +1269,29 @@ final class NativeTreeSession {
     let changed = new.props.changedFields(from: old.props)
     if !changed.isEmpty {
       if old.kind == .virtualList, changed.contains(.virtualList) {
+        virtualListIDIndices.removeValue(forKey: oldID)
         if new.props.virtualListAxis != old.props.virtualListAxis
           || new.props.virtualListCount <= 0
         {
-          measuredRowExtents.removeValue(forKey: oldID)
-        } else if new.props.virtualListCount < old.props.virtualListCount,
-          var cached = measuredRowExtents[oldID]
-        {
-          cached = cached.filter { $0.key < new.props.virtualListCount }
-          measuredRowExtents[oldID] = cached.isEmpty ? nil : cached
+          measuredExtentIndices.removeValue(forKey: oldID)
+        } else if let source = new.virtualListSource, var existing = measuredExtentIndices[oldID] {
+          let sig = Self.extentSignature(for: source)
+          if !existing.matchesSignature(
+            count: sig.count,
+            spacing: sig.spacing,
+            firstID: sig.firstID,
+            midID: sig.midID,
+            lastID: sig.lastID
+          ) {
+            existing.resize(
+              count: sig.count,
+              spacing: sig.spacing,
+              firstID: sig.firstID,
+              midID: sig.midID,
+              lastID: sig.lastID
+            )
+            measuredExtentIndices[oldID] = existing
+          }
         }
       }
       bridgeChanges?.dirty.insert(oldID)
@@ -1449,29 +1511,80 @@ final class NativeTreeSession {
       }
     }
 
-    var knownExtents = measuredRowExtents[listNode.id] ?? [:]
-    if let slots = virtualSlots[listNode.id] {
-      for other in slots.values {
-        guard let idx = other.boundRowIndex else { continue }
-        if let ext = other.lastExtent, ext > 0 {
-          knownExtents[idx] = ext
-        } else if let rid = other.rootNodeID, let rn = nodes[rid] {
-          let ext = source.axis == .vertical ? rn.frame.height : rn.frame.width
-          if ext > 0 { knownExtents[idx] = ext }
-        }
-      }
-    }
-    var offset = 0.0
+    let offset: Double
     if rowIndex > 0 {
-      for idx in 0..<rowIndex {
-        offset += (knownExtents[idx] ?? fallbackExtent) + spacing
+      if let extentIndex = measuredExtentIndices[listNode.id], extentIndex.count >= rowIndex {
+        offset = extentIndex.prefixAdvance(upTo: rowIndex, average: fallbackExtent)
+      } else {
+        offset = Double(rowIndex) * (fallbackExtent + spacing)
       }
+    } else {
+      offset = 0.0
     }
     if source.axis == .vertical {
       return Point(x: -listNode.scrollOffset.x, y: offset - listNode.scrollOffset.y)
     } else {
       return Point(x: offset - listNode.scrollOffset.x, y: -listNode.scrollOffset.y)
     }
+  }
+
+  private static func extentSignature(
+    for source: NativeVirtualListSource
+  ) -> (count: Int, spacing: Double, firstID: AnyHashable, midID: AnyHashable, lastID: AnyHashable) {
+    let count = source.count
+    guard count > 0 else {
+      let empty = AnyHashable(-1)
+      return (0, source.spacing, empty, empty, empty)
+    }
+    let firstID = source.itemID(at: 0)
+    let midID = source.itemID(at: count / 2)
+    let lastID = source.itemID(at: count - 1)
+    return (count, source.spacing, firstID, midID, lastID)
+  }
+
+  private func recordMeasuredRowExtent(
+    listID: NativeNodeID,
+    source: NativeVirtualListSource,
+    rowIndex: Int,
+    itemID: AnyHashable,
+    extent: Double
+  ) {
+    guard extent.isFinite, extent > 0, rowIndex >= 0, rowIndex < source.count else { return }
+    let sig = Self.extentSignature(for: source)
+    var index = measuredExtentIndices[listID] ?? MeasuredExtentIndex(
+      count: sig.count,
+      spacing: sig.spacing,
+      firstID: sig.firstID,
+      midID: sig.midID,
+      lastID: sig.lastID
+    )
+    if !index.matchesSignature(
+      count: sig.count,
+      spacing: sig.spacing,
+      firstID: sig.firstID,
+      midID: sig.midID,
+      lastID: sig.lastID
+    ) {
+      index.resize(
+        count: sig.count,
+        spacing: sig.spacing,
+        firstID: sig.firstID,
+        midID: sig.midID,
+        lastID: sig.lastID
+      )
+      if let slots = virtualSlots[listID] {
+        for other in slots.values {
+          guard let idx = other.boundRowIndex, idx >= 0, idx < sig.count else { continue }
+          if let ext = other.lastExtent, ext.isFinite, ext > 0 {
+            index.recordMeasured(at: idx, height: ext)
+          }
+        }
+      }
+    }
+    if !index.bind(itemID: itemID, at: rowIndex, measuredHeight: extent) {
+      index.recordMeasured(at: rowIndex, height: extent)
+    }
+    measuredExtentIndices[listID] = index
   }
 
   private func rootOrigin(of node: MountedNode) -> Point {

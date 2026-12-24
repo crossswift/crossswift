@@ -66,13 +66,13 @@ public enum PackageDependencyAdapter {
         }
       }
 
-      let memberRegex = try? NSRegularExpression(pattern: "\\.([A-Za-z_][A-Za-z0-9_]*)\\b")
-      let stringRegex = try? NSRegularExpression(pattern: "\"([^\"\\\\\\n]{1,160})\"")
+      let memberRegex = PackageDependencyAdapter.memberRefRegex
+      let stringRegex = PackageDependencyAdapter.stringLiteralRegex
 
       var members = Set<String>()
       var strings = Set<String>()
       for file in allFiles {
-        guard let text = try? String(contentsOf: file, encoding: .utf8) else { continue }
+        guard let text = SwiftPMBackend.cachedSourceText(at: file) else { continue }
         let range = NSRange(text.startIndex..., in: text)
         if let memberRegex {
           for m in memberRegex.matches(in: text, range: range) {
@@ -338,6 +338,15 @@ public enum PackageDependencyAdapter {
     return updated
   }
 
+  private static let memberRefRegex = try? NSRegularExpression(pattern: "\\.([A-Za-z_][A-Za-z0-9_]*)\\b")
+  private static let stringLiteralRegex = try? NSRegularExpression(pattern: "\"([^\"\\\\\\n]{1,160})\"")
+  private static let packageURLRegex = try? NSRegularExpression(pattern: #"\burl\s*:\s*"([^"]+)""#)
+  private static let packagePathRegex = try? NSRegularExpression(pattern: #"\bpath\s*:\s*"([^"]+)""#)
+  private static let scanImportRegex = try? NSRegularExpression(
+    pattern: "^\\s*(?:@\\w+\\s+)*import\\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\\s+)?([A-Za-z_][A-Za-z0-9_]*)"
+  )
+  private static let scanObjCRegex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])@objc(?:\([^)]*\))?"#)
+
   private static func swiftSourceStamp(in root: URL, targets: [TargetInspection]) throws -> String {
     var files: [String] = []
     for target in targets {
@@ -345,8 +354,12 @@ public enum PackageDependencyAdapter {
       try DirectoryWalker.walk(at: directory, skipsHiddenFiles: true) { file, _ in
         if file.pathExtension == "xcassets" { return .skipDescendants }
         if file.pathExtension != "swift" { return .descend }
-        let text = try String(contentsOf: file, encoding: .utf8)
-        files.append("\(file.path):\(ProcessRunner.fnv1aHex(text))")
+        if let metaStamp = IncrementalFileWriter.fileStamp(for: file) {
+          files.append("\(file.path):\(metaStamp)")
+        } else {
+          let text = try String(contentsOf: file, encoding: .utf8)
+          files.append("\(file.path):\(ProcessRunner.fnv1aHex(text))")
+        }
         return .descend
       }
     }
@@ -374,8 +387,8 @@ public enum PackageDependencyAdapter {
       return true
     }
 
-    let urlRegex = try? NSRegularExpression(pattern: #"\burl\s*:\s*"([^"]+)""#)
-    let pathRegex = try? NSRegularExpression(pattern: #"\bpath\s*:\s*"([^"]+)""#)
+    let urlRegex = Self.packageURLRegex
+    let pathRegex = Self.packagePathRegex
 
     while i < count {
       // Skip line comments
@@ -1369,10 +1382,8 @@ public enum PackageDependencyAdapter {
     hasCrossPlatformRewrites: Bool,
     hasCrossPlatformDarwinGuard: Bool
   ) {
-    guard let importRegex = try? NSRegularExpression(
-      pattern: "^\\s*(?:@\\w+\\s+)*import\\s+(?:(?:typealias|struct|class|enum|protocol|let|var|func)\\s+)?([A-Za-z_][A-Za-z0-9_]*)"
-    ) else { return ([], [], false, false, false, false) }
-    let objcRegex = try? NSRegularExpression(pattern: #"(?<![A-Za-z0-9_])@objc(?:\([^)]*\))?"#)
+    guard let importRegex = Self.scanImportRegex else { return ([], [], false, false, false, false) }
+    let objcRegex = Self.scanObjCRegex
 
     var modules = Set<String>()
     var unconditionalModules = Set<String>()
@@ -1386,7 +1397,7 @@ public enum PackageDependencyAdapter {
         return .skipDescendants
       }
       guard fileURL.pathExtension.lowercased() == "swift",
-            let text = try? String(contentsOf: fileURL, encoding: .utf8)
+            let text = SwiftPMBackend.cachedSourceText(at: fileURL)
       else { return .descend }
       var condDepth = 0
       text.enumerateLines { line, _ in
@@ -1704,9 +1715,6 @@ public enum PackageDependencyAdapter {
   }
 
   private static func swiftStringLiteral(_ value: String) -> String {
-    let escaped = value
-      .replacingOccurrences(of: "\\", with: "\\\\")
-      .replacingOccurrences(of: "\"", with: "\\\"")
-    return "\"\(escaped)\""
+    CodegenEscaping.swiftStringLiteral(value)
   }
 }

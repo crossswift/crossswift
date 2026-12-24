@@ -40,11 +40,6 @@ public enum HarmonyBuilder {
       )
     }
 
-    let probeCached = crossSwiftRoot.appendingPathComponent(
-      "Examples/HarmonyRuntimeProbe/.build/sdk/swift-6.4.2-RELEASE_static-linux-0.1.0.artifactbundle/swift-6.4.2-RELEASE_static-linux-0.1.0/swift-linux-musl/musl-1.2.5.sdk/aarch64"
-    )
-    candidates.append(probeCached.standardizedFileURL)
-
     let home = fm.homeDirectoryForCurrentUser
     let sdkRoots = [
       home.appendingPathComponent("Library/org.swift.swiftpm/swift-sdks"),
@@ -326,6 +321,12 @@ public enum HarmonyBuilder {
         case 18:
           _ = _harmonySessions[sid]?.backend.tickAnimation()
         case 19:
+          if let session = _harmonySessions[sid] {
+            session.backend.resetDeltaBaseline()
+            session.renderer?.setNeedsRender()
+            session.renderer?.renderIfNeeded()
+          }
+        case 20:
           // Pointer stream for a drag region: "phase|x|y" in root points.
           let parts = payload.split(separator: "|")
           if parts.count == 3, let phase = Int(parts[0]),
@@ -508,6 +509,10 @@ public enum HarmonyBuilder {
       case 18:
         _ = _harmonyAppBackend?.tickAnimation()
       case 19:
+        _harmonyAppBackend?.resetDeltaBaseline()
+        renderer.setNeedsRender()
+        renderer.renderIfNeeded()
+      case 20:
         // Pointer stream for a drag region: "phase|x|y" in root points.
         let parts = payload.split(separator: "|")
         if parts.count == 3, let phase = Int(parts[0]),
@@ -649,7 +654,9 @@ public enum HarmonyBuilder {
       }
     }
 
-    let optFlag = configuration == .release ? "-O" : "-Onone"
+    let optFlags: [String] = configuration == .release
+      ? ["-Osize", "-Xllvm", "-function-sections", "-Xllvm", "-data-sections"]
+      : ["-Onone"]
     let nativeAPIHeaders = nativeAPISwiftRoot.appendingPathComponent("Sources/CNativeAPI/include")
     var cShimIncludeFlags: [String] = []
     if desktopShims {
@@ -706,7 +713,7 @@ public enum HarmonyBuilder {
         "-whole-module-optimization",
         "-emit-object",
         "-emit-module",
-        optFlag,
+      ] + optFlags + [
         "-D", "CROSS_SWIFTUI_HARMONY",
         "-I", runtimeDir.path,
         "-I", nativeAPIHeaders.path,
@@ -842,6 +849,11 @@ public enum HarmonyBuilder {
     }
 
     // 5. Compile compatible remote/local SwiftPM package library targets and internal targets
+    var dependencyModURLs: [URL] = [nativeModURL, runtimeModURL]
+    let swiftUIModURL = runtimeDir.appendingPathComponent("SwiftUI.swiftmodule")
+    if fm.fileExists(atPath: swiftUIModURL.path) {
+      dependencyModURLs.append(swiftUIModURL)
+    }
     let packageRoots: [URL] = dependencyPackages.isEmpty
       ? project.localPackages.map(\.path)
       : dependencyPackages
@@ -855,18 +867,19 @@ public enum HarmonyBuilder {
         _ = try compileSwiftModule(
           moduleName: targetInfo.name,
           outputStem: targetInfo.name,
-          sources: swiftFiles
+          sources: swiftFiles,
+          dependencyOutputs: dependencyModURLs,
+          allowCache: true
         )
+        dependencyModURLs.append(runtimeDir.appendingPathComponent("\(targetInfo.name).swiftmodule"))
         compiledModules.insert(targetInfo.name)
         internalObjectNames.append("\(targetInfo.name).o")
       }
-      // Copy any staged *.xcassets catalogs from adapted dependency packages into Resources.
+      // Incrementally sync any staged *.xcassets catalogs from adapted dependency packages into Resources.
       DirectoryWalker.walk(at: pkgRoot, skipsHiddenFiles: true) { url, _ in
         if url.pathExtension.lowercased() == "xcassets" {
           let dst = compiledAssets.resourcesDirectory.appendingPathComponent(url.lastPathComponent)
-          if !fm.fileExists(atPath: dst.path) {
-            try? fm.copyItem(at: url, to: dst)
-          }
+          try? IncrementalFileWriter.syncDirectory(from: url, to: dst)
           return .skipDescendants
         }
         return .descend
@@ -876,12 +889,10 @@ public enum HarmonyBuilder {
     func prepareTargetSources(target: ResolvedTarget) throws -> [URL] {
       guard desktopShims else { return target.swiftSources }
       let stageDir = buildRoot.appendingPathComponent("HarmonySources/\(target.name)")
-      if fm.fileExists(atPath: stageDir.path) {
-        try fm.removeItem(at: stageDir)
-      }
       try fm.createDirectory(at: stageDir, withIntermediateDirectories: true)
       let rootPrefix = project.projectRootURL.standardizedFileURL.path + "/"
       var usedRel = Set<String>()
+      var keptRelPaths = Set<String>()
       var staged: [URL] = []
       var hasNSCacheAlias = false
       var hasDispatchSourceTimerAlias = false
@@ -893,6 +904,7 @@ public enum HarmonyBuilder {
         if !usedRel.insert(relPath).inserted {
           relPath = "\(idx)_\(fileURL.lastPathComponent)"
         }
+        keptRelPaths.insert(relPath)
         let dst = stageDir.appendingPathComponent(relPath)
         try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
         if let content = try? String(contentsOf: fileURL, encoding: .utf8) {
@@ -905,14 +917,16 @@ public enum HarmonyBuilder {
             hasDispatchSourceTimerAlias = true
           }
           let rewritten = SwiftPMBackend.preprocessSwiftSourceForCrossPlatform(content)
-          try rewritten.write(to: dst, atomically: true, encoding: .utf8)
+          try IncrementalFileWriter.writeIfChanged(text: rewritten, to: dst)
         } else {
-          try fm.copyItem(at: fileURL, to: dst)
+          try IncrementalFileWriter.copyFileIfChanged(from: fileURL, to: dst)
         }
         staged.append(dst)
       }
       if (!hasNSCacheAlias || !hasDispatchSourceTimerAlias) && !target.swiftSources.isEmpty {
-        let compatURL = stageDir.appendingPathComponent("CrossSwiftTargetCompat.swift")
+        let compatRel = "CrossSwiftTargetCompat.swift"
+        keptRelPaths.insert(compatRel)
+        let compatURL = stageDir.appendingPathComponent(compatRel)
         var compatLines = [
           "// AUTO-GENERATED BY CrossXcodeBuild. DO NOT EDIT.",
           "import CrossFoundation",
@@ -923,9 +937,10 @@ public enum HarmonyBuilder {
         if !hasDispatchSourceTimerAlias {
           compatLines.append("typealias DispatchSourceTimer = CrossFoundation._CrossDispatchSourceTimer")
         }
-        try (compatLines.joined(separator: "\n") + "\n").write(to: compatURL, atomically: true, encoding: .utf8)
+        try IncrementalFileWriter.writeIfChanged(text: compatLines.joined(separator: "\n") + "\n", to: compatURL)
         staged.append(compatURL)
       }
+      IncrementalFileWriter.pruneStaleEntries(under: stageDir, keeping: keptRelPaths)
       return staged
     }
 
@@ -967,8 +982,9 @@ public enum HarmonyBuilder {
 
     let appTypeName = detectMainAppTypeName(in: mainTarget.swiftSources) ?? "\(mainTarget.name)App"
     let hostSwiftURL = bridgeDir.appendingPathComponent("HarmonyAppHost.swift")
-    try renderHarmonyAppHostSwift(appTypeName: appTypeName, usesDesktopShims: desktopShims).write(
-      to: hostSwiftURL, atomically: true, encoding: .utf8
+    try IncrementalFileWriter.writeIfChanged(
+      text: renderHarmonyAppHostSwift(appTypeName: appTypeName, usesDesktopShims: desktopShims),
+      to: hostSwiftURL
     )
 
     var mainSources = try prepareTargetSources(target: mainTarget) + [hostSwiftURL]
@@ -1019,9 +1035,9 @@ public enum HarmonyBuilder {
     let nativeLibName = libStem.isEmpty ? "crossswiftapp" : libStem
     let versionCode = Int(target.buildVersion.prefix(while: { $0.isNumber })) ?? 1
 
-    // Copy compiled ARM64 runtime objects and archives into <appDir>/runtime
+    // Incrementally sync compiled ARM64 runtime objects and archives into <appDir>/runtime
     let runtimeDest = destinationDir.appendingPathComponent("runtime")
-    try fm.copyItem(at: harmonyArtifacts.runtimeDirectory, to: runtimeDest)
+    try IncrementalFileWriter.syncDirectory(from: harmonyArtifacts.runtimeDirectory, to: runtimeDest)
 
     // Create Stage-model HarmonyOS directories
     let appScopeElemDir = destinationDir.appendingPathComponent("AppScope/resources/base/element")
@@ -1044,21 +1060,29 @@ public enum HarmonyBuilder {
       try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
-    try fm.copyItem(at: compiledAssets.resourcesDirectory, to: rawfileResDir)
+    try IncrementalFileWriter.syncDirectory(from: compiledAssets.resourcesDirectory, to: rawfileResDir)
 
     let iconSource = compiledAssets.resourcesDirectory.appendingPathComponent("AppIcon.png")
-    let fallbackIcon = crossSwiftRoot.appendingPathComponent(
-      "Examples/HarmonyRuntimeProbe/AppScope/resources/base/media/icon.png"
-    )
-    let chosenIcon = fm.fileExists(atPath: iconSource.path) ? iconSource : fallbackIcon
-    if fm.fileExists(atPath: chosenIcon.path) {
-      try fm.copyItem(at: chosenIcon, to: appScopeMediaDir.appendingPathComponent("icon.png"))
-      try fm.copyItem(at: chosenIcon, to: entryMediaDir.appendingPathComponent("icon.png"))
+    if fm.fileExists(atPath: iconSource.path) {
+      try IncrementalFileWriter.copyFileIfChanged(
+        from: iconSource,
+        to: appScopeMediaDir.appendingPathComponent("icon.png")
+      )
+      try IncrementalFileWriter.copyFileIfChanged(
+        from: iconSource,
+        to: entryMediaDir.appendingPathComponent("icon.png")
+      )
     } else if let placeholderPNG = Data(
       base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     ) {
-      try placeholderPNG.write(to: appScopeMediaDir.appendingPathComponent("icon.png"))
-      try placeholderPNG.write(to: entryMediaDir.appendingPathComponent("icon.png"))
+      try IncrementalFileWriter.writeIfChanged(
+        data: placeholderPNG,
+        to: appScopeMediaDir.appendingPathComponent("icon.png")
+      )
+      try IncrementalFileWriter.writeIfChanged(
+        data: placeholderPNG,
+        to: entryMediaDir.appendingPathComponent("icon.png")
+      )
     }
 
     try writeText(
@@ -1296,10 +1320,10 @@ public enum HarmonyBuilder {
         guard fm.fileExists(atPath: srcC.path) else { continue }
         let dstDir = cShimsDestRoot.appendingPathComponent(spec.name)
         try fm.createDirectory(at: dstDir, withIntermediateDirectories: true)
-        try fm.copyItem(at: srcC, to: dstDir.appendingPathComponent(spec.cFile))
+        try IncrementalFileWriter.copyFileIfChanged(from: srcC, to: dstDir.appendingPathComponent(spec.cFile))
         let srcInc = srcDir.appendingPathComponent("include")
         if fm.fileExists(atPath: srcInc.path) {
-          try fm.copyItem(at: srcInc, to: dstDir.appendingPathComponent("include"))
+          try IncrementalFileWriter.syncDirectory(from: srcInc, to: dstDir.appendingPathComponent("include"))
           cShimIncludeDirs.append("\"${CMAKE_CURRENT_SOURCE_DIR}/cshims/\(spec.name)/include\"")
         }
         cShimSources.append("cshims/\(spec.name)/\(spec.cFile)")
@@ -1319,7 +1343,11 @@ public enum HarmonyBuilder {
       ? ""
       : "target_include_directories(\(nativeLibName) PRIVATE \(cShimIncludeDirs.joined(separator: " ")))\n"
 
-    try writeText(
+      let releaseCompileOpts = project.configuration == .release
+        ? "target_compile_options(\(nativeLibName) PRIVATE -Os -ffunction-sections -fdata-sections)\n"
+        : ""
+      let releaseLinkOpts = project.configuration == .release ? " -Wl,--gc-sections" : ""
+      try writeText(
       """
       cmake_minimum_required(VERSION 3.16)
       project(\(nativeLibName) LANGUAGES C CXX)
@@ -1332,8 +1360,8 @@ public enum HarmonyBuilder {
       add_subdirectory("${NATIVEAPI_SWIFT_PATH}/ohos" nativeapi-swift-ohos)
 
       add_library(\(nativeLibName) SHARED app_host.cpp\(cShimSourceList) \(objectList))
-      \(cShimIncludeBlock)target_compile_features(\(nativeLibName) PRIVATE cxx_std_17)
-      target_link_options(\(nativeLibName) PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,--wrap=_CFProcessPath)
+      \(cShimIncludeBlock)\(releaseCompileOpts)target_compile_features(\(nativeLibName) PRIVATE cxx_std_17)
+      target_link_options(\(nativeLibName) PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,--wrap=_CFProcessPath\(releaseLinkOpts))
       set(CROSSSWIFT_OPTIONAL_ARCHIVES)
       foreach(archive_name
         libswiftObservation.a
@@ -3008,7 +3036,7 @@ public enum HarmonyBuilder {
   }
 
   private static func writeText(_ text: String, to url: URL) throws {
-    try text.write(to: url, atomically: true, encoding: .utf8)
+    try IncrementalFileWriter.writeIfChanged(text: text, to: url)
   }
 
   private static func escapeJSON(_ value: String) -> String {

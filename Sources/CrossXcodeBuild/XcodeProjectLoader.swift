@@ -63,13 +63,7 @@ public final class XcodeProjectLoader {
       }
       let contentsFile = stdWS.appendingPathComponent("contents.xcworkspacedata")
       if let xml = try? String(contentsOf: contentsFile, encoding: .utf8) {
-        let pattern = "location\\s*=\\s*\"(?:group|container):([^\"]+\\.xcodeproj)\""
-        if let regex = try? NSRegularExpression(pattern: pattern),
-           let match = regex.firstMatch(in: xml, range: NSRange(xml.startIndex..., in: xml)),
-           let range = Range(match.range(at: 1), in: xml)
-        {
-          let rel = String(xml[range])
-          let candidate = URL(fileURLWithPath: rel, relativeTo: wsDir).standardizedFileURL
+        for candidate in parseWorkspaceProjectURLs(xml: xml, workspaceURL: stdWS) {
           if fm.fileExists(atPath: candidate.path) {
             return try resolveProjectBundleURL(from: candidate)
           }
@@ -226,72 +220,61 @@ public final class XcodeProjectLoader {
 
     let parentGroups = Self.buildParentGroupIndex(objects: objects)
     let targetIDs = projectObject["targets"] as? [String] ?? []
-    var resolvedTargetNameFromScheme: String?
-    if let schemeName {
-      if let info = Self.resolveSchemeInfo(forScheme: schemeName, in: projectURL) {
-        resolvedTargetNameFromScheme = info.targetName
-      } else if targetIDs.contains(where: {
-        (objects[$0]?["name"] as? String)?.caseInsensitiveCompare(schemeName) == .orderedSame
-      }) {
-        resolvedTargetNameFromScheme = schemeName
-      } else {
-        throw XcodeProjectLoaderError.applicationTargetNotFound(schemeName)
-      }
-    }
-    let desiredTargetName = targetName ?? resolvedTargetNameFromScheme
+    let availableNames = targetIDs.compactMap { objects[$0]?["name"] as? String }
+    let desiredTargetName = try Self.resolveDesiredTargetName(
+      targetName: targetName,
+      schemeName: schemeName,
+      projectURL: projectURL,
+      availableTargetNames: availableNames
+    )
 
     let projectSettings = Self.resolveBuildSettings(
       configListID: projectObject["buildConfigurationList"] as? String,
       configuration: configuration,
-      baseSettings: [
-        "SRCROOT": projectRootURL.path,
-        "PROJECT_DIR": projectRootURL.path,
-        "PROJECT_NAME": projectName,
-        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
-        "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS": "YES",
-      ],
+      baseSettings: Self.defaultProjectBaseSettings(
+        projectRootURL: projectRootURL, projectName: projectName
+      ),
       overlaySettings: buildSettingOverrides,
       objects: objects,
       projectRootURL: projectRootURL,
       parentGroups: parentGroups
     )
 
-    guard let mainTargetID = Self.selectMainTargetID(
-      targetIDs: targetIDs,
+    guard let mainTargetID = Self.selectMainTarget(
+      in: targetIDs,
       desiredName: desiredTargetName,
-      objects: objects
+      nameOf: { objects[$0]?["name"] as? String },
+      productTypeOf: { objects[$0]?["productType"] as? String ?? "" }
     ) else {
       throw XcodeProjectLoaderError.applicationTargetNotFound(desiredTargetName)
     }
 
-    var visitedTargets = Set<String>()
-    var orderedInternalIDs: [String] = []
-    func collectTargetDependencies(_ tid: String) {
-      guard let targetObj = objects[tid] else { return }
-      let deps = targetObj["dependencies"] as? [String] ?? []
-      for depID in deps {
-        guard let depObj = objects[depID] else { continue }
-        var refTargetID = depObj["target"] as? String
-        if refTargetID == nil,
-           let proxyID = depObj["targetProxy"] as? String,
-           let proxyObj = objects[proxyID]
-        {
-          refTargetID = proxyObj["remoteGlobalIDString"] as? String
-        }
-        guard let resolvedID = refTargetID,
-              let childObj = objects[resolvedID],
-              let ptype = childObj["productType"] as? String,
-              ptype.contains("framework") || ptype.contains("library")
-        else {
-          continue
-        }
-        if visitedTargets.insert(resolvedID).inserted {
-          collectTargetDependencies(resolvedID)
-          orderedInternalIDs.append(resolvedID)
+    let orderedInternalIDs = Self.collectOrderedDependencies(
+      root: mainTargetID,
+      key: { $0 },
+      directDependencies: { tid in
+        guard let targetObj = objects[tid] else { return [] }
+        let deps = targetObj["dependencies"] as? [String] ?? []
+        return deps.compactMap { depID -> String? in
+          guard let depObj = objects[depID] else { return nil }
+          var refTargetID = depObj["target"] as? String
+          if refTargetID == nil,
+             let proxyID = depObj["targetProxy"] as? String,
+             let proxyObj = objects[proxyID]
+          {
+            refTargetID = proxyObj["remoteGlobalIDString"] as? String
+          }
+          guard let resolvedID = refTargetID,
+                let childObj = objects[resolvedID],
+                let ptype = childObj["productType"] as? String,
+                ptype.contains("framework") || ptype.contains("library")
+          else {
+            return nil
+          }
+          return resolvedID
         }
       }
-    }
-    collectTargetDependencies(mainTargetID)
+    )
 
     let mainTarget = Self.resolveTarget(
       targetID: mainTargetID,
@@ -591,33 +574,253 @@ public final class XcodeProjectLoader {
     )
   }
 
-  private static func selectMainTargetID(
-    targetIDs: [String],
-    desiredName: String?,
-    objects: [String: [String: Any]]
-  ) -> String? {
-    if let desiredName {
-      if let exact = targetIDs.first(where: {
-        (objects[$0]?["name"] as? String) == desiredName
+  internal static func parseWorkspaceProjectURLs(xml: String, workspaceURL: URL) -> [URL] {
+    let stdWS = workspaceURL.standardizedFileURL
+    let wsDir = stdWS.deletingLastPathComponent()
+    var groupStack: [URL] = [wsDir]
+    var results: [URL] = []
+
+    func resolveLocation(_ rawLocation: String, isGroup: Bool) -> [URL] {
+      let decoded = rawLocation
+        .replacingOccurrences(of: "&amp;", with: "&")
+        .replacingOccurrences(of: "&lt;", with: "<")
+        .replacingOccurrences(of: "&gt;", with: ">")
+        .replacingOccurrences(of: "&quot;", with: "\"")
+        .replacingOccurrences(of: "&apos;", with: "'")
+      guard let colon = decoded.firstIndex(of: ":") else {
+        if decoded.isEmpty { return [groupStack.last ?? wsDir] }
+        return [URL(fileURLWithPath: decoded, relativeTo: groupStack.last ?? wsDir).standardizedFileURL]
+      }
+      let scheme = decoded[..<colon].lowercased()
+      let path = String(decoded[decoded.index(after: colon)...])
+      switch scheme {
+      case "group":
+        let base = groupStack.last ?? wsDir
+        if path.isEmpty { return [base] }
+        return [URL(fileURLWithPath: path, relativeTo: base).standardizedFileURL]
+      case "container":
+        if path.isEmpty { return [wsDir] }
+        return [URL(fileURLWithPath: path, relativeTo: wsDir).standardizedFileURL]
+      case "absolute":
+        guard !path.isEmpty else { return [] }
+        return [URL(fileURLWithPath: path).standardizedFileURL]
+      case "self":
+        if path.isEmpty {
+          return isGroup ? [stdWS] : [wsDir, stdWS]
+        }
+        return [
+          URL(fileURLWithPath: path, relativeTo: stdWS).standardizedFileURL,
+          URL(fileURLWithPath: path, relativeTo: wsDir).standardizedFileURL,
+        ]
+      default:
+        return []
+      }
+    }
+
+    func extractLocationAttr(from tagContent: String) -> String? {
+      guard let regex = Self.workspaceLocationRegex,
+            let match = regex.firstMatch(
+              in: tagContent,
+              range: NSRange(tagContent.startIndex..., in: tagContent)
+            )
+      else {
+        return nil
+      }
+      for groupIdx in [1, 2] {
+        let r = match.range(at: groupIdx)
+        if r.location != NSNotFound, let swiftRange = Range(r, in: tagContent) {
+          return String(tagContent[swiftRange])
+        }
+      }
+      return nil
+    }
+
+    let chars = Array(xml)
+    let count = chars.count
+    var i = 0
+    while i < count {
+      if chars[i] != "<" {
+        i += 1
+        continue
+      }
+      if i + 3 < count && chars[i + 1] == "!" && chars[i + 2] == "-" && chars[i + 3] == "-" {
+        i += 4
+        while i + 2 < count && !(chars[i] == "-" && chars[i + 1] == "-" && chars[i + 2] == ">") {
+          i += 1
+        }
+        i = min(count, i + 3)
+        continue
+      }
+      let tagStart = i + 1
+      var j = tagStart
+      var inQuote: Character? = nil
+      while j < count {
+        let c = chars[j]
+        if let q = inQuote {
+          if c == q { inQuote = nil }
+        } else if c == "\"" || c == "'" {
+          inQuote = c
+        } else if c == ">" {
+          break
+        }
+        j += 1
+      }
+      guard j < count else { break }
+      let rawTag = String(chars[tagStart..<j]).trimmingCharacters(in: .whitespacesAndNewlines)
+      i = j + 1
+      if rawTag.isEmpty || rawTag.hasPrefix("?") || rawTag.hasPrefix("!") { continue }
+
+      if rawTag.hasPrefix("/") {
+        let closeName = rawTag.dropFirst().trimmingCharacters(in: .whitespacesAndNewlines)
+        if closeName.caseInsensitiveCompare("Group") == .orderedSame && groupStack.count > 1 {
+          groupStack.removeLast()
+        }
+        continue
+      }
+
+      let isSelfClosing = rawTag.hasSuffix("/")
+      let tagBody = isSelfClosing ? String(rawTag.dropLast()) : rawTag
+      let tagName = tagBody.prefix(while: { !$0.isWhitespace })
+      if tagName.caseInsensitiveCompare("Group") == .orderedSame {
+        if !isSelfClosing {
+          let nextBase = extractLocationAttr(from: tagBody)
+            .flatMap { resolveLocation($0, isGroup: true).first }
+            ?? (groupStack.last ?? wsDir)
+          groupStack.append(nextBase)
+        }
+      } else if tagName.caseInsensitiveCompare("FileRef") == .orderedSame {
+        if let loc = extractLocationAttr(from: tagBody) {
+          for candidate in resolveLocation(loc, isGroup: false)
+            where candidate.pathExtension.lowercased() == "xcodeproj"
+          {
+            results.append(candidate)
+          }
+        }
+      }
+    }
+    return results
+  }
+
+  private static let workspaceLocationRegex = try? NSRegularExpression(
+    pattern: #"\blocation\s*=\s*(?:"([^"]*)"|'([^']*)')"#
+  )
+  private static let expandVariablesRegex = try? NSRegularExpression(
+    pattern: "(\\$\\(([^()]+)\\)|\\$\\{([^{}]+)\\})"
+  )
+  private static let packageNameRegex = try? NSRegularExpression(
+    pattern: "name\\s*:\\s*\"([^\"]+)\""
+  )
+  private static let swiftImportRegex = try! NSRegularExpression(
+    pattern: "^(?:@_[a-zA-Z]+\\s+)?import\\s+(?:(?:struct|class|enum|protocol|typealias|func|var|let)\\s+)?([A-Za-z_][A-Za-z0-9_]*)"
+  )
+
+  internal static func defaultProjectBaseSettings(
+    projectRootURL: URL,
+    projectName: String
+  ) -> [String: String] {
+    [
+      "SRCROOT": projectRootURL.path,
+      "PROJECT_DIR": projectRootURL.path,
+      "PROJECT_NAME": projectName,
+      "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
+      "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS": "YES",
+    ]
+  }
+
+  internal static func resolveDesiredTargetName(
+    targetName: String?,
+    schemeName: String?,
+    projectURL: URL,
+    availableTargetNames: [String]
+  ) throws -> String? {
+    var resolvedFromScheme: String?
+    if let schemeName {
+      if let info = resolveSchemeInfo(forScheme: schemeName, in: projectURL) {
+        resolvedFromScheme = info.targetName
+      } else if availableTargetNames.contains(where: {
+        $0.caseInsensitiveCompare(schemeName) == .orderedSame
       }) {
+        resolvedFromScheme = schemeName
+      } else {
+        throw XcodeProjectLoaderError.applicationTargetNotFound(schemeName)
+      }
+    }
+    return targetName ?? resolvedFromScheme
+  }
+
+  internal static func selectMainTarget<T>(
+    in targets: [T],
+    desiredName: String?,
+    nameOf: (T) -> String?,
+    productTypeOf: (T) -> String
+  ) -> T? {
+    if let desiredName {
+      if let exact = targets.first(where: { nameOf($0) == desiredName }) {
         return exact
       }
-      if let caseInsensitive = targetIDs.first(where: {
-        (objects[$0]?["name"] as? String)?.lowercased() == desiredName.lowercased()
+      if let caseInsensitive = targets.first(where: {
+        nameOf($0)?.lowercased() == desiredName.lowercased()
       }) {
         return caseInsensitive
       }
       return nil
     }
-    if let appTarget = targetIDs.first(where: {
-      (objects[$0]?["productType"] as? String) == "com.apple.product-type.application"
+    if let appTarget = targets.first(where: {
+      productTypeOf($0) == "com.apple.product-type.application"
     }) {
       return appTarget
     }
-    return targetIDs.first(where: {
-      let ptype = objects[$0]?["productType"] as? String ?? ""
+    return targets.first(where: {
+      let ptype = productTypeOf($0)
       return !ptype.contains("unit-test") && !ptype.contains("ui-testing")
     })
+  }
+
+  internal static func collectOrderedDependencies<Node, Key: Hashable>(
+    root: Node,
+    key: (Node) -> Key,
+    directDependencies: (Node) -> [Node]
+  ) -> [Node] {
+    var visited = Set<Key>()
+    var ordered: [Node] = []
+    func visit(_ node: Node) {
+      for dep in directDependencies(node) {
+        if visited.insert(key(dep)).inserted {
+          visit(dep)
+          ordered.append(dep)
+        }
+      }
+    }
+    visit(root)
+    return ordered
+  }
+
+  internal struct TargetFileCollector {
+    let infoPlistFile: URL?
+    var swiftSources: [URL] = []
+    var cSources: [URL] = []
+    var assetCatalogs: [URL] = []
+    var stringCatalogs: [URL] = []
+    var otherResources: [URL] = []
+    var seenPaths = Set<String>()
+
+    init(infoPlistFile: URL?) {
+      self.infoPlistFile = infoPlistFile
+    }
+
+    mutating func append(_ url: URL, isResource: Bool = false) {
+      XcodeProjectLoader.classifyTargetFile(
+        url,
+        isResource: isResource,
+        infoPlistFile: infoPlistFile,
+        seenPaths: &seenPaths,
+        swiftSources: &swiftSources,
+        cSources: &cSources,
+        assetCatalogs: &assetCatalogs,
+        stringCatalogs: &stringCatalogs,
+        otherResources: &otherResources
+      )
+    }
   }
 
   private static func buildParentGroupIndex(objects: [String: [String: Any]]) -> [String: String] {
@@ -753,11 +956,8 @@ public final class XcodeProjectLoader {
     let dir = url.deletingLastPathComponent()
 
     for rawLine in text.components(separatedBy: .newlines) {
-      var line = rawLine.trimmingCharacters(in: .whitespaces)
-      if line.isEmpty || line.hasPrefix("//") { continue }
-      if let commentRange = line.range(of: " //") {
-        line = String(line[..<commentRange.lowerBound]).trimmingCharacters(in: .whitespaces)
-      }
+      let line = stripXCConfigComment(rawLine).trimmingCharacters(in: .whitespaces)
+      if line.isEmpty { continue }
       if line.hasPrefix("#include") {
         let rest = line.dropFirst("#include".count).trimmingCharacters(in: .whitespaces)
         let cleaned = rest.trimmingCharacters(in: CharacterSet(charactersIn: "?\" "))
@@ -786,6 +986,74 @@ public final class XcodeProjectLoader {
     return settings
   }
 
+  /// Strips `//` comments from an `.xcconfig` line while preserving `//` inside
+  /// quoted literals, URL schemes (`https://...`), and UNC paths (`//server/share`).
+  internal static func stripXCConfigComment(_ rawLine: String) -> String {
+    let chars = Array(rawLine)
+    let count = chars.count
+    var i = 0
+    while i < count && (chars[i] == " " || chars[i] == "\t") {
+      i += 1
+    }
+    if i + 1 < count && chars[i] == "/" && chars[i + 1] == "/" {
+      return ""
+    }
+    var quote: Character? = nil
+    var seenEquals = false
+    while i < count {
+      let c = chars[i]
+      if let q = quote {
+        if c == "\\" && i + 1 < count {
+          i += 2
+          continue
+        }
+        if c == q {
+          quote = nil
+        }
+        i += 1
+        continue
+      }
+      if c == "\"" || c == "'" {
+        quote = c
+        i += 1
+        continue
+      }
+      if c == "=" {
+        seenEquals = true
+        i += 1
+        continue
+      }
+      if c == "/" && i + 1 < count && chars[i + 1] == "/" {
+        // Preserve URL schemes like `https://` or `file:///`.
+        if i > 0 && chars[i - 1] == ":" {
+          i += 2
+          continue
+        }
+        // Preserve UNC paths like `//server/share` on the RHS when preceded by `=` or whitespace.
+        let prevIsDelim = i == 0 || chars[i - 1] == "=" || chars[i - 1] == " " || chars[i - 1] == "\t"
+        if seenEquals && prevIsDelim && i + 2 < count {
+          var k = i + 2
+          var hostLen = 0
+          while k < count && chars[k] != "/" && !chars[k].isWhitespace {
+            hostLen += 1
+            k += 1
+          }
+          if hostLen > 0 && k + 1 < count && chars[k] == "/" && !chars[k + 1].isWhitespace {
+            // Advance past the UNC path token (`//server/share...`).
+            while k < count && !chars[k].isWhitespace {
+              k += 1
+            }
+            i = k
+            continue
+          }
+        }
+        return String(chars[..<i])
+      }
+      i += 1
+    }
+    return rawLine
+  }
+
   public static func parseXCConfigFile(at url: URL) -> [String: String] {
     var visited = Set<String>()
     return parseXCConfig(fileAt: url, visited: &visited)
@@ -797,8 +1065,7 @@ public final class XcodeProjectLoader {
 
   public static func expandVariables(in settings: [String: String]) -> [String: String] {
     var current = settings
-    let pattern = "(\\$\\(([^()]+)\\)|\\$\\{([^{}]+)\\})"
-    guard let regex = try? NSRegularExpression(pattern: pattern) else { return current }
+    guard let regex = Self.expandVariablesRegex else { return current }
 
     for _ in 0..<10 {
       var changed = false
@@ -875,27 +1142,7 @@ public final class XcodeProjectLoader {
     )
 
     let infoPlistFile = Self.resolveInfoPlistFile(from: settings, projectRootURL: projectRootURL)
-
-    var swiftSources: [URL] = []
-    var cSources: [URL] = []
-    var assetCatalogs: [URL] = []
-    var stringCatalogs: [URL] = []
-    var otherResources: [URL] = []
-    var seenPaths = Set<String>()
-
-    func appendClassified(_ url: URL, isResource: Bool = false) {
-      Self.classifyTargetFile(
-        url,
-        isResource: isResource,
-        infoPlistFile: infoPlistFile,
-        seenPaths: &seenPaths,
-        swiftSources: &swiftSources,
-        cSources: &cSources,
-        assetCatalogs: &assetCatalogs,
-        stringCatalogs: &stringCatalogs,
-        otherResources: &otherResources
-      )
-    }
+    var files = TargetFileCollector(infoPlistFile: infoPlistFile)
 
     // 1. Classic build phases (PBXSourcesBuildPhase / PBXResourcesBuildPhase)
     for phaseID in targetObj["buildPhases"] as? [String] ?? [] {
@@ -920,13 +1167,13 @@ public final class XcodeProjectLoader {
             if let childURL = resolveObjectURL(
               id: childID, objects: objects, projectRootURL: projectRootURL, parentGroups: parentGroups)
             {
-              appendClassified(childURL, isResource: isResPhase)
+              files.append(childURL, isResource: isResPhase)
             }
           }
         } else if let fileURL = resolveObjectURL(
           id: fileRefID, objects: objects, projectRootURL: projectRootURL, parentGroups: parentGroups)
         {
-          appendClassified(fileURL, isResource: isResPhase)
+          files.append(fileURL, isResource: isResPhase)
         }
       }
     }
@@ -953,7 +1200,7 @@ public final class XcodeProjectLoader {
         at: rootDir,
         excludedRelativePaths: excludedRelativePaths,
         onFile: { url, isResource in
-          appendClassified(url, isResource: isResource)
+          files.append(url, isResource: isResource)
         }
       )
     }
@@ -964,11 +1211,11 @@ public final class XcodeProjectLoader {
       settings: settings,
       projectRootURL: projectRootURL,
       infoPlistFile: infoPlistFile,
-      swiftSources: swiftSources,
-      cSources: cSources,
-      assetCatalogs: assetCatalogs,
-      stringCatalogs: stringCatalogs,
-      otherResources: otherResources
+      swiftSources: files.swiftSources,
+      cSources: files.cSources,
+      assetCatalogs: files.assetCatalogs,
+      stringCatalogs: files.stringCatalogs,
+      otherResources: files.otherResources
     )
   }
 
@@ -1011,55 +1258,26 @@ public final class XcodeProjectLoader {
     excludedRelativePaths: Set<String>,
     onFile: (URL, Bool) -> Void
   ) {
-    let fm = FileManager.default
-    // Use explicit recursive `contentsOfDirectory` instead of `FileManager.enumerator` +
-    // `skipDescendants()`, because Windows `swift-foundation` has a bug where calling
-    // `skipDescendants()` on a bundle directory (e.g. `Assets.xcassets`) skips the
-    // descendants of the next sibling directory (e.g. `App/`).
-    func walk(directory: URL, relativePrefix: String) {
-      guard let entries = try? fm.contentsOfDirectory(
-        at: directory,
-        includingPropertiesForKeys: [.isDirectoryKey],
-        options: [.skipsHiddenFiles]
-      ) else {
-        return
+    let stdRoot = rootDir.standardizedFileURL
+    let basePath = stdRoot.path
+    let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+    DirectoryWalker.walk(at: stdRoot, skipsHiddenFiles: true) { entry, isDir in
+      let std = entry.standardizedFileURL
+      if entry.lastPathComponent.hasPrefix(".") { return .skipDescendants }
+      let relPath = std.path.hasPrefix(prefix) ? String(std.path.dropFirst(prefix.count)) : entry.lastPathComponent
+      if excludedRelativePaths.contains(relPath) { return .skipDescendants }
+
+      let ext = std.pathExtension.lowercased()
+      if ext == "xcodeproj" || ext == "xcworkspace" { return .skipDescendants }
+      if ext == "xcassets" || ext == "icon" {
+        onFile(std, true)
+        return .skipDescendants
       }
-      let sortedEntries = entries.sorted { $0.lastPathComponent < $1.lastPathComponent }
-      for entry in sortedEntries {
-        let name = entry.lastPathComponent
-        if name.hasPrefix(".") { continue }
-        let std = entry.standardizedFileURL
-        let relPath = relativePrefix.isEmpty ? name : "\(relativePrefix)/\(name)"
-
-        if excludedRelativePaths.contains(relPath) {
-          continue
-        }
-
-        let ext = std.pathExtension.lowercased()
-        if ext == "xcodeproj" || ext == "xcworkspace" {
-          continue
-        }
-        if ext == "xcassets" || ext == "icon" {
-          onFile(std, true)
-          continue
-        }
-
-        let isDir: Bool
-        if let dirValue = try? std.resourceValues(forKeys: [.isDirectoryKey]).isDirectory {
-          isDir = dirValue
-        } else {
-          var objBool: ObjCBool = false
-          isDir = fm.fileExists(atPath: std.path, isDirectory: &objBool) && objBool.boolValue
-        }
-        if isDir {
-          walk(directory: std, relativePrefix: relPath)
-        } else {
-          onFile(std, false)
-        }
+      if !isDir {
+        onFile(std, false)
       }
+      return .descend
     }
-
-    walk(directory: rootDir.standardizedFileURL, relativePrefix: "")
   }
 
   internal static func resolveInfoPlistFile(
@@ -1363,9 +1581,8 @@ public final class XcodeProjectLoader {
 
   internal static func readPackageName(at directory: URL) -> String? {
     let manifestURL = directory.appendingPathComponent("Package.swift")
-    guard let text = try? String(contentsOf: manifestURL, encoding: .utf8) else { return nil }
-    let pattern = "name\\s*:\\s*\"([^\"]+)\""
-    guard let regex = try? NSRegularExpression(pattern: pattern),
+    guard let text = try? String(contentsOf: manifestURL, encoding: .utf8),
+          let regex = Self.packageNameRegex,
           let match = regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
           let r = Range(match.range(at: 1), in: text)
     else {
@@ -1399,57 +1616,67 @@ public final class XcodeProjectLoader {
 
   static func analyzeSwiftImports(in files: [URL]) -> ImportAnalysis {
     var result = ImportAnalysis()
-    let importRegex = try! NSRegularExpression(
-      pattern: "^(?:@_[a-zA-Z]+\\s+)?import\\s+(?:(?:struct|class|enum|protocol|typealias|func|var|let)\\s+)?([A-Za-z_][A-Za-z0-9_]*)"
-    )
+    let importRegex = Self.swiftImportRegex
 
     for url in files {
       guard let content = try? String(contentsOf: url, encoding: .utf8) else { continue }
-      var conditionStack: [String] = []
-      for rawLine in content.components(separatedBy: .newlines) {
-        let line = rawLine.trimmingCharacters(in: .whitespaces)
-        if line.hasPrefix("#if ") {
-          conditionStack.append(String(line.dropFirst(4)))
-          continue
-        }
-        if line.hasPrefix("#elseif ") {
-          if !conditionStack.isEmpty {
-            conditionStack[conditionStack.count - 1] = String(line.dropFirst(8))
-          }
-          continue
-        }
-        if line.hasPrefix("#else") {
-          if !conditionStack.isEmpty {
-            conditionStack[conditionStack.count - 1] = "!(" + conditionStack.last! + ")"
-          }
-          continue
-        }
-        if line.hasPrefix("#endif") {
-          if !conditionStack.isEmpty { conditionStack.removeLast() }
-          continue
-        }
+      analyzeSwiftImports(inText: content, into: &result, regex: importRegex)
+    }
+    return result
+  }
 
-        let range = NSRange(line.startIndex..., in: line)
-        guard let match = importRegex.firstMatch(in: line, range: range),
-              let r = Range(match.range(at: 1), in: line)
-        else {
-          continue
+  internal static func analyzeSwiftImports(inText content: String, into result: inout ImportAnalysis) {
+    analyzeSwiftImports(inText: content, into: &result, regex: Self.swiftImportRegex)
+  }
+
+  private static func analyzeSwiftImports(
+    inText content: String,
+    into result: inout ImportAnalysis,
+    regex importRegex: NSRegularExpression
+  ) {
+    var conditionStack: [String] = []
+    for rawLine in content.components(separatedBy: .newlines) {
+      let line = rawLine.trimmingCharacters(in: .whitespaces)
+      if line.hasPrefix("#if ") {
+        conditionStack.append(String(line.dropFirst(4)))
+        continue
+      }
+      if line.hasPrefix("#elseif ") {
+        if !conditionStack.isEmpty {
+          conditionStack[conditionStack.count - 1] = String(line.dropFirst(8))
         }
-        let module = String(line[r])
-        if conditionStack.isEmpty {
-          result.unconditionalImports.insert(module)
-        } else {
-          result.conditionalImports.insert(module)
-          let combined = conditionStack.joined(separator: " && ")
-          if combined.contains("os(macOS)")
-            || combined.contains("os(iOS)")
-            || combined.contains("canImport(Darwin)")
-          {
-            result.darwinGuardedModules.insert(module)
-          }
+        continue
+      }
+      if line.hasPrefix("#else") {
+        if !conditionStack.isEmpty {
+          conditionStack[conditionStack.count - 1] = "!(" + conditionStack.last! + ")"
+        }
+        continue
+      }
+      if line.hasPrefix("#endif") {
+        if !conditionStack.isEmpty { conditionStack.removeLast() }
+        continue
+      }
+
+      let range = NSRange(line.startIndex..., in: line)
+      guard let match = importRegex.firstMatch(in: line, range: range),
+            let r = Range(match.range(at: 1), in: line)
+      else {
+        continue
+      }
+      let module = String(line[r])
+      if conditionStack.isEmpty {
+        result.unconditionalImports.insert(module)
+      } else {
+        result.conditionalImports.insert(module)
+        let combined = conditionStack.joined(separator: " && ")
+        if combined.contains("os(macOS)")
+          || combined.contains("os(iOS)")
+          || combined.contains("canImport(Darwin)")
+        {
+          result.darwinGuardedModules.insert(module)
         }
       }
     }
-    return result
   }
 }

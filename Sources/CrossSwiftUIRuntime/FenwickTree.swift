@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Binary Indexed Tree (Fenwick tree) storing `Double` prefix sums for
 /// `O(log n)` point updates, prefix queries, and offset-to-index searches.
 public struct FenwickTree: Sendable {
@@ -171,6 +165,35 @@ struct MeasuredExtentIndex {
 
   func index(for itemID: AnyHashable) -> Int? {
     indexByID[itemID]
+  }
+
+  func measuredValue(at index: Int) -> Double? {
+    measuredValues[index]
+  }
+
+  /// Rebuilds the index for a resized list while preserving previously measured
+  /// extents whose indices remain `< newCount`.
+  mutating func resize(
+    count newCount: Int,
+    spacing newSpacing: Double,
+    firstID: AnyHashable,
+    midID: AnyHashable,
+    lastID: AnyHashable
+  ) {
+    let oldMeasured = measuredValues
+    let n = max(0, newCount)
+    self.count = n
+    self.spacing = newSpacing
+    self.firstID = firstID
+    self.midID = midID
+    self.lastID = lastID
+    blocks.removeAll(keepingCapacity: true)
+    measuredValues.removeAll(keepingCapacity: true)
+    indexByID.removeAll(keepingCapacity: true)
+    idByIndex.removeAll(keepingCapacity: true)
+    for (idx, value) in oldMeasured where idx < n {
+      recordMeasured(at: idx, height: value)
+    }
   }
 
   /// Associates `itemID` with `index`. Returns `false` if a different item was

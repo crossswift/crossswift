@@ -158,12 +158,19 @@
       var pointerListener: NativeAPI.ListenerId?
       var shadowPadding: Double
       var contentSize: CrossSwiftUIRuntime.Size
+      var nonInteractive: Bool
     }
     private var activePopups: [NativeNodeID: ActivePopupState] = [:]
     private var inWindowPopups: [NativeNodeID: InWindowPopupState] = [:]
     private var inWindowPopupOrder: [NativeNodeID] = []
     private var overlayRootIDs: Set<NativeNodeID> = []
     private var modalOverlayViews: Set<NativeNodeID> = []
+    private var modalOverlayOrder: [NativeNodeID] = []
+    private var scrollViewsWithHandler: Set<NativeNodeID> = []
+    private var unmonitoredScrollViews: Set<NativeNodeID> = []
+    private var lastSyncedScrollOffsets: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
+    private var appliedLabelTracking: [NativeNodeID: Double] = [:]
+    private var pendingDeferredFrames: [NativeNodeID: CrossSwiftUIRuntime.Rect] = [:]
     private var virtualSlotParents: [NativeNodeID: (listID: NativeNodeID, slotID: Int64)] = [:]
     private var hostedMounts: [NativeNodeID: any _HostedViewMount] = [:]
     private var hostedBridges: [NativeNodeID: any _HostedViewBackendBridge] = [:]
@@ -174,11 +181,21 @@
     private var recycledCanvasIDs: Set<NativeNodeID> = []
     private var intrinsicChromeCache: [ControlMeasureKind: CrossSwiftUIRuntime.Size] = [:]
     #if os(Linux)
-      // One off-tree GTK sizing probe per backend, never attached to a
-      // window or a listener. Recreate on font changes to restore defaults.
+      // Off-tree GTK sizing probes per backend, never attached to a window or
+      // listener. Disposed on measurement invalidation and backend teardown.
       private var sizingButton: (button: NativeAPI.Button, font: CrossSwiftUIRuntime.Font?)?
+      private var sizingCheckbox: NativeAPI.Checkbox?
+      private var sizingPicker: NativeAPI.Picker?
     #endif
     private var commitDepth = 0
+
+    internal var orderedModalOverlayIDs: [NativeNodeID] { modalOverlayOrder }
+    internal func hasScrollHandlerAttached(for id: NativeNodeID) -> Bool {
+      scrollViewsWithHandler.contains(id)
+    }
+    internal func activePopupIsNonInteractive(_ id: NativeNodeID) -> Bool {
+      activePopups[id]?.nonInteractive ?? false
+    }
 
     private enum PooledViewBucket: Hashable {
       case container
@@ -227,6 +244,8 @@
       DesktopPerfLogger.shared?.flush()
       #if os(Linux)
         sizingButton?.button.dispose()
+        sizingCheckbox?.dispose()
+        sizingPicker?.dispose()
       #endif
       for bucketViews in viewPool.values {
         for view in bucketViews {
@@ -347,6 +366,10 @@
       #if os(Linux)
         sizingButton?.button.dispose()
         sizingButton = nil
+        sizingCheckbox?.dispose()
+        sizingCheckbox = nil
+        sizingPicker?.dispose()
+        sizingPicker = nil
       #endif
       intrinsicChromeCache.removeAll()
       nativeLeafMeasurer.invalidateCaches()
@@ -481,6 +504,11 @@
       if var existing = activePopups[nodeID] {
         existing.shadowPadding = shadowPad
         existing.contentSize = solution.screenBounds.size
+        if existing.nonInteractive != nonInteractive {
+          existing.nonInteractive = nonInteractive
+          existing.window.setFocusable(!nonInteractive)
+          _ = existing.window.setIgnoreMouseEvents(nonInteractive, forward: false)
+        }
         activePopups[nodeID] = existing
         existing.window.setContentBounds(
           NativeAPI.Rectangle(
@@ -582,7 +610,8 @@
         contentView: popupContentView,
         pointerListener: popupPointerListener,
         shadowPadding: shadowPad,
-        contentSize: solution.screenBounds.size
+        contentSize: solution.screenBounds.size,
+        nonInteractive: nonInteractive
       )
       return solution
     }
@@ -724,6 +753,11 @@
     ) {
       if let scroll = views[scrollNodeID] as? NativeAPI.ScrollView {
         scroll.setScrollOffset(NativeAPI.Point(x: x, y: y), animated: animated)
+        let pt = CrossSwiftUIRuntime.Point(x: x, y: y)
+        lastSyncedScrollOffsets[scrollNodeID] = pt
+        #if os(Windows)
+          if usesWinUI { scrollPositions[scrollNodeID] = pt }
+        #endif
       }
     }
 
@@ -840,7 +874,7 @@
             if !props.textRuns.isEmpty || props.underline || props.strikethrough
               || (props.font?.isItalic ?? false)
             {
-              applyLabelProps(label, changed: .foreground, props: props)
+              applyLabelProps(id: id, label, changed: .foreground, props: props)
             }
           } else if kind == .textField, let tf = views[id] as? NativeAPI.TextField {
             tf.setTextColor(primary)
@@ -947,9 +981,25 @@
       guard commitDepth > 0 else { return }
       commitDepth -= 1
       if commitDepth == 0 {
+        flushPendingDeferredFrames()
         flushPendingCanvasInitialDraws()
         NativeAPI.View.endUpdates(true)
       }
+    }
+
+    private func scheduleDeferredFrameUpdate(id: NativeNodeID, rect: CrossSwiftUIRuntime.Rect) {
+      if commitDepth > 0 {
+        pendingDeferredFrames[id] = rect
+      } else {
+        batchSetFrames([(id, rect)])
+      }
+    }
+
+    private func flushPendingDeferredFrames() {
+      guard !pendingDeferredFrames.isEmpty else { return }
+      let batch = pendingDeferredFrames.map { ($0.key, $0.value) }
+      pendingDeferredFrames.removeAll(keepingCapacity: true)
+      batchSetFrames(batch)
     }
 
     private func flushPendingCanvasInitialDraws() {
@@ -1067,9 +1117,20 @@
               x += frame.origin.x
               y += frame.origin.y
             }
-            if id != scroll, let scrolled = scrollPositions[id] {
-              x -= scrolled.x
-              y -= scrolled.y
+            if id != scroll {
+              let scrolled: CrossSwiftUIRuntime.Point?
+              if let tracked = scrollPositions[id] {
+                scrolled = tracked
+              } else if let sv = views[id] as? NativeAPI.ScrollView {
+                let raw = sv.scrollOffset
+                scrolled = .init(x: raw.x, y: raw.y)
+              } else {
+                scrolled = nil
+              }
+              if let scrolled {
+                x -= scrolled.x
+                y -= scrolled.y
+              }
             }
             current = parentMap[id]
           }
@@ -1141,7 +1202,19 @@
     #endif
 
     public func batchSetFrames(_ updates: [(NativeNodeID, CrossSwiftUIRuntime.Rect)]) {
-      guard !updates.isEmpty else { return }
+      let mergedUpdates: [(NativeNodeID, CrossSwiftUIRuntime.Rect)]
+      if pendingDeferredFrames.isEmpty {
+        mergedUpdates = updates
+      } else {
+        var combined = updates
+        let explicitIDs = Set(updates.map(\.0))
+        for (id, rect) in pendingDeferredFrames where !explicitIDs.contains(id) {
+          combined.append((id, rect))
+        }
+        pendingDeferredFrames.removeAll(keepingCapacity: true)
+        mergedUpdates = combined
+      }
+      guard !mergedUpdates.isEmpty else { return }
       let perf = DesktopPerfLogger.shared
       let t0 = perf?.nowNs() ?? 0
       let startedBatch = commitDepth == 0
@@ -1155,14 +1228,14 @@
         perf?.record(
           since: t0,
           event: "batchSetFrames",
-          count: updates.count,
+          count: mergedUpdates.count,
           views: views.count,
           popups: activePopups.count,
           hosted: hostedMounts.count
         )
       }
       var nativeUpdates: [NativeAPI.ViewFrameUpdate] = []
-      nativeUpdates.reserveCapacity(updates.count)
+      nativeUpdates.reserveCapacity(mergedUpdates.count)
       var canvasRefreshIDs: [NativeNodeID] = []
       var popupRefreshIDs: [NativeNodeID] = []
       var hostedRefreshIDs: [NativeNodeID] = []
@@ -1170,10 +1243,10 @@
         var scrollIndices: [NativeNodeID: Int] = [:]
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         var gtkIDs: [NativeNodeID] = []
-        gtkIDs.reserveCapacity(updates.count)
+        gtkIDs.reserveCapacity(mergedUpdates.count)
       #endif
 
-      for (id, rect) in updates {
+      for (id, rect) in mergedUpdates {
         let prevFrame = nodeFrames[id]
         nodeFrames[id] = rect
         guard let view = views[id] else { continue }
@@ -1366,16 +1439,25 @@
           }
         }
         if (kind == .down || kind == .secondaryDown) && !activePopups.isEmpty {
-          // Clicking anywhere on the owner window while an anchored popup is open
-          // dismisses it (handles WinUI 3 InputSite & GTK 4 Xwayland where raw OS
-          // click hooks can be bypassed by child input islands).
-          let openIDs = Array(activePopups.keys)
-          for popupID in openIDs {
+          let interactiveIDs = activePopups.compactMap { $0.value.nonInteractive ? nil : $0.key }
+          if !interactiveIDs.isEmpty {
+            // Clicking anywhere on the owner window while an interactive anchored
+            // popup is open dismisses it and swallows the click.
+            for popupID in interactiveIDs {
+              dismissAnchoredPopup(nodeID: popupID)
+              onPopupDismiss?(popupID)
+            }
+            return
+          }
+          // Non-interactive popups (e.g. hover tooltips) dismiss on click without
+          // swallowing the click so the underlying owner-window control receives it.
+          let nonInteractiveIDs = Array(activePopups.keys)
+          for popupID in nonInteractiveIDs {
             dismissAnchoredPopup(nodeID: popupID)
             onPopupDismiss?(popupID)
           }
-          return
         }
+        syncUnmonitoredScrollOffsetsIfNeeded()
         if kind == .move, let perf = DesktopPerfLogger.shared {
           let t0 = perf.nowNs()
           dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
@@ -1420,6 +1502,24 @@
       #endif
       default:
         break
+      }
+    }
+
+    private func syncUnmonitoredScrollOffsetsIfNeeded() {
+      guard !unmonitoredScrollViews.isEmpty else { return }
+      for scrollID in unmonitoredScrollViews {
+        guard let scroll = views[scrollID] as? NativeAPI.ScrollView else { continue }
+        let raw = scroll.scrollOffset
+        let pt = CrossSwiftUIRuntime.Point(x: raw.x, y: raw.y)
+        if lastSyncedScrollOffsets[scrollID] != pt {
+          lastSyncedScrollOffsets[scrollID] = pt
+          #if os(Windows)
+            if usesWinUI { scrollPositions[scrollID] = pt }
+          #endif
+          let viewport = nodeFrames[scrollID]?.size ?? .zero
+          let contentSize = scrollContentSizes[scrollID] ?? viewport
+          onScrollGeometryChanged?(scrollID, pt, contentSize, viewport)
+        }
       }
     }
 
@@ -1786,14 +1886,54 @@
       return parentView
     }
 
+    private func mountModalOverlay(id: NativeNodeID, view: NativeAPI.View, at index: Int) {
+      if modalOverlayViews.contains(id) {
+        let currentIndex = modalOverlayOrder.firstIndex(of: id)
+        let targetClamped = max(0, min(index, max(0, modalOverlayOrder.count - 1)))
+        if currentIndex == targetClamped {
+          return
+        }
+        _ = hostView.removeSubview(view)
+        if let currentIndex {
+          modalOverlayOrder.remove(at: currentIndex)
+        }
+      } else {
+        modalOverlayViews.insert(id)
+      }
+      let clamped = max(0, min(index, modalOverlayOrder.count))
+      if clamped == modalOverlayOrder.count {
+        modalOverlayOrder.append(id)
+      } else {
+        modalOverlayOrder.insert(id, at: clamped)
+      }
+      let baseOffset = (rootNodeID != nil && views[rootNodeID!] != nil) ? 1 : 0
+      let nativeIndex = CUnsignedLong(min(baseOffset + clamped, Int(hostView.subviewCount)))
+      hostView.insertSubview(nativeIndex, subview: view)
+    }
+
+    private func unmountModalOverlay(id: NativeNodeID, view: NativeAPI.View?) {
+      guard modalOverlayViews.remove(id) != nil else { return }
+      modalOverlayOrder.removeAll { $0 == id }
+      if let view {
+        _ = hostView.removeSubview(view)
+      }
+    }
+
     private func insertNode(id: NativeNodeID, parent: NativeNodeID?, index: Int) {
       guard let child = views[id] else { return }
       if let parent {
+        let wasInSameParent = parentMap[id] == parent
         parentMap[id] = parent
         var siblings = childOrder[parent] ?? []
-        siblings.removeAll { $0 == id }
+        if wasInSameParent {
+          siblings.removeAll { $0 == id }
+        }
         let clamped = max(0, min(index, siblings.count))
-        siblings.insert(id, at: clamped)
+        if clamped == siblings.count {
+          siblings.append(id)
+        } else {
+          siblings.insert(id, at: clamped)
+        }
         childOrder[parent] = siblings
         if let container = containerHostView(for: parent) {
           let nativeIndex = CUnsignedLong(min(clamped, Int(container.subviewCount)))
@@ -1804,17 +1944,13 @@
         if id != rootNodeID {
           overlayRootIDs.insert(id)
           if (propsCache[id]?.popupStyle ?? 0) > 0 {
-            if modalOverlayViews.remove(id) != nil {
-              _ = hostView.removeSubview(child)
-            }
+            unmountModalOverlay(id: id, view: child)
             if let frame = nodeFrames[id], frame.width > 0 || frame.height > 0 {
               presentOrUpdateOverlayPopup(id: id)
             }
           } else {
             dismissAnchoredPopup(nodeID: id)
-            if modalOverlayViews.insert(id).inserted {
-              hostView.addSubview(child)
-            }
+            mountModalOverlay(id: id, view: child, at: index)
           }
         }
       }
@@ -1822,16 +1958,20 @@
 
     private func moveNode(id: NativeNodeID, parent: NativeNodeID?, index: Int) {
       guard let child = views[id] else { return }
-      if let oldParent = parentMap[id], let oldContainer = containerHostView(for: oldParent) {
+      let oldParent = parentMap[id]
+      if let oldParent, let oldContainer = containerHostView(for: oldParent) {
         _ = oldContainer.removeSubview(child)
         childOrder[oldParent]?.removeAll { $0 == id }
+        parentMap.removeValue(forKey: id)
+      } else if oldParent == nil, parent != nil {
+        unmountModalOverlay(id: id, view: child)
       }
-      let changedParent = parentMap[id] != parent
+      let changedParent = oldParent != parent
       insertNode(id: id, parent: parent, index: index)
       if changedParent {
         invalidateBackdrop(id)
         #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-          if let frame = nodeFrames[id] { batchSetFrames([(id, frame)]) }
+          if let frame = nodeFrames[id] { scheduleDeferredFrameUpdate(id: id, rect: frame) }
         #endif
       }
     }
@@ -1848,8 +1988,8 @@
         } else if rootNodeID == id {
           _ = hostView.removeSubview(view)
           rootNodeID = nil
-        } else if modalOverlayViews.remove(id) != nil {
-          _ = hostView.removeSubview(view)
+        } else if modalOverlayViews.contains(id) {
+          unmountModalOverlay(id: id, view: view)
         } else if inWindowPopups.removeValue(forKey: id) != nil {
           inWindowPopupOrder.removeAll { $0 == id }
           _ = hostView.removeSubview(view)
@@ -1858,7 +1998,7 @@
         if let parentID = parentMap.removeValue(forKey: id) {
           childOrder[parentID]?.removeAll { $0 == id }
         }
-        modalOverlayViews.remove(id)
+        unmountModalOverlay(id: id, view: nil)
         if inWindowPopups.removeValue(forKey: id) != nil {
           inWindowPopupOrder.removeAll { $0 == id }
         }
@@ -1879,7 +2019,14 @@
       let wasPopup = activePopups[id] != nil || inWindowPopups[id] != nil
       dismissAnchoredPopup(nodeID: id)
       let wasOverlay = overlayRootIDs.remove(id) != nil || wasPopup
-      modalOverlayViews.remove(id)
+      if modalOverlayViews.remove(id) != nil {
+        modalOverlayOrder.removeAll { $0 == id }
+      }
+      scrollViewsWithHandler.remove(id)
+      unmonitoredScrollViews.remove(id)
+      lastSyncedScrollOffsets.removeValue(forKey: id)
+      appliedLabelTracking.removeValue(forKey: id)
+      pendingDeferredFrames.removeValue(forKey: id)
       let wasVirtualSlotRoot = virtualSlotParents.removeValue(forKey: id) != nil
       hostedBridges.removeValue(forKey: id)
       hostedMounts.removeValue(forKey: id)?.dismantle()
@@ -1937,7 +2084,11 @@
       }
       rootNodeID = id
       if let view = views[id] {
-        hostView.addSubview(view)
+        if modalOverlayOrder.isEmpty {
+          hostView.addSubview(view)
+        } else {
+          hostView.insertSubview(0, subview: view)
+        }
       }
     }
 
@@ -1984,13 +2135,15 @@
           // Equal fonts and line classes can still need different tracking.
           let tracking = nativeLeafMeasurer.desktopTracking(
             text: props.text, font: props.font, tracking: props.tracking, hasRuns: false)
-          let old = nativeLeafMeasurer.desktopTracking(
-            text: previous.text, font: previous.font, tracking: previous.tracking, hasRuns: false)
-          if tracking != old { label.setTracking(tracking) }
+          let old = appliedLabelTracking[id] ?? 0
+          if tracking != old {
+            label.setTracking(tracking)
+            appliedLabelTracking[id] = tracking
+          }
         #endif
         return
       }
-      applyProps(id: id, view: view, kind: kind, changed: changed, props: props)
+      applyProps(id: id, view: view, kind: kind, changed: changed, props: props, previous: previous)
       if !changed.isDisjoint(with: [.background, .opacity, .gradient]) {
         for child in childOrder[id] ?? [] { invalidateBackdrop(child) }
       }
@@ -2001,20 +2154,16 @@
           nativeLeafMeasurer.labelOverflow(previous, height: rect.height)
             != nativeLeafMeasurer.labelOverflow(props, height: rect.height)
         {
-          batchSetFrames([(id, rect)])
+          scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
       #endif
       if changed.contains(.popup), overlayRootIDs.contains(id) {
         if props.popupStyle > 0 {
-          if modalOverlayViews.remove(id) != nil {
-            _ = hostView.removeSubview(view)
-          }
+          unmountModalOverlay(id: id, view: view)
           presentOrUpdateOverlayPopup(id: id)
         } else {
           dismissAnchoredPopup(nodeID: id)
-          if modalOverlayViews.insert(id).inserted {
-            hostView.addSubview(view)
-          }
+          mountModalOverlay(id: id, view: view, at: modalOverlayOrder.count)
         }
       }
     }
@@ -2025,6 +2174,7 @@
       kind: NativeNodeKind,
       changed: NativePropFields,
       props: NativeNodeProps,
+      previous: NativeNodeProps? = nil,
       isInitial: Bool = false
     ) {
       if changed.contains(.visibility), (!isInitial || !props.visible) {
@@ -2104,7 +2254,7 @@
       switch kind {
       case .text:
         if let label = view as? NativeAPI.Label {
-          applyLabelProps(label, changed: changed, props: props, isInitial: isInitial)
+          applyLabelProps(id: id, label, changed: changed, props: props, isInitial: isInitial)
         }
       case .button:
         if let button = view as? NativeAPI.Button {
@@ -2169,50 +2319,78 @@
         }
       case .scrollView:
         if let scroll = view as? NativeAPI.ScrollView, changed.contains(.scroll) {
-          scroll.setScrollAxes(
-            props.scrollAxes.contains(.horizontal),
-            vertical: props.scrollAxes.contains(.vertical)
-          )
-          scroll.setShowsScrollIndicators(props.showsScrollIndicators)
-          // Always forward live scroll offsets to Layer 3 so raw-pointer hit
-          // testing stays accurate inside scrolled viewports even when the
-          // SwiftUI view did not attach an explicit onScrollGeometryChange.
-          scroll.setScrolledHandler { [weak self] ox, oy in
-            MainActor.assumeIsolated {
-              guard let self else { return }
-              let perf = DesktopPerfLogger.shared
-              let t0 = perf?.nowNs() ?? 0
-              #if os(Windows)
-                if self.usesWinUI {
-                  self.scrollPositions[id] = .init(x: ox, y: oy)
-                  if self.scrollResiduals.count > 1 { self.refreshScrollOrigins() }
+          if isInitial || previous?.scrollAxes != props.scrollAxes {
+            scroll.setScrollAxes(
+              props.scrollAxes.contains(.horizontal),
+              vertical: props.scrollAxes.contains(.vertical)
+            )
+          }
+          if isInitial || previous?.showsScrollIndicators != props.showsScrollIndicators {
+            scroll.setShowsScrollIndicators(props.showsScrollIndicators)
+          }
+          if props.hasScrollGeometryHandler {
+            unmonitoredScrollViews.remove(id)
+            if scrollViewsWithHandler.insert(id).inserted {
+              scroll.setScrolledHandler { [weak self] ox, oy in
+                MainActor.assumeIsolated {
+                  guard let self else { return }
+                  let perf = DesktopPerfLogger.shared
+                  let t0 = perf?.nowNs() ?? 0
+                  let pt = CrossSwiftUIRuntime.Point(x: ox, y: oy)
+                  self.lastSyncedScrollOffsets[id] = pt
+                  #if os(Windows)
+                    if self.usesWinUI {
+                      self.scrollPositions[id] = pt
+                      if self.scrollResiduals.count > 1 { self.refreshScrollOrigins() }
+                    }
+                  #endif
+                  let viewport = self.nodeFrames[id]?.size ?? .zero
+                  let contentSize = self.scrollContentSizes[id] ?? viewport
+                  self.onScrollGeometryChanged?(
+                    id,
+                    pt,
+                    contentSize,
+                    viewport
+                  )
+                  perf?.record(
+                    since: t0,
+                    event: "wheel",
+                    count: 1,
+                    views: self.views.count,
+                    popups: self.activePopups.count,
+                    hosted: self.hostedMounts.count
+                  )
                 }
-              #endif
-              let viewport = self.nodeFrames[id]?.size ?? .zero
-              let contentSize = self.scrollContentSizes[id] ?? viewport
-              self.onScrollGeometryChanged?(
-                id,
-                CrossSwiftUIRuntime.Point(x: ox, y: oy),
-                contentSize,
-                viewport
-              )
-              perf?.record(
-                since: t0,
-                event: "wheel",
-                count: 1,
-                views: self.views.count,
-                popups: self.activePopups.count,
-                hosted: self.hostedMounts.count
-              )
+              }
             }
+          } else {
+            if scrollViewsWithHandler.remove(id) != nil {
+              scroll.setScrolledHandler(nil)
+            }
+            unmonitoredScrollViews.insert(id)
           }
         }
       case .virtualList:
         if let list = view as? NativeAPI.VirtualList, changed.contains(.virtualList) {
-          list.setVertical(props.virtualListAxis != .horizontal)
-          list.setSpacing(props.virtualListSpacing)
-          list.setItemCount(CInt(max(0, props.virtualListCount)))
-          list.reloadData()
+          let axisChanged = isInitial || previous?.virtualListAxis != props.virtualListAxis
+          let spacingChanged = isInitial || previous?.virtualListSpacing != props.virtualListSpacing
+          let countChanged = isInitial || previous?.virtualListCount != props.virtualListCount
+          let dataChanged = isInitial
+            || previous?.virtualListRevision != props.virtualListRevision
+            || previous?.virtualListGridLanes != props.virtualListGridLanes
+            || previous?.virtualListGridMinItemExtent != props.virtualListGridMinItemExtent
+          if axisChanged {
+            list.setVertical(props.virtualListAxis != .horizontal)
+          }
+          if spacingChanged {
+            list.setSpacing(props.virtualListSpacing)
+          }
+          if countChanged {
+            list.setItemCount(CInt(max(0, props.virtualListCount)))
+          }
+          if axisChanged || spacingChanged || countChanged || dataChanged {
+            list.reloadData()
+          }
         }
       case .image:
         if let iv = view as? NativeAPI.ImageView, changed.contains(.image) {
@@ -2263,6 +2441,7 @@
     }
 
     private func applyLabelProps(
+      id: NativeNodeID,
       _ label: NativeAPI.Label,
       changed: NativePropFields,
       props: NativeNodeProps,
@@ -2327,7 +2506,10 @@
         let tracking = nativeLeafMeasurer.desktopTracking(
           text: props.text, font: props.font, tracking: props.tracking,
           hasRuns: !props.textRuns.isEmpty)
-        if !isInitial || tracking != 0 { label.setTracking(tracking) }
+        if !isInitial || tracking != 0 {
+          label.setTracking(tracking)
+        }
+        appliedLabelTracking[id] = tracking
       }
       if (!props.textRuns.isEmpty || needsSyntheticRun)
         && (changed.contains(.text) || changed.contains(.font) || changed.contains(.foreground))
@@ -2681,8 +2863,20 @@
             height: max(24.0, ceil(m.height) + 4.0)
           )
         #else
-          guard let cb = NativeAPI.Checkbox.create(request.label, isChecked: false) else { return nil }
-          defer { cb.dispose() }
+          #if os(Linux)
+            let cb: NativeAPI.Checkbox
+            if let probe = sizingCheckbox {
+              cb = probe
+              cb.setText(request.label)
+            } else {
+              guard let fresh = NativeAPI.Checkbox.create(request.label, isChecked: false) else { return nil }
+              sizingCheckbox = fresh
+              cb = fresh
+            }
+          #else
+            guard let cb = NativeAPI.Checkbox.create(request.label, isChecked: false) else { return nil }
+            defer { cb.dispose() }
+          #endif
           let s = cb.intrinsicSize
           guard s.width > 0 && s.height > 0 else { return nil }
           return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
@@ -2784,12 +2978,25 @@
           }
           return CrossSwiftUIRuntime.Size(width: 100.0, height: 32.0)
         #else
-          guard let picker = NativeAPI.Picker.create() else { return nil }
-          defer { picker.dispose() }
+          #if os(Linux)
+            let picker: NativeAPI.Picker
+            if let probe = sizingPicker {
+              picker = probe
+            } else {
+              guard let fresh = NativeAPI.Picker.create() else { return nil }
+              sizingPicker = fresh
+              picker = fresh
+            }
+          #else
+            guard let picker = NativeAPI.Picker.create() else { return nil }
+            defer { picker.dispose() }
+          #endif
           let sample = request.label.isEmpty ? request.placeholder : request.label
           if !sample.isEmpty {
             picker.setItems([sample])
             picker.setSelectedIndex(0)
+          } else {
+            picker.setItems([])
           }
           let s = picker.intrinsicSize
           guard s.width > 0 && s.height > 0 else { return nil }

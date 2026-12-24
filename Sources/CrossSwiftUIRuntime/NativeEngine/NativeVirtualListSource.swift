@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 private enum UsesNativeVirtualizationKey: EnvironmentKey {
   static let defaultValue: Bool = false
 }
