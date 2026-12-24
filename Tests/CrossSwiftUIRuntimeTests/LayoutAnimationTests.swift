@@ -51,6 +51,7 @@ final class LayoutAnimationTests: XCTestCase {
     StateRegistry.shared.reset()
     final class ColorBackend: RenderBackend {
       var tapHandler: ((NodeID) -> Void)?
+      var needsRenderCommands: Bool { true }
       let recorder = FakeBackend()
       var scrollSamples: [Bool] = []
       var lastChanges: [(id: NodeID, props: NodeProps)] = []

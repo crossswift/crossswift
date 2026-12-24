@@ -336,6 +336,7 @@ final class IncrementalRenderingTests: XCTestCase {
   }
   private final class PublicationBackend: RenderBackend {
     var tapHandler: ((NodeID) -> Void)?
+    var needsRenderCommands: Bool { true }
     var publications = 0
     var commands: [RenderCommand] = []
     var scrollViewport: Rect?
