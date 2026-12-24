@@ -129,61 +129,88 @@ public final class AssetAndIconCompiler {
       fromPropertyList: infoPlistDict, format: .xml, options: 0)
     try IncrementalFileWriter.writeIfChanged(data: plistData, to: infoPlistURL)
 
-    // 3. Compile AppIcon.appiconset / .icon -> Windows .ico & Linux PNG icons
-    let desktopIcons = collectDesktopAppIcons(target: target)
+    // 3. Compile AppIcon.appiconset / .icon -> Windows .ico & Linux PNG icons.
+    // Skip desktop icon compilation completely on non-desktop targets (.wasm, .android, .harmonyos).
+    let needsDesktopIcons = (platform == nil || platform == .windows || platform == .linux)
     var windowsIconURL: URL?
-    if let icoData = ICOEncoder.encode(pngEntries: desktopIcons.windows) {
-      let resIco = resourcesDir.appendingPathComponent("AppIcon.ico")
-      let metaIco = winMetaDir.appendingPathComponent("AppIcon.ico")
-      try IncrementalFileWriter.writeIfChanged(data: icoData, to: resIco)
-      try IncrementalFileWriter.writeIfChanged(data: icoData, to: metaIco)
-      windowsIconURL = metaIco
-    } else {
-      try? fm.removeItem(at: resourcesDir.appendingPathComponent("AppIcon.ico"))
-    }
-
     var linuxIconVariants: [(size: Int, url: URL)] = []
     let linuxIconsDir = stagingRoot.appendingPathComponent("LinuxIcons")
-    if !desktopIcons.linux.isEmpty {
-      var bySize: [Int: ICOEncoder.PNGEntry] = [:]
-      for entry in desktopIcons.linux where entry.width == entry.height {
-        bySize[entry.width] = entry
-      }
-      if bySize.isEmpty, let largest = desktopIcons.linux.max(by: { $0.width < $1.width }) {
-        bySize[largest.width] = largest
-      }
-      try fm.createDirectory(at: linuxIconsDir, withIntermediateDirectories: true)
-      var expectedLinuxNames = Set<String>()
-      for size in bySize.keys.sorted() {
-        if let entry = bySize[size] {
-          let filename = "\(size).png"
-          expectedLinuxNames.insert(filename)
-          let pngURL = linuxIconsDir.appendingPathComponent(filename)
-          try IncrementalFileWriter.writeIfChanged(data: entry.data, to: pngURL)
-          linuxIconVariants.append((size: size, url: pngURL))
+    let iconStampURL = stagingRoot.appendingPathComponent(".crossswift-icons-stamp")
+
+    if needsDesktopIcons {
+      let iconStamp = computeDesktopIconsStamp(target: target, platform: platform)
+      let resIco = resourcesDir.appendingPathComponent("AppIcon.ico")
+      let metaIco = winMetaDir.appendingPathComponent("AppIcon.ico")
+      let resPng = resourcesDir.appendingPathComponent("AppIcon.png")
+
+      if let cachedStamp = try? String(contentsOf: iconStampURL, encoding: .utf8),
+         cachedStamp == iconStamp,
+         let restored = restoreCachedDesktopIcons(
+           metaIco: metaIco,
+           resIco: resIco,
+           resPng: resPng,
+           linuxIconsDir: linuxIconsDir,
+           stampBody: iconStamp
+         )
+      {
+        windowsIconURL = restored.windowsIconURL
+        linuxIconVariants = restored.linuxIconVariants
+      } else {
+        let desktopIcons = collectDesktopAppIcons(target: target)
+        if let icoData = ICOEncoder.encode(pngEntries: desktopIcons.windows) {
+          try IncrementalFileWriter.writeIfChanged(data: icoData, to: resIco)
+          try IncrementalFileWriter.writeIfChanged(data: icoData, to: metaIco)
+          windowsIconURL = metaIco
+        } else {
+          try? fm.removeItem(at: resIco)
+          try? fm.removeItem(at: metaIco)
         }
-      }
-      IncrementalFileWriter.pruneStaleEntries(under: linuxIconsDir, keeping: expectedLinuxNames)
-      let preferredAppPNG =
-        bySize[256] ?? bySize[128] ?? bySize[512] ?? bySize[bySize.keys.max() ?? 0]
-      if let preferredAppPNG {
-        try IncrementalFileWriter.writeIfChanged(
-          data: preferredAppPNG.data,
-          to: resourcesDir.appendingPathComponent("AppIcon.png")
-        )
-      }
-    } else if !desktopIcons.windows.isEmpty {
-      let preferredAppPNG =
-        desktopIcons.windows.first(where: { $0.width == 256 && $0.height == 256 })
-        ?? desktopIcons.windows.max(by: { $0.width * $0.height < $1.width * $1.height })
-      if let preferredAppPNG {
-        try IncrementalFileWriter.writeIfChanged(
-          data: preferredAppPNG.data,
-          to: resourcesDir.appendingPathComponent("AppIcon.png")
-        )
+
+        if !desktopIcons.linux.isEmpty {
+          var bySize: [Int: ICOEncoder.PNGEntry] = [:]
+          for entry in desktopIcons.linux where entry.width == entry.height {
+            bySize[entry.width] = entry
+          }
+          if bySize.isEmpty, let largest = desktopIcons.linux.max(by: { $0.width < $1.width }) {
+            bySize[largest.width] = largest
+          }
+          try fm.createDirectory(at: linuxIconsDir, withIntermediateDirectories: true)
+          var expectedLinuxNames = Set<String>()
+          for size in bySize.keys.sorted() {
+            if let entry = bySize[size] {
+              let filename = "\(size).png"
+              expectedLinuxNames.insert(filename)
+              let pngURL = linuxIconsDir.appendingPathComponent(filename)
+              try IncrementalFileWriter.writeIfChanged(data: entry.data, to: pngURL)
+              linuxIconVariants.append((size: size, url: pngURL))
+            }
+          }
+          IncrementalFileWriter.pruneStaleEntries(under: linuxIconsDir, keeping: expectedLinuxNames)
+          let preferredAppPNG =
+            bySize[256] ?? bySize[128] ?? bySize[512] ?? bySize[bySize.keys.max() ?? 0]
+          if let preferredAppPNG {
+            try IncrementalFileWriter.writeIfChanged(data: preferredAppPNG.data, to: resPng)
+          }
+        } else if !desktopIcons.windows.isEmpty {
+          try? fm.removeItem(at: linuxIconsDir)
+          let preferredAppPNG =
+            desktopIcons.windows.first(where: { $0.width == 256 && $0.height == 256 })
+            ?? desktopIcons.windows.max(by: { $0.width * $0.height < $1.width * $1.height })
+          if let preferredAppPNG {
+            try IncrementalFileWriter.writeIfChanged(data: preferredAppPNG.data, to: resPng)
+          }
+        } else {
+          try? fm.removeItem(at: linuxIconsDir)
+          try? fm.removeItem(at: resPng)
+        }
+        try IncrementalFileWriter.writeIfChanged(text: iconStamp, to: iconStampURL)
       }
     } else {
+      try? fm.removeItem(at: resourcesDir.appendingPathComponent("AppIcon.ico"))
       try? fm.removeItem(at: resourcesDir.appendingPathComponent("AppIcon.png"))
+      try? fm.removeItem(at: winMetaDir.appendingPathComponent("AppIcon.ico"))
+      try? fm.removeItem(at: linuxIconsDir)
+      try? fm.removeItem(at: iconStampURL)
     }
 
     // 4. Generate Windows manifest & resource script (.rc)
@@ -279,6 +306,81 @@ public final class AssetAndIconCompiler {
   private struct DesktopAppIcons {
     let windows: [ICOEncoder.PNGEntry]
     let linux: [ICOEncoder.PNGEntry]
+  }
+
+  private func computeDesktopIconsStamp(target: ResolvedTarget, platform: TargetPlatform?) -> String {
+    let fm = FileManager.default
+    var entries: [String] = ["v2|\(target.appIconName)|\(platform?.rawValue ?? "all")"]
+    for catalogURL in target.assetCatalogs {
+      DirectoryWalker.walk(at: catalogURL, skipsHiddenFiles: true) { url, _ in
+        if url.pathExtension.lowercased() == "appiconset" {
+          let files = (try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)) ?? []
+          for file in files where file.pathExtension.lowercased() == "png" {
+            if let stamp = IncrementalFileWriter.fileStamp(for: file) {
+              entries.append("png|\(file.standardizedFileURL.path)|\(stamp)")
+            }
+          }
+          return .skipDescendants
+        }
+        return .descend
+      }
+    }
+    var iconBundles: [URL] = []
+    for res in target.otherResources where res.pathExtension.lowercased() == "icon" {
+      var isDir: ObjCBool = false
+      if fm.fileExists(atPath: res.path, isDirectory: &isDir), isDir.boolValue {
+        iconBundles.append(res)
+      }
+    }
+    if let plistDir = target.infoPlistFile?.deletingLastPathComponent() {
+      let siblingIcon = plistDir.appendingPathComponent("\(target.appIconName).icon")
+      var isDir: ObjCBool = false
+      if fm.fileExists(atPath: siblingIcon.path, isDirectory: &isDir), isDir.boolValue,
+         !iconBundles.contains(where: { $0.standardizedFileURL.path == siblingIcon.standardizedFileURL.path })
+      {
+        iconBundles.append(siblingIcon)
+      }
+    }
+    for bundle in iconBundles {
+      DirectoryWalker.walk(at: bundle, skipsHiddenFiles: true) { url, isDir in
+        if !isDir, let stamp = IncrementalFileWriter.fileStamp(for: url) {
+          entries.append("icon|\(url.standardizedFileURL.path)|\(stamp)")
+        }
+        return .descend
+      }
+    }
+    if entries.count == 1 {
+      entries.append("EMPTY")
+    }
+    return entries.sorted().joined(separator: "\n")
+  }
+
+  private func restoreCachedDesktopIcons(
+    metaIco: URL,
+    resIco: URL,
+    resPng: URL,
+    linuxIconsDir: URL,
+    stampBody: String
+  ) -> (windowsIconURL: URL?, linuxIconVariants: [(size: Int, url: URL)])? {
+    let fm = FileManager.default
+    if stampBody.contains("\nEMPTY") || stampBody.hasPrefix("EMPTY") {
+      return (nil, [])
+    }
+    let hasIco = fm.fileExists(atPath: metaIco.path) && fm.fileExists(atPath: resIco.path)
+    var variants: [(size: Int, url: URL)] = []
+    if let files = try? fm.contentsOfDirectory(at: linuxIconsDir, includingPropertiesForKeys: nil) {
+      for file in files where file.pathExtension.lowercased() == "png" {
+        if let size = Int(file.deletingPathExtension().lastPathComponent) {
+          variants.append((size: size, url: file))
+        }
+      }
+      variants.sort { $0.size < $1.size }
+    }
+    // If sources were non-empty, require at least one cached output artifact to trust the cache.
+    guard hasIco || !variants.isEmpty || fm.fileExists(atPath: resPng.path) else {
+      return nil
+    }
+    return (hasIco ? metaIco : nil, variants)
   }
 
   private func collectDesktopAppIcons(target: ResolvedTarget) -> DesktopAppIcons {
@@ -864,6 +966,6 @@ public final class AssetAndIconCompiler {
   }
 
   private func escapeXML(_ value: String) -> String { CodegenEscaping.xml(value) }
-  private func escapeRC(_ value: String) -> String { CodegenEscaping.doubleQuoted(value) }
-  private func escapeSwiftString(_ value: String) -> String { CodegenEscaping.doubleQuoted(value) }
+  private func escapeRC(_ value: String) -> String { CodegenEscaping.windowsRC(value) }
+  private func escapeSwiftString(_ value: String) -> String { CodegenEscaping.swiftString(value) }
 }

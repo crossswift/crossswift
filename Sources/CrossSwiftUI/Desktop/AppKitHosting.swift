@@ -53,6 +53,278 @@ extension _HostedViewBackendBridge {
   func materialSurface() -> _HostedMaterialSurface? { nil }
 }
 
+// MARK: - Shared Generic Representable Bridge & Hosting Lifecycle Helpers
+
+@MainActor
+internal protocol _HostedRepresentableAdapter {
+  associatedtype HostContainer: AnyObject
+  associatedtype Represented: AnyObject
+  associatedtype Coordinator
+
+  var registry: ActiveHostMountRegistry<HostContainer> { get }
+  var environment: EnvironmentValues { get }
+
+  func makeCoordinator() -> Coordinator
+  func makeRepresented(coordinator: Coordinator) -> Represented
+  func attachRepresented(_ represented: Represented, to container: HostContainer)
+  func measureRepresented(
+    _ represented: Represented,
+    coordinator: Coordinator,
+    proposal: ProposedViewSize
+  ) -> CrossSwiftUIRuntime.Size
+  func updateRepresented(
+    _ represented: Represented,
+    coordinator: Coordinator,
+    frame: CGRect,
+    isInitial: Bool,
+    didAppear: inout Bool
+  )
+  func dismantleRepresented(_ represented: Represented, coordinator: Coordinator, didAppear: inout Bool)
+  func hitTestRepresented(
+    _ represented: Represented,
+    hostContainer: HostContainer?,
+    event: Int,
+    rootPoint: CGPoint,
+    modifiers: EventModifiers
+  ) -> Bool
+  func handleMouseRepresented(
+    _ represented: Represented,
+    hostContainer: HostContainer?,
+    event: Int,
+    rootPoint: CGPoint,
+    modifiers: EventModifiers
+  ) -> Bool
+  func materialSurface(hostContainer: HostContainer?) -> _HostedMaterialSurface?
+}
+
+extension _HostedRepresentableAdapter {
+  func materialSurface(hostContainer: HostContainer?) -> _HostedMaterialSurface? { nil }
+}
+
+internal final class _HostedRepresentableMount<Adapter: _HostedRepresentableAdapter>: _HostedViewMount {
+  let adapter: Adapter
+  let represented: Adapter.Represented
+  let coordinator: Adapter.Coordinator
+  weak var hostContainer: Adapter.HostContainer?
+  let key: AnyHashable?
+  var didAppear = false
+
+  init(
+    adapter: Adapter,
+    represented: Adapter.Represented,
+    coordinator: Adapter.Coordinator,
+    hostContainer: Adapter.HostContainer?,
+    key: AnyHashable?
+  ) {
+    self.adapter = adapter
+    self.represented = represented
+    self.coordinator = coordinator
+    self.hostContainer = hostContainer
+    self.key = key
+  }
+
+  func dismantle() {
+    MainActor.assumeIsolated {
+      adapter.registry.removeMount(for: hostContainer, key: key)
+      adapter.dismantleRepresented(represented, coordinator: coordinator, didAppear: &didAppear)
+    }
+  }
+}
+
+internal final class _HostedRepresentableBridge<Adapter: _HostedRepresentableAdapter>: _HostedViewBackendBridge {
+  let adapter: Adapter
+  weak var hostContainer: Adapter.HostContainer?
+  var viewKey: AnyHashable?
+  private var fallbackInstance: _HostedRepresentableMount<Adapter>?
+
+  init(adapter: Adapter, hostContainer: Adapter.HostContainer?) {
+    self.adapter = adapter
+    self.hostContainer = hostContainer
+  }
+
+  @MainActor
+  private func lookupInstance(key: AnyHashable?) -> _HostedRepresentableMount<Adapter>? {
+    let resolvedKey = key ?? viewKey
+    if let existing = adapter.registry.mount(for: hostContainer, key: resolvedKey)
+      as? _HostedRepresentableMount<Adapter>
+    {
+      return existing
+    }
+    return fallbackInstance
+  }
+
+  @MainActor
+  private func ensureInstance(key: AnyHashable?) -> _HostedRepresentableMount<Adapter> {
+    let resolvedKey = key ?? viewKey
+    if let existing = lookupInstance(key: resolvedKey) {
+      if let container = hostContainer {
+        adapter.attachRepresented(existing.represented, to: container)
+      }
+      return existing
+    }
+    let coordinator = adapter.makeCoordinator()
+    let represented = adapter.makeRepresented(coordinator: coordinator)
+    if let container = hostContainer {
+      adapter.attachRepresented(represented, to: container)
+    }
+    let instance = _HostedRepresentableMount(
+      adapter: adapter,
+      represented: represented,
+      coordinator: coordinator,
+      hostContainer: hostContainer,
+      key: resolvedKey
+    )
+    if hostContainer != nil {
+      adapter.registry.setMount(instance, for: hostContainer, key: resolvedKey)
+    } else {
+      fallbackInstance = instance
+    }
+    return instance
+  }
+
+  func measure(key: AnyHashable, proposal: ProposedViewSize) -> CrossSwiftUIRuntime.Size {
+    MainActor.assumeIsolated {
+      let instance = ensureInstance(key: key)
+      return adapter.measureRepresented(instance.represented, coordinator: instance.coordinator, proposal: proposal)
+    }
+  }
+
+  func createMount(frame: CGRect) -> any _HostedViewMount {
+    MainActor.assumeIsolated {
+      let instance = ensureInstance(key: viewKey)
+      adapter.updateRepresented(
+        instance.represented,
+        coordinator: instance.coordinator,
+        frame: frame,
+        isInitial: true,
+        didAppear: &instance.didAppear
+      )
+      return instance
+    }
+  }
+
+  func updateMount(_ mount: any _HostedViewMount, frame: CGRect) {
+    MainActor.assumeIsolated {
+      guard let typed = mount as? _HostedRepresentableMount<Adapter> else { return }
+      if let container = hostContainer {
+        adapter.attachRepresented(typed.represented, to: container)
+      }
+      adapter.updateRepresented(
+        typed.represented,
+        coordinator: typed.coordinator,
+        frame: frame,
+        isInitial: false,
+        didAppear: &typed.didAppear
+      )
+    }
+  }
+
+  func materialSurface() -> _HostedMaterialSurface? {
+    MainActor.assumeIsolated {
+      adapter.materialSurface(hostContainer: hostContainer)
+    }
+  }
+
+  func hitTest(key: AnyHashable, event: Int, rootPoint: CGPoint, modifiers: EventModifiers) -> Bool {
+    guard event == 2 || event == 3 || event == 4 || event == 9 else { return false }
+    return MainActor.assumeIsolated {
+      guard let instance = lookupInstance(key: key) else { return false }
+      return adapter.hitTestRepresented(
+        instance.represented,
+        hostContainer: hostContainer,
+        event: event,
+        rootPoint: rootPoint,
+        modifiers: modifiers
+      )
+    }
+  }
+
+  func handleMouseInput(key: AnyHashable, event: Int, rootPoint: CGPoint, modifiers: EventModifiers) -> Bool {
+    guard event == 2 || event == 4 || event == 9 else { return false }
+    return MainActor.assumeIsolated {
+      guard let instance = lookupInstance(key: key) else { return false }
+      return adapter.handleMouseRepresented(
+        instance.represented,
+        hostContainer: hostContainer,
+        event: event,
+        rootPoint: rootPoint,
+        modifiers: modifiers
+      )
+    }
+  }
+
+  func makePrimitive() -> _HostedViewPrimitive {
+    _HostedViewPrimitive(
+      adapter: self,
+      bindPath: { key in self.viewKey = key },
+      measure: { key, proposal in self.measure(key: key, proposal: proposal) },
+      hitTest: { key, ev, pt, mods in self.hitTest(key: key, event: ev, rootPoint: pt, modifiers: mods) },
+      mouseInput: { key, ev, pt, mods in self.handleMouseInput(key: key, event: ev, rootPoint: pt, modifiers: mods) }
+    )
+  }
+}
+
+internal enum _DesktopHostingHelpers {
+  @MainActor
+  static func measureDetached(root: AnyView, isDark: Bool, proposal: ProposedViewSize) -> CGSize {
+    #if CROSS_SWIFTUI_HARMONY
+      let engine = LayoutEngine(textMeasurer: HarmonyHost.measureText)
+    #else
+      let engine = LayoutEngine()
+    #endif
+    let dummy = _HeadlessRenderBackend()
+    dummy.environment.colorScheme = isDark ? .dark : .light
+    let temp = Renderer(
+      backend: dummy,
+      root: root,
+      size: CrossSwiftUIRuntime.Size(width: Double(proposal.width ?? 420), height: Double(proposal.height ?? 800)),
+      layoutEngine: engine
+    )
+    let sz = temp.sizeThatFits(proposal)
+    return CGSize(width: CGFloat(sz.width), height: CGFloat(sz.height))
+  }
+
+  #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+    @MainActor
+    static func syncAppearance(
+      on backend: NativeAPIViewBackend?,
+      isDark: Bool,
+      isOpaque: Bool,
+      rgba: (r: Double, g: Double, b: Double, a: Double)
+    ) {
+      guard let backend else { return }
+      let scheme: CrossSwiftUIRuntime.ColorScheme = isDark ? .dark : .light
+      backend.environmentTransform = { env in
+        env.colorScheme = scheme
+      }
+      backend.setColorScheme(scheme)
+      if !isOpaque || rgba.a < 0.05 {
+        backend.setBackgroundColor(nil)
+      } else {
+        backend.setBackgroundColor(CrossSwiftUIRuntime.Color(
+          red: rgba.r, green: rgba.g, blue: rgba.b, opacity: rgba.a
+        ))
+      }
+    }
+
+    @MainActor
+    static func dispatchKeyPress(
+      _ press: KeyPress,
+      to renderer: NativeRenderer?,
+      modifiers: EventModifiers
+    ) -> Bool {
+      if modifiers.contains(.control) && !modifiers.contains(.command) {
+        var cmdMods = modifiers
+        cmdMods.remove(.control)
+        cmdMods.insert(.command)
+        let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
+        if renderer?.dispatchKeyPress(cmdPress) == true { return true }
+      }
+      return renderer?.dispatchKeyPress(press) == true
+    }
+  #endif
+}
+
 // MARK: - Color / Font / Image AppKit Interop
 
 extension CrossSwiftUIRuntime.Color {
@@ -238,133 +510,67 @@ extension EnvironmentValues {
 
 private let ActiveHostingContext = ActiveHostMountRegistry<NSView>()
 
-private final class HostedMountInstance<R: NSViewRepresentable>: _HostedViewMount {
-  let typedView: R.NSViewType
-  let coordinator: R.Coordinator
-  weak var hostContainer: NSView?
-  let key: AnyHashable?
-
-  init(typedView: R.NSViewType, coordinator: R.Coordinator, hostContainer: NSView?, key: AnyHashable?) {
-    self.typedView = typedView
-    self.coordinator = coordinator
-    self.hostContainer = hostContainer
-    self.key = key
-  }
-
-  func dismantle() {
-    MainActor.assumeIsolated {
-      ActiveHostingContext.removeMount(for: hostContainer, key: key)
-      typedView.managesNativeFrameExternally = false
-      R.dismantleNSView(typedView, coordinator: coordinator)
-      typedView.removeFromSuperview()
-    }
-  }
-}
-
-private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackendBridge {
+private struct NSViewRepresentableAdapter<R: NSViewRepresentable>: _HostedRepresentableAdapter {
   let representable: R
   let environment: EnvironmentValues
-  weak var hostContainer: NSView?
-  var viewKey: AnyHashable?
-  private var fallbackInstance: HostedMountInstance<R>?
+  var registry: ActiveHostMountRegistry<NSView> { ActiveHostingContext }
 
-  init(representable: R, environment: EnvironmentValues, hostContainer: NSView?) {
-    self.representable = representable
-    self.environment = environment
-    self.hostContainer = hostContainer
+  func makeCoordinator() -> R.Coordinator { representable.makeCoordinator() }
+
+  func makeRepresented(coordinator: R.Coordinator) -> R.NSViewType {
+    representable.makeNSView(context: NSViewRepresentableContext<R>(coordinator: coordinator, environment: environment))
   }
 
-  @MainActor
-  private func lookupInstance(key: AnyHashable?) -> HostedMountInstance<R>? {
-    let resolvedKey = key ?? viewKey
-    if let existing = ActiveHostingContext.mount(for: hostContainer, key: resolvedKey) as? HostedMountInstance<R> {
-      return existing
-    }
-    return fallbackInstance
+  func attachRepresented(_ represented: R.NSViewType, to container: NSView) {
+    if represented.superview !== container { container.addSubview(represented) }
   }
 
-  @MainActor
-  private func ensureInstance(key: AnyHashable?) -> HostedMountInstance<R> {
-    let resolvedKey = key ?? viewKey
-    if let existing = lookupInstance(key: resolvedKey) {
-      if let container = hostContainer, existing.typedView.superview !== container {
-        container.addSubview(existing.typedView)
-      }
-      return existing
-    }
-    let coordinator = representable.makeCoordinator()
+  func measureRepresented(
+    _ represented: R.NSViewType,
+    coordinator: R.Coordinator,
+    proposal: ProposedViewSize
+  ) -> CrossSwiftUIRuntime.Size {
     let ctx = NSViewRepresentableContext<R>(coordinator: coordinator, environment: environment)
-    let view = representable.makeNSView(context: ctx)
-    if let container = hostContainer {
-      container.addSubview(view)
+    if let custom = representable.sizeThatFits(proposal, nsView: represented, context: ctx) {
+      return CrossSwiftUIRuntime.Size(width: Double(custom.width), height: Double(custom.height))
     }
-    let instance = HostedMountInstance<R>(
-      typedView: view, coordinator: coordinator, hostContainer: hostContainer, key: resolvedKey
-    )
-    if hostContainer != nil {
-      ActiveHostingContext.setMount(instance, for: hostContainer, key: resolvedKey)
-    } else {
-      fallbackInstance = instance
-    }
-    return instance
+    let intrinsic = represented.intrinsicContentSize
+    let w = intrinsic.width >= 0 ? Double(intrinsic.width) : Double(proposal.width ?? 0)
+    let h = intrinsic.height >= 0 ? Double(intrinsic.height) : Double(proposal.height ?? 0)
+    return CrossSwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
   }
 
-  func measure(key: AnyHashable, proposal: ProposedViewSize) -> CrossSwiftUIRuntime.Size {
-    MainActor.assumeIsolated {
-      let instance = ensureInstance(key: key)
-      let ctx = NSViewRepresentableContext<R>(coordinator: instance.coordinator, environment: environment)
-      if let custom = representable.sizeThatFits(proposal, nsView: instance.typedView, context: ctx) {
-        return CrossSwiftUIRuntime.Size(width: Double(custom.width), height: Double(custom.height))
+  func updateRepresented(
+    _ represented: R.NSViewType,
+    coordinator: R.Coordinator,
+    frame: CGRect,
+    isInitial: Bool,
+    didAppear: inout Bool
+  ) {
+    represented.managesNativeFrameExternally = true
+    if isInitial || represented.frame != frame {
+      represented.frame = frame
+    }
+    #if !os(macOS)
+      if isInitial, let tv = represented as? NSTextView, !tv.isFieldEditorProxy {
+        _ = tv.ensureStandaloneNativeEditor()
       }
-      let intrinsic = instance.typedView.intrinsicContentSize
-      let w = intrinsic.width >= 0 ? Double(intrinsic.width) : Double(proposal.width ?? 0)
-      let h = intrinsic.height >= 0 ? Double(intrinsic.height) : Double(proposal.height ?? 0)
-      return CrossSwiftUIRuntime.Size(width: max(0, w), height: max(0, h))
-    }
-  }
-
-  func createMount(frame: CGRect) -> any _HostedViewMount {
-    MainActor.assumeIsolated {
-      let instance = ensureInstance(key: viewKey)
-      instance.typedView.managesNativeFrameExternally = true
-      instance.typedView.frame = frame
-      #if !os(macOS)
-        if let tv = instance.typedView as? NSTextView, !tv.isFieldEditorProxy {
-          _ = tv.ensureStandaloneNativeEditor()
-        }
-      #endif
-      let ctx = NSViewRepresentableContext<R>(coordinator: instance.coordinator, environment: environment)
-      representable.updateNSView(instance.typedView, context: ctx)
-      #if !os(macOS)
-        if let tv = instance.typedView as? NSTextView, !tv.isFieldEditorProxy {
-          tv.syncStandaloneNativeEditor()
-        }
-      #endif
-      return instance
-    }
-  }
-
-  func updateMount(_ mount: any _HostedViewMount, frame: CGRect) {
-    MainActor.assumeIsolated {
-      guard let typed = mount as? HostedMountInstance<R> else { return }
-      typed.typedView.managesNativeFrameExternally = true
-      if typed.typedView.frame != frame {
-        typed.typedView.frame = frame
+    #endif
+    let ctx = NSViewRepresentableContext<R>(coordinator: coordinator, environment: environment)
+    representable.updateNSView(represented, context: ctx)
+    #if !os(macOS)
+      if let tv = represented as? NSTextView, !tv.isFieldEditorProxy {
+        tv.syncStandaloneNativeEditor()
       }
-      if let container = hostContainer, typed.typedView.superview !== container {
-        container.addSubview(typed.typedView)
-      }
-      let ctx = NSViewRepresentableContext<R>(coordinator: typed.coordinator, environment: environment)
-      representable.updateNSView(typed.typedView, context: ctx)
-      #if !os(macOS)
-        if let tv = typed.typedView as? NSTextView, !tv.isFieldEditorProxy {
-          tv.syncStandaloneNativeEditor()
-        }
-      #endif
-    }
+    #endif
   }
 
-  @MainActor
+  func dismantleRepresented(_ represented: R.NSViewType, coordinator: R.Coordinator, didAppear: inout Bool) {
+    represented.managesNativeFrameExternally = false
+    R.dismantleNSView(represented, coordinator: coordinator)
+    represented.removeFromSuperview()
+  }
+
   private static func makeMouseNSEvent(
     event: Int,
     rootPoint: CGPoint,
@@ -375,35 +581,20 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
     let button: Int
     let clickCount: Int
     switch event {
-    case 2:
-      type = .leftMouseDown
-      button = 0
-      clickCount = 1
-    case 3:
-      type = .leftMouseUp
-      button = 0
-      clickCount = 1
-    case 4:
-      type = .leftMouseDown
-      button = 0
-      clickCount = 2
-    case 9:
-      type = .rightMouseDown
-      button = 1
-      clickCount = 1
-    default:
-      return nil
+    case 2: (type, button, clickCount) = (.leftMouseDown, 0, 1)
+    case 3: (type, button, clickCount) = (.leftMouseUp, 0, 1)
+    case 4: (type, button, clickCount) = (.leftMouseDown, 0, 2)
+    case 9: (type, button, clickCount) = (.rightMouseDown, 1, 1)
+    default: return nil
     }
     var flags: NSEvent.ModifierFlags = []
     if modifiers.contains(.shift) { flags.insert(.shift) }
-    if modifiers.contains(.control) { flags.insert(.command) }
+    if modifiers.contains(.control) || modifiers.contains(.command) { flags.insert(.command) }
     if modifiers.contains(.option) { flags.insert(.option) }
-    if modifiers.contains(.command) { flags.insert(.command) }
     let winHeight = window?.contentLayoutRect.height ?? 0
-    let appKitLoc = NSPoint(x: rootPoint.x, y: max(0, winHeight - rootPoint.y))
     return NSEvent(
       type: type,
-      locationInWindow: appKitLoc,
+      locationInWindow: NSPoint(x: rootPoint.x, y: max(0, winHeight - rootPoint.y)),
       modifierFlags: flags,
       windowNumber: window?.windowNumber ?? 0,
       window: window,
@@ -412,70 +603,57 @@ private final class HostedViewBridge<R: NSViewRepresentable>: _HostedViewBackend
     )
   }
 
-  func materialSurface() -> _HostedMaterialSurface? {
+  func materialSurface(hostContainer: NSView?) -> _HostedMaterialSurface? {
     guard R.NSViewType.self is NSGlassEffectView.Type || R.NSViewType.self is NSVisualEffectView.Type else {
       return nil
     }
     let isDark = environment.colorScheme == .dark
-    let hostRadius = MainActor.assumeIsolated {
-      Double(hostContainer?.layer?.cornerRadius ?? hostContainer?.superview?.layer?.cornerRadius ?? 0)
-    }
-    let radius = hostRadius > 0 ? hostRadius : 12.0
+    let hostRadius = Double(hostContainer?.layer?.cornerRadius ?? hostContainer?.superview?.layer?.cornerRadius ?? 0)
     let fill = isDark
       ? CrossSwiftUIRuntime.Color(red: 0.145, green: 0.145, blue: 0.16, opacity: 0.96)
       : CrossSwiftUIRuntime.Color(red: 0.965, green: 0.965, blue: 0.975, opacity: 0.96)
     let border = isDark
       ? CrossSwiftUIRuntime.Color(red: 1.0, green: 1.0, blue: 1.0, opacity: 0.14)
       : CrossSwiftUIRuntime.Color(red: 0.0, green: 0.0, blue: 0.0, opacity: 0.12)
-    return _HostedMaterialSurface(fillColor: fill, borderColor: border, cornerRadius: radius)
+    return _HostedMaterialSurface(fillColor: fill, borderColor: border, cornerRadius: hostRadius > 0 ? hostRadius : 12.0)
   }
 
-  func hitTest(key: AnyHashable, event: Int, rootPoint: CGPoint, modifiers: EventModifiers) -> Bool {
-    guard event == 2 || event == 3 || event == 4 || event == 9 else { return false }
-    return MainActor.assumeIsolated {
-      guard let instance = lookupInstance(key: key) else {
-        return false
-      }
-      if instance.typedView.ownedNativeView != nil {
-        return false
-      }
-      let win = instance.typedView.window ?? hostContainer?.window
-      guard let nsEv = Self.makeMouseNSEvent(event: event, rootPoint: rootPoint, modifiers: modifiers, window: win) else {
-        return false
-      }
-      let prevEvent = NSApplication.shared.currentEvent
-      NSApplication.shared.currentEvent = nsEv
-      defer { NSApplication.shared.currentEvent = prevEvent }
-      return instance.typedView.hitTest(NSPoint(x: rootPoint.x, y: rootPoint.y)) != nil
-    }
+  func hitTestRepresented(
+    _ represented: R.NSViewType,
+    hostContainer: NSView?,
+    event: Int,
+    rootPoint: CGPoint,
+    modifiers: EventModifiers
+  ) -> Bool {
+    guard represented.ownedNativeView == nil,
+      let nsEv = Self.makeMouseNSEvent(
+        event: event, rootPoint: rootPoint, modifiers: modifiers, window: represented.window ?? hostContainer?.window
+      )
+    else { return false }
+    let prevEvent = NSApplication.shared.currentEvent
+    NSApplication.shared.currentEvent = nsEv
+    defer { NSApplication.shared.currentEvent = prevEvent }
+    return represented.hitTest(NSPoint(x: rootPoint.x, y: rootPoint.y)) != nil
   }
 
-  func handleMouseInput(key: AnyHashable, event: Int, rootPoint: CGPoint, modifiers: EventModifiers) -> Bool {
-    guard event == 2 || event == 4 || event == 9 else { return false }
-    return MainActor.assumeIsolated {
-      guard let instance = lookupInstance(key: key) else {
-        return false
-      }
-      if instance.typedView.ownedNativeView != nil {
-        return false
-      }
-      let win = instance.typedView.window ?? hostContainer?.window
-      guard let nsEv = Self.makeMouseNSEvent(event: event, rootPoint: rootPoint, modifiers: modifiers, window: win) else {
-        return false
-      }
-      let prevEvent = NSApplication.shared.currentEvent
-      NSApplication.shared.currentEvent = nsEv
-      defer { NSApplication.shared.currentEvent = prevEvent }
-      guard let hit = instance.typedView.hitTest(NSPoint(x: rootPoint.x, y: rootPoint.y)) else {
-        return false
-      }
-      if event == 9 {
-        hit.rightMouseDown(with: nsEv)
-      } else {
-        hit.mouseDown(with: nsEv)
-      }
-      return true
-    }
+  func handleMouseRepresented(
+    _ represented: R.NSViewType,
+    hostContainer: NSView?,
+    event: Int,
+    rootPoint: CGPoint,
+    modifiers: EventModifiers
+  ) -> Bool {
+    guard represented.ownedNativeView == nil,
+      let nsEv = Self.makeMouseNSEvent(
+        event: event, rootPoint: rootPoint, modifiers: modifiers, window: represented.window ?? hostContainer?.window
+      )
+    else { return false }
+    let prevEvent = NSApplication.shared.currentEvent
+    NSApplication.shared.currentEvent = nsEv
+    defer { NSApplication.shared.currentEvent = prevEvent }
+    guard let hit = represented.hitTest(NSPoint(x: rootPoint.x, y: rootPoint.y)) else { return false }
+    if event == 9 { hit.rightMouseDown(with: nsEv) } else { hit.mouseDown(with: nsEv) }
+    return true
   }
 }
 
@@ -483,14 +661,10 @@ extension NSViewRepresentable {
   public var body: _HostedViewPrimitive {
     let env = EnvironmentValues.current
     let host = env._currentHostingView.view ?? ActiveHostingContext.currentHostingView
-    let bridge = HostedViewBridge(representable: self, environment: env, hostContainer: host)
-    return _HostedViewPrimitive(
-      adapter: bridge,
-      bindPath: { key in bridge.viewKey = key },
-      measure: { key, proposal in bridge.measure(key: key, proposal: proposal) },
-      hitTest: { key, ev, pt, mods in bridge.hitTest(key: key, event: ev, rootPoint: pt, modifiers: mods) },
-      mouseInput: { key, ev, pt, mods in bridge.handleMouseInput(key: key, event: ev, rootPoint: pt, modifiers: mods) }
-    )
+    return _HostedRepresentableBridge(
+      adapter: NSViewRepresentableAdapter(representable: self, environment: env),
+      hostContainer: host
+    ).makePrimitive()
   }
 }
 
@@ -499,9 +673,6 @@ internal final class _HeadlessRenderBackend: RenderBackend {
   var transactionHandler: ((() -> Void) -> Void)?
   var animationTickHandler: (() -> Bool)?
   var environment = EnvironmentValues()
-  var needsRenderCommands: Bool { false }
-  func perform(_ commands: [RenderCommand]) {}
-  func didRender(_ root: Element) {}
 }
 
 // MARK: - NSHostingView & NSHostingController
@@ -560,17 +731,12 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
   }
 
   private func measureDetached(proposal: ProposedViewSize) -> NSSize {
-    #if CROSS_SWIFTUI_HARMONY
-      let engine = LayoutEngine(textMeasurer: HarmonyHost.measureText)
-    #else
-      let engine = LayoutEngine()
-    #endif
-    let dummy = _HeadlessRenderBackend()
     let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-    dummy.environment.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
-    let temp = Renderer(backend: dummy, root: AnyView(HostingScopeView(host: self, content: rootView, includeToolbar: false)), size: CrossSwiftUIRuntime.Size(width: Double(proposal.width ?? 420), height: Double(proposal.height ?? 800)), layoutEngine: engine)
-    let sz = temp.sizeThatFits(proposal)
-    return NSSize(width: CGFloat(sz.width), height: CGFloat(sz.height))
+    return _DesktopHostingHelpers.measureDetached(
+      root: AnyView(HostingScopeView(host: self, content: rootView, includeToolbar: false)),
+      isDark: isDark,
+      proposal: proposal
+    )
   }
 
   open override func viewDidMoveToWindow() {
@@ -787,35 +953,15 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
     let isDark = win.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     #if os(Windows)
       lastSyncedDarkMode = isDark
+    #endif
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
-      if let nativeAPIBackend {
-        nativeAPIBackend.environmentTransform = { env in
-          env.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
-        }
-        nativeAPIBackend.setColorScheme(isDark ? .dark : .light)
-        if !win.isOpaque || bg.a < 0.05 {
-          nativeAPIBackend.setBackgroundColor(nil)
-        } else {
-          nativeAPIBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
-            red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
-          ))
-        }
-      }
-    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      let bg = win.backgroundColor.resolved(for: win.effectiveAppearance)
-      if let nativeAPIBackend {
-        nativeAPIBackend.environmentTransform = { env in
-          env.colorScheme = isDark ? CrossSwiftUIRuntime.ColorScheme.dark : CrossSwiftUIRuntime.ColorScheme.light
-        }
-        nativeAPIBackend.setColorScheme(isDark ? .dark : .light)
-        if !win.isOpaque || bg.a < 0.05 {
-          nativeAPIBackend.setBackgroundColor(nil)
-        } else {
-          nativeAPIBackend.setBackgroundColor(CrossSwiftUIRuntime.Color(
-            red: Double(bg.r), green: Double(bg.g), blue: Double(bg.b), opacity: Double(bg.a)
-          ))
-        }
-      }
+      _DesktopHostingHelpers.syncAppearance(
+        on: nativeAPIBackend,
+        isDark: isDark,
+        isOpaque: win.isOpaque,
+        rgba: (Double(bg.r), Double(bg.g), Double(bg.b), Double(bg.a))
+      )
     #endif
   }
 
@@ -910,14 +1056,9 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
           return true
         }
         if let press = win32KeyPress(forVK: vk, modifiers: modifiers) {
-          if modifiers.contains(.control) && !modifiers.contains(.command) {
-            var cmdMods = modifiers
-            cmdMods.remove(.control)
-            cmdMods.insert(.command)
-            let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
-            if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
+          if _DesktopHostingHelpers.dispatchKeyPress(press, to: self.nativeRenderer, modifiers: modifiers) {
+            return true
           }
-          if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
         }
         return false
       }
@@ -959,14 +1100,9 @@ open class NSHostingView<Content: CrossSwiftUIRuntime.View>: NSView {
           return true
         }
         if let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) {
-          if modifiers.contains(.control) && !modifiers.contains(.command) {
-            var cmdMods = modifiers
-            cmdMods.remove(.control)
-            cmdMods.insert(.command)
-            let cmdPress = KeyPress(key: press.key, characters: press.characters, modifiers: cmdMods)
-            if self.nativeRenderer?.dispatchKeyPress(cmdPress) == true { return true }
+          if _DesktopHostingHelpers.dispatchKeyPress(press, to: self.nativeRenderer, modifiers: modifiers) {
+            return true
           }
-          if self.nativeRenderer?.dispatchKeyPress(press) == true { return true }
         }
         return false
       }

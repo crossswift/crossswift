@@ -17,15 +17,6 @@
 /// This is the only backend needed to test the engine on macOS, where the
 /// `SwiftUI` and `CrossSwiftUI` modules are not built.
 
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 public enum RenderCommand: Equatable {
   case create(id: NodeID, kind: ElementKind, props: NodeProps)
@@ -67,6 +58,7 @@ public protocol RenderBackend: AnyObject {
 public final class FakeBackend: RenderBackend {
   public private(set) var commands: [RenderCommand] = []
   public var tapHandler: ((NodeID) -> Void)?
+  public var needsRenderCommands: Bool { true }
 
   public init() {}
 
@@ -107,8 +99,9 @@ public final class FakeBackend: RenderBackend {
 }
 extension RenderBackend {
   public var environment: EnvironmentValues { .default }
-  public var needsRenderCommands: Bool { true }
+  public var needsRenderCommands: Bool { false }
   public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
+  public func perform(_ commands: [RenderCommand]) {}
   public func didRender(_ root: Element) {}
   public func didUpdateColors(_ root: Element, changes: [(id: NodeID, props: NodeProps)], scrolled: Bool) {
     didRender(root)

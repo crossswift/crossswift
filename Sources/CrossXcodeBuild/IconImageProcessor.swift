@@ -36,8 +36,9 @@ public enum DesktopIconProfile: Sendable, Equatable {
   }
 }
 
-/// Pure-Swift PNG decoder, macOS transparent-padding detector, and premultiplied-alpha
-/// icon resampler for normalizing macOS `.appiconset` / `.icon` artwork for Windows and Linux.
+/// Pure-Swift PNG decoder (backed by `CrossImageCodec`), macOS transparent-padding detector,
+/// and premultiplied-alpha icon resampler for normalizing macOS `.appiconset` / `.icon`
+/// artwork for Windows and Linux.
 public enum IconImageProcessor {
   public struct RGBAImage: Sendable, Equatable {
     public let width: Int
@@ -74,183 +75,8 @@ public enum IconImageProcessor {
   /// Decodes a PNG image (non-interlaced or Adam7 interlaced; color types 0, 2, 3, 4, 6;
   /// bit depths 1, 2, 4, 8, 16) into normalized 8-bit straight RGBA pixels.
   public static func decodePNG(_ data: Data) -> RGBAImage? {
-    let bytes = [UInt8](data)
-    let signature: [UInt8] = [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]
-    guard bytes.count >= 33, Array(bytes[0..<8]) == signature else { return nil }
-
-    var width = 0
-    var height = 0
-    var bitDepth = 0
-    var colorType = 0
-    var interlaceMethod = 0
-    var sawIHDR = false
-
-    var palette: [UInt8] = []
-    var trns: [UInt8] = []
-    var idat: [UInt8] = []
-
-    var pos = 8
-    while pos + 12 <= bytes.count {
-      let length = Int(readUInt32BE(bytes, at: pos))
-      let typeOffset = pos + 4
-      let dataStart = pos + 8
-      let dataEnd = dataStart + length
-      guard length >= 0, dataEnd + 4 <= bytes.count else { return nil }
-
-      let c0 = bytes[typeOffset]
-      let c1 = bytes[typeOffset + 1]
-      let c2 = bytes[typeOffset + 2]
-      let c3 = bytes[typeOffset + 3]
-
-      if c0 == 0x49 && c1 == 0x48 && c2 == 0x44 && c3 == 0x52 { // IHDR
-        guard length == 13 else { return nil }
-        width = Int(readUInt32BE(bytes, at: dataStart))
-        height = Int(readUInt32BE(bytes, at: dataStart + 4))
-        bitDepth = Int(bytes[dataStart + 8])
-        colorType = Int(bytes[dataStart + 9])
-        let compression = bytes[dataStart + 10]
-        let filter = bytes[dataStart + 11]
-        interlaceMethod = Int(bytes[dataStart + 12])
-        guard width > 0, height > 0, width <= 8192, height <= 8192,
-              compression == 0, filter == 0,
-              interlaceMethod == 0 || interlaceMethod == 1
-        else { return nil }
-        sawIHDR = true
-      } else if c0 == 0x50 && c1 == 0x4C && c2 == 0x54 && c3 == 0x45 { // PLTE
-        palette = Array(bytes[dataStart..<dataEnd])
-      } else if c0 == 0x74 && c1 == 0x52 && c2 == 0x4E && c3 == 0x53 { // tRNS
-        trns = Array(bytes[dataStart..<dataEnd])
-      } else if c0 == 0x49 && c1 == 0x44 && c2 == 0x41 && c3 == 0x54 { // IDAT
-        idat.append(contentsOf: bytes[dataStart..<dataEnd])
-      } else if c0 == 0x49 && c1 == 0x45 && c2 == 0x4E && c3 == 0x44 { // IEND
-        break
-      }
-
-      pos = dataEnd + 4
-    }
-
-    guard sawIHDR, !idat.isEmpty else { return nil }
-    let channels: Int
-    switch colorType {
-    case 0:
-      guard [1, 2, 4, 8, 16].contains(bitDepth) else { return nil }
-      channels = 1
-    case 2:
-      guard [8, 16].contains(bitDepth) else { return nil }
-      channels = 3
-    case 3:
-      guard [1, 2, 4, 8].contains(bitDepth), palette.count >= 3 else { return nil }
-      channels = 1
-    case 4:
-      guard [8, 16].contains(bitDepth) else { return nil }
-      channels = 2
-    case 6:
-      guard [8, 16].contains(bitDepth) else { return nil }
-      channels = 4
-    default:
-      return nil
-    }
-
-    guard let raw = ZlibInflater.decompress(idat) else { return nil }
-
-    let bpp = max(1, (channels * bitDepth + 7) / 8)
-    var rgba = [UInt8](repeating: 0, count: width * height * 4)
-
-    let trnsGray: UInt16? = (colorType == 0 && trns.count >= 2)
-      ? ((UInt16(trns[0]) << 8) | UInt16(trns[1]))
-      : nil
-    let trnsRGB: (UInt16, UInt16, UInt16)? = (colorType == 2 && trns.count >= 6)
-      ? (
-        (UInt16(trns[0]) << 8) | UInt16(trns[1]),
-        (UInt16(trns[2]) << 8) | UInt16(trns[3]),
-        (UInt16(trns[4]) << 8) | UInt16(trns[5])
-      )
-      : nil
-
-    func decodePass(
-      rawOffset: inout Int,
-      xStart: Int,
-      yStart: Int,
-      xStep: Int,
-      yStep: Int
-    ) -> Bool {
-      let passW = (width - xStart + xStep - 1) / xStep
-      let passH = (height - yStart + yStep - 1) / yStep
-      guard passW > 0, passH > 0 else { return true }
-
-      let rowBytes = (passW * channels * bitDepth + 7) / 8
-      guard rawOffset + passH * (1 + rowBytes) <= raw.count else { return false }
-
-      var prevRow = [UInt8](repeating: 0, count: rowBytes)
-      var currRow = [UInt8](repeating: 0, count: rowBytes)
-
-      for py in 0..<passH {
-        let filterType = raw[rawOffset]
-        rawOffset += 1
-        guard unfilterRow(
-          filterType: filterType,
-          src: raw,
-          srcOffset: rawOffset,
-          prev: prevRow,
-          out: &currRow,
-          rowBytes: rowBytes,
-          bpp: bpp
-        ) else {
-          return false
-        }
-        rawOffset += rowBytes
-
-        let dstY = yStart + py * yStep
-        for px in 0..<passW {
-          let dstX = xStart + px * xStep
-          let dstIdx = (dstY * width + dstX) * 4
-          writeDecodedPixel(
-            row: currRow,
-            px: px,
-            colorType: colorType,
-            bitDepth: bitDepth,
-            palette: palette,
-            trns: trns,
-            trnsGray: trnsGray,
-            trnsRGB: trnsRGB,
-            out: &rgba,
-            dstIdx: dstIdx
-          )
-        }
-        swap(&prevRow, &currRow)
-      }
-      return true
-    }
-
-    var rawOffset = 0
-    if interlaceMethod == 0 {
-      guard decodePass(rawOffset: &rawOffset, xStart: 0, yStart: 0, xStep: 1, yStep: 1) else {
-        return nil
-      }
-    } else {
-      let passes: [(Int, Int, Int, Int)] = [
-        (0, 0, 8, 8),
-        (4, 0, 8, 8),
-        (0, 4, 4, 8),
-        (2, 0, 4, 4),
-        (0, 2, 2, 4),
-        (1, 0, 2, 2),
-        (0, 1, 1, 2),
-      ]
-      for pass in passes {
-        guard decodePass(
-          rawOffset: &rawOffset,
-          xStart: pass.0,
-          yStart: pass.1,
-          xStep: pass.2,
-          yStep: pass.3
-        ) else {
-          return nil
-        }
-      }
-    }
-
-    return RGBAImage(width: width, height: height, pixels: rgba)
+    guard let decoded = CrossImageCodec.decodePNG(data) else { return nil }
+    return RGBAImage(width: decoded.width, height: decoded.height, pixels: decoded.rgba)
   }
 
   /// Finds the inclusive pixel bounding box of artwork whose alpha meets `alphaThreshold`,
@@ -357,25 +183,22 @@ public enum IconImageProcessor {
       let coverage: Double
     }
 
-    func buildAxisSamples() -> [AxisSample] {
-      (0..<targetSize).map { i in
-        let u0 = (Double(i) - dstMin) / dstSpan
-        let u1 = (Double(i + 1) - dstMin) / dstSpan
-        let cu0 = max(0.0, u0)
-        let cu1 = min(1.0, u1)
-        guard cu1 > cu0 else {
-          return AxisSample(src0: 0, src1: 0, coverage: 0)
-        }
-        let cov = (cu1 - cu0) / max(1e-9, u1 - u0)
-        return AxisSample(
-          src0: cu0 * crop.size,
-          src1: cu1 * crop.size,
-          coverage: cov
-        )
+    let axisSamples: [AxisSample] = (0..<targetSize).map { i in
+      let u0 = (Double(i) - dstMin) / dstSpan
+      let u1 = (Double(i + 1) - dstMin) / dstSpan
+      let cu0 = max(0.0, u0)
+      let cu1 = min(1.0, u1)
+      guard cu1 > cu0 else {
+        return AxisSample(src0: 0, src1: 0, coverage: 0)
       }
+      let cov = (cu1 - cu0) / max(1e-9, u1 - u0)
+      return AxisSample(
+        src0: cu0 * crop.size,
+        src1: cu1 * crop.size,
+        coverage: cov
+      )
     }
 
-    let axisSamples = buildAxisSamples()
     let rowMin = max(0, min(srcH, Int(floor(crop.y)) - 1))
     let rowMax = max(rowMin, min(srcH, Int(ceil(crop.y + crop.size)) + 1))
     let activeRows = max(0, rowMax - rowMin)
@@ -521,14 +344,6 @@ public enum IconImageProcessor {
   }
 
   /// Normalizes collected PNG icon entries for a desktop platform profile.
-  ///
-  /// - When `trimPadding` is `true` and excess macOS-style transparent padding is detected on
-  ///   the highest-resolution source PNG, all target sizes are resampled from that cropped master
-  ///   with the platform's inset ratio.
-  /// - When no excess padding is detected (or `trimPadding` is `false`, e.g. for an explicit
-  ///   platform override), existing valid entries are kept untouched and any missing standard
-  ///   sizes (such as 24/48/64 or <=256 frames from a 1024-only catalog) are synthesized from
-  ///   the highest-resolution PNG without extra cropping.
   public static func normalizeEntries(
     _ entries: [ICOEncoder.PNGEntry],
     profile: DesktopIconProfile,
@@ -607,17 +422,15 @@ public enum IconImageProcessor {
           targetSize: size,
           insetRatio: profile.insetRatio(forSize: size)
         )
-        let png = IconComposerRenderer.encodeUncompressedPNG(
+        let png = CrossImageCodec.encodePNG(
+          rgba: resampled.pixels,
           width: resampled.width,
-          height: resampled.height,
-          rgba: resampled.pixels
+          height: resampled.height
         )
         return ICOEncoder.PNGEntry(width: size, height: size, data: png)
       }
     }
 
-    // No excess padding detected (or explicit platform override): keep matching existing sizes
-    // untouched and synthesize missing standard sizes from the master PNG with zero extra inset.
     var bySize: [Int: ICOEncoder.PNGEntry] = [:]
     for entry in squareEntries where entry.width <= profile.maxFrameSize {
       bySize[entry.width] = entry
@@ -629,10 +442,10 @@ public enum IconImageProcessor {
         targetSize: size,
         insetRatio: 0.0
       )
-      let png = IconComposerRenderer.encodeUncompressedPNG(
+      let png = CrossImageCodec.encodePNG(
+        rgba: resampled.pixels,
         width: resampled.width,
-        height: resampled.height,
-        rgba: resampled.pixels
+        height: resampled.height
       )
       bySize[size] = ICOEncoder.PNGEntry(width: size, height: size, data: png)
     }
@@ -643,194 +456,6 @@ public enum IconImageProcessor {
     return bySize.keys.sorted().compactMap { bySize[$0] }
   }
 
-  // MARK: - Private PNG Decoding Helpers
-
-  private static func readUInt32BE(_ bytes: [UInt8], at offset: Int) -> UInt32 {
-    (UInt32(bytes[offset]) << 24)
-      | (UInt32(bytes[offset + 1]) << 16)
-      | (UInt32(bytes[offset + 2]) << 8)
-      | UInt32(bytes[offset + 3])
-  }
-
-  private static func unfilterRow(
-    filterType: UInt8,
-    src: [UInt8],
-    srcOffset: Int,
-    prev: [UInt8],
-    out: inout [UInt8],
-    rowBytes: Int,
-    bpp: Int
-  ) -> Bool {
-    switch filterType {
-    case 0: // None
-      for i in 0..<rowBytes {
-        out[i] = src[srcOffset + i]
-      }
-    case 1: // Sub
-      for i in 0..<rowBytes {
-        let a = i >= bpp ? out[i - bpp] : 0
-        out[i] = src[srcOffset + i] &+ a
-      }
-    case 2: // Up
-      for i in 0..<rowBytes {
-        out[i] = src[srcOffset + i] &+ prev[i]
-      }
-    case 3: // Average
-      for i in 0..<rowBytes {
-        let a = i >= bpp ? Int(out[i - bpp]) : 0
-        let b = Int(prev[i])
-        out[i] = src[srcOffset + i] &+ UInt8((a + b) >> 1)
-      }
-    case 4: // Paeth
-      for i in 0..<rowBytes {
-        let a = i >= bpp ? Int(out[i - bpp]) : 0
-        let b = Int(prev[i])
-        let c = i >= bpp ? Int(prev[i - bpp]) : 0
-        out[i] = src[srcOffset + i] &+ paethPredictor(a: a, b: b, c: c)
-      }
-    default:
-      return false
-    }
-    return true
-  }
-
-  private static func paethPredictor(a: Int, b: Int, c: Int) -> UInt8 {
-    let p = a + b - c
-    let pa = abs(p - a)
-    let pb = abs(p - b)
-    let pc = abs(p - c)
-    if pa <= pb && pa <= pc { return UInt8(a) }
-    if pb <= pc { return UInt8(b) }
-    return UInt8(c)
-  }
-
-  private static func extractSubByteSample(row: [UInt8], px: Int, bitDepth: Int) -> Int {
-    let samplesPerByte = 8 / bitDepth
-    let byteIdx = px / samplesPerByte
-    let bitShift = (samplesPerByte - 1 - (px % samplesPerByte)) * bitDepth
-    let mask = (1 << bitDepth) - 1
-    return (Int(row[byteIdx]) >> bitShift) & mask
-  }
-
-  private static func writeDecodedPixel(
-    row: [UInt8],
-    px: Int,
-    colorType: Int,
-    bitDepth: Int,
-    palette: [UInt8],
-    trns: [UInt8],
-    trnsGray: UInt16?,
-    trnsRGB: (UInt16, UInt16, UInt16)?,
-    out: inout [UInt8],
-    dstIdx: Int
-  ) {
-    switch colorType {
-    case 0: // Grayscale
-      let rawVal: UInt16
-      let g8: UInt8
-      if bitDepth == 16 {
-        let off = px * 2
-        rawVal = (UInt16(row[off]) << 8) | UInt16(row[off + 1])
-        g8 = row[off]
-      } else if bitDepth == 8 {
-        rawVal = UInt16(row[px])
-        g8 = row[px]
-      } else {
-        let sample = extractSubByteSample(row: row, px: px, bitDepth: bitDepth)
-        rawVal = UInt16(sample)
-        let maxSample = (1 << bitDepth) - 1
-        g8 = UInt8((sample * 255 + maxSample / 2) / maxSample)
-      }
-      out[dstIdx] = g8
-      out[dstIdx + 1] = g8
-      out[dstIdx + 2] = g8
-      out[dstIdx + 3] = (trnsGray != nil && rawVal == trnsGray!) ? 0 : 255
-
-    case 2: // RGB
-      if bitDepth == 16 {
-        let off = px * 6
-        let r16 = (UInt16(row[off]) << 8) | UInt16(row[off + 1])
-        let g16 = (UInt16(row[off + 2]) << 8) | UInt16(row[off + 3])
-        let b16 = (UInt16(row[off + 4]) << 8) | UInt16(row[off + 5])
-        out[dstIdx] = row[off]
-        out[dstIdx + 1] = row[off + 2]
-        out[dstIdx + 2] = row[off + 4]
-        if let key = trnsRGB, key.0 == r16 && key.1 == g16 && key.2 == b16 {
-          out[dstIdx + 3] = 0
-        } else {
-          out[dstIdx + 3] = 255
-        }
-      } else {
-        let off = px * 3
-        let r = row[off]
-        let g = row[off + 1]
-        let b = row[off + 2]
-        out[dstIdx] = r
-        out[dstIdx + 1] = g
-        out[dstIdx + 2] = b
-        if let key = trnsRGB,
-           key.0 == UInt16(r) && key.1 == UInt16(g) && key.2 == UInt16(b)
-        {
-          out[dstIdx + 3] = 0
-        } else {
-          out[dstIdx + 3] = 255
-        }
-      }
-
-    case 3: // Indexed
-      let idx = bitDepth == 8
-        ? Int(row[px])
-        : extractSubByteSample(row: row, px: px, bitDepth: bitDepth)
-      let pOff = idx * 3
-      if pOff + 2 < palette.count {
-        out[dstIdx] = palette[pOff]
-        out[dstIdx + 1] = palette[pOff + 1]
-        out[dstIdx + 2] = palette[pOff + 2]
-        out[dstIdx + 3] = idx < trns.count ? trns[idx] : 255
-      } else {
-        out[dstIdx] = 0
-        out[dstIdx + 1] = 0
-        out[dstIdx + 2] = 0
-        out[dstIdx + 3] = 0
-      }
-
-    case 4: // Grayscale + Alpha
-      if bitDepth == 16 {
-        let off = px * 4
-        let g = row[off]
-        out[dstIdx] = g
-        out[dstIdx + 1] = g
-        out[dstIdx + 2] = g
-        out[dstIdx + 3] = row[off + 2]
-      } else {
-        let off = px * 2
-        let g = row[off]
-        out[dstIdx] = g
-        out[dstIdx + 1] = g
-        out[dstIdx + 2] = g
-        out[dstIdx + 3] = row[off + 1]
-      }
-
-    case 6: // RGBA
-      if bitDepth == 16 {
-        let off = px * 8
-        out[dstIdx] = row[off]
-        out[dstIdx + 1] = row[off + 2]
-        out[dstIdx + 2] = row[off + 4]
-        out[dstIdx + 3] = row[off + 6]
-      } else {
-        let off = px * 4
-        out[dstIdx] = row[off]
-        out[dstIdx + 1] = row[off + 1]
-        out[dstIdx + 2] = row[off + 2]
-        out[dstIdx + 3] = row[off + 3]
-      }
-
-    default:
-      break
-    }
-  }
-
   private static func writeUnpremultipliedPixel(
     r: Double,
     g: Double,
@@ -839,15 +464,14 @@ public enum IconImageProcessor {
     out: inout [UInt8],
     idx: Int
   ) {
-    let clampedA = min(1.0, max(0.0, a))
-    if clampedA > 1e-6 {
-      let ur = min(1.0, max(0.0, r / clampedA))
-      let ug = min(1.0, max(0.0, g / clampedA))
-      let ub = min(1.0, max(0.0, b / clampedA))
-      out[idx] = UInt8((ur * 255.0).rounded())
-      out[idx + 1] = UInt8((ug * 255.0).rounded())
-      out[idx + 2] = UInt8((ub * 255.0).rounded())
-      out[idx + 3] = UInt8((clampedA * 255.0).rounded())
-    }
+    let ca = min(1.0, max(0.0, a))
+    guard ca > 1e-6 else { return }
+    let cr = min(1.0, max(0.0, r / ca))
+    let cg = min(1.0, max(0.0, g / ca))
+    let cb = min(1.0, max(0.0, b / ca))
+    out[idx] = UInt8((cr * 255.0).rounded())
+    out[idx + 1] = UInt8((cg * 255.0).rounded())
+    out[idx + 2] = UInt8((cb * 255.0).rounded())
+    out[idx + 3] = UInt8((ca * 255.0).rounded())
   }
 }

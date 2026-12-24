@@ -148,7 +148,6 @@ public final class HarmonyBackend: RenderBackend {
   public var tapHandler: ((NodeID) -> Void)?
   public var animationTickHandler: (() -> Bool)?
   public var environment = EnvironmentValues()
-  public var needsRenderCommands: Bool { false }
 
   public let surfaceId: Int
   /// When `true`, the HarmonyOS ArkTS host drives animation frames via display VSync
@@ -187,9 +186,6 @@ public final class HarmonyBackend: RenderBackend {
   /// Structured ``LeafMeasurer`` adapter backed by `harmony_measure_text` with
   /// bounded 2048 text / 512 control two-generation caches.
   public let leafMeasurer: HarmonyLeafMeasurer
-  /// Optional hook invoked when a HarmonyOS host opts into consuming unified
-  /// ``NativeTreeDeltaBatch`` updates alongside the legacy `FrameEnvelope` path.
-  public var onNativeTreeDelta: ((NativeTreeDeltaBatch) -> Void)?
   private let vectorPaths = TwoGenerationCache<VectorPathCacheKey, VectorPathCacheValue>(generationLimit: 512)
   private let deltaTracker = SnapshotDeltaTracker<Int, Node>()
   private let jsonEncoder = JSONEncoder()
@@ -220,6 +216,13 @@ public final class HarmonyBackend: RenderBackend {
     leafMeasurer.invalidateCaches()
   }
 
+  /// Resets the incremental delta baseline and increments `sessionGeneration`,
+  /// forcing the next render to emit a `.full` snapshot envelope.
+  public func resetDeltaBaseline() {
+    deltaTracker.reset()
+    lastWindowMeta = nil
+  }
+
   deinit {
     stopAnimationTimer()
   }
@@ -245,6 +248,7 @@ public final class HarmonyBackend: RenderBackend {
       let meta = lastWindowMeta
       let envelope = FrameEnvelope(
         mode: .noop,
+        sessionGeneration: deltaTracker.sessionGeneration,
         rootId: lastRootId,
         isDark: meta?.isDark ?? (environment.colorScheme == .dark),
         windowTransparent: (meta?.transparent ?? false) ? true : nil,
@@ -296,128 +300,6 @@ public final class HarmonyBackend: RenderBackend {
   private func fontWeight(_ font: Font) -> Int {
     HarmonyLeafMeasurer.mapFontWeight(font)
   }
-
-  private struct NativeBridgeNodeWire: Encodable {
-    let id: UInt32
-    let kind: String
-    let x: Double
-    let y: Double
-    let width: Double
-    let height: Double
-    let contentWidth: Double?
-    let contentHeight: Double?
-    let text: String?
-    let placeholder: String?
-    let enabled: Bool
-    let visible: Bool
-    let opacity: Double
-    let foreground: UInt32?
-    let background: UInt32?
-    let borderColor: UInt32?
-    let borderWidth: Double?
-    let cornerRadius: Double?
-    let boolValue: Bool?
-    let doubleValue: Double?
-    let intValue: Int?
-    let items: [String]?
-    let accessibilityLabel: String?
-
-    init(_ node: NativeBridgeNodeSnapshot) {
-      let safe: (Double, Double) -> Double = { $0.isFinite ? $0 : $1 }
-      self.id = node.id.rawValue
-      self.kind = node.kind.description
-      self.x = safe(node.frame.origin.x, 0)
-      self.y = safe(node.frame.origin.y, 0)
-      self.width = safe(node.frame.width, 0)
-      self.height = safe(node.frame.height, 0)
-      self.contentWidth = node.scrollContentSize.map { safe($0.width, 0) }
-      self.contentHeight = node.scrollContentSize.map { safe($0.height, 0) }
-      self.text = node.props.text.isEmpty ? nil : node.props.text
-      self.placeholder = node.props.placeholder.isEmpty ? nil : node.props.placeholder
-      self.enabled = node.props.enabled
-      self.visible = node.props.visible
-      self.opacity = safe(node.props.opacity, 1)
-      self.foreground = node.props.foreground?.argb
-      self.background = node.props.background?.argb
-      self.borderColor = node.props.borderColor?.argb
-      self.borderWidth = node.props.borderWidth > 0 ? safe(node.props.borderWidth, 0) : nil
-      self.cornerRadius = node.props.cornerRadius > 0 ? safe(node.props.cornerRadius, 0) : nil
-      self.boolValue = node.props.boolValue ? true : nil
-      self.doubleValue = node.props.doubleValue != 0 ? safe(node.props.doubleValue, 0) : nil
-      self.intValue = node.props.selectedIndex != 0 ? node.props.selectedIndex : nil
-      self.items = node.props.pickerItems.isEmpty ? nil : node.props.pickerItems
-      self.accessibilityLabel = node.props.accessibilityLabel.isEmpty ? nil : node.props.accessibilityLabel
-    }
-  }
-
-  private struct NativeBridgeChildOrderPatch: Encodable {
-    let id: UInt32
-    let children: [UInt32]
-  }
-
-  private struct NativeTreeDeltaFrameEnvelope: Encodable {
-    let mode: SnapshotDeltaMode
-    let sessionGeneration: UInt64
-    let isDark: Bool
-    let rootOrder: [UInt32]?
-    let hasActiveAnimations: Bool
-    let upserts: [NativeBridgeNodeWire]?
-    let childOrders: [NativeBridgeChildOrderPatch]?
-    let removes: [UInt32]?
-  }
-
-  /// Encodes a tri-state ``NativeTreeDeltaBatch`` (`noop`/`delta`/`full`) into compact
-  /// JSON for HarmonyOS ArkTS hosts adopting the unified `NativeTreeDeltaEncoder` wire protocol.
-  public static func encodeNativeTreeDeltaJSON(
-    _ batch: NativeTreeDeltaBatch,
-    isDark: Bool = false,
-    hasActiveAnimations: Bool = false
-  ) -> Data? {
-    let rootOrder: [UInt32]? =
-      (batch.mode == .full || batch.rootOrderChanged) ? batch.rootOrder.map(\.rawValue) : nil
-    let upserts: [NativeBridgeNodeWire]? =
-      batch.upserts.isEmpty ? nil : batch.upserts.map(NativeBridgeNodeWire.init)
-    let orders = batch.childOrders.map {
-      NativeBridgeChildOrderPatch(id: $0.id.rawValue, children: $0.children.map(\.rawValue))
-    }
-    let removes: [UInt32]? = batch.removes.isEmpty ? nil : batch.removes.map(\.rawValue)
-    let envelope = NativeTreeDeltaFrameEnvelope(
-      mode: batch.mode,
-      sessionGeneration: batch.sessionGeneration,
-      isDark: isDark,
-      rootOrder: rootOrder,
-      hasActiveAnimations: hasActiveAnimations,
-      upserts: upserts,
-      childOrders: orders.isEmpty ? nil : orders,
-      removes: removes
-    )
-    return try? JSONEncoder().encode(envelope)
-  }
-
-  /// Emits a ``NativeTreeDeltaBatch`` through ``onNativeTreeDelta`` and pushes its
-  /// compact JSON payload to the HarmonyOS ArkTS update callback.
-  @discardableResult
-  public func emitNativeTreeDelta(
-    _ batch: NativeTreeDeltaBatch,
-    hasActiveAnimations: Bool = false
-  ) -> Bool {
-    onNativeTreeDelta?(batch)
-    if batch.mode == .noop && !hasActiveAnimations && !lastHasActiveAnimations {
-      return false
-    }
-    lastHasActiveAnimations = hasActiveAnimations
-    guard
-      let data = Self.encodeNativeTreeDeltaJSON(
-        batch,
-        isDark: environment.colorScheme == .dark,
-        hasActiveAnimations: hasActiveAnimations
-      )
-    else { return false }
-    String(decoding: data, as: UTF8.self).withCString { update(context, $0) }
-    return true
-  }
-
-  public func perform(_ commands: [RenderCommand]) {}
 
   private func hasClipPathDescendant(_ element: Element) -> Bool {
     if element.clipPathBuilder != nil { return true }
@@ -477,6 +359,7 @@ public final class HarmonyBackend: RenderBackend {
     case .noop:
       envelope = FrameEnvelope(
         mode: .noop,
+        sessionGeneration: delta.sessionGeneration,
         rootId: rootID,
         isDark: isDark,
         windowTransparent: windowTransparent ? true : nil,
@@ -493,6 +376,7 @@ public final class HarmonyBackend: RenderBackend {
       let orders = delta.childOrders.map { ChildOrderPatch(id: $0.key, children: $0.children) }
       envelope = FrameEnvelope(
         mode: .full,
+        sessionGeneration: delta.sessionGeneration,
         rootId: rootID,
         isDark: isDark,
         windowTransparent: windowTransparent ? true : nil,
@@ -509,6 +393,7 @@ public final class HarmonyBackend: RenderBackend {
       let orders = delta.childOrders.map { ChildOrderPatch(id: $0.key, children: $0.children) }
       envelope = FrameEnvelope(
         mode: .delta,
+        sessionGeneration: delta.sessionGeneration,
         rootId: rootID,
         isDark: isDark,
         windowTransparent: windowTransparent ? true : nil,
@@ -539,6 +424,7 @@ public final class HarmonyBackend: RenderBackend {
 
   private struct FrameEnvelope: Encodable {
     let mode: SnapshotDeltaMode
+    let sessionGeneration: UInt64
     let rootId: Int
     let isDark: Bool
     let windowTransparent: Bool?
@@ -724,29 +610,9 @@ public final class HarmonyBackend: RenderBackend {
     let font = props.font ?? .body
     let frame = element.frame
     let localFrame = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
-    let hasCustomZ = element.children.contains(where: { $0.props.zIndex != 0 })
-    let orderedChildren: [Element]
-    if hasCustomZ {
-      orderedChildren = element.children.enumerated().sorted {
-        if $0.element.props.zIndex != $1.element.props.zIndex {
-          return $0.element.props.zIndex < $1.element.props.zIndex
-        }
-        return props.layerBehind ? $0.offset > $1.offset : $0.offset < $1.offset
-      }.map(\.element)
-    } else if props.layerBehind {
-      orderedChildren = Array(element.children.reversed())
-    } else {
-      orderedChildren = element.children
-    }
-    func number(_ value: Double) -> Double { value.isFinite ? value : 0 }
-    func color(_ value: Color?) -> UInt32? {
-      guard let value else { return nil }
-      func byte(_ channel: Double) -> UInt32 {
-        UInt32((max(0, min(1, number(channel))) * 255).rounded())
-      }
-      return byte(value.opacity) << 24 | byte(value.red) << 16
-        | byte(value.green) << 8 | byte(value.blue)
-    }
+    let orderedChildren = SnapshotBridgeHelpers.orderedChildren(of: element)
+    func number(_ value: Double) -> Double { SnapshotBridgeHelpers.finite(value) }
+    func color(_ value: Color?) -> UInt32? { SnapshotBridgeHelpers.argb(value) }
     let sem = props.semanticControl
     var kind: String
     var path = ""
@@ -894,7 +760,7 @@ public final class HarmonyBackend: RenderBackend {
       foreground: color(props.foreground),
       background: resolvedBg, border: resolvedBorder,
       borderWidth: resolvedBorderWidth,
-      radius: number(max(0, min(effectiveCorner, frame.width / 2, frame.height / 2))),
+      radius: SnapshotBridgeHelpers.clampedCornerRadius(effectiveCorner, width: frame.width, height: frame.height),
       opacity: number(props.opacity), blurRadius: number(props.blurRadius),
       backdropBlurRadius: props.backdropBlurRadius > 0 ? number(props.backdropBlurRadius) : nil,
       grayscale: props.saturation < 0.99 ? number(max(0, min(1, 1.0 - props.saturation))) : nil,
@@ -924,10 +790,7 @@ public final class HarmonyBackend: RenderBackend {
       subtitle: sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle },
       styleName: sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName },
       canGoBack: sem?.canGoBack ?? false,
-      tint: sem?.tint.flatMap { c in
-        let encoded = color(c)
-        return encoded == 0xFF0000FF ? nil : encoded
-      },
+      tint: SnapshotBridgeHelpers.resolvedTint(sem?.tint),
       alertActions: sem.flatMap { s in
         s.alertActions.isEmpty
           ? nil

@@ -2,14 +2,14 @@ import CSwiftUIAndroid
 import Foundation
 import CrossSwiftUIRuntime
 
-private func encodeARGB(_ color: Color) -> UInt32 { color.argb }
+private func encodeARGB(_ color: Color) -> UInt32 { SnapshotBridgeHelpers.argb(color) }
 
 private func finiteDouble(_ value: Double, fallback: Double = 0) -> Double {
-  value.isFinite ? value : fallback
+  SnapshotBridgeHelpers.finite(value, fallback: fallback)
 }
 
 private func finiteArray(_ values: [Double]) -> [Double] {
-  values.map { finiteDouble($0) }
+  SnapshotBridgeHelpers.finiteArray(values)
 }
 
 private struct EncodedVectorLayer: Equatable, Encodable {
@@ -27,6 +27,7 @@ private struct EncodedAlertAction: Equatable, Encodable {
 
 private struct SnapshotDeltaEnvelope: Encodable {
   let mode: SnapshotDeltaMode
+  let sessionGeneration: UInt64
   let order: [String]?
   let upserts: [String: RenderNode]?
   let childOrders: [String: [String]]?
@@ -357,8 +358,8 @@ private struct RenderNode: Equatable, Encodable {
     background = props.background.map(encodeARGB)
     borderColor = props.borderWidth > 0 ? encodeARGB(props.borderColor) : nil
     borderWidth = finiteDouble(props.borderWidth)
-    let clampedCorner = max(0, min(props.cornerRadius, element.frame.width / 2, element.frame.height / 2))
-    cornerRadius = finiteDouble(clampedCorner)
+    cornerRadius = SnapshotBridgeHelpers.clampedCornerRadius(
+      props.cornerRadius, width: element.frame.width, height: element.frame.height)
     if !props.accessibilityLabel.isEmpty || props.accessibilityHidden || resolvedKind != "hitArea" {
       accessibilityLabel = props.accessibilityLabel
     } else {
@@ -398,10 +399,7 @@ private struct RenderNode: Equatable, Encodable {
     title = sem.flatMap { $0.title.isEmpty ? nil : $0.title }
     subtitle = sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle }
     styleName = sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName }
-    tint = sem?.tint.flatMap { color in
-      // Treat CrossSwiftUIRuntime's placeholder default accent (#0000FF) as unset so each Android style uses its native accent.
-      encodeARGB(color) == 0xFF0000FF ? nil : encodeARGB(color)
-    }
+    tint = SnapshotBridgeHelpers.resolvedTint(sem?.tint)
     canGoBack = sem?.canGoBack ?? false
     isIndeterminate = sem?.isIndeterminate ?? false
     alertActions = sem.flatMap { s in
@@ -440,7 +438,6 @@ private final class AndroidBackend: RenderBackend {
   var tapHandler: ((NodeID) -> Void)?
   var animationTickHandler: (() -> Bool)?
   var environment = EnvironmentValues()
-  let needsRenderCommands = false
   private(set) var rootOrder: [String] = []
   private(set) var items: [SnapshotTreeItem<String, RenderNode>] = []
   private(set) var resolvedStatusBarHidden: Bool? = nil
@@ -456,8 +453,6 @@ private final class AndroidBackend: RenderBackend {
     onScheduleAsyncRender?()
     return true
   }
-
-  func perform(_ commands: [RenderCommand]) {}
 
   func didRender(_ root: Element) {
     rootOrder.removeAll(keepingCapacity: true)
@@ -765,68 +760,6 @@ private func javaString(_ value: String, in env: SwiftUIJNIEnvironment) -> jstri
   }
 }
 
-private struct NativeBridgeNodeWire: Encodable {
-  let id: UInt32
-  let kind: String
-  let x: Double
-  let y: Double
-  let width: Double
-  let height: Double
-  let contentWidth: Double?
-  let contentHeight: Double?
-  let text: String?
-  let placeholder: String?
-  let enabled: Bool
-  let visible: Bool
-  let opacity: Double
-  let foreground: UInt32?
-  let background: UInt32?
-  let borderColor: UInt32?
-  let borderWidth: Double?
-  let cornerRadius: Double?
-  let boolValue: Bool?
-  let doubleValue: Double?
-  let intValue: Int?
-  let items: [String]?
-  let accessibilityLabel: String?
-
-  init(_ node: NativeBridgeNodeSnapshot) {
-    self.id = node.id.rawValue
-    self.kind = node.kind.description
-    self.x = finiteDouble(node.frame.origin.x)
-    self.y = finiteDouble(node.frame.origin.y)
-    self.width = finiteDouble(node.frame.width)
-    self.height = finiteDouble(node.frame.height)
-    self.contentWidth = node.scrollContentSize.map { finiteDouble($0.width) }
-    self.contentHeight = node.scrollContentSize.map { finiteDouble($0.height) }
-    self.text = node.props.text.isEmpty ? nil : node.props.text
-    self.placeholder = node.props.placeholder.isEmpty ? nil : node.props.placeholder
-    self.enabled = node.props.enabled
-    self.visible = node.props.visible
-    self.opacity = finiteDouble(node.props.opacity, fallback: 1)
-    self.foreground = node.props.foreground.map(encodeARGB)
-    self.background = node.props.background.map(encodeARGB)
-    self.borderColor = node.props.borderColor.map(encodeARGB)
-    self.borderWidth = node.props.borderWidth > 0 ? finiteDouble(node.props.borderWidth) : nil
-    self.cornerRadius = node.props.cornerRadius > 0 ? finiteDouble(node.props.cornerRadius) : nil
-    self.boolValue = node.props.boolValue ? true : nil
-    self.doubleValue = node.props.doubleValue != 0 ? finiteDouble(node.props.doubleValue) : nil
-    self.intValue = node.props.selectedIndex != 0 ? node.props.selectedIndex : nil
-    self.items = node.props.pickerItems.isEmpty ? nil : node.props.pickerItems
-    self.accessibilityLabel = node.props.accessibilityLabel.isEmpty ? nil : node.props.accessibilityLabel
-  }
-}
-
-private struct NativeTreeDeltaWireEnvelope: Encodable {
-  let mode: SnapshotDeltaMode
-  let sessionGeneration: UInt64
-  let rootOrder: [UInt32]?
-  let upserts: [NativeBridgeNodeWire]?
-  let childOrders: [String: [UInt32]]?
-  let removes: [UInt32]?
-  let hasActiveAnimations: Bool
-}
-
 /// Owns one Android Activity's renderer. SwiftUIComposeHost takes ownership
 /// of the handle and releases it on the Android UI thread when closed.
 @MainActor
@@ -836,22 +769,31 @@ public final class AndroidHost {
   private let renderer: Renderer
   private let backend: AndroidBackend
   public let leafMeasurer: AndroidLeafMeasurer
-  /// Optional hook invoked when a host opts into consuming unified
-  /// ``NativeTreeDeltaBatch`` updates alongside the legacy Compose snapshot path.
-  public var onNativeTreeDelta: ((NativeTreeDeltaBatch) -> Void)?
   private let deltaTracker = SnapshotDeltaTracker<String, RenderNode>()
   private let jsonEncoder = JSONEncoder()
   private var lastHasActiveAnimations = false
   private var lastStatusBarHidden = false
-  private var bridge: OpaquePointer?
+  private let bridgeLock = NSLock()
+  nonisolated(unsafe) private var _bridge: OpaquePointer?
+
+  private nonisolated func withRetainedBridge<T>(_ body: (OpaquePointer) -> T) -> T? {
+    bridgeLock.lock()
+    let ptr = _bridge
+    if let ptr {
+      swiftui_android_bridge_retain(ptr)
+    }
+    bridgeLock.unlock()
+    guard let ptr else { return nil }
+    defer { swiftui_android_bridge_release(ptr) }
+    return body(ptr)
+  }
 
   /// Requests native Android Activity screen orientation (`0` = all/unspecified, `1` = portrait, `2` = sensor landscape).
   public static func requestOrientation(_ mode: Int32) {
-    if let bridge = activeHost?.bridge {
-      swiftui_android_bridge_set_orientation(bridge, mode)
-    } else {
-      pendingOrientation = mode
+    if let host = activeHost, host.withRetainedBridge({ swiftui_android_bridge_set_orientation($0, mode) }) != nil {
+      return
     }
+    pendingOrientation = mode
   }
 
   private init(root: AnyView) {
@@ -866,15 +808,16 @@ public final class AndroidHost {
         metrics: metrics,
         leafMeasurer: leafMeasurer))
     backend.onScheduleAsyncRender = { [weak self] in
-      guard let self, let bridge = self.bridge else { return }
-      swiftui_android_bridge_schedule_render(bridge)
+      self?.withRetainedBridge { swiftui_android_bridge_schedule_render($0) }
     }
     backend.environment.openURL = OpenURLAction { [weak self] url in
-      guard let self, let bridge = self.bridge else { return .discarded }
-      url.absoluteString.withCString { cStr in
-        swiftui_android_bridge_open_url(bridge, cStr)
-      }
-      return .handled
+      guard let self else { return .discarded }
+      let handled = self.withRetainedBridge { ptr in
+        url.absoluteString.withCString { cStr in
+          swiftui_android_bridge_open_url(ptr, cStr)
+        }
+      } != nil
+      return handled ? .handled : .discarded
     }
   }
 
@@ -882,50 +825,6 @@ public final class AndroidHost {
   public func invalidateMeasurementCaches() {
     renderer.layoutEngine.invalidateMeasurements()
     leafMeasurer.invalidateCaches()
-  }
-
-  /// Encodes a tri-state ``NativeTreeDeltaBatch`` (`noop`/`delta`/`full`) into compact
-  /// JSON for hosts adopting the unified `NativeTreeDeltaEncoder` wire protocol.
-  public static func encodeNativeTreeDeltaJSON(
-    _ batch: NativeTreeDeltaBatch,
-    hasActiveAnimations: Bool = false
-  ) -> Data? {
-    let rootOrder: [UInt32]? =
-      (batch.mode == .full || batch.rootOrderChanged) ? batch.rootOrder.map(\.rawValue) : nil
-    let upserts: [NativeBridgeNodeWire]? =
-      batch.upserts.isEmpty ? nil : batch.upserts.map(NativeBridgeNodeWire.init)
-    let childOrders: [String: [UInt32]]? =
-      batch.childOrders.isEmpty
-      ? nil
-      : Dictionary(
-        uniqueKeysWithValues: batch.childOrders.map {
-          (String($0.id.rawValue), $0.children.map(\.rawValue))
-        }
-      )
-    let removes: [UInt32]? = batch.removes.isEmpty ? nil : batch.removes.map(\.rawValue)
-    let envelope = NativeTreeDeltaWireEnvelope(
-      mode: batch.mode,
-      sessionGeneration: batch.sessionGeneration,
-      rootOrder: rootOrder,
-      upserts: upserts,
-      childOrders: childOrders,
-      removes: removes,
-      hasActiveAnimations: hasActiveAnimations
-    )
-    return try? JSONEncoder().encode(envelope)
-  }
-
-  /// Dispatches a ``NativeTreeDeltaBatch`` to ``onNativeTreeDelta`` and returns its
-  /// compact JSON representation (returning `nil` for `.noop` batches with no animations).
-  public func consumeNativeTreeDelta(
-    _ batch: NativeTreeDeltaBatch,
-    hasActiveAnimations: Bool = false
-  ) -> Data? {
-    onNativeTreeDelta?(batch)
-    if batch.mode == .noop && !hasActiveAnimations {
-      return nil
-    }
-    return Self.encodeNativeTreeDeltaJSON(batch, hasActiveAnimations: hasActiveAnimations)
   }
 
   public static func retain(root: AnyView) -> Int64 {
@@ -942,18 +841,32 @@ public final class AndroidHost {
     )
   }
 
-  fileprivate static func fromHandle(_ handle: jlong) -> Unmanaged<AndroidHost> {
-    Unmanaged.fromOpaque(UnsafeRawPointer(bitPattern: Int(handle))!)
+  fileprivate static func fromHandle(_ handle: jlong) -> Unmanaged<AndroidHost>? {
+    guard handle != 0, let ptr = UnsafeRawPointer(bitPattern: Int(truncatingIfNeeded: handle)) else {
+      return nil
+    }
+    return Unmanaged.fromOpaque(ptr)
   }
 
   fileprivate func ensureBridge(env: SwiftUIJNIEnvironment, host: jobject) {
     Self.activeHost = self
-    if bridge == nil {
-      bridge = swiftui_android_bridge_create(env, host)
+    bridgeLock.lock()
+    let needsCreate = _bridge == nil
+    bridgeLock.unlock()
+    if needsCreate, let created = swiftui_android_bridge_create(env, host) {
+      bridgeLock.lock()
+      if _bridge == nil {
+        _bridge = created
+        bridgeLock.unlock()
+      } else {
+        bridgeLock.unlock()
+        swiftui_android_bridge_destroy(env, created)
+      }
     }
-    if let pending = Self.pendingOrientation, let bridge {
-      Self.pendingOrientation = nil
-      swiftui_android_bridge_set_orientation(bridge, pending)
+    if let pending = Self.pendingOrientation {
+      if withRetainedBridge({ swiftui_android_bridge_set_orientation($0, pending) }) != nil {
+        Self.pendingOrientation = nil
+      }
     }
   }
 
@@ -961,14 +874,20 @@ public final class AndroidHost {
     if Self.activeHost === self {
       Self.activeHost = nil
     }
-    if let bridge {
-      self.bridge = nil
-      swiftui_android_bridge_destroy(env, bridge)
+    bridgeLock.lock()
+    let ptr = _bridge
+    _bridge = nil
+    bridgeLock.unlock()
+    if let ptr {
+      swiftui_android_bridge_destroy(env, ptr)
     }
   }
 
   fileprivate func update(
-    env: SwiftUIJNIEnvironment, host: jobject, change: (Renderer) -> Void
+    env: SwiftUIJNIEnvironment,
+    host: jobject,
+    forceFull: Bool = false,
+    change: (Renderer) -> Void
   ) -> jstring? {
     ensureBridge(env: env, host: host)
     if leafMeasurer.method == nil {
@@ -987,12 +906,15 @@ public final class AndroidHost {
       pending()
     }
     let hideBars = backend.resolvedStatusBarHidden ?? false
-    if hideBars != lastStatusBarHidden, let bridge {
+    if hideBars != lastStatusBarHidden {
       lastStatusBarHidden = hideBars
-      swiftui_android_bridge_set_system_bars_hidden(bridge, hideBars ? 1 : 0)
+      _ = withRetainedBridge { swiftui_android_bridge_set_system_bars_hidden($0, hideBars ? 1 : 0) }
+    }
+    if forceFull {
+      deltaTracker.reset()
     }
     let hasAnimations = renderer.hasActiveAnimations || (renderer.tree?.hasLayoutAnimation ?? false)
-    let delta = deltaTracker.diff(rootOrder: backend.rootOrder, items: backend.items)
+    let delta = deltaTracker.diff(rootOrder: backend.rootOrder, items: backend.items, forceFull: forceFull)
     if delta.mode == .noop && !hasAnimations && !lastHasActiveAnimations {
       return nil
     }
@@ -1003,6 +925,7 @@ public final class AndroidHost {
     case .noop:
       envelope = SnapshotDeltaEnvelope(
         mode: .noop,
+        sessionGeneration: delta.sessionGeneration,
         order: nil,
         upserts: nil,
         childOrders: nil,
@@ -1016,6 +939,7 @@ public final class AndroidHost {
         : Dictionary(uniqueKeysWithValues: delta.childOrders)
       envelope = SnapshotDeltaEnvelope(
         mode: .full,
+        sessionGeneration: delta.sessionGeneration,
         order: delta.rootOrder,
         upserts: upserts,
         childOrders: childOrders,
@@ -1031,6 +955,7 @@ public final class AndroidHost {
         : Dictionary(uniqueKeysWithValues: delta.childOrders)
       envelope = SnapshotDeltaEnvelope(
         mode: .delta,
+        sessionGeneration: delta.sessionGeneration,
         order: delta.rootOrderChanged ? delta.rootOrder : nil,
         upserts: upserts,
         childOrders: childOrders,
@@ -1168,7 +1093,8 @@ public func androidResize(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ width: jdouble, _ height: jdouble,
   _ invalidateMeasurements: jboolean
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.resize(to: Size(width: width, height: height), invalidateMeasurements: invalidateMeasurements != 0)
   }
 }
@@ -1177,7 +1103,8 @@ public func androidResize(
 public func androidTap(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.performTap(NodeID(rawValue: Int(id)))
   }
 }
@@ -1186,6 +1113,7 @@ public func androidTap(
 public func androidTextInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ text: jstring?
 ) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
   let swiftText: String
   if let text, let cStr = swiftui_android_get_utf8(env, text) {
     swiftText = String(cString: cStr)
@@ -1193,7 +1121,7 @@ public func androidTextInput(
   } else {
     swiftText = ""
   }
-  return AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.input(id: NodeID(rawValue: Int(id)), event: 7, text: swiftText)
   }
 }
@@ -1202,7 +1130,8 @@ public func androidTextInput(
 public func androidBoolInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ value: jboolean
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.performBoolInput(NodeID(rawValue: Int(id)), value: value != 0)
   }
 }
@@ -1212,7 +1141,8 @@ public func androidDoubleInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong,
   _ value: jdouble, _ ended: jboolean
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.performDoubleInput(NodeID(rawValue: Int(id)), value: value, ended: ended != 0)
   }
 }
@@ -1221,7 +1151,8 @@ public func androidDoubleInput(
 public func androidIntInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ value: jint
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.performIntInput(NodeID(rawValue: Int(id)), value: Int(value))
   }
 }
@@ -1230,7 +1161,8 @@ public func androidIntInput(
 public func androidStepInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ delta: jint
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.performStepInput(NodeID(rawValue: Int(id)), delta: Int(delta))
   }
 }
@@ -1239,7 +1171,8 @@ public func androidStepInput(
 public func androidBack(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.performBackInput(NodeID(rawValue: Int(id)))
   }
 }
@@ -1249,7 +1182,8 @@ public func androidDrag(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong,
   _ phase: jint, _ x: jdouble, _ y: jdouble
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.input(id: NodeID(rawValue: Int(id)), event: Int(phase), point: CGPoint(x: x, y: y))
   }
 }
@@ -1258,7 +1192,8 @@ public func androidDrag(
 public func androidDismissPresentation(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.dismissActivePresentation()
   }
 }
@@ -1267,21 +1202,35 @@ public func androidDismissPresentation(
 public func androidFlushRender(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().flushAsyncRender(env: env, host: host)
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().flushAsyncRender(env: env, host: host)
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeRequestFullSync")
+public func androidRequestFullSync(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host, forceFull: true) { renderer in
+    renderer.setNeedsRender()
+    renderer.renderIfNeeded()
+  }
 }
 
 @MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeTickAnimation")
 public func androidTickAnimation(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().tickAnimation(env: env, host: host)
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().tickAnimation(env: env, host: host)
 }
 
 @MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSetColorScheme")
 public func androidSetColorScheme(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ isDark: jboolean
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().setColorScheme(
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().setColorScheme(
     env: env, host: host, isDark: isDark != 0
   )
 }
@@ -1291,7 +1240,8 @@ public func androidSetSafeAreaInsets(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong,
   _ top: jdouble, _ leading: jdouble, _ bottom: jdouble, _ trailing: jdouble
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().setSafeAreaInsets(
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().setSafeAreaInsets(
     env: env, host: host, top: top, leading: leading, bottom: bottom, trailing: trailing
   )
 }
@@ -1352,14 +1302,15 @@ public func androidSurfaceFrame(
 public func androidSubmit(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong
 ) -> jstring? {
-  AndroidHost.fromHandle(handle).takeUnretainedValue().update(env: env, host: host) {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
     _ = $0.input(id: NodeID(rawValue: Int(id)), event: 6, value: 13)
   }
 }
 
 @MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeDestroy")
 public func androidDestroy(_ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong) {
-  let unmanaged = AndroidHost.fromHandle(handle)
+  guard let unmanaged = AndroidHost.fromHandle(handle) else { return }
   unmanaged.takeUnretainedValue().destroyBridge(env: env)
   unmanaged.release()
 }

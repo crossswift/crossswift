@@ -117,6 +117,8 @@ class SwiftUIComposeHost(
     private val childOrderCache = ControlChildOrders()
     private val assembledCache = HashMap<String, Control>()
     private var rootOrder: List<String> = emptyList()
+    private var sessionGeneration: Long = -1L
+    private var isRequestingFullSync: Boolean = false
     var uiStyle by mutableStateOf(initialStyle)
         private set
     var rootBackground by mutableStateOf<Color?>(null)
@@ -373,8 +375,8 @@ class SwiftUIComposeHost(
         Layout(
             modifier = modifier,
             content = {
-                nodes.forEachIndexed { index, control ->
-                    key("${control.kind}_${control.id}_$index") { RenderControl(control, metrics) }
+                nodes.forEach { control ->
+                    key(control.key) { RenderControl(control, metrics) }
                 }
             },
         ) { children, constraints ->
@@ -1173,9 +1175,17 @@ class SwiftUIComposeHost(
             }
 
             else -> {
-                val lineHeight = if (control.lineSpacing == 0.0) style.lineHeight else with(metrics.density) {
-                    val naturalHeight = metrics.measurer.measure("M", style, softWrap = false).size.height.toDp()
-                    (naturalHeight + control.lineSpacing.dp).coerceAtLeast(0.dp).toSp()
+                val lineHeight = if (control.lineSpacing == 0.0) {
+                    style.lineHeight
+                } else {
+                    val naturalHeight = remember(metrics, style) {
+                        with(metrics.density) {
+                            metrics.measurer.measure("M", style, softWrap = false).size.height.toDp()
+                        }
+                    }
+                    with(metrics.density) {
+                        (naturalHeight + control.lineSpacing.dp).coerceAtLeast(0.dp).toSp()
+                    }
                 }
                 val isSingleLine = control.lineLimit == 1
                 Text(
@@ -1270,12 +1280,24 @@ class SwiftUIComposeHost(
                 }
             }
             val hasAnimations = env.optBoolean("hasActiveAnimations", false)
+            val incomingGeneration = if (env.has("sessionGeneration") && !env.isNull("sessionGeneration")) {
+                env.optLong("sessionGeneration", -1L)
+            } else {
+                -1L
+            }
+            val generationMismatch = incomingGeneration >= 0L &&
+                sessionGeneration >= 0L &&
+                incomingGeneration != sessionGeneration
             when (env.optString("mode", "")) {
                 "noop" -> {
+                    if (nodeCache.isEmpty() || generationMismatch) {
+                        requestFullSyncIfPossible()
+                    }
                     scheduleAnimationFrameIfNeeded(hasAnimations)
                     return
                 }
                 "full" -> {
+                    sessionGeneration = incomingGeneration
                     nodeCache.clear()
                     childOrderCache.clear()
                     assembledCache.clear()
@@ -1283,7 +1305,7 @@ class SwiftUIComposeHost(
                         val keys = upserts.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
-                            nodeCache[key] = Control(upserts.getJSONObject(key))
+                            nodeCache[key] = Control(upserts.getJSONObject(key), key = key)
                         }
                     }
                     env.optJSONObject("childOrders")?.let { orders ->
@@ -1303,6 +1325,19 @@ class SwiftUIComposeHost(
                     return
                 }
                 "delta" -> {
+                    if (nodeCache.isEmpty() || generationMismatch) {
+                        nodeCache.clear()
+                        childOrderCache.clear()
+                        assembledCache.clear()
+                        rootOrder = emptyList()
+                        sessionGeneration = -1L
+                        requestFullSyncIfPossible()
+                        scheduleAnimationFrameIfNeeded(hasAnimations)
+                        return
+                    }
+                    if (incomingGeneration >= 0L) {
+                        sessionGeneration = incomingGeneration
+                    }
                     val dirtyKeys = HashSet<String>()
                     env.optJSONArray("removes")?.let { removes ->
                         for (i in 0 until removes.length()) {
@@ -1317,7 +1352,7 @@ class SwiftUIComposeHost(
                         val keys = upserts.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
-                            nodeCache[key] = Control(upserts.getJSONObject(key))
+                            nodeCache[key] = Control(upserts.getJSONObject(key), key = key)
                             assembledCache.remove(key)
                             dirtyKeys.add(key)
                         }
@@ -1352,6 +1387,16 @@ class SwiftUIComposeHost(
             val nodes = JSONArray(trimmed)
             controls = List(nodes.length()) { Control(nodes.getJSONObject(it)) }
             refreshRootBackground()
+        }
+    }
+
+    private fun requestFullSyncIfPossible() {
+        if (isRequestingFullSync || handle == 0L || textMetrics == null) return
+        isRequestingFullSync = true
+        try {
+            update(nativeRequestFullSync(handle))
+        } finally {
+            isRequestingFullSync = false
         }
     }
 
@@ -1393,6 +1438,7 @@ class SwiftUIComposeHost(
         childOrderCache.clear()
         assembledCache.clear()
         rootOrder = emptyList()
+        sessionGeneration = -1L
         controls = emptyList()
     }
 
@@ -1403,20 +1449,38 @@ class SwiftUIComposeHost(
     private data class TextMetrics(val measurer: TextMeasurer, val density: Density)
 
     private data class ControlFont(val size: Double, val family: String, val weight: Int) {
+        companion object {
+            private val customFontFamilyCache = HashMap<Pair<String, Int>, FontFamily>()
+            private const val MAX_FONT_FAMILY_CACHE = 128
+
+            private fun cachedCustomFontFamily(family: String, fontWeight: Int): FontFamily {
+                val cacheKey = Pair(family, fontWeight)
+                synchronized(customFontFamilyCache) {
+                    customFontFamilyCache[cacheKey]?.let { return it }
+                }
+                val face = if (Build.VERSION.SDK_INT >= 28) {
+                    Typeface.create(Typeface.create(family, Typeface.NORMAL), fontWeight, false)
+                } else {
+                    Typeface.create(family, if (fontWeight >= 600) Typeface.BOLD else Typeface.NORMAL)
+                }
+                val resolved = FontFamily(face)
+                synchronized(customFontFamilyCache) {
+                    if (customFontFamilyCache.size >= MAX_FONT_FAMILY_CACHE) {
+                        customFontFamilyCache.clear()
+                    }
+                    customFontFamilyCache[cacheKey] = resolved
+                }
+                return resolved
+            }
+        }
+
         fun style(): TextStyle {
             val fontWeight = weight.coerceIn(1, 1000)
             val fontFamily = when (family) {
                 "Segoe UI", "sans-serif" -> FontFamily.SansSerif
                 "Consolas", "monospace" -> FontFamily.Monospace
                 "Georgia", "serif" -> FontFamily.Serif
-                else -> {
-                    val face = if (Build.VERSION.SDK_INT >= 28) {
-                        Typeface.create(Typeface.create(family, Typeface.NORMAL), fontWeight, false)
-                    } else {
-                        Typeface.create(family, if (fontWeight >= 600) Typeface.BOLD else Typeface.NORMAL)
-                    }
-                    FontFamily(face)
-                }
+                else -> cachedCustomFontFamily(family, fontWeight)
             }
             return TextStyle(fontSize = size.sp, fontFamily = fontFamily, fontWeight = FontWeight(fontWeight))
         }
@@ -1430,6 +1494,7 @@ class SwiftUIComposeHost(
     )
 
     private data class Control(
+        val key: String,
         val id: Long,
         val kind: String,
         val button: Boolean,
@@ -1496,7 +1561,8 @@ class SwiftUIComposeHost(
         val isIndeterminate: Boolean,
         val alertActions: List<AlertActionItem>,
     ) {
-        constructor(node: JSONObject) : this(
+        constructor(node: JSONObject, key: String? = null) : this(
+            key = key ?: "${if (node.has("kind")) node.getString("kind") else if (node.optBoolean("button", false)) "button" else "text"}_${node.getLong("id")}",
             id = node.getLong("id"),
             kind = if (node.has("kind")) node.getString("kind") else if (node.getBoolean("button")) "button" else "text",
             button = node.optBoolean("button", node.optString("kind", "") == "button"),
@@ -1620,6 +1686,7 @@ class SwiftUIComposeHost(
     private external fun nativeDrag(handle: Long, id: Long, phase: Int, x: Double, y: Double): String?
     private external fun nativeDismissPresentation(handle: Long): String?
     private external fun nativeFlushRender(handle: Long): String?
+    private external fun nativeRequestFullSync(handle: Long): String?
     private external fun nativeTickAnimation(handle: Long): String?
     private external fun nativeSetColorScheme(handle: Long, isDark: Boolean): String?
     private external fun nativeSetSafeAreaInsets(

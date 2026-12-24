@@ -1,11 +1,5 @@
 /// Lifecycle work is collected during evaluation and delivered only after the
 /// resulting tree is mounted. Re-evaluating body is not an appearance event.
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 final class LifecycleRegistry {
   static let shared = LifecycleRegistry()
   struct Entry {
@@ -99,16 +93,25 @@ final class LifecycleRegistry {
     let work = pendingByRoot.removeValue(forKey: rootID) ?? []
     work.forEach { $0() }
   }
-  func remove(_ root: ViewPath) {
+  func remove(_ root: ViewPath, fireDisappear: Bool = false) {
     let rootID = ObjectIdentifier(root)
+    var disappearActions: [() -> Void] = []
     for key in installedByRoot.removeValue(forKey: rootID) ?? [] {
       let old = entries.removeValue(forKey: key)
       old?.task?.cancel()
       LifecycleSnapshots.shared.values.removeValue(forKey: key)
       LifecycleSnapshots.shared.versions.removeValue(forKey: key)
+      if fireDisappear, let action = old?.disappear {
+        disappearActions.append(action)
+      }
     }
     liveByRoot.removeValue(forKey: rootID)
     pendingByRoot.removeValue(forKey: rootID)
+    if fireDisappear {
+      for action in disappearActions {
+        action()
+      }
+    }
   }
   func reset() {
     entries.values.forEach { $0.task?.cancel() }

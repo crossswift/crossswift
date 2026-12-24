@@ -2,12 +2,6 @@
 ///
 /// The origin is the top-left corner of the containing view, matching
 /// nativeapi's view geometry.
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// A width/height pair in logical points.
 
 /// An axis-aligned rectangle in the parent's coordinate space.

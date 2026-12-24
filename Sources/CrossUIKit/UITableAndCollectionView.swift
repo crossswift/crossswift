@@ -216,6 +216,12 @@ open class UITableViewCell: UIView {
 
   public var contentConfiguration: (any UIContentConfiguration)? {
     didSet {
+      if let listCfg = contentConfiguration as? UIListContentConfiguration,
+        let existing = hostedContentView as? UIListContentView
+      {
+        existing.configuration = listCfg
+        return
+      }
       hostedContentView?.removeFromSuperview()
       hostedContentView = nil
       if let cfg = contentConfiguration {
@@ -437,6 +443,7 @@ open class UITableView: UIScrollView {
   private var registeredCellTypes: [String: UITableViewCell.Type] = [:]
   private var registeredHeaderTypes: [String: UITableViewHeaderFooterView.Type] = [:]
   private var mountedCells: [IndexPath: UITableViewCell] = [:]
+  private var reusableCellPool: [String: [UITableViewCell]] = [:]
   private var selectedPaths: [IndexPath] = []
 
   public var indexPathForSelectedRow: IndexPath? { selectedPaths.first }
@@ -480,6 +487,13 @@ open class UITableView: UIScrollView {
   }
 
   public func dequeueReusableCell(withIdentifier identifier: String) -> UITableViewCell? {
+    if var pool = reusableCellPool[identifier], let cell = pool.popLast() {
+      reusableCellPool[identifier] = pool
+      cell.isSelected = false
+      cell.isHighlighted = false
+      cell.prepareForReuse()
+      return cell
+    }
     if let cls = registeredCellTypes[identifier] {
       return cls.init(style: .default, reuseIdentifier: identifier)
     }
@@ -487,6 +501,13 @@ open class UITableView: UIScrollView {
   }
 
   public func dequeueReusableCell(withIdentifier identifier: String, for indexPath: IndexPath) -> UITableViewCell {
+    if var pool = reusableCellPool[identifier], let cell = pool.popLast() {
+      reusableCellPool[identifier] = pool
+      cell.isSelected = false
+      cell.isHighlighted = false
+      cell.prepareForReuse()
+      return cell
+    }
     if let cls = registeredCellTypes[identifier] {
       return cls.init(style: .default, reuseIdentifier: identifier)
     }
@@ -511,8 +532,11 @@ open class UITableView: UIScrollView {
   open func reloadData() {
     for (_, cell) in mountedCells {
       cell.removeFromSuperview()
+      if let id = cell.reuseIdentifier {
+        reusableCellPool[id, default: []].append(cell)
+      }
     }
-    mountedCells.removeAll()
+    mountedCells.removeAll(keepingCapacity: true)
     guard let ds = dataSource else { return }
     let sections = max(0, ds.numberOfSections(in: self))
     var y: CGFloat = tableHeaderView?.frame.height ?? 0
@@ -532,6 +556,10 @@ open class UITableView: UIScrollView {
       }
     }
     contentSize = CGSize(width: w, height: y)
+    for (id, var pool) in reusableCellPool where pool.count > 64 {
+      pool.removeLast(pool.count - 64)
+      reusableCellPool[id] = pool
+    }
   }
 
   public func performBatchUpdates(_ updates: (() -> Void)?, completion: ((Bool) -> Void)? = nil) {
@@ -582,7 +610,9 @@ public struct NSDiffableDataSourceSnapshot<
   public init() {}
 
   public var numberOfSections: Int { sectionIdentifiers.count }
-  public var numberOfItems: Int { itemIdentifiers.count }
+  public var numberOfItems: Int {
+    sectionIdentifiers.reduce(0) { $0 + (itemsBySection[$1]?.count ?? 0) }
+  }
 
   public var itemIdentifiers: [ItemIdentifierType] {
     sectionIdentifiers.flatMap { itemsBySection[$0] ?? [] }
@@ -601,7 +631,8 @@ public struct NSDiffableDataSourceSnapshot<
   }
 
   public mutating func appendSections(_ identifiers: [SectionIdentifierType]) {
-    for sec in identifiers where !sectionIdentifiers.contains(sec) {
+    var seen = Set(sectionIdentifiers)
+    for sec in identifiers where seen.insert(sec).inserted {
       sectionIdentifiers.append(sec)
       itemsBySection[sec] = []
     }
@@ -610,7 +641,9 @@ public struct NSDiffableDataSourceSnapshot<
   public mutating func appendItems(_ identifiers: [ItemIdentifierType], toSection sectionIdentifier: SectionIdentifierType? = nil) {
     guard let targetSec = sectionIdentifier ?? sectionIdentifiers.last else { return }
     var existing = itemsBySection[targetSec] ?? []
-    for item in identifiers where !existing.contains(item) {
+    var seen = Set(existing)
+    existing.reserveCapacity(existing.count + identifiers.count)
+    for item in identifiers where seen.insert(item).inserted {
       existing.append(item)
     }
     itemsBySection[targetSec] = existing
@@ -782,6 +815,12 @@ open class UICollectionViewCell: UICollectionReusableView {
 
   public var contentConfiguration: (any UIContentConfiguration)? {
     didSet {
+      if let listCfg = contentConfiguration as? UIListContentConfiguration,
+        let existing = hostedContentView as? UIListContentView
+      {
+        existing.configuration = listCfg
+        return
+      }
       hostedContentView?.removeFromSuperview()
       hostedContentView = nil
       if let cfg = contentConfiguration {

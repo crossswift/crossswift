@@ -1,43 +1,74 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-nonisolated(unsafe) private var didRegisterBuiltinSymbols = false
-
 private let _sfSymbolCircle = "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Z"
 private let _sfSymbolDocBase = "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6"
 private let _sfSymbolWinBase = "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0 4h18"
 private let _sfSymbolCloudBase = "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"
 
-private func _registerSFSymbolTable(_ table: StaticString, strokeWidth: Double) {
-  table.withUTF8Buffer { buf in
-    let raw = String(decoding: buf, as: UTF8.self)
-    for line in raw.split(separator: "\n") {
-      guard let tab = line.firstIndex(of: "\t") else { continue }
-      let name = String(line[..<tab])
-      let rest = line[line.index(after: tab)...]
-      var paths: [String] = []
-      for seg in rest.split(separator: "|") {
-        switch seg {
-        case "$C": paths.append(_sfSymbolCircle)
-        case "$D": paths.append(_sfSymbolDocBase)
-        case "$W": paths.append(_sfSymbolWinBase)
-        case "$L": paths.append(_sfSymbolCloudBase)
-        default: paths.append(String(seg))
+private func _expandSFSymbolSpec(_ spec: UnsafeBufferPointer<UInt8>) -> [String] {
+  let raw = String(decoding: spec, as: UTF8.self)
+  var paths: [String] = []
+  for seg in raw.split(separator: "|") {
+    switch seg {
+    case "$C": paths.append(_sfSymbolCircle)
+    case "$D": paths.append(_sfSymbolDocBase)
+    case "$W": paths.append(_sfSymbolWinBase)
+    case "$L": paths.append(_sfSymbolCloudBase)
+    default: paths.append(String(seg))
+    }
+  }
+  return paths
+}
+
+/// Scans a static `name\tspec\n` UTF-8 symbol table for `name` without allocating
+/// entries for unrelated symbols.
+private func _lookupInSFSymbolTable(
+  _ nameUTF8: [UInt8],
+  in table: StaticString
+) -> [String]? {
+  let nameCount = nameUTF8.count
+  guard nameCount > 0 else { return nil }
+  return table.withUTF8Buffer { buf in
+    let count = buf.count
+    var lineStart = 0
+    while lineStart < count {
+      var lineEnd = lineStart
+      while lineEnd < count && buf[lineEnd] != 0x0A {
+        lineEnd += 1
+      }
+      if lineStart + nameCount < lineEnd && buf[lineStart + nameCount] == 0x09 {
+        var matched = true
+        for k in 0..<nameCount where buf[lineStart + k] != nameUTF8[k] {
+          matched = false
+          break
+        }
+        if matched {
+          let specStart = lineStart + nameCount + 1
+          let specLen = lineEnd - specStart
+          if specLen > 0, let base = buf.baseAddress {
+            return _expandSFSymbolSpec(UnsafeBufferPointer(start: base + specStart, count: specLen))
+          }
+          return []
         }
       }
-      VectorImage.registerSymbol(name, strokeWidth: strokeWidth, paths: paths)
+      lineStart = lineEnd + 1
     }
+    return nil
   }
 }
 
-internal func ensureBuiltinSFSymbolsRegistered() {
-  guard !didRegisterBuiltinSymbols else { return }
-  didRegisterBuiltinSymbols = true
-  _registerSFSymbolTable(_outlineSFSymbolTable, strokeWidth: 2.0)
-  _registerSFSymbolTable(_filledSFSymbolTable, strokeWidth: 0)
+/// Lazily looks up a single built-in SF Symbol definition on demand.
+/// Checks filled definitions first so duplicates preserve the original table precedence.
+internal func lookupBuiltinSFSymbol(
+  _ name: String
+) -> (viewBox: CGRect, strokeWidth: Double, paths: [String])? {
+  let nameUTF8 = Array(name.utf8)
+  let box = CGRect(x: 0, y: 0, width: 24, height: 24)
+  if let paths = _lookupInSFSymbolTable(nameUTF8, in: _filledSFSymbolTable) {
+    return (box, 0, paths)
+  }
+  if let paths = _lookupInSFSymbolTable(nameUTF8, in: _outlineSFSymbolTable) {
+    return (box, 2.0, paths)
+  }
+  return nil
 }
 
 private let _outlineSFSymbolTable: StaticString = """

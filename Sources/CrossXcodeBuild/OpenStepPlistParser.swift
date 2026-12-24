@@ -5,6 +5,7 @@ public enum OpenStepPlistError: Error, LocalizedError {
   case unexpectedCharacter(Character, offset: Int)
   case invalidDataLiteral(offset: Int)
   case expectedToken(String, offset: Int)
+  case nestingDepthExceeded(offset: Int)
 
   public var errorDescription: String? {
     switch self {
@@ -16,6 +17,8 @@ public enum OpenStepPlistError: Error, LocalizedError {
       return "Invalid hex data literal at offset \(offset)"
     case .expectedToken(let expected, let offset):
       return "Expected '\(expected)' at offset \(offset)"
+    case .nestingDepthExceeded(let offset):
+      return "Maximum nesting depth exceeded at offset \(offset)"
     }
   }
 }
@@ -24,6 +27,7 @@ public enum OpenStepPlistError: Error, LocalizedError {
 /// with automatic fallback to `PropertyListSerialization` for XML/binary plists.
 public struct OpenStepPlistParser {
   private var scanner: ScalarTextScanner
+  private var depth: Int = 0
 
   public static func parse(fileAt url: URL) throws -> Any {
     let data = try Data(contentsOf: url)
@@ -53,6 +57,9 @@ public struct OpenStepPlistParser {
     scanner.skipWhitespaceAndComments()
     let value = try parseValue()
     scanner.skipWhitespaceAndComments()
+    if let trailing = peek() {
+      throw OpenStepPlistError.unexpectedCharacter(Character(trailing), offset: index)
+    }
     return value
   }
 
@@ -82,6 +89,12 @@ public struct OpenStepPlistParser {
   }
 
   private mutating func parseDictionary() throws -> [String: Any] {
+    guard depth < ScalarTextScanner.maxNestingDepth else {
+      throw OpenStepPlistError.nestingDepthExceeded(offset: index)
+    }
+    depth += 1
+    defer { depth -= 1 }
+
     _ = advance() // '{'
     var dict: [String: Any] = [:]
     while true {
@@ -114,6 +127,12 @@ public struct OpenStepPlistParser {
   }
 
   private mutating func parseArray() throws -> [Any] {
+    guard depth < ScalarTextScanner.maxNestingDepth else {
+      throw OpenStepPlistError.nestingDepthExceeded(offset: index)
+    }
+    depth += 1
+    defer { depth -= 1 }
+
     _ = advance() // '('
     var items: [Any] = []
     while true {
@@ -192,35 +211,42 @@ public struct OpenStepPlistParser {
       case "f": out.append("\u{0C}")
       case "v": out.append("\u{0B}")
       case "U", "u":
-        var digits = ""
-        for _ in 0..<4 where !isAtEnd {
-          if let p = peek(), isHexDigit(p) {
-            digits.append(Character(advance()))
+        let (code, digitCount) = scanner.readHexUInt32(upTo: 4)
+        guard digitCount > 0 else { break }
+        if code >= 0xD800 && code <= 0xDBFF {
+          // Decode UTF-16 surrogate pair (\UXXXX\UYYYY or \uXXXX\uYYYY) when followed by a low surrogate.
+          let savedIndex = scanner.index
+          if peek() == "\\", let nextEsc = peek(1), nextEsc == "U" || nextEsc == "u" {
+            _ = advance()
+            _ = advance()
+            let (low, lowCount) = scanner.readHexUInt32(upTo: 4)
+            if lowCount > 0, let scalar = ScalarTextScanner.combineUTF16Surrogates(high: code, low: low) {
+              out.append(Character(scalar))
+              break
+            }
           }
-        }
-        if let code = UInt32(digits, radix: 16), let scalar = UnicodeScalar(code) {
+          scanner.index = savedIndex
+          out.append("\u{FFFD}")
+        } else if code >= 0xDC00 && code <= 0xDFFF {
+          out.append("\u{FFFD}")
+        } else if let scalar = UnicodeScalar(code) {
           out.append(Character(scalar))
         }
       case "x":
-        var digits = ""
-        for _ in 0..<2 where !isAtEnd {
-          if let p = peek(), isHexDigit(p) {
-            digits.append(Character(advance()))
-          }
-        }
-        if let code = UInt32(digits, radix: 16), let scalar = UnicodeScalar(code) {
+        let (code, digitCount) = scanner.readHexUInt32(upTo: 2)
+        if digitCount > 0, let scalar = UnicodeScalar(code) {
           out.append(Character(scalar))
         }
       case "0"..."7":
-        var digits = String(Character(esc))
+        var code = esc.value - 0x30
         for _ in 0..<2 where !isAtEnd {
           if let p = peek(), p >= "0" && p <= "7" {
-            digits.append(Character(advance()))
+            code = (code << 3) | (advance().value - 0x30)
           } else {
             break
           }
         }
-        if let code = UInt32(digits, radix: 8), let scalar = UnicodeScalar(code) {
+        if let scalar = UnicodeScalar(code) {
           out.append(Character(scalar))
         }
       default:
@@ -248,10 +274,6 @@ public struct OpenStepPlistParser {
       throw OpenStepPlistError.unexpectedCharacter(bad, offset: startOffset)
     }
     return out
-  }
-
-  private func isHexDigit(_ s: UnicodeScalar) -> Bool {
-    ScalarTextScanner.isHexDigit(s)
   }
 
   private func isUnquotedScalar(_ s: UnicodeScalar) -> Bool {

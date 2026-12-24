@@ -1,14 +1,5 @@
 /// Hoist presentations above scroll clipping while preserving the anchor's layout.
 
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 public enum PresentationStyle: Equatable, Sendable {
   /// In-window modal presentation (`.sheet`, `.alert`, `.confirmationDialog`).

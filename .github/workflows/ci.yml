@@ -51,6 +51,12 @@ jobs:
           python3 scripts/performance.py
           python3 scripts/test_performance.py
 
+      - name: Test gallery comparison scripts
+        run: |
+          python3 -m venv /tmp/gallery-test-venv
+          /tmp/gallery-test-venv/bin/pip install --quiet Pillow numpy scikit-image
+          /tmp/gallery-test-venv/bin/python -m unittest discover -s scripts/gallery -p 'test_*.py' -v
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -86,6 +92,15 @@ jobs:
             clean build
           test -f build/Build/Products/Release/XcodeDemo/index.html
           test -f build/Build/Products/Release/XcodeDemo/app/XcodeDemo.wasm
+
+      - name: Run WebBackend Playwright smoke and interaction test
+        run: |
+          mkdir -p /tmp/pw-test
+          npm --prefix /tmp/pw-test install --no-save playwright
+          /tmp/pw-test/node_modules/.bin/playwright install --with-deps chromium
+          PLAYWRIGHT_PATH=/tmp/pw-test/node_modules/playwright \
+            CHROME_CHANNEL=chromium \
+            node Tests/WebBackend/run.cjs --demo build/Build/Products/Release/XcodeDemo
 
   android:
     name: build Android APK (XcodeDemo)
@@ -124,6 +139,15 @@ jobs:
           swift sdk install \
             https://download.swift.org/swift-6.4.2-release/android-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_android.artifactbundle.tar.gz \
             --checksum 4d6ad63ea74becd58e123ff58b1b48c3be5ec0db0dff0ea5abe37ac007dd3233
+
+      - name: Run Android ControlChildOrders JVM test
+        run: |
+          d="$(mktemp -d)"
+          trap 'rm -rf "$d"' EXIT
+          src="Sources/CrossSwiftUI/Android/Kotlin/dev/crossswiftui/android/SwiftUIComposeHost.kt"
+          sed -n '1p;/^internal class ControlChildOrders/,$p' "$src" > "$d/ControlChildOrders.kt"
+          kotlinc -jvm-target 17 "$d/ControlChildOrders.kt" Tests/Android/ControlChildOrdersTest.kt -include-runtime -d "$d/test.jar"
+          java -Xms512m -Xmx512m -XX:+UseSerialGC -jar "$d/test.jar"
 
       - name: Build XcodeDemo APK via crossxcodebuild
         run: |
@@ -232,6 +256,9 @@ jobs:
           dbus-run-session -- \
             xvfb-run -a -s "-screen 0 1024x768x24" \
             swift run Counter --smoke
+
+      - name: Run DesktopEssentials isolation check
+        run: bash Tests/DesktopEssentials/check-linux.sh
 
       - name: Build XcodeDemo and DesktopUIGallery via crossxcodebuild
         run: |

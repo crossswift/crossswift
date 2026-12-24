@@ -311,40 +311,35 @@ public final class ProjectFileWatcher: @unchecked Sendable {
     var snapshot: [String: FileStamp] = [:]
     let fm = FileManager.default
 
-    func walk(directory: URL, relativePrefix: String) {
-      guard let names = try? fm.contentsOfDirectory(atPath: directory.path) else { return }
-      for name in names {
-        let childURL = directory.appendingPathComponent(name).standardizedFileURL
-        let stdPath = childURL.path
+    for root in roots {
+      guard fm.fileExists(atPath: root.path) else { continue }
+      let stdRoot = root.standardizedFileURL
+      let basePath = stdRoot.path
+      let prefix = basePath.hasSuffix("/") ? basePath : basePath + "/"
+      DirectoryWalker.walk(at: stdRoot, skipsHiddenFiles: true) { childURL, isDir in
+        let stdURL = childURL.standardizedFileURL
+        let stdPath = stdURL.path
         if isExcluded(path: stdPath) {
-          continue
+          return .skipDescendants
         }
-
-        let relPath = relativePrefix.isEmpty ? name : "\(relativePrefix)/\(name)"
-        var isDir: ObjCBool = false
-        guard fm.fileExists(atPath: stdPath, isDirectory: &isDir) else { continue }
-        if isDir.boolValue {
+        let name = stdURL.lastPathComponent
+        if isDir {
           if ProjectChangeClassifier.ignoredDirectoryNames.contains(name)
             || (name.hasPrefix(".") && name != "." && name != "..")
           {
-            continue
+            return .skipDescendants
           }
-          walk(directory: childURL, relativePrefix: relPath)
-          continue
+          return .descend
         }
-
+        let relPath = stdPath.hasPrefix(prefix) ? String(stdPath.dropFirst(prefix.count)) : name
         if ProjectChangeClassifier.classify(path: relPath) == .ignored {
-          continue
+          return .descend
         }
         if let stamp = readFileStamp(atPath: stdPath) {
           snapshot[stdPath] = stamp
         }
+        return .descend
       }
-    }
-
-    for root in roots {
-      guard fm.fileExists(atPath: root.path) else { continue }
-      walk(directory: root, relativePrefix: "")
     }
     return snapshot
   }

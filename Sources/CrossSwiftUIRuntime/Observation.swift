@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 @_exported import Observation
 
 @propertyWrapper @dynamicMemberLookup
@@ -36,20 +30,43 @@ public struct Bindable<Value: AnyObject & Observable> {
 }
 
 public protocol ObservableObject: AnyObject {}
-public final class ObservableObjectPublisher {
+public final class ObservableObjectPublisher: @unchecked Sendable {
   private let lock = NSLock()
+  private let stateKey = StateRegistry.shared.makePublishedKey()
   private var listeners: [UUID: () -> Void] = [:]
+  private var hasTrackedReaders = false
 
   public init() {}
+
+  func _recordRead() {
+    guard Thread.isMainThread, let graph = EvaluationGraph.active else { return }
+    lock.lock()
+    hasTrackedReaders = true
+    lock.unlock()
+    graph.read(stateKey)
+  }
 
   public func send() {
     lock.lock()
     let current = Array(listeners.values)
+    let tracked = hasTrackedReaders
     lock.unlock()
     for listener in current {
       listener()
     }
-    StateRegistry.shared.notifyChange()
+    let key = stateKey
+    let notify: @MainActor () -> Void = {
+      if tracked {
+        StateRegistry.shared.notifyPublishedChange(key)
+      } else {
+        StateRegistry.shared.notifyChange()
+      }
+    }
+    if Thread.isMainThread {
+      MainActor.assumeIsolated { notify() }
+    } else {
+      Task { @MainActor in notify() }
+    }
   }
 
   public func _subscribe(_ listener: @escaping () -> Void) -> () -> Void {
@@ -162,7 +179,14 @@ extension ObservableObject {
     get { storage.get() }
     nonmutating set {
       storage.set(newValue)
-      StateRegistry.shared.notifyPublishedChange(storage.key)
+      let key = storage.key
+      if Thread.isMainThread {
+        StateRegistry.shared.notifyPublishedChange(key)
+      } else {
+        Task { @MainActor in
+          StateRegistry.shared.notifyPublishedChange(key)
+        }
+      }
     }
   }
   public var projectedValue: Publisher { Publisher(storage: storage) }
@@ -170,14 +194,22 @@ extension ObservableObject {
   public init(initialValue: Value) { storage = Storage(initialValue) }
 }
 @propertyWrapper @dynamicMemberLookup public struct ObservedObject<Object: ObservableObject> {
-  public var wrappedValue: Object
-  public init(wrappedValue: Object) { self.wrappedValue = wrappedValue }
-  public init(initialValue: Object) { self.wrappedValue = initialValue }
+  private var _wrappedValue: Object
+  public var wrappedValue: Object {
+    get {
+      _wrappedValue.objectWillChange._recordRead()
+      return _wrappedValue
+    }
+    set { _wrappedValue = newValue }
+  }
+  public init(wrappedValue: Object) { self._wrappedValue = wrappedValue }
+  public init(initialValue: Object) { self._wrappedValue = initialValue }
   public var projectedValue: Self { self }
   public subscript<Value>(dynamicMember key: ReferenceWritableKeyPath<Object, Value>) -> Binding<
     Value
   > {
-    Binding(get: { wrappedValue[keyPath: key] }, set: { wrappedValue[keyPath: key] = $0 })
+    let target = _wrappedValue
+    return Binding(get: { target[keyPath: key] }, set: { target[keyPath: key] = $0 })
   }
 }
 public protocol DynamicProperty {
@@ -204,8 +236,12 @@ extension DynamicProperty {
   public init(wrappedValue: @autoclosure @escaping () -> Object) {
     storage = Storage(make: wrappedValue)
   }
-  public var wrappedValue: Object { storage.get() }
-  public var projectedValue: ObservedObject<Object> { ObservedObject(wrappedValue: wrappedValue) }
+  public var wrappedValue: Object {
+    let obj = storage.get()
+    obj.objectWillChange._recordRead()
+    return obj
+  }
+  public var projectedValue: ObservedObject<Object> { ObservedObject(wrappedValue: storage.get()) }
   func install(_ key: StateKey) {
     storage.value = StateRegistry.shared.installLazy(key) { storage.get() }
   }
@@ -223,6 +259,7 @@ public struct EnvironmentObject<Object: ObservableObject>: _EnvironmentProperty 
     else {
       preconditionFailure("Missing environment object \(Object.self)")
     }
+    object.objectWillChange._recordRead()
     return object
   }
   public var projectedValue: ObservedObject<Object> { ObservedObject(wrappedValue: wrappedValue) }

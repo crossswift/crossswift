@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Environment writes are value copies scoped to evaluating a subtree.
 
 public enum ScenePhase: Int, Comparable, Hashable, Sendable {
@@ -161,6 +155,7 @@ public struct EnvironmentValues {
       tint == other.tint,
       font == other.font,
       accessibilityReduceMotion == other.accessibilityReduceMotion,
+      safeAreaInsets == other.safeAreaInsets,
       objects.count == other.objects.count,
       values.count == other.values.count
     else { return false }
