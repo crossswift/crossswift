@@ -7,23 +7,66 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		44DA3443D1F8C6144BFC25A2 /* PresentationTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F5CBD889B3BC2FFA4615A61 /* PresentationTabView.swift */; };
-		89324B67BB78EE614EE19A56 /* GalleryTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = C034AF0783208D8894961294 /* GalleryTheme.swift */; };
-		9559C0251B229005E416B20B /* SwiftUIGalleryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = EABD69360898EEC95AF19C2C /* SwiftUIGalleryApp.swift */; };
-		C74CFD416AA75191517C10F2 /* FlowsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8ECD7A60FCE0A846141EEDDA /* FlowsTabView.swift */; };
-		F292A64554E2560A0E90FC11 /* ControlsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE8F2F2B962F79B5D79C42AA /* ControlsTabView.swift */; };
+		272EBB1C219E48ED56AB34B8 /* CatalogTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97BA208E87F4D55542562C2E /* CatalogTabView.swift */; };
+		2C4F47F2D6A612B1AE59E71A /* ValidatedFormFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = CC784C5066F29C225C7755B5 /* ValidatedFormFlowView.swift */; };
+		37DE727A00BF313531B91B9E /* CatalogModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A0250DBA140B411D87838A6 /* CatalogModels.swift */; };
+		3E3ADCD5264B86A586256F1F /* FlowsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = FBFAE8B31EB0E183A1AB4C12 /* FlowsModels.swift */; };
+		58D365B16B273E05A27B7F19 /* ComponentDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9ADB9B55CC7D1B7EE5D6B14E /* ComponentDetailView.swift */; };
+		5AC2F65820D6491A7EA72F0B /* MotionLayoutTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = DBF034494EE5C0FFE220582A /* MotionLayoutTabView.swift */; };
+		6E43FA203A5F74C5A779584D /* GalleryTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4D016D4ABFC3731D1132B250 /* GalleryTheme.swift */; };
+		9D318FC097F260D0B824A934 /* FlowsTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 36B2CE6F982EE478CA75184C /* FlowsTabView.swift */; };
+		A68AAA5541C1144960AB4688 /* SwiftUIGalleryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2233B136CB2A645B464EE9F7 /* SwiftUIGalleryApp.swift */; };
+		B5CE6A751AB7F9FE7FCBE40F /* GallerySharedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63F73CB651EEE239FA10539E /* GallerySharedViews.swift */; };
+		B845C8AB959C63CC34FE006A /* ProjectNavigationFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20D8F9B7993713F069D704D1 /* ProjectNavigationFlowView.swift */; };
+		D2EE8B322A96811B818E1B10 /* ThemeTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EB117DF345BDBAB99D860A5A /* ThemeTabView.swift */; };
+		F210AFEDA7099F6C169FB9FF /* InteractiveListFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27F1A13EEF69D8FB08B213EC /* InteractiveListFlowView.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
-		7F5CBD889B3BC2FFA4615A61 /* PresentationTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PresentationTabView.swift; sourceTree = "<group>"; };
-		8ECD7A60FCE0A846141EEDDA /* FlowsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowsTabView.swift; sourceTree = "<group>"; };
-		C034AF0783208D8894961294 /* GalleryTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryTheme.swift; sourceTree = "<group>"; };
-		EABD69360898EEC95AF19C2C /* SwiftUIGalleryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftUIGalleryApp.swift; sourceTree = "<group>"; };
-		EE8F2F2B962F79B5D79C42AA /* ControlsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlsTabView.swift; sourceTree = "<group>"; };
+		20D8F9B7993713F069D704D1 /* ProjectNavigationFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectNavigationFlowView.swift; sourceTree = "<group>"; };
+		2233B136CB2A645B464EE9F7 /* SwiftUIGalleryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftUIGalleryApp.swift; sourceTree = "<group>"; };
+		27F1A13EEF69D8FB08B213EC /* InteractiveListFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveListFlowView.swift; sourceTree = "<group>"; };
+		36B2CE6F982EE478CA75184C /* FlowsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowsTabView.swift; sourceTree = "<group>"; };
+		4D016D4ABFC3731D1132B250 /* GalleryTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryTheme.swift; sourceTree = "<group>"; };
+		63F73CB651EEE239FA10539E /* GallerySharedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GallerySharedViews.swift; sourceTree = "<group>"; };
+		7A0250DBA140B411D87838A6 /* CatalogModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogModels.swift; sourceTree = "<group>"; };
+		97BA208E87F4D55542562C2E /* CatalogTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogTabView.swift; sourceTree = "<group>"; };
+		9ADB9B55CC7D1B7EE5D6B14E /* ComponentDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComponentDetailView.swift; sourceTree = "<group>"; };
+		CC784C5066F29C225C7755B5 /* ValidatedFormFlowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ValidatedFormFlowView.swift; sourceTree = "<group>"; };
+		DBF034494EE5C0FFE220582A /* MotionLayoutTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionLayoutTabView.swift; sourceTree = "<group>"; };
+		EB117DF345BDBAB99D860A5A /* ThemeTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemeTabView.swift; sourceTree = "<group>"; };
 		F9399424FBECBECF7246B462 /* SwiftUIGallery.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SwiftUIGallery.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		FBFAE8B31EB0E183A1AB4C12 /* FlowsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowsModels.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXGroup section */
+		0CB466AFC3D4EBCE5C059189 /* Catalog */ = {
+			isa = PBXGroup;
+			children = (
+				7A0250DBA140B411D87838A6 /* CatalogModels.swift */,
+				97BA208E87F4D55542562C2E /* CatalogTabView.swift */,
+				9ADB9B55CC7D1B7EE5D6B14E /* ComponentDetailView.swift */,
+			);
+			path = Catalog;
+			sourceTree = "<group>";
+		};
+		3FBDBF294942C0AB13E0DC68 /* Theme */ = {
+			isa = PBXGroup;
+			children = (
+				4D016D4ABFC3731D1132B250 /* GalleryTheme.swift */,
+				EB117DF345BDBAB99D860A5A /* ThemeTabView.swift */,
+			);
+			path = Theme;
+			sourceTree = "<group>";
+		};
+		400C403F62D9D9ED1572CA33 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				63F73CB651EEE239FA10539E /* GallerySharedViews.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
 		609F73FD5D26D8068B55A6AA /* Products */ = {
 			isa = PBXGroup;
 			children = (
@@ -35,13 +78,22 @@
 		79256BF7D8EF87E7FB5B51C6 /* Sources */ = {
 			isa = PBXGroup;
 			children = (
-				EE8F2F2B962F79B5D79C42AA /* ControlsTabView.swift */,
-				8ECD7A60FCE0A846141EEDDA /* FlowsTabView.swift */,
-				C034AF0783208D8894961294 /* GalleryTheme.swift */,
-				7F5CBD889B3BC2FFA4615A61 /* PresentationTabView.swift */,
-				EABD69360898EEC95AF19C2C /* SwiftUIGalleryApp.swift */,
+				B590F8C46F1BD36ED37FE53B /* App */,
+				0CB466AFC3D4EBCE5C059189 /* Catalog */,
+				C43BD455D7FC80219B41A0E8 /* Flows */,
+				EC9FC8EB7A292FCADBEF4FF1 /* Motion */,
+				400C403F62D9D9ED1572CA33 /* Shared */,
+				3FBDBF294942C0AB13E0DC68 /* Theme */,
 			);
 			path = Sources;
+			sourceTree = "<group>";
+		};
+		B590F8C46F1BD36ED37FE53B /* App */ = {
+			isa = PBXGroup;
+			children = (
+				2233B136CB2A645B464EE9F7 /* SwiftUIGalleryApp.swift */,
+			);
+			path = App;
 			sourceTree = "<group>";
 		};
 		C32DEB69BD10D3D0E17EA968 = {
@@ -50,6 +102,26 @@
 				79256BF7D8EF87E7FB5B51C6 /* Sources */,
 				609F73FD5D26D8068B55A6AA /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		C43BD455D7FC80219B41A0E8 /* Flows */ = {
+			isa = PBXGroup;
+			children = (
+				FBFAE8B31EB0E183A1AB4C12 /* FlowsModels.swift */,
+				36B2CE6F982EE478CA75184C /* FlowsTabView.swift */,
+				27F1A13EEF69D8FB08B213EC /* InteractiveListFlowView.swift */,
+				20D8F9B7993713F069D704D1 /* ProjectNavigationFlowView.swift */,
+				CC784C5066F29C225C7755B5 /* ValidatedFormFlowView.swift */,
+			);
+			path = Flows;
+			sourceTree = "<group>";
+		};
+		EC9FC8EB7A292FCADBEF4FF1 /* Motion */ = {
+			isa = PBXGroup;
+			children = (
+				DBF034494EE5C0FFE220582A /* MotionLayoutTabView.swift */,
+			);
+			path = Motion;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -110,11 +182,19 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				F292A64554E2560A0E90FC11 /* ControlsTabView.swift in Sources */,
-				C74CFD416AA75191517C10F2 /* FlowsTabView.swift in Sources */,
-				89324B67BB78EE614EE19A56 /* GalleryTheme.swift in Sources */,
-				44DA3443D1F8C6144BFC25A2 /* PresentationTabView.swift in Sources */,
-				9559C0251B229005E416B20B /* SwiftUIGalleryApp.swift in Sources */,
+				37DE727A00BF313531B91B9E /* CatalogModels.swift in Sources */,
+				272EBB1C219E48ED56AB34B8 /* CatalogTabView.swift in Sources */,
+				58D365B16B273E05A27B7F19 /* ComponentDetailView.swift in Sources */,
+				3E3ADCD5264B86A586256F1F /* FlowsModels.swift in Sources */,
+				9D318FC097F260D0B824A934 /* FlowsTabView.swift in Sources */,
+				B5CE6A751AB7F9FE7FCBE40F /* GallerySharedViews.swift in Sources */,
+				6E43FA203A5F74C5A779584D /* GalleryTheme.swift in Sources */,
+				F210AFEDA7099F6C169FB9FF /* InteractiveListFlowView.swift in Sources */,
+				5AC2F65820D6491A7EA72F0B /* MotionLayoutTabView.swift in Sources */,
+				B845C8AB959C63CC34FE006A /* ProjectNavigationFlowView.swift in Sources */,
+				A68AAA5541C1144960AB4688 /* SwiftUIGalleryApp.swift in Sources */,
+				D2EE8B322A96811B818E1B10 /* ThemeTabView.swift in Sources */,
+				2C4F47F2D6A612B1AE59E71A /* ValidatedFormFlowView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

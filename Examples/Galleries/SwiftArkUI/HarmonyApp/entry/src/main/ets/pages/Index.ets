@@ -20,6 +20,7 @@ struct Index {
   @State private revision: number = 0;
   @State private mountError: string = '';
   @State private pageBgColor: string = '#FFF2F4F8';
+  @State private pageContentColor: string = '#FF182431';
   private lastBarKey: string = '';
 
   aboutToAppear(): void {
@@ -61,6 +62,7 @@ struct Index {
       }
     }
     this.pageBgColor = bgHex;
+    this.pageContentColor = dark ? '#FFF2F5FA' : '#FF182431';
     const barKey: string = (dark ? '1:' : '0:') + bgHex;
     if (barKey === this.lastBarKey) {
       return;
@@ -116,7 +118,7 @@ struct Index {
           store: this.store,
           revision: this.revision,
           isRTL: false,
-          contentColor: '#FF182431',
+          contentColor: this.pageContentColor,
           onEventJson: (eventJson: string) => {
             this.handleEvent(eventJson);
           }

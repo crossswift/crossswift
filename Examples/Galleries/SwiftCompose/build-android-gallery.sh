@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
-BUILD_DIR="${SWIFT_COMPOSE_GALLERY_BUILD_DIR:-/tmp/swift-compose-gallery-android}"
+BUILD_DIR="${SWIFT_COMPOSE_GALLERY_BUILD_DIR:-/tmp/swift-compose-gallery-deep}"
 INSTALL_APK=0
 ADB_SERIAL="${ANDROID_SERIAL:-}"
 SWIFT_ANDROID_SDK="${SWIFT_ANDROID_SDK:-swift-6.4.2-RELEASE_android}"
@@ -109,10 +109,7 @@ cp "$REPO_ROOT/Sources/SwiftComposeAndroid/CSwiftComposeAndroid/include/CSwiftCo
   "$SWIFT_PKG_DIR/Sources/CSwiftComposeAndroid/include/"
 cp "$REPO_ROOT/Sources/SwiftComposeAndroid/SwiftComposeAndroidHost.swift" \
   "$SWIFT_PKG_DIR/Sources/SwiftComposeAndroid/"
-cp "$SCRIPT_DIR/MaterialThemes.swift" \
-   "$SCRIPT_DIR/PhosphorIcons.swift" \
-   "$SCRIPT_DIR/SwiftComposeGalleryApp.swift" \
-   "$SCRIPT_DIR/AndroidEntry.swift" \
+cp "$SCRIPT_DIR"/*.swift \
    "$SWIFT_PKG_DIR/Sources/SwiftComposeGallery/"
 
 cat > "$SWIFT_PKG_DIR/Package.swift" <<'EOF'

@@ -264,6 +264,30 @@ public struct ArkUIPalette {
   public let compBackgroundTertiary: UInt32
   public let compDivider: UInt32
 
+  public var alertSoft: UInt32 {
+    darkMode ? 0xFF3A1A18 : 0xFFFEECEB
+  }
+
+  public var confirmSoft: UInt32 {
+    darkMode ? 0xFF133322 : 0xFFE6F7EE
+  }
+
+  public var warningSoft: UInt32 {
+    darkMode ? 0xFF382410 : 0xFFFFF3E6
+  }
+
+  public var onConfirm: UInt32 {
+    darkMode ? 0xFF062010 : 0xFFFFFFFF
+  }
+
+  public var onWarning: UInt32 {
+    darkMode ? 0xFF261204 : 0xFFFFFFFF
+  }
+
+  public var onAlert: UInt32 {
+    darkMode ? 0xFF290805 : 0xFFFFFFFF
+  }
+
   public func makeTheme(@ArkUIBuilder content: @escaping () -> any ArkUIElement) -> ArkTheme {
     ArkTheme(
       darkMode: darkMode,
@@ -289,5 +313,23 @@ public struct ArkUIPalette {
       compDivider: compDivider,
       content: content
     )
+  }
+
+  /// Pure-Swift uppercase `#RRGGBB` / `#AARRGGBB` formatter (zero Foundation).
+  public static func hexString(_ argb: UInt32) -> String {
+    let digits: [Character] = [
+      "0", "1", "2", "3", "4", "5", "6", "7",
+      "8", "9", "A", "B", "C", "D", "E", "F",
+    ]
+    let alpha = (argb >> 24) & 0xFF
+    var out = "#"
+    if alpha != 0xFF {
+      out.append(digits[Int((alpha >> 4) & 0xF)])
+      out.append(digits[Int(alpha & 0xF)])
+    }
+    for shift in [20, 16, 12, 8, 4, 0] {
+      out.append(digits[Int((argb >> UInt32(shift)) & 0xF)])
+    }
+    return out
   }
 }

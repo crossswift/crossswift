@@ -1,172 +1,457 @@
 import SwiftCompose
 
+// MARK: - Top-Level Navigation & Models
+
 public enum GalleryTab: Int, CaseIterable, Sendable {
-  case controls = 0
-  case explore = 1
-  case theme = 2
+  case catalog = 0
+  case flows = 1
+  case adaptive = 2
+  case theme = 3
 
   public var title: String {
     switch self {
-    case .controls: return "Controls"
-    case .explore: return "Explore"
+    case .catalog: return "Catalog"
+    case .flows: return "Flows"
+    case .adaptive: return "Adaptive"
     case .theme: return "Theme"
     }
   }
 
   public var topBarTitle: String {
     switch self {
-    case .controls: return "Material 3 Gallery"
-    case .explore: return "Explore"
+    case .catalog: return "Material 3 Catalog"
+    case .flows: return "Flows"
+    case .adaptive: return "Adaptive & Motion"
     case .theme: return "Theme Studio"
     }
   }
-}
 
-public enum DeliveryCadence: Int, CaseIterable, Sendable {
-  case instant = 0
-  case hourly = 1
-  case daily = 2
-
-  public var label: String {
+  public var iconPath: String {
     switch self {
-    case .instant: return "Instant"
-    case .hourly: return "Hourly"
-    case .daily: return "Daily"
-    }
-  }
-
-  public var caption: String {
-    switch self {
-    case .instant: return "Real-time updates as state changes"
-    case .hourly: return "Batched summary once per hour"
-    case .daily: return "Quiet digest delivered each morning"
+    case .catalog: return PhosphorIcons.grid
+    case .flows: return PhosphorIcons.folder
+    case .adaptive: return PhosphorIcons.sparkle
+    case .theme: return PhosphorIcons.palette
     }
   }
 }
 
-public enum ExploreSegment: Int, CaseIterable, Sendable {
-  case all = 0
-  case active = 1
-  case saved = 2
+public enum CatalogCategory: Int, CaseIterable, Hashable, Sendable {
+  case actions = 0
+  case selection = 1
+  case inputs = 2
+  case progress = 3
+  case layout = 4
+  case overlays = 5
 
-  public var label: String {
+  public var title: String {
     switch self {
-    case .all: return "All"
-    case .active: return "Active"
-    case .saved: return "Saved"
+    case .actions: return "Actions"
+    case .selection: return "Selection & Pickers"
+    case .inputs: return "Inputs & Forms"
+    case .progress: return "Progress & Badges"
+    case .layout: return "Layout & Grids"
+    case .overlays: return "Overlays & Feedback"
     }
   }
-}
 
-public enum ExploreCategory: String, CaseIterable, Sendable {
-  case layout = "Layout"
-  case inputs = "Inputs"
-  case overlays = "Overlays"
+  public var chipLabel: String {
+    switch self {
+    case .actions: return "Actions"
+    case .selection: return "Selection"
+    case .inputs: return "Inputs"
+    case .progress: return "Progress"
+    case .layout: return "Layout"
+    case .overlays: return "Overlays"
+    }
+  }
+
+  public var iconPath: String {
+    switch self {
+    case .actions: return PhosphorIcons.sparkle
+    case .selection: return PhosphorIcons.slidersHorizontal
+    case .inputs: return PhosphorIcons.tag
+    case .progress: return PhosphorIcons.sync
+    case .layout: return PhosphorIcons.grid
+    case .overlays: return PhosphorIcons.info
+    }
+  }
+
+  public var componentCount: Int {
+    switch self {
+    case .actions: return 5
+    case .selection: return 6
+    case .inputs: return 2
+    case .progress: return 5
+    case .layout: return 15
+    case .overlays: return 4
+    }
+  }
 }
 
 public struct CatalogEntry: Equatable, Sendable {
   public let id: String
   public let title: String
   public let subtitle: String
-  public let category: ExploreCategory
+  public let category: CatalogCategory
+  public let components: [String]
   public let badge: String
   public let iconPath: String
-  public let isActive: Bool
-  public let isSaved: Bool
 }
+
+public enum InspectorTone: Int, CaseIterable, Sendable {
+  case filled = 0
+  case tonal = 1
+  case outlined = 2
+  case text = 3
+
+  public var label: String {
+    switch self {
+    case .filled: return "Filled"
+    case .tonal: return "Tonal"
+    case .outlined: return "Outlined"
+    case .text: return "Text"
+    }
+  }
+
+  public var buttonVariant: M3ButtonVariant {
+    switch self {
+    case .filled: return .filled
+    case .tonal: return .tonal
+    case .outlined: return .outlined
+    case .text: return .text
+    }
+  }
+
+  public var iconButtonVariant: M3IconButtonVariant {
+    switch self {
+    case .filled: return .filled
+    case .tonal: return .tonal
+    case .outlined: return .outlined
+    case .text: return .standard
+    }
+  }
+
+  public var cardVariant: M3CardVariant {
+    switch self {
+    case .filled: return .filled
+    case .tonal: return .elevated
+    case .outlined: return .outlined
+    case .text: return .outlined
+    }
+  }
+
+  public var swiftLiteral: String {
+    switch self {
+    case .filled: return ".filled"
+    case .tonal: return ".tonal"
+    case .outlined: return ".outlined"
+    case .text: return ".text"
+    }
+  }
+}
+
+public enum FlowsSubpage: Int, CaseIterable, Sendable {
+  case projects = 0
+  case form = 1
+  case queue = 2
+
+  public var label: String {
+    switch self {
+    case .projects: return "Projects"
+    case .form: return "Form"
+    case .queue: return "Queue"
+    }
+  }
+}
+
+public enum QueueViewState: Int, CaseIterable, Sendable {
+  case loaded = 0
+  case loading = 1
+  case empty = 2
+  case error = 3
+
+  public var label: String {
+    switch self {
+    case .loaded: return "Loaded"
+    case .loading: return "Loading"
+    case .empty: return "Empty"
+    case .error: return "Error"
+    }
+  }
+}
+
+public struct ReleaseSubtask: Equatable, Sendable {
+  public let id: String
+  public let title: String
+  public let owner: String
+  public var done: Bool
+}
+
+public struct ProjectRelease: Equatable, Sendable {
+  public let id: String
+  public let version: String
+  public let channel: String
+  public let summary: String
+  public var subtasks: [ReleaseSubtask]
+
+  public var completionFraction: Double {
+    guard !subtasks.isEmpty else { return 0.0 }
+    let completed = subtasks.filter { $0.done }.count
+    return Double(completed) / Double(subtasks.count)
+  }
+}
+
+public struct GalleryProject: Equatable, Sendable {
+  public let id: String
+  public let name: String
+  public let lead: String
+  public let badge: String
+  public var releases: [ProjectRelease]
+}
+
+public struct QueueItem: Equatable, Sendable {
+  public let id: String
+  public let title: String
+  public let detail: String
+  public let tag: String
+  public var completed: Bool
+  public var archived: Bool
+}
+
+public struct AdaptiveCardItem: Equatable, Sendable {
+  public let id: String
+  public let title: String
+  public let metric: String
+  public let tag: String
+  public let iconPath: String
+  public let summary: String
+  public let expandedNote: String
+  public let progress: Double
+}
+
+public enum AdaptiveDensity: Int, CaseIterable, Sendable {
+  case compact = 0
+  case standard = 1
+  case spacious = 2
+
+  public var label: String {
+    switch self {
+    case .compact: return "120dp"
+    case .standard: return "160dp"
+    case .spacious: return "220dp"
+    }
+  }
+
+  public var minColumnWidth: Double {
+    switch self {
+    case .compact: return 120.0
+    case .standard: return 160.0
+    case .spacious: return 220.0
+    }
+  }
+}
+
+// MARK: - Reactive Application State (Pure Swift)
 
 /// Reactive state owned exclusively in Swift and diffed onto native Jetpack Compose Material 3.
 public final class SwiftComposeGalleryState {
   // Navigation & Theme
-  public var selectedTab: GalleryTab = .controls
+  public var selectedTab: GalleryTab = .catalog
   public var isDark: Bool = false
   public var preset: MaterialThemePreset = .indigo
 
-  // Controls Tab
-  public var actionCount: Int = 3
-  public var lastActionLabel: String = "Ready"
-  public var notificationsEnabled: Bool = true
-  public var autoSyncEnabled: Bool = false
-  public var metricsEnabled: Bool = true
-  public var deliveryCadence: DeliveryCadence = .instant
-  public var intensity: Double = 0.65
-  public var workspaceName: String = "Pixel Studio"
+  // Native M3Scaffold SnackbarHost state
+  public var snackbarMessage: String? = nil
+  public var snackbarActionLabel: String? = nil
+  public var snackbarRevision: Int = 0
+  public var lastSnackbarUndo: (() -> Void)? = nil
 
-  // Explore Tab
-  public var searchQuery: String = ""
-  public var exploreSegment: ExploreSegment = .all
-  public var selectedCategories: Set<ExploreCategory> = []
-  public var selectedEntry: CatalogEntry? = nil
-
-  // Native Overlays
+  // Root-mounted Native Overlays
   public var isSheetPresented: Bool = false
   public var sheetToken: Int = 0
+  public var sheetTitle: String = "Material 3 Inspector Sheet"
+  public var sheetSubtitle: String = "Native Compose ModalBottomSheet with drag handle & scrim"
+  public var sheetBadge: String = "M3 1.4.0"
   public var isDialogPresented: Bool = false
   public var dialogToken: Int = 0
   public var isActionSheetPresented: Bool = false
   public var actionSheetToken: Int = 0
-  public var snackbarMessage: String? = nil
 
-  public let catalog: [CatalogEntry] = [
+  // Tab 1: Catalog & Component Detail + Interactive Inspector
+  public var searchQuery: String = ""
+  public var selectedCategoryFilter: CatalogCategory? = nil
+  public var activeDetailEntryID: String? = nil
+  public var inspectorDisabled: Bool = false
+  public var inspectorLoading: Bool = false
+  public var inspectorShowIcons: Bool = true
+  public var inspectorTone: InspectorTone = .filled
+  public var inspectorShowCode: Bool = true
+
+  // Interactive Stage live state (mutated inside Detail pages)
+  public var stageClickCount: Int = 4
+  public var stageSegmentIndex: Int = 0
+  public var stageFilterChipSelected: Bool = true
+  public var stageSwitchOn: Bool = true
+  public var stageCheckboxOn: Bool = true
+  public var stageRadioIndex: Int = 0
+  public var stageSliderValue: Double = 0.68
+  public var stageDropdownExpanded: Bool = false
+  public var stageDropdownIndex: Int = 1
+  public var stageDatePickerExpanded: Bool = false
+  public var stageDateEpochSeconds: Double = 1798329600.0 // 2026-12-27 UTC
+  public var stageTextValue: String = "Material 3 Expressive"
+  public var stagePasswordValue: String = "swift-compose"
+  public var stageSearchValue: String = ""
+  public var stageLayoutExpanded: Bool = false
+  public var stageSwipeStatus: String = "Swipe right or left on the demo row"
+
+  // Tab 2: Flows (Multi-level drill-down, Validated Form, Interactive Queue)
+  public var flowsSubpage: FlowsSubpage = .projects
+  public var selectedProjectID: String? = nil
+  public var selectedReleaseID: String? = nil
+  public var projects: [GalleryProject] = SwiftComposeGalleryState.initialProjects()
+
+  // Validated Release Form state
+  public var formProjectName: String = "CrossSwift 2.4"
+  public var formOwnerEmail: String = "release-eng"
+  public var formReleaseNotes: String = "Collapsing TopAppBar & swipe gestures"
+  public var formPriorityIndex: Int = 2
+  public var formPriorityMenuOpen: Bool = false
+  public var formDateEpochSeconds: Double = 1798416000.0 // 2026-12-28 UTC
+  public var formDatePickerOpen: Bool = false
+  public var formComplianceSigned: Bool = false
+  public var formShowValidation: Bool = true
+  public var formScheduleCount: Int = 0
+
+  // Interactive Queue + State Machine
+  public var queueViewState: QueueViewState = .loaded
+  public var queueIsRefreshing: Bool = false
+  public var queueRefreshCount: Int = 1
+  public var queueItems: [QueueItem] = SwiftComposeGalleryState.initialQueueItems()
+
+  // Tab 3: Adaptive & Motion
+  public var adaptiveDensity: AdaptiveDensity = .standard
+  public var expandedAdaptiveIDs: Set<String> = ["adaptive-grid"]
+  public var adaptiveProgress: Double = 0.72
+  public let adaptiveCards: [AdaptiveCardItem] = SwiftComposeGalleryState.initialAdaptiveCards()
+
+  // Full 37-Component Catalog Directory (grouped across 6 categories)
+  public let catalogEntries: [CatalogEntry] = [
+    // Category 1: Actions (5 components)
     CatalogEntry(
-      id: "navigation-scaffold",
-      title: "Navigation Scaffold",
-      subtitle: "TopAppBar, NavigationBar & safe insets",
-      category: .layout,
-      badge: "Active",
-      iconPath: PhosphorIcons.grid,
-      isActive: true,
-      isSaved: true
+      id: "buttons-styles",
+      title: "Buttons & Icon Buttons",
+      subtitle: "M3Button (4 variants) · M3IconButton (4 variants)",
+      category: .actions,
+      components: ["M3Button", "M3IconButton"],
+      badge: "8 Variants",
+      iconPath: PhosphorIcons.sparkle
     ),
     CatalogEntry(
-      id: "tonal-cards",
-      title: "Tonal Surface Cards",
-      subtitle: "Elevated, filled, and outlined M3 containers",
-      category: .layout,
-      badge: "M3",
-      iconPath: PhosphorIcons.folder,
-      isActive: true,
-      isSaved: false
+      id: "segmented-chips",
+      title: "Segmented Buttons & Chips",
+      subtitle: "M3SingleChoiceSegmentedButtonRow · M3SegmentedButton · M3FilterChip",
+      category: .actions,
+      components: ["M3SingleChoiceSegmentedButtonRow", "M3SegmentedButton", "M3FilterChip"],
+      badge: "3 Controls",
+      iconPath: PhosphorIcons.tag
+    ),
+
+    // Category 2: Selection & Pickers (6 components)
+    CatalogEntry(
+      id: "toggles-radios",
+      title: "Switch, Checkbox & Radio",
+      subtitle: "M3Switch · M3Checkbox · M3RadioButton · M3Slider",
+      category: .selection,
+      components: ["M3Switch", "M3Checkbox", "M3RadioButton", "M3Slider"],
+      badge: "4 Controls",
+      iconPath: PhosphorIcons.slidersHorizontal
     ),
     CatalogEntry(
-      id: "selection-controls",
-      title: "Selection & Range",
-      subtitle: "Switch, Checkbox, RadioButton, and Slider",
+      id: "pickers-menus",
+      title: "Date Picker & Dropdown Menu",
+      subtitle: "M3DatePicker · M3DropdownMenu",
+      category: .selection,
+      components: ["M3DatePicker", "M3DropdownMenu"],
+      badge: "Pickers",
+      iconPath: PhosphorIcons.folder
+    ),
+
+    // Category 3: Inputs & Forms (2 components)
+    CatalogEntry(
+      id: "text-inputs",
+      title: "Outlined Fields & Search Bar",
+      subtitle: "M3OutlinedTextField (errorText, IME) · M3SearchBar",
       category: .inputs,
-      badge: "Saved",
-      iconPath: PhosphorIcons.slidersHorizontal,
-      isActive: true,
-      isSaved: true
+      components: ["M3OutlinedTextField", "M3SearchBar"],
+      badge: "IME Safe",
+      iconPath: PhosphorIcons.search
+    ),
+
+    // Category 4: Progress & Badges (5 components)
+    CatalogEntry(
+      id: "progress-badges",
+      title: "Progress, Badges & Typography",
+      subtitle: "M3CircularProgressIndicator · M3LinearProgressIndicator · M3Badge · M3VectorIcon · M3Text",
+      category: .progress,
+      components: [
+        "M3CircularProgressIndicator",
+        "M3LinearProgressIndicator",
+        "M3Badge",
+        "M3VectorIcon",
+        "M3Text",
+      ],
+      badge: "5 Parts",
+      iconPath: PhosphorIcons.sync
+    ),
+
+    // Category 5: Layout & Grids (15 components)
+    CatalogEntry(
+      id: "cards-lists-surfaces",
+      title: "Cards, Lists & Primitives",
+      subtitle: "M3Card · M3ListItem · M3Column · M3Row · M3Box · M3Spacer · M3HorizontalDivider",
+      category: .layout,
+      components: [
+        "M3Card",
+        "M3ListItem",
+        "M3Column",
+        "M3Row",
+        "M3Box",
+        "M3Spacer",
+        "M3HorizontalDivider",
+      ],
+      badge: "7 Layout",
+      iconPath: PhosphorIcons.grid
     ),
     CatalogEntry(
-      id: "outlined-fields",
-      title: "Outlined Text Fields",
-      subtitle: "IME-safe controlled text editing with validation",
-      category: .inputs,
-      badge: "Live",
-      iconPath: PhosphorIcons.tag,
-      isActive: false,
-      isSaved: true
+      id: "scroll-gestures-chrome",
+      title: "Scaffold, Bars & Gestures",
+      subtitle: "M3Scaffold · M3TopAppBar · M3NavigationBar · M3LazyColumn · M3LazyVerticalGrid · M3PullToRefreshBox · M3SwipeToDismissBox",
+      category: .layout,
+      components: [
+        "M3Scaffold",
+        "M3TopAppBar",
+        "M3NavigationBar",
+        "M3NavigationBarItem",
+        "M3LazyColumn",
+        "M3LazyVerticalGrid",
+        "M3PullToRefreshBox",
+        "M3SwipeToDismissBox",
+      ],
+      badge: "8 Chrome",
+      iconPath: PhosphorIcons.arrowUpRight
     ),
+
+    // Category 6: Overlays & Feedback (4 components)
     CatalogEntry(
-      id: "modal-sheets",
-      title: "Modal Bottom Sheets",
-      subtitle: "Native drag handle, scrim, and sheet gestures",
+      id: "sheets-dialogs-theme",
+      title: "Sheets, Dialogs & Theme",
+      subtitle: "M3ModalBottomSheet · M3AlertDialog · M3ActionSheet · M3Theme",
       category: .overlays,
-      badge: "Sheet",
-      iconPath: PhosphorIcons.sparkle,
-      isActive: true,
-      isSaved: true
-    ),
-    CatalogEntry(
-      id: "dialogs-actions",
-      title: "Dialogs & Action Sheets",
-      subtitle: "Destructive confirmations and quick menus",
-      category: .overlays,
-      badge: "Native",
-      iconPath: PhosphorIcons.info,
-      isActive: false,
-      isSaved: false
+      components: ["M3ModalBottomSheet", "M3AlertDialog", "M3ActionSheet", "M3Theme"],
+      badge: "4 Modals",
+      iconPath: PhosphorIcons.info
     ),
   ]
 
@@ -176,29 +461,232 @@ public final class SwiftComposeGalleryState {
     preset.palette(dark: isDark)
   }
 
-  public var filteredCatalog: [CatalogEntry] {
+  public var activeDetailEntry: CatalogEntry? {
+    guard let id = activeDetailEntryID else { return nil }
+    return catalogEntries.first { $0.id == id }
+  }
+
+  public var totalCatalogComponents: Int {
+    catalogEntries.reduce(0) { $0 + $1.components.count }
+  }
+
+  public var filteredCatalogEntries: [CatalogEntry] {
     let trimmed = Self.trimWhitespace(searchQuery).lowercased()
-    return catalog.filter { entry in
-      switch exploreSegment {
-      case .all:
-        break
-      case .active:
-        if !entry.isActive { return false }
-      case .saved:
-        if !entry.isSaved { return false }
-      }
-      if !selectedCategories.isEmpty && !selectedCategories.contains(entry.category) {
+    return catalogEntries.filter { entry in
+      if let cat = selectedCategoryFilter, entry.category != cat {
         return false
       }
       if !trimmed.isEmpty {
-        let hay = "\(entry.title) \(entry.subtitle) \(entry.category.rawValue)".lowercased()
-        if !Self.containsSubstring(hay, trimmed) { return false }
+        let joinedComponents = entry.components.joined(separator: " ")
+        let haystack = "\(entry.title) \(entry.subtitle) \(entry.category.title) \(joinedComponents)".lowercased()
+        return Self.containsSubstring(haystack, trimmed)
       }
       return true
     }
   }
 
-  private static func trimWhitespace(_ s: String) -> String {
+  // MARK: - Snackbar & Modal Helpers
+
+  public func showSnackbar(
+    _ message: String,
+    actionLabel: String? = nil,
+    onAction: (() -> Void)? = nil
+  ) {
+    snackbarMessage = message
+    snackbarActionLabel = actionLabel
+    lastSnackbarUndo = onAction
+    snackbarRevision += 1
+  }
+
+  public func triggerSnackbarAction() {
+    let callback = lastSnackbarUndo
+    lastSnackbarUndo = nil
+    callback?()
+  }
+
+  public func openModalSheet(
+    title: String = "Material 3 Inspector Sheet",
+    subtitle: String = "Native Jetpack Compose ModalBottomSheet",
+    badge: String? = nil
+  ) {
+    sheetTitle = title
+    sheetSubtitle = subtitle
+    sheetBadge = badge ?? "\(preset.title) · \(isDark ? "Dark" : "Light")"
+    sheetToken += 1
+    isSheetPresented = true
+  }
+
+  public func openAlertDialog() {
+    dialogToken += 1
+    isDialogPresented = true
+  }
+
+  public func openActionSheet() {
+    actionSheetToken += 1
+    isActionSheetPresented = true
+  }
+
+  // MARK: - Flows Helpers
+
+  public var activeProject: GalleryProject? {
+    guard let id = selectedProjectID else { return nil }
+    return projects.first { $0.id == id }
+  }
+
+  public var activeRelease: ProjectRelease? {
+    guard let project = activeProject, let releaseID = selectedReleaseID else { return nil }
+    return project.releases.first { $0.id == releaseID }
+  }
+
+  public func toggleSubtask(projectID: String, releaseID: String, subtaskID: String) {
+    guard let pIdx = projects.firstIndex(where: { $0.id == projectID }),
+      let rIdx = projects[pIdx].releases.firstIndex(where: { $0.id == releaseID }),
+      let sIdx = projects[pIdx].releases[rIdx].subtasks.firstIndex(where: { $0.id == subtaskID })
+    else { return }
+    projects[pIdx].releases[rIdx].subtasks[sIdx].done.toggle()
+    let task = projects[pIdx].releases[rIdx].subtasks[sIdx]
+    showSnackbar(task.done ? "Completed \"\(task.title)\"" : "Reopened \"\(task.title)\"")
+  }
+
+  public var formProjectNameError: String? {
+    guard formShowValidation else { return nil }
+    let trimmed = Self.trimWhitespace(formProjectName)
+    if trimmed.count < 3 {
+      return "Project name must be at least 3 characters"
+    }
+    return nil
+  }
+
+  public var formOwnerEmailError: String? {
+    guard formShowValidation else { return nil }
+    let trimmed = Self.trimWhitespace(formOwnerEmail)
+    if trimmed.isEmpty {
+      return "Owner email is required"
+    }
+    if !Self.containsSubstring(trimmed, "@") || !Self.containsSubstring(trimmed, ".") {
+      return "Enter a valid team email (name@domain.com)"
+    }
+    return nil
+  }
+
+  public var formReleaseNotesError: String? {
+    guard formShowValidation else { return nil }
+    let trimmed = Self.trimWhitespace(formReleaseNotes)
+    if trimmed.count < 10 {
+      return "Add at least 10 characters of release notes"
+    }
+    return nil
+  }
+
+  public var formErrorCount: Int {
+    var count = 0
+    if formProjectNameError != nil { count += 1 }
+    if formOwnerEmailError != nil { count += 1 }
+    if formReleaseNotesError != nil { count += 1 }
+    if formShowValidation && !formComplianceSigned { count += 1 }
+    return count
+  }
+
+  public static let priorityOptions: [String] = ["Low", "Standard", "High", "Critical"]
+
+  public func validateAndScheduleRelease() {
+    formShowValidation = true
+    if formErrorCount > 0 {
+      showSnackbar("Fix \(formErrorCount) validation issue\(formErrorCount == 1 ? "" : "s") before scheduling")
+      return
+    }
+    formScheduleCount += 1
+    let priority = Self.priorityOptions[formPriorityIndex]
+    let dateLabel = Self.formatEpochDate(formDateEpochSeconds)
+    showSnackbar(
+      "Scheduled \(formProjectName) (\(priority)) for \(dateLabel)",
+      actionLabel: "Undo"
+    ) { [weak self] in
+      guard let self else { return }
+      self.formScheduleCount = max(0, self.formScheduleCount - 1)
+    }
+  }
+
+  public func fillValidFormDemo() {
+    formProjectName = "CrossSwift 2.4 GA"
+    formOwnerEmail = "release@crossswift.dev"
+    formReleaseNotes = "Verified 37 Material 3 components with collapsing TopAppBar and swipe actions"
+    formPriorityIndex = 2
+    formComplianceSigned = true
+    formShowValidation = true
+    showSnackbar("Filled valid release fields — ready to schedule")
+  }
+
+  public func triggerFormErrorsDemo() {
+    formProjectName = "M3"
+    formOwnerEmail = "release-eng"
+    formReleaseNotes = "WIP"
+    formComplianceSigned = false
+    formShowValidation = true
+    showSnackbar("Showing inline Material 3 validation errors")
+  }
+
+  // Queue Actions
+  public var visibleQueueItems: [QueueItem] {
+    queueItems.filter { !$0.archived }
+  }
+
+  public func refreshQueue() {
+    queueRefreshCount += 1
+    queueIsRefreshing = false
+    queueViewState = .loaded
+    if visibleQueueItems.isEmpty {
+      queueItems = Self.initialQueueItems()
+    }
+    showSnackbar("Queue synced (#\(queueRefreshCount)) · \(visibleQueueItems.count) active")
+  }
+
+  public func completeQueueItem(id: String) {
+    guard let idx = queueItems.firstIndex(where: { $0.id == id }) else { return }
+    let previous = queueItems[idx].completed
+    queueItems[idx].completed.toggle()
+    let itemTitle = queueItems[idx].title
+    let nowDone = queueItems[idx].completed
+    showSnackbar(
+      nowDone ? "Completed \"\(itemTitle)\"" : "Reopened \"\(itemTitle)\"",
+      actionLabel: "Undo"
+    ) { [weak self] in
+      guard let self, let i = self.queueItems.firstIndex(where: { $0.id == id }) else { return }
+      self.queueItems[i].completed = previous
+    }
+  }
+
+  public func archiveQueueItem(id: String) {
+    guard let idx = queueItems.firstIndex(where: { $0.id == id }) else { return }
+    queueItems[idx].archived = true
+    let itemTitle = queueItems[idx].title
+    if visibleQueueItems.isEmpty {
+      queueViewState = .empty
+    }
+    showSnackbar("Archived \"\(itemTitle)\"", actionLabel: "Undo") { [weak self] in
+      guard let self, let i = self.queueItems.firstIndex(where: { $0.id == id }) else { return }
+      self.queueItems[i].archived = false
+      self.queueViewState = .loaded
+    }
+  }
+
+  public func restoreQueueItems() {
+    queueItems = Self.initialQueueItems()
+    queueViewState = .loaded
+    showSnackbar("Restored \(queueItems.count) queue items")
+  }
+
+  public func toggleAdaptiveCard(_ id: String) {
+    if expandedAdaptiveIDs.contains(id) {
+      expandedAdaptiveIDs.remove(id)
+    } else {
+      expandedAdaptiveIDs.insert(id)
+    }
+  }
+
+  // MARK: - Pure Swift Utilities (Zero Foundation)
+
+  public static func trimWhitespace(_ s: String) -> String {
     var start = s.startIndex
     var end = s.endIndex
     while start < end && s[start].isWhitespace {
@@ -215,7 +703,7 @@ public final class SwiftComposeGalleryState {
     return String(s[start..<end])
   }
 
-  private static func containsSubstring(_ haystack: String, _ needle: String) -> Bool {
+  public static func containsSubstring(_ haystack: String, _ needle: String) -> Bool {
     if needle.isEmpty { return true }
     let hayChars = Array(haystack)
     let needleChars = Array(needle)
@@ -234,59 +722,201 @@ public final class SwiftComposeGalleryState {
     return false
   }
 
-  public func recordAction(delta: Int, label: String) {
-    actionCount = max(0, actionCount + delta)
-    lastActionLabel = label
+  /// Pure-Swift UTC civil calendar formatter (`YYYY-MM-DD`) using Howard Hinnant's algorithm.
+  public static func formatEpochDate(_ epochSeconds: Double) -> String {
+    let daysSinceEpoch = Int64(epochSeconds / 86400.0)
+    let z = daysSinceEpoch + 719468
+    let era = (z >= 0 ? z : z - 146096) / 146097
+    let doe = z - era * 146097
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365
+    let y = yoe + era * 400
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100)
+    let mp = (5 * doy + 2) / 153
+    let d = doy - (153 * mp + 2) / 5 + 1
+    let m = mp + (mp < 10 ? 3 : -9)
+    let year = y + (m <= 2 ? 1 : 0)
+    let monthStr = m < 10 ? "0\(m)" : "\(m)"
+    let dayStr = d < 10 ? "0\(d)" : "\(d)"
+    return "\(year)-\(monthStr)-\(dayStr)"
   }
 
-  public func resetControls() {
-    actionCount = 0
-    lastActionLabel = "Controls reset"
-    notificationsEnabled = true
-    autoSyncEnabled = false
-    metricsEnabled = true
-    deliveryCadence = .instant
-    intensity = 0.50
-    workspaceName = "Pixel Studio"
+  // MARK: - Seed Data
+
+  private static func initialProjects() -> [GalleryProject] {
+    [
+      GalleryProject(
+        id: "proj-compose",
+        name: "SwiftCompose Runtime",
+        lead: "Android UI Team",
+        badge: "v1.4.0",
+        releases: [
+          ProjectRelease(
+            id: "rel-24",
+            version: "2.4 Beta",
+            channel: "Canary",
+            summary: "Collapsing LargeTopAppBar, PullToRefreshBox & SwipeToDismissBox",
+            subtasks: [
+              ReleaseSubtask(id: "st-1", title: "Verify schemaHash handshake on Pixel 10", owner: "Maya", done: true),
+              ReleaseSubtask(id: "st-2", title: "Audit Dark & Light 29-role tonal contrast", owner: "Devon", done: true),
+              ReleaseSubtask(id: "st-3", title: "Sign release APK with zero warnings", owner: "Kenji", done: false),
+            ]
+          ),
+          ProjectRelease(
+            id: "rel-25",
+            version: "2.5 GA",
+            channel: "Stable",
+            summary: "Adaptive GridCells layout & IME-safe form validation",
+            subtasks: [
+              ReleaseSubtask(id: "st-4", title: "Benchmark LazyVerticalGrid reflow", owner: "Priya", done: true),
+              ReleaseSubtask(id: "st-5", title: "Publish SwiftCompose API reference", owner: "Alex", done: false),
+            ]
+          ),
+        ]
+      ),
+      GalleryProject(
+        id: "proj-tokens",
+        name: "Material 3 Tonal Presets",
+        lead: "Design Systems",
+        badge: "4 Themes",
+        releases: [
+          ProjectRelease(
+            id: "rel-t1",
+            version: "3.1 Palette",
+            channel: "Release",
+            summary: "Indigo, Sage, Terracotta & Slate 29-role color tokens",
+            subtasks: [
+              ReleaseSubtask(id: "st-6", title: "Sync status & nav bar luminance", owner: "Lin", done: true),
+              ReleaseSubtask(id: "st-7", title: "Validate surfaceContainer elevation steps", owner: "Sam", done: true),
+            ]
+          ),
+        ]
+      ),
+      GalleryProject(
+        id: "proj-jni",
+        name: "Android JNI Delta Bridge",
+        lead: "Platform Core",
+        badge: "arm64",
+        releases: [
+          ProjectRelease(
+            id: "rel-j1",
+            version: "1.9 Delta",
+            channel: "Stable",
+            summary: "Zero-copy batch diffing and controlled IME text sync",
+            subtasks: [
+              ReleaseSubtask(id: "st-8", title: "Static Swift stdlib link & strip", owner: "Omar", done: true),
+              ReleaseSubtask(id: "st-9", title: "Stress-test rapid event dispatch", owner: "Tessa", done: false),
+            ]
+          ),
+        ]
+      ),
+    ]
   }
 
-  public func toggleCategory(_ category: ExploreCategory) {
-    if selectedCategories.contains(category) {
-      selectedCategories.remove(category)
-    } else {
-      selectedCategories.insert(category)
-    }
+  private static func initialQueueItems() -> [QueueItem] {
+    [
+      QueueItem(
+        id: "q-1",
+        title: "Verify Material 3 LargeTopAppBar scroll",
+        detail: "Nested scroll connection collapses title smoothly",
+        tag: "Chrome",
+        completed: false,
+        archived: false
+      ),
+      QueueItem(
+        id: "q-2",
+        title: "Inspect SwipeToDismissBox gestures",
+        detail: "Swipe right to Complete, swipe left to Archive",
+        tag: "Gesture",
+        completed: false,
+        archived: false
+      ),
+      QueueItem(
+        id: "q-3",
+        title: "Validate OutlinedTextField IME submit",
+        detail: "Inline errorText & supportingText with KeyboardActions",
+        tag: "Forms",
+        completed: true,
+        archived: false
+      ),
+      QueueItem(
+        id: "q-4",
+        title: "Check Dark Sage ModalBottomSheet scrim",
+        detail: "Surface container high contrast & drag handle spacing",
+        tag: "Overlay",
+        completed: false,
+        archived: false
+      ),
+    ]
   }
 
-  public func openSheet(for entry: CatalogEntry? = nil) {
-    selectedEntry = entry
-    sheetToken += 1
-    isSheetPresented = true
-  }
-
-  public func openDialog() {
-    dialogToken += 1
-    isDialogPresented = true
-  }
-
-  public func openActionSheet() {
-    actionSheetToken += 1
-    isActionSheetPresented = true
-  }
-
-  public func showSnackbar(_ message: String) {
-    snackbarMessage = message
-  }
-
-  public func resetExploreFilters() {
-    searchQuery = ""
-    exploreSegment = .all
-    selectedCategories = []
-    snackbarMessage = "Explore filters cleared"
+  private static func initialAdaptiveCards() -> [AdaptiveCardItem] {
+    [
+      AdaptiveCardItem(
+        id: "adaptive-grid",
+        title: "Adaptive Grid",
+        metric: "160dp min",
+        tag: "GridCells",
+        iconPath: PhosphorIcons.grid,
+        summary: "Auto-reflows portrait 2-col to wide 3–4 columns.",
+        expandedNote: "Uses adaptive column sizing with instant density switching across widths.",
+        progress: 0.92
+      ),
+      AdaptiveCardItem(
+        id: "spring-motion",
+        title: "Card Motion",
+        metric: "Spring",
+        tag: "Animate",
+        iconPath: PhosphorIcons.sparkle,
+        summary: "Tap any card to expand with animateContentSize.",
+        expandedNote: "Uses Compose spring(stiffness = StiffnessMediumLow) directly on M3Card without manual height math.",
+        progress: 0.84
+      ),
+      AdaptiveCardItem(
+        id: "progress-tween",
+        title: "Progress Lerp",
+        metric: "Smooth",
+        tag: "State",
+        iconPath: PhosphorIcons.sync,
+        summary: "Determinate bars animate via animateFloatAsState.",
+        expandedNote: "Both M3LinearProgressIndicator and M3CircularProgressIndicator smoothly interpolate target values.",
+        progress: 0.76
+      ),
+      AdaptiveCardItem(
+        id: "tonal-elevation",
+        title: "Tonal Surfaces",
+        metric: "29 Roles",
+        tag: "M3 Color",
+        iconPath: PhosphorIcons.palette,
+        summary: "Surface containers step cleanly in Light & Dark.",
+        expandedNote: "Switch presets in Theme Studio to watch every adaptive tile re-tint instantaneously.",
+        progress: 1.0
+      ),
+      AdaptiveCardItem(
+        id: "gesture-ready",
+        title: "Native Gestures",
+        metric: "Swipe + Pull",
+        tag: "1.4.0",
+        iconPath: PhosphorIcons.arrowUpRight,
+        summary: "PullToRefreshBox & SwipeToDismissBox built-in.",
+        expandedNote: "Zero hand-rolled gesture math — delegates straight to Material 3 1.4.0 composables.",
+        progress: 0.88
+      ),
+      AdaptiveCardItem(
+        id: "ime-forms",
+        title: "IME & Validation",
+        metric: "Controlled",
+        tag: "Inputs",
+        iconPath: PhosphorIcons.checkCircle,
+        summary: "Preserves selection & composing spans across diffs.",
+        expandedNote: "errorText, supportingText, and KeyboardActions wire straight to Swift handlers.",
+        progress: 0.95
+      ),
+    ]
   }
 }
 
-/// Pure-Swift Material 3 Gallery authored exclusively with `SwiftCompose`.
+// MARK: - Root Scaffold & Shared Chrome
+
 public struct SwiftComposeGalleryRoot: ComposeElement {
   public let state: SwiftComposeGalleryState
 
@@ -298,42 +928,107 @@ public struct SwiftComposeGalleryRoot: ComposeElement {
     body.emit(into: builder)
   }
 
+  private var isPushedSubscreen: Bool {
+    if state.selectedTab == .catalog && state.activeDetailEntry != nil {
+      return true
+    }
+    if state.selectedTab == .flows && state.flowsSubpage == .projects && state.selectedProjectID != nil {
+      return true
+    }
+    return false
+  }
+
+  private var currentTopBarTitle: String {
+    if state.selectedTab == .catalog, let entry = state.activeDetailEntry {
+      return entry.title
+    }
+    if state.selectedTab == .flows && state.flowsSubpage == .projects {
+      if let release = state.activeRelease {
+        return "\(release.version) Subtasks"
+      }
+      if let project = state.activeProject {
+        return project.name
+      }
+    }
+    return state.selectedTab.topBarTitle
+  }
+
+  private func handleBackNavigation() {
+    if state.selectedTab == .catalog && state.activeDetailEntryID != nil {
+      state.activeDetailEntryID = nil
+      return
+    }
+    if state.selectedTab == .flows && state.flowsSubpage == .projects {
+      if state.selectedReleaseID != nil {
+        state.selectedReleaseID = nil
+        return
+      }
+      if state.selectedProjectID != nil {
+        state.selectedProjectID = nil
+        return
+      }
+    }
+  }
+
   @ComposeBuilder
   private var body: any ComposeElement {
     let palette = state.activePalette
+    let pushed = isPushedSubscreen
+    let barStyle: M3TopAppBarStyle =
+      (!pushed && state.selectedTab == .catalog) ? .large : .small
+
     palette.wrap(modifier: .empty.fillMaxSize()) {
-      M3Scaffold(
-        modifier: .empty.fillMaxSize(),
-        topBar: {
-          if state.selectedTab == .explore {
-            M3Box(
-              modifier: .empty
-                .fillMaxWidth()
-                .padding(horizontal: 16, vertical: 4)
-            ) {
-              M3SearchBar(
-                query: state.searchQuery,
-                placeholder: "Search Material 3 catalog...",
-                onQueryChange: { state.searchQuery = $0 },
-                modifier: .empty.fillMaxWidth(),
-                onSearch: { submitted in
-                  state.showSnackbar("Searched for \"\(submitted)\"")
-                }
-              )
-            }
-          } else {
+      M3Box(modifier: .empty.fillMaxSize()) {
+        M3Scaffold(
+          snackbarMessage: state.snackbarMessage,
+          snackbarActionLabel: state.snackbarActionLabel,
+          snackbarRevision: state.snackbarRevision,
+          onSnackbarAction: {
+            state.triggerSnackbarAction()
+          },
+          onSnackbarDismiss: {
+            state.lastSnackbarUndo = nil
+          },
+          modifier: .empty.fillMaxSize(),
+          topBar: {
             M3TopAppBar(
+              style: barStyle,
+              showBack: pushed,
+              onBack: pushed ? { handleBackNavigation() } : nil,
               title: {
                 M3Text(
-                  state.selectedTab.topBarTitle,
-                  fontSize: 20,
-                  fontWeight: .semiBold
+                  currentTopBarTitle,
+                  fontSize: barStyle == .large ? 26 : 20,
+                  fontWeight: .semiBold,
+                  maxLines: 1
                 )
               },
               actions: {
                 M3IconButton(
                   variant: .standard,
-                  onClick: { state.isDark.toggle() }
+                  onClick: {
+                    state.openModalSheet(
+                      title: "Material 3 Quick Sheet",
+                      subtitle: "Native ModalBottomSheet over \(state.selectedTab.title)",
+                      badge: "\(state.preset.title) · \(state.isDark ? "Dark" : "Light")"
+                    )
+                  }
+                ) {
+                  M3VectorIcon(
+                    svgPath: PhosphorIcons.info,
+                    size: 22,
+                    fillCurrentContent: true,
+                    contentDescription: "Open Sheet"
+                  )
+                }
+                M3IconButton(
+                  variant: .standard,
+                  onClick: {
+                    state.isDark.toggle()
+                    state.showSnackbar(
+                      "\(state.preset.title) · \(state.isDark ? "Dark" : "Light") Mode"
+                    )
+                  }
                 ) {
                   M3VectorIcon(
                     svgPath: state.isDark ? PhosphorIcons.sun : PhosphorIcons.moon,
@@ -344,920 +1039,249 @@ public struct SwiftComposeGalleryRoot: ComposeElement {
                 }
               }
             )
-          }
-        },
-        bottomBar: {
-          M3NavigationBar {
-            M3NavigationBarItem(
-              selected: state.selectedTab == .controls,
-              onClick: { state.selectedTab = .controls },
-              icon: {
-                M3VectorIcon(
-                  svgPath: PhosphorIcons.slidersHorizontal,
-                  size: 24,
-                  fillCurrentContent: true,
-                  contentDescription: "Controls"
-                )
-              },
-              label: { M3Text("Controls", fontSize: 12) }
-            )
-            M3NavigationBarItem(
-              selected: state.selectedTab == .explore,
-              onClick: { state.selectedTab = .explore },
-              icon: {
-                M3VectorIcon(
-                  svgPath: PhosphorIcons.grid,
-                  size: 24,
-                  fillCurrentContent: true,
-                  contentDescription: "Explore"
-                )
-              },
-              label: { M3Text("Explore", fontSize: 12) }
-            )
-            M3NavigationBarItem(
-              selected: state.selectedTab == .theme,
-              onClick: { state.selectedTab = .theme },
-              icon: {
-                M3VectorIcon(
-                  svgPath: PhosphorIcons.palette,
-                  size: 24,
-                  fillCurrentContent: true,
-                  contentDescription: "Theme"
-                )
-              },
-              label: { M3Text("Theme", fontSize: 12) }
-            )
-          }
-        },
-        content: {
-          switch state.selectedTab {
-          case .controls:
-            controlsTab(palette: palette)
-          case .explore:
-            exploreTab(palette: palette)
-          case .theme:
-            themeTab(palette: palette)
-          }
-        }
-      )
-    }
-  }
-
-  // MARK: - Tab 1: Controls
-
-  @ComposeBuilder
-  private func controlsTab(palette: MaterialColorPalette) -> any ComposeElement {
-    let pct = Int((state.intensity * 100.0).rounded())
-    M3Box(modifier: .empty.fillMaxSize()) {
-      M3LazyColumn(
-        verticalSpacing: 16,
-        modifier: .empty.fillMaxSize().padding(horizontal: 16, vertical: 12)
-      ) {
-        // Elevated/Tonal Hero Status Card with Phosphor vector icon + M3Badge counter
-        M3Card(
-          variant: .elevated,
-          modifier: .empty.fillMaxWidth()
-        ) {
-          M3Column(
-            verticalSpacing: 14,
-            modifier: .empty
-              .fillMaxWidth()
-              .background(palette.primaryContainer)
-              .padding(18)
-          ) {
-            M3Row(
-              horizontalSpacing: 14,
-              verticalAlignment: .centerVertically,
-              modifier: .empty.fillMaxWidth()
-            ) {
-              M3Badge(
-                text: "\(state.actionCount)",
-                containerColor: palette.primary,
-                contentColor: palette.onPrimary
-              ) {
-                M3Box(
-                  contentAlignment: .center,
-                  modifier: .empty
-                    .clipRounded(14)
-                    .background(palette.surfaceContainerLowest)
-                    .padding(10)
-                ) {
-                  M3VectorIcon(
-                    svgPath: PhosphorIcons.sparkle,
-                    size: 24,
-                    fillColor: palette.primary,
-                    fillCurrentContent: false,
-                    contentDescription: "Status"
-                  )
-                }
-              }
-
-              M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                M3Text(
-                  state.workspaceName.isEmpty ? "Material 3 Surface" : state.workspaceName,
-                  fontSize: 18,
-                  fontWeight: .semiBold,
-                  color: palette.onPrimaryContainer
-                )
-                M3Text(
-                  "\(state.preset.title) · \(state.isDark ? "Dark" : "Light") · \(state.lastActionLabel)",
-                  fontSize: 13,
-                  color: palette.onPrimaryContainer
-                )
-              }
-            }
-
-            M3Row(
-              horizontalSpacing: 8,
-              verticalAlignment: .centerVertically,
-              modifier: .empty
-                .fillMaxWidth()
-                .clipRounded(12)
-                .background(palette.surfaceContainerLow)
-                .padding(horizontal: 12, vertical: 8)
-            ) {
-              M3VectorIcon(
-                svgPath: PhosphorIcons.checkCircle,
-                size: 16,
-                fillColor: palette.primary,
-                fillCurrentContent: false,
-                contentDescription: "Live Status"
-              )
-              M3Text(
-                "Alerts \(state.notificationsEnabled ? "On" : "Off")  ·  Sync \(state.autoSyncEnabled ? "On" : "Off")  ·  \(state.deliveryCadence.label)  ·  \(pct)%",
-                fontSize: 12,
-                fontWeight: .medium,
-                color: palette.onSurfaceVariant
-              )
-            }
-          }
-        }
-        .key("controls-hero")
-
-        // Curated Material 3 Buttons
-        M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-          sectionHeader("Buttons", palette: palette)
-          M3Card(variant: .outlined, modifier: .empty.fillMaxWidth()) {
-            M3Column(verticalSpacing: 10, modifier: .empty.fillMaxWidth().padding(16)) {
-              M3Row(
-                horizontalSpacing: 10,
-                verticalAlignment: .centerVertically,
-                modifier: .empty.fillMaxWidth()
-              ) {
-                M3Button("Filled +1", variant: .filled, modifier: .empty.weight(1.0)) {
-                  state.recordAction(delta: 1, label: "Filled +1")
-                }
-                M3Button("Tonal +2", variant: .tonal, modifier: .empty.weight(1.0)) {
-                  state.recordAction(delta: 2, label: "Tonal +2")
-                }
-              }
-
-              M3Row(
-                horizontalSpacing: 10,
-                verticalAlignment: .centerVertically,
-                modifier: .empty.fillMaxWidth()
-              ) {
-                M3Button("Outlined +5", variant: .outlined, modifier: .empty.weight(1.0)) {
-                  state.recordAction(delta: 5, label: "Outlined +5")
-                }
-                M3Button("Text -1", variant: .text, modifier: .empty.weight(1.0)) {
-                  state.recordAction(delta: -1, label: "Text -1")
-                }
-              }
-
-              M3Button(
-                variant: .outlined,
-                onClick: { state.resetControls() },
-                modifier: .empty.fillMaxWidth()
-              ) {
-                M3Row(
-                  horizontalSpacing: 8,
-                  verticalAlignment: .centerVertically
-                ) {
-                  M3VectorIcon(
-                    svgPath: PhosphorIcons.trash,
-                    size: 18,
-                    fillColor: palette.error,
-                    fillCurrentContent: false,
-                    contentDescription: "Reset"
-                  )
-                  M3Text(
-                    "Destructive Reset",
-                    fontWeight: .medium,
-                    color: palette.error
-                  )
-                }
-              }
-            }
-          }
-        }
-        .key("controls-buttons")
-
-        // Selection Controls: M3Switch, M3Checkbox, M3RadioButton
-        M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-          sectionHeader("Selection Controls", palette: palette)
-          M3Card(variant: .filled, modifier: .empty.fillMaxWidth()) {
-            M3Column(verticalSpacing: 0, modifier: .empty.fillMaxWidth().padding(vertical: 6)) {
-              M3Row(
-                horizontalSpacing: 12,
-                verticalAlignment: .centerVertically,
-                modifier: .empty.fillMaxWidth().padding(horizontal: 16, vertical: 10)
-              ) {
-                M3VectorIcon(
-                  svgPath: PhosphorIcons.bell,
-                  size: 22,
-                  fillColor: palette.primary,
-                  fillCurrentContent: false,
-                  contentDescription: "Notifications"
-                )
-                M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                  M3Text("Notifications", fontSize: 15, fontWeight: .medium)
-                  M3Text(
-                    state.notificationsEnabled ? "Push alerts active" : "Alerts muted",
-                    fontSize: 12,
-                    color: palette.onSurfaceVariant
-                  )
-                }
-                M3Switch(checked: state.notificationsEnabled) { checked in
-                  state.notificationsEnabled = checked
-                  state.lastActionLabel = checked ? "Alerts enabled" : "Alerts muted"
-                }
-              }
-
-              M3HorizontalDivider(color: palette.outlineVariant)
-
-              M3Row(
-                horizontalSpacing: 12,
-                verticalAlignment: .centerVertically,
-                modifier: .empty.fillMaxWidth().padding(horizontal: 16, vertical: 10)
-              ) {
-                M3VectorIcon(
-                  svgPath: PhosphorIcons.sync,
-                  size: 22,
-                  fillColor: palette.primary,
-                  fillCurrentContent: false,
-                  contentDescription: "Auto-Sync"
-                )
-                M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                  M3Text("Auto-Sync", fontSize: 15, fontWeight: .medium)
-                  M3Text(
-                    state.autoSyncEnabled ? "Background sync enabled" : "Manual sync only",
-                    fontSize: 12,
-                    color: palette.onSurfaceVariant
-                  )
-                }
-                M3Switch(checked: state.autoSyncEnabled) { checked in
-                  state.autoSyncEnabled = checked
-                  state.lastActionLabel = checked ? "Auto-Sync on" : "Auto-Sync off"
-                }
-              }
-
-              M3HorizontalDivider(color: palette.outlineVariant)
-
-              M3Row(
-                horizontalSpacing: 8,
-                verticalAlignment: .centerVertically,
-                modifier: .empty
-                  .fillMaxWidth()
-                  .clickable {
-                    state.metricsEnabled.toggle()
-                    state.lastActionLabel = state.metricsEnabled ? "Metrics checked" : "Metrics unchecked"
-                  }
-                  .padding(horizontal: 10, vertical: 6)
-              ) {
-                M3Checkbox(checked: state.metricsEnabled) { checked in
-                  state.metricsEnabled = checked
-                  state.lastActionLabel = checked ? "Metrics checked" : "Metrics unchecked"
-                }
-                M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                  M3Text("Share Telemetry", fontSize: 15, fontWeight: .medium)
-                  M3Text(
-                    "Anonymous timing samples",
-                    fontSize: 12,
-                    color: palette.onSurfaceVariant
-                  )
-                }
-              }
-            }
-          }
-        }
-        .key("controls-switches")
-
-        // Radio Button Group
-        M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-          sectionHeader("Delivery Cadence", palette: palette)
-          M3Card(variant: .outlined, modifier: .empty.fillMaxWidth()) {
-            M3Column(verticalSpacing: 0, modifier: .empty.fillMaxWidth().padding(vertical: 4)) {
-              for (idx, cadence) in DeliveryCadence.allCases.enumerated() {
-                if idx > 0 {
-                  M3HorizontalDivider(color: palette.outlineVariant)
-                }
-                M3Row(
-                  horizontalSpacing: 8,
-                  verticalAlignment: .centerVertically,
-                  modifier: .empty
-                    .fillMaxWidth()
-                    .clickable {
-                      state.deliveryCadence = cadence
-                      state.lastActionLabel = "Cadence: \(cadence.label)"
+          },
+          bottomBar: {
+            M3NavigationBar {
+              for tab in GalleryTab.allCases {
+                M3NavigationBarItem(
+                  selected: state.selectedTab == tab,
+                  onClick: {
+                    if state.selectedTab == tab {
+                      // Re-tapping active tab pops to its root
+                      if tab == .catalog {
+                        state.activeDetailEntryID = nil
+                      } else if tab == .flows {
+                        state.selectedReleaseID = nil
+                        state.selectedProjectID = nil
+                      }
+                    } else {
+                      state.selectedTab = tab
                     }
-                    .padding(horizontal: 10, vertical: 6)
-                ) {
-                  M3RadioButton(selected: state.deliveryCadence == cadence) {
-                    state.deliveryCadence = cadence
-                    state.lastActionLabel = "Cadence: \(cadence.label)"
-                  }
-                  M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                    M3Text(cadence.label, fontSize: 15, fontWeight: .medium)
-                    M3Text(cadence.caption, fontSize: 12, color: palette.onSurfaceVariant)
-                  }
-                }
-              }
-            }
-          }
-        }
-        .key("controls-radio")
-
-        // Slider & Progress Indicators
-        M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-          sectionHeader("Range & Progress", palette: palette)
-          M3Card(variant: .filled, modifier: .empty.fillMaxWidth()) {
-            M3Column(verticalSpacing: 12, modifier: .empty.fillMaxWidth().padding(16)) {
-              M3Row(
-                horizontalSpacing: 12,
-                verticalAlignment: .centerVertically,
-                modifier: .empty.fillMaxWidth()
-              ) {
-                M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                  M3Text("Render Quality", fontSize: 15, fontWeight: .medium)
-                  M3Text(
-                    "Progress synced live to slider value (\(pct)%)",
-                    fontSize: 12,
-                    color: palette.onSurfaceVariant
-                  )
-                }
-                M3CircularProgressIndicator(
-                  progress: state.intensity,
-                  strokeWidth: 3.5
+                  },
+                  icon: {
+                    M3VectorIcon(
+                      svgPath: tab.iconPath,
+                      size: 24,
+                      fillCurrentContent: true,
+                      contentDescription: tab.title
+                    )
+                  },
+                  label: { M3Text(tab.title, fontSize: 12) }
                 )
               }
-
-              M3Slider(
-                value: state.intensity,
-                min: 0.0,
-                max: 1.0,
-                modifier: .empty.fillMaxWidth()
-              ) { newValue in
-                state.intensity = newValue
-                state.lastActionLabel = "Quality \(Int((newValue * 100.0).rounded()))%"
-              }
-
-              M3LinearProgressIndicator(
-                progress: state.intensity,
-                modifier: .empty.fillMaxWidth()
-              )
             }
-          }
-        }
-        .key("controls-slider")
-
-        // Outlined TextField
-        M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-          sectionHeader("Text Input", palette: palette)
-          M3Card(variant: .outlined, modifier: .empty.fillMaxWidth()) {
-            M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth().padding(16)) {
-              M3OutlinedTextField(
-                value: state.workspaceName,
-                label: "Workspace Label",
-                placeholder: "Enter a workspace name",
-                supportingText: state.workspaceName.isEmpty
-                  ? "Workspace label is required"
-                  : "Shown live in the hero card above",
-                isError: state.workspaceName.isEmpty,
-                singleLine: true,
-                modifier: .empty.fillMaxWidth()
-              ) { newValue in
-                state.workspaceName = newValue
-              }
-            }
-          }
-        }
-        .key("controls-textfield")
-
-        // Clearance so FAB never obscures the bottom card when scrolled
-        M3Spacer(height: 80).key("controls-fab-spacer")
-      }
-
-      // Material 3 Floating Action Button overlay
-      M3Box(
-        contentAlignment: .bottomEnd,
-        modifier: .empty.fillMaxSize().padding(16)
-      ) {
-        M3Card(
-          variant: .elevated,
-          onClick: { state.recordAction(delta: 1, label: "FAB +1") }
-        ) {
-          M3Box(
-            contentAlignment: .center,
-            modifier: .empty
-              .background(palette.primaryContainer)
-              .padding(16)
-          ) {
-            M3VectorIcon(
-              svgPath: PhosphorIcons.plus,
-              size: 24,
-              fillColor: palette.onPrimaryContainer,
-              fillCurrentContent: false,
-              contentDescription: "Boost +1"
-            )
-          }
-        }
-      }
-    }
-  }
-
-  // MARK: - Tab 2: Explore
-
-  @ComposeBuilder
-  private func exploreTab(palette: MaterialColorPalette) -> any ComposeElement {
-    let entries = state.filteredCatalog
-    M3Box(modifier: .empty.fillMaxSize()) {
-      M3LazyColumn(
-        verticalSpacing: 14,
-        modifier: .empty.fillMaxSize().padding(horizontal: 16, vertical: 10)
-      ) {
-        // Single-choice Segmented Button Row (All / Active / Saved)
-        M3SingleChoiceSegmentedButtonRow(modifier: .empty.fillMaxWidth()) {
-          for segment in ExploreSegment.allCases {
-            M3SegmentedButton(
-              selected: state.exploreSegment == segment,
-              label: segment.label
-            ) {
-              state.exploreSegment = segment
-            }
-          }
-        }
-        .key("explore-segments")
-
-        // Interactive Filter Chip strip
-        M3Row(
-          horizontalSpacing: 8,
-          verticalAlignment: .centerVertically,
-          modifier: .empty.fillMaxWidth()
-        ) {
-          for category in ExploreCategory.allCases {
-            let isSelected = state.selectedCategories.contains(category)
-            M3FilterChip(
-              selected: isSelected,
-              label: category.rawValue,
-              onClick: { state.toggleCategory(category) },
-              leadingIcon: {
-                if isSelected {
-                  M3VectorIcon(
-                    svgPath: PhosphorIcons.check,
-                    size: 16,
-                    fillCurrentContent: true,
-                    contentDescription: "Selected"
-                  )
-                }
-              }
-            )
-          }
-        }
-        .key("explore-chips")
-
-        // Native Overlays Showcase Card
-        M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-          sectionHeader("Native Overlays", palette: palette)
-          M3Card(variant: .filled, modifier: .empty.fillMaxWidth()) {
-            M3Column(verticalSpacing: 10, modifier: .empty.fillMaxWidth().padding(16)) {
-              M3Text(
-                "Launch platform-native Material 3 modals and notifications directly from Swift state.",
-                fontSize: 13,
-                color: palette.onSurfaceVariant
-              )
-              M3Row(
-                horizontalSpacing: 10,
-                verticalAlignment: .centerVertically,
-                modifier: .empty.fillMaxWidth()
-              ) {
-                M3Button("Bottom Sheet", variant: .filled, modifier: .empty.weight(1.0)) {
-                  state.openSheet(for: entries.first)
-                }
-                M3Button("Alert Dialog", variant: .tonal, modifier: .empty.weight(1.0)) {
-                  state.openDialog()
-                }
-              }
-              M3Row(
-                horizontalSpacing: 10,
-                verticalAlignment: .centerVertically,
-                modifier: .empty.fillMaxWidth()
-              ) {
-                M3Button("Action Sheet", variant: .outlined, modifier: .empty.weight(1.0)) {
-                  state.openActionSheet()
-                }
-                M3Button("Show Snackbar", variant: .text, modifier: .empty.weight(1.0)) {
-                  state.showSnackbar("Showing \(entries.count) of \(state.catalog.count) catalog items")
-                }
-              }
-            }
-          }
-        }
-        .key("explore-overlays-card")
-
-        // Filtered Catalog List
-        sectionHeader("Components (\(entries.count))", palette: palette)
-          .key("explore-list-header")
-
-        if entries.isEmpty {
-          M3Card(variant: .outlined, modifier: .empty.fillMaxWidth()) {
-            M3Column(
-              verticalSpacing: 8,
-              horizontalAlignment: .centerHorizontally,
-              modifier: .empty.fillMaxWidth().padding(24)
-            ) {
-              M3Text("No matching components", fontSize: 16, fontWeight: .medium)
-              M3Text(
-                "Try clearing your search or filter chips.",
-                fontSize: 13,
-                color: palette.onSurfaceVariant
-              )
-              M3Button("Reset Filters", variant: .tonal) {
-                state.resetExploreFilters()
-              }
-            }
-          }
-          .key("explore-empty")
-        } else {
-          for entry in entries {
-            M3Card(
-              variant: .outlined,
-              onClick: { state.openSheet(for: entry) },
-              modifier: .empty.fillMaxWidth()
-            ) {
-              M3ListItem(
-                headlineContent: {
-                  M3Text(entry.title, fontSize: 15, fontWeight: .medium)
-                },
-                supportingContent: {
-                  M3Text(entry.subtitle, fontSize: 13, color: palette.onSurfaceVariant)
-                },
-                leadingContent: {
-                  M3VectorIcon(
-                    svgPath: entry.iconPath,
-                    size: 22,
-                    fillColor: palette.primary,
-                    fillCurrentContent: false,
-                    contentDescription: entry.title
-                  )
-                },
-                trailingContent: {
-                  M3Badge(
-                    text: entry.badge,
-                    containerColor: entry.isSaved ? palette.primaryContainer : palette.secondaryContainer,
-                    contentColor: entry.isSaved ? palette.onPrimaryContainer : palette.onSecondaryContainer
-                  )
-                }
-              )
-            }
-            .key("catalog-\(entry.id)")
-          }
-        }
-
-        M3Spacer(height: state.snackbarMessage == nil ? 20 : 80).key("explore-bottom-spacer")
-      }
-
-      // Material 3 Snackbar Banner
-      if let message = state.snackbarMessage {
-        M3Box(
-          contentAlignment: .bottomCenter,
-          modifier: .empty.fillMaxSize().padding(16)
-        ) {
-          M3Row(
-            horizontalSpacing: 12,
-            verticalAlignment: .centerVertically,
-            modifier: .empty
-              .fillMaxWidth()
-              .clipRounded(12)
-              .background(palette.inverseSurface)
-              .padding(horizontal: 16, vertical: 10)
-          ) {
-            M3Text(
-              message,
-              fontSize: 14,
-              color: palette.inverseOnSurface,
-              modifier: .empty.weight(1.0)
-            )
-            M3Text(
-              "Dismiss",
-              fontSize: 14,
-              fontWeight: .semiBold,
-              color: palette.inversePrimary,
-              modifier: .empty
-                .clipRounded(8)
-                .clickable { state.snackbarMessage = nil }
-                .padding(horizontal: 8, vertical: 6)
-            )
-          }
-        }
-      }
-
-      // Native ModalBottomSheet (mounted outside LazyColumn for stable presentation)
-      M3ModalBottomSheet(
-        isPresented: state.isSheetPresented,
-        presentationToken: state.sheetToken,
-        onDismiss: { state.isSheetPresented = false }
-      ) {
-        let entry = state.selectedEntry
-        M3Column(
-          verticalSpacing: 14,
-          modifier: .empty.fillMaxWidth().padding(horizontal: 20, vertical: 8)
-        ) {
-          M3Row(
-            horizontalSpacing: 12,
-            verticalAlignment: .centerVertically,
-            modifier: .empty.fillMaxWidth()
-          ) {
-            M3Box(
-              contentAlignment: .center,
-              modifier: .empty
-                .clipRounded(12)
-                .background(palette.primaryContainer)
-                .padding(10)
-            ) {
-              M3VectorIcon(
-                svgPath: entry?.iconPath ?? PhosphorIcons.sparkle,
-                size: 22,
-                fillColor: palette.onPrimaryContainer,
-                fillCurrentContent: false,
-                contentDescription: "Sheet Icon"
-              )
-            }
-            M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-              M3Text(
-                entry?.title ?? "Material 3 Bottom Sheet",
-                fontSize: 19,
-                fontWeight: .semiBold
-              )
-              M3Text(
-                entry?.subtitle ?? "Native Jetpack Compose ModalBottomSheet",
-                fontSize: 13,
-                color: palette.onSurfaceVariant
-              )
-            }
-            M3Badge(
-              text: entry?.badge ?? state.preset.title,
-              containerColor: palette.secondaryContainer,
-              contentColor: palette.onSecondaryContainer
-            )
-          }
-
-          M3Card(variant: .filled, modifier: .empty.fillMaxWidth()) {
-            M3Column(verticalSpacing: 0, modifier: .empty.fillMaxWidth()) {
-              M3ListItem(
-                headlineContent: { M3Text("Active Theme", fontWeight: .medium) },
-                supportingContent: {
-                  M3Text("\(state.preset.title) · \(state.isDark ? "Dark" : "Light") Mode")
-                },
-                leadingContent: {
-                  M3VectorIcon(
-                    svgPath: PhosphorIcons.palette,
-                    size: 20,
-                    fillColor: palette.primary,
-                    fillCurrentContent: false,
-                    contentDescription: "Theme"
-                  )
-                }
-              )
-              M3HorizontalDivider(color: palette.outlineVariant)
-              M3ListItem(
-                headlineContent: { M3Text("Catalog Filter", fontWeight: .medium) },
-                supportingContent: {
-                  M3Text("\(state.exploreSegment.label) · \(entries.count) visible items")
-                },
-                leadingContent: {
-                  M3VectorIcon(
-                    svgPath: PhosphorIcons.star,
-                    size: 20,
-                    fillColor: palette.primary,
-                    fillCurrentContent: false,
-                    contentDescription: "Filter"
-                  )
-                }
-              )
-            }
-          }
-
-          M3Row(
-            horizontalSpacing: 12,
-            verticalAlignment: .centerVertically,
-            modifier: .empty.fillMaxWidth()
-          ) {
-            M3Button("Notify", variant: .tonal, modifier: .empty.weight(1.0)) {
-              let title = entry?.title ?? "Bottom Sheet"
-              state.isSheetPresented = false
-              state.showSnackbar("Selected \(title)")
-            }
-            M3Button("Dismiss", variant: .filled, modifier: .empty.weight(1.0)) {
-              state.isSheetPresented = false
-            }
-          }
-
-          M3Spacer(height: 24)
-        }
-      }
-
-      // Native AlertDialog
-      M3AlertDialog(
-        isPresented: state.isDialogPresented,
-        presentationToken: state.dialogToken,
-        title: "Reset Explore Filters?",
-        message: "Clear your search query, segment filter, and active category chips to show the full Material 3 catalog.",
-        confirmLabel: "Reset",
-        dismissLabel: "Cancel",
-        isDestructive: true,
-        onConfirm: {
-          state.isDialogPresented = false
-          state.resetExploreFilters()
-        },
-        onDismiss: {
-          state.isDialogPresented = false
-        }
-      )
-
-      // Native ActionSheet
-      M3ActionSheet(
-        isPresented: state.isActionSheetPresented,
-        presentationToken: state.actionSheetToken,
-        title: "Catalog Quick Actions",
-        items: ["Show All Components", "Filter Saved Only", "Reset All Filters"],
-        destructiveIndex: 2,
-        cancelLabel: "Cancel",
-        onSelect: { index in
-          state.isActionSheetPresented = false
-          switch index {
-          case 0:
-            state.exploreSegment = .all
-            state.showSnackbar("Showing all components")
-          case 1:
-            state.exploreSegment = .saved
-            state.showSnackbar("Filtered to Saved items")
-          default:
-            state.resetExploreFilters()
-          }
-        },
-        onDismiss: {
-          state.isActionSheetPresented = false
-        }
-      )
-    }
-  }
-
-  // MARK: - Tab 3: Theme
-
-  @ComposeBuilder
-  private func themeTab(palette: MaterialColorPalette) -> any ComposeElement {
-    M3LazyColumn(
-      verticalSpacing: 16,
-      modifier: .empty.fillMaxSize().padding(horizontal: 16, vertical: 12)
-    ) {
-      // Appearance Switcher (Light / Dark)
-      M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-        sectionHeader("Appearance", palette: palette)
-        M3Card(variant: .filled, modifier: .empty.fillMaxWidth()) {
-          M3Column(verticalSpacing: 14, modifier: .empty.fillMaxWidth().padding(16)) {
-            M3Row(
-              horizontalSpacing: 12,
-              verticalAlignment: .centerVertically,
-              modifier: .empty.fillMaxWidth()
-            ) {
-              M3VectorIcon(
-                svgPath: state.isDark ? PhosphorIcons.moon : PhosphorIcons.sun,
-                size: 22,
-                fillColor: palette.primary,
-                fillCurrentContent: false,
-                contentDescription: "Appearance"
-              )
-              M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                M3Text("Color Mode", fontSize: 16, fontWeight: .semiBold)
-                M3Text(
-                  "Syncs surfaces & system bar contrast",
-                  fontSize: 12,
-                  color: palette.onSurfaceVariant
-                )
-              }
-              M3Badge(
-                text: state.isDark ? "Dark" : "Light",
-                containerColor: palette.primaryContainer,
-                contentColor: palette.onPrimaryContainer
-              )
-            }
-
-            M3SingleChoiceSegmentedButtonRow(modifier: .empty.fillMaxWidth()) {
-              M3SegmentedButton(selected: !state.isDark, label: "Light") {
-                state.isDark = false
-              }
-              M3SegmentedButton(selected: state.isDark, label: "Dark") {
-                state.isDark = true
-              }
-            }
-          }
-        }
-      }
-      .key("theme-appearance")
-
-      // 4 Curated Color Scheme Presets
-      M3Column(verticalSpacing: 10, modifier: .empty.fillMaxWidth()) {
-        sectionHeader("Color Scheme Presets", palette: palette)
-        for presetOption in MaterialThemePreset.allCases {
-          let preview = presetOption.palette(dark: state.isDark)
-          let isSelected = state.preset == presetOption
-          M3Card(
-            variant: isSelected ? .filled : .outlined,
-            onClick: { state.preset = presetOption },
-            modifier: .empty.fillMaxWidth()
-          ) {
-            M3Row(
-              horizontalSpacing: 14,
-              verticalAlignment: .centerVertically,
-              modifier: .empty
-                .fillMaxWidth()
-                .background(isSelected ? palette.primaryContainer : palette.surfaceContainerLow)
-                .padding(horizontal: 16, vertical: 14)
-            ) {
-              // Tonal 3-dot swatch preview
-              M3Row(horizontalSpacing: 6, verticalAlignment: .centerVertically) {
-                swatchDot(color: preview.primary, borderColor: preview.outlineVariant)
-                swatchDot(color: preview.secondary, borderColor: preview.outlineVariant)
-                swatchDot(color: preview.tertiary, borderColor: preview.outlineVariant)
-              }
-
-              M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
-                M3Text(
-                  presetOption.title,
-                  fontSize: 16,
-                  fontWeight: .semiBold,
-                  color: isSelected ? palette.onPrimaryContainer : palette.onSurface
-                )
-                M3Text(
-                  presetOption.subtitle,
-                  fontSize: 12,
-                  color: isSelected ? palette.onPrimaryContainer : palette.onSurfaceVariant
-                )
-              }
-
-              if isSelected {
-                M3VectorIcon(
-                  svgPath: PhosphorIcons.checkCircle,
-                  size: 22,
-                  fillColor: palette.onPrimaryContainer,
-                  fillCurrentContent: false,
-                  contentDescription: "Selected"
-                )
+          },
+          content: {
+            switch state.selectedTab {
+            case .catalog:
+              if let entry = state.activeDetailEntry {
+                catalogDetailPage(entry: entry, palette: palette)
               } else {
-                M3VectorIcon(
-                  svgPath: PhosphorIcons.chevronRight,
-                  size: 18,
-                  fillColor: palette.onSurfaceVariant,
-                  fillCurrentContent: false,
-                  contentDescription: "Select"
-                )
+                catalogHomePage(palette: palette)
               }
+            case .flows:
+              flowsTabPage(palette: palette)
+            case .adaptive:
+              adaptiveTabPage(palette: palette)
+            case .theme:
+              themeTabPage(palette: palette)
             }
           }
-        }
-      }
-      .key("theme-presets")
+        )
 
-      // Live M3 Tonal Palette Swatch Matrix
-      M3Column(verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-        sectionHeader("Tonal Roles (\(state.preset.title))", palette: palette)
-        M3Card(variant: .outlined, modifier: .empty.fillMaxWidth()) {
-          M3Column(verticalSpacing: 10, modifier: .empty.fillMaxWidth().padding(14)) {
-            M3Row(horizontalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-              roleChip(title: "Primary", bg: palette.primary, fg: palette.onPrimary)
-              roleChip(title: "Container", bg: palette.primaryContainer, fg: palette.onPrimaryContainer)
-            }
-            M3Row(horizontalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-              roleChip(title: "Secondary", bg: palette.secondaryContainer, fg: palette.onSecondaryContainer)
-              roleChip(title: "Tertiary", bg: palette.tertiaryContainer, fg: palette.onTertiaryContainer)
-            }
-            M3Row(horizontalSpacing: 8, modifier: .empty.fillMaxWidth()) {
-              roleChip(title: "Surface High", bg: palette.surfaceContainerHigh, fg: palette.onSurface)
-              roleChip(title: "Error", bg: palette.errorContainer, fg: palette.onErrorContainer)
-            }
+        // Root-mounted Native ModalBottomSheet (works from any tab or detail page)
+        M3ModalBottomSheet(
+          isPresented: state.isSheetPresented,
+          presentationToken: state.sheetToken,
+          onDismiss: { state.isSheetPresented = false }
+        ) {
+          rootModalSheetContent(palette: palette)
+        }
+
+        // Root-mounted Native AlertDialog
+        M3AlertDialog(
+          isPresented: state.isDialogPresented,
+          presentationToken: state.dialogToken,
+          title: "Reset Gallery Inspector?",
+          message: "Restore default Inspector switches (Enabled, Idle, Show Icons, Filled tone) and clear catalog filters.",
+          confirmLabel: "Reset",
+          dismissLabel: "Cancel",
+          isDestructive: true,
+          onConfirm: {
+            state.isDialogPresented = false
+            state.inspectorDisabled = false
+            state.inspectorLoading = false
+            state.inspectorShowIcons = true
+            state.inspectorTone = .filled
+            state.searchQuery = ""
+            state.selectedCategoryFilter = nil
+            state.showSnackbar("Inspector & catalog filters reset")
+          },
+          onDismiss: {
+            state.isDialogPresented = false
           }
-        }
-      }
-      .key("theme-swatches")
+        )
 
-      M3Spacer(height: 20).key("theme-bottom-spacer")
+        // Root-mounted Native ActionSheet
+        M3ActionSheet(
+          isPresented: state.isActionSheetPresented,
+          presentationToken: state.actionSheetToken,
+          title: "Quick Material 3 Actions",
+          items: [
+            "Switch to Sage Dark Theme",
+            "Jump to Validated Form",
+            "Jump to Interactive Queue",
+            "Reset Inspector Defaults",
+          ],
+          destructiveIndex: 3,
+          cancelLabel: "Cancel",
+          onSelect: { index in
+            state.isActionSheetPresented = false
+            switch index {
+            case 0:
+              state.preset = .sage
+              state.isDark = true
+              state.showSnackbar("Applied Sage Dark theme")
+            case 1:
+              state.selectedTab = .flows
+              state.flowsSubpage = .form
+              state.showSnackbar("Opened Validated Release Form")
+            case 2:
+              state.selectedTab = .flows
+              state.flowsSubpage = .queue
+              state.showSnackbar("Opened Interactive Queue")
+            default:
+              state.inspectorDisabled = false
+              state.inspectorLoading = false
+              state.inspectorShowIcons = true
+              state.inspectorTone = .filled
+              state.showSnackbar("Inspector defaults restored")
+            }
+          },
+          onDismiss: {
+            state.isActionSheetPresented = false
+          }
+        )
+      }
     }
   }
 
-  // MARK: - Helpers
+  // MARK: - Root Modal Bottom Sheet Content
 
-  private func sectionHeader(_ title: String, palette: MaterialColorPalette) -> M3Text {
+  @ComposeBuilder
+  private func rootModalSheetContent(palette: MaterialColorPalette) -> any ComposeElement {
+    M3Column(
+      verticalSpacing: 12,
+      modifier: .empty.fillMaxWidth().padding(horizontal: 20, vertical: 4)
+    ) {
+      M3Row(
+        horizontalSpacing: 12,
+        verticalAlignment: .centerVertically,
+        modifier: .empty.fillMaxWidth()
+      ) {
+        tonalIconBadge(
+          svgPath: PhosphorIcons.sparkle,
+          bg: palette.primaryContainer,
+          fg: palette.onPrimaryContainer
+        )
+        M3Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
+          M3Text(state.sheetTitle, fontSize: 18, fontWeight: .semiBold, maxLines: 1)
+          M3Text(state.sheetSubtitle, fontSize: 12, color: palette.onSurfaceVariant, maxLines: 2)
+        }
+        M3Badge(
+          text: state.sheetBadge,
+          containerColor: palette.secondaryContainer,
+          contentColor: palette.onSecondaryContainer
+        )
+      }
+
+      M3Card(variant: .filled, modifier: .empty.fillMaxWidth()) {
+        M3ListItem(
+          headlineContent: { M3Text("\(state.preset.title) · \(state.isDark ? "Dark" : "Light") Mode", fontWeight: .medium) },
+          supportingContent: {
+            M3Text("29 Material 3 tonal roles · \(state.totalCatalogComponents)/37 components live")
+          },
+          leadingContent: {
+            M3VectorIcon(
+              svgPath: PhosphorIcons.palette,
+              size: 20,
+              fillColor: palette.primary,
+              fillCurrentContent: false,
+              contentDescription: "Theme"
+            )
+          }
+        )
+      }
+
+      // Live Appearance Toggle inside Sheet
+      M3SingleChoiceSegmentedButtonRow(modifier: .empty.fillMaxWidth()) {
+        M3SegmentedButton(selected: !state.isDark, label: "Light") {
+          state.isDark = false
+          state.sheetBadge = "\(state.preset.title) · Light"
+        }
+        M3SegmentedButton(selected: state.isDark, label: "Dark") {
+          state.isDark = true
+          state.sheetBadge = "\(state.preset.title) · Dark"
+        }
+      }
+
+      // 2x2 Curated Preset Grid inside Sheet (zero label wrapping)
+      M3Column(verticalSpacing: 6, modifier: .empty.fillMaxWidth()) {
+        M3Row(horizontalSpacing: 8, modifier: .empty.fillMaxWidth()) {
+          sheetPresetChip(.indigo)
+          sheetPresetChip(.sage)
+        }
+        M3Row(horizontalSpacing: 8, modifier: .empty.fillMaxWidth()) {
+          sheetPresetChip(.terracotta)
+          sheetPresetChip(.slate)
+        }
+      }
+
+      M3Row(
+        horizontalSpacing: 10,
+        verticalAlignment: .centerVertically,
+        modifier: .empty.fillMaxWidth()
+      ) {
+        M3Button("Show Snackbar", variant: .tonal, modifier: .empty.weight(1.0)) {
+          state.isSheetPresented = false
+          state.showSnackbar("Applied \(state.preset.title) (\(state.isDark ? "Dark" : "Light"))")
+        }
+        M3Button("Done", variant: .filled, modifier: .empty.weight(1.0)) {
+          state.isSheetPresented = false
+        }
+      }
+
+      M3Spacer(height: 28)
+    }
+  }
+
+  @ComposeBuilder
+  private func sheetPresetChip(_ presetOption: MaterialThemePreset) -> any ComposeElement {
+    let active = state.preset == presetOption
+    M3FilterChip(
+      selected: active,
+      label: presetOption.title,
+      onClick: {
+        state.preset = presetOption
+        state.sheetBadge = "\(presetOption.title) · \(state.isDark ? "Dark" : "Light")"
+      },
+      modifier: .empty.weight(1.0),
+      leadingIcon: {
+        if active {
+          M3VectorIcon(
+            svgPath: PhosphorIcons.check,
+            size: 15,
+            fillCurrentContent: true,
+            contentDescription: presetOption.title
+          )
+        }
+      }
+    )
+  }
+
+  // MARK: - Shared UI Helpers
+
+  func sectionHeader(_ title: String, palette: MaterialColorPalette) -> M3Text {
     M3Text(
       title,
       fontSize: 13,
@@ -1267,27 +1291,33 @@ public struct SwiftComposeGalleryRoot: ComposeElement {
     )
   }
 
-  private func swatchDot(color: UInt32, borderColor: UInt32) -> M3Box {
-    M3Box(
-      modifier: .empty
-        .clipRounded(10)
-        .background(color)
-        .border(width: 1, color: borderColor, cornerRadius: 10)
-    ) {
-      M3Spacer(width: 18, height: 18)
-    }
-  }
-
-  private func roleChip(title: String, bg: UInt32, fg: UInt32) -> M3Box {
+  func tonalIconBadge(svgPath: String, bg: UInt32, fg: UInt32, size: Double = 20) -> M3Box {
     M3Box(
       contentAlignment: .center,
       modifier: .empty
-        .weight(1.0)
+        .clipRounded(12)
+        .background(bg)
+        .padding(10)
+    ) {
+      M3VectorIcon(
+        svgPath: svgPath,
+        size: size,
+        fillColor: fg,
+        fillCurrentContent: false,
+        contentDescription: "Icon"
+      )
+    }
+  }
+
+  func statusPill(_ text: String, bg: UInt32, fg: UInt32) -> M3Box {
+    M3Box(
+      contentAlignment: .center,
+      modifier: .empty
         .clipRounded(10)
         .background(bg)
-        .padding(horizontal: 10, vertical: 10)
+        .padding(horizontal: 10, vertical: 4)
     ) {
-      M3Text(title, fontSize: 13, fontWeight: .medium, color: fg)
+      M3Text(text, fontSize: 12, fontWeight: .medium, color: fg)
     }
   }
 }

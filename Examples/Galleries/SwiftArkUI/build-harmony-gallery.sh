@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Builds the standalone HarmonyOS ArkUI Gallery HAP (`dev.crossswift.arkui.gallery`)
-# completely out-of-tree in /tmp/swift-arkui-gallery-build so the repository stays clean.
+# completely out-of-tree in /tmp/swift-arkui-gallery-deep so the repository stays clean.
 #
 # Requirements (e.g. on macOS with DevEco Studio):
 # - Swift 6.4.2 toolchain + ARM64 Static Linux SDK (aarch64-swift-linux-musl)
@@ -13,7 +13,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT="${1:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
-BUILD_DIR="${2:-/tmp/swift-arkui-gallery-build}"
+BUILD_DIR="${2:-/tmp/swift-arkui-gallery-deep}"
 HAP_DIR="$BUILD_DIR/hap"
 RUNTIME_DIR="$HAP_DIR/runtime"
 
@@ -92,9 +92,7 @@ compile_module SwiftArkUI \
 compile_module SwiftArkUIHarmony \
   "$ROOT/Sources/SwiftArkUIHarmony/SwiftArkUIHarmonyHost.swift"
 compile_module SwiftArkUIGalleryApp \
-  "$ROOT/Examples/Galleries/SwiftArkUI/PhosphorIcons.swift" \
-  "$ROOT/Examples/Galleries/SwiftArkUI/ArkUIThemes.swift" \
-  "$ROOT/Examples/Galleries/SwiftArkUI/SwiftArkUIGalleryApp.swift"
+  "$ROOT"/Examples/Galleries/SwiftArkUI/*.swift
 
 echo "==> Staging Swift Static Linux runtime archives (stripping local-exec TLS object)"
 for name in swiftCore swift_Concurrency swift_StringProcessing swift_RegexParser \
