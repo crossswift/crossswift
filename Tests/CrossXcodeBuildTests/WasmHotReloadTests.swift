@@ -320,11 +320,11 @@ final class WasmHotReloadTests: XCTestCase {
       defer { server.stop() }
       XCTAssertGreaterThan(server.boundPort, 0)
 
-      // 1. Root index.html gets HMR meta injected and Cache-Control: no-store
+      // 1. Root index.html gets HMR meta injected and Cache-Control: no-cache
       let indexResp = try httpGet(port: server.boundPort, path: "/")
       XCTAssertEqual(indexResp.statusCode, 200)
       XCTAssertEqual(indexResp.headers["content-type"], "text/html; charset=utf-8")
-      XCTAssertEqual(indexResp.headers["cache-control"], "no-store")
+      XCTAssertEqual(indexResp.headers["cache-control"], "no-cache")
       let indexBody = String(decoding: indexResp.body, as: UTF8.self)
       XCTAssertTrue(indexBody.contains("<meta name=\"crossswift-hmr\" content=\"/__crossswift_hmr\">"))
       // Verify file on disk was NOT mutated
@@ -341,7 +341,7 @@ final class WasmHotReloadTests: XCTestCase {
       let wasmResp = try httpGet(port: server.boundPort, path: "/app/App.wasm?t=42")
       XCTAssertEqual(wasmResp.statusCode, 200)
       XCTAssertEqual(wasmResp.headers["content-type"], "application/wasm")
-      XCTAssertEqual(wasmResp.headers["cache-control"], "no-store")
+      XCTAssertEqual(wasmResp.headers["cache-control"], "no-cache")
       XCTAssertEqual(wasmResp.body, Data([0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00]))
 
       // 3. .js, .json, .svg MIME types

@@ -100,7 +100,8 @@ final class MultipleWindowsTests: XCTestCase {
     first.resize(to: Size(width: 420, height: 300))
     XCTAssertEqual(appearances, 2)
     XCTAssertEqual(disappearances, 0)
-    weak var released = second
+    weak var released: Renderer?
+    released = second
     second = nil
     XCTAssertNil(released)
     model.value = 9

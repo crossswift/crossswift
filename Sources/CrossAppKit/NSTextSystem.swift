@@ -147,6 +147,18 @@ open class NSTextStorage: NSMutableAttributedString {
     super.init(coder: coder)
   }
 
+  #if os(macOS)
+    public required convenience init?(
+      pasteboardPropertyList propertyList: Any,
+      ofType type: _CrossAppKitApplePasteboardType
+    ) {
+      guard let attr = _crossAppKitAttributedString(pasteboardPropertyList: propertyList, ofType: type) else {
+        return nil
+      }
+      self.init(attributedString: attr)
+    }
+  #endif
+
   open override var string: String {
     backing.string
   }

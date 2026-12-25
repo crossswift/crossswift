@@ -598,11 +598,11 @@ open class UIApplication: UIResponder, @unchecked Sendable {
 
   public static let shared = UIApplication()
 
-  private static let bootstrapLock = NSLock()
+  nonisolated private static let bootstrapLock = NSLock()
   nonisolated(unsafe) private static var _hostBootstrapHookStorage: (@MainActor () -> Void)?
 
   /// Optional bootstrap hook installed by `CrossSwiftUI` so pure UIKit `@main` apps also wire SF Symbols & assets.
-  public static var _hostBootstrapHook: (@MainActor () -> Void)? {
+  nonisolated public static var _hostBootstrapHook: (@MainActor () -> Void)? {
     get { bootstrapLock.lock(); defer { bootstrapLock.unlock() }; return _hostBootstrapHookStorage }
     set { bootstrapLock.lock(); _hostBootstrapHookStorage = newValue; bootstrapLock.unlock() }
   }

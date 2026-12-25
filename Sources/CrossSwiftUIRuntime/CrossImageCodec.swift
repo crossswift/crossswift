@@ -552,8 +552,8 @@ public enum CrossImageCodec {
 
     @inline(__always)
     func hash3(_ i: Int) -> Int {
-      let h = (Int(raw[i]) << 8) ^ (Int(raw[i + 1]) << 4) ^ Int(raw[i + 2])
-      return (h &* 2654435761) & hashMask
+      let h = (UInt32(raw[i]) << 8) ^ (UInt32(raw[i + 1]) << 4) ^ UInt32(raw[i + 2])
+      return Int((h &* 2_654_435_761) & UInt32(hashMask))
     }
 
     @inline(__always)
