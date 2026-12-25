@@ -85,4 +85,17 @@ final class ImageFrameStoreTests: XCTestCase {
     XCTAssertNil(ImageFrameStore.shared.bytes(for: first))
     XCTAssertEqual(ImageFrameStore.shared.bytes(for: latest), frames[latest])
   }
+
+  func testImageConformsToEquatable() {
+    XCTAssertEqual(Image(systemName: "star"), Image(systemName: "star"))
+    XCTAssertNotEqual(Image(systemName: "star"), Image(systemName: "heart"))
+    XCTAssertNotEqual(Image("logo"), Image("logo").resizable())
+    XCTAssertEqual(Image("logo").renderingMode(.template), Image("logo").renderingMode(.template))
+    XCTAssertNotEqual(Image("logo").renderingMode(.template), Image("logo").renderingMode(.original))
+
+    let bytes = Data([1, 2, 3, 4])
+    XCTAssertEqual(Image(data: bytes, key: "cam"), Image(data: bytes, key: "cam"))
+    XCTAssertNotEqual(Image(data: bytes, key: "cam"), Image(data: Data([1, 2, 3, 5]), key: "cam"))
+    XCTAssertNotEqual(Image(data: bytes, key: "cam"), Image(data: bytes, key: "other"))
+  }
 }

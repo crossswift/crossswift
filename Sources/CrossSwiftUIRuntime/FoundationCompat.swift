@@ -324,6 +324,34 @@ public struct CharacterSet: Sendable, Equatable {
     s.value < 0x20 || (s.value >= 0x7F && s.value <= 0x9F)
   }
 
+  public static let punctuationCharacters = CharacterSet(idTag: "punctuationCharacters") { s in
+    switch s.properties.generalCategory {
+    case .connectorPunctuation, .dashPunctuation, .openPunctuation,
+         .closePunctuation, .initialPunctuation, .finalPunctuation,
+         .otherPunctuation:
+      return true
+    default:
+      return false
+    }
+  }
+
+  public static let symbols = CharacterSet(idTag: "symbols") { s in
+    switch s.properties.generalCategory {
+    case .mathSymbol, .currencySymbol, .modifierSymbol, .otherSymbol:
+      return true
+    default:
+      return false
+    }
+  }
+
+  public static let lowercaseLetters = CharacterSet(idTag: "lowercaseLetters") { s in
+    s.properties.isLowercase
+  }
+
+  public static let uppercaseLetters = CharacterSet(idTag: "uppercaseLetters") { s in
+    s.properties.isUppercase
+  }
+
   public static let urlQueryAllowed = CharacterSet(idTag: "urlQueryAllowed") { s in
     let v = s.value
     return (v >= 0x30 && v <= 0x39) || (v >= 0x41 && v <= 0x5A) || (v >= 0x61 && v <= 0x7A)
@@ -362,12 +390,74 @@ public struct IndexSet: Collection, ExpressibleByArrayLiteral, Equatable, Hashab
     }
   }
 
+  public mutating func remove(_ integer: Int) {
+    elements.removeAll { $0 == integer }
+  }
+
   public func contains(_ integer: Int) -> Bool {
     elements.contains(integer)
   }
 }
 
+public final class NSMutableIndexSet: @unchecked Sendable {
+  private var storage = IndexSet()
+
+  public init() {}
+  public init(index: Int) { storage.insert(index) }
+  public init(indexesIn range: NSRange) { add(in: range) }
+
+  public var count: Int { storage.count }
+
+  public func add(_ value: Int) {
+    storage.insert(value)
+  }
+
+  public func add(in range: NSRange) {
+    guard range.location >= 0, range.length > 0 else { return }
+    for i in range.location..<(range.location + range.length) {
+      storage.insert(i)
+    }
+  }
+
+  public func remove(_ value: Int) {
+    storage.remove(value)
+  }
+
+  public func remove(in range: NSRange) {
+    guard range.location >= 0, range.length > 0 else { return }
+    for i in range.location..<(range.location + range.length) {
+      storage.remove(i)
+    }
+  }
+
+  public func contains(_ value: Int) -> Bool {
+    storage.contains(value)
+  }
+
+  public func contains(in range: NSRange) -> Bool {
+    guard range.location >= 0, range.length > 0 else { return false }
+    for i in range.location..<(range.location + range.length) {
+      if !storage.contains(i) { return false }
+    }
+    return true
+  }
+
+  public func intersects(in range: NSRange) -> Bool {
+    guard range.location >= 0, range.length > 0 else { return false }
+    for i in range.location..<(range.location + range.length) {
+      if storage.contains(i) { return true }
+    }
+    return false
+  }
+}
+
 // MARK: - NSRange
+
+public let NSNotFound: Int = Int.max
+
+public func NSMaxRange(_ range: NSRange) -> Int {
+  range.location + range.length
+}
 
 public struct NSRange: Equatable, Hashable, Sendable {
   public var location: Int
@@ -403,20 +493,44 @@ extension Range where Bound == String.Index {
 // MARK: - String Helpers Missing from FoundationEssentials
 
 extension String {
-  public func replacingOccurrences(of target: String, with replacement: String) -> String {
+  public func replacingOccurrences(
+    of target: String,
+    with replacement: String,
+    options: CompareOptions = [],
+    range searchRange: Range<String.Index>? = nil
+  ) -> String {
     guard !target.isEmpty else { return self }
-    var out = ""
-    var cursor = startIndex
-    while cursor < endIndex {
-      if let found = self._findRange(of: target, startingAt: cursor, caseInsensitive: false) {
+    let bounds = searchRange ?? (startIndex..<endIndex)
+    #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
+      if options.contains(.regularExpression) {
+        var regexOptions: NSRegularExpression.Options = []
+        if options.contains(.caseInsensitive) { regexOptions.insert(.caseInsensitive) }
+        guard let regex = try? NSRegularExpression(pattern: target, options: regexOptions) else {
+          return self
+        }
+        return regex.stringByReplacingMatches(
+          in: self,
+          range: NSRange(bounds, in: self),
+          withTemplate: replacement
+        )
+      }
+    #endif
+    let ci = options.contains(.caseInsensitive)
+    var out = String(self[startIndex..<bounds.lowerBound])
+    var cursor = bounds.lowerBound
+    while cursor < bounds.upperBound {
+      if let found = self._findRange(
+        of: target, startingAt: cursor, endingAt: bounds.upperBound, caseInsensitive: ci
+      ) {
         out.append(contentsOf: self[cursor..<found.lowerBound])
         out.append(replacement)
         cursor = found.upperBound
       } else {
-        out.append(contentsOf: self[cursor..<endIndex])
+        out.append(contentsOf: self[cursor..<bounds.upperBound])
         break
       }
     }
+    out.append(contentsOf: self[bounds.upperBound..<endIndex])
     return out
   }
 
@@ -463,7 +577,8 @@ extension String {
     #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
       if mask.contains(.regularExpression) {
         guard let expression = try? Regex(aString) else { return nil }
-        let regex = mask.contains(.caseInsensitive) ? expression.ignoresCase() : expression
+        var regex = expression.matchingSemantics(.unicodeScalar)
+        if mask.contains(.caseInsensitive) { regex = regex.ignoresCase() }
         let text = self[bounds]
         if mask.contains(.backwards) { return text.matches(of: regex).last?.range }
         return text.firstMatch(of: regex)?.range
@@ -1451,4 +1566,302 @@ public final class Timer: @unchecked Sendable {
     t?.cancel()
   }
 }
+
+#if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
+// MARK: - NSRegularExpression
+
+public final class NSTextCheckingResult: @unchecked Sendable {
+  private let ranges: [NSRange]
+
+  internal init(ranges: [NSRange]) {
+    self.ranges = ranges
+  }
+
+  public var range: NSRange {
+    ranges.first ?? NSRange(location: NSNotFound, length: 0)
+  }
+
+  public var numberOfRanges: Int {
+    ranges.count
+  }
+
+  public func range(at idx: Int) -> NSRange {
+    guard idx >= 0, idx < ranges.count else {
+      return NSRange(location: NSNotFound, length: 0)
+    }
+    return ranges[idx]
+  }
+}
+
+public final class NSRegularExpression: @unchecked Sendable {
+  public struct Options: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+
+    public static let caseInsensitive = Options(rawValue: 1 << 0)
+    public static let allowCommentsAndWhitespace = Options(rawValue: 1 << 1)
+    public static let ignoreMetacharacters = Options(rawValue: 1 << 2)
+    public static let dotMatchesLineSeparators = Options(rawValue: 1 << 3)
+    public static let anchorsMatchLines = Options(rawValue: 1 << 4)
+    public static let useUnixLineSeparators = Options(rawValue: 1 << 5)
+    public static let useUnicodeWordBoundaries = Options(rawValue: 1 << 6)
+  }
+
+  public struct MatchingOptions: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+
+    public static let reportProgress = MatchingOptions(rawValue: 1 << 0)
+    public static let reportCompletion = MatchingOptions(rawValue: 1 << 1)
+    public static let anchored = MatchingOptions(rawValue: 1 << 2)
+    public static let withTransparentBounds = MatchingOptions(rawValue: 1 << 3)
+    public static let withoutAnchoringBounds = MatchingOptions(rawValue: 1 << 4)
+  }
+
+  public struct MatchingFlags: OptionSet, Sendable {
+    public let rawValue: UInt
+    public init(rawValue: UInt) { self.rawValue = rawValue }
+
+    public static let progress = MatchingFlags(rawValue: 1 << 0)
+    public static let completed = MatchingFlags(rawValue: 1 << 1)
+    public static let hitEnd = MatchingFlags(rawValue: 1 << 2)
+    public static let requiredEnd = MatchingFlags(rawValue: 1 << 3)
+    public static let internalError = MatchingFlags(rawValue: 1 << 4)
+  }
+
+  public let pattern: String
+  public let options: Options
+  private let regex: Regex<AnyRegexOutput>
+
+  public init(pattern: String, options: Options = []) throws {
+    self.pattern = pattern
+    self.options = options
+    var effectivePattern = options.contains(.ignoreMetacharacters)
+      ? Self.escapedPattern(for: pattern)
+      : Self.normalizeICUPattern(pattern)
+    if options.contains(.allowCommentsAndWhitespace) {
+      effectivePattern = "(?x)" + effectivePattern
+    }
+    var compiled = try Regex(effectivePattern).matchingSemantics(.unicodeScalar)
+    if options.contains(.caseInsensitive) {
+      compiled = compiled.ignoresCase()
+    }
+    if options.contains(.dotMatchesLineSeparators) {
+      compiled = compiled.dotMatchesNewlines()
+    }
+    if options.contains(.anchorsMatchLines) {
+      compiled = compiled.anchorsMatchLineEndings()
+    }
+    if options.contains(.useUnicodeWordBoundaries) {
+      compiled = compiled.wordBoundaryKind(.default)
+    }
+    self.regex = compiled
+  }
+
+  public func matches(
+    in string: String,
+    options: MatchingOptions = [],
+    range: NSRange
+  ) -> [NSTextCheckingResult] {
+    guard let bounds = Range(range, in: string) else { return [] }
+    let slice = string[bounds]
+    var results: [NSTextCheckingResult] = []
+    for match in slice.matches(of: regex) {
+      if options.contains(.anchored), match.range.lowerBound != bounds.lowerBound {
+        break
+      }
+      results.append(Self.makeResult(match, in: string))
+      if options.contains(.anchored) { break }
+    }
+    return results
+  }
+
+  public func firstMatch(
+    in string: String,
+    options: MatchingOptions = [],
+    range: NSRange
+  ) -> NSTextCheckingResult? {
+    guard let bounds = Range(range, in: string) else { return nil }
+    let slice = string[bounds]
+    if options.contains(.anchored) {
+      guard let match = slice.prefixMatch(of: regex) else { return nil }
+      return Self.makeResult(match, in: string)
+    }
+    guard let match = slice.firstMatch(of: regex) else { return nil }
+    return Self.makeResult(match, in: string)
+  }
+
+  public func numberOfMatches(
+    in string: String,
+    options: MatchingOptions = [],
+    range: NSRange
+  ) -> Int {
+    matches(in: string, options: options, range: range).count
+  }
+
+  public func rangeOfFirstMatch(
+    in string: String,
+    options: MatchingOptions = [],
+    range: NSRange
+  ) -> NSRange {
+    firstMatch(in: string, options: options, range: range)?.range
+      ?? NSRange(location: NSNotFound, length: 0)
+  }
+
+  public func enumerateMatches(
+    in string: String,
+    options: MatchingOptions = [],
+    range: NSRange,
+    using block: (NSTextCheckingResult?, MatchingFlags, UnsafeMutablePointer<Bool>) -> Void
+  ) {
+    var stop = false
+    for result in matches(in: string, options: options, range: range) {
+      block(result, [], &stop)
+      if stop { return }
+    }
+    if options.contains(.reportCompletion) {
+      block(nil, [.completed], &stop)
+    }
+  }
+
+  public func stringByReplacingMatches(
+    in string: String,
+    options: MatchingOptions = [],
+    range: NSRange,
+    withTemplate templ: String
+  ) -> String {
+    let found = matches(in: string, options: options, range: range)
+    guard !found.isEmpty else { return string }
+    var out = ""
+    var cursor = string.startIndex
+    for result in found {
+      guard let matchRange = Range(result.range, in: string), matchRange.lowerBound >= cursor else {
+        continue
+      }
+      out.append(contentsOf: string[cursor..<matchRange.lowerBound])
+      out.append(Self.expandTemplate(templ, for: result, in: string))
+      cursor = matchRange.upperBound
+    }
+    out.append(contentsOf: string[cursor..<string.endIndex])
+    return out
+  }
+
+  public static func escapedPattern(for string: String) -> String {
+    let special: Set<Character> = [
+      "\\", "*", "+", "?", "|", "{", "}", "[", "]", "(", ")", "^", "$", ".", "#",
+    ]
+    var out = ""
+    out.reserveCapacity(string.count)
+    for ch in string {
+      if special.contains(ch) { out.append("\\") }
+      out.append(ch)
+    }
+    return out
+  }
+
+  public static func escapedTemplate(for string: String) -> String {
+    var out = ""
+    out.reserveCapacity(string.count)
+    for ch in string {
+      if ch == "\\" || ch == "$" { out.append("\\") }
+      out.append(ch)
+    }
+    return out
+  }
+
+  private static func makeResult(
+    _ match: Regex<AnyRegexOutput>.Match,
+    in string: String
+  ) -> NSTextCheckingResult {
+    var ranges: [NSRange] = []
+    ranges.reserveCapacity(match.output.count)
+    for i in 0..<match.output.count {
+      if let subRange = match.output[i].range {
+        ranges.append(NSRange(subRange, in: string))
+      } else {
+        ranges.append(NSRange(location: NSNotFound, length: 0))
+      }
+    }
+    return NSTextCheckingResult(ranges: ranges)
+  }
+
+  private static func expandTemplate(
+    _ template: String,
+    for result: NSTextCheckingResult,
+    in string: String
+  ) -> String {
+    var out = ""
+    var i = template.startIndex
+    while i < template.endIndex {
+      let ch = template[i]
+      if ch == "\\" {
+        let next = template.index(after: i)
+        if next < template.endIndex {
+          out.append(template[next])
+          i = template.index(after: next)
+        } else {
+          i = next
+        }
+        continue
+      }
+      if ch == "$" {
+        let next = template.index(after: i)
+        if next < template.endIndex, template[next].isASCII, template[next].isNumber {
+          var end = next
+          while end < template.endIndex, template[end].isASCII, template[end].isNumber {
+            end = template.index(after: end)
+          }
+          if let group = Int(template[next..<end]), group < result.numberOfRanges {
+            let groupRange = result.range(at: group)
+            if groupRange.location != NSNotFound, let r = Range(groupRange, in: string) {
+              out.append(contentsOf: string[r])
+            }
+          }
+          i = end
+          continue
+        }
+      }
+      out.append(ch)
+      i = template.index(after: i)
+    }
+    return out
+  }
+
+  /// Translates ICU `\uXXXX` 4-hex-digit escapes (used by Apple `NSRegularExpression`)
+  /// into Swift `Regex` `\u{XXXX}` syntax while preserving already-escaped `\\u`.
+  private static func normalizeICUPattern(_ pattern: String) -> String {
+    let chars = Array(pattern)
+    var out = ""
+    out.reserveCapacity(pattern.count)
+    var i = 0
+    while i < chars.count {
+      if chars[i] == "\\", i + 1 < chars.count {
+        let next = chars[i + 1]
+        if next == "\\" {
+          out.append("\\\\")
+          i += 2
+          continue
+        }
+        if next == "u", i + 5 < chars.count, chars[i + 2] != "{" {
+          let hex = chars[(i + 2)...(i + 5)]
+          if hex.allSatisfy({ $0.isHexDigit }) {
+            out.append("\\u{")
+            out.append(contentsOf: hex)
+            out.append("}")
+            i += 6
+            continue
+          }
+        }
+        out.append("\\")
+        out.append(next)
+        i += 2
+        continue
+      }
+      out.append(chars[i])
+      i += 1
+    }
+    return out
+  }
+}
+#endif
 #endif

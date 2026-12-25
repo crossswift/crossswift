@@ -79,3 +79,39 @@ for (index, preferences) in domains.enumerated() {
   }
   precondition(preferences.synchronize())
 }
+
+// Verify FoundationEssentials compatibility extensions match Foundation semantics.
+precondition("Hello".caseInsensitiveCompare("hello") == .orderedSame)
+precondition("alpha".caseInsensitiveCompare("Beta") == .orderedAscending)
+precondition(CharacterSet.punctuationCharacters.contains("!" as Unicode.Scalar))
+precondition(Locale.commonISOCurrencyCodes.contains("USD"))
+precondition(Locale(identifier: "en_US").currency?.identifier == "USD")
+precondition(Locale(identifier: "zh_CN").currency?.identifier == "CNY")
+precondition(Locale(identifier: "ja_JP").currency?.identifier == "JPY")
+
+let folded = "LINE1\r\n LINE2".replacingOccurrences(
+  of: #"\r?\n[ \t]"#, with: "", options: .regularExpression
+)
+precondition(folded == "LINE1LINE2")
+
+let regex = try! NSRegularExpression(pattern: #"(\d+)\s*('|\u2032)\s*(\d+)["\u2033]"#)
+let sample = #"5′10″"#
+let match = regex.firstMatch(in: sample, range: NSRange(location: 0, length: sample.utf16.count))
+precondition(match != nil && match?.numberOfRanges == 4)
+precondition(NSMaxRange(match!.range) == sample.utf16.count)
+
+let occupied = NSMutableIndexSet()
+occupied.add(in: NSRange(location: 2, length: 4))
+precondition(occupied.intersects(in: NSRange(location: 5, length: 2)))
+precondition(!occupied.intersects(in: NSRange(location: 6, length: 2)))
+
+let parser = DateFormatter()
+parser.locale = Locale(identifier: "en_US_POSIX")
+parser.timeZone = TimeZone(secondsFromGMT: 0)!
+parser.dateFormat = "yyyyMMdd'T'HHmmss"
+precondition(parser.date(from: "20261225T093000") != nil)
+precondition(parser.date(from: "not-a-date") == nil)
+
+precondition(!date.formatted(date: .abbreviated, time: .shortened).isEmpty)
+precondition(12.34567.formatted(.number.precision(.significantDigits(1...4))) == "12.35")
+precondition(12.5.formatted(.currency(code: "USD").presentation(.isoCode)).contains("USD"))

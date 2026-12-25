@@ -597,11 +597,23 @@ public struct LinearGradient: View, _PrimitiveView, Sendable {
     return Element(kind: .gradient, props: p)
   }
 }
-public struct Image: View, _PrimitiveView {
+public struct Image: View, Equatable, _PrimitiveView {
   public typealias Body = Never
-  public enum TemplateRenderingMode { case template, original }
-  public enum Interpolation { case none, low, medium, high }
+  public enum TemplateRenderingMode: Equatable, Hashable, Sendable { case template, original }
+  public enum Interpolation: Equatable, Hashable, Sendable { case none, low, medium, high }
   public enum Scale: Hashable, Sendable { case small, medium, large }
+
+  public static func == (lhs: Image, rhs: Image) -> Bool {
+    lhs.name == rhs.name
+      && lhs.bundle?.bundlePath == rhs.bundle?.bundlePath
+      && lhs.isSystemSymbol == rhs.isSystemSymbol
+      && lhs.naturalSize == rhs.naturalSize
+      && lhs.template == rhs.template
+      && lhs.flexible == rhs.flexible
+      && lhs.imageData == rhs.imageData
+      && lhs.frameData == rhs.frameData
+      && lhs.frameKey == rhs.frameKey
+  }
 
   nonisolated(unsafe) package static var assetPathResolver: ((String, Bundle?) -> String?)?
 

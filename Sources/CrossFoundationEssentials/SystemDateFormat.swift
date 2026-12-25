@@ -19,10 +19,17 @@ struct SystemDateFormat: Sendable {
     OpaquePointer, Double, UnsafeMutablePointer<UInt16>, Int32,
     UnsafeMutableRawPointer?, UnsafeMutablePointer<Int32>
   ) -> Int32
+  private typealias Parse = @convention(c) (
+    OpaquePointer, UnsafePointer<UInt16>, Int32,
+    UnsafeMutablePointer<Int32>?, UnsafeMutablePointer<Int32>
+  ) -> Double
+  private typealias SetLenient = @convention(c) (OpaquePointer, Int8) -> Void
   private typealias Close = @convention(c) (OpaquePointer) -> Void
 
   private let open: Open
   private let format: Format
+  private let parseFn: Parse?
+  private let setLenient: SetLenient?
   private let close: Close
 
   private init?(symbol: (String) -> UnsafeMutableRawPointer?) {
@@ -31,6 +38,8 @@ struct SystemDateFormat: Sendable {
     else { return nil }
     open = unsafeBitCast(opener, to: Open.self)
     format = unsafeBitCast(formatter, to: Format.self)
+    parseFn = symbol("udat_parse").map { unsafeBitCast($0, to: Parse.self) }
+    setLenient = symbol("udat_setLenient").map { unsafeBitCast($0, to: SetLenient.self) }
     close = unsafeBitCast(closer, to: Close.self)
   }
 
@@ -60,28 +69,60 @@ struct SystemDateFormat: Sendable {
     #endif
   }()
 
-  func string(from date: Date, locale: Locale?, timeZone: TimeZone?, pattern: String?) -> String? {
+  private func openFormatter(
+    timeStyle: Int32,
+    dateStyle: Int32,
+    locale: Locale?,
+    timeZone: TimeZone?,
+    pattern: String?
+  ) -> OpaquePointer? {
     let zone = Array((timeZone?.identifier ?? "").utf16)
     let template = Array((pattern ?? "").utf16)
     var status: Int32 = 0
-    // UDAT_NONE, UDAT_MEDIUM and UDAT_PATTERN from the stable ICU C ABI.
     let formatter = zone.withUnsafeBufferPointer { zone in
       template.withUnsafeBufferPointer { template in
         func create(_ identifier: UnsafePointer<CChar>?) -> OpaquePointer? {
-          open(pattern == nil ? -1 : -2, pattern == nil ? 2 : -2, identifier,
-               zone.isEmpty ? nil : zone.baseAddress, Int32(zone.count),
-               template.baseAddress, Int32(template.count), &status)
+          open(
+            pattern == nil ? timeStyle : -2,
+            pattern == nil ? dateStyle : -2,
+            identifier,
+            zone.isEmpty ? nil : zone.baseAddress,
+            Int32(zone.count),
+            template.baseAddress,
+            Int32(template.count),
+            &status
+          )
         }
         if let locale { return locale.identifier.withCString(create) }
         return create(nil)
       }
     }
-    guard let formatter else { return nil }
+    guard status <= 0 else {
+      if let formatter { close(formatter) }
+      return nil
+    }
+    return formatter
+  }
+
+  func string(
+    from date: Date,
+    locale: Locale?,
+    timeZone: TimeZone?,
+    dateStyle: Int32 = 2,
+    timeStyle: Int32 = -1,
+    pattern: String?
+  ) -> String? {
+    guard let formatter = openFormatter(
+      timeStyle: timeStyle,
+      dateStyle: dateStyle,
+      locale: locale,
+      timeZone: timeZone,
+      pattern: pattern
+    ) else { return nil }
     defer { close(formatter) }
-    guard status <= 0 else { return nil }
     var buffer = [UInt16](repeating: 0, count: 128)
     while true {
-      status = 0
+      var status: Int32 = 0
       let count = format(formatter, date.timeIntervalSince1970 * 1000, &buffer,
                          Int32(buffer.count), nil, &status)
       if status == 15 && count > buffer.count { // U_BUFFER_OVERFLOW_ERROR
@@ -91,5 +132,32 @@ struct SystemDateFormat: Sendable {
       guard status <= 0, count >= 0 else { return nil }
       return String(decoding: buffer.prefix(Int(count)), as: UTF16.self)
     }
+  }
+
+  func parse(
+    _ text: String,
+    locale: Locale?,
+    timeZone: TimeZone?,
+    pattern: String,
+    isLenient: Bool = false
+  ) -> Date? {
+    guard let parseFn else { return nil }
+    guard let formatter = openFormatter(
+      timeStyle: -2,
+      dateStyle: -2,
+      locale: locale,
+      timeZone: timeZone,
+      pattern: pattern
+    ) else { return nil }
+    defer { close(formatter) }
+    setLenient?(formatter, isLenient ? 1 : 0)
+    let utf16 = Array(text.utf16)
+    var parsePos: Int32 = 0
+    var status: Int32 = 0
+    let millis = utf16.withUnsafeBufferPointer { buf in
+      parseFn(formatter, buf.baseAddress!, Int32(buf.count), &parsePos, &status)
+    }
+    guard status <= 0, Int(parsePos) == utf16.count, millis.isFinite else { return nil }
+    return Date(timeIntervalSince1970: millis / 1000.0)
   }
 }

@@ -64,11 +64,73 @@ public struct Locale: Equatable, Hashable, Codable, Sendable {
     self.identifier = identifier
   }
 
+  public struct Currency: Equatable, Hashable, Codable, Sendable {
+    public let identifier: String
+    public init(_ identifier: String) { self.identifier = identifier }
+    public static var isoCurrencies: [Currency] {
+      Locale.commonISOCurrencyCodes.map(Currency.init)
+    }
+  }
+
+  public static let commonISOCurrencyCodes: [String] = [
+    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD", "AWG", "AZN", "BAM", "BBD",
+    "BDT", "BGN", "BHD", "BIF", "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN",
+    "BZD", "CAD", "CDF", "CHF", "CLP", "CNY", "COP", "CRC", "CUP", "CVE", "CZK", "DJF",
+    "DKK", "DOP", "DZD", "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL", "GHS",
+    "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL", "HRK", "HTG", "HUF", "IDR", "ILS",
+    "INR", "IQD", "IRR", "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF", "KPW",
+    "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR", "LRD", "LSL", "LYD", "MAD", "MDL",
+    "MGA", "MKD", "MMK", "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MYR", "MZN",
+    "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR", "PAB", "PEN", "PGK", "PHP", "PKR",
+    "PLN", "PYG", "QAR", "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG", "SEK",
+    "SGD", "SHP", "SLE", "SOS", "SRD", "SSP", "STN", "SYP", "SZL", "THB", "TJS", "TMT",
+    "TND", "TOP", "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU", "UZS", "VES",
+    "VND", "VUV", "WST", "XAF", "XCD", "XOF", "XPF", "YER", "ZAR", "ZMW", "ZWL",
+  ]
+
+  private static let regionCurrencies: [String: String] = [
+    "AE": "AED", "AR": "ARS", "AT": "EUR", "AU": "AUD", "BE": "EUR", "BG": "BGN",
+    "BR": "BRL", "CA": "CAD", "CH": "CHF", "CL": "CLP", "CN": "CNY", "CO": "COP",
+    "CY": "EUR", "CZ": "CZK", "DE": "EUR", "DK": "DKK", "EE": "EUR", "EG": "EGP",
+    "ES": "EUR", "FI": "EUR", "FR": "EUR", "GB": "GBP", "GR": "EUR", "HK": "HKD",
+    "HR": "EUR", "HU": "HUF", "ID": "IDR", "IE": "EUR", "IL": "ILS", "IN": "INR",
+    "IS": "ISK", "IT": "EUR", "JP": "JPY", "KR": "KRW", "LT": "EUR", "LU": "EUR",
+    "LV": "EUR", "MO": "MOP", "MT": "EUR", "MX": "MXN", "MY": "MYR", "NL": "EUR",
+    "NO": "NOK", "NZ": "NZD", "PE": "PEN", "PH": "PHP", "PK": "PKR", "PL": "PLN",
+    "PT": "EUR", "RO": "RON", "RU": "RUB", "SA": "SAR", "SE": "SEK", "SG": "SGD",
+    "SI": "EUR", "SK": "EUR", "TH": "THB", "TR": "TRY", "TW": "TWD", "UA": "UAH",
+    "UK": "GBP", "US": "USD", "VN": "VND", "ZA": "ZAR",
+  ]
+
   public var language: Language { Language(identifier: identifier) }
   public var languageCode: String? { language.languageCode?.identifier }
   public var regionCode: String? {
-    let parts = identifier.split(whereSeparator: { $0 == "_" || $0 == "-" })
-    return parts.count >= 2 ? String(parts[1]) : nil
+    let base = identifier.split(separator: "@", maxSplits: 1).first.map(String.init) ?? identifier
+    let parts = base.split(whereSeparator: { $0 == "_" || $0 == "-" })
+    guard parts.count >= 2 else { return nil }
+    // Skip ISO 15924 script subtags (4 letters, e.g. zh-Hans-CN -> CN).
+    for part in parts.dropFirst() {
+      if part.count == 2 || (part.count == 3 && part.allSatisfy(\.isNumber)) {
+        return String(part).uppercased()
+      }
+    }
+    return String(parts[1]).uppercased()
   }
+
+  public var currency: Currency? {
+    if let at = identifier.firstIndex(of: "@") {
+      let tail = identifier[identifier.index(after: at)...]
+      for pair in tail.split(separator: ";") {
+        let kv = pair.split(separator: "=", maxSplits: 1)
+        if kv.count == 2, kv[0].lowercased() == "currency", !kv[1].isEmpty {
+          return Currency(String(kv[1]).uppercased())
+        }
+      }
+    }
+    guard let region = regionCode, let code = Self.regionCurrencies[region] else { return nil }
+    return Currency(code)
+  }
+
+  public var currencyCode: String? { currency?.identifier }
 }
 #endif

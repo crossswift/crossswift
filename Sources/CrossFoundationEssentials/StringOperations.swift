@@ -21,6 +21,12 @@ extension String {
 #endif
 
 extension String {
+  public func caseInsensitiveCompare<T: StringProtocol>(_ other: T) -> ComparisonResult {
+    let lhs = lowercased()
+    let rhs = other.lowercased()
+    return lhs == rhs ? .orderedSame : lhs < rhs ? .orderedAscending : .orderedDescending
+  }
+
   public func localizedCaseInsensitiveCompare(_ other: String) -> ComparisonResult {
     #if os(Windows)
       let result = withCString(encodedAs: UTF16.self) { lhs in
