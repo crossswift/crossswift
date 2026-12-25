@@ -27,6 +27,8 @@ function swiftTypeForProp(prop) {
       return 'Double'
     case 'string':
       return 'String'
+    case 'stringList':
+      return '[String]'
     case 'color':
       return 'UInt32'
     case 'enum':
@@ -37,6 +39,8 @@ function swiftTypeForProp(prop) {
       return '(Bool) -> Void'
     case 'handlerInt':
       return '(Int) -> Void'
+    case 'handlerDouble':
+      return '(Double) -> Void'
     case 'handlerString':
       return '(String) -> Void'
     case 'vector':
@@ -56,6 +60,8 @@ function swiftNativeValueExpr(prop, varName) {
       return `.double(${varName})`
     case 'string':
       return `.string(${varName})`
+    case 'stringList':
+      return `.stringList(${varName})`
     case 'color':
       return `.color(${varName})`
     case 'enum':
@@ -71,12 +77,30 @@ function isHandlerProp(prop) {
   return prop.wireType.startsWith('handler')
 }
 
+function swiftHandlerInvokeBody(wireType) {
+  switch (wireType) {
+    case 'handlerVoid':
+      return 'handler()'
+    case 'handlerBool':
+      return 'if case .bool(let v) = event.value { handler(v) }'
+    case 'handlerInt':
+      return 'if case .int(let v) = event.value { handler(v) }'
+    case 'handlerDouble':
+      return 'if case .double(let v) = event.value { handler(v) }'
+    case 'handlerString':
+      return 'if case .string(let v) = event.value { handler(v) }'
+    default:
+      throw new Error(`Unsupported ArkUI handler wireType: ${wireType}`)
+  }
+}
+
 function emitSwiftComponent(comp) {
   const lines = []
   const props = comp.props ?? []
   const slots = comp.slots ?? []
   const hasChildren = Boolean(comp.hasChildren)
-  const optionalChildren = hasChildren && slots.length > 0
+  const optionalChildren = Boolean(comp.optionalChildren) || (hasChildren && slots.length > 0)
+  const allPropsOptionalNil = props.length > 0 && props.every(p => !p.required && !p.defaultSwift)
 
   lines.push(`public struct ${comp.swiftName}: ArkUIElement {`)
 
@@ -166,8 +190,8 @@ function emitSwiftComponent(comp) {
   }
   lines.push(`  }`)
 
-  // Convenience builder init for ArkListItem { ... }
-  if (optionalChildren) {
+  // Convenience builder init for ArkListItem { ... } when all props are optional
+  if (optionalChildren && slots.length > 0 && allPropsOptionalNil) {
     lines.push('')
     lines.push(`  public init(`)
     lines.push(`    modifier: ArkUIModifier = .empty,`)
@@ -202,14 +226,7 @@ function emitSwiftComponent(comp) {
     for (const p of props) {
       const isOptional = !p.required && !p.defaultSwift
       if (isHandlerProp(p)) {
-        const invokeBody =
-          p.wireType === 'handlerVoid'
-            ? `handler()`
-            : p.wireType === 'handlerBool'
-              ? `if case .bool(let v) = event.value { handler(v) }`
-              : p.wireType === 'handlerInt'
-                ? `if case .int(let v) = event.value { handler(v) }`
-                : `if case .string(let v) = event.value { handler(v) }`
+        const invokeBody = swiftHandlerInvokeBody(p.wireType)
         if (isOptional) {
           lines.push(`        if let handler = ${p.key} {`)
           lines.push(`          let token = b.registerHandler(nodeId: nodeId, propId: ArkUIPropID.${p.key}) { event in`)
@@ -351,6 +368,18 @@ export function emitArkUISwift(schema) {
   lines.push(`  func onClick(_ action: @escaping () -> Void) -> ArkUIModifier {`)
   lines.push(`    appendingHandler(modifierId: ArkUIModifierID.onClick) { _ in action() }`)
   lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func border(width: Double, color: UInt32) -> ArkUIModifier {`)
+  lines.push(`    appending(modifierId: ArkUIModifierID.border, args: [.double(width), .color(color)])`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func opacity(_ value: Double) -> ArkUIModifier {`)
+  lines.push(`    appending(modifierId: ArkUIModifierID.opacity, args: [.double(value)])`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func weight(_ value: Double) -> ArkUIModifier {`)
+  lines.push(`    appending(modifierId: ArkUIModifierID.weight, args: [.double(value)])`)
+  lines.push(`  }`)
   lines.push(`}`)
   lines.push('')
 
@@ -381,6 +410,18 @@ export function emitArkUISwift(schema) {
   lines.push('')
   lines.push(`  func onClick(_ action: @escaping () -> Void) -> ModifiedArkUIElement<Self> {`)
   lines.push(`    modifier(ArkUIModifier.empty.onClick(action))`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func border(width: Double, color: UInt32) -> ModifiedArkUIElement<Self> {`)
+  lines.push(`    modifier(ArkUIModifier.empty.border(width: width, color: color))`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func opacity(_ value: Double) -> ModifiedArkUIElement<Self> {`)
+  lines.push(`    modifier(ArkUIModifier.empty.opacity(value))`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func weight(_ value: Double) -> ModifiedArkUIElement<Self> {`)
+  lines.push(`    modifier(ArkUIModifier.empty.weight(value))`)
   lines.push(`  }`)
   lines.push(`}`)
   lines.push('')
@@ -415,6 +456,18 @@ export function emitArkUIEts(schema) {
 // Upstream: ${schema.upstream.name} ${schema.upstream.version} (sha256: ${schema.upstream.snapshotSha256})
 // SchemaHash: ${schema.schemaHash}
 // Strict Nominal ArkTS: zero any, zero unknown, zero index signatures, zero Object.keys.
+
+import { common } from '@kit.AbilityKit';
+import {
+  Chip,
+  CustomColors,
+  CustomTheme,
+  ItemRestriction,
+  SegmentButton,
+  SegmentButtonOptions,
+  SegmentButtonTextItem,
+  window
+} from '@kit.ArkUI';
 
 export const ARKUI_TOOLKIT_ID: string = '${schema.toolkitId}';
 export const ARKUI_SCHEMA_VERSION: number = ${schema.schemaVersion};
@@ -465,6 +518,7 @@ export class WireValue {
   i: number = 0;
   d: number = 0;
   s: string = '';
+  sl: string[] = [];
   c: number = 0;
   e: number = 0;
   h: number = 0;
@@ -481,6 +535,27 @@ export class WireValue {
     const out: WireValue = new WireValue();
     out.t = 'int';
     out.i = value;
+    return out;
+  }
+
+  static makeDouble(value: number): WireValue {
+    const out: WireValue = new WireValue();
+    out.t = 'double';
+    out.d = value;
+    return out;
+  }
+
+  static makeString(value: string): WireValue {
+    const out: WireValue = new WireValue();
+    out.t = 'string';
+    out.s = value;
+    return out;
+  }
+
+  static makeStringList(value: string[]): WireValue {
+    const out: WireValue = new WireValue();
+    out.t = 'stringList';
+    out.sl = value;
     return out;
   }
 }
@@ -557,6 +632,57 @@ class ControlledEntry {
   }
 }
 
+class WireThemeColors implements CustomColors {
+  brand: ResourceColor = '#FF0A59F7';
+  warning: ResourceColor = '#FFED6F21';
+  alert: ResourceColor = '#FFE84026';
+  confirm: ResourceColor = '#FF64BB5C';
+  fontPrimary: ResourceColor = '#FF182431';
+  fontSecondary: ResourceColor = '#99182431';
+  fontTertiary: ResourceColor = '#66182431';
+  fontEmphasize: ResourceColor = '#FF0A59F7';
+  fontOnPrimary: ResourceColor = '#FFFFFFFF';
+  iconPrimary: ResourceColor = '#FF182431';
+  iconSecondary: ResourceColor = '#99182431';
+  iconEmphasize: ResourceColor = '#FF0A59F7';
+  iconOnPrimary: ResourceColor = '#FFFFFFFF';
+  backgroundPrimary: ResourceColor = '#FFFFFFFF';
+  backgroundSecondary: ResourceColor = '#FFF1F3F5';
+  backgroundTertiary: ResourceColor = '#FFE5E5EA';
+  compBackgroundPrimary: ResourceColor = '#FFFFFFFF';
+  compBackgroundSecondary: ResourceColor = '#0D182431';
+  compBackgroundTertiary: ResourceColor = '#19182431';
+  compDivider: ResourceColor = '#1F182431';
+}
+
+class WireCustomTheme implements CustomTheme {
+  colors?: CustomColors;
+  darkColors?: CustomColors;
+
+  constructor(palette: CustomColors) {
+    this.colors = palette;
+    this.darkColors = palette;
+  }
+}
+
+class WireActiveTheme {
+  darkMode: boolean = false;
+  revision: number = 0;
+  brand: string = '#FF0A59F7';
+  fontPrimary: string = '#FF182431';
+  fontSecondary: string = '#99182431';
+  fontTertiary: string = '#66182431';
+  fontOnPrimary: string = '#FFFFFFFF';
+  backgroundPrimary: string = '#FFFFFFFF';
+  backgroundSecondary: string = '#FFF1F3F5';
+  backgroundTertiary: string = '#FFE5E5EA';
+  compBackgroundPrimary: string = '#FFFFFFFF';
+  compBackgroundSecondary: string = '#0D182431';
+  compBackgroundTertiary: string = '#19182431';
+  compDivider: string = '#1F182431';
+  themeObject: CustomTheme = new WireCustomTheme(new WireThemeColors());
+}
+
 export function getArkUIHostSchemaJson(): string {
   return '{"toolkitId":"' + ARKUI_TOOLKIT_ID +
     '","schemaVersion":' + ARKUI_SCHEMA_VERSION.toString() +
@@ -611,6 +737,17 @@ function encodeWireValueJson(v: WireValue): string {
       return '{"t":"double","d":' + v.d.toString() + '}';
     case 'string':
       return '{"t":"string","s":' + escapeJsonString(v.s) + '}';
+    case 'stringList': {
+      let arr: string = '[';
+      for (let i: number = 0; i < v.sl.length; i++) {
+        if (i > 0) {
+          arr += ',';
+        }
+        arr += escapeJsonString(v.sl[i]);
+      }
+      arr += ']';
+      return '{"t":"stringList","sl":' + arr + '}';
+    }
     case 'color':
       return '{"t":"color","c":' + Math.trunc(v.c).toString() + '}';
     case 'enum':
@@ -633,7 +770,7 @@ export function encodeWireHostEventJson(ev: WireHostEvent): string {
     ',"value":' + valueJson + '}';
 }
 
-// Pure strict-nominal JSON parser: zero JSON.parse/Object/any/unknown/index-signatures.
+// Pure strict-nominal JSON parser: zero JSON.parse/Object/index-signatures.
 class StrictWireJsonParser {
   private readonly text: string;
   private pos: number = 0;
@@ -831,6 +968,23 @@ class StrictWireJsonParser {
     return list;
   }
 
+  private parseStringArray(): string[] {
+    const list: string[] = [];
+    this.expectChar('[');
+    if (this.peekChar() === ']') {
+      this.pos++;
+      return list;
+    }
+    while (true) {
+      list.push(this.readString());
+      if (!this.consumeComma()) {
+        break;
+      }
+    }
+    this.expectChar(']');
+    return list;
+  }
+
   private parsePropArray(): WireProp[] {
     const list: WireProp[] = [];
     this.expectChar('[');
@@ -976,6 +1130,8 @@ class StrictWireJsonParser {
         val.d = this.readNumber();
       } else if (key === 's') {
         val.s = this.readString();
+      } else if (key === 'sl') {
+        val.sl = this.parseStringArray();
       } else if (key === 'c') {
         val.c = this.readNumber();
       } else if (key === 'e') {
@@ -1381,6 +1537,24 @@ export class ArkUIWireStore {
     return getIntProp(node, propId, defaultValue);
   }
 
+  effectiveDouble(node: WireNode, propId: number, defaultValue: number): number {
+    const key: string = this.controlledKey(this.sessionEpoch, node.nodeId, propId);
+    const local: ControlledEntry | undefined = this.controlledStates.get(key);
+    if (local !== undefined && local.localValue.t === 'double') {
+      return local.localValue.d;
+    }
+    return getDoubleProp(node, propId, defaultValue);
+  }
+
+  effectiveString(node: WireNode, propId: number, defaultValue: string): string {
+    const key: string = this.controlledKey(this.sessionEpoch, node.nodeId, propId);
+    const local: ControlledEntry | undefined = this.controlledStates.get(key);
+    if (local !== undefined && local.localValue.t === 'string') {
+      return local.localValue.s;
+    }
+    return getStringProp(node, propId, defaultValue);
+  }
+
   dispatchControlledBool(
     node: WireNode,
     propId: number,
@@ -1388,7 +1562,7 @@ export class ArkUIWireStore {
     newValue: boolean,
     onEventJson: (json: string) => void
   ): void {
-    if (this.terminated || this.suppressingOnChange) {
+    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
       return;
     }
     const current: boolean = this.effectiveBool(node, propId, false);
@@ -1422,7 +1596,7 @@ export class ArkUIWireStore {
     newValue: number,
     onEventJson: (json: string) => void
   ): void {
-    if (this.terminated || this.suppressingOnChange) {
+    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
       return;
     }
     const current: number = this.effectiveInt(node, propId, 0);
@@ -1449,10 +1623,88 @@ export class ArkUIWireStore {
     onEventJson(encodeWireHostEventJson(ev));
   }
 
+  dispatchControlledDouble(
+    node: WireNode,
+    propId: number,
+    handlerToken: number,
+    newValue: number,
+    onEventJson: (json: string) => void
+  ): void {
+    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
+      return;
+    }
+    const current: number = this.effectiveDouble(node, propId, 0);
+    if (current === newValue) {
+      return;
+    }
+    const key: string = this.controlledKey(this.sessionEpoch, node.nodeId, propId);
+    let entry: ControlledEntry | undefined = this.controlledStates.get(key);
+    if (entry === undefined) {
+      entry = new ControlledEntry(WireValue.makeDouble(newValue));
+      this.controlledStates.set(key, entry);
+    }
+    entry.localEditSeq += 1;
+    entry.localValue = WireValue.makeDouble(newValue);
+    entry.isComposing = false;
+    const ev: WireHostEvent = new WireHostEvent();
+    ev.sessionEpoch = this.sessionEpoch;
+    ev.nodeId = node.nodeId;
+    ev.propId = propId;
+    ev.handlerToken = handlerToken;
+    ev.localEditSeq = entry.localEditSeq;
+    ev.isComposing = false;
+    ev.value = WireValue.makeDouble(newValue);
+    onEventJson(encodeWireHostEventJson(ev));
+  }
+
+  dispatchControlledString(
+    node: WireNode,
+    propId: number,
+    handlerToken: number,
+    newValue: string,
+    isComposing: boolean,
+    onEventJson: (json: string) => void
+  ): void {
+    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
+      return;
+    }
+    const key: string = this.controlledKey(this.sessionEpoch, node.nodeId, propId);
+    let entry: ControlledEntry | undefined = this.controlledStates.get(key);
+    if (entry !== undefined && entry.localValue.t === 'string' && entry.localValue.s === newValue && entry.isComposing === isComposing) {
+      return;
+    }
+    if (entry === undefined) {
+      entry = new ControlledEntry(WireValue.makeString(newValue));
+      this.controlledStates.set(key, entry);
+    }
+    entry.localEditSeq += 1;
+    entry.localValue = WireValue.makeString(newValue);
+    entry.isComposing = isComposing;
+    const ev: WireHostEvent = new WireHostEvent();
+    ev.sessionEpoch = this.sessionEpoch;
+    ev.nodeId = node.nodeId;
+    ev.propId = propId;
+    ev.handlerToken = handlerToken;
+    ev.localEditSeq = entry.localEditSeq;
+    ev.isComposing = isComposing;
+    ev.value = WireValue.makeString(newValue);
+    onEventJson(encodeWireHostEventJson(ev));
+  }
+
   dispatchAction(
     nodeId: number,
     propId: number,
     handlerToken: number,
+    onEventJson: (json: string) => void
+  ): void {
+    this.dispatchActionWithValue(nodeId, propId, handlerToken, null, onEventJson);
+  }
+
+  dispatchActionWithValue(
+    nodeId: number,
+    propId: number,
+    handlerToken: number,
+    value: WireValue | null,
     onEventJson: (json: string) => void
   ): void {
     if (this.terminated || handlerToken === 0) {
@@ -1465,7 +1717,7 @@ export class ArkUIWireStore {
     ev.handlerToken = handlerToken;
     ev.localEditSeq = 0;
     ev.isComposing = false;
-    ev.value = null;
+    ev.value = value;
     onEventJson(encodeWireHostEventJson(ev));
   }
 
@@ -1605,14 +1857,29 @@ function hasStringProp(node: WireNode, propId: number): boolean {
   return v !== null && v.t === 'string' && v.s.length > 0;
 }
 
+function getStringListProp(node: WireNode, propId: number): string[] {
+  const v: WireValue | null = findPropValue(node, propId);
+  return (v !== null && v.t === 'stringList') ? v.sl : [];
+}
+
 function getBoolProp(node: WireNode, propId: number, fallback: boolean): boolean {
   const v: WireValue | null = findPropValue(node, propId);
   return (v !== null && v.t === 'bool') ? v.b : fallback;
 }
 
+function hasIntProp(node: WireNode, propId: number): boolean {
+  const v: WireValue | null = findPropValue(node, propId);
+  return v !== null && v.t === 'int';
+}
+
 function getIntProp(node: WireNode, propId: number, fallback: number): number {
   const v: WireValue | null = findPropValue(node, propId);
   return (v !== null && v.t === 'int') ? v.i : fallback;
+}
+
+function hasDoubleProp(node: WireNode, propId: number): boolean {
+  const v: WireValue | null = findPropValue(node, propId);
+  return v !== null && v.t === 'double';
 }
 
 function getDoubleProp(node: WireNode, propId: number, fallback: number): number {
@@ -1647,6 +1914,60 @@ function getSlotChildren(node: WireNode, slotId: number): WireNode[] {
     }
   }
   return [];
+}
+
+function buildColumnsTemplate(columns: number): string {
+  const count: number = columns > 0 ? Math.trunc(columns) : 1;
+  let out: string = '';
+  for (let i: number = 0; i < count; i++) {
+    if (i > 0) {
+      out += ' ';
+    }
+    out += '1fr';
+  }
+  return out;
+}
+
+function buildSelectOptions(items: string[]): SelectOption[] {
+  const result: SelectOption[] = [];
+  for (let i: number = 0; i < items.length; i++) {
+    const opt: SelectOption = { value: items[i] };
+    result.push(opt);
+  }
+  return result;
+}
+
+function buildSegmentTuple(items: string[]): ItemRestriction<SegmentButtonTextItem> {
+  if (items.length >= 5) {
+    return [
+      { text: items[0] },
+      { text: items[1] },
+      { text: items[2] },
+      { text: items[3] },
+      { text: items[4] }
+    ];
+  }
+  if (items.length === 4) {
+    return [
+      { text: items[0] },
+      { text: items[1] },
+      { text: items[2] },
+      { text: items[3] }
+    ];
+  }
+  if (items.length === 3) {
+    return [
+      { text: items[0] },
+      { text: items[1] },
+      { text: items[2] }
+    ];
+  }
+  const first: string = items.length > 0 ? items[0] : '';
+  const second: string = items.length > 1 ? items[1] : '';
+  return [
+    { text: first },
+    { text: second }
+  ];
 }
 
 function mapBarPosition(code: number): BarPosition {
@@ -1722,6 +2043,29 @@ function mapVerticalAlign(code: number): VerticalAlign {
   }
 }
 
+function mapAlignment(code: number): Alignment {
+  switch (code) {
+    case 1:
+      return Alignment.Top;
+    case 2:
+      return Alignment.TopEnd;
+    case 3:
+      return Alignment.Start;
+    case 4:
+      return Alignment.Center;
+    case 5:
+      return Alignment.End;
+    case 6:
+      return Alignment.BottomStart;
+    case 7:
+      return Alignment.Bottom;
+    case 8:
+      return Alignment.BottomEnd;
+    default:
+      return Alignment.TopStart;
+  }
+}
+
 function mapFontWeight(code: number): FontWeight {
   switch (code) {
     case 1:
@@ -1730,6 +2074,43 @@ function mapFontWeight(code: number): FontWeight {
       return FontWeight.Bold;
     default:
       return FontWeight.Normal;
+  }
+}
+
+function mapProgressType(code: number): ProgressType {
+  switch (code) {
+    case 1:
+      return ProgressType.Ring;
+    case 2:
+      return ProgressType.Eclipse;
+    case 3:
+      return ProgressType.ScaleRing;
+    case 4:
+      return ProgressType.Capsule;
+    default:
+      return ProgressType.Linear;
+  }
+}
+
+function mapBadgePosition(code: number): BadgePosition {
+  switch (code) {
+    case 1:
+      return BadgePosition.Right;
+    case 2:
+      return BadgePosition.Left;
+    default:
+      return BadgePosition.RightTop;
+  }
+}
+
+function mapSheetSize(code: number): SheetSize {
+  switch (code) {
+    case 1:
+      return SheetSize.LARGE;
+    case 2:
+      return SheetSize.FIT_CONTENT;
+    default:
+      return SheetSize.MEDIUM;
   }
 }
 
@@ -1913,25 +2294,61 @@ function tokenizeSvgPath(path: string): string[] {
   return tokens;
 }
 
+function vectorLayerKey(
+  layer: WireVectorLayer,
+  idx: number,
+  vec: WireVector | null,
+  size: number,
+  contentColor: string
+): string {
+  const vbW: number = vec !== null ? vec.viewBoxWidth : 24;
+  const vbH: number = vec !== null ? vec.viewBoxHeight : 24;
+  const fillKey: string = layer.fillCurrentContent
+    ? 'cc:' + contentColor
+    : (layer.hasFillColor ? argbToHex(layer.fillColor) : 'none');
+  const strokeKey: string = layer.strokeCurrentContent
+    ? 'cc:' + contentColor
+    : (layer.hasStrokeColor ? argbToHex(layer.strokeColor) : 'none');
+  return idx.toString() +
+    '|' + vbW.toString() + 'x' + vbH.toString() +
+    '|' + size.toString() +
+    '|' + fillKey +
+    '|' + strokeKey +
+    '|' + layer.strokeWidth.toString() +
+    '|' + layer.fillRule +
+    '|' + layer.svgPath;
+}
+
 class WireCommonModifier implements AttributeModifier<CommonAttribute> {
   private readonly ops: WireMod[];
   private readonly nodeId: number;
   private readonly store: ArkUIWireStore;
   private readonly onEventJson: (json: string) => void;
+  private readonly defaultBorderRadius: number;
+  private readonly defaultBorderWidth: number;
+  private readonly defaultBorderColor: string;
 
   constructor(
     ops: WireMod[],
     nodeId: number,
     store: ArkUIWireStore,
-    onEventJson: (json: string) => void
+    onEventJson: (json: string) => void,
+    defaultBorderRadius: number = -1,
+    defaultBorderWidth: number = -1,
+    defaultBorderColor: string = ''
   ) {
     this.ops = ops;
     this.nodeId = nodeId;
     this.store = store;
     this.onEventJson = onEventJson;
+    this.defaultBorderRadius = defaultBorderRadius;
+    this.defaultBorderWidth = defaultBorderWidth;
+    this.defaultBorderColor = defaultBorderColor;
   }
 
   applyNormalAttribute(instance: CommonAttribute): void {
+    let effectiveRadius: number = this.defaultBorderRadius;
+    let hasBorderOp: boolean = false;
     for (let i: number = 0; i < this.ops.length; i++) {
       const op: WireMod = this.ops[i];
       switch (op.modifierId) {
@@ -1963,7 +2380,29 @@ class WireCommonModifier implements AttributeModifier<CommonAttribute> {
         }
         case MOD_BORDER_RADIUS: {
           const radius: number = op.args.length > 0 ? op.args[0].d : 0;
+          effectiveRadius = radius;
           instance.borderRadius(radius);
+          break;
+        }
+        case MOD_BORDER: {
+          const w: number = op.args.length > 0 ? op.args[0].d : 1;
+          const col: number = op.args.length > 1 ? op.args[1].c : 0;
+          hasBorderOp = true;
+          instance.borderWidth(w);
+          instance.borderColor(argbToHex(col));
+          if (effectiveRadius >= 0) {
+            instance.borderRadius(effectiveRadius);
+          }
+          break;
+        }
+        case MOD_OPACITY: {
+          const alpha: number = op.args.length > 0 ? op.args[0].d : 1;
+          instance.opacity(alpha);
+          break;
+        }
+        case MOD_WEIGHT: {
+          const w: number = op.args.length > 0 ? op.args[0].d : 1;
+          instance.layoutWeight(w);
           break;
         }
         case MOD_ON_CLICK: {
@@ -1980,6 +2419,13 @@ class WireCommonModifier implements AttributeModifier<CommonAttribute> {
           break;
       }
     }
+    if (!hasBorderOp && this.defaultBorderWidth >= 0) {
+      instance.borderWidth(this.defaultBorderWidth);
+      instance.borderColor(this.defaultBorderColor.length > 0 ? this.defaultBorderColor : '#00000000');
+    }
+    if (effectiveRadius >= 0) {
+      instance.borderRadius(effectiveRadius);
+    }
   }
 }
 
@@ -1991,11 +2437,31 @@ function makeModifier(
   return new WireCommonModifier(node.modifiers, node.nodeId, store, onEventJson);
 }
 
+function makeBorderedModifier(
+  node: WireNode,
+  store: ArkUIWireStore,
+  onEventJson: (json: string) => void,
+  defaultBorderRadius: number,
+  defaultBorderWidth: number,
+  defaultBorderColor: string
+): WireCommonModifier {
+  return new WireCommonModifier(
+    node.modifiers,
+    node.nodeId,
+    store,
+    onEventJson,
+    defaultBorderRadius,
+    defaultBorderWidth,
+    defaultBorderColor
+  );
+}
+
 @Component
 export struct ArkUIToolkitRoot {
   store: ArkUIWireStore = new ArkUIWireStore();
   @Prop @Watch('onRevisionChange') revision: number = 0;
   @Provide('arkuiRevision') providedRevision: number = 0;
+  @Provide({ allowOverride: 'arkuiTheme' }) providedTheme: WireActiveTheme = new WireActiveTheme();
   @State private rootNodeId: number = 0;
   @State private isTerminated: boolean = false;
   @State private errorText: string = '';
@@ -2031,12 +2497,566 @@ export struct ArkUIToolkitRoot {
           targetNodeId: this.rootNodeId,
           isRTL: this.isRTL,
           contentColor: this.contentColor,
+          surfaceColor: '#FFFFFFFF',
+          dividerColor: '#1F182431',
+          brandColor: '#FF0A59F7',
           onEventJson: this.onEventJson
         })
       }
     }
     .width('100%')
     .height('100%')
+  }
+}
+
+@Component
+struct ArkWireThemeHost {
+  store: ArkUIWireStore = new ArkUIWireStore();
+  targetNodeId: number = 0;
+  @Consume('arkuiRevision') @Watch('syncState') providedRevision: number;
+  @Provide({ allowOverride: 'arkuiTheme' }) providedTheme: WireActiveTheme = new WireActiveTheme();
+  @State private darkMode: boolean = false;
+  @State private themeObject: CustomTheme = new WireCustomTheme(new WireThemeColors());
+  @State private themeBgColor: string = '#FFFFFFFF';
+  @State private themeContentColor: string = '#FF182431';
+  @State private themeSurfaceColor: string = '#FFFFFFFF';
+  @State private themeDividerColor: string = '#1F182431';
+  @State private themeBrandColor: string = '#FF0A59F7';
+  @State private childrenNodes: WireNode[] = [];
+  @State private hostNode: WireNode | null = null;
+  @Prop isRTL: boolean = false;
+  private lastSyncedDarkMode: number = -1;
+  onEventJson: (json: string) => void = (_json: string) => {};
+
+  aboutToAppear(): void {
+    this.syncState();
+  }
+
+  private syncSystemBars(dark: boolean): void {
+    const modeCode: number = dark ? 1 : 0;
+    if (this.lastSyncedDarkMode === modeCode) {
+      return;
+    }
+    this.lastSyncedDarkMode = modeCode;
+    try {
+      if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
+        const hostCtx: common.Context | undefined = this.getUIContext().getHostContext();
+        if (hostCtx !== undefined) {
+          window.getLastWindow(hostCtx).then((win: window.Window) => {
+            const barContent: string = dark ? '#FFFFFFFF' : '#FF000000';
+            win.setWindowSystemBarProperties({
+              statusBarContentColor: barContent,
+              navigationBarContentColor: barContent
+            }).catch(() => {});
+          }).catch(() => {});
+        }
+      }
+    } catch (_err) {
+      // System bar synchronization is best-effort when running headless.
+    }
+  }
+
+  private syncState(): void {
+    if (this.providedRevision < 0) {
+      return;
+    }
+    const found: WireNode | null = this.store.findNode(this.targetNodeId);
+    this.hostNode = found;
+    if (found === null) {
+      this.childrenNodes = [];
+      return;
+    }
+    const dark: boolean = getBoolProp(found, PROP_DARK_MODE, false);
+    const brandHex: string = getColorPropHex(found, PROP_BRAND, '#FF0A59F7');
+    const warningHex: string = getColorPropHex(found, PROP_WARNING, '#FFED6F21');
+    const alertHex: string = getColorPropHex(found, PROP_ALERT, '#FFE84026');
+    const confirmHex: string = getColorPropHex(found, PROP_CONFIRM, '#FF64BB5C');
+    const fontPrimaryHex: string = getColorPropHex(found, PROP_FONT_PRIMARY, dark ? '#E5FFFFFF' : '#FF182431');
+    const fontSecondaryHex: string = getColorPropHex(found, PROP_FONT_SECONDARY, dark ? '#99FFFFFF' : '#99182431');
+    const fontTertiaryHex: string = getColorPropHex(found, PROP_FONT_TERTIARY, dark ? '#66FFFFFF' : '#66182431');
+    const fontEmphasizeHex: string = getColorPropHex(found, PROP_FONT_EMPHASIZE, brandHex);
+    const fontOnPrimaryHex: string = getColorPropHex(found, PROP_FONT_ON_PRIMARY, '#FFFFFFFF');
+    const iconPrimaryHex: string = getColorPropHex(found, PROP_ICON_PRIMARY, fontPrimaryHex);
+    const iconSecondaryHex: string = getColorPropHex(found, PROP_ICON_SECONDARY, fontSecondaryHex);
+    const iconEmphasizeHex: string = getColorPropHex(found, PROP_ICON_EMPHASIZE, brandHex);
+    const iconOnPrimaryHex: string = getColorPropHex(found, PROP_ICON_ON_PRIMARY, fontOnPrimaryHex);
+    const bgPrimaryHex: string = getColorPropHex(found, PROP_BACKGROUND_PRIMARY, dark ? '#FF000000' : '#FFFFFFFF');
+    const bgSecondaryHex: string = getColorPropHex(found, PROP_BACKGROUND_SECONDARY, dark ? '#FF191A1C' : '#FFF1F3F5');
+    const compBgPrimaryHex: string = getColorPropHex(found, PROP_COMP_BACKGROUND_PRIMARY, dark ? '#FF191A1C' : '#FFFFFFFF');
+    const bgTertiaryHex: string = getColorPropHex(found, PROP_BACKGROUND_TERTIARY, dark ? compBgPrimaryHex : '#FFE5E5EA');
+    const compBgSecondaryHex: string = getColorPropHex(found, PROP_COMP_BACKGROUND_SECONDARY, dark ? '#1AFFFFFF' : '#0D182431');
+    const compBgTertiaryHex: string = getColorPropHex(found, PROP_COMP_BACKGROUND_TERTIARY, dark ? '#26FFFFFF' : '#19182431');
+    const compDividerHex: string = getColorPropHex(found, PROP_COMP_DIVIDER, dark ? '#33FFFFFF' : '#1F182431');
+
+    const palette: WireThemeColors = new WireThemeColors();
+    palette.brand = brandHex;
+    palette.warning = warningHex;
+    palette.alert = alertHex;
+    palette.confirm = confirmHex;
+    palette.fontPrimary = fontPrimaryHex;
+    palette.fontSecondary = fontSecondaryHex;
+    palette.fontTertiary = fontTertiaryHex;
+    palette.fontEmphasize = fontEmphasizeHex;
+    palette.fontOnPrimary = fontOnPrimaryHex;
+    palette.iconPrimary = iconPrimaryHex;
+    palette.iconSecondary = iconSecondaryHex;
+    palette.iconEmphasize = iconEmphasizeHex;
+    palette.iconOnPrimary = iconOnPrimaryHex;
+    palette.backgroundPrimary = bgPrimaryHex;
+    palette.backgroundSecondary = bgSecondaryHex;
+    palette.backgroundTertiary = bgTertiaryHex;
+    palette.compBackgroundPrimary = compBgPrimaryHex;
+    palette.compBackgroundSecondary = compBgSecondaryHex;
+    palette.compBackgroundTertiary = compBgTertiaryHex;
+    palette.compDivider = compDividerHex;
+
+    const customTheme: CustomTheme = new WireCustomTheme(palette);
+    const nextTheme: WireActiveTheme = new WireActiveTheme();
+    nextTheme.darkMode = dark;
+    nextTheme.revision = this.providedRevision;
+    nextTheme.brand = brandHex;
+    nextTheme.fontPrimary = fontPrimaryHex;
+    nextTheme.fontSecondary = fontSecondaryHex;
+    nextTheme.fontTertiary = fontTertiaryHex;
+    nextTheme.fontOnPrimary = fontOnPrimaryHex;
+    nextTheme.backgroundPrimary = bgPrimaryHex;
+    nextTheme.backgroundSecondary = bgSecondaryHex;
+    nextTheme.backgroundTertiary = bgTertiaryHex;
+    nextTheme.compBackgroundPrimary = compBgPrimaryHex;
+    nextTheme.compBackgroundSecondary = compBgSecondaryHex;
+    nextTheme.compBackgroundTertiary = compBgTertiaryHex;
+    nextTheme.compDivider = compDividerHex;
+    nextTheme.themeObject = customTheme;
+
+    this.darkMode = dark;
+    this.themeObject = customTheme;
+    this.themeBgColor = bgPrimaryHex;
+    this.themeContentColor = fontPrimaryHex;
+    this.themeSurfaceColor = compBgPrimaryHex;
+    this.themeDividerColor = compDividerHex;
+    this.themeBrandColor = brandHex;
+    this.providedTheme = nextTheme;
+    this.childrenNodes = found.children;
+    this.syncSystemBars(dark);
+  }
+
+  build() {
+    WithTheme({
+      theme: this.themeObject,
+      colorMode: this.darkMode ? ThemeColorMode.DARK : ThemeColorMode.LIGHT
+    }) {
+      Column() {
+        ForEach(
+          this.childrenNodes,
+          (child: WireNode) => {
+            ArkWireNodeHost({
+              store: this.store,
+              targetNodeId: child.nodeId,
+              isRTL: this.isRTL,
+              contentColor: this.themeContentColor,
+              surfaceColor: this.themeSurfaceColor,
+              dividerColor: this.themeDividerColor,
+              brandColor: this.themeBrandColor,
+              onEventJson: this.onEventJson
+            })
+          },
+          (child: WireNode): string => child.nodeId.toString()
+        )
+      }
+      .width('100%')
+      .height('100%')
+      .backgroundColor(this.themeBgColor)
+      .attributeModifier(
+        this.hostNode !== null
+          ? makeModifier(this.hostNode as WireNode, this.store, this.onEventJson)
+          : new WireCommonModifier([], this.targetNodeId, this.store, this.onEventJson)
+      )
+    }
+  }
+}
+
+@Component
+struct ArkWireSegmentButtonHost {
+  store: ArkUIWireStore = new ArkUIWireStore();
+  targetNodeId: number = 0;
+  @Consume('arkuiRevision') @Watch('syncState') providedRevision: number;
+  @Consume('arkuiTheme') @Watch('syncState') activeTheme: WireActiveTheme;
+  @State private optionLabels: string[] = [];
+  @State private segmentOptions: SegmentButtonOptions = SegmentButtonOptions.tab({
+    buttons: [{ text: '' }, { text: '' }]
+  });
+  @State private selectedIndexes: number[] = [0];
+  @State private hostNode: WireNode | null = null;
+  private lastOptionsKey: string = '';
+  onEventJson: (json: string) => void = (_json: string) => {};
+
+  aboutToAppear(): void {
+    this.syncState();
+  }
+
+  private syncState(): void {
+    if (this.providedRevision < 0) {
+      return;
+    }
+    const found: WireNode | null = this.store.findNode(this.targetNodeId);
+    this.hostNode = found;
+    if (found === null) {
+      return;
+    }
+    const labels: string[] = getStringListProp(found, PROP_OPTIONS);
+    const idx: number = this.store.effectiveInt(found, PROP_SELECTED_INDEX, 0);
+    this.optionLabels = labels;
+    if (labels.length >= 2) {
+      const nextKey: string = labels.join('\\u001f') +
+        '|' + this.activeTheme.revision.toString() +
+        '|' + (this.activeTheme.darkMode ? '1' : '0') +
+        '|' + this.activeTheme.fontSecondary +
+        '|' + this.activeTheme.fontPrimary +
+        '|' + this.activeTheme.compBackgroundSecondary +
+        '|' + this.activeTheme.compBackgroundPrimary;
+      if (nextKey !== this.lastOptionsKey) {
+        this.lastOptionsKey = nextKey;
+        this.segmentOptions = SegmentButtonOptions.tab({
+          buttons: buildSegmentTuple(labels),
+          fontColor: this.activeTheme.fontSecondary,
+          selectedFontColor: this.activeTheme.fontPrimary,
+          backgroundColor: this.activeTheme.compBackgroundSecondary,
+          selectedBackgroundColor: this.activeTheme.compBackgroundPrimary
+        });
+      }
+    }
+    if (this.selectedIndexes.length !== 1 || this.selectedIndexes[0] !== idx) {
+      this.selectedIndexes = [idx];
+    }
+  }
+
+  build() {
+    if (this.optionLabels.length >= 2 && this.hostNode !== null) {
+      SegmentButton({
+        options: this.segmentOptions,
+        selectedIndexes: $selectedIndexes,
+        onItemClicked: (index: number) => {
+          if (this.hostNode !== null) {
+            this.store.dispatchControlledInt(
+              this.hostNode as WireNode,
+              PROP_SELECTED_INDEX,
+              getHandlerProp(this.hostNode as WireNode, PROP_ON_SELECT),
+              index,
+              this.onEventJson
+            );
+          }
+        }
+      })
+        .attributeModifier(makeModifier(this.hostNode as WireNode, this.store, this.onEventJson))
+    } else if (this.hostNode !== null) {
+      Row({ space: 8 }) {
+        ForEach(
+          this.optionLabels,
+          (label: string, idx: number) => {
+            Button(label, {
+              type: ButtonType.Capsule,
+              buttonStyle: (this.selectedIndexes.length > 0 && this.selectedIndexes[0] === idx)
+                ? ButtonStyleMode.EMPHASIZED
+                : ButtonStyleMode.NORMAL
+            })
+              .onClick(() => {
+                if (this.hostNode !== null) {
+                  this.store.dispatchControlledInt(
+                    this.hostNode as WireNode,
+                    PROP_SELECTED_INDEX,
+                    getHandlerProp(this.hostNode as WireNode, PROP_ON_SELECT),
+                    idx,
+                    this.onEventJson
+                  );
+                }
+              })
+          },
+          (label: string, idx: number): string => idx.toString() + ':' + label
+        )
+      }
+      .attributeModifier(makeModifier(this.hostNode as WireNode, this.store, this.onEventJson))
+    }
+  }
+}
+
+@Component
+struct ArkWireSheetHost {
+  store: ArkUIWireStore = new ArkUIWireStore();
+  targetNodeId: number = 0;
+  @Consume('arkuiRevision') @Watch('syncState') providedRevision: number;
+  @Consume('arkuiTheme') activeTheme: WireActiveTheme;
+  @State private sheetVisible: boolean = false;
+  @State private sheetDetent: number = 0;
+  @State private sheetTitle: string = '';
+  @State private anchorChildren: WireNode[] = [];
+  @State private hostNode: WireNode | null = null;
+  @Prop isRTL: boolean = false;
+  @Prop contentColor: string = '#FF182431';
+  @Prop surfaceColor: string = '#FFFFFFFF';
+  @Prop dividerColor: string = '#1F182431';
+  @Prop brandColor: string = '#FF0A59F7';
+  private lastPresentationToken: number = -1;
+  onEventJson: (json: string) => void = (_json: string) => {};
+
+  aboutToAppear(): void {
+    this.syncState();
+  }
+
+  private sheetSurfaceHex(): string {
+    return this.activeTheme.darkMode
+      ? this.activeTheme.backgroundTertiary
+      : this.activeTheme.compBackgroundPrimary;
+  }
+
+  private syncState(): void {
+    if (this.providedRevision < 0) {
+      return;
+    }
+    const found: WireNode | null = this.store.findNode(this.targetNodeId);
+    this.hostNode = found;
+    if (found === null) {
+      this.sheetVisible = false;
+      this.anchorChildren = [];
+      return;
+    }
+    const presented: boolean = getBoolProp(found, PROP_IS_PRESENTED, false);
+    const token: number = getIntProp(found, PROP_PRESENTATION_TOKEN, 0);
+    this.sheetDetent = getEnumProp(found, PROP_DETENT, 0);
+    this.sheetTitle = getStringProp(found, PROP_TITLE, '');
+    this.anchorChildren = found.children;
+    if (presented) {
+      if (!this.sheetVisible || token !== this.lastPresentationToken) {
+        this.lastPresentationToken = token;
+        this.sheetVisible = true;
+      }
+    } else {
+      this.sheetVisible = false;
+    }
+  }
+
+  @Builder
+  renderSheetBody() {
+    WithTheme({
+      theme: this.activeTheme.themeObject,
+      colorMode: this.activeTheme.darkMode ? ThemeColorMode.DARK : ThemeColorMode.LIGHT
+    }) {
+      Column({ space: 12 }) {
+        if (this.sheetTitle.length > 0) {
+          Text(this.sheetTitle)
+            .fontSize(20)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.activeTheme.fontPrimary)
+            .width('100%')
+            .padding({ right: 44 })
+        }
+        ArkWireSlotHost({
+          store: this.store,
+          targetNodeId: this.targetNodeId,
+          slotId: SLOT_SHEET_CONTENT,
+          isRTL: this.isRTL,
+          contentColor: this.activeTheme.fontPrimary,
+          surfaceColor: this.activeTheme.compBackgroundPrimary,
+          dividerColor: this.activeTheme.compDivider,
+          brandColor: this.activeTheme.brand,
+          onEventJson: this.onEventJson
+        })
+      }
+      .width('100%')
+      .padding(16)
+      .alignItems(HorizontalAlign.Start)
+      .backgroundColor(this.sheetSurfaceHex())
+    }
+  }
+
+  build() {
+    Stack() {
+      ForEach(
+        this.anchorChildren,
+        (child: WireNode) => {
+          ArkWireNodeHost({
+            store: this.store,
+            targetNodeId: child.nodeId,
+            isRTL: this.isRTL,
+            contentColor: this.contentColor,
+            surfaceColor: this.surfaceColor,
+            dividerColor: this.dividerColor,
+            brandColor: this.brandColor,
+            onEventJson: this.onEventJson
+          })
+        },
+        (child: WireNode): string => child.nodeId.toString()
+      )
+    }
+    .bindSheet(this.sheetVisible, this.renderSheetBody(), {
+      detents: [mapSheetSize(this.sheetDetent)],
+      dragBar: true,
+      backgroundColor: this.sheetSurfaceHex(),
+      onDisappear: () => {
+        const wasVisible: boolean = this.sheetVisible;
+        this.sheetVisible = false;
+        if (wasVisible && this.hostNode !== null) {
+          this.store.dispatchAction(
+            this.targetNodeId,
+            PROP_ON_DISMISS,
+            getHandlerProp(this.hostNode as WireNode, PROP_ON_DISMISS),
+            this.onEventJson
+          );
+        }
+      }
+    })
+    .attributeModifier(
+      this.hostNode !== null
+        ? makeModifier(this.hostNode as WireNode, this.store, this.onEventJson)
+        : new WireCommonModifier([], this.targetNodeId, this.store, this.onEventJson)
+    )
+  }
+}
+
+@Component
+struct ArkWireModalHost {
+  store: ArkUIWireStore = new ArkUIWireStore();
+  targetNodeId: number = 0;
+  @Consume('arkuiRevision') @Watch('syncState') providedRevision: number;
+  private wasPresented: boolean = false;
+  private lastToken: number = -1;
+  onEventJson: (json: string) => void = (_json: string) => {};
+
+  aboutToAppear(): void {
+    this.syncState();
+  }
+
+  private syncState(): void {
+    if (this.providedRevision < 0) {
+      return;
+    }
+    const found: WireNode | null = this.store.findNode(this.targetNodeId);
+    if (found === null) {
+      this.wasPresented = false;
+      return;
+    }
+    const isPresented: boolean = getBoolProp(found, PROP_IS_PRESENTED, false);
+    const token: number = getIntProp(found, PROP_PRESENTATION_TOKEN, 0);
+    if (!isPresented) {
+      this.wasPresented = false;
+      return;
+    }
+    if (this.wasPresented && token === this.lastToken) {
+      return;
+    }
+    this.wasPresented = true;
+    this.lastToken = token;
+
+    if (found.kindId === KIND_ALERT_DIALOG) {
+      this.presentAlertDialog(found);
+    } else if (found.kindId === KIND_ACTION_SHEET) {
+      this.presentActionSheet(found);
+    }
+  }
+
+  private presentAlertDialog(node: WireNode): void {
+    const title: string = getStringProp(node, PROP_TITLE, '');
+    const message: string = getStringProp(node, PROP_MESSAGE, '');
+    const confirmLabel: string = getStringProp(node, PROP_CONFIRM_LABEL, 'OK');
+    const dismissLabel: string = getStringProp(node, PROP_DISMISS_LABEL, '');
+    const isDestructive: boolean = getBoolProp(node, PROP_IS_DESTRUCTIVE, false);
+    const confirmToken: number = getHandlerProp(node, PROP_ON_CONFIRM);
+    const dismissToken: number = getHandlerProp(node, PROP_ON_DISMISS);
+    const nodeId: number = node.nodeId;
+    const store: ArkUIWireStore = this.store;
+    const cb: (json: string) => void = this.onEventJson;
+
+    if (dismissLabel.length > 0) {
+      this.getUIContext().showAlertDialog({
+        title: title,
+        message: message,
+        autoCancel: true,
+        primaryButton: {
+          value: dismissLabel,
+          action: () => {
+            store.dispatchAction(nodeId, PROP_ON_DISMISS, dismissToken, cb);
+          }
+        },
+        secondaryButton: {
+          value: confirmLabel,
+          fontColor: isDestructive ? '#FFE84026' : undefined,
+          action: () => {
+            store.dispatchAction(nodeId, PROP_ON_CONFIRM, confirmToken, cb);
+          }
+        },
+        cancel: () => {
+          store.dispatchAction(nodeId, PROP_ON_DISMISS, dismissToken, cb);
+        }
+      });
+    } else {
+      this.getUIContext().showAlertDialog({
+        title: title,
+        message: message,
+        autoCancel: true,
+        confirm: {
+          value: confirmLabel,
+          fontColor: isDestructive ? '#FFE84026' : undefined,
+          action: () => {
+            store.dispatchAction(nodeId, PROP_ON_CONFIRM, confirmToken, cb);
+          }
+        },
+        cancel: () => {
+          store.dispatchAction(nodeId, PROP_ON_DISMISS, dismissToken, cb);
+        }
+      });
+    }
+  }
+
+  private presentActionSheet(node: WireNode): void {
+    const title: string = getStringProp(node, PROP_TITLE, '');
+    const message: string = getStringProp(node, PROP_MESSAGE, '');
+    const items: string[] = getStringListProp(node, PROP_ITEMS);
+    const cancelLabel: string = getStringProp(node, PROP_CANCEL_LABEL, 'Cancel');
+    const selectToken: number = getHandlerProp(node, PROP_ON_SELECT);
+    const dismissToken: number = getHandlerProp(node, PROP_ON_DISMISS);
+    const nodeId: number = node.nodeId;
+    const store: ArkUIWireStore = this.store;
+    const cb: (json: string) => void = this.onEventJson;
+
+    const sheets: SheetInfo[] = [];
+    for (let i: number = 0; i < items.length; i++) {
+      const idx: number = i;
+      const itemTitle: string = items[i];
+      const info: SheetInfo = {
+        title: itemTitle,
+        action: () => {
+          store.dispatchActionWithValue(
+            nodeId,
+            PROP_ON_SELECT,
+            selectToken,
+            WireValue.makeInt(idx),
+            cb
+          );
+        }
+      };
+      sheets.push(info);
+    }
+
+    this.getUIContext().showActionSheet({
+      title: title,
+      message: message,
+      autoCancel: true,
+      sheets: sheets,
+      confirm: cancelLabel.length > 0 ? {
+        value: cancelLabel,
+        action: () => {
+          store.dispatchAction(nodeId, PROP_ON_DISMISS, dismissToken, cb);
+        }
+      } : undefined,
+      cancel: () => {
+        store.dispatchAction(nodeId, PROP_ON_DISMISS, dismissToken, cb);
+      }
+    });
+  }
+
+  build() {
+    Column()
+      .width(0)
+      .height(0)
   }
 }
 
@@ -2049,6 +3069,9 @@ struct ArkWireSlotHost {
   @State private slotChildren: WireNode[] = [];
   @Prop isRTL: boolean = false;
   @Prop contentColor: string = '#FF182431';
+  @Prop surfaceColor: string = '#FFFFFFFF';
+  @Prop dividerColor: string = '#1F182431';
+  @Prop brandColor: string = '#FF0A59F7';
   onEventJson: (json: string) => void = (_json: string) => {};
 
   aboutToAppear(): void {
@@ -2075,6 +3098,9 @@ struct ArkWireSlotHost {
               targetNodeId: child.nodeId,
               isRTL: this.isRTL,
               contentColor: this.contentColor,
+              surfaceColor: this.surfaceColor,
+              dividerColor: this.dividerColor,
+              brandColor: this.brandColor,
               onEventJson: this.onEventJson
             })
           },
@@ -2094,6 +3120,9 @@ struct ArkWireSlotHost {
               targetNodeId: child.nodeId,
               isRTL: this.isRTL,
               contentColor: this.contentColor,
+              surfaceColor: this.surfaceColor,
+              dividerColor: this.dividerColor,
+              brandColor: this.brandColor,
               onEventJson: this.onEventJson
             })
           },
@@ -2116,6 +3145,8 @@ struct ArkWireTabBarHost {
   @State private labelText: string = '';
   @State private firstIconNodeId: number = 0;
   @Prop isRTL: boolean = false;
+  @Prop brandColor: string = '#FF0A59F7';
+  @Prop inactiveColor: string = '#99182431';
   onEventJson: (json: string) => void = (_json: string) => {};
 
   aboutToAppear(): void {
@@ -2147,14 +3178,17 @@ struct ArkWireTabBarHost {
           store: this.store,
           targetNodeId: this.firstIconNodeId,
           isRTL: this.isRTL,
-          contentColor: this.selected ? '#FF0A59F7' : '#99182431',
+          contentColor: this.selected ? this.brandColor : this.inactiveColor,
+          surfaceColor: '#FFFFFFFF',
+          dividerColor: '#1F182431',
+          brandColor: this.brandColor,
           onEventJson: this.onEventJson
         })
       }
       Text(this.labelText)
         .fontSize(12)
         .fontWeight(this.selected ? FontWeight.Medium : FontWeight.Normal)
-        .fontColor(this.selected ? '#FF0A59F7' : '#99182431')
+        .fontColor(this.selected ? this.brandColor : this.inactiveColor)
     }
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
@@ -2168,6 +3202,7 @@ struct ArkWireNodeHost {
   store: ArkUIWireStore = new ArkUIWireStore();
   targetNodeId: number = 0;
   @Consume('arkuiRevision') @Watch('syncState') providedRevision: number;
+  @Consume('arkuiTheme') activeTheme: WireActiveTheme;
   @State private node: WireNode | null = null;
   @State private nodeKind: number = 0;
   @State private nodeChildren: WireNode[] = [];
@@ -2176,12 +3211,14 @@ struct ArkWireNodeHost {
   @State private navTitleMode: number = 2;
   @State private tabsBarPosition: number = 1;
   @State private effectiveIntVal: number = 0;
+  @State private effectiveBoolVal: boolean = false;
+  @State private effectiveDoubleVal: number = 0;
+  @State private effectiveStringVal: string = '';
   @State private buttonLabel: string = '';
   @State private buttonType: number = 0;
   @State private buttonStyle: number = 0;
   @State private controlEnabled: boolean = true;
   @State private toggleType: number = 0;
-  @State private effectiveBoolVal: boolean = false;
   @State private spaceVal: number = 0;
   @State private alignItemsVal: number = 0;
   @State private textContent: string = '';
@@ -2196,8 +3233,50 @@ struct ArkWireNodeHost {
   @State private vectorData: WireVector | null = null;
   @State private vectorLayers: WireVectorLayer[] = [];
   @State private vectorSize: number = 24;
+  @State private stackAlign: number = 0;
+  @State private blankMin: number = 0;
+  @State private hasBlankMin: boolean = false;
+  @State private cardVariant: number = 0;
+  @State private cardRadius: number = 16;
+  @State private dividerVertical: boolean = false;
+  @State private dividerStroke: number = 1;
+  @State private dividerColorHex: string = '';
+  @State private progressValue: number = 0;
+  @State private progressTotal: number = 100;
+  @State private progressType: number = 0;
+  @State private progressColorHex: string = '';
+  @State private loadingEnabled: boolean = true;
+  @State private hasBadgeCount: boolean = false;
+  @State private badgeCount: number = 0;
+  @State private badgeMaxCount: number = 99;
+  @State private badgeValue: string = '';
+  @State private badgeColorHex: string = '';
+  @State private badgeTextColorHex: string = '';
+  @State private badgePosition: number = 0;
+  @State private chipLabel: string = '';
+  @State private chipActivated: boolean = false;
+  @State private chipAllowClose: boolean = false;
+  @State private gridColumns: number = 2;
+  @State private gridColumnsGap: number = 0;
+  @State private gridRowsGap: number = 0;
+  @State private checkboxName: string = '';
+  @State private checkboxGroup: string = '';
+  @State private radioValue: string = '';
+  @State private radioGroup: string = '';
+  @State private sliderMin: number = 0;
+  @State private sliderMax: number = 100;
+  @State private sliderStep: number = 1;
+  @State private inputPlaceholder: string = '';
+  @State private inputErrorText: string = '';
+  @State private inputSecure: boolean = false;
+  @State private selectOptions: SelectOption[] = [];
+  @State private selectLabels: string[] = [];
+  @State private dateEpochSeconds: number = 0;
   @Prop isRTL: boolean = false;
   @Prop contentColor: string = '#FF182431';
+  @Prop surfaceColor: string = '#FFFFFFFF';
+  @Prop dividerColor: string = '#1F182431';
+  @Prop brandColor: string = '#FF0A59F7';
   onEventJson: (json: string) => void = (_json: string) => {};
 
   aboutToAppear(): void {
@@ -2235,10 +3314,103 @@ struct ArkWireNodeHost {
         this.buttonStyle = getEnumProp(found, PROP_BUTTON_STYLE, 0);
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
         break;
+      case KIND_ICON_BUTTON:
+        this.buttonStyle = getEnumProp(found, PROP_BUTTON_STYLE, 1);
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
       case KIND_TOGGLE:
         this.toggleType = getEnumProp(found, PROP_TYPE, 0);
         this.effectiveBoolVal = this.store.effectiveBool(found, PROP_IS_ON, false);
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      case KIND_CHECKBOX:
+        this.effectiveBoolVal = this.store.effectiveBool(found, PROP_SELECTED, false);
+        this.checkboxName = getStringProp(found, PROP_NAME, '');
+        this.checkboxGroup = getStringProp(found, PROP_GROUP, '');
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      case KIND_RADIO:
+        this.effectiveBoolVal = getBoolProp(found, PROP_CHECKED, false);
+        this.radioValue = getStringProp(found, PROP_VALUE, '');
+        this.radioGroup = getStringProp(found, PROP_GROUP, '');
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      case KIND_SLIDER:
+        this.effectiveDoubleVal = this.store.effectiveDouble(found, PROP_VALUE, 0);
+        this.sliderMin = getDoubleProp(found, PROP_MIN, 0);
+        this.sliderMax = getDoubleProp(found, PROP_MAX, 100);
+        this.sliderStep = getDoubleProp(found, PROP_STEP, 1);
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      case KIND_TEXT_INPUT:
+        this.effectiveStringVal = this.store.effectiveString(found, PROP_TEXT, '');
+        this.inputPlaceholder = getStringProp(found, PROP_PLACEHOLDER, '');
+        this.inputErrorText = getStringProp(found, PROP_ERROR_TEXT, '');
+        this.inputSecure = getBoolProp(found, PROP_IS_SECURE, false);
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      case KIND_SEARCH:
+        this.effectiveStringVal = this.store.effectiveString(found, PROP_VALUE, '');
+        this.inputPlaceholder = getStringProp(found, PROP_PLACEHOLDER, '');
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      case KIND_SELECT: {
+        const labels: string[] = getStringListProp(found, PROP_OPTIONS);
+        this.selectLabels = labels;
+        this.selectOptions = buildSelectOptions(labels);
+        this.effectiveIntVal = this.store.effectiveInt(found, PROP_SELECTED_INDEX, 0);
+        this.inputPlaceholder = getStringProp(found, PROP_PLACEHOLDER, '');
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      }
+      case KIND_DATE_PICKER:
+        this.dateEpochSeconds = getDoubleProp(found, PROP_EPOCH_SECONDS, 0);
+        break;
+      case KIND_STACK:
+        this.stackAlign = getEnumProp(found, PROP_ALIGN_CONTENT, 0);
+        break;
+      case KIND_BLANK:
+        this.hasBlankMin = hasDoubleProp(found, PROP_MIN);
+        this.blankMin = getDoubleProp(found, PROP_MIN, 0);
+        break;
+      case KIND_CARD:
+        this.cardVariant = getEnumProp(found, PROP_VARIANT, 0);
+        this.cardRadius = getDoubleProp(found, PROP_CORNER_RADIUS, 16);
+        break;
+      case KIND_DIVIDER:
+        this.dividerVertical = getBoolProp(found, PROP_VERTICAL, false);
+        this.dividerStroke = getDoubleProp(found, PROP_STROKE_WIDTH, 1);
+        this.dividerColorHex = getColorPropHex(found, PROP_COLOR, '');
+        break;
+      case KIND_PROGRESS:
+        this.progressValue = getDoubleProp(found, PROP_VALUE, 0);
+        this.progressTotal = getDoubleProp(found, PROP_TOTAL, 100);
+        this.progressType = getEnumProp(found, PROP_TYPE, 0);
+        this.progressColorHex = getColorPropHex(found, PROP_COLOR, '');
+        break;
+      case KIND_LOADING_PROGRESS:
+        this.progressColorHex = getColorPropHex(found, PROP_COLOR, '');
+        this.loadingEnabled = getBoolProp(found, PROP_ENABLE_LOADING, true);
+        break;
+      case KIND_BADGE:
+        this.hasBadgeCount = hasIntProp(found, PROP_COUNT);
+        this.badgeCount = getIntProp(found, PROP_COUNT, 0);
+        this.badgeMaxCount = getIntProp(found, PROP_MAX_COUNT, 99);
+        this.badgeValue = getStringProp(found, PROP_VALUE, '');
+        this.badgeColorHex = getColorPropHex(found, PROP_BADGE_COLOR, '#FFE84026');
+        this.badgeTextColorHex = getColorPropHex(found, PROP_TEXT_COLOR, '#FFFFFFFF');
+        this.badgePosition = getEnumProp(found, PROP_POSITION, 0);
+        break;
+      case KIND_CHIP:
+        this.chipLabel = getStringProp(found, PROP_LABEL, '');
+        this.chipActivated = getBoolProp(found, PROP_ACTIVATED, false);
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        this.chipAllowClose = getBoolProp(found, PROP_ALLOW_CLOSE, false);
+        break;
+      case KIND_GRID:
+        this.gridColumns = getIntProp(found, PROP_COLUMNS, 2);
+        this.gridColumnsGap = getDoubleProp(found, PROP_COLUMNS_GAP, 0);
+        this.gridRowsGap = getDoubleProp(found, PROP_ROWS_GAP, 0);
         break;
       case KIND_LIST:
       case KIND_LIST_ITEM_GROUP:
@@ -2287,6 +3459,9 @@ struct ArkWireNodeHost {
         slotId: SLOT_MENUS,
         isRTL: this.isRTL,
         contentColor: this.contentColor,
+        surfaceColor: this.surfaceColor,
+        dividerColor: this.dividerColor,
+        brandColor: this.brandColor,
         onEventJson: this.onEventJson
       })
     }
@@ -2300,6 +3475,8 @@ struct ArkWireNodeHost {
       tabsOwnerId: tabsOwnerId,
       tabPosition: tabPosition,
       isRTL: this.isRTL,
+      brandColor: this.activeTheme.brand,
+      inactiveColor: this.activeTheme.fontSecondary,
       onEventJson: this.onEventJson
     })
   }
@@ -2309,14 +3486,45 @@ struct ArkWireNodeHost {
     Text(headerText)
       .fontSize(14)
       .fontWeight(FontWeight.Medium)
-      .fontColor('#99182431')
+      .fontColor(this.contentColor)
+      .opacity(0.65)
       .padding({ left: 16, right: 16, top: 8, bottom: 8 })
       .width('100%')
   }
 
   build() {
     if (this.node !== null) {
-      if (this.nodeKind === KIND_NAVIGATION) {
+      if (this.nodeKind === KIND_THEME) {
+        ArkWireThemeHost({
+          store: this.store,
+          targetNodeId: this.targetNodeId,
+          isRTL: this.isRTL,
+          onEventJson: this.onEventJson
+        })
+      } else if (this.nodeKind === KIND_SEGMENT_BUTTON) {
+        ArkWireSegmentButtonHost({
+          store: this.store,
+          targetNodeId: this.targetNodeId,
+          onEventJson: this.onEventJson
+        })
+      } else if (this.nodeKind === KIND_SHEET) {
+        ArkWireSheetHost({
+          store: this.store,
+          targetNodeId: this.targetNodeId,
+          isRTL: this.isRTL,
+          contentColor: this.contentColor,
+          surfaceColor: this.surfaceColor,
+          dividerColor: this.dividerColor,
+          brandColor: this.brandColor,
+          onEventJson: this.onEventJson
+        })
+      } else if (this.nodeKind === KIND_ALERT_DIALOG || this.nodeKind === KIND_ACTION_SHEET) {
+        ArkWireModalHost({
+          store: this.store,
+          targetNodeId: this.targetNodeId,
+          onEventJson: this.onEventJson
+        })
+      } else if (this.nodeKind === KIND_NAVIGATION) {
         if (this.hasNavMenus) {
           Navigation() {
             ArkWireSlotHost({
@@ -2325,6 +3533,9 @@ struct ArkWireNodeHost {
               slotId: SLOT_CONTENT,
               isRTL: this.isRTL,
               contentColor: this.contentColor,
+              surfaceColor: this.surfaceColor,
+              dividerColor: this.dividerColor,
+              brandColor: this.brandColor,
               onEventJson: this.onEventJson
             })
           }
@@ -2343,6 +3554,9 @@ struct ArkWireNodeHost {
               slotId: SLOT_CONTENT,
               isRTL: this.isRTL,
               contentColor: this.contentColor,
+              surfaceColor: this.surfaceColor,
+              dividerColor: this.dividerColor,
+              brandColor: this.brandColor,
               onEventJson: this.onEventJson
             })
           }
@@ -2369,6 +3583,9 @@ struct ArkWireNodeHost {
                     slotId: SLOT_CONTENT,
                     isRTL: this.isRTL,
                     contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
                     onEventJson: this.onEventJson
                   })
                 }
@@ -2400,6 +3617,9 @@ struct ArkWireNodeHost {
           slotId: SLOT_CONTENT,
           isRTL: this.isRTL,
           contentColor: this.contentColor,
+          surfaceColor: this.surfaceColor,
+          dividerColor: this.dividerColor,
+          brandColor: this.brandColor,
           onEventJson: this.onEventJson
         })
       } else if (this.nodeKind === KIND_BUTTON) {
@@ -2419,6 +3639,44 @@ struct ArkWireNodeHost {
             }
           })
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_ICON_BUTTON) {
+        Button({
+          type: ButtonType.Circle,
+          buttonStyle: mapButtonStyle(this.buttonStyle)
+        }) {
+          Stack({ alignContent: Alignment.Center }) {
+            ForEach(
+              this.nodeChildren,
+              (child: WireNode) => {
+                ArkWireNodeHost({
+                  store: this.store,
+                  targetNodeId: child.nodeId,
+                  isRTL: this.isRTL,
+                  contentColor: this.contentColor,
+                  surfaceColor: this.surfaceColor,
+                  dividerColor: this.dividerColor,
+                  brandColor: this.brandColor,
+                  onEventJson: this.onEventJson
+                })
+              },
+              (child: WireNode): string => child.nodeId.toString()
+            )
+          }
+        }
+        .width(40)
+        .height(40)
+        .enabled(this.controlEnabled)
+        .onClick(() => {
+          if (this.node !== null) {
+            this.store.dispatchAction(
+              this.targetNodeId,
+              PROP_ON_CLICK,
+              getHandlerProp(this.node as WireNode, PROP_ON_CLICK),
+              this.onEventJson
+            );
+          }
+        })
+        .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_TOGGLE) {
         Toggle({
           type: mapToggleType(this.toggleType),
@@ -2437,6 +3695,438 @@ struct ArkWireNodeHost {
             }
           })
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_CHECKBOX) {
+        Checkbox({
+          name: this.checkboxName.length > 0 ? this.checkboxName : undefined,
+          group: this.checkboxGroup.length > 0 ? this.checkboxGroup : undefined
+        })
+          .select(this.effectiveBoolVal)
+          .enabled(this.controlEnabled)
+          .onChange((selected: boolean) => {
+            if (this.node !== null) {
+              this.store.dispatchControlledBool(
+                this.node as WireNode,
+                PROP_SELECTED,
+                getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
+                selected,
+                this.onEventJson
+              );
+            }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_RADIO) {
+        Radio({
+          value: this.radioValue,
+          group: this.radioGroup
+        })
+          .checked(this.effectiveBoolVal)
+          .enabled(this.controlEnabled)
+          .onChange((isChecked: boolean) => {
+            if (this.node !== null) {
+              this.store.dispatchActionWithValue(
+                this.targetNodeId,
+                PROP_ON_CHANGE,
+                getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
+                WireValue.makeBool(isChecked),
+                this.onEventJson
+              );
+            }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_SLIDER) {
+        Slider({
+          value: this.effectiveDoubleVal,
+          min: this.sliderMin,
+          max: this.sliderMax,
+          step: this.sliderStep > 0 ? this.sliderStep : 1
+        })
+          .enabled(this.controlEnabled)
+          .onChange((val: number, _mode: SliderChangeMode) => {
+            if (this.node !== null) {
+              this.store.dispatchControlledDouble(
+                this.node as WireNode,
+                PROP_VALUE,
+                getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
+                val,
+                this.onEventJson
+              );
+            }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_TEXT_INPUT) {
+        TextInput({
+          text: this.effectiveStringVal,
+          placeholder: this.inputPlaceholder
+        })
+          .type(this.inputSecure ? InputType.Password : InputType.Normal)
+          .showError(this.inputErrorText.length > 0 ? this.inputErrorText : undefined)
+          .enabled(this.controlEnabled)
+          .onChange((value: string, previewText?: PreviewText) => {
+            if (this.node !== null) {
+              const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+              this.store.dispatchControlledString(
+                this.node as WireNode,
+                PROP_TEXT,
+                getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
+                value,
+                composing,
+                this.onEventJson
+              );
+            }
+          })
+          .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
+            if (this.node !== null) {
+              const submitToken: number = getHandlerProp(this.node as WireNode, PROP_ON_SUBMIT);
+              if (submitToken !== 0) {
+                this.store.dispatchActionWithValue(
+                  this.targetNodeId,
+                  PROP_ON_SUBMIT,
+                  submitToken,
+                  WireValue.makeString(event.text),
+                  this.onEventJson
+                );
+              }
+            }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_SEARCH) {
+        Search({
+          value: this.effectiveStringVal,
+          placeholder: this.inputPlaceholder
+        })
+          .enabled(this.controlEnabled)
+          .onChange((value: string, previewText?: PreviewText) => {
+            if (this.node !== null) {
+              const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+              this.store.dispatchControlledString(
+                this.node as WireNode,
+                PROP_VALUE,
+                getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
+                value,
+                composing,
+                this.onEventJson
+              );
+            }
+          })
+          .onSubmit((submitted: string) => {
+            if (this.node !== null) {
+              const submitToken: number = getHandlerProp(this.node as WireNode, PROP_ON_SUBMIT);
+              if (submitToken !== 0) {
+                this.store.dispatchActionWithValue(
+                  this.targetNodeId,
+                  PROP_ON_SUBMIT,
+                  submitToken,
+                  WireValue.makeString(submitted),
+                  this.onEventJson
+                );
+              }
+            }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_SELECT) {
+        Select(this.selectOptions)
+          .selected(this.effectiveIntVal)
+          .value(
+            (this.effectiveIntVal >= 0 && this.effectiveIntVal < this.selectLabels.length)
+              ? this.selectLabels[this.effectiveIntVal]
+              : this.inputPlaceholder
+          )
+          .enabled(this.controlEnabled)
+          .onSelect((index: number, _val: string) => {
+            if (this.node !== null) {
+              this.store.dispatchControlledInt(
+                this.node as WireNode,
+                PROP_SELECTED_INDEX,
+                getHandlerProp(this.node as WireNode, PROP_ON_SELECT),
+                index,
+                this.onEventJson
+              );
+            }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_DATE_PICKER) {
+        DatePicker({
+          selected: this.dateEpochSeconds > 0 ? new Date(this.dateEpochSeconds * 1000) : new Date()
+        })
+          .onDateChange((date: Date) => {
+            if (this.node !== null) {
+              this.store.dispatchActionWithValue(
+                this.targetNodeId,
+                PROP_ON_DATE_SELECTED,
+                getHandlerProp(this.node as WireNode, PROP_ON_DATE_SELECTED),
+                WireValue.makeDouble(date.getTime() / 1000),
+                this.onEventJson
+              );
+            }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_STACK) {
+        Stack({ alignContent: mapAlignment(this.stackAlign) }) {
+          ForEach(
+            this.nodeChildren,
+            (child: WireNode) => {
+              ArkWireNodeHost({
+                store: this.store,
+                targetNodeId: child.nodeId,
+                isRTL: this.isRTL,
+                contentColor: this.contentColor,
+                surfaceColor: this.surfaceColor,
+                dividerColor: this.dividerColor,
+                brandColor: this.brandColor,
+                onEventJson: this.onEventJson
+              })
+            },
+            (child: WireNode): string => child.nodeId.toString()
+          )
+        }
+        .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_BLANK) {
+        if (this.hasBlankMin) {
+          Blank(this.blankMin)
+            .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        } else {
+          Blank()
+            .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        }
+      } else if (this.nodeKind === KIND_CARD) {
+        Column() {
+          ForEach(
+            this.nodeChildren,
+            (child: WireNode) => {
+              ArkWireNodeHost({
+                store: this.store,
+                targetNodeId: child.nodeId,
+                isRTL: this.isRTL,
+                contentColor: this.contentColor,
+                surfaceColor: this.surfaceColor,
+                dividerColor: this.dividerColor,
+                brandColor: this.brandColor,
+                onEventJson: this.onEventJson
+              })
+            },
+            (child: WireNode): string => child.nodeId.toString()
+          )
+        }
+        .backgroundColor(this.surfaceColor)
+        .borderWidth(this.cardVariant === 2 ? 1 : 0)
+        .borderColor(this.cardVariant === 2 ? this.dividerColor : '#00000000')
+        .borderRadius(this.cardRadius)
+        .shadow(
+          this.cardVariant === 0
+            ? { radius: 12, color: '#1A000000', offsetX: 0, offsetY: 2 }
+            : { radius: 0, color: Color.Transparent, offsetX: 0, offsetY: 0 }
+        )
+        .onClick(() => {
+          if (this.node !== null) {
+            const clickTok: number = getHandlerProp(this.node as WireNode, PROP_ON_CLICK);
+            if (clickTok !== 0) {
+              this.store.dispatchAction(this.targetNodeId, PROP_ON_CLICK, clickTok, this.onEventJson);
+            }
+          }
+        })
+        .attributeModifier(
+          makeBorderedModifier(
+            this.node as WireNode,
+            this.store,
+            this.onEventJson,
+            this.cardRadius,
+            this.cardVariant === 2 ? 1 : 0,
+            this.cardVariant === 2 ? this.dividerColor : '#00000000'
+          )
+        )
+      } else if (this.nodeKind === KIND_DIVIDER) {
+        Divider()
+          .vertical(this.dividerVertical)
+          .strokeWidth(this.dividerStroke)
+          .color(this.dividerColorHex.length > 0 ? this.dividerColorHex : this.dividerColor)
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_PROGRESS) {
+        Progress({
+          value: this.progressValue,
+          total: this.progressTotal > 0 ? this.progressTotal : 100,
+          type: mapProgressType(this.progressType)
+        })
+          .color(this.progressColorHex.length > 0 ? this.progressColorHex : this.brandColor)
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_LOADING_PROGRESS) {
+        LoadingProgress()
+          .color(this.progressColorHex.length > 0 ? this.progressColorHex : this.brandColor)
+          .enableLoading(this.loadingEnabled)
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_BADGE) {
+        if (this.hasBadgeCount) {
+          Badge({
+            count: this.badgeCount,
+            maxCount: this.badgeMaxCount,
+            position: mapBadgePosition(this.badgePosition),
+            style: {
+              badgeColor: this.badgeColorHex,
+              color: this.badgeTextColorHex
+            }
+          }) {
+            Stack({ alignContent: Alignment.Center }) {
+              ForEach(
+                this.nodeChildren,
+                (child: WireNode) => {
+                  ArkWireNodeHost({
+                    store: this.store,
+                    targetNodeId: child.nodeId,
+                    isRTL: this.isRTL,
+                    contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
+                    onEventJson: this.onEventJson
+                  })
+                },
+                (child: WireNode): string => child.nodeId.toString()
+              )
+            }
+          }
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        } else {
+          Badge({
+            value: this.badgeValue,
+            position: mapBadgePosition(this.badgePosition),
+            style: {
+              badgeColor: this.badgeColorHex,
+              color: this.badgeTextColorHex
+            }
+          }) {
+            Stack({ alignContent: Alignment.Center }) {
+              ForEach(
+                this.nodeChildren,
+                (child: WireNode) => {
+                  ArkWireNodeHost({
+                    store: this.store,
+                    targetNodeId: child.nodeId,
+                    isRTL: this.isRTL,
+                    contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
+                    onEventJson: this.onEventJson
+                  })
+                },
+                (child: WireNode): string => child.nodeId.toString()
+              )
+            }
+          }
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        }
+      } else if (this.nodeKind === KIND_CHIP) {
+        Column() {
+          Chip({
+            label: {
+              text: this.chipLabel,
+              fontColor: this.activeTheme.fontPrimary,
+              activatedFontColor: this.activeTheme.fontOnPrimary
+            },
+            activated: this.chipActivated,
+            enabled: this.controlEnabled,
+            allowClose: this.chipAllowClose,
+            backgroundColor: this.activeTheme.darkMode
+              ? this.activeTheme.compBackgroundPrimary
+              : this.activeTheme.compBackgroundSecondary,
+            activatedBackgroundColor: this.activeTheme.brand,
+            onClicked: () => {
+              if (this.node !== null) {
+                this.store.dispatchAction(
+                  this.targetNodeId,
+                  PROP_ON_CLICK,
+                  getHandlerProp(this.node as WireNode, PROP_ON_CLICK),
+                  this.onEventJson
+                );
+              }
+            },
+            onClose: () => {
+              if (this.node !== null) {
+                const closeTok: number = getHandlerProp(this.node as WireNode, PROP_ON_CLOSE);
+                if (closeTok !== 0) {
+                  this.store.dispatchAction(this.targetNodeId, PROP_ON_CLOSE, closeTok, this.onEventJson);
+                }
+              }
+            }
+          })
+        }
+        .borderWidth(this.chipActivated ? 0 : 1)
+        .borderColor(this.chipActivated ? '#00000000' : this.activeTheme.compDivider)
+        .borderRadius(999)
+        .attributeModifier(
+          makeBorderedModifier(
+            this.node as WireNode,
+            this.store,
+            this.onEventJson,
+            999,
+            this.chipActivated ? 0 : 1,
+            this.chipActivated ? '#00000000' : this.activeTheme.compDivider
+          )
+        )
+      } else if (this.nodeKind === KIND_GRID) {
+        Grid() {
+          ForEach(
+            this.nodeChildren,
+            (gridChild: WireNode) => {
+              if (gridChild.kindId === KIND_GRID_ITEM) {
+                GridItem() {
+                  ArkWireNodeHost({
+                    store: this.store,
+                    targetNodeId: gridChild.nodeId,
+                    isRTL: this.isRTL,
+                    contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
+                    onEventJson: this.onEventJson
+                  })
+                }
+                .rowStart(hasIntProp(gridChild, PROP_ROW_START) ? getIntProp(gridChild, PROP_ROW_START, 0) : undefined)
+                .rowEnd(hasIntProp(gridChild, PROP_ROW_END) ? getIntProp(gridChild, PROP_ROW_END, 0) : undefined)
+                .columnStart(hasIntProp(gridChild, PROP_COLUMN_START) ? getIntProp(gridChild, PROP_COLUMN_START, 0) : undefined)
+                .columnEnd(hasIntProp(gridChild, PROP_COLUMN_END) ? getIntProp(gridChild, PROP_COLUMN_END, 0) : undefined)
+                .attributeModifier(makeModifier(gridChild, this.store, this.onEventJson))
+              } else {
+                GridItem() {
+                  ArkWireNodeHost({
+                    store: this.store,
+                    targetNodeId: gridChild.nodeId,
+                    isRTL: this.isRTL,
+                    contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
+                    onEventJson: this.onEventJson
+                  })
+                }
+              }
+            },
+            (gridChild: WireNode): string => gridChild.nodeId.toString()
+          )
+        }
+        .columnsTemplate(buildColumnsTemplate(this.gridColumns))
+        .columnsGap(this.gridColumnsGap)
+        .rowsGap(this.gridRowsGap)
+        .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_GRID_ITEM) {
+        Column() {
+          ForEach(
+            this.nodeChildren,
+            (child: WireNode) => {
+              ArkWireNodeHost({
+                store: this.store,
+                targetNodeId: child.nodeId,
+                isRTL: this.isRTL,
+                contentColor: this.contentColor,
+                surfaceColor: this.surfaceColor,
+                dividerColor: this.dividerColor,
+                brandColor: this.brandColor,
+                onEventJson: this.onEventJson
+              })
+            },
+            (child: WireNode): string => child.nodeId.toString()
+          )
+        }
+        .width('100%')
       } else if (this.nodeKind === KIND_LIST) {
         List({ space: this.spaceVal }) {
           ForEach(
@@ -2457,6 +4147,9 @@ struct ArkWireNodeHost {
                             targetNodeId: itemChild.nodeId,
                             isRTL: this.isRTL,
                             contentColor: this.contentColor,
+                            surfaceColor: this.surfaceColor,
+                            dividerColor: this.dividerColor,
+                            brandColor: this.brandColor,
                             onEventJson: this.onEventJson
                           })
                         }
@@ -2479,6 +4172,9 @@ struct ArkWireNodeHost {
                             targetNodeId: itemChild.nodeId,
                             isRTL: this.isRTL,
                             contentColor: this.contentColor,
+                            surfaceColor: this.surfaceColor,
+                            dividerColor: this.dividerColor,
+                            brandColor: this.brandColor,
                             onEventJson: this.onEventJson
                           })
                         }
@@ -2496,6 +4192,9 @@ struct ArkWireNodeHost {
                     targetNodeId: listChild.nodeId,
                     isRTL: this.isRTL,
                     contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
                     onEventJson: this.onEventJson
                   })
                 }
@@ -2521,6 +4220,9 @@ struct ArkWireNodeHost {
                 targetNodeId: child.nodeId,
                 isRTL: this.isRTL,
                 contentColor: this.contentColor,
+                surfaceColor: this.surfaceColor,
+                dividerColor: this.dividerColor,
+                brandColor: this.brandColor,
                 onEventJson: this.onEventJson
               })
             },
@@ -2539,6 +4241,9 @@ struct ArkWireNodeHost {
                   targetNodeId: child.nodeId,
                   isRTL: this.isRTL,
                   contentColor: this.contentColor,
+                  surfaceColor: this.surfaceColor,
+                  dividerColor: this.dividerColor,
+                  brandColor: this.brandColor,
                   onEventJson: this.onEventJson
                 })
               },
@@ -2557,6 +4262,9 @@ struct ArkWireNodeHost {
                     targetNodeId: lead.nodeId,
                     isRTL: this.isRTL,
                     contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
                     onEventJson: this.onEventJson
                   })
                 },
@@ -2568,12 +4276,13 @@ struct ArkWireNodeHost {
                 Text(this.listItemTitle)
                   .fontSize(16)
                   .fontWeight(FontWeight.Medium)
-                  .fontColor('#FF182431')
+                  .fontColor(this.contentColor)
               }
               if (this.listItemSubtitle.length > 0) {
                 Text(this.listItemSubtitle)
                   .fontSize(13)
-                  .fontColor('#99182431')
+                  .fontColor(this.contentColor)
+                  .opacity(0.65)
               }
             }
             .alignItems(HorizontalAlign.Start)
@@ -2587,6 +4296,9 @@ struct ArkWireNodeHost {
                     targetNodeId: trail.nodeId,
                     isRTL: this.isRTL,
                     contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
                     onEventJson: this.onEventJson
                   })
                 },
@@ -2608,6 +4320,9 @@ struct ArkWireNodeHost {
                 targetNodeId: child.nodeId,
                 isRTL: this.isRTL,
                 contentColor: this.contentColor,
+                surfaceColor: this.surfaceColor,
+                dividerColor: this.dividerColor,
+                brandColor: this.brandColor,
                 onEventJson: this.onEventJson
               })
             },
@@ -2626,6 +4341,9 @@ struct ArkWireNodeHost {
                 targetNodeId: child.nodeId,
                 isRTL: this.isRTL,
                 contentColor: this.contentColor,
+                surfaceColor: this.surfaceColor,
+                dividerColor: this.dividerColor,
+                brandColor: this.brandColor,
                 onEventJson: this.onEventJson
               })
             },
@@ -2672,7 +4390,7 @@ struct ArkWireNodeHost {
                   .strokeWidth(layer.strokeWidth)
               },
               (layer: WireVectorLayer, idx: number): string =>
-                idx.toString() + ':' + this.contentColor + ':' + layer.svgPath.length.toString()
+                vectorLayerKey(layer, idx, this.vectorData, this.vectorSize, this.contentColor)
             )
           }
           .width(this.vectorSize)

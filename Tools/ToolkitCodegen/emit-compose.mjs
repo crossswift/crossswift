@@ -27,6 +27,8 @@ function swiftTypeForProp(prop) {
       return 'Double'
     case 'string':
       return 'String'
+    case 'stringList':
+      return '[String]'
     case 'color':
       return 'UInt32'
     case 'enum':
@@ -37,6 +39,8 @@ function swiftTypeForProp(prop) {
       return '(Bool) -> Void'
     case 'handlerInt':
       return '(Int) -> Void'
+    case 'handlerDouble':
+      return '(Double) -> Void'
     case 'handlerString':
       return '(String) -> Void'
     case 'vector':
@@ -56,6 +60,8 @@ function swiftNativeValueExpr(prop, varName) {
       return `.double(${varName})`
     case 'string':
       return `.string(${varName})`
+    case 'stringList':
+      return `.stringList(${varName})`
     case 'color':
       return `.color(${varName})`
     case 'enum':
@@ -71,11 +77,29 @@ function isHandlerProp(prop) {
   return prop.wireType.startsWith('handler')
 }
 
+function swiftHandlerInvokeBody(wireType) {
+  switch (wireType) {
+    case 'handlerVoid':
+      return 'handler()'
+    case 'handlerBool':
+      return 'if case .bool(let v) = event.value { handler(v) }'
+    case 'handlerInt':
+      return 'if case .int(let v) = event.value { handler(v) }'
+    case 'handlerDouble':
+      return 'if case .double(let v) = event.value { handler(v) }'
+    case 'handlerString':
+      return 'if case .string(let v) = event.value { handler(v) }'
+    default:
+      throw new Error(`Unsupported Compose handler wireType: ${wireType}`)
+  }
+}
+
 function emitSwiftComponent(comp) {
   const lines = []
   const props = comp.props ?? []
   const slots = comp.slots ?? []
   const hasChildren = Boolean(comp.hasChildren)
+  const optionalChildren = Boolean(comp.optionalChildren)
 
   lines.push(`public struct ${comp.swiftName}: ComposeElement {`)
 
@@ -146,7 +170,11 @@ function emitSwiftComponent(comp) {
     initParams.push(`    @ComposeBuilder ${trailingSlot.key}: @escaping () -> any ComposeElement`)
   }
   if (hasChildren) {
-    initParams.push(`    @ComposeBuilder content: @escaping () -> any ComposeElement`)
+    if (optionalChildren) {
+      initParams.push(`    @ComposeBuilder content: @escaping () -> any ComposeElement = { EmptyComposeElement() }`)
+    } else {
+      initParams.push(`    @ComposeBuilder content: @escaping () -> any ComposeElement`)
+    }
   }
 
   lines.push(`  public init(`)
@@ -201,14 +229,7 @@ function emitSwiftComponent(comp) {
     for (const p of props) {
       const isOptional = !p.required && !p.defaultSwift
       if (isHandlerProp(p)) {
-        const invokeBody =
-          p.wireType === 'handlerVoid'
-            ? `handler()`
-            : p.wireType === 'handlerBool'
-              ? `if case .bool(let v) = event.value { handler(v) }`
-              : p.wireType === 'handlerInt'
-                ? `if case .int(let v) = event.value { handler(v) }`
-                : `if case .string(let v) = event.value { handler(v) }`
+        const invokeBody = swiftHandlerInvokeBody(p.wireType)
         if (isOptional) {
           lines.push(`        if let handler = ${p.key} {`)
           lines.push(`          let token = b.registerHandler(nodeId: nodeId, propId: ComposePropID.${p.key}) { event in`)
@@ -352,6 +373,18 @@ export function emitComposeSwift(schema) {
   lines.push(`  func clickable(_ onClick: @escaping () -> Void) -> ComposeModifier {`)
   lines.push(`    appendingHandler(modifierId: ComposeModifierID.clickable) { _ in onClick() }`)
   lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func border(width: Double, color: UInt32, cornerRadius: Double = 0) -> ComposeModifier {`)
+  lines.push(`    appending(modifierId: ComposeModifierID.border, args: [.double(width), .color(color), .double(cornerRadius)])`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func opacity(_ alpha: Double) -> ComposeModifier {`)
+  lines.push(`    appending(modifierId: ComposeModifierID.opacity, args: [.double(alpha)])`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func weight(_ weight: Double) -> ComposeModifier {`)
+  lines.push(`    appending(modifierId: ComposeModifierID.weight, args: [.double(weight)])`)
+  lines.push(`  }`)
   lines.push(`}`)
   lines.push('')
 
@@ -382,6 +415,18 @@ export function emitComposeSwift(schema) {
   lines.push('')
   lines.push(`  func clickable(_ onClick: @escaping () -> Void) -> ModifiedComposeElement<Self> {`)
   lines.push(`    modifier(ComposeModifier.empty.clickable(onClick))`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func border(width: Double, color: UInt32, cornerRadius: Double = 0) -> ModifiedComposeElement<Self> {`)
+  lines.push(`    modifier(ComposeModifier.empty.border(width: width, color: color, cornerRadius: cornerRadius))`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func opacity(_ alpha: Double) -> ModifiedComposeElement<Self> {`)
+  lines.push(`    modifier(ComposeModifier.empty.opacity(alpha))`)
+  lines.push(`  }`)
+  lines.push('')
+  lines.push(`  func weight(_ weight: Double) -> ModifiedComposeElement<Self> {`)
+  lines.push(`    modifier(ComposeModifier.empty.weight(weight))`)
   lines.push(`  }`)
   lines.push(`}`)
   lines.push('')
@@ -417,42 +462,95 @@ export function emitComposeKotlin(schema) {
 
 package dev.crossswiftui.compose
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgeDefaults
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DividerDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ElevatedCard
+import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedCard
+import androidx.compose.material3.OutlinedIconButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ProgressIndicatorDefaults
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SearchBar
+import androidx.compose.material3.SearchBarDefaults
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.SingleChoiceSegmentedButtonRowScope
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.contentColorFor
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberDatePickerState
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -462,12 +560,18 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.view.WindowCompat
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -536,6 +640,7 @@ data class WireValue(
     val i: Int = 0,
     val d: Double = 0.0,
     val s: String = "",
+    val sl: List<String> = emptyList(),
     val c: Long = 0L,
     val e: Int = 0,
     val h: Long = 0L,
@@ -548,6 +653,13 @@ data class WireValue(
             "int" -> obj.put("i", i)
             "double" -> obj.put("d", d)
             "string" -> obj.put("s", s)
+            "stringList" -> {
+                val arr = JSONArray()
+                for (item in sl) {
+                    arr.put(item)
+                }
+                obj.put("sl", arr)
+            }
             "color" -> obj.put("c", c)
             "enum" -> obj.put("e", e)
             "handler" -> obj.put("h", h)
@@ -560,6 +672,7 @@ data class WireValue(
         fun intVal(value: Int): WireValue = WireValue(tag = "int", i = value)
         fun doubleVal(value: Double): WireValue = WireValue(tag = "double", d = value)
         fun stringVal(value: String): WireValue = WireValue(tag = "string", s = value)
+        fun stringListVal(value: List<String>): WireValue = WireValue(tag = "stringList", sl = value)
     }
 }
 
@@ -738,6 +851,14 @@ object ComposeWireDecoder {
             "int" -> WireValue(tag = tag, i = obj.getInt("i"))
             "double" -> WireValue(tag = tag, d = obj.getDouble("d"))
             "string" -> WireValue(tag = tag, s = obj.getString("s"))
+            "stringList" -> {
+                val arr = obj.optJSONArray("sl") ?: JSONArray()
+                val items = ArrayList<String>(arr.length())
+                for (idx in 0 until arr.length()) {
+                    items.add(arr.getString(idx))
+                }
+                WireValue(tag = tag, sl = items)
+            }
             "color" -> WireValue(tag = tag, c = obj.getLong("c"))
             "enum" -> WireValue(tag = tag, e = obj.getInt("e"))
             "handler" -> WireValue(tag = tag, h = obj.getLong("h"))
@@ -876,6 +997,24 @@ class ComposeWireStore {
         return node.boolProp(propId, defaultValue)
     }
 
+    fun effectiveDouble(node: WireNode, propId: Int, defaultValue: Double = 0.0): Double {
+        val key = ControlledKey(sessionEpoch, node.nodeId, propId)
+        val local = controlledStates[key]
+        if (local != null && local.localValue.tag == "double") {
+            return local.localValue.d
+        }
+        return node.doubleProp(propId) ?: defaultValue
+    }
+
+    fun effectiveString(node: WireNode, propId: Int, defaultValue: String = ""): String {
+        val key = ControlledKey(sessionEpoch, node.nodeId, propId)
+        val local = controlledStates[key]
+        if (local != null && local.localValue.tag == "string") {
+            return local.localValue.s
+        }
+        return node.stringProp(propId, defaultValue)
+    }
+
     fun dispatchControlledBool(
         nodeId: Long,
         propId: Int,
@@ -907,6 +1046,74 @@ class ComposeWireStore {
         )
     }
 
+    fun dispatchControlledDouble(
+        nodeId: Long,
+        propId: Int,
+        handlerToken: Long,
+        newValue: Double,
+        onEventJson: (String) -> Unit,
+    ) {
+        if (terminated || suppressingOnChange) return
+        val key = ControlledKey(sessionEpoch, nodeId, propId)
+        val state = controlledStates.getOrPut(key) {
+            ControlledState(localValue = WireValue.doubleVal(newValue))
+        }
+        if (state.localValue.tag == "double" && state.localValue.d == newValue && state.localEditSeq > 0L) {
+            return
+        }
+        state.localEditSeq += 1L
+        state.localValue = WireValue.doubleVal(newValue)
+        state.isComposing = false
+        revision += 1L
+        onEventJson(
+            encodeEventJson(
+                nodeId = nodeId,
+                propId = propId,
+                handlerToken = handlerToken,
+                localEditSeq = state.localEditSeq,
+                isComposing = false,
+                value = WireValue.doubleVal(newValue),
+            )
+        )
+    }
+
+    fun dispatchControlledString(
+        nodeId: Long,
+        propId: Int,
+        handlerToken: Long,
+        newValue: String,
+        isComposing: Boolean,
+        onEventJson: (String) -> Unit,
+    ) {
+        if (terminated || suppressingOnChange) return
+        val key = ControlledKey(sessionEpoch, nodeId, propId)
+        val state = controlledStates.getOrPut(key) {
+            ControlledState(localValue = WireValue.stringVal(newValue))
+        }
+        if (
+            state.localValue.tag == "string" &&
+            state.localValue.s == newValue &&
+            state.isComposing == isComposing &&
+            state.localEditSeq > 0L
+        ) {
+            return
+        }
+        state.localEditSeq += 1L
+        state.localValue = WireValue.stringVal(newValue)
+        state.isComposing = isComposing
+        revision += 1L
+        onEventJson(
+            encodeEventJson(
+                nodeId = nodeId,
+                propId = propId,
+                handlerToken = handlerToken,
+                localEditSeq = state.localEditSeq,
+                isComposing = isComposing,
+                value = WireValue.stringVal(newValue),
+            )
+        )
+    }
+
     fun dispatchAction(
         nodeId: Long,
         propId: Int,
@@ -914,7 +1121,7 @@ class ComposeWireStore {
         value: WireValue? = null,
         onEventJson: (String) -> Unit,
     ) {
-        if (terminated) return
+        if (terminated || handlerToken == 0L) return
         onEventJson(
             encodeEventJson(
                 nodeId = nodeId,
@@ -1040,16 +1247,26 @@ private fun WireNode.boolProp(propId: Int, defaultValue: Boolean = false): Boole
 private fun WireNode.intProp(propId: Int): Int? = propValue(propId)?.let { if (it.tag == "int") it.i else null }
 private fun WireNode.doubleProp(propId: Int): Double? = propValue(propId)?.let { if (it.tag == "double") it.d else null }
 private fun WireNode.stringProp(propId: Int, defaultValue: String = ""): String = propValue(propId)?.s ?: defaultValue
+private fun WireNode.optionalStringProp(propId: Int): String? = propValue(propId)?.let { if (it.tag == "string") it.s else null }
+private fun WireNode.stringListProp(propId: Int): List<String> = propValue(propId)?.let { if (it.tag == "stringList") it.sl else emptyList() } ?: emptyList()
 private fun WireNode.colorProp(propId: Int): Color? = propValue(propId)?.let { if (it.tag == "color") Color(it.c and 0xFFFFFFFFL) else null }
 private fun WireNode.enumProp(propId: Int): Int? = propValue(propId)?.let { if (it.tag == "enum") it.e else null }
 private fun WireNode.handlerProp(propId: Int): Long? = propValue(propId)?.let { if (it.tag == "handler") it.h else null }
 private fun WireNode.vectorProp(propId: Int): WireVectorLeaf? = propValue(propId)?.v
 private fun WireNode.slotChildren(slotId: Int): List<WireNode> = slots.firstOrNull { it.slotId == slotId }?.children ?: emptyList()
 
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
+
 private fun foldComposeModifiers(
     node: WireNode,
     store: ComposeWireStore,
     onEventJson: (String) -> Unit,
+    rowScope: RowScope? = null,
+    columnScope: ColumnScope? = null,
 ): Modifier {
     var mod: Modifier = Modifier
     for (op in node.modifiers) {
@@ -1090,6 +1307,28 @@ private fun foldComposeModifiers(
                     )
                 }
             }
+            ComposeModifierID.BORDER -> {
+                val width = op.args.getOrNull(0)?.d ?: 1.0
+                val argb = op.args.getOrNull(1)?.c ?: 0L
+                val radius = op.args.getOrNull(2)?.d ?: 0.0
+                mod.border(
+                    width = width.dp,
+                    color = Color(argb and 0xFFFFFFFFL),
+                    shape = RoundedCornerShape(radius.dp),
+                )
+            }
+            ComposeModifierID.OPACITY -> {
+                val alpha = (op.args.getOrNull(0)?.d ?: 1.0).toFloat().coerceIn(0f, 1f)
+                mod.alpha(alpha)
+            }
+            ComposeModifierID.WEIGHT -> {
+                val w = (op.args.getOrNull(0)?.d ?: 1.0).toFloat().coerceAtLeast(0.01f)
+                when {
+                    rowScope != null -> with(rowScope) { mod.weight(w) }
+                    columnScope != null -> with(columnScope) { mod.weight(w) }
+                    else -> mod
+                }
+            }
             else -> mod
         }
     }
@@ -1100,6 +1339,7 @@ private fun foldComposeModifiers(
 fun ComposeToolkitRoot(
     store: ComposeWireStore,
     onEventJson: (String) -> Unit,
+    onThemeModeChange: ((Boolean) -> Unit)? = null,
 ) {
     // Subscribe to revision so controlled state and patches always recompose cleanly.
     val currentRevision = store.revision
@@ -1114,7 +1354,12 @@ fun ComposeToolkitRoot(
     }
     val root = store.root
     if (root != null && currentRevision >= 0L) {
-        RenderComposeNode(node = root, store = store, onEventJson = onEventJson)
+        RenderComposeNode(
+            node = root,
+            store = store,
+            onEventJson = onEventJson,
+            onThemeModeChange = onThemeModeChange,
+        )
     }
 }
 
@@ -1123,9 +1368,135 @@ private fun RenderComposeNode(
     node: WireNode,
     store: ComposeWireStore,
     onEventJson: (String) -> Unit,
+    onThemeModeChange: ((Boolean) -> Unit)? = null,
+    rowScope: RowScope? = null,
+    columnScope: ColumnScope? = null,
 ) {
-    val modifier = foldComposeModifiers(node, store, onEventJson)
+    val modifier = foldComposeModifiers(node, store, onEventJson, rowScope, columnScope)
     when (node.kindId) {
+        ComposeKindID.THEME -> {
+            val darkTheme = node.boolProp(ComposePropID.DARK_THEME, false)
+            val fallbackScheme = if (darkTheme) darkColorScheme() else lightColorScheme()
+            val primary = node.colorProp(ComposePropID.PRIMARY) ?: fallbackScheme.primary
+            val onPrimary = node.colorProp(ComposePropID.ON_PRIMARY) ?: fallbackScheme.onPrimary
+            val primaryContainer = node.colorProp(ComposePropID.PRIMARY_CONTAINER) ?: fallbackScheme.primaryContainer
+            val onPrimaryContainer = node.colorProp(ComposePropID.ON_PRIMARY_CONTAINER) ?: fallbackScheme.onPrimaryContainer
+            val secondary = node.colorProp(ComposePropID.SECONDARY) ?: fallbackScheme.secondary
+            val onSecondary = node.colorProp(ComposePropID.ON_SECONDARY) ?: fallbackScheme.onSecondary
+            val secondaryContainer = node.colorProp(ComposePropID.SECONDARY_CONTAINER) ?: fallbackScheme.secondaryContainer
+            val onSecondaryContainer = node.colorProp(ComposePropID.ON_SECONDARY_CONTAINER) ?: fallbackScheme.onSecondaryContainer
+            val tertiary = node.colorProp(ComposePropID.TERTIARY) ?: fallbackScheme.tertiary
+            val onTertiary = node.colorProp(ComposePropID.ON_TERTIARY) ?: fallbackScheme.onTertiary
+            val tertiaryContainer = node.colorProp(ComposePropID.TERTIARY_CONTAINER) ?: fallbackScheme.tertiaryContainer
+            val onTertiaryContainer = node.colorProp(ComposePropID.ON_TERTIARY_CONTAINER) ?: fallbackScheme.onTertiaryContainer
+            val error = node.colorProp(ComposePropID.ERROR) ?: fallbackScheme.error
+            val onError = node.colorProp(ComposePropID.ON_ERROR) ?: fallbackScheme.onError
+            val errorContainer = node.colorProp(ComposePropID.ERROR_CONTAINER) ?: fallbackScheme.errorContainer
+            val onErrorContainer = node.colorProp(ComposePropID.ON_ERROR_CONTAINER) ?: fallbackScheme.onErrorContainer
+            val background = node.colorProp(ComposePropID.BACKGROUND) ?: fallbackScheme.background
+            val onBackground = node.colorProp(ComposePropID.ON_BACKGROUND) ?: fallbackScheme.onBackground
+            val surface = node.colorProp(ComposePropID.SURFACE) ?: fallbackScheme.surface
+            val onSurface = node.colorProp(ComposePropID.ON_SURFACE) ?: fallbackScheme.onSurface
+            val surfaceVariant = node.colorProp(ComposePropID.SURFACE_VARIANT) ?: fallbackScheme.surfaceVariant
+            val onSurfaceVariant = node.colorProp(ComposePropID.ON_SURFACE_VARIANT) ?: fallbackScheme.onSurfaceVariant
+            val surfaceContainerLowest = node.colorProp(ComposePropID.SURFACE_CONTAINER_LOWEST) ?: fallbackScheme.surfaceContainerLowest
+            val surfaceContainerLow = node.colorProp(ComposePropID.SURFACE_CONTAINER_LOW) ?: fallbackScheme.surfaceContainerLow
+            val surfaceContainer = node.colorProp(ComposePropID.SURFACE_CONTAINER) ?: fallbackScheme.surfaceContainer
+            val surfaceContainerHigh = node.colorProp(ComposePropID.SURFACE_CONTAINER_HIGH) ?: fallbackScheme.surfaceContainerHigh
+            val surfaceContainerHighest = node.colorProp(ComposePropID.SURFACE_CONTAINER_HIGHEST) ?: fallbackScheme.surfaceContainerHighest
+            val outline = node.colorProp(ComposePropID.OUTLINE) ?: fallbackScheme.outline
+            val outlineVariant = node.colorProp(ComposePropID.OUTLINE_VARIANT) ?: fallbackScheme.outlineVariant
+
+            val colorScheme = if (darkTheme) {
+                darkColorScheme(
+                    primary = primary,
+                    onPrimary = onPrimary,
+                    primaryContainer = primaryContainer,
+                    onPrimaryContainer = onPrimaryContainer,
+                    secondary = secondary,
+                    onSecondary = onSecondary,
+                    secondaryContainer = secondaryContainer,
+                    onSecondaryContainer = onSecondaryContainer,
+                    tertiary = tertiary,
+                    onTertiary = onTertiary,
+                    tertiaryContainer = tertiaryContainer,
+                    onTertiaryContainer = onTertiaryContainer,
+                    error = error,
+                    onError = onError,
+                    errorContainer = errorContainer,
+                    onErrorContainer = onErrorContainer,
+                    background = background,
+                    onBackground = onBackground,
+                    surface = surface,
+                    onSurface = onSurface,
+                    surfaceVariant = surfaceVariant,
+                    onSurfaceVariant = onSurfaceVariant,
+                    surfaceContainerLowest = surfaceContainerLowest,
+                    surfaceContainerLow = surfaceContainerLow,
+                    surfaceContainer = surfaceContainer,
+                    surfaceContainerHigh = surfaceContainerHigh,
+                    surfaceContainerHighest = surfaceContainerHighest,
+                    outline = outline,
+                    outlineVariant = outlineVariant,
+                )
+            } else {
+                lightColorScheme(
+                    primary = primary,
+                    onPrimary = onPrimary,
+                    primaryContainer = primaryContainer,
+                    onPrimaryContainer = onPrimaryContainer,
+                    secondary = secondary,
+                    onSecondary = onSecondary,
+                    secondaryContainer = secondaryContainer,
+                    onSecondaryContainer = onSecondaryContainer,
+                    tertiary = tertiary,
+                    onTertiary = onTertiary,
+                    tertiaryContainer = tertiaryContainer,
+                    onTertiaryContainer = onTertiaryContainer,
+                    error = error,
+                    onError = onError,
+                    errorContainer = errorContainer,
+                    onErrorContainer = onErrorContainer,
+                    background = background,
+                    onBackground = onBackground,
+                    surface = surface,
+                    onSurface = onSurface,
+                    surfaceVariant = surfaceVariant,
+                    onSurfaceVariant = onSurfaceVariant,
+                    surfaceContainerLowest = surfaceContainerLowest,
+                    surfaceContainerLow = surfaceContainerLow,
+                    surfaceContainer = surfaceContainer,
+                    surfaceContainerHigh = surfaceContainerHigh,
+                    surfaceContainerHighest = surfaceContainerHighest,
+                    outline = outline,
+                    outlineVariant = outlineVariant,
+                )
+            }
+
+            val view = LocalView.current
+            SideEffect {
+                val window = view.context.findActivity()?.window
+                if (window != null) {
+                    val controller = WindowCompat.getInsetsController(window, view)
+                    controller.isAppearanceLightStatusBars = !darkTheme
+                    controller.isAppearanceLightNavigationBars = !darkTheme
+                }
+                onThemeModeChange?.invoke(darkTheme)
+            }
+
+            MaterialTheme(colorScheme = colorScheme) {
+                Surface(
+                    modifier = modifier,
+                    color = colorScheme.background,
+                    contentColor = colorScheme.onBackground,
+                ) {
+                    for (child in node.children) {
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                    }
+                }
+            }
+        }
+
         ComposeKindID.SCAFFOLD -> {
             val topBarNodes = node.slotChildren(ComposeSlotID.TOP_BAR)
             val bottomBarNodes = node.slotChildren(ComposeSlotID.BOTTOM_BAR)
@@ -1134,18 +1505,18 @@ private fun RenderComposeNode(
                 modifier = modifier,
                 topBar = {
                     for (child in topBarNodes) {
-                        RenderComposeNode(child, store, onEventJson)
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                     }
                 },
                 bottomBar = {
                     for (child in bottomBarNodes) {
-                        RenderComposeNode(child, store, onEventJson)
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                     }
                 },
             ) { innerPadding ->
                 Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                     for (child in contentNodes) {
-                        RenderComposeNode(child, store, onEventJson)
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                     }
                 }
             }
@@ -1158,12 +1529,12 @@ private fun RenderComposeNode(
                 modifier = modifier,
                 title = {
                     for (child in titleNodes) {
-                        RenderComposeNode(child, store, onEventJson)
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                     }
                 },
                 actions = {
                     for (child in actionNodes) {
-                        RenderComposeNode(child, store, onEventJson)
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
                     }
                 },
             )
@@ -1173,9 +1544,9 @@ private fun RenderComposeNode(
             NavigationBar(modifier = modifier) {
                 for (child in node.children) {
                     if (child.kindId == ComposeKindID.NAVIGATION_BAR_ITEM) {
-                        RenderNavigationBarItem(child, store, onEventJson)
+                        RenderNavigationBarItem(child, store, onEventJson, onThemeModeChange)
                     } else {
-                        RenderComposeNode(child, store, onEventJson)
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
                     }
                 }
             }
@@ -1183,7 +1554,7 @@ private fun RenderComposeNode(
 
         ComposeKindID.NAVIGATION_BAR_ITEM -> {
             Row(modifier = Modifier.fillMaxWidth()) {
-                RenderNavigationBarItem(node, store, onEventJson)
+                RenderNavigationBarItem(node, store, onEventJson, onThemeModeChange)
             }
         }
 
@@ -1201,7 +1572,7 @@ private fun RenderComposeNode(
             }
             val buttonContent: @Composable RowScope.() -> Unit = {
                 for (child in node.children) {
-                    RenderComposeNode(child, store, onEventJson)
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
                 }
             }
             when (variant) {
@@ -1232,6 +1603,51 @@ private fun RenderComposeNode(
             }
         }
 
+        ComposeKindID.ICON_BUTTON -> {
+            val variant = node.enumProp(ComposePropID.VARIANT) ?: 0
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val clickToken = node.handlerProp(ComposePropID.ON_CLICK) ?: 0L
+            val onClickAction: () -> Unit = {
+                store.dispatchAction(
+                    nodeId = node.nodeId,
+                    propId = ComposePropID.ON_CLICK,
+                    handlerToken = clickToken,
+                    onEventJson = onEventJson,
+                )
+            }
+            val iconContent: @Composable () -> Unit = {
+                for (child in node.children) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+            }
+            when (variant) {
+                1 -> FilledIconButton(
+                    onClick = onClickAction,
+                    modifier = modifier,
+                    enabled = enabled,
+                    content = iconContent,
+                )
+                2 -> FilledTonalIconButton(
+                    onClick = onClickAction,
+                    modifier = modifier,
+                    enabled = enabled,
+                    content = iconContent,
+                )
+                3 -> OutlinedIconButton(
+                    onClick = onClickAction,
+                    modifier = modifier,
+                    enabled = enabled,
+                    content = iconContent,
+                )
+                else -> IconButton(
+                    onClick = onClickAction,
+                    modifier = modifier,
+                    enabled = enabled,
+                    content = iconContent,
+                )
+            }
+        }
+
         ComposeKindID.SWITCH -> {
             val checked = store.effectiveBool(node, ComposePropID.CHECKED, false)
             val enabled = node.boolProp(ComposePropID.ENABLED, true)
@@ -1252,6 +1668,611 @@ private fun RenderComposeNode(
             )
         }
 
+        ComposeKindID.CHECKBOX -> {
+            val checked = store.effectiveBool(node, ComposePropID.CHECKED, false)
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val changeToken = node.handlerProp(ComposePropID.ON_CHECKED_CHANGE) ?: 0L
+            Checkbox(
+                checked = checked,
+                onCheckedChange = { nextChecked ->
+                    store.dispatchControlledBool(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.CHECKED,
+                        handlerToken = changeToken,
+                        newValue = nextChecked,
+                        onEventJson = onEventJson,
+                    )
+                },
+                modifier = modifier,
+                enabled = enabled,
+            )
+        }
+
+        ComposeKindID.RADIO_BUTTON -> {
+            val selected = node.boolProp(ComposePropID.SELECTED, false)
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val clickToken = node.handlerProp(ComposePropID.ON_CLICK) ?: 0L
+            RadioButton(
+                selected = selected,
+                onClick = {
+                    store.dispatchAction(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.ON_CLICK,
+                        handlerToken = clickToken,
+                        onEventJson = onEventJson,
+                    )
+                },
+                modifier = modifier,
+                enabled = enabled,
+            )
+        }
+
+        ComposeKindID.SLIDER -> {
+            val minVal = (node.doubleProp(ComposePropID.MIN) ?: 0.0).toFloat()
+            val maxRaw = (node.doubleProp(ComposePropID.MAX) ?: 1.0).toFloat()
+            val maxVal = if (maxRaw > minVal) maxRaw else minVal + 1f
+            val currentVal = store.effectiveDouble(node, ComposePropID.VALUE, minVal.toDouble())
+                .toFloat()
+                .coerceIn(minVal, maxVal)
+            val steps = (node.intProp(ComposePropID.STEPS) ?: 0).coerceAtLeast(0)
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val changeToken = node.handlerProp(ComposePropID.ON_VALUE_CHANGE) ?: 0L
+            Slider(
+                value = currentVal,
+                onValueChange = { nextVal ->
+                    store.dispatchControlledDouble(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.VALUE,
+                        handlerToken = changeToken,
+                        newValue = nextVal.toDouble(),
+                        onEventJson = onEventJson,
+                    )
+                },
+                modifier = modifier,
+                enabled = enabled,
+                valueRange = minVal..maxVal,
+                steps = steps,
+            )
+        }
+
+        ComposeKindID.OUTLINED_TEXT_FIELD -> {
+            val effectiveText = store.effectiveString(node, ComposePropID.VALUE, "")
+            val labelText = node.optionalStringProp(ComposePropID.LABEL)
+            val placeholderText = node.optionalStringProp(ComposePropID.PLACEHOLDER)
+            val supportingText = node.optionalStringProp(ComposePropID.SUPPORTING_TEXT)
+            val isError = node.boolProp(ComposePropID.IS_ERROR, false)
+            val isSecure = node.boolProp(ComposePropID.IS_SECURE, false)
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val singleLine = node.boolProp(ComposePropID.SINGLE_LINE, true)
+            val changeToken = node.handlerProp(ComposePropID.ON_VALUE_CHANGE) ?: 0L
+
+            var textFieldValue by remember(node.nodeId) {
+                mutableStateOf(TextFieldValue(text = effectiveText, selection = TextRange(effectiveText.length)))
+            }
+            if (textFieldValue.text != effectiveText && textFieldValue.composition == null) {
+                val clampedStart = textFieldValue.selection.start.coerceIn(0, effectiveText.length)
+                val clampedEnd = textFieldValue.selection.end.coerceIn(0, effectiveText.length)
+                textFieldValue = TextFieldValue(
+                    text = effectiveText,
+                    selection = TextRange(clampedStart, clampedEnd),
+                )
+            }
+
+            OutlinedTextField(
+                value = textFieldValue,
+                onValueChange = { nextValue ->
+                    textFieldValue = nextValue
+                    store.dispatchControlledString(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.VALUE,
+                        handlerToken = changeToken,
+                        newValue = nextValue.text,
+                        isComposing = nextValue.composition != null,
+                        onEventJson = onEventJson,
+                    )
+                },
+                modifier = modifier,
+                enabled = enabled,
+                label = labelText?.let { { Text(it) } },
+                placeholder = placeholderText?.let { { Text(it) } },
+                supportingText = supportingText?.let { { Text(it) } },
+                isError = isError,
+                visualTransformation = if (isSecure) {
+                    PasswordVisualTransformation()
+                } else {
+                    VisualTransformation.None
+                },
+                singleLine = singleLine,
+            )
+        }
+
+        ComposeKindID.SEARCH_BAR -> {
+            val queryText = store.effectiveString(node, ComposePropID.QUERY, "")
+            val placeholderText = node.optionalStringProp(ComposePropID.PLACEHOLDER)
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val changeToken = node.handlerProp(ComposePropID.ON_QUERY_CHANGE) ?: 0L
+            val searchToken = node.handlerProp(ComposePropID.ON_SEARCH) ?: 0L
+            SearchBar(
+                inputField = {
+                    SearchBarDefaults.InputField(
+                        query = queryText,
+                        onQueryChange = { nextQuery ->
+                            store.dispatchControlledString(
+                                nodeId = node.nodeId,
+                                propId = ComposePropID.QUERY,
+                                handlerToken = changeToken,
+                                newValue = nextQuery,
+                                isComposing = false,
+                                onEventJson = onEventJson,
+                            )
+                        },
+                        onSearch = { submitted ->
+                            if (searchToken != 0L) {
+                                store.dispatchAction(
+                                    nodeId = node.nodeId,
+                                    propId = ComposePropID.ON_SEARCH,
+                                    handlerToken = searchToken,
+                                    value = WireValue.stringVal(submitted),
+                                    onEventJson = onEventJson,
+                                )
+                            }
+                        },
+                        expanded = false,
+                        onExpandedChange = {},
+                        enabled = enabled,
+                        placeholder = placeholderText?.let { { Text(it) } },
+                    )
+                },
+                expanded = false,
+                onExpandedChange = {},
+                modifier = modifier,
+                content = {},
+            )
+        }
+
+        ComposeKindID.SINGLE_CHOICE_SEGMENTED_BUTTON_ROW -> {
+            val segmentedChildren = node.children.filter { it.kindId == ComposeKindID.SEGMENTED_BUTTON }
+            SingleChoiceSegmentedButtonRow(modifier = modifier) {
+                val total = segmentedChildren.size.coerceAtLeast(1)
+                segmentedChildren.forEachIndexed { index, child ->
+                    RenderSegmentedButton(
+                        node = child,
+                        index = index,
+                        count = total,
+                        store = store,
+                        onEventJson = onEventJson,
+                    )
+                }
+            }
+        }
+
+        ComposeKindID.SEGMENTED_BUTTON -> {
+            SingleChoiceSegmentedButtonRow(modifier = Modifier) {
+                RenderSegmentedButton(
+                    node = node,
+                    index = 0,
+                    count = 1,
+                    store = store,
+                    onEventJson = onEventJson,
+                )
+            }
+        }
+
+        ComposeKindID.DROPDOWN_MENU -> {
+            val expanded = node.boolProp(ComposePropID.EXPANDED, false)
+            val items = node.stringListProp(ComposePropID.ITEMS)
+            val selectToken = node.handlerProp(ComposePropID.ON_SELECT) ?: 0L
+            val dismissToken = node.handlerProp(ComposePropID.ON_DISMISS) ?: 0L
+            Box(modifier = modifier) {
+                for (child in node.children) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+                DropdownMenu(
+                    expanded = expanded,
+                    onDismissRequest = {
+                        store.dispatchAction(
+                            nodeId = node.nodeId,
+                            propId = ComposePropID.ON_DISMISS,
+                            handlerToken = dismissToken,
+                            onEventJson = onEventJson,
+                        )
+                    },
+                ) {
+                    items.forEachIndexed { idx, label ->
+                        DropdownMenuItem(
+                            text = { Text(label) },
+                            onClick = {
+                                store.dispatchAction(
+                                    nodeId = node.nodeId,
+                                    propId = ComposePropID.ON_SELECT,
+                                    handlerToken = selectToken,
+                                    value = WireValue.intVal(idx),
+                                    onEventJson = onEventJson,
+                                )
+                            },
+                        )
+                    }
+                }
+            }
+        }
+
+        ComposeKindID.DATE_PICKER -> {
+            val epochSeconds = node.doubleProp(ComposePropID.EPOCH_SECONDS) ?: 0.0
+            val initialMillis = if (epochSeconds > 0.0) (epochSeconds * 1000.0).toLong() else null
+            val selectToken = node.handlerProp(ComposePropID.ON_DATE_SELECTED) ?: 0L
+            val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+            var lastReportedMillis by remember(node.nodeId) { mutableStateOf(initialMillis) }
+            LaunchedEffect(pickerState.selectedDateMillis) {
+                val selected = pickerState.selectedDateMillis
+                if (selected != null && selected != lastReportedMillis) {
+                    lastReportedMillis = selected
+                    store.dispatchAction(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.ON_DATE_SELECTED,
+                        handlerToken = selectToken,
+                        value = WireValue.doubleVal(selected.toDouble() / 1000.0),
+                        onEventJson = onEventJson,
+                    )
+                }
+            }
+            DatePicker(state = pickerState, modifier = modifier)
+        }
+
+        ComposeKindID.MODAL_BOTTOM_SHEET -> {
+            val isPresented = node.boolProp(ComposePropID.IS_PRESENTED, false)
+            val presentationToken = node.intProp(ComposePropID.PRESENTATION_TOKEN) ?: 0
+            val dismissToken = node.handlerProp(ComposePropID.ON_DISMISS) ?: 0L
+            if (isPresented) {
+                key(presentationToken) {
+                    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+                    ModalBottomSheet(
+                        onDismissRequest = {
+                            store.dispatchAction(
+                                nodeId = node.nodeId,
+                                propId = ComposePropID.ON_DISMISS,
+                                handlerToken = dismissToken,
+                                onEventJson = onEventJson,
+                            )
+                        },
+                        modifier = modifier,
+                        sheetState = sheetState,
+                    ) {
+                        for (child in node.children) {
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange, columnScope = this)
+                        }
+                    }
+                }
+            }
+        }
+
+        ComposeKindID.ALERT_DIALOG -> {
+            val isPresented = node.boolProp(ComposePropID.IS_PRESENTED, false)
+            val presentationToken = node.intProp(ComposePropID.PRESENTATION_TOKEN) ?: 0
+            val title = node.stringProp(ComposePropID.TITLE, "")
+            val message = node.stringProp(ComposePropID.MESSAGE, "")
+            val confirmLabel = node.stringProp(ComposePropID.CONFIRM_LABEL, "OK")
+            val dismissLabel = node.optionalStringProp(ComposePropID.DISMISS_LABEL)
+            val isDestructive = node.boolProp(ComposePropID.IS_DESTRUCTIVE, false)
+            val confirmToken = node.handlerProp(ComposePropID.ON_CONFIRM) ?: 0L
+            val dismissToken = node.handlerProp(ComposePropID.ON_DISMISS) ?: 0L
+            if (isPresented) {
+                key(presentationToken) {
+                    AlertDialog(
+                        onDismissRequest = {
+                            store.dispatchAction(
+                                nodeId = node.nodeId,
+                                propId = ComposePropID.ON_DISMISS,
+                                handlerToken = dismissToken,
+                                onEventJson = onEventJson,
+                            )
+                        },
+                        modifier = modifier,
+                        title = { Text(title) },
+                        text = { Text(message) },
+                        confirmButton = {
+                            TextButton(
+                                onClick = {
+                                    store.dispatchAction(
+                                        nodeId = node.nodeId,
+                                        propId = ComposePropID.ON_CONFIRM,
+                                        handlerToken = confirmToken,
+                                        onEventJson = onEventJson,
+                                    )
+                                },
+                                colors = if (isDestructive) {
+                                    ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                                } else {
+                                    ButtonDefaults.textButtonColors()
+                                },
+                            ) {
+                                Text(confirmLabel)
+                            }
+                        },
+                        dismissButton = dismissLabel?.let { label ->
+                            {
+                                TextButton(
+                                    onClick = {
+                                        store.dispatchAction(
+                                            nodeId = node.nodeId,
+                                            propId = ComposePropID.ON_DISMISS,
+                                            handlerToken = dismissToken,
+                                            onEventJson = onEventJson,
+                                        )
+                                    },
+                                ) {
+                                    Text(label)
+                                }
+                            }
+                        },
+                    )
+                }
+            }
+        }
+
+        ComposeKindID.ACTION_SHEET -> {
+            val isPresented = node.boolProp(ComposePropID.IS_PRESENTED, false)
+            val presentationToken = node.intProp(ComposePropID.PRESENTATION_TOKEN) ?: 0
+            val title = node.optionalStringProp(ComposePropID.TITLE)
+            val items = node.stringListProp(ComposePropID.ITEMS)
+            val destructiveIndex = node.intProp(ComposePropID.DESTRUCTIVE_INDEX) ?: -1
+            val cancelLabel = node.optionalStringProp(ComposePropID.CANCEL_LABEL)
+            val selectToken = node.handlerProp(ComposePropID.ON_SELECT) ?: 0L
+            val dismissToken = node.handlerProp(ComposePropID.ON_DISMISS) ?: 0L
+            if (isPresented) {
+                key(presentationToken) {
+                    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                    ModalBottomSheet(
+                        onDismissRequest = {
+                            store.dispatchAction(
+                                nodeId = node.nodeId,
+                                propId = ComposePropID.ON_DISMISS,
+                                handlerToken = dismissToken,
+                                onEventJson = onEventJson,
+                            )
+                        },
+                        modifier = modifier,
+                        sheetState = sheetState,
+                    ) {
+                        Column(modifier = Modifier.fillMaxWidth().padding(bottom = 24.dp)) {
+                            if (title != null && title.isNotEmpty()) {
+                                Text(
+                                    text = title,
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                                )
+                                HorizontalDivider()
+                            }
+                            items.forEachIndexed { idx, item ->
+                                val itemColor = if (idx == destructiveIndex) {
+                                    MaterialTheme.colorScheme.error
+                                } else {
+                                    Color.Unspecified
+                                }
+                                ListItem(
+                                    headlineContent = { Text(text = item, color = itemColor) },
+                                    modifier = Modifier.clickable {
+                                        store.dispatchAction(
+                                            nodeId = node.nodeId,
+                                            propId = ComposePropID.ON_SELECT,
+                                            handlerToken = selectToken,
+                                            value = WireValue.intVal(idx),
+                                            onEventJson = onEventJson,
+                                        )
+                                    },
+                                )
+                            }
+                            if (cancelLabel != null && cancelLabel.isNotEmpty()) {
+                                HorizontalDivider()
+                                ListItem(
+                                    headlineContent = {
+                                        Text(
+                                            text = cancelLabel,
+                                            fontWeight = FontWeight.Medium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    },
+                                    modifier = Modifier.clickable {
+                                        store.dispatchAction(
+                                            nodeId = node.nodeId,
+                                            propId = ComposePropID.ON_DISMISS,
+                                            handlerToken = dismissToken,
+                                            onEventJson = onEventJson,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        ComposeKindID.BOX -> {
+            val alignment = mapBoxAlignment(node.enumProp(ComposePropID.CONTENT_ALIGNMENT))
+            Box(modifier = modifier, contentAlignment = alignment) {
+                for (child in node.children) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+            }
+        }
+
+        ComposeKindID.SPACER -> {
+            var spacerMod = modifier
+            val w = node.doubleProp(ComposePropID.WIDTH)
+            val h = node.doubleProp(ComposePropID.HEIGHT)
+            if (w != null) spacerMod = spacerMod.width(w.dp)
+            if (h != null) spacerMod = spacerMod.height(h.dp)
+            Spacer(modifier = spacerMod)
+        }
+
+        ComposeKindID.CARD -> {
+            val variant = node.enumProp(ComposePropID.VARIANT) ?: 0
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val clickToken = node.handlerProp(ComposePropID.ON_CLICK)
+            val cardContent: @Composable ColumnScope.() -> Unit = {
+                for (child in node.children) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange, columnScope = this)
+                }
+            }
+            if (clickToken != null && clickToken != 0L) {
+                val onClickAction: () -> Unit = {
+                    store.dispatchAction(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.ON_CLICK,
+                        handlerToken = clickToken,
+                        onEventJson = onEventJson,
+                    )
+                }
+                when (variant) {
+                    1 -> Card(onClick = onClickAction, modifier = modifier, enabled = enabled, content = cardContent)
+                    2 -> OutlinedCard(onClick = onClickAction, modifier = modifier, enabled = enabled, content = cardContent)
+                    else -> ElevatedCard(onClick = onClickAction, modifier = modifier, enabled = enabled, content = cardContent)
+                }
+            } else {
+                when (variant) {
+                    1 -> Card(modifier = modifier, content = cardContent)
+                    2 -> OutlinedCard(modifier = modifier, content = cardContent)
+                    else -> ElevatedCard(modifier = modifier, content = cardContent)
+                }
+            }
+        }
+
+        ComposeKindID.HORIZONTAL_DIVIDER -> {
+            val thickness = node.doubleProp(ComposePropID.THICKNESS)?.dp ?: DividerDefaults.Thickness
+            val color = node.colorProp(ComposePropID.COLOR) ?: DividerDefaults.color
+            HorizontalDivider(
+                modifier = modifier,
+                thickness = thickness,
+                color = color,
+            )
+        }
+
+        ComposeKindID.LINEAR_PROGRESS_INDICATOR -> {
+            val progress = node.doubleProp(ComposePropID.PROGRESS)
+            val color = node.colorProp(ComposePropID.COLOR) ?: ProgressIndicatorDefaults.linearColor
+            val trackColor = node.colorProp(ComposePropID.TRACK_COLOR) ?: ProgressIndicatorDefaults.linearTrackColor
+            if (progress != null) {
+                val clamped = progress.toFloat().coerceIn(0f, 1f)
+                LinearProgressIndicator(
+                    progress = { clamped },
+                    modifier = modifier,
+                    color = color,
+                    trackColor = trackColor,
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = modifier,
+                    color = color,
+                    trackColor = trackColor,
+                )
+            }
+        }
+
+        ComposeKindID.CIRCULAR_PROGRESS_INDICATOR -> {
+            val progress = node.doubleProp(ComposePropID.PROGRESS)
+            val color = node.colorProp(ComposePropID.COLOR) ?: ProgressIndicatorDefaults.circularColor
+            val strokeWidth = node.doubleProp(ComposePropID.STROKE_WIDTH)?.dp
+                ?: ProgressIndicatorDefaults.CircularStrokeWidth
+            if (progress != null) {
+                val clamped = progress.toFloat().coerceIn(0f, 1f)
+                val trackColor = node.colorProp(ComposePropID.TRACK_COLOR)
+                    ?: ProgressIndicatorDefaults.circularDeterminateTrackColor
+                CircularProgressIndicator(
+                    progress = { clamped },
+                    modifier = modifier,
+                    color = color,
+                    strokeWidth = strokeWidth,
+                    trackColor = trackColor,
+                )
+            } else {
+                val trackColor = node.colorProp(ComposePropID.TRACK_COLOR)
+                    ?: ProgressIndicatorDefaults.circularIndeterminateTrackColor
+                CircularProgressIndicator(
+                    modifier = modifier,
+                    color = color,
+                    strokeWidth = strokeWidth,
+                    trackColor = trackColor,
+                )
+            }
+        }
+
+        ComposeKindID.BADGE -> {
+            val badgeText = node.optionalStringProp(ComposePropID.TEXT)
+            val containerColor = node.colorProp(ComposePropID.CONTAINER_COLOR) ?: BadgeDefaults.containerColor
+            val contentColor = node.colorProp(ComposePropID.CONTENT_COLOR) ?: contentColorFor(containerColor)
+            val badgeLeaf: @Composable () -> Unit = {
+                if (badgeText != null && badgeText.isNotEmpty()) {
+                    Badge(containerColor = containerColor, contentColor = contentColor) {
+                        Text(badgeText)
+                    }
+                } else {
+                    Badge(containerColor = containerColor, contentColor = contentColor)
+                }
+            }
+            if (node.children.isNotEmpty()) {
+                BadgedBox(
+                    badge = { badgeLeaf() },
+                    modifier = modifier,
+                ) {
+                    for (child in node.children) {
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                    }
+                }
+            } else {
+                Box(modifier = modifier) {
+                    badgeLeaf()
+                }
+            }
+        }
+
+        ComposeKindID.FILTER_CHIP -> {
+            val selected = node.boolProp(ComposePropID.SELECTED, false)
+            val label = node.stringProp(ComposePropID.LABEL, "")
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            val clickToken = node.handlerProp(ComposePropID.ON_CLICK) ?: 0L
+            val leadingIconNodes = node.slotChildren(ComposeSlotID.LEADING_ICON)
+            FilterChip(
+                selected = selected,
+                onClick = {
+                    store.dispatchAction(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.ON_CLICK,
+                        handlerToken = clickToken,
+                        onEventJson = onEventJson,
+                    )
+                },
+                label = { Text(label) },
+                modifier = modifier,
+                enabled = enabled,
+                leadingIcon = if (leadingIconNodes.isEmpty()) null else {
+                    {
+                        for (child in leadingIconNodes) {
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                        }
+                    }
+                },
+            )
+        }
+
+        ComposeKindID.LAZY_VERTICAL_GRID -> {
+            val columns = (node.intProp(ComposePropID.COLUMNS) ?: 2).coerceAtLeast(1)
+            val hSpacing = node.doubleProp(ComposePropID.HORIZONTAL_SPACING)
+            val vSpacing = node.doubleProp(ComposePropID.VERTICAL_SPACING)
+            val horizontalArrangement = if (hSpacing != null) Arrangement.spacedBy(hSpacing.dp) else Arrangement.Start
+            val verticalArrangement = if (vSpacing != null) Arrangement.spacedBy(vSpacing.dp) else Arrangement.Top
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(columns),
+                modifier = modifier,
+                verticalArrangement = verticalArrangement,
+                horizontalArrangement = horizontalArrangement,
+            ) {
+                items(items = node.children, key = { it.nodeId }) { child ->
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+            }
+        }
+
         ComposeKindID.LIST_ITEM -> {
             val headlineNodes = node.slotChildren(ComposeSlotID.HEADLINE_CONTENT)
             val supportingNodes = node.slotChildren(ComposeSlotID.SUPPORTING_CONTENT)
@@ -1261,27 +2282,27 @@ private fun RenderComposeNode(
                 modifier = modifier,
                 headlineContent = {
                     for (child in headlineNodes) {
-                        RenderComposeNode(child, store, onEventJson)
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                     }
                 },
                 supportingContent = if (supportingNodes.isEmpty()) null else {
                     {
                         for (child in supportingNodes) {
-                            RenderComposeNode(child, store, onEventJson)
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                         }
                     }
                 },
                 leadingContent = if (leadingNodes.isEmpty()) null else {
                     {
                         for (child in leadingNodes) {
-                            RenderComposeNode(child, store, onEventJson)
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                         }
                     }
                 },
                 trailingContent = if (trailingNodes.isEmpty()) null else {
                     {
                         for (child in trailingNodes) {
-                            RenderComposeNode(child, store, onEventJson)
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                         }
                     }
                 },
@@ -1298,7 +2319,7 @@ private fun RenderComposeNode(
                 horizontalAlignment = horizontalAlignment,
             ) {
                 items(items = node.children, key = { it.nodeId }) { child ->
-                    RenderComposeNode(child, store, onEventJson)
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                 }
             }
         }
@@ -1313,7 +2334,7 @@ private fun RenderComposeNode(
                 horizontalAlignment = horizontalAlignment,
             ) {
                 for (child in node.children) {
-                    RenderComposeNode(child, store, onEventJson)
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange, columnScope = this)
                 }
             }
         }
@@ -1328,7 +2349,7 @@ private fun RenderComposeNode(
                 verticalAlignment = verticalAlignment,
             ) {
                 for (child in node.children) {
-                    RenderComposeNode(child, store, onEventJson)
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
                 }
             }
         }
@@ -1370,10 +2391,41 @@ private fun RenderComposeNode(
 }
 
 @Composable
+private fun SingleChoiceSegmentedButtonRowScope.RenderSegmentedButton(
+    node: WireNode,
+    index: Int,
+    count: Int,
+    store: ComposeWireStore,
+    onEventJson: (String) -> Unit,
+) {
+    val modifier = foldComposeModifiers(node, store, onEventJson)
+    val selected = node.boolProp(ComposePropID.SELECTED, false)
+    val label = node.stringProp(ComposePropID.LABEL, "")
+    val enabled = node.boolProp(ComposePropID.ENABLED, true)
+    val clickToken = node.handlerProp(ComposePropID.ON_CLICK) ?: 0L
+    SegmentedButton(
+        selected = selected,
+        onClick = {
+            store.dispatchAction(
+                nodeId = node.nodeId,
+                propId = ComposePropID.ON_CLICK,
+                handlerToken = clickToken,
+                onEventJson = onEventJson,
+            )
+        },
+        shape = SegmentedButtonDefaults.itemShape(index = index, count = count),
+        modifier = modifier,
+        enabled = enabled,
+        label = { Text(label) },
+    )
+}
+
+@Composable
 private fun RowScope.RenderNavigationBarItem(
     node: WireNode,
     store: ComposeWireStore,
     onEventJson: (String) -> Unit,
+    onThemeModeChange: ((Boolean) -> Unit)? = null,
 ) {
     val modifier = foldComposeModifiers(node, store, onEventJson)
     val selected = node.boolProp(ComposePropID.SELECTED, false)
@@ -1393,7 +2445,7 @@ private fun RowScope.RenderNavigationBarItem(
         },
         icon = {
             for (child in iconNodes) {
-                RenderComposeNode(child, store, onEventJson)
+                RenderComposeNode(child, store, onEventJson, onThemeModeChange)
             }
         },
         modifier = modifier,
@@ -1401,7 +2453,7 @@ private fun RowScope.RenderNavigationBarItem(
         label = if (labelNodes.isEmpty()) null else {
             {
                 for (child in labelNodes) {
-                    RenderComposeNode(child, store, onEventJson)
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                 }
             }
         },
@@ -1478,6 +2530,18 @@ private fun mapVerticalAlignment(code: Int?): Alignment.Vertical = when (code) {
     1 -> Alignment.CenterVertically
     2 -> Alignment.Bottom
     else -> Alignment.Top
+}
+
+private fun mapBoxAlignment(code: Int?): Alignment = when (code) {
+    1 -> Alignment.TopCenter
+    2 -> Alignment.TopEnd
+    3 -> Alignment.CenterStart
+    4 -> Alignment.Center
+    5 -> Alignment.CenterEnd
+    6 -> Alignment.BottomStart
+    7 -> Alignment.BottomCenter
+    8 -> Alignment.BottomEnd
+    else -> Alignment.TopStart
 }
 
 private fun mapFontWeight(code: Int?): FontWeight? = when (code) {

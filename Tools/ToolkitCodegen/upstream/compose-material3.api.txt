@@ -10,6 +10,14 @@
 package androidx.compose.material3
 
 @Composable
+fun MaterialTheme(
+  colorScheme: ColorScheme = MaterialTheme.colorScheme,
+  shapes: Shapes = MaterialTheme.shapes,
+  typography: Typography = MaterialTheme.typography,
+  content: @Composable () -> Unit
+)
+
+@Composable
 fun Scaffold(
   modifier: Modifier = Modifier,
   topBar: @Composable () -> Unit = {},
@@ -77,12 +85,223 @@ fun TextButton(
 )
 
 @Composable
+fun IconButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable () -> Unit
+)
+
+@Composable
+fun FilledIconButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable () -> Unit
+)
+
+@Composable
+fun FilledTonalIconButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable () -> Unit
+)
+
+@Composable
+fun OutlinedIconButton(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable () -> Unit
+)
+
+@Composable
 fun Switch(
   checked: Boolean,
   onCheckedChange: ((Boolean) -> Unit)?,
   modifier: Modifier = Modifier,
   thumbContent: (@Composable () -> Unit)? = null,
   enabled: Boolean = true
+)
+
+@Composable
+fun Checkbox(
+  checked: Boolean,
+  onCheckedChange: ((Boolean) -> Unit)?,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true
+)
+
+@Composable
+fun RadioButton(
+  selected: Boolean,
+  onClick: (() -> Unit)?,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true
+)
+
+@Composable
+fun Slider(
+  value: Float,
+  onValueChange: (Float) -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  valueRange: ClosedFloatingPointRange<Float> = 0f..1f,
+  steps: Int = 0
+)
+
+@Composable
+fun OutlinedTextField(
+  value: TextFieldValue,
+  onValueChange: (TextFieldValue) -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  label: (@Composable () -> Unit)? = null,
+  placeholder: (@Composable () -> Unit)? = null,
+  supportingText: (@Composable () -> Unit)? = null,
+  isError: Boolean = false,
+  visualTransformation: VisualTransformation = VisualTransformation.None,
+  singleLine: Boolean = false
+)
+
+@Composable
+fun SearchBar(
+  inputField: @Composable () -> Unit,
+  expanded: Boolean,
+  onExpandedChange: (Boolean) -> Unit,
+  modifier: Modifier = Modifier,
+  content: @Composable ColumnScope.() -> Unit
+)
+
+@Composable
+fun SingleChoiceSegmentedButtonRow(
+  modifier: Modifier = Modifier,
+  space: Dp = SegmentedButtonDefaults.BorderWidth,
+  content: @Composable SingleChoiceSegmentedButtonRowScope.() -> Unit
+)
+
+@Composable
+fun SingleChoiceSegmentedButtonRowScope.SegmentedButton(
+  selected: Boolean,
+  onClick: () -> Unit,
+  shape: Shape,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  label: @Composable () -> Unit
+)
+
+@Composable
+fun DropdownMenu(
+  expanded: Boolean,
+  onDismissRequest: () -> Unit,
+  modifier: Modifier = Modifier,
+  content: @Composable ColumnScope.() -> Unit
+)
+
+@Composable
+fun DropdownMenuItem(
+  text: @Composable () -> Unit,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true
+)
+
+@Composable
+fun DatePicker(
+  state: DatePickerState,
+  modifier: Modifier = Modifier
+)
+
+@Composable
+fun ModalBottomSheet(
+  onDismissRequest: () -> Unit,
+  modifier: Modifier = Modifier,
+  sheetState: SheetState = rememberModalBottomSheetState(),
+  content: @Composable ColumnScope.() -> Unit
+)
+
+@Composable
+fun AlertDialog(
+  onDismissRequest: () -> Unit,
+  confirmButton: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  dismissButton: (@Composable () -> Unit)? = null,
+  title: (@Composable () -> Unit)? = null,
+  text: (@Composable () -> Unit)? = null
+)
+
+@Composable
+fun Card(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable ColumnScope.() -> Unit
+)
+
+@Composable
+fun ElevatedCard(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable ColumnScope.() -> Unit
+)
+
+@Composable
+fun OutlinedCard(
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  content: @Composable ColumnScope.() -> Unit
+)
+
+@Composable
+fun HorizontalDivider(
+  modifier: Modifier = Modifier,
+  thickness: Dp = DividerDefaults.Thickness,
+  color: Color = DividerDefaults.color
+)
+
+@Composable
+fun LinearProgressIndicator(
+  progress: () -> Float,
+  modifier: Modifier = Modifier,
+  color: Color = ProgressIndicatorDefaults.linearColor,
+  trackColor: Color = ProgressIndicatorDefaults.linearTrackColor
+)
+
+@Composable
+fun CircularProgressIndicator(
+  progress: () -> Float,
+  modifier: Modifier = Modifier,
+  color: Color = ProgressIndicatorDefaults.circularColor,
+  strokeWidth: Dp = ProgressIndicatorDefaults.CircularStrokeWidth,
+  trackColor: Color = ProgressIndicatorDefaults.circularIndeterminateTrackColor
+)
+
+@Composable
+fun BadgedBox(
+  badge: @Composable BoxScope.() -> Unit,
+  modifier: Modifier = Modifier,
+  content: @Composable BoxScope.() -> Unit
+)
+
+@Composable
+fun Badge(
+  modifier: Modifier = Modifier,
+  containerColor: Color = BadgeDefaults.containerColor,
+  contentColor: Color = contentColorFor(containerColor),
+  content: (@Composable RowScope.() -> Unit)? = null
+)
+
+@Composable
+fun FilterChip(
+  selected: Boolean,
+  onClick: () -> Unit,
+  label: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  leadingIcon: (@Composable () -> Unit)? = null
 )
 
 @Composable
@@ -118,6 +337,12 @@ fun Modifier.background(
   shape: Shape = RectangleShape
 ): Modifier
 
+fun Modifier.border(
+  width: Dp,
+  color: Color,
+  shape: Shape = RectangleShape
+): Modifier
+
 fun Modifier.clickable(
   enabled: Boolean = true,
   onClick: () -> Unit
@@ -133,7 +358,30 @@ fun LazyColumn(
   content: LazyListScope.() -> Unit
 )
 
+package androidx.compose.foundation.lazy.grid
+
+@Composable
+fun LazyVerticalGrid(
+  columns: GridCells,
+  modifier: Modifier = Modifier,
+  verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+  horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+  content: LazyGridScope.() -> Unit
+)
+
 package androidx.compose.foundation.layout
+
+@Composable
+fun Box(
+  modifier: Modifier = Modifier,
+  contentAlignment: Alignment = Alignment.TopStart,
+  content: @Composable BoxScope.() -> Unit
+)
+
+@Composable
+fun Spacer(
+  modifier: Modifier
+)
 
 @Composable
 fun Column(
@@ -168,10 +416,19 @@ fun Modifier.fillMaxSize(
   fraction: Float = 1f
 ): Modifier
 
+fun Modifier.weight(
+  weight: Float,
+  fill: Boolean = true
+): Modifier
+
 package androidx.compose.ui.draw
 
 fun Modifier.clip(
   shape: Shape
+): Modifier
+
+fun Modifier.alpha(
+  alpha: Float
 ): Modifier
 
 package androidx.compose.ui.text.font
@@ -195,4 +452,16 @@ object AlignmentVertical {
   val Top
   val CenterVertically
   val Bottom
+}
+
+object AlignmentBox {
+  val TopStart
+  val TopCenter
+  val TopEnd
+  val CenterStart
+  val Center
+  val CenterEnd
+  val BottomStart
+  val BottomCenter
+  val BottomEnd
 }

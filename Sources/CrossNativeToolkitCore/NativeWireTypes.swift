@@ -67,6 +67,7 @@ public enum NativeValue: Equatable, Hashable, Sendable {
   case int(Int)
   case double(Double)
   case string(String)
+  case stringList([String])
   case color(UInt32)
   case enumCode(Int)
   case handler(UInt64)
@@ -80,6 +81,7 @@ extension NativeValue: Codable {
     case i
     case d
     case s
+    case sl
     case c
     case e
     case h
@@ -101,6 +103,9 @@ extension NativeValue: Codable {
     case .string(let value):
       try container.encode("string", forKey: .t)
       try container.encode(value, forKey: .s)
+    case .stringList(let value):
+      try container.encode("stringList", forKey: .t)
+      try container.encode(value, forKey: .sl)
     case .color(let value):
       try container.encode("color", forKey: .t)
       try container.encode(value, forKey: .c)
@@ -128,6 +133,8 @@ extension NativeValue: Codable {
       self = .double(try container.decode(Double.self, forKey: .d))
     case "string":
       self = .string(try container.decode(String.self, forKey: .s))
+    case "stringList":
+      self = .stringList(try container.decode([String].self, forKey: .sl))
     case "color":
       self = .color(try container.decode(UInt32.self, forKey: .c))
     case "enum":

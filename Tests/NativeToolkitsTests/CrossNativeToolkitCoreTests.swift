@@ -33,6 +33,7 @@ final class CrossNativeToolkitCoreTests: XCTestCase {
       (.int(-42), #"{"t":"int","i":-42}"#),
       (.double(12.5), #"{"t":"double","d":12.5}"#),
       (.string("hi \"quoted\"\nline"), #"{"t":"string","s":"hi \"quoted\"\nline"}"#),
+      (.stringList(["Alpha", "Beta \"2\""]), #"{"t":"stringList","sl":["Alpha","Beta \"2\""]}"#),
       (.color(0xFF336699), #"{"t":"color","c":4281558681}"#),
       (.enumCode(3), #"{"t":"enum","e":3}"#),
       (.handler(99), #"{"t":"handler","h":99}"#),

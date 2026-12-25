@@ -315,4 +315,309 @@ final class SwiftComposeDSLTests: XCTestCase {
     )
     XCTAssertEqual(tapped, 1)
   }
+
+  func testComposeThemeAndCuratedMobileComponents() throws {
+    var darkTheme = false
+    var cardClicks = 0
+    var chipSelected = false
+    var iconClicks = 0
+    var checkboxChecked = false
+    var radioSelected = 0
+    var sliderValue = 0.25
+    var textValue = "Hello"
+    var searchQuery = ""
+    var submittedSearch = ""
+    var segmentIndex = 0
+    var menuExpanded = true
+    var menuChoice = -1
+    var menuDismissed = 0
+    var selectedDate = 1_766_620_800.0
+    var sheetPresented = true
+    var sheetToken = 1
+    var sheetDismissed = 0
+    var dialogPresented = true
+    var dialogConfirmed = 0
+    var dialogDismissed = 0
+    var actionSheetPresented = true
+    var actionChoice = -1
+    var actionDismissed = 0
+
+    let session = ComposeSession {
+      M3Theme(
+        darkTheme: darkTheme,
+        primary: 0xFF6750A4,
+        onPrimary: 0xFFFFFFFF,
+        primaryContainer: 0xFFEADDFF,
+        onPrimaryContainer: 0xFF21005D,
+        secondary: 0xFF625B71,
+        onSecondary: 0xFFFFFFFF,
+        secondaryContainer: 0xFFE8DEF8,
+        onSecondaryContainer: 0xFF1D192B,
+        tertiary: 0xFF7D5260,
+        onTertiary: 0xFFFFFFFF,
+        tertiaryContainer: 0xFFFFD8E4,
+        onTertiaryContainer: 0xFF31111D,
+        error: 0xFFB3261E,
+        onError: 0xFFFFFFFF,
+        errorContainer: 0xFFF9DEDC,
+        onErrorContainer: 0xFF410E0B,
+        background: darkTheme ? 0xFF141218 : 0xFFFEF7FF,
+        onBackground: darkTheme ? 0xFFE6E0E9 : 0xFF1D1B20,
+        surface: darkTheme ? 0xFF141218 : 0xFFFEF7FF,
+        onSurface: darkTheme ? 0xFFE6E0E9 : 0xFF1D1B20,
+        surfaceVariant: 0xFFE7E0EC,
+        onSurfaceVariant: 0xFF49454F,
+        surfaceContainerLowest: 0xFFFFFFFF,
+        surfaceContainerLow: 0xFFF7F2FA,
+        surfaceContainer: 0xFFF3EDF7,
+        surfaceContainerHigh: 0xFFECE6F0,
+        surfaceContainerHighest: 0xFFE6E0E9,
+        outline: 0xFF79747E,
+        outlineVariant: 0xFFCAC4D0
+      ) {
+        M3Column(verticalSpacing: 8) {
+          M3Box(contentAlignment: .center) {
+            M3Card(variant: .outlined, onClick: { cardClicks += 1 }) {
+              M3Text("Card body")
+            }
+            .border(width: 1, color: 0xFF79747E, cornerRadius: 12)
+            .opacity(0.95)
+          }
+
+          M3Row(horizontalSpacing: 8) {
+            M3Spacer(width: 12, height: 8)
+            M3Text("Weighted").weight(1.0)
+            M3Badge(text: "5") {
+              M3IconButton(variant: .tonal, onClick: { iconClicks += 1 }) {
+                M3VectorIcon(svgPath: self.slidersPath, viewBox: 256, size: 20)
+              }
+            }
+          }
+
+          M3HorizontalDivider(thickness: 1, color: 0xFFCAC4D0)
+          M3LinearProgressIndicator(progress: 0.6)
+          M3CircularProgressIndicator(strokeWidth: 3)
+
+          M3FilterChip(
+            selected: chipSelected,
+            label: "Active",
+            onClick: { chipSelected.toggle() },
+            leadingIcon: { M3VectorIcon(svgPath: self.slidersPath, viewBox: 256, size: 16) }
+          )
+
+          M3LazyVerticalGrid(columns: 2, horizontalSpacing: 8, verticalSpacing: 8) {
+            M3Text("Cell A")
+            M3Text("Cell B")
+          }
+
+          M3Checkbox(checked: checkboxChecked) { checkboxChecked = $0 }
+          M3RadioButton(selected: radioSelected == 1) { radioSelected = 1 }
+          M3Slider(value: sliderValue, min: 0.0, max: 1.0) { sliderValue = $0 }
+
+          M3OutlinedTextField(
+            value: textValue,
+            label: "Email",
+            placeholder: "you@example.com",
+            supportingText: "Required",
+            isError: false,
+            isSecure: false,
+            enabled: true
+          ) { textValue = $0 }
+
+          M3SearchBar(
+            query: searchQuery,
+            placeholder: "Search",
+            onQueryChange: { searchQuery = $0 },
+            onSearch: { submittedSearch = $0 }
+          )
+
+          M3SingleChoiceSegmentedButtonRow {
+            M3SegmentedButton(selected: segmentIndex == 0, label: "Day") { segmentIndex = 0 }
+            M3SegmentedButton(selected: segmentIndex == 1, label: "Week") { segmentIndex = 1 }
+          }
+
+          M3DropdownMenu(
+            expanded: menuExpanded,
+            items: ["Copy", "Share", "Delete"],
+            onSelect: { menuChoice = $0 },
+            onDismiss: {
+              menuDismissed += 1
+              menuExpanded = false
+            }
+          ) {
+            M3Text("Menu Anchor")
+          }
+
+          M3DatePicker(epochSeconds: selectedDate) { selectedDate = $0 }
+
+          M3ModalBottomSheet(
+            isPresented: sheetPresented,
+            presentationToken: sheetToken,
+            onDismiss: {
+              sheetDismissed += 1
+              sheetPresented = false
+            }
+          ) {
+            M3Text("Sheet Content")
+          }
+
+          M3AlertDialog(
+            isPresented: dialogPresented,
+            presentationToken: 1,
+            title: "Delete Item",
+            message: "Are you sure?",
+            confirmLabel: "Delete",
+            dismissLabel: "Cancel",
+            isDestructive: true,
+            onConfirm: { dialogConfirmed += 1 },
+            onDismiss: {
+              dialogDismissed += 1
+              dialogPresented = false
+            }
+          )
+
+          M3ActionSheet(
+            isPresented: actionSheetPresented,
+            presentationToken: 1,
+            title: "Actions",
+            items: ["Archive", "Delete"],
+            destructiveIndex: 1,
+            cancelLabel: "Cancel",
+            onSelect: { actionChoice = $0 },
+            onDismiss: {
+              actionDismissed += 1
+              actionSheetPresented = false
+            }
+          )
+        }
+      }
+    }
+
+    try session.validateHandshake(hostSchema: ComposeSchema.schema)
+    let host = NativeHeadlessHost(hostSchema: ComposeSchema.schema)
+    let initialBatch = session.render()
+    try host.applyBatchJSON(session.encodeBatchJSON(initialBatch))
+
+    let themeRoot = try XCTUnwrap(host.root)
+    XCTAssertEqual(themeRoot.kindId, ComposeKindID.theme)
+    XCTAssertEqual(themeRoot.props.count, 30)
+
+    let col = themeRoot.children[0]
+    XCTAssertEqual(col.kindId, ComposeKindID.column)
+    XCTAssertEqual(col.children.count, 18)
+
+    // Verify new modifiers on card & weighted text
+    let cardNode = col.children[0].children[0]
+    XCTAssertEqual(cardNode.kindId, ComposeKindID.card)
+    XCTAssertEqual(cardNode.modifiers.map(\.modifierId), [ComposeModifierID.border, ComposeModifierID.opacity])
+
+    let rowNode = col.children[1]
+    XCTAssertEqual(rowNode.children[0].kindId, ComposeKindID.spacer)
+    XCTAssertEqual(rowNode.children[1].modifiers.map(\.modifierId), [ComposeModifierID.weight])
+    XCTAssertEqual(rowNode.children[2].kindId, ComposeKindID.badge)
+
+    // Verify FilterChip slot + tap
+    let chipNode = col.children[5]
+    XCTAssertEqual(chipNode.kindId, ComposeKindID.filterChip)
+    XCTAssertEqual(chipNode.slots.map(\.slotId), [ComposeSlotID.leadingIcon])
+    guard case .handler(let chipTok)? = chipNode.props.first(where: { $0.propId == ComposePropID.onClick })?.value else {
+      return XCTFail("Expected onClick handler on M3FilterChip")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: chipNode.nodeId, propId: ComposePropID.onClick, handlerToken: chipTok)))
+    XCTAssertTrue(chipSelected)
+
+    // Verify LazyVerticalGrid columns prop
+    let gridNode = col.children[6]
+    XCTAssertEqual(gridNode.kindId, ComposeKindID.lazyVerticalGrid)
+    XCTAssertEqual(gridNode.props.first(where: { $0.propId == ComposePropID.columns })?.value, .int(2))
+
+    // Verify controlled Slider double write-back + ackEdit
+    let sliderNode = col.children[9]
+    XCTAssertEqual(sliderNode.kindId, ComposeKindID.slider)
+    guard case .handler(let sliderTok)? = sliderNode.props.first(where: { $0.propId == ComposePropID.onValueChange })?.value else {
+      return XCTFail("Expected onValueChange handler on M3Slider")
+    }
+    let sliderEv = host.simulateUserEdit(nodeId: sliderNode.nodeId, propId: ComposePropID.value, handlerToken: sliderTok, newValue: .double(0.75))
+    XCTAssertTrue(try session.dispatchEventJSON(NativeWireJSON.encodeEvent(sliderEv)))
+    XCTAssertEqual(sliderValue, 0.75, accuracy: 1e-6)
+
+    // Verify controlled OutlinedTextField with IME composing + ackEditSeq
+    let textFieldNode = col.children[10]
+    XCTAssertEqual(textFieldNode.kindId, ComposeKindID.outlinedTextField)
+    guard case .handler(let tfTok)? = textFieldNode.props.first(where: { $0.propId == ComposePropID.onValueChange })?.value else {
+      return XCTFail("Expected onValueChange handler on M3OutlinedTextField")
+    }
+    let tfEv = host.simulateUserEdit(nodeId: textFieldNode.nodeId, propId: ComposePropID.value, handlerToken: tfTok, newValue: .string("Hello!"), isComposing: true)
+    XCTAssertTrue(try session.dispatchEventJSON(NativeWireJSON.encodeEvent(tfEv)))
+    XCTAssertEqual(textValue, "Hello!")
+
+    // Verify SearchBar query & submit
+    let searchNode = col.children[11]
+    XCTAssertEqual(searchNode.kindId, ComposeKindID.searchBar)
+    guard case .handler(let searchSubmitTok)? = searchNode.props.first(where: { $0.propId == ComposePropID.onSearch })?.value else {
+      return XCTFail("Expected onSearch handler on M3SearchBar")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: searchNode.nodeId, propId: ComposePropID.onSearch, handlerToken: searchSubmitTok, value: .string("swift"))))
+    XCTAssertEqual(submittedSearch, "swift")
+
+    // Verify SegmentedButtonRow + SegmentedButton
+    let segRow = col.children[12]
+    XCTAssertEqual(segRow.kindId, ComposeKindID.singleChoiceSegmentedButtonRow)
+    XCTAssertEqual(segRow.children.count, 2)
+    guard case .handler(let seg1Tok)? = segRow.children[1].props.first(where: { $0.propId == ComposePropID.onClick })?.value else {
+      return XCTFail("Expected onClick handler on M3SegmentedButton")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: segRow.children[1].nodeId, propId: ComposePropID.onClick, handlerToken: seg1Tok)))
+    XCTAssertEqual(segmentIndex, 1)
+
+    // Verify DropdownMenu stringList items + onSelect
+    let menuNode = col.children[13]
+    XCTAssertEqual(menuNode.kindId, ComposeKindID.dropdownMenu)
+    XCTAssertEqual(menuNode.props.first(where: { $0.propId == ComposePropID.items })?.value, .stringList(["Copy", "Share", "Delete"]))
+    guard case .handler(let menuSelTok)? = menuNode.props.first(where: { $0.propId == ComposePropID.onSelect })?.value else {
+      return XCTFail("Expected onSelect handler on M3DropdownMenu")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: menuNode.nodeId, propId: ComposePropID.onSelect, handlerToken: menuSelTok, value: .int(2))))
+    XCTAssertEqual(menuChoice, 2)
+
+    // Verify DatePicker double callback
+    let pickerNode = col.children[14]
+    guard case .handler(let pickerTok)? = pickerNode.props.first(where: { $0.propId == ComposePropID.onDateSelected })?.value else {
+      return XCTFail("Expected onDateSelected handler on M3DatePicker")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: pickerNode.nodeId, propId: ComposePropID.onDateSelected, handlerToken: pickerTok, value: .double(1_766_707_200.0))))
+    XCTAssertEqual(selectedDate, 1_766_707_200.0, accuracy: 1e-6)
+
+    // Verify ModalBottomSheet, AlertDialog, ActionSheet callbacks
+    let sheetNode = col.children[15]
+    guard case .handler(let sheetDismissTok)? = sheetNode.props.first(where: { $0.propId == ComposePropID.onDismiss })?.value else {
+      return XCTFail("Expected onDismiss handler on M3ModalBottomSheet")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: sheetNode.nodeId, propId: ComposePropID.onDismiss, handlerToken: sheetDismissTok)))
+    XCTAssertEqual(sheetDismissed, 1)
+
+    let dialogNode = col.children[16]
+    guard case .handler(let dialogConfirmTok)? = dialogNode.props.first(where: { $0.propId == ComposePropID.onConfirm })?.value else {
+      return XCTFail("Expected onConfirm handler on M3AlertDialog")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: dialogNode.nodeId, propId: ComposePropID.onConfirm, handlerToken: dialogConfirmTok)))
+    XCTAssertEqual(dialogConfirmed, 1)
+
+    let actionNode = col.children[17]
+    guard case .handler(let actionSelTok)? = actionNode.props.first(where: { $0.propId == ComposePropID.onSelect })?.value else {
+      return XCTFail("Expected onSelect handler on M3ActionSheet")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: actionNode.nodeId, propId: ComposePropID.onSelect, handlerToken: actionSelTok, value: .int(1))))
+    XCTAssertEqual(actionChoice, 1)
+
+    // Toggle darkTheme + bump sheetToken -> verify clean delta round-trip with ackEdits
+    darkTheme = true
+    sheetPresented = true
+    sheetToken = 2
+    let deltaBatch = session.render()
+    XCTAssertEqual(deltaBatch.ackEdits.count, 2)
+    try host.applyBatchJSON(session.encodeBatchJSON(deltaBatch))
+    XCTAssertEqual(host.root, session.currentRoot)
+    _ = (cardClicks, iconClicks, checkboxChecked, radioSelected, menuDismissed, dialogDismissed, actionDismissed)
+  }
 }

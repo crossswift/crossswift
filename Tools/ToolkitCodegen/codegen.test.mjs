@@ -47,6 +47,12 @@ test('schemaHash parity between Swift DSL and Kotlin / ArkTS dispatchers', () =>
   assert.ok(arkuiSwift.includes(`schemaHash: String = "${arkuiSchema.schemaHash}"`))
   assert.ok(arkuiEts.includes(`ARKUI_SCHEMA_HASH: string = '${arkuiSchema.schemaHash}'`))
 
+  // Verify curated mobile component + modifier counts
+  assert.equal(composeSchema.components.length, 35)
+  assert.equal(arkuiSchema.components.length, 35)
+  assert.equal(composeSchema.modifiers.length, 10)
+  assert.equal(arkuiSchema.modifiers.length, 10)
+
   // Verify every KindID, PropID, ModifierID, SlotID matches between Swift and host
   for (const c of composeSchema.components) {
     assert.ok(
@@ -107,6 +113,12 @@ test('ArkTS generated dispatcher obeys strict nominal ArkTS hygiene', () => {
   assert.ok(codeOnly.includes('vp2px(1)'), 'ArkTS vector path scaling must use vp2px(1)')
   assert.ok(codeOnly.includes('autoMirrorInRTL'), 'ArkTS vector icon must support autoMirrorInRTL')
   assert.ok(codeOnly.includes('fillCurrentContent'), 'ArkTS vector icon must support currentContentColor')
+  assert.ok(codeOnly.includes('class WireActiveTheme'), 'ArkTS dispatcher must provide active theme state')
+  assert.ok(codeOnly.includes("allowOverride: 'arkuiTheme'"), 'ArkTS theme host must provide overridable active theme')
+  assert.ok(codeOnly.includes('selectedFontColor:'), 'ArkTS SegmentButton must configure explicit theme colors')
+  assert.ok(codeOnly.includes('activatedBackgroundColor:'), 'ArkTS Chip must configure explicit theme colors')
+  assert.ok(codeOnly.includes('function vectorLayerKey('), 'ArkTS vector icon ForEach key must include fill/stroke/viewBox')
+  assert.ok(codeOnly.includes('instance.borderWidth('), 'ArkTS border modifier must preserve borderRadius')
 })
 
 test('fails loudly on missing/mismatched Compose upstream declaration', () => {

@@ -138,6 +138,13 @@ public enum NativeWireJSON {
       out.append("{\"t\":\"string\",\"s\":")
       appendString(s, to: &out)
       out.append("}")
+    case .stringList(let list):
+      out.append("{\"t\":\"stringList\",\"sl\":[")
+      for idx in list.indices {
+        if idx > 0 { out.append(",") }
+        appendString(list[idx], to: &out)
+      }
+      out.append("]}")
     case .color(let c):
       out.append("{\"t\":\"color\",\"c\":")
       out.append(String(c))
@@ -699,6 +706,9 @@ public enum NativeWireJSON {
       return .double(try requireDouble(obj["d"], "NativeValue.d"))
     case "string":
       return .string(try requireString(obj["s"], "NativeValue.s"))
+    case "stringList":
+      let rawList = try requireArray(obj["sl"], "NativeValue.sl")
+      return .stringList(try rawList.map { try requireString($0, "NativeValue.sl[]") })
     case "color":
       return .color(try requireUInt32(obj["c"], "NativeValue.c"))
     case "enum":
