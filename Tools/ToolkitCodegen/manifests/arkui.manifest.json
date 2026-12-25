@@ -5,7 +5,7 @@
     "name": "openharmony-arkui-sdk",
     "version": "26.0.0.105",
     "snapshotFile": "../upstream/arkui-sdk.d.ts",
-    "snapshotSha256": "7b79c9d5a2a446d2c39778a9cdb8b4169250e7a77757fe6434dca9eb1a84e42e"
+    "snapshotSha256": "4563b5566747a03599e29cf7ba2a3765332e885ae38f09503e8f97489f139613"
   },
   "enums": {
     "ArkBarPosition": {
@@ -116,6 +116,15 @@
         { "name": "large", "code": 1, "upstreamMember": "LARGE" },
         { "name": "fitContent", "code": 2, "upstreamMember": "FIT_CONTENT" }
       ]
+    },
+    "ArkEnterKeyType": {
+      "upstreamEnum": "EnterKeyType",
+      "cases": [
+        { "name": "done", "code": 0, "upstreamMember": "Done" },
+        { "name": "next", "code": 1, "upstreamMember": "Next" },
+        { "name": "search", "code": 2, "upstreamMember": "Search" },
+        { "name": "send", "code": 3, "upstreamMember": "Send" }
+      ]
     }
   },
   "components": [
@@ -156,7 +165,11 @@
       "upstreamAttribute": "NavigationAttribute",
       "props": [
         { "key": "title", "wireType": "string", "upstreamTarget": "method:title", "required": true },
-        { "key": "titleMode", "wireType": "enum", "enumType": "ArkNavigationTitleMode", "upstreamTarget": "method:titleMode", "required": false, "defaultSwift": ".mini" }
+        { "key": "titleMode", "wireType": "enum", "enumType": "ArkNavigationTitleMode", "upstreamTarget": "method:titleMode", "required": false, "defaultSwift": ".mini" },
+        { "key": "showBack", "wireType": "bool", "upstreamTarget": "method:hideBackButton", "required": false, "defaultSwift": "false" },
+        { "key": "onBack", "wireType": "handlerVoid", "synthetic": true, "required": false },
+        { "key": "toastMessage", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "toastRevision", "wireType": "int", "synthetic": true, "required": false, "defaultSwift": "0" }
       ],
       "slots": [
         { "key": "menus", "upstreamTarget": "method:menus", "required": false },
@@ -275,8 +288,10 @@
         { "key": "text", "wireType": "string", "upstreamTarget": "option:TextInputOptions.text", "required": true, "controlled": true },
         { "key": "placeholder", "wireType": "string", "upstreamTarget": "option:TextInputOptions.placeholder", "required": false },
         { "key": "errorText", "wireType": "string", "upstreamTarget": "method:showError", "required": false },
+        { "key": "supportingText", "wireType": "string", "synthetic": true, "required": false },
         { "key": "isSecure", "wireType": "bool", "upstreamTarget": "method:type", "required": false, "defaultSwift": "false" },
         { "key": "enabled", "wireType": "bool", "upstreamTarget": "method:enabled", "required": false, "defaultSwift": "true" },
+        { "key": "enterKeyType", "wireType": "enum", "enumType": "ArkEnterKeyType", "upstreamTarget": "method:enterKeyType", "required": false, "defaultSwift": ".done" },
         { "key": "onChange", "wireType": "handlerString", "upstreamTarget": "method:onChange", "required": true, "controlledProp": "text" },
         { "key": "onSubmit", "wireType": "handlerString", "upstreamTarget": "method:onSubmit", "required": false }
       ]
@@ -480,9 +495,36 @@
       "upstreamAttribute": "GridAttribute",
       "hasChildren": true,
       "props": [
-        { "key": "columns", "wireType": "int", "upstreamTarget": "method:columnsTemplate", "required": true },
+        { "key": "columns", "wireType": "int", "upstreamTarget": "method:columnsTemplate", "required": false, "defaultSwift": "2" },
         { "key": "columnsGap", "wireType": "double", "upstreamTarget": "method:columnsGap", "required": false },
-        { "key": "rowsGap", "wireType": "double", "upstreamTarget": "method:rowsGap", "required": false }
+        { "key": "rowsGap", "wireType": "double", "upstreamTarget": "method:rowsGap", "required": false },
+        { "key": "minColumnWidth", "wireType": "double", "synthetic": true, "required": false }
+      ]
+    },
+    {
+      "key": "refresh",
+      "swiftName": "ArkRefresh",
+      "upstreamInterface": "RefreshInterface",
+      "upstreamAttribute": "RefreshAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "isRefreshing", "wireType": "bool", "upstreamTarget": "option:RefreshOptions.refreshing", "required": false, "defaultSwift": "false" },
+        { "key": "onRefresh", "wireType": "handlerVoid", "upstreamTarget": "method:onRefreshing", "required": false }
+      ]
+    },
+    {
+      "key": "swipeRow",
+      "swiftName": "ArkSwipeRow",
+      "upstreamInterface": "ListItemInterface",
+      "upstreamAttribute": "ListItemAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "startLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "endLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "startColor", "wireType": "color", "synthetic": true, "required": false },
+        { "key": "endColor", "wireType": "color", "synthetic": true, "required": false },
+        { "key": "onStartAction", "wireType": "handlerVoid", "synthetic": true, "required": false },
+        { "key": "onEndAction", "wireType": "handlerVoid", "synthetic": true, "required": false }
       ]
     },
     {

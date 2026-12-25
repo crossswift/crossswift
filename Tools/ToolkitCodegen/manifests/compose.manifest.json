@@ -5,7 +5,7 @@
     "name": "androidx-compose-material3",
     "version": "1.4.0",
     "snapshotFile": "../upstream/compose-material3.api.txt",
-    "snapshotSha256": "ab9fecea4a919b3c11f545c6a3ef5e1768100d8be2064290afd4e4d63c45b18e"
+    "snapshotSha256": "e08235deacc64c237a3f7007640c7840d45d5285b40b639b5e2131eb1570964e"
   },
   "enums": {
     "M3ButtonVariant": {
@@ -29,6 +29,23 @@
         { "name": "elevated", "code": 0 },
         { "name": "filled", "code": 1 },
         { "name": "outlined", "code": 2 }
+      ]
+    },
+    "M3TopAppBarStyle": {
+      "cases": [
+        { "name": "small", "code": 0 },
+        { "name": "centerAligned", "code": 1 },
+        { "name": "medium", "code": 2 },
+        { "name": "large", "code": 3 }
+      ]
+    },
+    "M3ImeAction": {
+      "upstreamEnum": "ImeAction",
+      "cases": [
+        { "name": "done", "code": 0, "upstreamMember": "Done" },
+        { "name": "next", "code": 1, "upstreamMember": "Next" },
+        { "name": "search", "code": 2, "upstreamMember": "Search" },
+        { "name": "send", "code": 3, "upstreamMember": "Send" }
       ]
     },
     "M3FontWeight": {
@@ -114,6 +131,13 @@
       "key": "scaffold",
       "swiftName": "M3Scaffold",
       "upstreamSymbol": "Scaffold",
+      "props": [
+        { "key": "snackbarMessage", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "snackbarActionLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "snackbarRevision", "wireType": "int", "synthetic": true, "required": false, "defaultSwift": "0" },
+        { "key": "onSnackbarAction", "wireType": "handlerVoid", "synthetic": true, "required": false },
+        { "key": "onSnackbarDismiss", "wireType": "handlerVoid", "synthetic": true, "required": false }
+      ],
       "slots": [
         { "key": "topBar", "upstreamParam": "topBar", "required": false },
         { "key": "bottomBar", "upstreamParam": "bottomBar", "required": false },
@@ -123,7 +147,12 @@
     {
       "key": "topAppBar",
       "swiftName": "M3TopAppBar",
-      "upstreamSymbol": "TopAppBar",
+      "upstreamSymbols": ["TopAppBar", "CenterAlignedTopAppBar", "MediumTopAppBar", "LargeTopAppBar"],
+      "props": [
+        { "key": "style", "wireType": "enum", "enumType": "M3TopAppBarStyle", "synthetic": true, "required": false, "defaultSwift": ".small" },
+        { "key": "showBack", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "false" },
+        { "key": "onBack", "wireType": "handlerVoid", "synthetic": true, "required": false }
+      ],
       "slots": [
         { "key": "title", "upstreamParam": "title", "required": true },
         { "key": "actions", "upstreamParam": "actions", "required": false }
@@ -224,10 +253,13 @@
         { "key": "label", "wireType": "string", "upstreamParam": "label", "required": false },
         { "key": "placeholder", "wireType": "string", "upstreamParam": "placeholder", "required": false },
         { "key": "supportingText", "wireType": "string", "upstreamParam": "supportingText", "required": false },
+        { "key": "errorText", "wireType": "string", "synthetic": true, "required": false },
         { "key": "isError", "wireType": "bool", "upstreamParam": "isError", "required": false, "defaultSwift": "false" },
         { "key": "isSecure", "wireType": "bool", "upstreamParam": "visualTransformation", "required": false, "defaultSwift": "false" },
         { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
         { "key": "singleLine", "wireType": "bool", "upstreamParam": "singleLine", "required": false, "defaultSwift": "true" },
+        { "key": "imeAction", "wireType": "enum", "enumType": "M3ImeAction", "upstreamParam": "keyboardOptions", "required": false, "defaultSwift": ".done" },
+        { "key": "onSubmit", "wireType": "handlerString", "upstreamParam": "keyboardActions", "required": false },
         { "key": "onValueChange", "wireType": "handlerString", "upstreamParam": "onValueChange", "required": true, "controlledProp": "value" }
       ]
     },
@@ -415,9 +447,36 @@
       "upstreamSymbol": "LazyVerticalGrid",
       "hasChildren": true,
       "props": [
-        { "key": "columns", "wireType": "int", "upstreamParam": "columns", "required": true },
+        { "key": "columns", "wireType": "int", "upstreamParam": "columns", "required": false, "defaultSwift": "2" },
         { "key": "horizontalSpacing", "wireType": "double", "upstreamParam": "horizontalArrangement", "required": false },
-        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false }
+        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
+        { "key": "minColumnWidth", "wireType": "double", "upstreamParam": "columns", "required": false }
+      ]
+    },
+    {
+      "key": "pullToRefreshBox",
+      "swiftName": "M3PullToRefreshBox",
+      "upstreamSymbol": "PullToRefreshBox",
+      "hasChildren": true,
+      "props": [
+        { "key": "isRefreshing", "wireType": "bool", "upstreamParam": "isRefreshing", "required": false, "defaultSwift": "false" },
+        { "key": "onRefresh", "wireType": "handlerVoid", "upstreamParam": "onRefresh", "required": false }
+      ]
+    },
+    {
+      "key": "swipeToDismissBox",
+      "swiftName": "M3SwipeToDismissBox",
+      "upstreamSymbol": "SwipeToDismissBox",
+      "hasChildren": true,
+      "props": [
+        { "key": "enableStart", "wireType": "bool", "upstreamParam": "enableDismissFromStartToEnd", "required": false, "defaultSwift": "true" },
+        { "key": "enableEnd", "wireType": "bool", "upstreamParam": "enableDismissFromEndToStart", "required": false, "defaultSwift": "true" },
+        { "key": "startLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "endLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "startColor", "wireType": "color", "synthetic": true, "required": false },
+        { "key": "endColor", "wireType": "color", "synthetic": true, "required": false },
+        { "key": "onDismissStart", "wireType": "handlerVoid", "synthetic": true, "required": false },
+        { "key": "onDismissEnd", "wireType": "handlerVoid", "synthetic": true, "required": false }
       ]
     },
     {

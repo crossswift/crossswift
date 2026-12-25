@@ -32,7 +32,35 @@ fun TopAppBar(
   title: @Composable () -> Unit,
   modifier: Modifier = Modifier,
   navigationIcon: @Composable () -> Unit = {},
-  actions: @Composable RowScope.() -> Unit = {}
+  actions: @Composable RowScope.() -> Unit = {},
+  scrollBehavior: TopAppBarScrollBehavior? = null
+)
+
+@Composable
+fun CenterAlignedTopAppBar(
+  title: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  navigationIcon: @Composable () -> Unit = {},
+  actions: @Composable RowScope.() -> Unit = {},
+  scrollBehavior: TopAppBarScrollBehavior? = null
+)
+
+@Composable
+fun MediumTopAppBar(
+  title: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  navigationIcon: @Composable () -> Unit = {},
+  actions: @Composable RowScope.() -> Unit = {},
+  scrollBehavior: TopAppBarScrollBehavior? = null
+)
+
+@Composable
+fun LargeTopAppBar(
+  title: @Composable () -> Unit,
+  modifier: Modifier = Modifier,
+  navigationIcon: @Composable () -> Unit = {},
+  actions: @Composable RowScope.() -> Unit = {},
+  scrollBehavior: TopAppBarScrollBehavior? = null
 )
 
 @Composable
@@ -162,6 +190,8 @@ fun OutlinedTextField(
   supportingText: (@Composable () -> Unit)? = null,
   isError: Boolean = false,
   visualTransformation: VisualTransformation = VisualTransformation.None,
+  keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+  keyboardActions: KeyboardActions = KeyboardActions.Default,
   singleLine: Boolean = false
 )
 
@@ -324,6 +354,30 @@ fun Text(
   maxLines: Int = Int.MAX_VALUE
 )
 
+@Composable
+fun SwipeToDismissBox(
+  state: SwipeToDismissBoxState,
+  backgroundContent: @Composable RowScope.() -> Unit,
+  modifier: Modifier = Modifier,
+  enableDismissFromStartToEnd: Boolean = true,
+  enableDismissFromEndToStart: Boolean = true,
+  gesturesEnabled: Boolean = true,
+  onDismiss: (SwipeToDismissBoxValue) -> Unit = {},
+  content: @Composable RowScope.() -> Unit
+)
+
+package androidx.compose.material3.pulltorefresh
+
+@Composable
+fun PullToRefreshBox(
+  isRefreshing: Boolean,
+  onRefresh: () -> Unit,
+  modifier: Modifier = Modifier,
+  state: PullToRefreshState = rememberPullToRefreshState(),
+  contentAlignment: Alignment = Alignment.TopStart,
+  content: @Composable BoxScope.() -> Unit
+)
+
 package androidx.compose.foundation
 
 @Composable
@@ -438,6 +492,15 @@ object FontWeight {
   val Medium
   val SemiBold
   val Bold
+}
+
+package androidx.compose.ui.text.input
+
+object ImeAction {
+  val Done
+  val Next
+  val Search
+  val Send
 }
 
 package androidx.compose.ui

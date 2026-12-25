@@ -620,4 +620,179 @@ final class SwiftComposeDSLTests: XCTestCase {
     XCTAssertEqual(host.root, session.currentRoot)
     _ = (cardClicks, iconClicks, checkboxChecked, radioSelected, menuDismissed, dialogDismissed, actionDismissed)
   }
+
+  func testComposeDeepMobileCapabilities() throws {
+    var refreshing = false
+    var refreshCount = 0
+    var dismissStartCount = 0
+    var dismissEndCount = 0
+    var backClicks = 0
+    var snackbarActionClicks = 0
+    var snackbarDismissCount = 0
+    var snackbarRevision = 1
+    var emailValue = "bad"
+    var submittedEmail = ""
+
+    let session = ComposeSession {
+      M3Scaffold(
+        snackbarMessage: "Saved draft",
+        snackbarActionLabel: "Undo",
+        snackbarRevision: snackbarRevision,
+        onSnackbarAction: { snackbarActionClicks += 1 },
+        onSnackbarDismiss: { snackbarDismissCount += 1 },
+        topBar: {
+          M3TopAppBar(
+            style: .large,
+            showBack: true,
+            onBack: { backClicks += 1 },
+            title: { M3Text("Release Inspector") }
+          )
+        },
+        content: {
+          M3PullToRefreshBox(
+            isRefreshing: refreshing,
+            onRefresh: {
+              refreshing = true
+              refreshCount += 1
+            }
+          ) {
+            M3Column(verticalSpacing: 12) {
+              M3SwipeToDismissBox(
+                enableStart: true,
+                enableEnd: true,
+                startLabel: "Complete",
+                endLabel: "Archive",
+                startColor: 0xFF2E7D32,
+                endColor: 0xFFB3261E,
+                onDismissStart: { dismissStartCount += 1 },
+                onDismissEnd: { dismissEndCount += 1 }
+              ) {
+                M3Card(variant: .outlined) {
+                  M3Text("Swipeable Item")
+                }
+              }
+
+              M3OutlinedTextField(
+                value: emailValue,
+                label: "Owner Email",
+                placeholder: "owner@example.com",
+                supportingText: "Use team address",
+                errorText: "Invalid email format",
+                singleLine: true,
+                imeAction: .next,
+                onSubmit: { submittedEmail = $0 }
+              ) { emailValue = $0 }
+
+              M3LazyVerticalGrid(
+                horizontalSpacing: 12,
+                verticalSpacing: 12,
+                minColumnWidth: 160
+              ) {
+                M3Text("Adaptive Cell 1")
+                M3Text("Adaptive Cell 2")
+              }
+            }
+          }
+        }
+      )
+    }
+
+    try session.validateHandshake(hostSchema: ComposeSchema.schema)
+    let host = NativeHeadlessHost(hostSchema: ComposeSchema.schema)
+    let batch = session.render()
+    try host.applyBatchJSON(session.encodeBatchJSON(batch))
+
+    let scaffold = try XCTUnwrap(host.root)
+    XCTAssertEqual(scaffold.kindId, ComposeKindID.scaffold)
+    XCTAssertEqual(
+      scaffold.props.first(where: { $0.propId == ComposePropID.snackbarMessage })?.value,
+      .string("Saved draft")
+    )
+    XCTAssertEqual(
+      scaffold.props.first(where: { $0.propId == ComposePropID.snackbarActionLabel })?.value,
+      .string("Undo")
+    )
+    XCTAssertEqual(
+      scaffold.props.first(where: { $0.propId == ComposePropID.snackbarRevision })?.value,
+      .int(1)
+    )
+
+    // Verify Snackbar action + dismiss callbacks
+    guard case .handler(let snackActionTok)? = scaffold.props.first(where: { $0.propId == ComposePropID.onSnackbarAction })?.value else {
+      return XCTFail("Expected onSnackbarAction handler on M3Scaffold")
+    }
+    guard case .handler(let snackDismissTok)? = scaffold.props.first(where: { $0.propId == ComposePropID.onSnackbarDismiss })?.value else {
+      return XCTFail("Expected onSnackbarDismiss handler on M3Scaffold")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: scaffold.nodeId, propId: ComposePropID.onSnackbarAction, handlerToken: snackActionTok)))
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: scaffold.nodeId, propId: ComposePropID.onSnackbarDismiss, handlerToken: snackDismissTok)))
+    XCTAssertEqual(snackbarActionClicks, 1)
+    XCTAssertEqual(snackbarDismissCount, 1)
+
+    // Verify M3TopAppBar style, showBack, and onBack
+    let topBar = try XCTUnwrap(scaffold.slots.first(where: { $0.slotId == ComposeSlotID.topBar })?.children.first)
+    XCTAssertEqual(topBar.kindId, ComposeKindID.topAppBar)
+    XCTAssertEqual(topBar.props.first(where: { $0.propId == ComposePropID.style })?.value, .enumCode(M3TopAppBarStyle.large.rawValue))
+    XCTAssertEqual(topBar.props.first(where: { $0.propId == ComposePropID.showBack })?.value, .bool(true))
+    guard case .handler(let backTok)? = topBar.props.first(where: { $0.propId == ComposePropID.onBack })?.value else {
+      return XCTFail("Expected onBack handler on M3TopAppBar")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: topBar.nodeId, propId: ComposePropID.onBack, handlerToken: backTok)))
+    XCTAssertEqual(backClicks, 1)
+
+    // Verify M3PullToRefreshBox props & onRefresh event
+    let ptrBox = try XCTUnwrap(scaffold.slots.first(where: { $0.slotId == ComposeSlotID.content })?.children.first)
+    XCTAssertEqual(ptrBox.kindId, ComposeKindID.pullToRefreshBox)
+    XCTAssertEqual(ptrBox.props.first(where: { $0.propId == ComposePropID.isRefreshing })?.value, .bool(false))
+    guard case .handler(let refreshTok)? = ptrBox.props.first(where: { $0.propId == ComposePropID.onRefresh })?.value else {
+      return XCTFail("Expected onRefresh handler on M3PullToRefreshBox")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: ptrBox.nodeId, propId: ComposePropID.onRefresh, handlerToken: refreshTok)))
+    XCTAssertEqual(refreshCount, 1)
+    XCTAssertTrue(refreshing)
+
+    let col = ptrBox.children[0]
+    // Verify M3SwipeToDismissBox props & both start/end events
+    let swipeBox = col.children[0]
+    XCTAssertEqual(swipeBox.kindId, ComposeKindID.swipeToDismissBox)
+    XCTAssertEqual(swipeBox.props.first(where: { $0.propId == ComposePropID.enableStart })?.value, .bool(true))
+    XCTAssertEqual(swipeBox.props.first(where: { $0.propId == ComposePropID.enableEnd })?.value, .bool(true))
+    XCTAssertEqual(swipeBox.props.first(where: { $0.propId == ComposePropID.startLabel })?.value, .string("Complete"))
+    XCTAssertEqual(swipeBox.props.first(where: { $0.propId == ComposePropID.endLabel })?.value, .string("Archive"))
+    XCTAssertEqual(swipeBox.props.first(where: { $0.propId == ComposePropID.startColor })?.value, .color(0xFF2E7D32))
+    XCTAssertEqual(swipeBox.props.first(where: { $0.propId == ComposePropID.endColor })?.value, .color(0xFFB3261E))
+    guard case .handler(let startTok)? = swipeBox.props.first(where: { $0.propId == ComposePropID.onDismissStart })?.value else {
+      return XCTFail("Expected onDismissStart handler on M3SwipeToDismissBox")
+    }
+    guard case .handler(let endTok)? = swipeBox.props.first(where: { $0.propId == ComposePropID.onDismissEnd })?.value else {
+      return XCTFail("Expected onDismissEnd handler on M3SwipeToDismissBox")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: swipeBox.nodeId, propId: ComposePropID.onDismissStart, handlerToken: startTok)))
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: swipeBox.nodeId, propId: ComposePropID.onDismissEnd, handlerToken: endTok)))
+    XCTAssertEqual(dismissStartCount, 1)
+    XCTAssertEqual(dismissEndCount, 1)
+
+    // Verify M3OutlinedTextField errorText, imeAction, and onSubmit
+    let tfNode = col.children[1]
+    XCTAssertEqual(tfNode.kindId, ComposeKindID.outlinedTextField)
+    XCTAssertEqual(tfNode.props.first(where: { $0.propId == ComposePropID.errorText })?.value, .string("Invalid email format"))
+    XCTAssertEqual(tfNode.props.first(where: { $0.propId == ComposePropID.imeAction })?.value, .enumCode(M3ImeAction.next.rawValue))
+    guard case .handler(let submitTok)? = tfNode.props.first(where: { $0.propId == ComposePropID.onSubmit })?.value else {
+      return XCTFail("Expected onSubmit handler on M3OutlinedTextField")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: tfNode.nodeId, propId: ComposePropID.onSubmit, handlerToken: submitTok, value: .string("owner@team.dev"))))
+    XCTAssertEqual(submittedEmail, "owner@team.dev")
+
+    // Verify M3LazyVerticalGrid adaptive minColumnWidth
+    let gridNode = col.children[2]
+    XCTAssertEqual(gridNode.kindId, ComposeKindID.lazyVerticalGrid)
+    XCTAssertEqual(gridNode.props.first(where: { $0.propId == ComposePropID.minColumnWidth })?.value, .double(160.0))
+
+    // Verify delta update when snackbarRevision increments and refreshing changes
+    snackbarRevision = 2
+    let delta = session.render()
+    XCTAssertEqual(delta.mode, "delta")
+    try host.applyBatchJSON(session.encodeBatchJSON(delta))
+    XCTAssertEqual(host.root, session.currentRoot)
+  }
 }

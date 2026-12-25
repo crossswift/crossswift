@@ -34,6 +34,7 @@
 //   date_picker.d.ts:                     acd988b29061e67f91810ed9a9d39043fa02c4d11f9d52fdbb7694e3de3030c2
 //   alert_dialog.d.ts:                    3b9af6d986e312658afea020899b34e12b373dc8c5e946316191b8c5223b58a9
 //   action_sheet.d.ts:                    1943ca04ac5c0857c2e7b800fb93369d095260a37dae832d49778c702641808c
+//   refresh.d.ts:                         0816a4bba148c127fe3f34bfaed2ff36ccdc6e333fc7a607ad2018b4f1bbc7ad
 //   @ohos.arkui.advanced.Chip.d.ets:      0b9d7c986687dcd48343abbcf5e0ac428ff557eb150b99feb521f59db3780162
 //   @ohos.arkui.advanced.SegmentButton.d.ets: 74d8400ec3a1e9691d4602d099525b841d2a5571227ba7cc683434026088382f
 // @upstream-name openharmony-arkui-sdk
@@ -105,6 +106,7 @@ declare class CommonMethod<T> {
   bindSheet(isShow: boolean, builder: CustomBuilder, options?: SheetOptions): T;
   enabled(value: boolean): T;
   onClick(event: (event: ClickEvent) => void): T;
+  onAreaChange(event: (oldValue: Area, newValue: Area) => void): T;
   attributeModifier(modifier: AttributeModifier<T>): T;
 }
 
@@ -321,9 +323,29 @@ interface ListItemInterface {
   (value?: ListItemOptions): ListItemAttribute;
 }
 
+declare interface SwipeActionOptions {
+  start?: CustomBuilder | SwipeActionItem;
+  end?: CustomBuilder | SwipeActionItem;
+}
+
 declare class ListItemAttribute extends CommonMethod<ListItemAttribute> {
   selectable(value: boolean): ListItemAttribute;
   selected(value: boolean): ListItemAttribute;
+  swipeAction(value: SwipeActionOptions): ListItemAttribute;
+}
+
+// ===== refresh.d.ts =====
+declare interface RefreshOptions {
+  refreshing: boolean;
+  promptText?: ResourceStr;
+}
+
+interface RefreshInterface {
+  (value: RefreshOptions): RefreshAttribute;
+}
+
+declare class RefreshAttribute extends CommonMethod<RefreshAttribute> {
+  onRefreshing(callback: () => void): RefreshAttribute;
 }
 
 // ===== stack.d.ts =====
@@ -522,6 +544,14 @@ declare enum InputType {
   Password = 4
 }
 
+declare enum EnterKeyType {
+  Go = 2,
+  Search = 3,
+  Send = 4,
+  Next = 5,
+  Done = 6
+}
+
 declare interface TextInputOptions {
   placeholder?: ResourceStr;
   text?: ResourceStr;
@@ -533,6 +563,7 @@ interface TextInputInterface {
 
 declare class TextInputAttribute extends CommonMethod<TextInputAttribute> {
   type(value: InputType): TextInputAttribute;
+  enterKeyType(value: EnterKeyType): TextInputAttribute;
   showError(value?: ResourceStr): TextInputAttribute;
   onChange(callback: EditableTextOnChangeCallback): TextInputAttribute;
   onSubmit(callback: OnSubmitCallback): TextInputAttribute;

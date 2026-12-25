@@ -47,11 +47,22 @@ test('schemaHash parity between Swift DSL and Kotlin / ArkTS dispatchers', () =>
   assert.ok(arkuiSwift.includes(`schemaHash: String = "${arkuiSchema.schemaHash}"`))
   assert.ok(arkuiEts.includes(`ARKUI_SCHEMA_HASH: string = '${arkuiSchema.schemaHash}'`))
 
-  // Verify curated mobile component + modifier counts
-  assert.equal(composeSchema.components.length, 35)
-  assert.equal(arkuiSchema.components.length, 35)
+  // Verify curated mobile component + modifier + enum counts
+  assert.equal(composeSchema.components.length, 37)
+  assert.equal(arkuiSchema.components.length, 37)
   assert.equal(composeSchema.modifiers.length, 10)
   assert.equal(arkuiSchema.modifiers.length, 10)
+  assert.equal(composeSchema.enums.length, 9)
+  assert.equal(arkuiSchema.enums.length, 14)
+
+  // Verify new deep native mobile capabilities are emitted on both sides
+  assert.ok(composeKt.includes('PullToRefreshBox('), 'Compose must emit PullToRefreshBox')
+  assert.ok(composeKt.includes('SwipeToDismissBox('), 'Compose must emit SwipeToDismissBox')
+  assert.ok(composeKt.includes('TopAppBarDefaults.exitUntilCollapsedScrollBehavior()'), 'Compose must wire collapsing top app bar')
+  assert.ok(composeKt.includes('SnackbarHost(hostState = snackbarHostState)'), 'Compose Scaffold must wire SnackbarHost')
+  assert.ok(composeKt.includes('GridCells.Adaptive(minSize = minColumnWidth.dp)'), 'Compose LazyVerticalGrid must support GridCells.Adaptive')
+  assert.ok(composeKt.includes('animateContentSize('), 'Compose Card must apply animateContentSize')
+  assert.ok(composeKt.includes('KeyboardOptions(imeAction = mapImeAction(imeActionCode))'), 'Compose OutlinedTextField must wire KeyboardOptions')
 
   // Verify every KindID, PropID, ModifierID, SlotID matches between Swift and host
   for (const c of composeSchema.components) {
@@ -119,6 +130,14 @@ test('ArkTS generated dispatcher obeys strict nominal ArkTS hygiene', () => {
   assert.ok(codeOnly.includes('activatedBackgroundColor:'), 'ArkTS Chip must configure explicit theme colors')
   assert.ok(codeOnly.includes('function vectorLayerKey('), 'ArkTS vector icon ForEach key must include fill/stroke/viewBox')
   assert.ok(codeOnly.includes('instance.borderWidth('), 'ArkTS border modifier must preserve borderRadius')
+  assert.ok(codeOnly.includes('Refresh({ refreshing: this.refreshActive })'), 'ArkTS must emit Refresh container')
+  assert.ok(codeOnly.includes('.swipeAction('), 'ArkTS must emit ListItem swipeAction')
+  assert.ok(codeOnly.includes('getPromptAction().showToast('), 'ArkTS Navigation must wire showToast')
+  assert.ok(codeOnly.includes('.enterKeyType(mapEnterKeyType('), 'ArkTS TextInput must wire enterKeyType')
+  assert.ok(codeOnly.includes('.onAreaChange('), 'ArkTS Grid must compute adaptive columns via onAreaChange')
+  assert.ok(codeOnly.includes('.selectedTextStyle('), 'ArkTS DatePicker must set explicit theme text styles')
+  assert.ok(codeOnly.includes('.menuBackgroundColor('), 'ArkTS Select must set explicit dark-mode menu background')
+  assert.ok(codeOnly.includes('.radioStyle('), 'ArkTS Radio must set explicit theme radioStyle')
 })
 
 test('fails loudly on missing/mismatched Compose upstream declaration', () => {

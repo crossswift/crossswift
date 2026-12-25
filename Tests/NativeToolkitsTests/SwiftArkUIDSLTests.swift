@@ -546,4 +546,140 @@ final class SwiftArkUIDSLTests: XCTestCase {
     XCTAssertEqual(host.root, session.currentRoot)
     _ = (cardClicks, iconClicks, chipActivated, checkboxSelected, radioChecked, searchSubmitted, selectedDate, dialogDismissed, actionDismissed)
   }
+
+  func testArkUIDeepMobileCapabilities() throws {
+    var refreshing = false
+    var refreshCount = 0
+    var startSwipeCount = 0
+    var endSwipeCount = 0
+    var backClicks = 0
+    var toastRevision = 1
+    var emailText = "bad"
+    var submittedText = ""
+
+    let session = ArkUISession {
+      ArkNavigation(
+        title: "Detail View",
+        titleMode: .free,
+        showBack: true,
+        onBack: { backClicks += 1 },
+        toastMessage: "Changes saved",
+        toastRevision: toastRevision,
+        content: {
+          ArkRefresh(
+            isRefreshing: refreshing,
+            onRefresh: {
+              refreshing = true
+              refreshCount += 1
+            }
+          ) {
+            ArkColumn(space: 12) {
+              ArkList(space: 8) {
+                ArkSwipeRow(
+                  startLabel: "Pin",
+                  endLabel: "Archive",
+                  startColor: 0xFF0A59F7,
+                  endColor: 0xFFE84026,
+                  onStartAction: { startSwipeCount += 1 },
+                  onEndAction: { endSwipeCount += 1 }
+                ) {
+                  ArkListItem(title: "Release 1.2", subtitle: "Swipe for actions")
+                }
+              }
+
+              ArkTextInput(
+                text: emailText,
+                placeholder: "owner@example.com",
+                errorText: "Valid email required",
+                supportingText: "Used for alerts",
+                enterKeyType: .send,
+                onChange: { emailText = $0 },
+                onSubmit: { submittedText = $0 }
+              )
+
+              ArkGrid(
+                columnsGap: 10,
+                rowsGap: 10,
+                minColumnWidth: 150
+              ) {
+                ArkGridItem { ArkText("Tile A") }
+                ArkGridItem { ArkText("Tile B") }
+              }
+            }
+          }
+        }
+      )
+    }
+
+    try session.validateHandshake(hostSchema: ArkUISchema.schema)
+    let host = NativeHeadlessHost(hostSchema: ArkUISchema.schema)
+    let batch = session.render()
+    try host.applyBatchJSON(session.encodeBatchJSON(batch))
+
+    let nav = try XCTUnwrap(host.root)
+    XCTAssertEqual(nav.kindId, ArkUIKindID.navigation)
+    XCTAssertEqual(nav.props.first(where: { $0.propId == ArkUIPropID.titleMode })?.value, .enumCode(ArkNavigationTitleMode.free.rawValue))
+    XCTAssertEqual(nav.props.first(where: { $0.propId == ArkUIPropID.showBack })?.value, .bool(true))
+    XCTAssertEqual(nav.props.first(where: { $0.propId == ArkUIPropID.toastMessage })?.value, .string("Changes saved"))
+    XCTAssertEqual(nav.props.first(where: { $0.propId == ArkUIPropID.toastRevision })?.value, .int(1))
+    guard case .handler(let backTok)? = nav.props.first(where: { $0.propId == ArkUIPropID.onBack })?.value else {
+      return XCTFail("Expected onBack handler on ArkNavigation")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: nav.nodeId, propId: ArkUIPropID.onBack, handlerToken: backTok)))
+    XCTAssertEqual(backClicks, 1)
+
+    // Verify ArkRefresh
+    let refreshNode = try XCTUnwrap(nav.slots.first(where: { $0.slotId == ArkUISlotID.content })?.children.first)
+    XCTAssertEqual(refreshNode.kindId, ArkUIKindID.refresh)
+    XCTAssertEqual(refreshNode.props.first(where: { $0.propId == ArkUIPropID.isRefreshing })?.value, .bool(false))
+    guard case .handler(let refreshTok)? = refreshNode.props.first(where: { $0.propId == ArkUIPropID.onRefresh })?.value else {
+      return XCTFail("Expected onRefresh handler on ArkRefresh")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: refreshNode.nodeId, propId: ArkUIPropID.onRefresh, handlerToken: refreshTok)))
+    XCTAssertEqual(refreshCount, 1)
+    XCTAssertTrue(refreshing)
+
+    let col = refreshNode.children[0]
+    let listNode = col.children[0]
+    let swipeRow = listNode.children[0]
+    XCTAssertEqual(swipeRow.kindId, ArkUIKindID.swipeRow)
+    XCTAssertEqual(swipeRow.props.first(where: { $0.propId == ArkUIPropID.startLabel })?.value, .string("Pin"))
+    XCTAssertEqual(swipeRow.props.first(where: { $0.propId == ArkUIPropID.endLabel })?.value, .string("Archive"))
+    XCTAssertEqual(swipeRow.props.first(where: { $0.propId == ArkUIPropID.startColor })?.value, .color(0xFF0A59F7))
+    XCTAssertEqual(swipeRow.props.first(where: { $0.propId == ArkUIPropID.endColor })?.value, .color(0xFFE84026))
+    guard case .handler(let startTok)? = swipeRow.props.first(where: { $0.propId == ArkUIPropID.onStartAction })?.value else {
+      return XCTFail("Expected onStartAction handler on ArkSwipeRow")
+    }
+    guard case .handler(let endTok)? = swipeRow.props.first(where: { $0.propId == ArkUIPropID.onEndAction })?.value else {
+      return XCTFail("Expected onEndAction handler on ArkSwipeRow")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: swipeRow.nodeId, propId: ArkUIPropID.onStartAction, handlerToken: startTok)))
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: swipeRow.nodeId, propId: ArkUIPropID.onEndAction, handlerToken: endTok)))
+    XCTAssertEqual(startSwipeCount, 1)
+    XCTAssertEqual(endSwipeCount, 1)
+
+    // Verify ArkTextInput supportingText, errorText, enterKeyType, and onSubmit
+    let inputNode = col.children[1]
+    XCTAssertEqual(inputNode.kindId, ArkUIKindID.textInput)
+    XCTAssertEqual(inputNode.props.first(where: { $0.propId == ArkUIPropID.errorText })?.value, .string("Valid email required"))
+    XCTAssertEqual(inputNode.props.first(where: { $0.propId == ArkUIPropID.supportingText })?.value, .string("Used for alerts"))
+    XCTAssertEqual(inputNode.props.first(where: { $0.propId == ArkUIPropID.enterKeyType })?.value, .enumCode(ArkEnterKeyType.send.rawValue))
+    guard case .handler(let submitTok)? = inputNode.props.first(where: { $0.propId == ArkUIPropID.onSubmit })?.value else {
+      return XCTFail("Expected onSubmit handler on ArkTextInput")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: 1, nodeId: inputNode.nodeId, propId: ArkUIPropID.onSubmit, handlerToken: submitTok, value: .string("ok@team.dev"))))
+    XCTAssertEqual(submittedText, "ok@team.dev")
+
+    // Verify ArkGrid adaptive minColumnWidth
+    let gridNode = col.children[2]
+    XCTAssertEqual(gridNode.kindId, ArkUIKindID.grid)
+    XCTAssertEqual(gridNode.props.first(where: { $0.propId == ArkUIPropID.minColumnWidth })?.value, .double(150.0))
+
+    // Verify delta update on toastRevision & refreshing
+    toastRevision = 2
+    let delta = session.render()
+    XCTAssertEqual(delta.mode, "delta")
+    try host.applyBatchJSON(session.encodeBatchJSON(delta))
+    XCTAssertEqual(host.root, session.currentRoot)
+  }
 }

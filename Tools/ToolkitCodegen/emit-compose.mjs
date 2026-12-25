@@ -465,6 +465,10 @@ package dev.crossswiftui.compose
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -488,6 +492,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgeDefaults
@@ -495,6 +501,7 @@ import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
@@ -508,10 +515,12 @@ import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -529,24 +538,37 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SingleChoiceSegmentedButtonRowScope
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -558,13 +580,16 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
@@ -572,6 +597,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -1255,6 +1281,36 @@ private fun WireNode.handlerProp(propId: Int): Long? = propValue(propId)?.let { 
 private fun WireNode.vectorProp(propId: Int): WireVectorLeaf? = propValue(propId)?.v
 private fun WireNode.slotChildren(slotId: Int): List<WireNode> = slots.firstOrNull { it.slotId == slotId }?.children ?: emptyList()
 
+private val LocalTopAppBarScrollBehavior = compositionLocalOf<TopAppBarScrollBehavior?> { null }
+
+private val BACK_ARROW_VECTOR = WireVectorLeaf(
+    viewBoxWidth = 24.0,
+    viewBoxHeight = 24.0,
+    autoMirrorInRTL = true,
+    layers = listOf(
+        WireVectorLayer(
+            svgPath = "M20,11H7.83l5.59-5.59L12,4l-8,8l8,8l1.41-1.41L7.83,13H20V11z",
+            fillRule = "nonzero",
+            fillColor = null,
+            fillCurrentContent = true,
+            strokeColor = null,
+            strokeCurrentContent = false,
+            strokeWidth = 0.0,
+        )
+    ),
+)
+
+private fun findTopAppBarStyle(nodes: List<WireNode>): Int? {
+    for (child in nodes) {
+        if (child.kindId == ComposeKindID.TOP_APP_BAR) {
+            return child.enumProp(ComposePropID.STYLE) ?: 0
+        }
+        val nested = findTopAppBarStyle(child.children)
+        if (nested != null) return nested
+    }
+    return null
+}
+
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
@@ -1501,43 +1557,155 @@ private fun RenderComposeNode(
             val topBarNodes = node.slotChildren(ComposeSlotID.TOP_BAR)
             val bottomBarNodes = node.slotChildren(ComposeSlotID.BOTTOM_BAR)
             val contentNodes = node.slotChildren(ComposeSlotID.CONTENT)
-            Scaffold(
-                modifier = modifier,
-                topBar = {
-                    for (child in topBarNodes) {
-                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+            val snackbarMessage = node.optionalStringProp(ComposePropID.SNACKBAR_MESSAGE)
+            val snackbarActionLabel = node.optionalStringProp(ComposePropID.SNACKBAR_ACTION_LABEL)
+            val snackbarRevision = node.intProp(ComposePropID.SNACKBAR_REVISION) ?: 0
+            val snackbarActionToken = node.handlerProp(ComposePropID.ON_SNACKBAR_ACTION) ?: 0L
+            val snackbarDismissToken = node.handlerProp(ComposePropID.ON_SNACKBAR_DISMISS) ?: 0L
+            val snackbarHostState = remember(node.nodeId) { SnackbarHostState() }
+            LaunchedEffect(snackbarRevision) {
+                if (snackbarRevision > 0 && !snackbarMessage.isNullOrEmpty()) {
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    val result = snackbarHostState.showSnackbar(
+                        message = snackbarMessage,
+                        actionLabel = snackbarActionLabel?.takeIf { it.isNotEmpty() },
+                        withDismissAction = snackbarActionLabel.isNullOrEmpty(),
+                        duration = SnackbarDuration.Short,
+                    )
+                    when (result) {
+                        SnackbarResult.ActionPerformed -> {
+                            if (snackbarActionToken != 0L) {
+                                store.dispatchAction(
+                                    nodeId = node.nodeId,
+                                    propId = ComposePropID.ON_SNACKBAR_ACTION,
+                                    handlerToken = snackbarActionToken,
+                                    onEventJson = onEventJson,
+                                )
+                            }
+                        }
+                        SnackbarResult.Dismissed -> {
+                            if (snackbarDismissToken != 0L) {
+                                store.dispatchAction(
+                                    nodeId = node.nodeId,
+                                    propId = ComposePropID.ON_SNACKBAR_DISMISS,
+                                    handlerToken = snackbarDismissToken,
+                                    onEventJson = onEventJson,
+                                )
+                            }
+                        }
                     }
-                },
-                bottomBar = {
-                    for (child in bottomBarNodes) {
-                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
-                    }
-                },
-            ) { innerPadding ->
-                Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-                    for (child in contentNodes) {
-                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+            }
+            val topBarStyle = findTopAppBarStyle(topBarNodes)
+            val scrollBehavior = if (topBarStyle == 2 || topBarStyle == 3) {
+                TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+            } else {
+                null
+            }
+            val scaffoldModifier = if (scrollBehavior != null) {
+                modifier.nestedScroll(scrollBehavior.nestedScrollConnection)
+            } else {
+                modifier
+            }
+            CompositionLocalProvider(LocalTopAppBarScrollBehavior provides scrollBehavior) {
+                Scaffold(
+                    modifier = scaffoldModifier,
+                    topBar = {
+                        for (child in topBarNodes) {
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                        }
+                    },
+                    bottomBar = {
+                        for (child in bottomBarNodes) {
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                        }
+                    },
+                    snackbarHost = {
+                        SnackbarHost(hostState = snackbarHostState)
+                    },
+                ) { innerPadding ->
+                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        for (child in contentNodes) {
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                        }
                     }
                 }
             }
         }
 
         ComposeKindID.TOP_APP_BAR -> {
+            val style = node.enumProp(ComposePropID.STYLE) ?: 0
+            val showBack = node.boolProp(ComposePropID.SHOW_BACK, false)
+            val backToken = node.handlerProp(ComposePropID.ON_BACK) ?: 0L
             val titleNodes = node.slotChildren(ComposeSlotID.TITLE)
             val actionNodes = node.slotChildren(ComposeSlotID.ACTIONS)
-            TopAppBar(
-                modifier = modifier,
-                title = {
-                    for (child in titleNodes) {
-                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+            val inheritedScrollBehavior = LocalTopAppBarScrollBehavior.current
+            val effectiveScrollBehavior = if (style == 2 || style == 3) {
+                inheritedScrollBehavior ?: TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+            } else {
+                null
+            }
+            val titleContent: @Composable () -> Unit = {
+                for (child in titleNodes) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+            }
+            val navIconContent: @Composable () -> Unit = {
+                if (showBack) {
+                    IconButton(
+                        onClick = {
+                            if (backToken != 0L) {
+                                store.dispatchAction(
+                                    nodeId = node.nodeId,
+                                    propId = ComposePropID.ON_BACK,
+                                    handlerToken = backToken,
+                                    onEventJson = onEventJson,
+                                )
+                            }
+                        },
+                    ) {
+                        RenderVectorIcon(
+                            vector = BACK_ARROW_VECTOR,
+                            iconSizeDp = 24.0,
+                            description = "Back",
+                            modifier = Modifier,
+                        )
                     }
-                },
-                actions = {
-                    for (child in actionNodes) {
-                        RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
-                    }
-                },
-            )
+                }
+            }
+            val actionsContent: @Composable RowScope.() -> Unit = {
+                for (child in actionNodes) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
+                }
+            }
+            when (style) {
+                1 -> CenterAlignedTopAppBar(
+                    title = titleContent,
+                    modifier = modifier,
+                    navigationIcon = navIconContent,
+                    actions = actionsContent,
+                )
+                2 -> MediumTopAppBar(
+                    title = titleContent,
+                    modifier = modifier,
+                    navigationIcon = navIconContent,
+                    actions = actionsContent,
+                    scrollBehavior = effectiveScrollBehavior,
+                )
+                3 -> LargeTopAppBar(
+                    title = titleContent,
+                    modifier = modifier,
+                    navigationIcon = navIconContent,
+                    actions = actionsContent,
+                    scrollBehavior = effectiveScrollBehavior,
+                )
+                else -> TopAppBar(
+                    title = titleContent,
+                    modifier = modifier,
+                    navigationIcon = navIconContent,
+                    actions = actionsContent,
+                )
+            }
         }
 
         ComposeKindID.NAVIGATION_BAR -> {
@@ -1740,10 +1908,14 @@ private fun RenderComposeNode(
             val labelText = node.optionalStringProp(ComposePropID.LABEL)
             val placeholderText = node.optionalStringProp(ComposePropID.PLACEHOLDER)
             val supportingText = node.optionalStringProp(ComposePropID.SUPPORTING_TEXT)
-            val isError = node.boolProp(ComposePropID.IS_ERROR, false)
+            val errorText = node.optionalStringProp(ComposePropID.ERROR_TEXT)
+            val isError = node.boolProp(ComposePropID.IS_ERROR, false) || !errorText.isNullOrEmpty()
+            val displayedSupportingText = if (!errorText.isNullOrEmpty()) errorText else supportingText
             val isSecure = node.boolProp(ComposePropID.IS_SECURE, false)
             val enabled = node.boolProp(ComposePropID.ENABLED, true)
             val singleLine = node.boolProp(ComposePropID.SINGLE_LINE, true)
+            val imeActionCode = node.enumProp(ComposePropID.IME_ACTION) ?: 0
+            val submitToken = node.handlerProp(ComposePropID.ON_SUBMIT) ?: 0L
             val changeToken = node.handlerProp(ComposePropID.ON_VALUE_CHANGE) ?: 0L
 
             var textFieldValue by remember(node.nodeId) {
@@ -1756,6 +1928,18 @@ private fun RenderComposeNode(
                     text = effectiveText,
                     selection = TextRange(clampedStart, clampedEnd),
                 )
+            }
+
+            val triggerSubmit: () -> Unit = {
+                if (submitToken != 0L) {
+                    store.dispatchAction(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.ON_SUBMIT,
+                        handlerToken = submitToken,
+                        value = WireValue.stringVal(textFieldValue.text),
+                        onEventJson = onEventJson,
+                    )
+                }
             }
 
             OutlinedTextField(
@@ -1775,13 +1959,20 @@ private fun RenderComposeNode(
                 enabled = enabled,
                 label = labelText?.let { { Text(it) } },
                 placeholder = placeholderText?.let { { Text(it) } },
-                supportingText = supportingText?.let { { Text(it) } },
+                supportingText = displayedSupportingText?.let { { Text(it) } },
                 isError = isError,
                 visualTransformation = if (isSecure) {
                     PasswordVisualTransformation()
                 } else {
                     VisualTransformation.None
                 },
+                keyboardOptions = KeyboardOptions(imeAction = mapImeAction(imeActionCode)),
+                keyboardActions = KeyboardActions(
+                    onDone = { triggerSubmit() },
+                    onNext = { triggerSubmit() },
+                    onSearch = { triggerSubmit() },
+                    onSend = { triggerSubmit() },
+                ),
                 singleLine = singleLine,
             )
         }
@@ -2110,6 +2301,9 @@ private fun RenderComposeNode(
             val variant = node.enumProp(ComposePropID.VARIANT) ?: 0
             val enabled = node.boolProp(ComposePropID.ENABLED, true)
             val clickToken = node.handlerProp(ComposePropID.ON_CLICK)
+            val cardModifier = modifier.animateContentSize(
+                animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+            )
             val cardContent: @Composable ColumnScope.() -> Unit = {
                 for (child in node.children) {
                     RenderComposeNode(child, store, onEventJson, onThemeModeChange, columnScope = this)
@@ -2125,15 +2319,15 @@ private fun RenderComposeNode(
                     )
                 }
                 when (variant) {
-                    1 -> Card(onClick = onClickAction, modifier = modifier, enabled = enabled, content = cardContent)
-                    2 -> OutlinedCard(onClick = onClickAction, modifier = modifier, enabled = enabled, content = cardContent)
-                    else -> ElevatedCard(onClick = onClickAction, modifier = modifier, enabled = enabled, content = cardContent)
+                    1 -> Card(onClick = onClickAction, modifier = cardModifier, enabled = enabled, content = cardContent)
+                    2 -> OutlinedCard(onClick = onClickAction, modifier = cardModifier, enabled = enabled, content = cardContent)
+                    else -> ElevatedCard(onClick = onClickAction, modifier = cardModifier, enabled = enabled, content = cardContent)
                 }
             } else {
                 when (variant) {
-                    1 -> Card(modifier = modifier, content = cardContent)
-                    2 -> OutlinedCard(modifier = modifier, content = cardContent)
-                    else -> ElevatedCard(modifier = modifier, content = cardContent)
+                    1 -> Card(modifier = cardModifier, content = cardContent)
+                    2 -> OutlinedCard(modifier = cardModifier, content = cardContent)
+                    else -> ElevatedCard(modifier = cardModifier, content = cardContent)
                 }
             }
         }
@@ -2154,8 +2348,12 @@ private fun RenderComposeNode(
             val trackColor = node.colorProp(ComposePropID.TRACK_COLOR) ?: ProgressIndicatorDefaults.linearTrackColor
             if (progress != null) {
                 val clamped = progress.toFloat().coerceIn(0f, 1f)
+                val animatedProgress by animateFloatAsState(
+                    targetValue = clamped,
+                    label = "linearProgress",
+                )
                 LinearProgressIndicator(
-                    progress = { clamped },
+                    progress = { animatedProgress },
                     modifier = modifier,
                     color = color,
                     trackColor = trackColor,
@@ -2176,10 +2374,14 @@ private fun RenderComposeNode(
                 ?: ProgressIndicatorDefaults.CircularStrokeWidth
             if (progress != null) {
                 val clamped = progress.toFloat().coerceIn(0f, 1f)
+                val animatedProgress by animateFloatAsState(
+                    targetValue = clamped,
+                    label = "circularProgress",
+                )
                 val trackColor = node.colorProp(ComposePropID.TRACK_COLOR)
                     ?: ProgressIndicatorDefaults.circularDeterminateTrackColor
                 CircularProgressIndicator(
-                    progress = { clamped },
+                    progress = { animatedProgress },
                     modifier = modifier,
                     color = color,
                     strokeWidth = strokeWidth,
@@ -2257,18 +2459,150 @@ private fun RenderComposeNode(
 
         ComposeKindID.LAZY_VERTICAL_GRID -> {
             val columns = (node.intProp(ComposePropID.COLUMNS) ?: 2).coerceAtLeast(1)
+            val minColumnWidth = node.doubleProp(ComposePropID.MIN_COLUMN_WIDTH)
             val hSpacing = node.doubleProp(ComposePropID.HORIZONTAL_SPACING)
             val vSpacing = node.doubleProp(ComposePropID.VERTICAL_SPACING)
             val horizontalArrangement = if (hSpacing != null) Arrangement.spacedBy(hSpacing.dp) else Arrangement.Start
             val verticalArrangement = if (vSpacing != null) Arrangement.spacedBy(vSpacing.dp) else Arrangement.Top
+            val gridCells = if (minColumnWidth != null && minColumnWidth > 0.0) {
+                GridCells.Adaptive(minSize = minColumnWidth.dp)
+            } else {
+                GridCells.Fixed(columns)
+            }
             LazyVerticalGrid(
-                columns = GridCells.Fixed(columns),
+                columns = gridCells,
                 modifier = modifier,
                 verticalArrangement = verticalArrangement,
                 horizontalArrangement = horizontalArrangement,
             ) {
                 items(items = node.children, key = { it.nodeId }) { child ->
                     RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+            }
+        }
+
+        ComposeKindID.PULL_TO_REFRESH_BOX -> {
+            val isRefreshing = node.boolProp(ComposePropID.IS_REFRESHING, false)
+            val refreshToken = node.handlerProp(ComposePropID.ON_REFRESH) ?: 0L
+            PullToRefreshBox(
+                isRefreshing = isRefreshing,
+                onRefresh = {
+                    if (refreshToken != 0L) {
+                        store.dispatchAction(
+                            nodeId = node.nodeId,
+                            propId = ComposePropID.ON_REFRESH,
+                            handlerToken = refreshToken,
+                            onEventJson = onEventJson,
+                        )
+                    }
+                },
+                modifier = modifier,
+            ) {
+                for (child in node.children) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                }
+            }
+        }
+
+        ComposeKindID.SWIPE_TO_DISMISS_BOX -> {
+            val enableStart = node.boolProp(ComposePropID.ENABLE_START, true)
+            val enableEnd = node.boolProp(ComposePropID.ENABLE_END, true)
+            val startLabel = node.optionalStringProp(ComposePropID.START_LABEL)
+            val endLabel = node.optionalStringProp(ComposePropID.END_LABEL)
+            val startColor = node.colorProp(ComposePropID.START_COLOR)
+            val endColor = node.colorProp(ComposePropID.END_COLOR)
+            val startToken = node.handlerProp(ComposePropID.ON_DISMISS_START) ?: 0L
+            val endToken = node.handlerProp(ComposePropID.ON_DISMISS_END) ?: 0L
+            val dismissState = rememberSwipeToDismissBoxState()
+            val scope = rememberCoroutineScope()
+            SwipeToDismissBox(
+                state = dismissState,
+                modifier = modifier,
+                enableDismissFromStartToEnd = enableStart,
+                enableDismissFromEndToStart = enableEnd,
+                onDismiss = { direction ->
+                    when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> {
+                            if (startToken != 0L) {
+                                store.dispatchAction(
+                                    nodeId = node.nodeId,
+                                    propId = ComposePropID.ON_DISMISS_START,
+                                    handlerToken = startToken,
+                                    onEventJson = onEventJson,
+                                )
+                            }
+                        }
+                        SwipeToDismissBoxValue.EndToStart -> {
+                            if (endToken != 0L) {
+                                store.dispatchAction(
+                                    nodeId = node.nodeId,
+                                    propId = ComposePropID.ON_DISMISS_END,
+                                    handlerToken = endToken,
+                                    onEventJson = onEventJson,
+                                )
+                            }
+                        }
+                        SwipeToDismissBoxValue.Settled -> {}
+                    }
+                    scope.launch {
+                        dismissState.reset()
+                    }
+                },
+                backgroundContent = {
+                    val direction = dismissState.dismissDirection
+                    val bgColor = when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> startColor ?: MaterialTheme.colorScheme.primaryContainer
+                        SwipeToDismissBoxValue.EndToStart -> endColor ?: MaterialTheme.colorScheme.errorContainer
+                        SwipeToDismissBoxValue.Settled -> Color.Transparent
+                    }
+                    val labelColor = when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> {
+                            if (startColor != null) {
+                                if (startColor.luminance() > 0.5f) Color(0xFF1C1B1F) else Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            }
+                        }
+                        SwipeToDismissBoxValue.EndToStart -> {
+                            if (endColor != null) {
+                                if (endColor.luminance() > 0.5f) Color(0xFF1C1B1F) else Color.White
+                            } else {
+                                MaterialTheme.colorScheme.onErrorContainer
+                            }
+                        }
+                        SwipeToDismissBoxValue.Settled -> Color.Transparent
+                    }
+                    val alignment = when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> Alignment.CenterStart
+                        SwipeToDismissBoxValue.EndToStart -> Alignment.CenterEnd
+                        SwipeToDismissBoxValue.Settled -> Alignment.Center
+                    }
+                    val actionText = when (direction) {
+                        SwipeToDismissBoxValue.StartToEnd -> startLabel ?: "Action"
+                        SwipeToDismissBoxValue.EndToStart -> endLabel ?: "Delete"
+                        SwipeToDismissBoxValue.Settled -> ""
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(bgColor)
+                            .padding(horizontal = 20.dp),
+                        contentAlignment = alignment,
+                    ) {
+                        if (actionText.isNotEmpty()) {
+                            Text(
+                                text = actionText,
+                                color = labelColor,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                },
+            ) {
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    for (child in node.children) {
+                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                    }
                 }
             }
         }
@@ -2550,6 +2884,13 @@ private fun mapFontWeight(code: Int?): FontWeight? = when (code) {
     2 -> FontWeight.SemiBold
     3 -> FontWeight.Bold
     else -> null
+}
+
+private fun mapImeAction(code: Int?): ImeAction = when (code) {
+    1 -> ImeAction.Next
+    2 -> ImeAction.Search
+    3 -> ImeAction.Send
+    else -> ImeAction.Done
 }
 `
 }

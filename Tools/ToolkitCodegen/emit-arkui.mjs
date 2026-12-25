@@ -669,6 +669,8 @@ class WireActiveTheme {
   darkMode: boolean = false;
   revision: number = 0;
   brand: string = '#FF0A59F7';
+  warning: string = '#FFED6F21';
+  alert: string = '#FFE84026';
   fontPrimary: string = '#FF182431';
   fontSecondary: string = '#99182431';
   fontTertiary: string = '#66182431';
@@ -2114,6 +2116,19 @@ function mapSheetSize(code: number): SheetSize {
   }
 }
 
+function mapEnterKeyType(code: number): EnterKeyType {
+  switch (code) {
+    case 1:
+      return EnterKeyType.Next;
+    case 2:
+      return EnterKeyType.Search;
+    case 3:
+      return EnterKeyType.Send;
+    default:
+      return EnterKeyType.Done;
+  }
+}
+
 // Scales SVG path commands from logical viewBox coordinates into ArkUI Path pixel coordinates (via UIContext.vp2px(1)).
 export function scaleSvgPathForArkUI(
   svgPath: string,
@@ -2615,6 +2630,8 @@ struct ArkWireThemeHost {
     nextTheme.darkMode = dark;
     nextTheme.revision = this.providedRevision;
     nextTheme.brand = brandHex;
+    nextTheme.warning = warningHex;
+    nextTheme.alert = alertHex;
     nextTheme.fontPrimary = fontPrimaryHex;
     nextTheme.fontSecondary = fontSecondaryHex;
     nextTheme.fontTertiary = fontTertiaryHex;
@@ -2913,10 +2930,220 @@ struct ArkWireSheetHost {
 }
 
 @Component
+struct ArkWireNavigationHost {
+  store: ArkUIWireStore = new ArkUIWireStore();
+  targetNodeId: number = 0;
+  @Consume('arkuiRevision') @Watch('syncState') providedRevision: number;
+  @Consume('arkuiTheme') activeTheme: WireActiveTheme;
+  @State private hostNode: WireNode | null = null;
+  @State private navTitle: string = '';
+  @State private navTitleMode: number = 2;
+  @State private showBack: boolean = false;
+  @State private hasNavMenus: boolean = false;
+  @State private toastMessage: string = '';
+  @State @Watch('onToastRevisionChange') private toastRevision: number = 0;
+  private lastShownToastRevision: number = 0;
+  @Prop isRTL: boolean = false;
+  @Prop contentColor: string = '#FF182431';
+  @Prop surfaceColor: string = '#FFFFFFFF';
+  @Prop dividerColor: string = '#1F182431';
+  @Prop brandColor: string = '#FF0A59F7';
+  onEventJson: (json: string) => void = (_json: string) => {};
+
+  aboutToAppear(): void {
+    this.syncState();
+  }
+
+  private onToastRevisionChange(): void {
+    if (this.toastRevision > 0 && this.toastMessage.length > 0 && this.toastRevision !== this.lastShownToastRevision) {
+      this.lastShownToastRevision = this.toastRevision;
+      try {
+        this.getUIContext().getPromptAction().showToast({
+          message: this.toastMessage,
+          duration: 2000
+        });
+      } catch (_err) {
+        // Toast presentation is best-effort when running headless.
+      }
+    }
+  }
+
+  private syncState(): void {
+    if (this.providedRevision < 0) {
+      return;
+    }
+    const found: WireNode | null = this.store.findNode(this.targetNodeId);
+    this.hostNode = found;
+    if (found === null) {
+      return;
+    }
+    this.navTitle = getStringProp(found, PROP_TITLE, '');
+    this.navTitleMode = getEnumProp(found, PROP_TITLE_MODE, 2);
+    this.showBack = getBoolProp(found, PROP_SHOW_BACK, false);
+    this.hasNavMenus = getSlotChildren(found, SLOT_MENUS).length > 0;
+    this.toastMessage = getStringProp(found, PROP_TOAST_MESSAGE, '');
+    const nextToastRev: number = getIntProp(found, PROP_TOAST_REVISION, 0);
+    if (nextToastRev !== this.toastRevision) {
+      this.toastRevision = nextToastRev;
+    }
+  }
+
+  @Builder
+  renderNavigationMenus() {
+    Row({ space: 8 }) {
+      ArkWireSlotHost({
+        store: this.store,
+        targetNodeId: this.targetNodeId,
+        slotId: SLOT_MENUS,
+        isRTL: this.isRTL,
+        contentColor: this.contentColor,
+        surfaceColor: this.surfaceColor,
+        dividerColor: this.dividerColor,
+        brandColor: this.brandColor,
+        onEventJson: this.onEventJson
+      })
+    }
+  }
+
+  @Builder
+  renderBackHeaderTitle() {
+    Row({ space: 10 }) {
+      Button({
+        type: ButtonType.Circle,
+        buttonStyle: ButtonStyleMode.NORMAL
+      }) {
+        Path()
+          .width(20)
+          .height(20)
+          .commands(
+            scaleSvgPathForArkUI(
+              'M15.41,7.41L14,6l-6,6l6,6l1.41-1.41L10.83,12Z',
+              24,
+              24,
+              20,
+              this.getUIContext().vp2px(1)
+            )
+          )
+          .fill(this.activeTheme.fontPrimary)
+      }
+      .width(36)
+      .height(36)
+      .backgroundColor(this.activeTheme.compBackgroundSecondary)
+      .onClick(() => {
+        if (this.hostNode !== null) {
+          const backTok: number = getHandlerProp(this.hostNode as WireNode, PROP_ON_BACK);
+          if (backTok !== 0) {
+            this.store.dispatchAction(this.targetNodeId, PROP_ON_BACK, backTok, this.onEventJson);
+          }
+        }
+      })
+
+      Text(this.navTitle)
+        .fontSize(this.navTitleMode === 1 ? 24 : 20)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.activeTheme.fontPrimary)
+        .maxLines(1)
+    }
+    .alignItems(VerticalAlign.Center)
+    .padding({ left: 12, right: 12 })
+    .height('100%')
+  }
+
+  build() {
+    if (this.hostNode !== null) {
+      if (this.showBack && this.hasNavMenus) {
+        Navigation() {
+          ArkWireSlotHost({
+            store: this.store,
+            targetNodeId: this.targetNodeId,
+            slotId: SLOT_CONTENT,
+            isRTL: this.isRTL,
+            contentColor: this.contentColor,
+            surfaceColor: this.surfaceColor,
+            dividerColor: this.dividerColor,
+            brandColor: this.brandColor,
+            onEventJson: this.onEventJson
+          })
+        }
+        .title(this.renderBackHeaderTitle())
+        .titleMode(mapTitleMode(this.navTitleMode))
+        .hideBackButton(true)
+        .menus(this.renderNavigationMenus())
+        .width('100%')
+        .height('100%')
+        .attributeModifier(makeModifier(this.hostNode as WireNode, this.store, this.onEventJson))
+      } else if (this.showBack) {
+        Navigation() {
+          ArkWireSlotHost({
+            store: this.store,
+            targetNodeId: this.targetNodeId,
+            slotId: SLOT_CONTENT,
+            isRTL: this.isRTL,
+            contentColor: this.contentColor,
+            surfaceColor: this.surfaceColor,
+            dividerColor: this.dividerColor,
+            brandColor: this.brandColor,
+            onEventJson: this.onEventJson
+          })
+        }
+        .title(this.renderBackHeaderTitle())
+        .titleMode(mapTitleMode(this.navTitleMode))
+        .hideBackButton(true)
+        .width('100%')
+        .height('100%')
+        .attributeModifier(makeModifier(this.hostNode as WireNode, this.store, this.onEventJson))
+      } else if (this.hasNavMenus) {
+        Navigation() {
+          ArkWireSlotHost({
+            store: this.store,
+            targetNodeId: this.targetNodeId,
+            slotId: SLOT_CONTENT,
+            isRTL: this.isRTL,
+            contentColor: this.contentColor,
+            surfaceColor: this.surfaceColor,
+            dividerColor: this.dividerColor,
+            brandColor: this.brandColor,
+            onEventJson: this.onEventJson
+          })
+        }
+        .title(this.navTitle)
+        .titleMode(mapTitleMode(this.navTitleMode))
+        .hideBackButton(true)
+        .menus(this.renderNavigationMenus())
+        .width('100%')
+        .height('100%')
+        .attributeModifier(makeModifier(this.hostNode as WireNode, this.store, this.onEventJson))
+      } else {
+        Navigation() {
+          ArkWireSlotHost({
+            store: this.store,
+            targetNodeId: this.targetNodeId,
+            slotId: SLOT_CONTENT,
+            isRTL: this.isRTL,
+            contentColor: this.contentColor,
+            surfaceColor: this.surfaceColor,
+            dividerColor: this.dividerColor,
+            brandColor: this.brandColor,
+            onEventJson: this.onEventJson
+          })
+        }
+        .title(this.navTitle)
+        .titleMode(mapTitleMode(this.navTitleMode))
+        .hideBackButton(true)
+        .width('100%')
+        .height('100%')
+        .attributeModifier(makeModifier(this.hostNode as WireNode, this.store, this.onEventJson))
+      }
+    }
+  }
+}
+
+@Component
 struct ArkWireModalHost {
   store: ArkUIWireStore = new ArkUIWireStore();
   targetNodeId: number = 0;
   @Consume('arkuiRevision') @Watch('syncState') providedRevision: number;
+  @Consume('arkuiTheme') activeTheme: WireActiveTheme;
   private wasPresented: boolean = false;
   private lastToken: number = -1;
   onEventJson: (json: string) => void = (_json: string) => {};
@@ -2965,20 +3192,27 @@ struct ArkWireModalHost {
     const store: ArkUIWireStore = this.store;
     const cb: (json: string) => void = this.onEventJson;
 
+    const dialogBg: string = this.activeTheme.darkMode
+      ? this.activeTheme.backgroundTertiary
+      : this.activeTheme.compBackgroundPrimary;
+
     if (dismissLabel.length > 0) {
       this.getUIContext().showAlertDialog({
         title: title,
         message: message,
         autoCancel: true,
+        backgroundColor: dialogBg,
+        backgroundBlurStyle: BlurStyle.NONE,
         primaryButton: {
           value: dismissLabel,
+          fontColor: this.activeTheme.fontSecondary,
           action: () => {
             store.dispatchAction(nodeId, PROP_ON_DISMISS, dismissToken, cb);
           }
         },
         secondaryButton: {
           value: confirmLabel,
-          fontColor: isDestructive ? '#FFE84026' : undefined,
+          fontColor: isDestructive ? this.activeTheme.alert : this.activeTheme.brand,
           action: () => {
             store.dispatchAction(nodeId, PROP_ON_CONFIRM, confirmToken, cb);
           }
@@ -2992,9 +3226,11 @@ struct ArkWireModalHost {
         title: title,
         message: message,
         autoCancel: true,
+        backgroundColor: dialogBg,
+        backgroundBlurStyle: BlurStyle.NONE,
         confirm: {
           value: confirmLabel,
-          fontColor: isDestructive ? '#FFE84026' : undefined,
+          fontColor: isDestructive ? this.activeTheme.alert : this.activeTheme.brand,
           action: () => {
             store.dispatchAction(nodeId, PROP_ON_CONFIRM, confirmToken, cb);
           }
@@ -3036,10 +3272,16 @@ struct ArkWireModalHost {
       sheets.push(info);
     }
 
+    const sheetBg: string = this.activeTheme.darkMode
+      ? this.activeTheme.backgroundTertiary
+      : this.activeTheme.compBackgroundPrimary;
+
     this.getUIContext().showActionSheet({
       title: title,
       message: message,
       autoCancel: true,
+      backgroundColor: sheetBg,
+      backgroundBlurStyle: BlurStyle.NONE,
       sheets: sheets,
       confirm: cancelLabel.length > 0 ? {
         value: cancelLabel,
@@ -3206,9 +3448,7 @@ struct ArkWireNodeHost {
   @State private node: WireNode | null = null;
   @State private nodeKind: number = 0;
   @State private nodeChildren: WireNode[] = [];
-  @State private hasNavMenus: boolean = false;
   @State private navTitle: string = '';
-  @State private navTitleMode: number = 2;
   @State private tabsBarPosition: number = 1;
   @State private effectiveIntVal: number = 0;
   @State private effectiveBoolVal: boolean = false;
@@ -3257,8 +3497,11 @@ struct ArkWireNodeHost {
   @State private chipActivated: boolean = false;
   @State private chipAllowClose: boolean = false;
   @State private gridColumns: number = 2;
+  @State private gridMinColumnWidth: number = 0;
+  @State private gridAdaptiveColumns: number = 0;
   @State private gridColumnsGap: number = 0;
   @State private gridRowsGap: number = 0;
+  @State private refreshActive: boolean = false;
   @State private checkboxName: string = '';
   @State private checkboxGroup: string = '';
   @State private radioValue: string = '';
@@ -3268,10 +3511,13 @@ struct ArkWireNodeHost {
   @State private sliderStep: number = 1;
   @State private inputPlaceholder: string = '';
   @State private inputErrorText: string = '';
+  @State private inputSupportingText: string = '';
+  @State private inputEnterKeyType: number = 0;
   @State private inputSecure: boolean = false;
   @State private selectOptions: SelectOption[] = [];
   @State private selectLabels: string[] = [];
   @State private dateEpochSeconds: number = 0;
+  @Prop insideSwipeListItem: boolean = false;
   @Prop isRTL: boolean = false;
   @Prop contentColor: string = '#FF182431';
   @Prop surfaceColor: string = '#FFFFFFFF';
@@ -3299,11 +3545,6 @@ struct ArkWireNodeHost {
     this.nodeKind = found.kindId;
     this.nodeChildren = found.children;
     switch (found.kindId) {
-      case KIND_NAVIGATION:
-        this.navTitle = getStringProp(found, PROP_TITLE, '');
-        this.navTitleMode = getEnumProp(found, PROP_TITLE_MODE, 2);
-        this.hasNavMenus = getSlotChildren(found, SLOT_MENUS).length > 0;
-        break;
       case KIND_TABS:
         this.tabsBarPosition = getEnumProp(found, PROP_BAR_POSITION, 1);
         this.effectiveIntVal = this.store.effectiveInt(found, PROP_INDEX, 0);
@@ -3346,6 +3587,8 @@ struct ArkWireNodeHost {
         this.effectiveStringVal = this.store.effectiveString(found, PROP_TEXT, '');
         this.inputPlaceholder = getStringProp(found, PROP_PLACEHOLDER, '');
         this.inputErrorText = getStringProp(found, PROP_ERROR_TEXT, '');
+        this.inputSupportingText = getStringProp(found, PROP_SUPPORTING_TEXT, '');
+        this.inputEnterKeyType = getEnumProp(found, PROP_ENTER_KEY_TYPE, 0);
         this.inputSecure = getBoolProp(found, PROP_IS_SECURE, false);
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
         break;
@@ -3409,8 +3652,17 @@ struct ArkWireNodeHost {
         break;
       case KIND_GRID:
         this.gridColumns = getIntProp(found, PROP_COLUMNS, 2);
+        this.gridMinColumnWidth = getDoubleProp(found, PROP_MIN_COLUMN_WIDTH, 0);
+        if (this.gridAdaptiveColumns <= 0) {
+          this.gridAdaptiveColumns = this.gridColumns > 0 ? this.gridColumns : 2;
+        }
         this.gridColumnsGap = getDoubleProp(found, PROP_COLUMNS_GAP, 0);
         this.gridRowsGap = getDoubleProp(found, PROP_ROWS_GAP, 0);
+        break;
+      case KIND_REFRESH:
+        this.refreshActive = getBoolProp(found, PROP_IS_REFRESHING, false);
+        break;
+      case KIND_SWIPE_ROW:
         break;
       case KIND_LIST:
       case KIND_LIST_ITEM_GROUP:
@@ -3451,23 +3703,6 @@ struct ArkWireNodeHost {
   }
 
   @Builder
-  renderNavigationMenus(ownerNodeId: number) {
-    Row({ space: 8 }) {
-      ArkWireSlotHost({
-        store: this.store,
-        targetNodeId: ownerNodeId,
-        slotId: SLOT_MENUS,
-        isRTL: this.isRTL,
-        contentColor: this.contentColor,
-        surfaceColor: this.surfaceColor,
-        dividerColor: this.dividerColor,
-        brandColor: this.brandColor,
-        onEventJson: this.onEventJson
-      })
-    }
-  }
-
-  @Builder
   renderTabBarBuilder(tabNodeId: number, tabsOwnerId: number, tabPosition: number) {
     ArkWireTabBarHost({
       store: this.store,
@@ -3490,6 +3725,74 @@ struct ArkWireNodeHost {
       .opacity(0.65)
       .padding({ left: 16, right: 16, top: 8, bottom: 8 })
       .width('100%')
+  }
+
+  @Builder
+  renderSwipeActionButton(swipeNode: WireNode, isStart: boolean) {
+    Button(
+      isStart
+        ? getStringProp(swipeNode, PROP_START_LABEL, 'Action')
+        : getStringProp(swipeNode, PROP_END_LABEL, 'Delete'),
+      {
+        type: ButtonType.Normal,
+        buttonStyle: ButtonStyleMode.EMPHASIZED
+      }
+    )
+      .fontColor('#FFFFFFFF')
+      .fontSize(14)
+      .fontWeight(FontWeight.Medium)
+      .backgroundColor(
+        isStart
+          ? getColorPropHex(swipeNode, PROP_START_COLOR, this.activeTheme.brand)
+          : getColorPropHex(swipeNode, PROP_END_COLOR, this.activeTheme.alert)
+      )
+      .height('100%')
+      .padding({ left: 16, right: 16 })
+      .onClick(() => {
+        const propId: number = isStart ? PROP_ON_START_ACTION : PROP_ON_END_ACTION;
+        const tok: number = getHandlerProp(swipeNode, propId);
+        if (tok !== 0) {
+          this.store.dispatchAction(swipeNode.nodeId, propId, tok, this.onEventJson);
+        }
+      })
+  }
+
+  private hasSwipeStart(swipeNode: WireNode): boolean {
+    return hasStringProp(swipeNode, PROP_START_LABEL) || getHandlerProp(swipeNode, PROP_ON_START_ACTION) !== 0;
+  }
+
+  private hasSwipeEnd(swipeNode: WireNode): boolean {
+    return hasStringProp(swipeNode, PROP_END_LABEL) || getHandlerProp(swipeNode, PROP_ON_END_ACTION) !== 0;
+  }
+
+  private makeSwipeOptions(swipeNode: WireNode): SwipeActionOptions {
+    const hasStart: boolean = this.hasSwipeStart(swipeNode);
+    const hasEnd: boolean = this.hasSwipeEnd(swipeNode);
+    if (hasStart && hasEnd) {
+      return {
+        start: () => {
+          this.renderSwipeActionButton(swipeNode, true);
+        },
+        end: () => {
+          this.renderSwipeActionButton(swipeNode, false);
+        }
+      };
+    }
+    if (hasStart) {
+      return {
+        start: () => {
+          this.renderSwipeActionButton(swipeNode, true);
+        }
+      };
+    }
+    if (hasEnd) {
+      return {
+        end: () => {
+          this.renderSwipeActionButton(swipeNode, false);
+        }
+      };
+    }
+    return {};
   }
 
   build() {
@@ -3525,48 +3828,16 @@ struct ArkWireNodeHost {
           onEventJson: this.onEventJson
         })
       } else if (this.nodeKind === KIND_NAVIGATION) {
-        if (this.hasNavMenus) {
-          Navigation() {
-            ArkWireSlotHost({
-              store: this.store,
-              targetNodeId: this.targetNodeId,
-              slotId: SLOT_CONTENT,
-              isRTL: this.isRTL,
-              contentColor: this.contentColor,
-              surfaceColor: this.surfaceColor,
-              dividerColor: this.dividerColor,
-              brandColor: this.brandColor,
-              onEventJson: this.onEventJson
-            })
-          }
-          .title(this.navTitle)
-          .titleMode(mapTitleMode(this.navTitleMode))
-          .hideBackButton(true)
-          .menus(this.renderNavigationMenus(this.targetNodeId))
-          .width('100%')
-          .height('100%')
-          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
-        } else {
-          Navigation() {
-            ArkWireSlotHost({
-              store: this.store,
-              targetNodeId: this.targetNodeId,
-              slotId: SLOT_CONTENT,
-              isRTL: this.isRTL,
-              contentColor: this.contentColor,
-              surfaceColor: this.surfaceColor,
-              dividerColor: this.dividerColor,
-              brandColor: this.brandColor,
-              onEventJson: this.onEventJson
-            })
-          }
-          .title(this.navTitle)
-          .titleMode(mapTitleMode(this.navTitleMode))
-          .hideBackButton(true)
-          .width('100%')
-          .height('100%')
-          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
-        }
+        ArkWireNavigationHost({
+          store: this.store,
+          targetNodeId: this.targetNodeId,
+          isRTL: this.isRTL,
+          contentColor: this.contentColor,
+          surfaceColor: this.surfaceColor,
+          dividerColor: this.dividerColor,
+          brandColor: this.brandColor,
+          onEventJson: this.onEventJson
+        })
       } else if (this.nodeKind === KIND_TABS) {
         Tabs({
           barPosition: mapBarPosition(this.tabsBarPosition),
@@ -3720,6 +3991,11 @@ struct ArkWireNodeHost {
           group: this.radioGroup
         })
           .checked(this.effectiveBoolVal)
+          .radioStyle({
+            checkedBackgroundColor: this.activeTheme.brand,
+            uncheckedBorderColor: this.activeTheme.fontSecondary,
+            indicatorColor: this.activeTheme.fontOnPrimary
+          })
           .enabled(this.controlEnabled)
           .onChange((isChecked: boolean) => {
             if (this.node !== null) {
@@ -3740,6 +4016,9 @@ struct ArkWireNodeHost {
           max: this.sliderMax,
           step: this.sliderStep > 0 ? this.sliderStep : 1
         })
+          .blockColor(this.activeTheme.darkMode ? this.activeTheme.fontPrimary : '#FFFFFFFF')
+          .trackColor(this.activeTheme.compBackgroundTertiary)
+          .selectedColor(this.activeTheme.brand)
           .enabled(this.controlEnabled)
           .onChange((val: number, _mode: SliderChangeMode) => {
             if (this.node !== null) {
@@ -3754,41 +4033,63 @@ struct ArkWireNodeHost {
           })
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_TEXT_INPUT) {
-        TextInput({
-          text: this.effectiveStringVal,
-          placeholder: this.inputPlaceholder
-        })
-          .type(this.inputSecure ? InputType.Password : InputType.Normal)
-          .showError(this.inputErrorText.length > 0 ? this.inputErrorText : undefined)
-          .enabled(this.controlEnabled)
-          .onChange((value: string, previewText?: PreviewText) => {
-            if (this.node !== null) {
-              const composing: boolean = previewText !== undefined && previewText.value.length > 0;
-              this.store.dispatchControlledString(
-                this.node as WireNode,
-                PROP_TEXT,
-                getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
-                value,
-                composing,
-                this.onEventJson
-              );
-            }
+        Column({ space: 4 }) {
+          TextInput({
+            text: this.effectiveStringVal,
+            placeholder: this.inputPlaceholder
           })
-          .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
-            if (this.node !== null) {
-              const submitToken: number = getHandlerProp(this.node as WireNode, PROP_ON_SUBMIT);
-              if (submitToken !== 0) {
-                this.store.dispatchActionWithValue(
-                  this.targetNodeId,
-                  PROP_ON_SUBMIT,
-                  submitToken,
-                  WireValue.makeString(event.text),
+            .type(this.inputSecure ? InputType.Password : InputType.Normal)
+            .enterKeyType(mapEnterKeyType(this.inputEnterKeyType))
+            .fontColor(this.activeTheme.fontPrimary)
+            .placeholderColor(this.activeTheme.fontSecondary)
+            .backgroundColor(this.activeTheme.compBackgroundSecondary)
+            .borderWidth(this.inputErrorText.length > 0 ? 1.5 : 0)
+            .borderColor(this.inputErrorText.length > 0 ? this.activeTheme.alert : '#00000000')
+            .enabled(this.controlEnabled)
+            .onChange((value: string, previewText?: PreviewText) => {
+              if (this.node !== null) {
+                const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+                this.store.dispatchControlledString(
+                  this.node as WireNode,
+                  PROP_TEXT,
+                  getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
+                  value,
+                  composing,
                   this.onEventJson
                 );
               }
-            }
-          })
-          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+            })
+            .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
+              if (this.node !== null) {
+                const submitToken: number = getHandlerProp(this.node as WireNode, PROP_ON_SUBMIT);
+                if (submitToken !== 0) {
+                  this.store.dispatchActionWithValue(
+                    this.targetNodeId,
+                    PROP_ON_SUBMIT,
+                    submitToken,
+                    WireValue.makeString(event.text),
+                    this.onEventJson
+                  );
+                }
+              }
+            })
+            .width('100%')
+          if (this.inputErrorText.length > 0) {
+            Text(this.inputErrorText)
+              .fontSize(12)
+              .fontColor(this.activeTheme.alert)
+              .padding({ left: 4 })
+              .width('100%')
+          } else if (this.inputSupportingText.length > 0) {
+            Text(this.inputSupportingText)
+              .fontSize(12)
+              .fontColor(this.activeTheme.fontSecondary)
+              .padding({ left: 4 })
+              .width('100%')
+          }
+        }
+        .alignItems(HorizontalAlign.Start)
+        .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_SEARCH) {
         Search({
           value: this.effectiveStringVal,
@@ -3831,6 +4132,18 @@ struct ArkWireNodeHost {
               ? this.selectLabels[this.effectiveIntVal]
               : this.inputPlaceholder
           )
+          .fontColor(this.activeTheme.fontPrimary)
+          .backgroundColor(this.activeTheme.compBackgroundPrimary)
+          .selectedOptionFontColor(this.activeTheme.brand)
+          .selectedOptionBgColor(this.activeTheme.compBackgroundSecondary)
+          .optionFontColor(this.activeTheme.fontPrimary)
+          .optionBgColor(this.activeTheme.compBackgroundPrimary)
+          .menuBackgroundColor(
+            this.activeTheme.darkMode
+              ? this.activeTheme.backgroundTertiary
+              : this.activeTheme.compBackgroundPrimary
+          )
+          .menuBackgroundBlurStyle(BlurStyle.NONE)
           .enabled(this.controlEnabled)
           .onSelect((index: number, _val: string) => {
             if (this.node !== null) {
@@ -3848,6 +4161,19 @@ struct ArkWireNodeHost {
         DatePicker({
           selected: this.dateEpochSeconds > 0 ? new Date(this.dateEpochSeconds * 1000) : new Date()
         })
+          .disappearTextStyle({
+            color: this.activeTheme.fontTertiary,
+            font: { size: 14, weight: FontWeight.Regular }
+          })
+          .textStyle({
+            color: this.activeTheme.fontSecondary,
+            font: { size: 16, weight: FontWeight.Normal }
+          })
+          .selectedTextStyle({
+            color: this.activeTheme.brand,
+            font: { size: 20, weight: FontWeight.Bold }
+          })
+          .backgroundColor(this.activeTheme.compBackgroundPrimary)
           .onDateChange((date: Date) => {
             if (this.node !== null) {
               this.store.dispatchActionWithValue(
@@ -3950,7 +4276,7 @@ struct ArkWireNodeHost {
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_LOADING_PROGRESS) {
         LoadingProgress()
-          .color(this.progressColorHex.length > 0 ? this.progressColorHex : this.brandColor)
+          .color(this.progressColorHex.length > 0 ? this.progressColorHex : this.activeTheme.brand)
           .enableLoading(this.loadingEnabled)
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_BADGE) {
@@ -4103,10 +4429,109 @@ struct ArkWireNodeHost {
             (gridChild: WireNode): string => gridChild.nodeId.toString()
           )
         }
-        .columnsTemplate(buildColumnsTemplate(this.gridColumns))
+        .columnsTemplate(
+          buildColumnsTemplate(
+            this.gridMinColumnWidth > 0 ? this.gridAdaptiveColumns : this.gridColumns
+          )
+        )
         .columnsGap(this.gridColumnsGap)
         .rowsGap(this.gridRowsGap)
+        .onAreaChange((_oldValue: Area, newValue: Area) => {
+          if (this.gridMinColumnWidth > 0) {
+            const rawWidth: Length = newValue.width;
+            const widthVp: number = typeof rawWidth === 'number' ? rawWidth : Number(rawWidth);
+            if (widthVp > 0) {
+              const computedCols: number = Math.max(1, Math.floor(widthVp / this.gridMinColumnWidth));
+              if (computedCols !== this.gridAdaptiveColumns) {
+                this.gridAdaptiveColumns = computedCols;
+              }
+            }
+          }
+        })
         .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_REFRESH) {
+        Refresh({ refreshing: this.refreshActive }) {
+          Column() {
+            ForEach(
+              this.nodeChildren,
+              (child: WireNode) => {
+                ArkWireNodeHost({
+                  store: this.store,
+                  targetNodeId: child.nodeId,
+                  isRTL: this.isRTL,
+                  contentColor: this.contentColor,
+                  surfaceColor: this.surfaceColor,
+                  dividerColor: this.dividerColor,
+                  brandColor: this.brandColor,
+                  onEventJson: this.onEventJson
+                })
+              },
+              (child: WireNode): string => child.nodeId.toString()
+            )
+          }
+          .width('100%')
+          .height('100%')
+        }
+        .onRefreshing(() => {
+          if (this.node !== null) {
+            const refreshTok: number = getHandlerProp(this.node as WireNode, PROP_ON_REFRESH);
+            if (refreshTok !== 0) {
+              this.store.dispatchAction(this.targetNodeId, PROP_ON_REFRESH, refreshTok, this.onEventJson);
+            }
+          }
+        })
+        .width('100%')
+        .height('100%')
+        .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_SWIPE_ROW) {
+        if (this.insideSwipeListItem) {
+          Column() {
+            ForEach(
+              this.nodeChildren,
+              (child: WireNode) => {
+                ArkWireNodeHost({
+                  store: this.store,
+                  targetNodeId: child.nodeId,
+                  isRTL: this.isRTL,
+                  contentColor: this.contentColor,
+                  surfaceColor: this.surfaceColor,
+                  dividerColor: this.dividerColor,
+                  brandColor: this.brandColor,
+                  onEventJson: this.onEventJson
+                })
+              },
+              (child: WireNode): string => child.nodeId.toString()
+            )
+          }
+          .width('100%')
+        } else {
+          List() {
+            ListItem() {
+              Column() {
+                ForEach(
+                  this.nodeChildren,
+                  (child: WireNode) => {
+                    ArkWireNodeHost({
+                      store: this.store,
+                      targetNodeId: child.nodeId,
+                      isRTL: this.isRTL,
+                      contentColor: this.contentColor,
+                      surfaceColor: this.surfaceColor,
+                      dividerColor: this.dividerColor,
+                      brandColor: this.brandColor,
+                      onEventJson: this.onEventJson
+                    })
+                  },
+                  (child: WireNode): string => child.nodeId.toString()
+                )
+              }
+              .width('100%')
+            }
+            .swipeAction(this.makeSwipeOptions(this.node as WireNode))
+          }
+          .width('100%')
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        }
       } else if (this.nodeKind === KIND_GRID_ITEM) {
         Column() {
           ForEach(
@@ -4141,19 +4566,37 @@ struct ArkWireNodeHost {
                     ForEach(
                       listChild.children,
                       (itemChild: WireNode) => {
-                        ListItem() {
-                          ArkWireNodeHost({
-                            store: this.store,
-                            targetNodeId: itemChild.nodeId,
-                            isRTL: this.isRTL,
-                            contentColor: this.contentColor,
-                            surfaceColor: this.surfaceColor,
-                            dividerColor: this.dividerColor,
-                            brandColor: this.brandColor,
-                            onEventJson: this.onEventJson
-                          })
+                        if (itemChild.kindId === KIND_SWIPE_ROW) {
+                          ListItem() {
+                            ArkWireNodeHost({
+                              store: this.store,
+                              targetNodeId: itemChild.nodeId,
+                              insideSwipeListItem: true,
+                              isRTL: this.isRTL,
+                              contentColor: this.contentColor,
+                              surfaceColor: this.surfaceColor,
+                              dividerColor: this.dividerColor,
+                              brandColor: this.brandColor,
+                              onEventJson: this.onEventJson
+                            })
+                          }
+                          .swipeAction(this.makeSwipeOptions(itemChild))
+                          .attributeModifier(makeModifier(itemChild, this.store, this.onEventJson))
+                        } else {
+                          ListItem() {
+                            ArkWireNodeHost({
+                              store: this.store,
+                              targetNodeId: itemChild.nodeId,
+                              isRTL: this.isRTL,
+                              contentColor: this.contentColor,
+                              surfaceColor: this.surfaceColor,
+                              dividerColor: this.dividerColor,
+                              brandColor: this.brandColor,
+                              onEventJson: this.onEventJson
+                            })
+                          }
+                          .attributeModifier(makeModifier(itemChild, this.store, this.onEventJson))
                         }
-                        .attributeModifier(makeModifier(itemChild, this.store, this.onEventJson))
                       },
                       (itemChild: WireNode): string => itemChild.nodeId.toString()
                     )
@@ -4166,25 +4609,59 @@ struct ArkWireNodeHost {
                     ForEach(
                       listChild.children,
                       (itemChild: WireNode) => {
-                        ListItem() {
-                          ArkWireNodeHost({
-                            store: this.store,
-                            targetNodeId: itemChild.nodeId,
-                            isRTL: this.isRTL,
-                            contentColor: this.contentColor,
-                            surfaceColor: this.surfaceColor,
-                            dividerColor: this.dividerColor,
-                            brandColor: this.brandColor,
-                            onEventJson: this.onEventJson
-                          })
+                        if (itemChild.kindId === KIND_SWIPE_ROW) {
+                          ListItem() {
+                            ArkWireNodeHost({
+                              store: this.store,
+                              targetNodeId: itemChild.nodeId,
+                              insideSwipeListItem: true,
+                              isRTL: this.isRTL,
+                              contentColor: this.contentColor,
+                              surfaceColor: this.surfaceColor,
+                              dividerColor: this.dividerColor,
+                              brandColor: this.brandColor,
+                              onEventJson: this.onEventJson
+                            })
+                          }
+                          .swipeAction(this.makeSwipeOptions(itemChild))
+                          .attributeModifier(makeModifier(itemChild, this.store, this.onEventJson))
+                        } else {
+                          ListItem() {
+                            ArkWireNodeHost({
+                              store: this.store,
+                              targetNodeId: itemChild.nodeId,
+                              isRTL: this.isRTL,
+                              contentColor: this.contentColor,
+                              surfaceColor: this.surfaceColor,
+                              dividerColor: this.dividerColor,
+                              brandColor: this.brandColor,
+                              onEventJson: this.onEventJson
+                            })
+                          }
+                          .attributeModifier(makeModifier(itemChild, this.store, this.onEventJson))
                         }
-                        .attributeModifier(makeModifier(itemChild, this.store, this.onEventJson))
                       },
                       (itemChild: WireNode): string => itemChild.nodeId.toString()
                     )
                   }
                   .attributeModifier(makeModifier(listChild, this.store, this.onEventJson))
                 }
+              } else if (listChild.kindId === KIND_SWIPE_ROW) {
+                ListItem() {
+                  ArkWireNodeHost({
+                    store: this.store,
+                    targetNodeId: listChild.nodeId,
+                    insideSwipeListItem: true,
+                    isRTL: this.isRTL,
+                    contentColor: this.contentColor,
+                    surfaceColor: this.surfaceColor,
+                    dividerColor: this.dividerColor,
+                    brandColor: this.brandColor,
+                    onEventJson: this.onEventJson
+                  })
+                }
+                .swipeAction(this.makeSwipeOptions(listChild))
+                .attributeModifier(makeModifier(listChild, this.store, this.onEventJson))
               } else if (listChild.kindId === KIND_LIST_ITEM) {
                 ListItem() {
                   ArkWireNodeHost({
