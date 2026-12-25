@@ -337,6 +337,7 @@ public final class ApplicationStager {
     }
 
     // Drop Swift runtime DLLs left over from earlier builds that the executable no longer imports.
+    let fm = FileManager.default
     let toolchainDirs = Array(
       windowsRuntimeSearchDirectories(
         executableDir: executableURL.deletingLastPathComponent(),
