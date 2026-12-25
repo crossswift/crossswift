@@ -12,6 +12,7 @@
 | [layout.md](layout.md) | 唯一布局权威、结构化叶子测量、三类宿主容器与跨端几何一致性门禁 | 现行规范 |
 | [host-protocol.md](host-protocol.md) | 唯一共享宿主协议、控制面与数据面切分、事件坐标系、弹层边界与样式分级 | 现行规范 |
 | [performance.md](performance.md) | 渲染管线预算、复杂度不变量、缓存/复用池策略、输入响应与基准门禁 | 现行规范 |
+| [mobile-toolkits.md](mobile-toolkits.md) | 移动端双通道架构（`SwiftUI` 1:1 复刻与 `SwiftCompose` / `SwiftArkUI` 生成原生工具包绑定）、状态与系统边界及验证门禁 | 草案 v0.1 |
 
 ## 阅读顺序
 
@@ -19,6 +20,7 @@
 2. 涉及布局算法、文本/控件测量、滚动视口或虚拟列表，读 [layout.md](layout.md)。
 3. 涉及宿主协议字段、事件上报、手势/焦点仲裁、弹层或样式边界，读 [host-protocol.md](host-protocol.md)。
 4. 涉及求值缓存、对账跳过、控件池或帧耗时优化，读 [performance.md](performance.md)。
+5. 涉及移动端 iOS 1:1 复刻、旧双风格路径退役，或 `SwiftCompose` / `SwiftArkUI` 原生工具包生成绑定、受控回写与移动系统边界，读 [mobile-toolkits.md](mobile-toolkits.md)。
 
 ## 维护约定
 
