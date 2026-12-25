@@ -1,0 +1,232 @@
+{
+  "toolkitId": "compose",
+  "schemaVersion": 1,
+  "upstream": {
+    "name": "androidx-compose-material3",
+    "version": "1.4.0",
+    "snapshotFile": "../upstream/compose-material3.api.txt",
+    "snapshotSha256": "af34e9dfd71ccd1a74b57254942136d1da2c026ef5b4eaf5ba55be277a3e64fb"
+  },
+  "enums": {
+    "M3ButtonVariant": {
+      "cases": [
+        { "name": "filled", "code": 0 },
+        { "name": "tonal", "code": 1 },
+        { "name": "outlined", "code": 2 },
+        { "name": "text", "code": 3 }
+      ]
+    },
+    "M3FontWeight": {
+      "upstreamEnum": "FontWeight",
+      "cases": [
+        { "name": "normal", "code": 0, "upstreamMember": "Normal" },
+        { "name": "medium", "code": 1, "upstreamMember": "Medium" },
+        { "name": "semiBold", "code": 2, "upstreamMember": "SemiBold" },
+        { "name": "bold", "code": 3, "upstreamMember": "Bold" }
+      ]
+    },
+    "M3HorizontalAlignment": {
+      "upstreamEnum": "AlignmentHorizontal",
+      "cases": [
+        { "name": "start", "code": 0, "upstreamMember": "Start" },
+        { "name": "centerHorizontally", "code": 1, "upstreamMember": "CenterHorizontally" },
+        { "name": "end", "code": 2, "upstreamMember": "End" }
+      ]
+    },
+    "M3VerticalAlignment": {
+      "upstreamEnum": "AlignmentVertical",
+      "cases": [
+        { "name": "top", "code": 0, "upstreamMember": "Top" },
+        { "name": "centerVertically", "code": 1, "upstreamMember": "CenterVertically" },
+        { "name": "bottom", "code": 2, "upstreamMember": "Bottom" }
+      ]
+    }
+  },
+  "components": [
+    {
+      "key": "scaffold",
+      "swiftName": "M3Scaffold",
+      "upstreamSymbol": "Scaffold",
+      "slots": [
+        { "key": "topBar", "upstreamParam": "topBar", "required": false },
+        { "key": "bottomBar", "upstreamParam": "bottomBar", "required": false },
+        { "key": "content", "upstreamParam": "content", "required": true }
+      ]
+    },
+    {
+      "key": "topAppBar",
+      "swiftName": "M3TopAppBar",
+      "upstreamSymbol": "TopAppBar",
+      "slots": [
+        { "key": "title", "upstreamParam": "title", "required": true },
+        { "key": "actions", "upstreamParam": "actions", "required": false }
+      ]
+    },
+    {
+      "key": "navigationBar",
+      "swiftName": "M3NavigationBar",
+      "upstreamSymbol": "NavigationBar",
+      "hasChildren": true
+    },
+    {
+      "key": "navigationBarItem",
+      "swiftName": "M3NavigationBarItem",
+      "upstreamSymbol": "NavigationBarItem",
+      "props": [
+        { "key": "selected", "wireType": "bool", "upstreamParam": "selected", "required": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ],
+      "slots": [
+        { "key": "icon", "upstreamParam": "icon", "required": true },
+        { "key": "label", "upstreamParam": "label", "required": false }
+      ]
+    },
+    {
+      "key": "button",
+      "swiftName": "M3Button",
+      "upstreamSymbols": ["Button", "FilledTonalButton", "OutlinedButton", "TextButton"],
+      "hasChildren": true,
+      "labelConvenienceInit": true,
+      "props": [
+        { "key": "variant", "wireType": "enum", "enumType": "M3ButtonVariant", "synthetic": true, "required": false, "defaultSwift": ".filled" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ]
+    },
+    {
+      "key": "switch",
+      "swiftName": "M3Switch",
+      "upstreamSymbol": "Switch",
+      "props": [
+        { "key": "checked", "wireType": "bool", "upstreamParam": "checked", "required": true, "controlled": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onCheckedChange", "wireType": "handlerBool", "upstreamParam": "onCheckedChange", "required": true, "controlledProp": "checked" }
+      ]
+    },
+    {
+      "key": "listItem",
+      "swiftName": "M3ListItem",
+      "upstreamSymbol": "ListItem",
+      "slots": [
+        { "key": "headlineContent", "upstreamParam": "headlineContent", "required": true },
+        { "key": "supportingContent", "upstreamParam": "supportingContent", "required": false },
+        { "key": "leadingContent", "upstreamParam": "leadingContent", "required": false },
+        { "key": "trailingContent", "upstreamParam": "trailingContent", "required": false }
+      ]
+    },
+    {
+      "key": "lazyColumn",
+      "swiftName": "M3LazyColumn",
+      "upstreamSymbol": "LazyColumn",
+      "hasChildren": true,
+      "props": [
+        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
+        { "key": "horizontalAlignment", "wireType": "enum", "enumType": "M3HorizontalAlignment", "upstreamParam": "horizontalAlignment", "required": false }
+      ]
+    },
+    {
+      "key": "column",
+      "swiftName": "M3Column",
+      "upstreamSymbol": "Column",
+      "hasChildren": true,
+      "props": [
+        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
+        { "key": "horizontalAlignment", "wireType": "enum", "enumType": "M3HorizontalAlignment", "upstreamParam": "horizontalAlignment", "required": false }
+      ]
+    },
+    {
+      "key": "row",
+      "swiftName": "M3Row",
+      "upstreamSymbol": "Row",
+      "hasChildren": true,
+      "props": [
+        { "key": "horizontalSpacing", "wireType": "double", "upstreamParam": "horizontalArrangement", "required": false },
+        { "key": "verticalAlignment", "wireType": "enum", "enumType": "M3VerticalAlignment", "upstreamParam": "verticalAlignment", "required": false }
+      ]
+    },
+    {
+      "key": "text",
+      "swiftName": "M3Text",
+      "upstreamSymbol": "Text",
+      "unlabeledFirstProp": true,
+      "props": [
+        { "key": "text", "wireType": "string", "upstreamParam": "text", "required": true },
+        { "key": "fontSize", "wireType": "double", "upstreamParam": "fontSize", "required": false },
+        { "key": "fontWeight", "wireType": "enum", "enumType": "M3FontWeight", "upstreamParam": "fontWeight", "required": false },
+        { "key": "color", "wireType": "color", "upstreamParam": "color", "required": false },
+        { "key": "maxLines", "wireType": "int", "upstreamParam": "maxLines", "required": false }
+      ]
+    },
+    {
+      "key": "vectorIcon",
+      "swiftName": "M3VectorIcon",
+      "manualOverride": true,
+      "upstreamSymbol": "Canvas",
+      "props": [
+        { "key": "vectorPayload", "wireType": "vector", "synthetic": true, "required": true },
+        { "key": "size", "wireType": "double", "synthetic": true, "required": false },
+        { "key": "contentDescription", "wireType": "string", "synthetic": true, "required": false }
+      ]
+    }
+  ],
+  "modifiers": [
+    {
+      "key": "paddingAll",
+      "upstreamMethod": "padding",
+      "upstreamParams": ["all"],
+      "args": [
+        { "name": "all", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "paddingSymmetric",
+      "upstreamMethod": "padding",
+      "upstreamParams": ["horizontal", "vertical"],
+      "args": [
+        { "name": "horizontal", "wireType": "double" },
+        { "name": "vertical", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "fillMaxWidth",
+      "upstreamMethod": "fillMaxWidth",
+      "upstreamParams": ["fraction"],
+      "args": [
+        { "name": "fraction", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "fillMaxSize",
+      "upstreamMethod": "fillMaxSize",
+      "upstreamParams": ["fraction"],
+      "args": [
+        { "name": "fraction", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "background",
+      "upstreamMethod": "background",
+      "upstreamParams": ["color"],
+      "args": [
+        { "name": "color", "wireType": "color" }
+      ]
+    },
+    {
+      "key": "clipRounded",
+      "upstreamMethod": "clip",
+      "upstreamParams": ["shape"],
+      "args": [
+        { "name": "radius", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "clickable",
+      "upstreamMethod": "clickable",
+      "upstreamParams": ["onClick"],
+      "args": [
+        { "name": "onClick", "wireType": "handlerVoid" }
+      ]
+    }
+  ]
+}

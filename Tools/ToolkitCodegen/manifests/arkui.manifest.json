@@ -1,0 +1,277 @@
+{
+  "toolkitId": "arkui",
+  "schemaVersion": 1,
+  "upstream": {
+    "name": "openharmony-arkui-sdk",
+    "version": "26.0.0.105",
+    "snapshotFile": "../upstream/arkui-sdk.d.ts",
+    "snapshotSha256": "72300bf355952f6d02ae6af88d907e11b5c634773f9f69e815379b91896d54e4"
+  },
+  "enums": {
+    "ArkBarPosition": {
+      "upstreamEnum": "BarPosition",
+      "cases": [
+        { "name": "start", "code": 0, "upstreamMember": "Start" },
+        { "name": "end", "code": 1, "upstreamMember": "End" }
+      ]
+    },
+    "ArkButtonType": {
+      "upstreamEnum": "ButtonType",
+      "cases": [
+        { "name": "capsule", "code": 0, "upstreamMember": "Capsule" },
+        { "name": "normal", "code": 1, "upstreamMember": "Normal" },
+        { "name": "circle", "code": 2, "upstreamMember": "Circle" }
+      ]
+    },
+    "ArkButtonStyle": {
+      "upstreamEnum": "ButtonStyleMode",
+      "cases": [
+        { "name": "emphasized", "code": 0, "upstreamMember": "EMPHASIZED" },
+        { "name": "normal", "code": 1, "upstreamMember": "NORMAL" },
+        { "name": "textual", "code": 2, "upstreamMember": "TEXTUAL" }
+      ]
+    },
+    "ArkToggleType": {
+      "upstreamEnum": "ToggleType",
+      "cases": [
+        { "name": "switch", "code": 0, "upstreamMember": "Switch" },
+        { "name": "checkbox", "code": 1, "upstreamMember": "Checkbox" }
+      ]
+    },
+    "ArkNavigationTitleMode": {
+      "upstreamEnum": "NavigationTitleMode",
+      "cases": [
+        { "name": "free", "code": 0, "upstreamMember": "Free" },
+        { "name": "full", "code": 1, "upstreamMember": "Full" },
+        { "name": "mini", "code": 2, "upstreamMember": "Mini" }
+      ]
+    },
+    "ArkHorizontalAlign": {
+      "upstreamEnum": "HorizontalAlign",
+      "cases": [
+        { "name": "start", "code": 0, "upstreamMember": "Start" },
+        { "name": "center", "code": 1, "upstreamMember": "Center" },
+        { "name": "end", "code": 2, "upstreamMember": "End" }
+      ]
+    },
+    "ArkVerticalAlign": {
+      "upstreamEnum": "VerticalAlign",
+      "cases": [
+        { "name": "top", "code": 0, "upstreamMember": "Top" },
+        { "name": "center", "code": 1, "upstreamMember": "Center" },
+        { "name": "bottom", "code": 2, "upstreamMember": "Bottom" }
+      ]
+    },
+    "ArkFontWeight": {
+      "upstreamEnum": "FontWeight",
+      "cases": [
+        { "name": "normal", "code": 0, "upstreamMember": "Normal" },
+        { "name": "medium", "code": 1, "upstreamMember": "Medium" },
+        { "name": "bold", "code": 2, "upstreamMember": "Bold" }
+      ]
+    }
+  },
+  "components": [
+    {
+      "key": "navigation",
+      "swiftName": "ArkNavigation",
+      "upstreamInterface": "NavigationInterface",
+      "upstreamAttribute": "NavigationAttribute",
+      "props": [
+        { "key": "title", "wireType": "string", "upstreamTarget": "method:title", "required": true },
+        { "key": "titleMode", "wireType": "enum", "enumType": "ArkNavigationTitleMode", "upstreamTarget": "method:titleMode", "required": false, "defaultSwift": ".mini" }
+      ],
+      "slots": [
+        { "key": "menus", "upstreamTarget": "method:menus", "required": false },
+        { "key": "content", "synthetic": true, "required": true }
+      ]
+    },
+    {
+      "key": "tabs",
+      "swiftName": "ArkTabs",
+      "upstreamInterface": "TabsInterface",
+      "upstreamAttribute": "TabsAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "index", "wireType": "int", "upstreamTarget": "option:TabsOptions.index", "required": true, "controlled": true },
+        { "key": "barPosition", "wireType": "enum", "enumType": "ArkBarPosition", "upstreamTarget": "option:TabsOptions.barPosition", "required": false, "defaultSwift": ".end" },
+        { "key": "onChange", "wireType": "handlerInt", "upstreamTarget": "method:onChange", "required": false, "controlledProp": "index" }
+      ]
+    },
+    {
+      "key": "tabContent",
+      "swiftName": "ArkTabContent",
+      "upstreamInterface": "TabContentInterface",
+      "upstreamAttribute": "TabContentAttribute",
+      "props": [
+        { "key": "tabLabel", "wireType": "string", "upstreamTarget": "option:TabBarOptions.text", "required": true }
+      ],
+      "slots": [
+        { "key": "tabIcon", "upstreamTarget": "option:TabBarOptions.icon", "required": false },
+        { "key": "content", "synthetic": true, "required": true }
+      ]
+    },
+    {
+      "key": "button",
+      "swiftName": "ArkButton",
+      "upstreamInterface": "ButtonInterface",
+      "upstreamAttribute": "ButtonAttribute",
+      "unlabeledFirstProp": true,
+      "props": [
+        { "key": "label", "wireType": "string", "upstreamTarget": "ctor:label", "required": true },
+        { "key": "type", "wireType": "enum", "enumType": "ArkButtonType", "upstreamTarget": "option:ButtonOptions.type", "required": false, "defaultSwift": ".capsule" },
+        { "key": "buttonStyle", "wireType": "enum", "enumType": "ArkButtonStyle", "upstreamTarget": "option:ButtonOptions.buttonStyle", "required": false, "defaultSwift": ".emphasized" },
+        { "key": "enabled", "wireType": "bool", "upstreamTarget": "method:enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamTarget": "method:onClick", "required": true }
+      ]
+    },
+    {
+      "key": "toggle",
+      "swiftName": "ArkToggle",
+      "upstreamInterface": "ToggleInterface",
+      "upstreamAttribute": "ToggleAttribute",
+      "props": [
+        { "key": "isOn", "wireType": "bool", "upstreamTarget": "option:ToggleOptions.isOn", "required": true, "controlled": true },
+        { "key": "type", "wireType": "enum", "enumType": "ArkToggleType", "upstreamTarget": "option:ToggleOptions.type", "required": false, "defaultSwift": ".switch" },
+        { "key": "enabled", "wireType": "bool", "upstreamTarget": "method:enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onChange", "wireType": "handlerBool", "upstreamTarget": "method:onChange", "required": true, "controlledProp": "isOn" }
+      ]
+    },
+    {
+      "key": "list",
+      "swiftName": "ArkList",
+      "upstreamInterface": "ListInterface",
+      "upstreamAttribute": "ListAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "space", "wireType": "double", "upstreamTarget": "option:ListOptions.space", "required": false }
+      ]
+    },
+    {
+      "key": "listItemGroup",
+      "swiftName": "ArkListItemGroup",
+      "upstreamInterface": "ListItemGroupInterface",
+      "upstreamAttribute": "ListItemGroupAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "header", "wireType": "string", "upstreamTarget": "option:ListItemGroupOptions.header", "required": false },
+        { "key": "space", "wireType": "double", "upstreamTarget": "option:ListItemGroupOptions.space", "required": false }
+      ]
+    },
+    {
+      "key": "listItem",
+      "swiftName": "ArkListItem",
+      "upstreamInterface": "ListItemInterface",
+      "upstreamAttribute": "ListItemAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "title", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "subtitle", "wireType": "string", "synthetic": true, "required": false }
+      ],
+      "slots": [
+        { "key": "leading", "synthetic": true, "required": false },
+        { "key": "trailing", "synthetic": true, "required": false }
+      ]
+    },
+    {
+      "key": "column",
+      "swiftName": "ArkColumn",
+      "upstreamInterface": "ColumnInterface",
+      "upstreamAttribute": "ColumnAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "space", "wireType": "double", "upstreamTarget": "option:ColumnOptions.space", "required": false },
+        { "key": "alignItems", "wireType": "enum", "enumType": "ArkHorizontalAlign", "upstreamTarget": "method:alignItems", "required": false }
+      ]
+    },
+    {
+      "key": "row",
+      "swiftName": "ArkRow",
+      "upstreamInterface": "RowInterface",
+      "upstreamAttribute": "RowAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "space", "wireType": "double", "upstreamTarget": "option:RowOptions.space", "required": false },
+        { "key": "alignItems", "wireType": "enum", "enumType": "ArkVerticalAlign", "upstreamTarget": "method:alignItems", "required": false }
+      ]
+    },
+    {
+      "key": "text",
+      "swiftName": "ArkText",
+      "upstreamInterface": "TextInterface",
+      "upstreamAttribute": "TextAttribute",
+      "unlabeledFirstProp": true,
+      "props": [
+        { "key": "content", "wireType": "string", "upstreamTarget": "ctor:content", "required": true },
+        { "key": "fontSize", "wireType": "double", "upstreamTarget": "method:fontSize", "required": false },
+        { "key": "fontWeight", "wireType": "enum", "enumType": "ArkFontWeight", "upstreamTarget": "method:fontWeight", "required": false },
+        { "key": "fontColor", "wireType": "color", "upstreamTarget": "method:fontColor", "required": false },
+        { "key": "maxLines", "wireType": "int", "upstreamTarget": "method:maxLines", "required": false }
+      ]
+    },
+    {
+      "key": "vectorIcon",
+      "swiftName": "ArkVectorIcon",
+      "manualOverride": true,
+      "upstreamInterface": "PathInterface",
+      "upstreamAttribute": "PathAttribute",
+      "props": [
+        { "key": "vectorPayload", "wireType": "vector", "upstreamTarget": "method:commands", "required": true },
+        { "key": "size", "wireType": "double", "upstreamTarget": "option:PathOptions.width", "required": false },
+        { "key": "contentDescription", "wireType": "string", "synthetic": true, "required": false }
+      ]
+    }
+  ],
+  "modifiers": [
+    {
+      "key": "paddingAll",
+      "upstreamMethod": "padding",
+      "args": [
+        { "name": "all", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "paddingSymmetric",
+      "upstreamMethod": "padding",
+      "args": [
+        { "name": "horizontal", "wireType": "double" },
+        { "name": "vertical", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "widthPercent",
+      "upstreamMethod": "width",
+      "args": [
+        { "name": "percent", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "height",
+      "upstreamMethod": "height",
+      "args": [
+        { "name": "value", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "backgroundColor",
+      "upstreamMethod": "backgroundColor",
+      "args": [
+        { "name": "color", "wireType": "color" }
+      ]
+    },
+    {
+      "key": "borderRadius",
+      "upstreamMethod": "borderRadius",
+      "args": [
+        { "name": "radius", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "onClick",
+      "upstreamMethod": "onClick",
+      "args": [
+        { "name": "onClick", "wireType": "handlerVoid" }
+      ]
+    }
+  ]
+}

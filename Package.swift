@@ -105,10 +105,24 @@ var targets: [Target] = [
       // Deep declarative view trees exceed Windows' 1 MiB default in debug builds.
       .unsafeFlags(["-Xlinker", "/STACK:16777216"], .when(platforms: [.windows]))
     ]),
+  // Zero-platform-dependency Channel-B native toolkit core & DSLs
+  // (specs/mobile-toolkits.md): available across desktop, Android, HarmonyOS, and Web.
+  .target(name: "CrossNativeToolkitCore"),
+  .target(
+    name: "SwiftCompose",
+    dependencies: ["CrossNativeToolkitCore"]
+  ),
+  .target(
+    name: "SwiftArkUI",
+    dependencies: ["CrossNativeToolkitCore"]
+  ),
 ]
 
 var products: [Product] = [
-  .library(name: "CrossSwiftUIRuntime", targets: ["CrossSwiftUIRuntime"])
+  .library(name: "CrossSwiftUIRuntime", targets: ["CrossSwiftUIRuntime"]),
+  .library(name: "CrossNativeToolkitCore", targets: ["CrossNativeToolkitCore"]),
+  .library(name: "SwiftCompose", targets: ["SwiftCompose"]),
+  .library(name: "SwiftArkUI", targets: ["SwiftArkUI"]),
 ]
 
 let buildCrossAppKit = hasNativeAPI
@@ -574,6 +588,12 @@ targets.append(
   .testTarget(
     name: "CrossSwiftUIRuntimeTests",
     dependencies: ["CrossSwiftUIRuntime"]
+  )
+)
+targets.append(
+  .testTarget(
+    name: "NativeToolkitsTests",
+    dependencies: ["CrossNativeToolkitCore", "SwiftCompose", "SwiftArkUI"]
   )
 )
 let package = Package(
