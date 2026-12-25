@@ -102,7 +102,7 @@ private struct RenderNode: Equatable, Encodable {
   let gradientStartY: Double
   let gradientEndX: Double
   let gradientEndY: Double
-  // Semantic control properties (dual-style Android Native M3 / iOS-like)
+  // Semantic control properties (iOS 1:1 controls rendered in Compose)
   let boolValue: Bool
   let doubleValue: Double
   let minValue: Double
@@ -674,9 +674,8 @@ private final class AndroidBackend: RenderBackend {
   }
 
   /// Intercepts active presentations in the resolved root ZStack so SwiftUI
-  /// `.popover` renders as a native Material 3 DropdownMenu/card (without
-  /// macOS beak-arrow chrome) and `.confirmationDialog` modal cards render as
-  /// native Material 3 ModalBottomSheet action lists.
+  /// `.popover` and `.confirmationDialog` render as iOS 1:1 overlays (without
+  /// macOS beak-arrow chrome).
   private func collectPresentedRoot(
     _ root: Element,
     seenCounts: inout [String: Int],
@@ -1204,7 +1203,7 @@ private final class AndroidBackend: RenderBackend {
       emitHeightDelta = 0
     }
 
-    // Semantic dual-style controls render natively in Compose (Material 3 or iOS-like)
+    // Semantic controls render with iOS 1:1 visual styling in Compose
     if let sem = element.props.semanticControl {
       if let h = hoist, path == h.navBarPath, sem.kind == "navBar" {
         emitNode(

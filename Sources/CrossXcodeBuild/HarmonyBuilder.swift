@@ -2072,14 +2072,27 @@ public enum HarmonyBuilder {
       to: etsAbilityDir.appendingPathComponent("EntryAbility.ets")
     )
 
-    let defaultStyle = sdkRoot.contains("iphone") ? "ios" : "harmony"
-    let initialUIStyle = (target.buildSettings["HARMONY_UI_STYLE"]
-      ?? ProcessRunner.environmentValue("HARMONY_UI_STYLE")
-      ?? defaultStyle).lowercased() == "harmony" ? "harmony" : "ios"
-    let rawStyleSwitcher = (target.buildSettings["HARMONY_STYLE_SWITCHER"]
-      ?? ProcessRunner.environmentValue("HARMONY_STYLE_SWITCHER")
-      ?? "YES").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    let showStyleSwitcher = !(rawStyleSwitcher == "no" || rawStyleSwitcher == "false" || rawStyleSwitcher == "0")
+    if let rawStyle = (target.buildSettings["HARMONY_UI_STYLE"]
+      ?? ProcessRunner.environmentValue("HARMONY_UI_STYLE"))?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased(),
+      !rawStyle.isEmpty,
+      rawStyle != "ios"
+    {
+      ProcessRunner.writeStderr(
+        "warning: HARMONY_UI_STYLE=\(rawStyle) is deprecated and ignored; the SwiftUI channel now always renders iOS 1:1 UI/UX on HarmonyOS. Use the SwiftArkUI module for native HarmonyOS ArkUI.\n"
+      )
+    }
+    if let rawSwitcher = (target.buildSettings["HARMONY_STYLE_SWITCHER"]
+      ?? ProcessRunner.environmentValue("HARMONY_STYLE_SWITCHER"))?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased(),
+      rawSwitcher == "yes" || rawSwitcher == "true" || rawSwitcher == "1"
+    {
+      ProcessRunner.writeStderr(
+        "warning: HARMONY_STYLE_SWITCHER=\(rawSwitcher) is deprecated and ignored; the SwiftUI channel no longer provides a runtime style switcher. Use the SwiftArkUI module for native HarmonyOS ArkUI.\n"
+      )
+    }
     // A native surface hosts an XComponent whose library registers the surface
     // with the app's engine. Empty keeps a plain, module-less surface.
     let nativeSurfaceLibrary = target.buildSettings["HARMONY_SURFACE_LIBRARY"]
@@ -2097,8 +2110,6 @@ public enum HarmonyBuilder {
     let adapted = rawEts
       .replacingOccurrences(of: "{{NATIVE_LIB_NAME}}", with: nativeLibName)
       .replacingOccurrences(of: "{{NATIVE_SURFACE_LIB_NAME}}", with: nativeSurfaceLibrary)
-      .replacingOccurrences(of: "{{INITIAL_UI_STYLE}}", with: initialUIStyle)
-      .replacingOccurrences(of: "{{SHOW_STYLE_SWITCHER}}", with: showStyleSwitcher ? "true" : "false")
       .replacingOccurrences(of: "{{IS_DESKTOP}}", with: isDesktopApp ? "true" : "false")
     try writeText(adapted, to: etsPagesDir.appendingPathComponent("Index.ets"))
 

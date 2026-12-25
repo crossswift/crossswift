@@ -641,15 +641,27 @@ public enum AndroidBuilder {
       to: resValuesDir.appendingPathComponent("styles.xml")
     )
 
-    let sdkRoot = (target.buildSettings["SDKROOT"] ?? "").lowercased()
-    let defaultStyle = sdkRoot.contains("iphone") ? "ios" : "android"
-    let initialStyleSetting = (target.buildSettings["ANDROID_UI_STYLE"]
-      ?? ProcessRunner.environmentValue("ANDROID_UI_STYLE")
-      ?? defaultStyle).lowercased()
-    let initialKotlinStyle = initialStyleSetting == "ios" ? "AndroidUIStyle.IOS" : "AndroidUIStyle.ANDROID_NATIVE"
-    let showStyleSwitcher = (target.buildSettings["ANDROID_STYLE_SWITCHER"]
-      ?? ProcessRunner.environmentValue("ANDROID_STYLE_SWITCHER")
-      ?? "YES").uppercased() != "NO"
+    if let rawStyle = (target.buildSettings["ANDROID_UI_STYLE"]
+      ?? ProcessRunner.environmentValue("ANDROID_UI_STYLE"))?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased(),
+      !rawStyle.isEmpty,
+      rawStyle != "ios"
+    {
+      ProcessRunner.writeStderr(
+        "warning: ANDROID_UI_STYLE=\(rawStyle) is deprecated and ignored; the SwiftUI channel now always renders iOS 1:1 UI/UX on Android. Use the SwiftCompose module for native Android Material 3 UI.\n"
+      )
+    }
+    if let rawSwitcher = (target.buildSettings["ANDROID_STYLE_SWITCHER"]
+      ?? ProcessRunner.environmentValue("ANDROID_STYLE_SWITCHER"))?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .uppercased(),
+      rawSwitcher == "YES" || rawSwitcher == "TRUE" || rawSwitcher == "1"
+    {
+      ProcessRunner.writeStderr(
+        "warning: ANDROID_STYLE_SWITCHER=\(rawSwitcher) is deprecated and ignored; the SwiftUI channel no longer provides a runtime style switcher. Use the SwiftCompose module for native Android Material 3 UI.\n"
+      )
+    }
 
     try IncrementalFileWriter.writeIfChanged(
       text: """
@@ -678,7 +690,6 @@ public enum AndroidBuilder {
     import androidx.compose.ui.graphics.Color
     import androidx.compose.ui.graphics.luminance
     import androidx.core.view.WindowCompat
-    import dev.crossswiftui.android.AndroidUIStyle
     import dev.crossswiftui.android.SwiftUIComposeHost
     import java.io.File
     import java.util.Locale
@@ -713,27 +724,15 @@ public enum AndroidBuilder {
             Os.setenv("CROSS_SWIFTUI_LANGUAGE", Locale.getDefault().toLanguageTag(), true)
             Os.setenv("TZ", java.util.TimeZone.getDefault().id, true)
 
-            host = SwiftUIComposeHost(
-                nativeCreate(),
-                initialStyle = \(initialKotlinStyle),
-                showStyleSwitcher = \(showStyleSwitcher ? "true" : "false"),
-            )
+            host = SwiftUIComposeHost(nativeCreate())
             setContent {
                 val systemDark = isSystemInDarkTheme()
                 val colors = host.resolveMaterialColorScheme(systemDark)
                 val effectiveDark = host.themeDark ?: systemDark
-                val surfaceBg = when (host.uiStyle) {
-                    AndroidUIStyle.IOS -> if (effectiveDark) Color.Black else Color(0xFFF2F2F7)
-                    AndroidUIStyle.ANDROID_NATIVE -> colors.background
-                }
+                val surfaceBg = if (effectiveDark) Color.Black else Color(0xFFF2F2F7)
                 val effectiveBg = host.rootBackground ?: surfaceBg
                 val useDarkStatusBars = effectiveBg.luminance() < 0.5f
-                val navBarBg = if (host.uiStyle == AndroidUIStyle.ANDROID_NATIVE) {
-                    colors.surfaceContainer
-                } else {
-                    effectiveBg
-                }
-                val useDarkNavBars = navBarBg.luminance() < 0.5f
+                val useDarkNavBars = effectiveBg.luminance() < 0.5f
                 LaunchedEffect(useDarkStatusBars, useDarkNavBars) {
                     val statusStyle = if (useDarkStatusBars) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)

@@ -1282,7 +1282,10 @@ final class CrossXcodeBuildTests: XCTestCase {
 
     let indexEts = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/ets/pages/Index.ets"), encoding: .utf8)
     XCTAssertTrue(indexEts.contains("libsampleapp.so"))
-    XCTAssertTrue(indexEts.contains("uiStyle: string = 'harmony'"))
+    XCTAssertFalse(indexEts.contains("uiStyle"))
+    XCTAssertFalse(indexEts.contains("SHOW_STYLE_SWITCHER"))
+    XCTAssertFalse(indexEts.contains("{{INITIAL_UI_STYLE}}"))
+    XCTAssertFalse(indexEts.contains("{{SHOW_STYLE_SWITCHER}}"))
     XCTAssertTrue(indexEts.contains("nativeApp.setColorScheme"))
     XCTAssertTrue(indexEts.contains("displaySync"))
     XCTAssertTrue(indexEts.contains("applyEnvelope"))

@@ -46,23 +46,14 @@ Two build workflows are supported:
    Swift library against `CROSS_SWIFTUI_ANDROID=1`, `CrossSwiftUI`, and
    `CSwiftUIAndroid`, and hosting it in Jetpack Compose with `SwiftUIComposeHost`.
 
-## Dual-style rendering (`AndroidUIStyle`)
+## Rendering model (`SwiftUI` vs `SwiftCompose`)
 
-`SwiftUIComposeHost` supports two visual and navigation styles from the same
-Swift view tree, selectable at launch via `ANDROID_UI_STYLE=android|ios` (defaulting
-to `ios` when the Xcode project's `SDKROOT` targets iPhoneOS, and `android`
-otherwise) and toggleable live when `ANDROID_STYLE_SWITCHER=YES`:
+Per [`specs/mobile-toolkits.md`](../specs/mobile-toolkits.md), CrossSwift separates mobile rendering into two orthogonal channels:
 
-- **Android Native (`AndroidUIStyle.ANDROID_NATIVE`)**: renders semantic controls
-  with Jetpack Compose Material 3 (`Button`, `Switch`, `Slider`, `OutlinedTextField`,
-  `CircularProgressIndicator` / `LinearProgressIndicator`, `ListItem`, Material
-  menus/dialogs/bottom sheets) and drives `NavigationStack` transitions through
-  Jetpack Navigation Compose `NavHost` with Android system back handling and
-  edge-to-edge system bar insets.
-- **iOS Liquid Glass (`AndroidUIStyle.IOS`)**: renders iOS 27-inspired translucent
-  glass bars, grouped inset lists, switches, segmented/menu pickers, steppers,
-  sheets, alerts, and navigation transitions in Compose while retaining Android
-  touch, IME, and accessibility integration.
+- **`SwiftUI` channel (iOS 1:1 replication)**: `SwiftUIComposeHost` always renders faithful iOS 1:1 UI/UX on Android — translucent Liquid Glass bars, grouped inset lists, capsule switches/sliders/segmented controls/steppers, sheets, action sheets, and alerts — while preserving native Android OS plumbing (edge-to-edge safe areas, system bar luminance sync, IME editing/composition, accessibility, system back gesture, clipboard/URL intents, and vector icon rendering).
+- **`SwiftCompose` channel (native Android Material 3)**: Apps and cross-platform component libraries targeting native Android Material 3 controls, layout, typography, ripples, and motion should use the generated `SwiftCompose` module instead of heuristic morphing on a `SwiftUI` tree.
+
+> **Deprecated settings**: `ANDROID_UI_STYLE` and `ANDROID_STYLE_SWITCHER` are deprecated and ignored (non-iOS / enabled values emit a build warning to stderr). The `SwiftUI` channel always renders iOS 1:1 without a runtime style switcher.
 
 ## Capabilities & host integration
 
@@ -95,7 +86,7 @@ otherwise) and toggleable live when `ANDROID_STYLE_SWITCHER=YES`:
 
 See [`skills/xcodebuild/references/platforms.md`](../skills/xcodebuild/references/platforms.md)
 for all Android build settings (`ANDROID_ABIS`, `ANDROID_API_LEVEL`,
-`SWIFT_ANDROID_SDK`, `ANDROID_UI_STYLE`, `ANDROID_STYLE_SWITCHER`) and
+`SWIFT_ANDROID_SDK`) and
 [DIVERGENCES.md](DIVERGENCES.md) for runtime behavioral limits.
 
 [swift-sdk]: https://www.swift.org/documentation/articles/swift-sdk-for-android-getting-started.html

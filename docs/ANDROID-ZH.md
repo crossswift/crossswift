@@ -31,12 +31,14 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI �
 2. **独立 Gradle 工程集成**：
    使用 `CROSS_SWIFTUI_ANDROID=1`、`CrossSwiftUI` 与 `CSwiftUIAndroid` 编译动态库，并在自定义 Kotlin `Activity` 中通过 `SwiftUIComposeHost` 嵌入 `AndroidHost`。
 
-## 双风格实时渲染（`AndroidUIStyle`）
+## 渲染通道分工（`SwiftUI` 与 `SwiftCompose`）
 
-`SwiftUIComposeHost` 支持基于同一棵 Swift 视图树呈现两种视觉与导航风格，可在启动时通过 `ANDROID_UI_STYLE=android|ios` 指定（当 Xcode 工程 `SDKROOT` 指向 iPhoneOS 时默认为 `ios`，否则默认为 `android`），也可在 `ANDROID_STYLE_SWITCHER=YES` 时在运行时实时切换：
+遵循 [`specs/mobile-toolkits.md`](../specs/mobile-toolkits.md)，CrossSwift 在 Android 上采用正交双通道架构：
 
-- **Android 原生风格（`AndroidUIStyle.ANDROID_NATIVE`）**：将语义控件映射为 Jetpack Compose Material 3 原生组件（`Button`、`Switch`、`Slider`、`OutlinedTextField`、`CircularProgressIndicator` / `LinearProgressIndicator`、`ListItem`、Material 菜单/对话框/底部弹窗），并通过 Jetpack Navigation Compose `NavHost` 驱动 `NavigationStack` 页面转场、系统返回手势与边到边（Edge-to-Edge）系统栏安全区适配。
-- **iOS Liquid Glass 风格（`AndroidUIStyle.IOS`）**：在 Compose 中绘制 iOS 27 风格的半透明玻璃导航栏/标签栏、内嵌分组列表、开关、分段/下拉选择器、步进器、底部卡片与弹窗，同时保留 Android 触控、输入法（IME）与无障碍语义集成。
+- **`SwiftUI` 通道（iOS 1:1 复刻）**：`SwiftUIComposeHost` 始终在 Android 上忠实复刻 iOS 1:1 的视觉、几何与交互体验（包括半透明玻璃导航栏/标签栏、内嵌分组列表、胶囊开关/滑块/分段/步进器、底部卡片、操作表与弹窗），同时完整保留 Android 原生系统底座能力（边到边安全区、系统栏前景亮度同步、输入法 IME 组合输入与选区、无障碍语义、系统返回手势、剪贴板/外部 URL 跳转与矢量图标绘制）。
+- **`SwiftCompose` 通道（地道原生 Android Material 3）**：需要原生 Android Material 3 组件、原生布局、排版、涟漪反馈与动效的应用或跨平台组件库，请直接使用代码生成的 `SwiftCompose` 模块，而不再对 `SwiftUI` 视图树做启发式变形。
+
+> **废弃配置说明**：`ANDROID_UI_STYLE` 与 `ANDROID_STYLE_SWITCHER` 已标记废弃并忽略（设置为非 `ios` 或启用值时会在构建期向 `stderr` 输出废弃警告）。`SwiftUI` 通道不再提供运行时风格切换按钮，固定按 iOS 1:1 渲染。
 
 ## 支持能力与宿主集成
 
@@ -45,6 +47,6 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI �
 - **图形、动画与资源**：支持几何形状、圆角、边框、`graphicsLayer` 旋转/缩放变换、投影阴影、自定义矢量裁剪路径、`.blur`、线性/径向/角度渐变、打包在 `Resources/` 中的位图，以及多层矢量路径（SF Symbols、`.xcassets` 图像集与 PDF/SVG 矢量图）。
 - **异步更新、动画与宿主集成**：`CSwiftUIAndroid` 提供线程安全的 `JavaVM` 桥接（`scheduleAsyncRender` 与 `openURL`），使 `.task`、`Timer`、`AsyncImage` 与 `@Observable` 变更能够自动向 Android 主线程 `Looper` 推送最新快照，并由 `Choreographer` 帧循环驱动 `CrossSwiftUIRuntime` 动画。系统深浅色模式（`isSystemInDarkTheme`）实时同步至 `EnvironmentValues.colorScheme`，`OpenURLAction` 拉起系统 `ACTION_VIEW` Intent，`AndroidHost` 在 `Activity.onDestroy`（`AutoCloseable`）时释放底层 Swift `Renderer`。`@State` 状态在当前挂载宿主实例生命周期内跨 Compose 重组保持。
 
-完整的 Android 构建设置（`ANDROID_ABIS`、`ANDROID_API_LEVEL`、`SWIFT_ANDROID_SDK`、`ANDROID_UI_STYLE`、`ANDROID_STYLE_SWITCHER`）请参见 [`skills/xcodebuild/references/platforms.md`](../skills/xcodebuild/references/platforms.md)，运行时行为边界请参见 [DIVERGENCES-ZH.md](DIVERGENCES-ZH.md)。
+完整的 Android 构建设置（`ANDROID_ABIS`、`ANDROID_API_LEVEL`、`SWIFT_ANDROID_SDK`）请参见 [`skills/xcodebuild/references/platforms.md`](../skills/xcodebuild/references/platforms.md)，运行时行为边界请参见 [DIVERGENCES-ZH.md](DIVERGENCES-ZH.md)。
 
 [swift-sdk]: https://www.swift.org/documentation/articles/swift-sdk-for-android-getting-started.html

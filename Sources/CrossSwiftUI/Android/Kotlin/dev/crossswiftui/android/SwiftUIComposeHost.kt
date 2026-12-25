@@ -41,10 +41,6 @@ import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ColorScheme
-import androidx.compose.material3.ListItem
-import androidx.compose.material3.ListItemDefaults
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -128,12 +124,10 @@ internal val LocalCrossSwiftDark = staticCompositionLocalOf { false }
 /// Node path prefix for images whose bytes live in SwiftUI's ImageFrameStore.
 private const val MEM_IMAGE_PREFIX = "mem://"
 
-/** Presents one Swift renderer inside a bounded Compose layout with dual Android/iOS styling. */
+/** Presents one Swift renderer inside a bounded Compose layout with faithful iOS 1:1 UI/UX. */
 @Keep
 class SwiftUIComposeHost(
     private var handle: Long,
-    initialStyle: AndroidUIStyle = AndroidUIStyle.ANDROID_NATIVE,
-    private val showStyleSwitcher: Boolean = false,
     private val onOpenURL: ((String) -> Unit)? = null,
 ) : AutoCloseable {
     private var controls by mutableStateOf(emptyList<Control>())
@@ -143,8 +137,6 @@ class SwiftUIComposeHost(
     private var rootOrder: List<String> = emptyList()
     private var sessionGeneration: Long = -1L
     private var isRequestingFullSync: Boolean = false
-    var uiStyle by mutableStateOf(initialStyle)
-        private set
     var rootBackground by mutableStateOf<Color?>(null)
         private set
     var themeAccent by mutableStateOf<Color?>(null)
@@ -181,16 +173,6 @@ class SwiftUIComposeHost(
     init {
         requireMainThread()
         require(handle != 0L) { "Missing Swift renderer" }
-    }
-
-    fun setUIStyle(style: AndroidUIStyle) {
-        requireMainThread()
-        uiStyle = style
-    }
-
-    fun toggleUIStyle() {
-        requireMainThread()
-        uiStyle = if (uiStyle == AndroidUIStyle.IOS) AndroidUIStyle.ANDROID_NATIVE else AndroidUIStyle.IOS
     }
 
     /** Called from Swift (potentially off the UI thread) when async state/task/observable writes occur. */
@@ -687,7 +669,6 @@ class SwiftUIComposeHost(
             if (control.accessibilityHidden) hideFromAccessibility()
         }
         val style = control.font.style()
-        val currentUIStyle = uiStyle
         val resolvedDark = control.dark ?: LocalCrossSwiftDark.current
 
         CompositionLocalProvider(
@@ -716,14 +697,7 @@ class SwiftUIComposeHost(
                 }
                 var scrollMod = baseModifier.fillMaxSize()
                 if (bleed.isNonZero && control.background != null && control.background.alpha > 0f) {
-                    val mappedBg = if (currentUIStyle == AndroidUIStyle.ANDROID_NATIVE &&
-                        (control.background == Color(0xFFF2F2F7) || (resolvedDark && control.background == Color.Black))
-                    ) {
-                        MaterialTheme.colorScheme.background
-                    } else {
-                        control.background
-                    }
-                    scrollMod = scrollMod.background(mappedBg)
+                    scrollMod = scrollMod.background(control.background)
                 }
                 scrollMod = scrollMod.clipToBounds()
                 // A disabled scroll container (e.g. a hidden hit-testing overlay)
@@ -784,33 +758,10 @@ class SwiftUIComposeHost(
             }
 
             "shape" -> {
-                var fill = control.background ?: control.color.takeIf { it != Color.Unspecified }
+                val fill = control.background ?: control.color.takeIf { it != Color.Unspecified }
                 val stroke = control.borderColor
                 val borderW = control.borderWidth
                 val radiusDp = control.cornerRadius
-
-                // In Android Native (Material 3) mode, map iOS grouped canvas & 26pt grouped cards to native M3 OutlinedCard / theme background.
-                if (currentUIStyle == AndroidUIStyle.ANDROID_NATIVE && fill != null) {
-                    val darkMode = control.dark ?: LocalCrossSwiftDark.current
-                    val isIosLightCanvas = fill == Color(0xFFF2F2F7)
-                    val isIosDarkListCanvas = darkMode &&
-                        fill == Color.Black &&
-                        radiusDp == 0.0 &&
-                        control.width >= 300.0 &&
-                        control.height >= 200.0
-                    val isIosGroupedCard = (
-                        fill == Color.White ||
-                            fill == Color(0xFF1C1C1E) ||
-                            fill == Color(0xFF1C1C1F)
-                        ) && radiusDp >= 22.0
-                    if (isIosGroupedCard) {
-                        RenderMaterial3SectionCard(modifier = baseModifier)
-                        return@CompositionLocalProvider
-                    }
-                    if (isIosLightCanvas || isIosDarkListCanvas) {
-                        fill = MaterialTheme.colorScheme.background
-                    }
-                }
 
                 val strokePx = with(metrics.density) { borderW.dp.toPx() }
                 val radiusPx = with(metrics.density) { radiusDp.dp.toPx() }
@@ -826,12 +777,11 @@ class SwiftUIComposeHost(
             }
 
             "divider" -> {
-                RenderDualStyleDivider(uiStyle = currentUIStyle, modifier = baseModifier)
+                RenderIosDivider(modifier = baseModifier)
             }
 
             "checkbox" -> {
-                RenderDualStyleCheckbox(
-                    uiStyle = currentUIStyle,
+                RenderIosCheckbox(
                     checked = control.boolValue,
                     enabled = control.enabled,
                     tint = control.tint,
@@ -843,8 +793,7 @@ class SwiftUIComposeHost(
             }
 
             "menu" -> {
-                RenderDualStyleMenu(
-                    uiStyle = currentUIStyle,
+                RenderIosMenu(
                     title = control.title ?: "",
                     items = control.items,
                     selectedIndex = control.intValue,
@@ -861,11 +810,7 @@ class SwiftUIComposeHost(
                 val pageKey = control.subtitle ?: "0"
                 val depth = control.intValue
                 val darkNav = control.dark ?: LocalCrossSwiftDark.current
-                val pageBg = if (currentUIStyle == AndroidUIStyle.IOS) {
-                    if (darkNav) Color.Black else Color(0xFFF2F2F7)
-                } else {
-                    MaterialTheme.colorScheme.background
-                }
+                val pageBg = if (darkNav) Color.Black else Color(0xFFF2F2F7)
                 val navController = rememberNavController()
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val pageCache = remember { mutableStateMapOf<String, List<Control>>() }
@@ -974,14 +919,6 @@ class SwiftUIComposeHost(
                 val hitNode = control.children.lastOrNull {
                     it.kind == "hitArea" && it.width >= control.width * 0.7
                 }
-                val bgShape = control.children.firstOrNull {
-                    it.kind == "shape" &&
-                        it.background != null &&
-                        it.borderWidth == 0.0 &&
-                        it.width >= control.width * 0.85 &&
-                        it.height >= control.height * 0.75
-                }
-                val contentChildren = control.children.filter { it !== hitNode && it !== bgShape }
                 val clickModifier = if (hitNode != null && hitNode.enabled) {
                     baseModifier
                         .fillMaxSize()
@@ -991,205 +928,19 @@ class SwiftUIComposeHost(
                 } else {
                     baseModifier.fillMaxSize()
                 }
-
-                if (currentUIStyle == AndroidUIStyle.ANDROID_NATIVE) {
-                    val rawBg = bgShape?.background
-                    val isDefaultIosRowBg = rawBg == null ||
-                        rawBg == Color.White ||
-                        rawBg == Color(0xFF1C1C1E) ||
-                        rawBg == Color(0xFF1C1C1F) ||
-                        rawBg == MaterialTheme.colorScheme.surfaceContainerLow
-                    val rowContainerColor = if (isDefaultIosRowBg) Color.Transparent else rawBg!!
-
-                    val hasDisqualifyingKind = contentChildren.any {
-                        it.kind == "scroll" || it.kind == "segmented" || it.kind == "slider" ||
-                            it.kind == "textField" || it.kind == "searchField" ||
-                            it.kind == "progressLinear" || it.kind == "navStack" ||
-                            ((it.kind == "datePicker" || it.kind == "timePicker") && it.styleName == "graphical") ||
-                            it.kind == "disclosureHeader" || it.kind == "hitArea" ||
-                            it.kind == "button" || it.kind == "semanticButton"
-                    }
-                    val interactiveControls = contentChildren.filter {
-                        it.kind == "switch" || it.kind == "checkbox" ||
-                            it.kind == "stepper" || it.kind == "menu" ||
-                            ((it.kind == "datePicker" || it.kind == "timePicker") && it.styleName != "graphical")
-                    }
-                    val textNodes = contentChildren.filter { it.kind == "text" }
-
-                    val headlineNode = if (!hasDisqualifyingKind && interactiveControls.size <= 1 && textNodes.size in 1..3) {
-                        textNodes
-                            .filter { it.x <= control.width * 0.55 }
-                            .minWithOrNull(compareBy<Control> { it.y }.thenBy { it.x })
-                    } else null
-
-                    val supportingNode = if (headlineNode != null) {
-                        textNodes
-                            .filter {
-                                it !== headlineNode &&
-                                    kotlin.math.abs(it.x - headlineNode.x) <= 14.0 &&
-                                    it.y > headlineNode.y + 4.0
-                            }
-                            .minByOrNull { it.y }
-                    } else null
-
-                    val remainingTexts = if (headlineNode != null) {
-                        textNodes.filter { it !== headlineNode && it !== supportingNode }
-                    } else emptyList()
-
-                    val trailingTextOk = remainingTexts.all {
-                        it.x > (headlineNode?.x ?: 0.0) + 20.0
-                    }
-
-                    val leadingNodes = if (headlineNode != null && trailingTextOk) {
-                        contentChildren.filter {
-                            it !== headlineNode && it !== supportingNode &&
-                                it !in interactiveControls && it !in remainingTexts &&
-                                (it.x + it.width) <= headlineNode.x + 4.0
-                        }
-                    } else emptyList()
-
-                    val trailingNodes = if (headlineNode != null && trailingTextOk) {
-                        contentChildren.filter {
-                            it !== headlineNode && it !== supportingNode &&
-                                it !in leadingNodes &&
-                                (
-                                    it in interactiveControls ||
-                                        it in remainingTexts ||
-                                        (it.x >= control.width * 0.5 && it.x >= headlineNode.x + 16.0)
-                                    )
-                        }
-                    } else emptyList()
-
-                    val accountedCount = (if (headlineNode != null) 1 else 0) +
-                        (if (supportingNode != null) 1 else 0) +
-                        leadingNodes.size +
-                        trailingNodes.size
-                    val minListHeight = if (supportingNode != null) 56.0 else 38.0
-                    val canUseMaterialListItem = headlineNode != null &&
-                        trailingTextOk &&
-                        accountedCount == contentChildren.size &&
-                        control.height >= minListHeight
-
-                    if (canUseMaterialListItem) {
-                        val headline = headlineNode!!
-                        val headlineColor = headline.color.takeIf { it != Color.Unspecified }
-                            ?: MaterialTheme.colorScheme.onSurface
-                        val headlineStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontSize = headline.font.size.sp,
-                            fontWeight = headline.font.style().fontWeight,
-                        )
-                        ListItem(
-                            headlineContent = {
-                                Text(
-                                    text = headline.text,
-                                    color = headlineColor,
-                                    style = headlineStyle,
-                                    maxLines = headline.lineLimit ?: 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            },
-                            supportingContent = supportingNode?.let { sup ->
-                                {
-                                    val supColor = sup.color.takeIf { it != Color.Unspecified }
-                                        ?: MaterialTheme.colorScheme.onSurfaceVariant
-                                    Text(
-                                        text = sup.text,
-                                        color = supColor,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = sup.font.size.sp,
-                                            fontWeight = sup.font.style().fontWeight,
-                                        ),
-                                        maxLines = sup.lineLimit ?: 2,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
-                            },
-                            leadingContent = if (leadingNodes.isNotEmpty()) {
-                                {
-                                    val minX = leadingNodes.minOf { it.x }
-                                    val minY = leadingNodes.minOf { it.y }
-                                    val maxX = leadingNodes.maxOf { it.x + it.width }
-                                    val maxY = leadingNodes.maxOf { it.y + it.height }
-                                    val shifted = leadingNodes.map { it.copy(x = it.x - minX, y = it.y - minY) }
-                                    RenderNodeList(
-                                        nodes = shifted,
-                                        metrics = metrics,
-                                        modifier = Modifier
-                                            .width((maxX - minX).coerceAtLeast(1.0).dp)
-                                            .height((maxY - minY).coerceAtLeast(1.0).dp),
-                                    )
-                                }
-                            } else null,
-                            trailingContent = if (trailingNodes.isNotEmpty()) {
-                                {
-                                    if (trailingNodes.size == 1 && trailingNodes.first().kind == "text") {
-                                        val trailingText = trailingNodes.first()
-                                        val trailingColor = trailingText.color.takeIf { it != Color.Unspecified }
-                                            ?: MaterialTheme.colorScheme.onSurfaceVariant
-                                        Text(
-                                            text = trailingText.text,
-                                            color = trailingColor,
-                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                fontSize = trailingText.font.size.sp,
-                                                fontWeight = trailingText.font.style().fontWeight,
-                                            ),
-                                            maxLines = trailingText.lineLimit ?: 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    } else {
-                                        val minX = trailingNodes.minOf { it.x }
-                                        val minY = trailingNodes.minOf { it.y }
-                                        val maxX = trailingNodes.maxOf { it.x + it.width }
-                                        val maxY = trailingNodes.maxOf { it.y + it.height }
-                                        val shifted = trailingNodes.map { it.copy(x = it.x - minX, y = it.y - minY) }
-                                        RenderNodeList(
-                                            nodes = shifted,
-                                            metrics = metrics,
-                                            modifier = Modifier
-                                                .width((maxX - minX).coerceAtLeast(1.0).dp)
-                                                .height((maxY - minY).coerceAtLeast(1.0).dp),
-                                        )
-                                    }
-                                }
-                            } else null,
-                            modifier = clickModifier,
-                            colors = ListItemDefaults.colors(
-                                containerColor = rowContainerColor,
-                                headlineColor = MaterialTheme.colorScheme.onSurface,
-                                supportingColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                leadingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                trailingIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                        )
-                    } else {
-                        Surface(
-                            modifier = clickModifier,
-                            color = rowContainerColor,
-                            contentColor = MaterialTheme.colorScheme.onSurface,
-                        ) {
-                            RenderNodeList(
-                                nodes = contentChildren,
-                                metrics = metrics,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        }
-                    }
-                } else {
-                    Box(modifier = clickModifier) {
-                        RenderNodeList(
-                            nodes = if (hitNode != null) control.children.filter { it !== hitNode } else control.children,
-                            metrics = metrics,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
+                Box(modifier = clickModifier) {
+                    RenderNodeList(
+                        nodes = if (hitNode != null) control.children.filter { it !== hitNode } else control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
                 }
             }
 
             "sheet" -> {
                 val sheetW = control.contentWidth.coerceAtLeast(280.0).dp
                 val sheetH = control.contentHeight.coerceAtLeast(220.0).dp
-                RenderDualStyleSheet(
-                    uiStyle = currentUIStyle,
+                RenderIosSheet(
                     onDismiss = {
                         if (handle != 0L) update(nativeDismissPresentation(handle))
                     },
@@ -1412,8 +1163,7 @@ class SwiftUIComposeHost(
             }
 
             "switch" -> {
-                RenderDualStyleSwitch(
-                    uiStyle = currentUIStyle,
+                RenderIosSwitch(
                     checked = control.boolValue,
                     enabled = control.enabled,
                     tint = control.tint,
@@ -1425,8 +1175,7 @@ class SwiftUIComposeHost(
             }
 
             "slider" -> {
-                RenderDualStyleSlider(
-                    uiStyle = currentUIStyle,
+                RenderIosSlider(
                     dark = control.dark ?: LocalCrossSwiftDark.current,
                     value = control.doubleValue,
                     minValue = control.minValue,
@@ -1442,12 +1191,10 @@ class SwiftUIComposeHost(
             }
 
             "segmented" -> {
-                RenderDualStyleSegmentedControl(
-                    uiStyle = currentUIStyle,
+                RenderIosSegmentedControl(
                     items = control.items,
                     selectedIndex = control.intValue,
                     enabled = control.enabled,
-                    tint = control.tint,
                     modifier = baseModifier,
                     onSelect = { idx ->
                         if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
@@ -1456,10 +1203,8 @@ class SwiftUIComposeHost(
             }
 
             "stepper" -> {
-                RenderDualStyleStepper(
-                    uiStyle = currentUIStyle,
+                RenderIosStepper(
                     enabled = control.enabled,
-                    tint = control.tint,
                     modifier = baseModifier,
                     onStep = { delta ->
                         if (handle != 0L) update(nativeStepInput(handle, control.id, delta))
@@ -1468,8 +1213,7 @@ class SwiftUIComposeHost(
             }
 
             "searchField" -> {
-                RenderDualStyleSearchBar(
-                    uiStyle = currentUIStyle,
+                RenderIosSearchBar(
                     dark = control.dark ?: LocalCrossSwiftDark.current,
                     text = control.text,
                     placeholder = control.placeholder ?: control.title,
@@ -1487,8 +1231,7 @@ class SwiftUIComposeHost(
             "datePicker", "timePicker" -> {
                 val components = control.subtitle ?: if (control.kind == "timePicker") "hourAndMinute" else "dateAndTime"
                 val hasBounds = control.maxValue > control.minValue && control.maxValue > 1000.0
-                RenderDualStyleDatePicker(
-                    uiStyle = currentUIStyle,
+                RenderIosDatePicker(
                     title = control.title ?: "",
                     epochSeconds = control.doubleValue,
                     minEpochSeconds = if (hasBounds && control.minValue > 0.0) control.minValue else null,
@@ -1505,8 +1248,7 @@ class SwiftUIComposeHost(
             }
 
             "confirmationDialog" -> {
-                RenderDualStyleConfirmationDialog(
-                    uiStyle = currentUIStyle,
+                RenderIosConfirmationDialog(
                     title = control.title ?: "",
                     message = control.subtitle ?: "",
                     actions = control.alertActions,
@@ -1529,8 +1271,7 @@ class SwiftUIComposeHost(
             "popover" -> {
                 val popW = control.contentWidth.coerceAtLeast(control.width).coerceAtLeast(120.0).dp
                 val popH = control.contentHeight.coerceAtLeast(control.height).coerceAtLeast(48.0).dp
-                RenderDualStylePopover(
-                    uiStyle = currentUIStyle,
+                RenderIosPopover(
                     contentWidth = popW,
                     contentHeight = popH,
                     onDismiss = {
@@ -1546,15 +1287,7 @@ class SwiftUIComposeHost(
             }
 
             "disclosureHeader" -> {
-                val labelNodes = control.children
-                val shiftedLabels = if (currentUIStyle == AndroidUIStyle.ANDROID_NATIVE && labelNodes.isNotEmpty()) {
-                    val shiftX = labelNodes.minOf { it.x }.coerceAtLeast(0.0)
-                    labelNodes.map { it.copy(x = (it.x - shiftX).coerceAtLeast(0.0)) }
-                } else {
-                    labelNodes
-                }
-                RenderDualStyleDisclosureHeader(
-                    uiStyle = currentUIStyle,
+                RenderIosDisclosureHeader(
                     expanded = control.boolValue,
                     enabled = control.enabled,
                     modifier = baseModifier,
@@ -1563,7 +1296,7 @@ class SwiftUIComposeHost(
                     },
                 ) {
                     RenderNodeList(
-                        nodes = shiftedLabels,
+                        nodes = control.children,
                         metrics = metrics,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -1571,8 +1304,7 @@ class SwiftUIComposeHost(
             }
 
             "progressLinear" -> {
-                RenderDualStyleLinearProgress(
-                    uiStyle = currentUIStyle,
+                RenderIosLinearProgress(
                     progress = control.doubleValue,
                     tint = control.tint,
                     modifier = baseModifier,
@@ -1580,8 +1312,7 @@ class SwiftUIComposeHost(
             }
 
             "progressCircular" -> {
-                RenderDualStyleCircularProgress(
-                    uiStyle = currentUIStyle,
+                RenderIosCircularProgress(
                     tint = control.tint,
                     modifier = baseModifier,
                 )
@@ -1593,38 +1324,6 @@ class SwiftUIComposeHost(
                 val hoistedActions = control.children
                 val actionsSlot: (@Composable () -> Unit)? = if (hoistedActions.isNotEmpty() && actionsW > 0.0 && actionsH > 0.0) {
                     {
-                        val m3PillBg = MaterialTheme.colorScheme.secondaryContainer
-                        val m3PillBorder = MaterialTheme.colorScheme.outlineVariant
-                        val m3PillFg = MaterialTheme.colorScheme.onSecondaryContainer
-                        val styledActions = if (currentUIStyle == AndroidUIStyle.ANDROID_NATIVE) {
-                            hoistedActions.map { child ->
-                                when (child.kind) {
-                                    "shape" -> {
-                                        if (child.height >= 26.0 && child.cornerRadius in 4.0..10.0) {
-                                            val hasVisibleBg = child.background != null && child.background.alpha > 0.01f
-                                            val hasVisibleBorder = child.borderColor != null && child.borderColor.alpha > 0.01f && child.borderWidth > 0.0
-                                            child.copy(
-                                                background = if (hasVisibleBg) m3PillBg else child.background,
-                                                borderColor = if (hasVisibleBorder) m3PillBorder else child.borderColor,
-                                                cornerRadius = child.height / 2.0,
-                                            )
-                                        } else child
-                                    }
-                                    "text" -> child.copy(color = m3PillFg)
-                                    "vector" -> child.copy(
-                                        vectorLayers = child.vectorLayers?.map { layer ->
-                                            layer.copy(
-                                                fill = if (layer.fill != null) m3PillFg else null,
-                                                stroke = if (layer.stroke != null) m3PillFg else null,
-                                            )
-                                        },
-                                    )
-                                    else -> child
-                                }
-                            }
-                        } else {
-                            hoistedActions
-                        }
                         Box(
                             modifier = Modifier
                                 .padding(end = 8.dp)
@@ -1632,7 +1331,7 @@ class SwiftUIComposeHost(
                                 .height(actionsH.dp),
                         ) {
                             RenderNodeList(
-                                nodes = styledActions,
+                                nodes = hoistedActions,
                                 metrics = metrics,
                                 modifier = Modifier.fillMaxSize(),
                             )
@@ -1640,10 +1339,8 @@ class SwiftUIComposeHost(
                     }
                 } else null
 
-                RenderDualStyleNavigationBar(
-                    uiStyle = currentUIStyle,
+                RenderIosNavigationBar(
                     title = control.title ?: "",
-                    backTitle = control.subtitle ?: "Back",
                     canGoBack = control.canGoBack,
                     topSystemBarInset = bleed.top.dp,
                     startSystemBarInset = bleed.left.dp,
@@ -1652,14 +1349,12 @@ class SwiftUIComposeHost(
                     onBack = {
                         if (handle != 0L) update(nativeBack(handle, control.id))
                     },
-                    onToggleStyle = if (showStyleSwitcher) { { toggleUIStyle() } } else null,
                     actionsContent = actionsSlot,
                 )
             }
 
             "tabBar" -> {
-                RenderDualStyleTabBar(
-                    uiStyle = currentUIStyle,
+                RenderIosTabBar(
                     items = control.items,
                     itemIcons = control.itemIcons,
                     itemIconVectors = control.itemIconVectors,
@@ -1676,8 +1371,7 @@ class SwiftUIComposeHost(
             }
 
             "alert" -> {
-                RenderDualStyleAlert(
-                    uiStyle = currentUIStyle,
+                RenderIosAlert(
                     title = control.title ?: "",
                     message = control.subtitle ?: "",
                     actions = control.alertActions,
@@ -1691,8 +1385,7 @@ class SwiftUIComposeHost(
             }
 
             "textField" -> {
-                RenderDualStyleTextField(
-                    uiStyle = currentUIStyle,
+                RenderIosTextField(
                     dark = resolvedDark,
                     text = control.text,
                     placeholder = control.placeholder,
@@ -1713,14 +1406,12 @@ class SwiftUIComposeHost(
             }
 
             "semanticButton", "button" -> {
-                RenderDualStyleButton(
-                    uiStyle = currentUIStyle,
+                RenderIosButton(
                     title = control.title ?: control.text,
                     styleName = control.styleName ?: "borderedProminent",
                     role = control.subtitle ?: "",
                     tint = control.tint,
                     textColorOverride = control.color,
-                    textStyle = style,
                     enabled = control.enabled,
                     modifier = baseModifier,
                     onClick = {
@@ -1871,12 +1562,6 @@ class SwiftUIComposeHost(
         val trimmed = snapshot.trimStart()
         if (trimmed.startsWith("{")) {
             val env = JSONObject(trimmed)
-            if (env.has("uiStyle") && !env.isNull("uiStyle")) {
-                when (env.getString("uiStyle").lowercase()) {
-                    "ios" -> uiStyle = AndroidUIStyle.IOS
-                    "android", "material", "material3", "native" -> uiStyle = AndroidUIStyle.ANDROID_NATIVE
-                }
-            }
             val hasAnimations = env.optBoolean("hasActiveAnimations", false)
             val incomingGeneration = if (env.has("sessionGeneration") && !env.isNull("sessionGeneration")) {
                 env.optLong("sessionGeneration", -1L)

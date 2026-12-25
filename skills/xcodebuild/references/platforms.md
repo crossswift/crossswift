@@ -43,7 +43,8 @@ When both a build setting and an environment variable exist, the build setting t
   - `HARMONY_SDK_VERSION` (build setting or env): Target/compile SDK version in `build-profile.json5` (default: `6.0.2(22)`).
   - `HARMONY_COMPATIBLE_SDK_VERSION` (build setting or env): Compatible SDK version (default: `6.0.2(22)`).
   - `HARMONY_ABIS` (build setting or env): Comma- or space-separated ABIs for `externalNativeOptions` (default: `arm64-v8a`).
-  - `HARMONY_UI_STYLE` (build setting or env): Initial UI style — `harmony` or `ios` (default: `harmony`, or `ios` when `SDKROOT` contains `iphone`).
+  - `HARMONY_UI_STYLE` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to a non-`ios` value. The `SwiftUI` channel now always renders faithful iOS 1:1 UI/UX on HarmonyOS; use the generated `SwiftArkUI` module for native HarmonyOS ArkUI.
+  - `HARMONY_STYLE_SWITCHER` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to `YES`/`true`/`1`. The `SwiftUI` channel no longer displays a runtime style switcher.
 - **Staged layout** (`<BUILT_PRODUCTS_DIR>/<ProductName>/`):
   - `runtime/` (`NativeAPI.o`, `CrossSwiftUIRuntime.o`, `CrossSwiftUI.o`, `SwiftUI.o`, adapted SwiftPM package `.o` files, `<ExecutableName>.o`, static musl archives)
   - Stage-model HarmonyOS project (`AppScope/`, `entry/src/main/cpp/`, `entry/src/main/ets/` using `Sources/CrossSwiftUI/Harmony/ArkTS/CrossSwiftUIHost.ets`, `entry/src/main/resources/rawfile/Resources/` extracted at startup)
@@ -61,8 +62,8 @@ When both a build setting and an environment variable exist, the build setting t
   - `SWIFT_ANDROID_TOOLCHAIN` (env): `swiftly` toolchain version (default: `6.4.2`).
   - `ANDROID_HOME` / `ANDROID_SDK_ROOT` (env): Android SDK root (fallback: `~/Library/Android/sdk`, `~/Android/Sdk`).
   - `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` (env): Android NDK root (fallback: newest NDK under `<ANDROID_HOME>/ndk` or `<crossswift>/.build/android-tools`).
-  - `ANDROID_UI_STYLE` (build setting or env): Initial UI style — `ios` or `android` (defaults to `ios` if `SDKROOT` contains `iphone`, else `android`).
-  - `ANDROID_STYLE_SWITCHER` (build setting or env): `YES` (default) or `NO` to show/hide the runtime style switcher.
+  - `ANDROID_UI_STYLE` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to a non-`ios` value. The `SwiftUI` channel now always renders faithful iOS 1:1 UI/UX on Android; use the generated `SwiftCompose` module for native Android Material 3 UI.
+  - `ANDROID_STYLE_SWITCHER` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to `YES`/`true`/`1`. The `SwiftUI` channel no longer displays a runtime style switcher.
 - **Staged layout** (`<BUILT_PRODUCTS_DIR>/<ProductName>/`):
   - Gradle project (`app/`, `gradlew`, `app/src/main/jniLibs/<abi>/lib<ExecutableName>.so`, `libc++_shared.so`, `app/src/main/assets/Resources/`, Jetpack Compose `MainActivity.kt`)
   - `<ProductName>.apk`
