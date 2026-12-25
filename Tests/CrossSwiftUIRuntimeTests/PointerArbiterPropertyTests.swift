@@ -80,9 +80,9 @@ private struct LayeredPointerSceneProbe: View {
   }
 }
 
-private final class DynamicTargetModel: ObservableObject {
-  @Published var showTarget = true
-  @Published var offsetY: Double = 0
+private final class DynamicTargetModel: CrossSwiftUIRuntime.ObservableObject {
+  @CrossSwiftUIRuntime.Published var showTarget = true
+  @CrossSwiftUIRuntime.Published var offsetY: Double = 0
 }
 
 private struct MidGestureDynamicProbe: View {

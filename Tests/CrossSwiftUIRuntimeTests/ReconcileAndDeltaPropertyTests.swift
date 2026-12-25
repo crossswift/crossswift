@@ -11,8 +11,8 @@ private struct ReconcileItem {
   let isButton: Bool
 }
 
-private final class ReconcileListModel: ObservableObject {
-  @Published var items: [ReconcileItem] = []
+private final class ReconcileListModel: CrossSwiftUIRuntime.ObservableObject {
+  @CrossSwiftUIRuntime.Published var items: [ReconcileItem] = []
 }
 
 private struct ReconcileListProbe: View {
@@ -34,9 +34,9 @@ private struct ReconcileListProbe: View {
   }
 }
 
-private final class X1ZIndexModel: ObservableObject {
-  @Published var swapOrder = false
-  @Published var showSecond = true
+private final class X1ZIndexModel: CrossSwiftUIRuntime.ObservableObject {
+  @CrossSwiftUIRuntime.Published var swapOrder = false
+  @CrossSwiftUIRuntime.Published var showSecond = true
 }
 
 private struct X1SiblingZIndexStacksProbe: View {
@@ -59,8 +59,8 @@ private struct X1SiblingZIndexStacksProbe: View {
   }
 }
 
-private final class X1LargeFlattenModel: ObservableObject {
-  @Published var count: Int = 72
+private final class X1LargeFlattenModel: CrossSwiftUIRuntime.ObservableObject {
+  @CrossSwiftUIRuntime.Published var count: Int = 72
 }
 
 private struct X1LargeFlattenProbe: View {
@@ -81,9 +81,9 @@ private struct X1LargeFlattenProbe: View {
   }
 }
 
-private final class X2OverlayKindModel: ObservableObject {
-  @Published var presented = true
-  @Published var useContainerRoot = false
+private final class X2OverlayKindModel: CrossSwiftUIRuntime.ObservableObject {
+  @CrossSwiftUIRuntime.Published var presented = true
+  @CrossSwiftUIRuntime.Published var useContainerRoot = false
 }
 
 private struct X2OverlayRootKindChangeProbe: View {

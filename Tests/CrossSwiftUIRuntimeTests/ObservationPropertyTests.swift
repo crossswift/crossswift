@@ -11,8 +11,8 @@ private final class IsolatedObsModel {
   var value: Int = 0
 }
 
-private final class IsolatedPubModel: ObservableObject, @unchecked Sendable {
-  @Published var count: Int = 0
+private final class IsolatedPubModel: CrossSwiftUIRuntime.ObservableObject, @unchecked Sendable {
+  @CrossSwiftUIRuntime.Published var count: Int = 0
   var manualValue: Int = 0
 }
 
@@ -65,8 +65,8 @@ private struct X10SafeAreaEquatableLeaf: View, Equatable {
   }
 }
 
-private final class X10SafeAreaHostModel: ObservableObject {
-  @Published var insets = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
+private final class X10SafeAreaHostModel: CrossSwiftUIRuntime.ObservableObject {
+  @CrossSwiftUIRuntime.Published var insets = EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)
 }
 
 private struct X10SafeAreaHostProbe: View {
