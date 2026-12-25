@@ -51,7 +51,7 @@ let buildForWeb = !buildForAndroid && !buildForHarmony && ProcessInfo.processInf
 let buildWebWindows = buildForWeb && ProcessInfo.processInfo.environment["NATIVEAPI_WASI_WEB"] == "1"
 let buildForDesktop = !buildForWeb && !buildForAndroid && !buildForHarmony
 let foundationMode = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_FOUNDATION"]?.lowercased() ?? "full"
-let useZeroFoundation = buildForWeb && foundationMode == "none"
+let useZeroFoundation = foundationMode == "none" && (buildForWeb || buildForDesktop)
 let useFoundationEssentials = useZeroFoundation || foundationMode == "essentials"
 let essentialsSwiftSettings: [SwiftSetting] = (useFoundationEssentials ? [.define("CROSS_SWIFTUI_ESSENTIALS")] : [])
   + (useZeroFoundation ? [.define("CROSS_SWIFTUI_ZERO_FOUNDATION")] : [])

@@ -1248,10 +1248,13 @@ public final class SwiftPMBackend {
             if platform == .wasm && foundationMode != .full {
               rewritten = Self.rewriteFoundationImport(content, mode: foundationMode)
             } else {
-              rewritten = Self.preprocessSwiftSourceForCrossPlatform(
+              let desktop = Self.preprocessSwiftSourceForCrossPlatform(
                 content,
                 useFoundationEssentials: foundationMode != .full
               )
+              rewritten = foundationMode == .none
+                ? Self.rewriteFoundationImport(desktop, mode: .none)
+                : desktop
             }
             if rewritten != content {
               if (try? fm.destinationOfSymbolicLink(atPath: destURL.path)) != nil {
@@ -1862,7 +1865,7 @@ public final class SwiftPMBackend {
       ?? project.mainTarget.buildSettings["CROSS_SWIFTUI_FOUNDATION"]
     if let envVal, !envVal.isEmpty {
       switch envVal.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-      case "none", "zero": return platform == .wasm ? .none : .essentials
+      case "none", "zero": return .none
       case "essentials": return .essentials
       case "full": return .full
       default: break
@@ -1936,7 +1939,7 @@ public final class SwiftPMBackend {
       return .full
     }
 
-    if platform == .wasm {
+    if platform == .wasm || platform == .windows {
       let requiresEssentialsTokens = [
         "JSONDecoder", "JSONEncoder", "PropertyListDecoder", "PropertyListEncoder",
         "URLComponents", "URLQueryItem", "Predicate<", "#Predicate",
@@ -2548,6 +2551,9 @@ public final class SwiftPMBackend {
           }
           if configuration == .release {
             flags += ["-Xlinker", "/OPT:REF", "-Xlinker", "/OPT:ICF", "-Xlinker", "/DEBUG:NONE"]
+          } else {
+            // Keep CodeView PDB debugging but drop unreferenced code (and the DLLs only it imports).
+            flags += ["-Xlinker", "/OPT:REF"]
           }
           if let compiledResourceURL {
             flags += ["-Xlinker", compiledResourceURL.path]

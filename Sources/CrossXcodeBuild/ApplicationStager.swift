@@ -335,6 +335,21 @@ public final class ApplicationStager {
         queue.append(sourceURL)
       }
     }
+
+    // Drop Swift runtime DLLs left over from earlier builds that the executable no longer imports.
+    let toolchainDirs = Array(
+      windowsRuntimeSearchDirectories(
+        executableDir: executableURL.deletingLastPathComponent(),
+        swiftExecutableURL: swiftExecutableURL
+      ).dropFirst()
+    )
+    for name in (try? fm.contentsOfDirectory(atPath: destinationDir.path)) ?? [] {
+      let lower = name.lowercased()
+      guard lower.hasSuffix(".dll"), !copiedDLLs.contains(lower),
+            findDLL(named: name, in: toolchainDirs) != nil
+      else { continue }
+      try? fm.removeItem(at: destinationDir.appendingPathComponent(name))
+    }
   }
 
   private func querySwiftRuntimeLibraryPaths(swiftExecutableURL: URL) -> [URL] {

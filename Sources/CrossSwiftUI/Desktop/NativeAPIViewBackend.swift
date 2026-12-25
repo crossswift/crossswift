@@ -314,9 +314,7 @@
         guard let fh = FileHandle(forWritingAtPath: path) else { return nil }
         self.handle = fh
         self.buffer.reserveCapacity(128)
-        if let header = "timestamp_ms,event,duration_us,count,live_views,live_popups,live_hosted\n".data(using: .utf8) {
-          fh.write(header)
-        }
+        fh.write(Data("timestamp_ms,event,duration_us,count,live_views,live_popups,live_hosted\n".utf8))
       }
 
       @inline(__always)
@@ -360,9 +358,7 @@
         guard !buffer.isEmpty else { return }
         let chunk = buffer.joined()
         buffer.removeAll(keepingCapacity: true)
-        if let data = chunk.data(using: .utf8) {
-          handle.write(data)
-        }
+        handle.write(Data(chunk.utf8))
       }
     }
 

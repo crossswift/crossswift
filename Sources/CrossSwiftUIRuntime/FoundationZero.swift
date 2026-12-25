@@ -1,5 +1,8 @@
 #if CROSS_SWIFTUI_ZERO_FOUNDATION
-#if canImport(WASILibc)
+#if os(Windows)
+  import ucrt
+  import WinSDK
+#elseif canImport(WASILibc)
   import WASILibc
 #elseif canImport(Glibc)
   import Glibc
@@ -9,12 +12,77 @@
   import Darwin
 #endif
 
-// Pure-Swift, zero-Foundation core value types used on WASI when building with
-// `CROSS_SWIFTUI_ZERO_FOUNDATION` (alongside `CROSS_SWIFTUI_ESSENTIALS`).
-// Eliminates `libFoundationEssentials.a`, `lib_FoundationCollections.a`,
-// `libswift_StringProcessing.a`, and `libswift_RegexParser.a` completely.
+// Pure-Swift, zero-Foundation core value types used when building with
+// `CROSS_SWIFTUI_FOUNDATION=none` (WASI and Windows). Eliminates
+// FoundationEssentials, _FoundationCollections, _StringProcessing, and
+// _RegexParser from the linked image (or the shipped DLL set on Windows).
 
 public typealias TimeInterval = Double
+
+// MARK: - Platform primitives
+
+#if os(WASI)
+  private typealias _ZFFile = OpaquePointer
+#else
+  private typealias _ZFFile = UnsafeMutablePointer<FILE>
+#endif
+
+private func _zfOpen(_ path: String, _ mode: String) -> _ZFFile? {
+  #if os(Windows)
+    return path.withCString(encodedAs: UTF16.self) { p in
+      mode.withCString(encodedAs: UTF16.self) { m in _wfopen(p, m) }
+    }
+  #else
+    return fopen(path, mode)
+  #endif
+}
+
+private func _zfSecondsSince1970() -> Double {
+  #if os(Windows)
+    var ft = FILETIME()
+    GetSystemTimePreciseAsFileTime(&ft)
+    let ticks = (UInt64(ft.dwHighDateTime) << 32) | UInt64(ft.dwLowDateTime)
+    return Double(ticks) / 10_000_000.0 - 11_644_473_600.0
+  #else
+    var tv = timeval()
+    gettimeofday(&tv, nil)
+    return Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000.0
+  #endif
+}
+
+private func _zfIsSeparator(_ c: Character) -> Bool {
+  #if os(Windows)
+    return c == "/" || c == "\\"
+  #else
+    return c == "/"
+  #endif
+}
+
+private func _zfEnvironment() -> [String: String] {
+  var result: [String: String] = [:]
+  func add(_ entry: String) {
+    guard let eq = entry.dropFirst().firstIndex(of: "=") else { return }
+    result[String(entry[..<eq])] = String(entry[entry.index(after: eq)...])
+  }
+  #if os(Windows)
+    guard let block = GetEnvironmentStringsW() else { return result }
+    defer { FreeEnvironmentStringsW(block) }
+    var p = block
+    while p.pointee != 0 {
+      var len = 0
+      while p[len] != 0 { len += 1 }
+      add(String(decoding: UnsafeBufferPointer(start: p, count: len), as: UTF16.self))
+      p += len + 1
+    }
+  #elseif canImport(Glibc) || canImport(Musl)
+    var p = environ
+    while let entry = p.pointee {
+      add(String(cString: entry))
+      p += 1
+    }
+  #endif
+  return result
+}
 
 // MARK: - LocalizedError
 
@@ -137,7 +205,7 @@ public struct Data:
 
   public init(contentsOf url: URL, options: ReadingOptions = []) throws {
     let path = url.path
-    guard let f = fopen(path, "rb") else {
+    guard let f = _zfOpen(path, "rb") else {
       throw NSError(domain: "NSCocoaErrorDomain", code: 260)
     }
     defer { fclose(f) }
@@ -157,7 +225,7 @@ public struct Data:
   }
 
   public func write(to url: URL, options: WritingOptions = []) throws {
-    guard let f = fopen(url.path, "wb") else {
+    guard let f = _zfOpen(url.path, "wb") else {
       throw NSError(domain: "NSCocoaErrorDomain", code: 512)
     }
     defer { fclose(f) }
@@ -441,6 +509,23 @@ extension String {
     }
   }
 
+  public init?<S: Sequence>(bytes: S, encoding: Encoding) where S.Element == UInt8 {
+    self.init(data: Data(bytes), encoding: encoding)
+  }
+
+  /// Concrete-type overload so plain substring checks never pull in `_StringProcessing`.
+  public func contains(_ other: String) -> Bool {
+    if other.isEmpty { return true }
+    let hay = Array(utf8), needle = Array(other.utf8)
+    guard needle.count <= hay.count else { return false }
+    var i = 0
+    while i + needle.count <= hay.count {
+      if hay[i] == needle[0] && hay[i..<(i + needle.count)].elementsEqual(needle) { return true }
+      i += 1
+    }
+    return false
+  }
+
   public init(contentsOfFile path: String, encoding: Encoding = .utf8) throws {
     let data = try Data(contentsOf: URL(fileURLWithPath: path))
     guard let s = String(data: data, encoding: encoding) else {
@@ -534,8 +619,8 @@ public struct URL: Equatable, Hashable, Codable, Sendable, CustomStringConvertib
 
   public var lastPathComponent: String {
     var p = _path
-    while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
-    if let slash = p.lastIndex(of: "/") {
+    while p.count > 1 && p.last.map(_zfIsSeparator) == true { p.removeLast() }
+    if let slash = p.lastIndex(where: _zfIsSeparator) {
       return String(p[p.index(after: slash)...])
     }
     return p
@@ -551,7 +636,7 @@ public struct URL: Equatable, Hashable, Codable, Sendable, CustomStringConvertib
     guard !_path.isEmpty else { return [] }
     var out: [String] = []
     if _path.hasPrefix("/") { out.append("/") }
-    for part in _path.split(separator: "/") {
+    for part in _path.split(whereSeparator: _zfIsSeparator) {
       out.append(String(part))
     }
     return out
@@ -559,8 +644,8 @@ public struct URL: Equatable, Hashable, Codable, Sendable, CustomStringConvertib
 
   public func deletingLastPathComponent() -> URL {
     var p = _path
-    while p.count > 1 && p.hasSuffix("/") { p.removeLast() }
-    if let slash = p.lastIndex(of: "/") {
+    while p.count > 1 && p.last.map(_zfIsSeparator) == true { p.removeLast() }
+    if let slash = p.lastIndex(where: _zfIsSeparator) {
       let parent = slash == p.startIndex ? "/" : String(p[..<slash])
       return URL(fileURLWithPath: parent)
     }
@@ -577,7 +662,7 @@ public struct URL: Equatable, Hashable, Codable, Sendable, CustomStringConvertib
 
   public func appendingPathComponent(_ component: String, isDirectory: Bool = false) -> URL {
     var base = _path
-    while base.count > 1 && base.hasSuffix("/") { base.removeLast() }
+    while base.count > 1 && base.last.map(_zfIsSeparator) == true { base.removeLast() }
     let clean = component.hasPrefix("/") ? String(component.dropFirst()) : component
     let joined = base == "/" ? "/\(clean)" : (base.isEmpty ? clean : "\(base)/\(clean)")
     return URL(fileURLWithPath: joined, isDirectory: isDirectory)
@@ -614,10 +699,7 @@ public struct Date: Equatable, Hashable, Comparable, Codable, Sendable, CustomSt
   public var timeIntervalSinceReferenceDate: TimeInterval
 
   public static var timeIntervalSinceReferenceDate: TimeInterval {
-    var tv = timeval()
-    gettimeofday(&tv, nil)
-    let unix = Double(tv.tv_sec) + Double(tv.tv_usec) / 1_000_000.0
-    return unix - timeIntervalBetween1970AndReferenceDate
+    _zfSecondsSince1970() - timeIntervalBetween1970AndReferenceDate
   }
 
   public static var now: Date { Date() }
@@ -988,10 +1070,13 @@ public struct Calendar: Equatable, Hashable, Sendable {
 
 public final class ProcessInfo: @unchecked Sendable {
   public static let processInfo = ProcessInfo()
-  public var environment: [String: String] { [:] }
+  public let environment: [String: String] = _zfEnvironment()
   public var arguments: [String] { CommandLine.arguments }
   public var processName: String {
-    CommandLine.arguments.first?.split(separator: "/").last.map(String.init) ?? "App"
+    let last = CommandLine.arguments.first?.split(whereSeparator: _zfIsSeparator).last.map(String.init)
+    guard var name = last, !name.isEmpty else { return "App" }
+    if name.lowercased().hasSuffix(".exe") { name.removeLast(4) }
+    return name
   }
   private init() {}
 }
@@ -1000,18 +1085,46 @@ public final class FileManager: @unchecked Sendable {
   public static let `default` = FileManager()
   private init() {}
 
-  public var temporaryDirectory: URL { URL(fileURLWithPath: "/tmp", isDirectory: true) }
-  public var homeDirectoryForCurrentUser: URL { URL(fileURLWithPath: "/", isDirectory: true) }
+  public var temporaryDirectory: URL {
+    let env = ProcessInfo.processInfo.environment
+    return URL(fileURLWithPath: env["TEMP"] ?? env["TMPDIR"] ?? "/tmp", isDirectory: true)
+  }
+  public var homeDirectoryForCurrentUser: URL {
+    let env = ProcessInfo.processInfo.environment
+    return URL(fileURLWithPath: env["USERPROFILE"] ?? env["HOME"] ?? "/", isDirectory: true)
+  }
   public var currentDirectoryPath: String { "/" }
 
   public func fileExists(atPath path: String) -> Bool {
-    var st = stat()
-    return stat(path, &st) == 0
+    #if os(Windows)
+      return path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) } != DWORD.max
+    #else
+      var st = stat()
+      return stat(path, &st) == 0
+    #endif
   }
 
   public func contentsOfDirectory(atPath path: String) throws -> [String] {
     #if os(WASI)
       return []
+    #elseif os(Windows)
+      var data = WIN32_FIND_DATAW()
+      let pattern = (path.hasSuffix("\\") || path.hasSuffix("/")) ? path + "*" : path + "\\*"
+      let handle = pattern.withCString(encodedAs: UTF16.self) { FindFirstFileW($0, &data) }
+      guard let handle, handle != INVALID_HANDLE_VALUE else {
+        throw NSError(domain: "NSCocoaErrorDomain", code: 260)
+      }
+      defer { FindClose(handle) }
+      var names: [String] = []
+      repeat {
+        let name = withUnsafeBytes(of: &data.cFileName) { raw -> String in
+          let units = raw.bindMemory(to: UInt16.self)
+          let len = units.firstIndex(of: 0) ?? units.count
+          return String(decoding: units[..<len], as: UTF16.self)
+        }
+        if name != "." && name != ".." { names.append(name) }
+      } while FindNextFileW(handle, &data)
+      return names
     #else
       guard let dir = opendir(path) else {
         throw NSError(domain: "NSCocoaErrorDomain", code: 260)
@@ -1035,7 +1148,7 @@ public final class FileManager: @unchecked Sendable {
     withIntermediateDirectories createIntermediates: Bool,
     attributes: [String: Any]? = nil
   ) throws {
-    _ = mkdir(url.path, 0o755)
+    try createDirectory(atPath: url.path, withIntermediateDirectories: createIntermediates)
   }
 
   public func createDirectory(
@@ -1043,7 +1156,23 @@ public final class FileManager: @unchecked Sendable {
     withIntermediateDirectories createIntermediates: Bool,
     attributes: [String: Any]? = nil
   ) throws {
-    _ = mkdir(path, 0o755)
+    var targets = [path]
+    if createIntermediates {
+      targets = []
+      var prefix = ""
+      for (i, c) in path.enumerated() {
+        if _zfIsSeparator(c) && i > 0 { targets.append(prefix) }
+        prefix.append(c)
+      }
+      targets.append(path)
+    }
+    for dir in targets where !dir.isEmpty && !fileExists(atPath: dir) {
+      #if os(Windows)
+        _ = dir.withCString(encodedAs: UTF16.self) { CreateDirectoryW($0, nil) }
+      #else
+        _ = mkdir(dir, 0o755)
+      #endif
+    }
   }
 
   @discardableResult
@@ -1052,7 +1181,7 @@ public final class FileManager: @unchecked Sendable {
     contents data: Data?,
     attributes: [String: Any]? = nil
   ) -> Bool {
-    guard let f = fopen(path, "wb") else { return false }
+    guard let f = _zfOpen(path, "wb") else { return false }
     defer { fclose(f) }
     if let data, !data.isEmpty {
       data.withUnsafeBytes { raw in
@@ -1064,11 +1193,17 @@ public final class FileManager: @unchecked Sendable {
   }
 
   public func removeItem(at url: URL) throws {
-    _ = unlink(url.path)
+    try removeItem(atPath: url.path)
   }
 
   public func removeItem(atPath path: String) throws {
-    _ = unlink(path)
+    #if os(Windows)
+      path.withCString(encodedAs: UTF16.self) { p in
+        if !DeleteFileW(p) { _ = RemoveDirectoryW(p) }
+      }
+    #else
+      _ = unlink(path)
+    #endif
   }
 }
 
