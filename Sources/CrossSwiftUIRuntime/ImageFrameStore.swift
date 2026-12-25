@@ -1,5 +1,3 @@
-import Foundation
-
 /// Process-local store for images the runtime hands to a native host as bytes
 /// instead of a file path.
 ///

@@ -74,7 +74,7 @@ final class UIKitRegressionAndPerfTests: XCTestCase {
   }
 
   func testNSDiffableDataSourceSnapshotDeduplicationAndScale() {
-    var snapshot = NSDiffableDataSourceSnapshot<String, Int>()
+    var snapshot = CrossUIKit.NSDiffableDataSourceSnapshot<String, Int>()
     snapshot.appendSections(["main", "secondary", "main"])
     XCTAssertEqual(snapshot.sectionIdentifiers, ["main", "secondary"])
 
