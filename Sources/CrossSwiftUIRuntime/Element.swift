@@ -309,6 +309,8 @@ public struct NodeProps: Equatable {
   /// `Capsule`, `Circle`) that native engines can draw directly as a styled box/border without
   /// rasterizing or freezing a fixed-size `pathBuilder` geometry.
   public var isBoxShape: Bool = false
+  /// True when a filled shape/path uses the even-odd winding rule (`FillStyle(eoFill: true)`).
+  public var isEOFilled: Bool = false
 
   /// Compares only properties that affect visual rendering, ignoring metadata
   /// such as `animationPass`, accessibility labels, tooltips, and focus flags

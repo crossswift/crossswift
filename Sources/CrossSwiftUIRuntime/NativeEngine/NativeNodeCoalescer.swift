@@ -1766,7 +1766,7 @@ enum NativeNodeCoalescer {
           colorScheme: effectiveScheme
         )
         props.pathCommands = clipPath.commands
-        props.pathFillRule = 1
+        props.pathFillRule = element.props.isEOFilled ? 0 : 1
         if props.background == nil && props.gradient == nil {
           props.background = (element.props.foreground ?? .primary).resolved(in: effectiveScheme)
         }
@@ -1930,6 +1930,7 @@ enum NativeNodeCoalescer {
     p.aspectFit = ep.aspectFit
     p.gradient = ep.gradient
     if kind == .path {
+      p.pathFillRule = ep.isEOFilled ? 0 : 1
       if !ep.path.commands.isEmpty {
         p.pathCommands = ep.path.commands
       } else if let builder = element.pathBuilder {

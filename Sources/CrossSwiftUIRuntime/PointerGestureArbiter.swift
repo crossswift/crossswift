@@ -291,7 +291,7 @@ public final class PointerGestureArbiter {
   }
 
   private struct PendingDrag {
-    let nodeID: Int
+    var nodeID: Int
     let isHighPriority: Bool
     let simultaneousIDs: [Int]
     let startRoot: Point
@@ -300,6 +300,8 @@ public final class PointerGestureArbiter {
     var active: Bool
     var maxTravel: Double = 0
     var doubleTapTargetID: Int? = nil
+    var fallbackAction: ((DragGesture.Value, Bool) -> Void)? = nil
+    var fallbackSimultaneousActions: [(DragGesture.Value, Bool) -> Void] = []
   }
 
   public var configuration: Configuration
@@ -557,7 +559,9 @@ public final class PointerGestureArbiter {
     })
     let linkNode = chain.first(where: { !$0.linkActions.isEmpty })
 
-    let simDragIDs = chain.filter { !$0.simultaneousDragActions.isEmpty }.map(\.id)
+    let simDragNodes = chain.filter { !$0.simultaneousDragActions.isEmpty }
+    let simDragIDs = simDragNodes.map(\.id)
+    let simDragFallbacks = simDragNodes.flatMap(\.simultaneousDragActions)
     if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
       let minDist = highDrag.highPriorityDragMinimumDistance
       pendingDrag = PendingDrag(
@@ -567,7 +571,9 @@ public final class PointerGestureArbiter {
         startRoot: event.location,
         initialNodeOrigin: highDrag.rootFrame.origin,
         minimumDistance: minDist,
-        active: minDist <= 0
+        active: minDist <= 0,
+        fallbackAction: highDrag.highPriorityDragAction,
+        fallbackSimultaneousActions: simDragFallbacks
       )
     } else if let dragNode = chain.first(where: { $0.dragAction != nil }) {
       let minDist = dragNode.dragMinimumDistance
@@ -578,7 +584,9 @@ public final class PointerGestureArbiter {
         startRoot: event.location,
         initialNodeOrigin: dragNode.rootFrame.origin,
         minimumDistance: minDist,
-        active: minDist <= 0
+        active: minDist <= 0,
+        fallbackAction: dragNode.dragAction,
+        fallbackSimultaneousActions: simDragFallbacks
       )
     } else if let firstSimID = simDragIDs.first, let simNode = scene.targetNode(for: firstSimID) {
       pendingDrag = PendingDrag(
@@ -588,7 +596,9 @@ public final class PointerGestureArbiter {
         startRoot: event.location,
         initialNodeOrigin: simNode.rootFrame.origin,
         minimumDistance: 0,
-        active: true
+        active: true,
+        fallbackAction: nil,
+        fallbackSimultaneousActions: simDragFallbacks
       )
     }
 
@@ -659,7 +669,8 @@ public final class PointerGestureArbiter {
       pendingDrag = drag
       pendingTap = nil
       releasePressed(in: scene)
-      emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: false, scene: scene)
+      emitDrag(&drag, point: event.location, timestamp: event.timestamp, ended: false, scene: scene)
+      pendingDrag = drag
       return true
     }
 
@@ -707,7 +718,10 @@ public final class PointerGestureArbiter {
         }
       }
       if drag.active {
-        emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: false, scene: scene)
+        emitDrag(&drag, point: event.location, timestamp: event.timestamp, ended: false, scene: scene)
+        if pendingDrag != nil {
+          pendingDrag = drag
+        }
         return true
       }
     }
@@ -736,7 +750,7 @@ public final class PointerGestureArbiter {
   private func handleUp(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
     releasePressed(in: scene)
 
-    if let drag = pendingDrag {
+    if var drag = pendingDrag {
       pendingDrag = nil
       if drag.active {
         pendingTap = nil
@@ -746,7 +760,7 @@ public final class PointerGestureArbiter {
         } else {
           pendingLongPress = nil
         }
-        emitDrag(drag, point: event.location, timestamp: event.timestamp, ended: true, scene: scene)
+        emitDrag(&drag, point: event.location, timestamp: event.timestamp, ended: true, scene: scene)
         // Allow zero-movement double-click (e.g. Splitter handle reset) when
         // DragGesture(minimumDistance: 0) and onTapGesture(count: 2) share a node.
         let endDist = hypot(
@@ -935,15 +949,15 @@ public final class PointerGestureArbiter {
   }
 
   private func cancelDrag(in scene: (any PointerTargetScene)?) {
-    guard let drag = pendingDrag else { return }
+    guard var drag = pendingDrag else { return }
     pendingDrag = nil
     if drag.active {
-      emitDrag(drag, point: drag.startRoot, timestamp: 0, ended: true, cancelled: true, scene: scene)
+      emitDrag(&drag, point: drag.startRoot, timestamp: 0, ended: true, cancelled: true, scene: scene)
     }
   }
 
   private func emitDrag(
-    _ drag: PendingDrag,
+    _ drag: inout PendingDrag,
     point: Point,
     timestamp: TimeInterval,
     ended: Bool,
@@ -970,16 +984,56 @@ public final class PointerGestureArbiter {
       cancelled: cancelled
     )
 
-    if let node = scene?.targetNode(for: drag.nodeID) {
-      if drag.isHighPriority {
-        node.highPriorityDragAction?(value, ended)
-      } else {
-        node.dragAction?(value, ended)
+    // Look up the live drag target. If a mid-drag re-render recreated the
+    // draggable node with a new ID (e.g. a sibling `if` branch toggled and
+    // shifted flattened structural keys), rebind seamlessly to the replacement
+    // drag target at the drag origin so `.onChanged` and `.onEnded` always run
+    // with the latest view closures.
+    var primaryHandler: ((DragGesture.Value, Bool) -> Void)? =
+      scene?.targetNode(for: drag.nodeID).flatMap {
+        drag.isHighPriority ? $0.highPriorityDragAction : $0.dragAction
+      }
+    if primaryHandler == nil, let scene {
+      let chain = scene.hitTestTargets(at: drag.startRoot, hover: false)
+      let replacement: PointerTargetNode? =
+        drag.isHighPriority
+        ? chain.reversed().first(where: { $0.highPriorityDragAction != nil })
+        : chain.first(where: { $0.dragAction != nil })
+      if let replacement {
+        drag.nodeID = replacement.id
+        primaryHandler = drag.isHighPriority ? replacement.highPriorityDragAction : replacement.dragAction
       }
     }
+    if let primaryHandler {
+      drag.fallbackAction = primaryHandler
+      primaryHandler(value, ended)
+    } else if let fallback = drag.fallbackAction {
+      fallback(value, ended)
+    }
+
+    var invokedSimultaneous = false
     for simID in drag.simultaneousIDs {
-      if let simNode = scene?.targetNode(for: simID) {
+      if let simNode = scene?.targetNode(for: simID), !simNode.simultaneousDragActions.isEmpty {
+        invokedSimultaneous = true
         for handler in simNode.simultaneousDragActions {
+          handler(value, ended)
+        }
+      }
+    }
+    if !invokedSimultaneous && !drag.fallbackSimultaneousActions.isEmpty {
+      if let scene {
+        let chain = scene.hitTestTargets(at: drag.startRoot, hover: false)
+        let fresh = chain.flatMap(\.simultaneousDragActions)
+        if !fresh.isEmpty {
+          drag.fallbackSimultaneousActions = fresh
+          for handler in fresh {
+            handler(value, ended)
+          }
+          invokedSimultaneous = true
+        }
+      }
+      if !invokedSimultaneous {
+        for handler in drag.fallbackSimultaneousActions {
           handler(value, ended)
         }
       }

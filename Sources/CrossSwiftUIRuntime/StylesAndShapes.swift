@@ -452,6 +452,7 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
   typealias Body = Never
   let shape: S
   let style: Style
+  let fillStyle: FillStyle
   let isStroke: Bool
   let lineWidth: CGFloat
   let inset: Bool
@@ -468,6 +469,7 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
       gp.fillHeight = true
       gp.cornerRadius = Double(shape.cornerRadius)
       gp.clipped = true
+      gp.isEOFilled = fillStyle.isEOFilled
       var el = Element(kind: .gradient, props: gp)
       el.clipPathBuilder = { shape.path(in: $0) }
       return el
@@ -485,6 +487,7 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
       p.gradient = grad
     }
     p.dash = dash
+    p.isEOFilled = fillStyle.isEOFilled
     p.isBoxShape =
       !(shape is Ellipse) && !(shape is UnevenRoundedRectangle)
       && (shape is Rectangle || shape is RoundedRectangle || shape is Capsule || shape is Circle
@@ -507,42 +510,42 @@ private struct StyledShapeView<S: Shape, Style: ShapeStyle>: View, _PrimitiveVie
 
 extension Shape {
   public func fill<S: ShapeStyle>(_ content: S, style: FillStyle = FillStyle()) -> some View {
-    StyledShapeView(shape: self, style: content, isStroke: false, lineWidth: 0, inset: false, dash: [])
+    StyledShapeView(shape: self, style: content, fillStyle: style, isStroke: false, lineWidth: 0, inset: false, dash: [])
   }
 
   public func stroke<S: ShapeStyle>(_ content: S, lineWidth: CGFloat = 1) -> some View {
-    StyledShapeView(shape: self, style: content, isStroke: true, lineWidth: lineWidth, inset: false, dash: [])
+    StyledShapeView(shape: self, style: content, fillStyle: FillStyle(), isStroke: true, lineWidth: lineWidth, inset: false, dash: [])
   }
 
   public func stroke(lineWidth: CGFloat = 1) -> some View {
-    StyledShapeView(shape: self, style: ForegroundStyle(), isStroke: true, lineWidth: lineWidth, inset: false, dash: [])
+    StyledShapeView(shape: self, style: ForegroundStyle(), fillStyle: FillStyle(), isStroke: true, lineWidth: lineWidth, inset: false, dash: [])
   }
 
   public func stroke(style: StrokeStyle) -> some View {
     StyledShapeView(
-      shape: self, style: ForegroundStyle(), isStroke: true, lineWidth: style.lineWidth, inset: false,
+      shape: self, style: ForegroundStyle(), fillStyle: FillStyle(), isStroke: true, lineWidth: style.lineWidth, inset: false,
       dash: style.dash.map { Double($0) }
     )
   }
 
   public func strokeBorder(lineWidth: CGFloat = 1, antialiased: Bool = true) -> some View {
-    StyledShapeView(shape: self, style: ForegroundStyle(), isStroke: true, lineWidth: lineWidth, inset: true, dash: [])
+    StyledShapeView(shape: self, style: ForegroundStyle(), fillStyle: FillStyle(), isStroke: true, lineWidth: lineWidth, inset: true, dash: [])
   }
 
   public func stroke<S: ShapeStyle>(_ content: S, style: StrokeStyle) -> some View {
     StyledShapeView(
-      shape: self, style: content, isStroke: true, lineWidth: style.lineWidth, inset: false,
+      shape: self, style: content, fillStyle: FillStyle(), isStroke: true, lineWidth: style.lineWidth, inset: false,
       dash: style.dash.map { Double($0) }
     )
   }
 
   public func strokeBorder<S: ShapeStyle>(_ content: S, lineWidth: CGFloat = 1, antialiased: Bool = true) -> some View {
-    StyledShapeView(shape: self, style: content, isStroke: true, lineWidth: lineWidth, inset: true, dash: [])
+    StyledShapeView(shape: self, style: content, fillStyle: FillStyle(), isStroke: true, lineWidth: lineWidth, inset: true, dash: [])
   }
 
   public func strokeBorder<S: ShapeStyle>(_ content: S, style: StrokeStyle, antialiased: Bool = true) -> some View {
     StyledShapeView(
-      shape: self, style: content, isStroke: true, lineWidth: style.lineWidth, inset: true,
+      shape: self, style: content, fillStyle: FillStyle(), isStroke: true, lineWidth: style.lineWidth, inset: true,
       dash: style.dash.map { Double($0) }
     )
   }

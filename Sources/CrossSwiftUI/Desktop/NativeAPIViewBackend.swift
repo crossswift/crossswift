@@ -230,7 +230,11 @@
       self.window = window
       self.hostView = view
       view.setLayout(.absolute)
-      #if os(Linux)
+      #if os(Windows)
+        if window.backgroundColor.a < 255 {
+          view.setBackgroundColor(.transparent)
+        }
+      #elseif os(Linux)
         // CrossSwiftUI's default EnvironmentValues.colorScheme is .light; keep
         // GTK's palette aligned so dark OS themes (e.g. Adwaita-dark) do not
         // paint dark chrome or light-on-light text until .preferredColorScheme(.dark)
@@ -844,7 +848,12 @@
         case nil: brightness = .system
         }
         _ = NativeAPI.Application.shared.setBrightness(brightness)
-        if let scheme {
+        if window.backgroundColor.a < 255 {
+          // Preserve transparent backdrop on frameless/overlay windows so
+          // .preferredColorScheme() updates WinUI control theme without
+          // painting an opaque slab over the desktop.
+          hostView.setBackgroundColor(.transparent)
+        } else if let scheme {
           hostView.setBackgroundColor(
             scheme == .dark
               ? NativeAPI.Color(r: 30, g: 30, b: 30, a: 255)

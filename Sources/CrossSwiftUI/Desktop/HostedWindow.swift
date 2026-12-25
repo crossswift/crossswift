@@ -7,7 +7,7 @@
   /// Closing hides the window so its renderer and view state survive reopening.
   @MainActor
   public final class CrossHostedWindow {
-    public enum ChromeStyle {
+    public enum ChromeStyle: Sendable {
       case standard
       case frameless
       case hiddenTitlebar
@@ -64,6 +64,7 @@
       }
       if nonActivating {
         window.setNonActivating(true)
+        window.setVisibleInTaskbar(false)
       }
       window.setContentSize(NativeAPI.Size(width: width, height: height))
       window.setMinimumSize(NativeAPI.Size(width: minimumWidth, height: minimumHeight))
@@ -95,6 +96,22 @@
         #endif
         nativeRenderer?.resize(to: size)
       }
+      #if os(Windows)
+        backend.onPreKeyDown = { [weak nativeRenderer] vk, modifiers in
+          guard let press = win32KeyPress(forVK: vk, modifiers: modifiers) else {
+            return false
+          }
+          return nativeRenderer?.dispatchKeyPress(press) ?? false
+        }
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        backend.onPreKeyDown = { [weak nativeRenderer] rawKeyval, modifiers in
+          let keyval = UInt32(truncatingIfNeeded: rawKeyval)
+          guard let press = gtk4KeyPress(forKeyval: keyval, modifiers: modifiers) else {
+            return false
+          }
+          return nativeRenderer?.dispatchKeyPress(press) ?? false
+        }
+      #endif
       nativeRenderer.resize(to: initialSize)
       nativeRenderer.mount()
 
