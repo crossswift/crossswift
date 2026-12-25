@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Compact cross-boundary summary of a mounted native node's visual, content,
 /// control, and interaction properties for incremental bridge hosts (Web,
 /// Android, HarmonyOS).

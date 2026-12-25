@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
@@ -41,6 +42,7 @@ import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -48,7 +50,9 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -67,7 +71,9 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
@@ -97,12 +103,24 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+/// The colour scheme this control resolved inside the SwiftUI tree. Native
+/// chrome follows it instead of the device setting, so a forced-dark editor
+/// keeps dark switches and sliders on a light device.
+internal val LocalCrossSwiftDark = staticCompositionLocalOf { false }
+
+/// Node path prefix for images whose bytes live in SwiftUI's ImageFrameStore.
+private const val MEM_IMAGE_PREFIX = "mem://"
 
 /** Presents one Swift renderer inside a bounded Compose layout with dual Android/iOS styling. */
 @Keep
@@ -117,6 +135,8 @@ class SwiftUIComposeHost(
     private val childOrderCache = ControlChildOrders()
     private val assembledCache = HashMap<String, Control>()
     private var rootOrder: List<String> = emptyList()
+    private var sessionGeneration: Long = -1L
+    private var isRequestingFullSync: Boolean = false
     var uiStyle by mutableStateOf(initialStyle)
         private set
     var rootBackground by mutableStateOf<Color?>(null)
@@ -373,8 +393,8 @@ class SwiftUIComposeHost(
         Layout(
             modifier = modifier,
             content = {
-                nodes.forEachIndexed { index, control ->
-                    key("${control.kind}_${control.id}_$index") { RenderControl(control, metrics) }
+                nodes.forEach { control ->
+                    key(control.key) { RenderControl(control, metrics) }
                 }
             },
         ) { children, constraints ->
@@ -394,6 +414,84 @@ class SwiftUIComposeHost(
                 }
             }
         }
+    }
+
+    /// Decodes a JPEG/PNG frame at no more than the pixels the composable
+    /// draws. On API 28+ ImageDecoder sets a bounded target size and keeps the
+    /// immutable UI bitmap in graphics memory; older releases sample with
+    /// BitmapFactory. A decode failure leaves the previous frame visible.
+    private fun decodeMemoryFrame(bytes: ByteArray, targetWidth: Int, targetHeight: Int): ImageBitmap? {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            return try {
+                val source = ImageDecoder.createSource(ByteBuffer.wrap(bytes))
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_HARDWARE
+                    if (targetWidth > 0 && targetHeight > 0) {
+                        val scale = min(
+                            min(targetWidth.toFloat() / info.size.width, targetHeight.toFloat() / info.size.height),
+                            1f,
+                        )
+                        if (scale < 1f) {
+                            decoder.setTargetSize(
+                                (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                                (info.size.height * scale).roundToInt().coerceAtLeast(1),
+                            )
+                        }
+                    }
+                }.asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            }
+        }
+        val options = BitmapFactory.Options()
+        if (targetWidth > 0 && targetHeight > 0) {
+            options.inJustDecodeBounds = true
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            if (options.outWidth > 0 && options.outHeight > 0) {
+                val factor = max(
+                    options.outWidth.toFloat() / targetWidth,
+                    options.outHeight.toFloat() / targetHeight,
+                )
+                if (factor >= 2f) {
+                    var sample = 1
+                    while (sample * 2 <= factor) sample *= 2
+                    options.inSampleSize = sample
+                }
+            }
+            options.inJustDecodeBounds = false
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+    }
+
+    /// Decodes a frame-backed image off the main thread. Frames that arrive
+    /// while the decoder is busy are conflated to the newest one, so a slow
+    /// decode drops stale viewfinder frames instead of queueing a backlog.
+    @Composable
+    private fun rememberMemoryImage(path: String, targetWidth: Int, targetHeight: Int): ImageBitmap? {
+        val channel = remember { Channel<ByteArray>(Channel.CONFLATED) }
+        var frame by remember { mutableStateOf<ImageBitmap?>(null) }
+        val target = rememberUpdatedState(targetWidth to targetHeight)
+        DisposableEffect(channel) {
+            onDispose { channel.close() }
+        }
+        LaunchedEffect(channel) {
+            for (bytes in channel) {
+                val (width, height) = target.value
+                val decoded = withContext(Dispatchers.Default) {
+                    decodeMemoryFrame(bytes, width, height)
+                }
+                if (decoded != null) frame = decoded
+            }
+        }
+        LaunchedEffect(path) {
+            // The JNI byte-array copy is proportional to the frame size; run
+            // it on the decode pool too so the UI thread only posts the path.
+            val bytes = withContext(Dispatchers.Default) {
+                if (handle != 0L) nativeImageBytes(handle, path) else null
+            }
+            if (bytes != null) channel.trySend(bytes)
+        }
+        return frame
     }
 
     @Composable
@@ -435,6 +533,9 @@ class SwiftUIComposeHost(
         val style = control.font.style()
         val currentUIStyle = uiStyle
 
+        CompositionLocalProvider(
+            LocalCrossSwiftDark provides (control.dark ?: isSystemInDarkTheme()),
+        ) {
         when (control.kind) {
             "scroll" -> {
                 val vScroll = rememberScrollState()
@@ -457,11 +558,15 @@ class SwiftUIComposeHost(
                     }
                 }
                 var scrollMod = baseModifier.fillMaxSize().clipToBounds()
-                if (control.scrollVertical) {
-                    scrollMod = scrollMod.verticalScroll(vScroll)
-                }
-                if (control.scrollHorizontal) {
-                    scrollMod = scrollMod.horizontalScroll(hScroll)
+                // A disabled scroll container (e.g. a hidden hit-testing overlay)
+                // must not keep scrollable pointer input above the live page.
+                if (control.enabled) {
+                    if (control.scrollVertical) {
+                        scrollMod = scrollMod.verticalScroll(vScroll)
+                    }
+                    if (control.scrollHorizontal) {
+                        scrollMod = scrollMod.horizontalScroll(hScroll)
+                    }
                 }
                 val contentW = control.contentWidth.coerceAtLeast(control.width).dp
                 val extraBottom = if (control.scrollVertical) bottomSystemBarInsetDp else 0.dp
@@ -512,7 +617,7 @@ class SwiftUIComposeHost(
                     val isIosGroupedCard = (fill == Color.White || fill == Color(0xFF1C1C1E)) && radiusDp >= 22.0
                     if (isIosGroupedCard) {
                         RenderMaterial3SectionCard(modifier = baseModifier)
-                        return
+                        return@CompositionLocalProvider
                     }
                     if (isIosLightCanvas) {
                         fill = MaterialTheme.colorScheme.background
@@ -669,10 +774,10 @@ class SwiftUIComposeHost(
                 } else {
                     control.children
                 }
-                val clickModifier = if (hitNode != null) {
+                val clickModifier = if (hitNode != null && hitNode.enabled) {
                     baseModifier
                         .fillMaxSize()
-                        .clickable(enabled = hitNode.enabled) {
+                        .clickable {
                             if (handle != 0L) update(nativeTap(handle, hitNode.id))
                         }
                 } else {
@@ -860,10 +965,21 @@ class SwiftUIComposeHost(
                             }
                             if (layer.stroke != null && layer.stroke.alpha > 0f) {
                                 val sw = (layer.strokeWidth.toFloat().coerceAtLeast(1f) * scale)
+                                val effect = layer.dash?.takeIf { it.isNotEmpty() }?.let { pattern ->
+                                    PathEffect.dashPathEffect(
+                                        pattern.map { (it * scale).toFloat() }.toFloatArray(),
+                                        0f,
+                                    )
+                                }
                                 drawPath(
                                     path = path,
                                     color = layer.stroke,
-                                    style = Stroke(width = sw, cap = StrokeCap.Round, join = StrokeJoin.Round),
+                                    style = Stroke(
+                                        width = sw,
+                                        cap = StrokeCap.Round,
+                                        join = StrokeJoin.Round,
+                                        pathEffect = effect,
+                                    ),
                                 )
                             }
                         }
@@ -875,12 +991,18 @@ class SwiftUIComposeHost(
 
             "image" -> {
                 val path = control.imagePath
-                val bitmap = remember(path) {
-                    if (path != null && !path.startsWith("sf://")) {
+                val scale = metrics.density.density
+                val bitmap = when {
+                    path == null -> null
+                    path.startsWith(MEM_IMAGE_PREFIX) -> rememberMemoryImage(
+                        path,
+                        (control.width * scale).roundToInt(),
+                        (control.height * scale).roundToInt(),
+                    )
+                    !path.startsWith("sf://") -> remember(path) {
                         BitmapFactory.decodeFile(path)?.asImageBitmap()
-                    } else {
-                        null
                     }
+                    else -> null
                 }
                 if (bitmap != null) {
                     Image(
@@ -895,53 +1017,57 @@ class SwiftUIComposeHost(
             }
 
             "hitArea" -> {
-                Box(
-                    modifier = baseModifier
-                        .fillMaxSize()
-                        .clickable(enabled = control.enabled) {
-                            if (handle != 0L) update(nativeTap(handle, control.id))
-                        },
-                )
+                // Disabled controls must not keep a clickable node in the
+                // Compose tree: hidden `.allowsHitTesting(false)` overlays were
+                // still intercepting taps meant for the page beneath them.
+                val modifier = if (control.enabled) {
+                    baseModifier.fillMaxSize().clickable {
+                        if (handle != 0L) update(nativeTap(handle, control.id))
+                    }
+                } else {
+                    baseModifier.fillMaxSize()
+                }
+                Box(modifier = modifier)
             }
 
             "dragArea" -> {
                 val densityScale = metrics.density.density.toDouble()
                 val originX = control.minValue
                 val originY = control.maxValue
-                Box(
-                    modifier = baseModifier
-                        .fillMaxSize()
-                        .pointerInput(control.id, control.enabled, originX, originY) {
-                            if (!control.enabled) return@pointerInput
-                            awaitEachGesture {
-                                val down = awaitFirstDown(requireUnconsumed = false)
-                                var lastX = originX + down.position.x / densityScale
-                                var lastY = originY + down.position.y / densityScale
-                                if (handle != 0L) {
-                                    update(nativeDrag(handle, 0L, 2, lastX, lastY))
-                                }
-                                do {
-                                    val event = awaitPointerEvent()
-                                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                                    if (change != null) {
-                                        lastX = originX + change.position.x / densityScale
-                                        lastY = originY + change.position.y / densityScale
-                                        if (change.pressed) {
-                                            if ((change.position - down.position).getDistance() > 2f) {
-                                                change.consume()
-                                            }
-                                            if (handle != 0L) {
-                                                update(nativeDrag(handle, 0L, 1, lastX, lastY))
-                                            }
+                val dragModifier = if (control.enabled) {
+                    Modifier.pointerInput(control.id, originX, originY) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            var lastX = originX + down.position.x / densityScale
+                            var lastY = originY + down.position.y / densityScale
+                            if (handle != 0L) {
+                                update(nativeDrag(handle, 0L, 2, lastX, lastY))
+                            }
+                            do {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                if (change != null) {
+                                    lastX = originX + change.position.x / densityScale
+                                    lastY = originY + change.position.y / densityScale
+                                    if (change.pressed) {
+                                        if ((change.position - down.position).getDistance() > 2f) {
+                                            change.consume()
+                                        }
+                                        if (handle != 0L) {
+                                            update(nativeDrag(handle, 0L, 1, lastX, lastY))
                                         }
                                     }
-                                } while (event.changes.any { it.pressed })
-                                if (handle != 0L) {
-                                    update(nativeDrag(handle, 0L, 3, lastX, lastY))
                                 }
+                            } while (event.changes.any { it.pressed })
+                            if (handle != 0L) {
+                                update(nativeDrag(handle, 0L, 3, lastX, lastY))
                             }
-                        },
-                )
+                        }
+                    }
+                } else {
+                    Modifier
+                }
+                Box(modifier = baseModifier.fillMaxSize().then(dragModifier))
             }
 
             "switch" -> {
@@ -960,6 +1086,7 @@ class SwiftUIComposeHost(
             "slider" -> {
                 RenderDualStyleSlider(
                     uiStyle = currentUIStyle,
+                    dark = control.dark ?: LocalCrossSwiftDark.current,
                     value = control.doubleValue,
                     minValue = control.minValue,
                     maxValue = control.maxValue,
@@ -1059,10 +1186,12 @@ class SwiftUIComposeHost(
             "textField" -> {
                 RenderDualStyleTextField(
                     uiStyle = currentUIStyle,
+                    dark = control.dark ?: isSystemInDarkTheme(),
                     text = control.text,
                     placeholder = control.placeholder,
                     secure = control.secure,
                     multiline = control.multiline,
+                    plain = control.plainTextField,
                     enabled = control.enabled,
                     textColor = control.color,
                     textStyle = style,
@@ -1173,9 +1302,17 @@ class SwiftUIComposeHost(
             }
 
             else -> {
-                val lineHeight = if (control.lineSpacing == 0.0) style.lineHeight else with(metrics.density) {
-                    val naturalHeight = metrics.measurer.measure("M", style, softWrap = false).size.height.toDp()
-                    (naturalHeight + control.lineSpacing.dp).coerceAtLeast(0.dp).toSp()
+                val lineHeight = if (control.lineSpacing == 0.0) {
+                    style.lineHeight
+                } else {
+                    val naturalHeight = remember(metrics, style) {
+                        with(metrics.density) {
+                            metrics.measurer.measure("M", style, softWrap = false).size.height.toDp()
+                        }
+                    }
+                    with(metrics.density) {
+                        (naturalHeight + control.lineSpacing.dp).coerceAtLeast(0.dp).toSp()
+                    }
                 }
                 val isSingleLine = control.lineLimit == 1
                 Text(
@@ -1190,6 +1327,7 @@ class SwiftUIComposeHost(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
         }
     }
 
@@ -1270,12 +1408,24 @@ class SwiftUIComposeHost(
                 }
             }
             val hasAnimations = env.optBoolean("hasActiveAnimations", false)
+            val incomingGeneration = if (env.has("sessionGeneration") && !env.isNull("sessionGeneration")) {
+                env.optLong("sessionGeneration", -1L)
+            } else {
+                -1L
+            }
+            val generationMismatch = incomingGeneration >= 0L &&
+                sessionGeneration >= 0L &&
+                incomingGeneration != sessionGeneration
             when (env.optString("mode", "")) {
                 "noop" -> {
+                    if (nodeCache.isEmpty() || generationMismatch) {
+                        requestFullSyncIfPossible()
+                    }
                     scheduleAnimationFrameIfNeeded(hasAnimations)
                     return
                 }
                 "full" -> {
+                    sessionGeneration = incomingGeneration
                     nodeCache.clear()
                     childOrderCache.clear()
                     assembledCache.clear()
@@ -1283,7 +1433,7 @@ class SwiftUIComposeHost(
                         val keys = upserts.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
-                            nodeCache[key] = Control(upserts.getJSONObject(key))
+                            nodeCache[key] = Control(upserts.getJSONObject(key), key = key)
                         }
                     }
                     env.optJSONObject("childOrders")?.let { orders ->
@@ -1303,6 +1453,19 @@ class SwiftUIComposeHost(
                     return
                 }
                 "delta" -> {
+                    if (nodeCache.isEmpty() || generationMismatch) {
+                        nodeCache.clear()
+                        childOrderCache.clear()
+                        assembledCache.clear()
+                        rootOrder = emptyList()
+                        sessionGeneration = -1L
+                        requestFullSyncIfPossible()
+                        scheduleAnimationFrameIfNeeded(hasAnimations)
+                        return
+                    }
+                    if (incomingGeneration >= 0L) {
+                        sessionGeneration = incomingGeneration
+                    }
                     val dirtyKeys = HashSet<String>()
                     env.optJSONArray("removes")?.let { removes ->
                         for (i in 0 until removes.length()) {
@@ -1317,7 +1480,7 @@ class SwiftUIComposeHost(
                         val keys = upserts.keys()
                         while (keys.hasNext()) {
                             val key = keys.next()
-                            nodeCache[key] = Control(upserts.getJSONObject(key))
+                            nodeCache[key] = Control(upserts.getJSONObject(key), key = key)
                             assembledCache.remove(key)
                             dirtyKeys.add(key)
                         }
@@ -1352,6 +1515,16 @@ class SwiftUIComposeHost(
             val nodes = JSONArray(trimmed)
             controls = List(nodes.length()) { Control(nodes.getJSONObject(it)) }
             refreshRootBackground()
+        }
+    }
+
+    private fun requestFullSyncIfPossible() {
+        if (isRequestingFullSync || handle == 0L || textMetrics == null) return
+        isRequestingFullSync = true
+        try {
+            update(nativeRequestFullSync(handle))
+        } finally {
+            isRequestingFullSync = false
         }
     }
 
@@ -1393,6 +1566,7 @@ class SwiftUIComposeHost(
         childOrderCache.clear()
         assembledCache.clear()
         rootOrder = emptyList()
+        sessionGeneration = -1L
         controls = emptyList()
     }
 
@@ -1403,20 +1577,38 @@ class SwiftUIComposeHost(
     private data class TextMetrics(val measurer: TextMeasurer, val density: Density)
 
     private data class ControlFont(val size: Double, val family: String, val weight: Int) {
+        companion object {
+            private val customFontFamilyCache = HashMap<Pair<String, Int>, FontFamily>()
+            private const val MAX_FONT_FAMILY_CACHE = 128
+
+            private fun cachedCustomFontFamily(family: String, fontWeight: Int): FontFamily {
+                val cacheKey = Pair(family, fontWeight)
+                synchronized(customFontFamilyCache) {
+                    customFontFamilyCache[cacheKey]?.let { return it }
+                }
+                val face = if (Build.VERSION.SDK_INT >= 28) {
+                    Typeface.create(Typeface.create(family, Typeface.NORMAL), fontWeight, false)
+                } else {
+                    Typeface.create(family, if (fontWeight >= 600) Typeface.BOLD else Typeface.NORMAL)
+                }
+                val resolved = FontFamily(face)
+                synchronized(customFontFamilyCache) {
+                    if (customFontFamilyCache.size >= MAX_FONT_FAMILY_CACHE) {
+                        customFontFamilyCache.clear()
+                    }
+                    customFontFamilyCache[cacheKey] = resolved
+                }
+                return resolved
+            }
+        }
+
         fun style(): TextStyle {
             val fontWeight = weight.coerceIn(1, 1000)
             val fontFamily = when (family) {
                 "Segoe UI", "sans-serif" -> FontFamily.SansSerif
                 "Consolas", "monospace" -> FontFamily.Monospace
                 "Georgia", "serif" -> FontFamily.Serif
-                else -> {
-                    val face = if (Build.VERSION.SDK_INT >= 28) {
-                        Typeface.create(Typeface.create(family, Typeface.NORMAL), fontWeight, false)
-                    } else {
-                        Typeface.create(family, if (fontWeight >= 600) Typeface.BOLD else Typeface.NORMAL)
-                    }
-                    FontFamily(face)
-                }
+                else -> cachedCustomFontFamily(family, fontWeight)
             }
             return TextStyle(fontSize = size.sp, fontFamily = fontFamily, fontWeight = FontWeight(fontWeight))
         }
@@ -1427,9 +1619,11 @@ class SwiftUIComposeHost(
         val fill: Color?,
         val stroke: Color?,
         val strokeWidth: Double,
+        val dash: DoubleArray?,
     )
 
     private data class Control(
+        val key: String,
         val id: Long,
         val kind: String,
         val button: Boolean,
@@ -1437,6 +1631,8 @@ class SwiftUIComposeHost(
         val placeholder: String?,
         val secure: Boolean,
         val multiline: Boolean,
+        val plainTextField: Boolean,
+        val dark: Boolean?,
         val imagePath: String?,
         val vectorBounds: DoubleArray?,
         val vectorLayers: List<VectorLayerData>?,
@@ -1496,7 +1692,8 @@ class SwiftUIComposeHost(
         val isIndeterminate: Boolean,
         val alertActions: List<AlertActionItem>,
     ) {
-        constructor(node: JSONObject) : this(
+        constructor(node: JSONObject, key: String? = null) : this(
+            key = key ?: "${if (node.has("kind")) node.getString("kind") else if (node.optBoolean("button", false)) "button" else "text"}_${node.getLong("id")}",
             id = node.getLong("id"),
             kind = if (node.has("kind")) node.getString("kind") else if (node.getBoolean("button")) "button" else "text",
             button = node.optBoolean("button", node.optString("kind", "") == "button"),
@@ -1504,6 +1701,8 @@ class SwiftUIComposeHost(
             placeholder = if (node.has("placeholder") && !node.isNull("placeholder")) node.getString("placeholder") else null,
             secure = node.optBoolean("secure", false),
             multiline = node.optBoolean("multiline", false),
+            plainTextField = node.optBoolean("plainTextField", false),
+            dark = if (node.has("dark") && !node.isNull("dark")) node.getBoolean("dark") else null,
             imagePath = if (node.has("imagePath") && !node.isNull("imagePath")) node.getString("imagePath") else null,
             vectorBounds = node.optJSONArray("vectorBounds")?.let { arr ->
                 DoubleArray(arr.length()) { arr.getDouble(it) }
@@ -1517,6 +1716,7 @@ class SwiftUIComposeHost(
                         fill = if (obj.has("fill") && !obj.isNull("fill")) Color(obj.getLong("fill").toInt()) else null,
                         stroke = if (obj.has("stroke") && !obj.isNull("stroke")) Color(obj.getLong("stroke").toInt()) else null,
                         strokeWidth = obj.optDouble("strokeWidth", 0.0),
+                        dash = obj.optJSONArray("dash")?.let { arr -> DoubleArray(arr.length()) { arr.getDouble(it) } },
                     )
                 }
             },
@@ -1620,6 +1820,7 @@ class SwiftUIComposeHost(
     private external fun nativeDrag(handle: Long, id: Long, phase: Int, x: Double, y: Double): String?
     private external fun nativeDismissPresentation(handle: Long): String?
     private external fun nativeFlushRender(handle: Long): String?
+    private external fun nativeRequestFullSync(handle: Long): String?
     private external fun nativeTickAnimation(handle: Long): String?
     private external fun nativeSetColorScheme(handle: Long, isDark: Boolean): String?
     private external fun nativeSetSafeAreaInsets(
@@ -1634,6 +1835,7 @@ class SwiftUIComposeHost(
     private external fun nativeSurfaceDestroyed(handle: Long, token: Int)
     private external fun nativeSurfaceFrame(handle: Long, token: Int): Int
     private external fun nativeSubmit(handle: Long, id: Long): String?
+    private external fun nativeImageBytes(handle: Long, path: String): ByteArray?
     private external fun nativeDestroy(handle: Long)
 }
 

@@ -2,11 +2,10 @@ import CSwiftUIAndroid
 import CrossSwiftUIRuntime
 import Foundation
 
-/// Android `LeafMeasurer` backed by Jetpack Compose's JNI text measurer, with
-/// bounded two-generation caches (2048 text / 512 control) strictly excluding
-/// paint-only properties. Measurements performed while no JNI call context is
-/// active use an uncached deterministic fallback so pre-JNI queries never poison
-/// the native measurement caches.
+/// Android `LeafMeasurer` backed by Jetpack Compose's JNI text measurer,
+/// delegating bounded two-generation caching (2048 text / 512 control) to
+/// `CachedLeafMeasurer`. Queries issued while no JNI call context is active
+/// bypass caches via `isNativeReady` so pre-JNI queries never poison them.
 public final class AndroidLeafMeasurer: LeafMeasurer {
   struct Context {
     let env: SwiftUIJNIEnvironment
@@ -18,55 +17,31 @@ public final class AndroidLeafMeasurer: LeafMeasurer {
   var context: Context?
   var method: jmethodID?
 
-  private let metrics: TextMetrics
-  private let textCache = TwoGenerationCache<TextMeasureRequest, Size>(generationLimit: 2048)
-  private let controlCache = TwoGenerationCache<ControlMeasureRequest, Size>(generationLimit: 512)
-  private let nativeMeasurer: DeterministicLeafMeasurer
-  private let uncachedFallback: DeterministicLeafMeasurer
+  private var cached: CachedLeafMeasurer!
 
   public init(metrics: TextMetrics = TextMetrics(buttonHorizontalPadding: 16, buttonVerticalPadding: 16)) {
-    self.metrics = metrics
-    self.nativeMeasurer = DeterministicLeafMeasurer(metrics: metrics)
-    self.uncachedFallback = DeterministicLeafMeasurer(metrics: metrics)
-    self.nativeMeasurer.singleLineTextMeasurer = { [weak self] text, font in
-      guard let self, let context = self.context else {
-        return Size(width: Double(text.count) * 8, height: Double(font.size))
+    self.cached = CachedLeafMeasurer(
+      metrics: metrics,
+      isNativeReady: { [weak self] in self?.context != nil },
+      singleLineMeasurer: { [weak self] text, font in
+        guard let self, let context = self.context else {
+          return Size(width: Double(text.count) * 8, height: Double(font.size))
+        }
+        return self.measureSingleLineJNI(text, font: font, context: context)
       }
-      return self.measureSingleLineJNI(text, font: font, context: context)
-    }
+    )
   }
 
   public func measureText(_ request: TextMeasureRequest) -> Size {
-    guard context != nil else {
-      uncachedFallback.invalidateCaches()
-      return uncachedFallback.measureText(request)
-    }
-    if let cached = textCache.value(forKey: request) {
-      return cached
-    }
-    let measured = nativeMeasurer.measureText(request)
-    textCache.setValue(measured, forKey: request)
-    return measured
+    cached.measureText(request)
   }
 
   public func measureControl(_ request: ControlMeasureRequest) -> Size {
-    guard context != nil else {
-      uncachedFallback.invalidateCaches()
-      return uncachedFallback.measureControl(request)
-    }
-    if let cached = controlCache.value(forKey: request) {
-      return cached
-    }
-    let measured = nativeMeasurer.measureControl(request)
-    controlCache.setValue(measured, forKey: request)
-    return measured
+    cached.measureControl(request)
   }
 
   public func invalidateCaches() {
-    textCache.removeAll()
-    controlCache.removeAll()
-    nativeMeasurer.invalidateCaches()
-    uncachedFallback.invalidateCaches()
+    cached.invalidateCaches()
   }
 
   private func measureSingleLineJNI(_ text: String, font: Font, context: Context) -> Size {

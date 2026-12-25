@@ -25,8 +25,13 @@
         let face: Font
         let paragraph: Bool
       }
+      private struct CalibratedLabelSpacing {
+        let tracking: Double
+        let trim: Double
+        let rawSize: CrossSwiftUIRuntime.Size
+      }
       private var advances: [AdvanceKey: TextMeasureRequest.DesktopTextAdvances] = [:]
-      private let labelSpacing = TwoGenerationCache<TextMetricKey, (tracking: Double, trim: Double)>(
+      private let labelSpacing = TwoGenerationCache<TextMetricKey, CalibratedLabelSpacing>(
         generationLimit: 512)
     #endif
     private var paragraphFonts: [Font: Font] = [:]
@@ -67,11 +72,27 @@
           }
         }
         var nativeRequest = request
-        nativeRequest.font = displayFont(
+        let fitted = displayFont(
           text: request.text, font: request.font, tracking: request.tracking, hasRuns: !request.runs.isEmpty)
-        nativeRequest.tracking = desktopTracking(
-          text: request.text, font: request.font, tracking: request.tracking, hasRuns: !request.runs.isEmpty)
-        var raw = computeTextSize(nativeRequest)
+        nativeRequest.font = fitted
+        let calibrated = desktopTrackingWithRaw(
+          text: request.text, font: request.font, fittedFont: fitted,
+          tracking: request.tracking, hasRuns: !request.runs.isEmpty)
+        nativeRequest.tracking = calibrated.tracking
+        var raw: CrossSwiftUIRuntime.Size
+        if let rawSize = calibrated.rawSize,
+          nativeRequest.tracking == 0,
+          nativeRequest.runs.isEmpty,
+          nativeRequest.maxWidth == nil,
+          (nativeRequest.lineLimit == nil || nativeRequest.lineLimit == 1),
+          nativeRequest.lineSpacing == 0,
+          !nativeRequest.text.isEmpty,
+          !nativeRequest.text.utf8.contains(10)
+        {
+          raw = rawSize
+        } else {
+          raw = computeTextSize(nativeRequest)
+        }
         #if os(Linux) && !CROSS_SWIFTUI_HARMONY
           let face = request.font ?? .body
           if request.runs.isEmpty, request.tracking == 0,
@@ -290,19 +311,33 @@
     // Use identical tracking for native layout and drawing. Preserve explicit
     // tracking, rich text, fallback scripts and custom typefaces.
     func desktopTracking(text: String, font: Font?, tracking: Double, hasRuns: Bool) -> Double {
+      desktopTrackingWithRaw(text: text, font: font, fittedFont: nil, tracking: tracking, hasRuns: hasRuns).tracking
+    }
+
+    private func desktopTrackingWithRaw(
+      text: String,
+      font: Font?,
+      fittedFont: Font?,
+      tracking: Double,
+      hasRuns: Bool
+    ) -> (tracking: Double, rawSize: CrossSwiftUIRuntime.Size?) {
       #if os(Windows)
         let face = font ?? .body
         guard tracking == 0, !hasRuns, TextMeasureRequest.usesDesktopMetrics(text)
-        else { return tracking }
-        if usesWinUILabels, let spacing = calibratedTracking(text, face: face) { return spacing }
+        else { return (tracking, nil) }
+        if usesWinUILabels, let spacing = calibratedTracking(text, face: face, fittedFont: fittedFont) {
+          return (spacing.tracking, spacing.rawSize)
+        }
         let prose = TextMeasureRequest.isDesktopParagraph(text, font: face)
-        if let value = prose ? paragraphTracking[face] : trackingByFont[face] { return value }
-        guard let target = TextMeasureRequest.desktopReferenceWidth(face, paragraph: prose) else { return tracking }
+        if let value = prose ? paragraphTracking[face] : trackingByFont[face] { return (value, nil) }
+        guard let target = TextMeasureRequest.desktopReferenceWidth(face, paragraph: prose) else {
+          return (tracking, nil)
+        }
         let sample = prose ? TextMeasureRequest.extendedSample : TextMeasureRequest.desktopSample
         let options = Self.makeOptions(
           font: face, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
         let width = NativeAPI.View.measureText(sample, options: options).width
-        guard width.isFinite, width > 0 else { return tracking }
+        guard width.isFinite, width > 0 else { return (tracking, nil) }
         let delta = (target - width) / Double(sample.utf8.count - 1)
         let limit = Double(face.size) * 0.06
         // WinUI does not measure negative tracking.
@@ -312,23 +347,31 @@
         } else {
           trackingByFont[face] = value
         }
-        return value
+        return (value, nil)
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-        guard tracking == 0, !hasRuns else { return tracking }
+        guard tracking == 0, !hasRuns else { return (tracking, nil) }
         let face = font ?? .body
         let paragraph = TextMeasureRequest.isDesktopParagraph(text, font: face)
-        return calibratedTracking(text, face: face, paragraph: paragraph) ?? tracking
+        if let spacing = calibratedTracking(text, face: face, paragraph: paragraph, fittedFont: fittedFont) {
+          return (spacing.tracking, spacing.rawSize)
+        }
+        return (tracking, nil)
       #else
-        return tracking
+        return (tracking, nil)
       #endif
     }
 
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-      private func calibratedTracking(_ text: String, face: Font, paragraph: Bool = false) -> Double? {
+      private func calibratedTracking(
+        _ text: String,
+        face: Font,
+        paragraph: Bool = false,
+        fittedFont: Font? = nil
+      ) -> CalibratedLabelSpacing? {
         guard TextMeasureRequest.DesktopTextAdvances.supports(text, face: face, paragraph: paragraph)
         else { return nil }
         let key = TextMetricKey(text: text, font: face)
-        if let cached = labelSpacing.value(forKey: key) { return cached.tracking }
+        if let cached = labelSpacing.value(forKey: key) { return cached }
         // Estimate unrounded advances at 8x. GTK adds a three-point cushion.
         // The detached WinUI block rounds up, then reserves one more point.
         var large = face
@@ -347,20 +390,29 @@
           advances[fitKey] = TextMeasureRequest.DesktopTextAdvances(
             face: face, paragraph: paragraph, advance: advance)
         }
-        let fitted = displayFont(text: text, font: face, tracking: 0, hasRuns: false)
+        let fitted = fittedFont ?? displayFont(text: text, font: face, tracking: 0, hasRuns: false)
         guard let estimate = advances[fitKey], let width = advance(text),
           let raw = Self.measureSingleLineNative(text: text, font: fitted, tracking: 0)
         else { return nil }
         #if os(Windows)
           guard let ideal = estimate.idealWidth(text, face: face, advance: width) else { return nil }
-          let result = (tracking: Self.winUITracking(
-            ideal: ideal, measured: raw.width, count: text.utf8.count, size: Double(face.size)), trim: 0.0)
+          let result = CalibratedLabelSpacing(
+            tracking: Self.winUITracking(
+              ideal: ideal, measured: raw.width, count: text.utf8.count, size: Double(face.size)),
+            trim: 0.0,
+            rawSize: raw
+          )
         #else
-          guard let result = estimate.spacing(text, face: face, advance: width, measured: raw.width)
+          guard let spaced = estimate.spacing(text, face: face, advance: width, measured: raw.width)
           else { return nil }
+          let result = CalibratedLabelSpacing(
+            tracking: spaced.tracking,
+            trim: spaced.trim,
+            rawSize: raw
+          )
         #endif
         labelSpacing.setValue(result, forKey: key)
-        return result.tracking
+        return result
       }
     #endif
 

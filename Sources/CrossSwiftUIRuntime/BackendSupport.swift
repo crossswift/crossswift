@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Pure-Swift backend primitives shared by all `CrossSwiftUI` platform hosts
 /// (Desktop, Web, Android, and HarmonyOS).
 

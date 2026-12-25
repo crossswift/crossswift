@@ -1,43 +1,74 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-nonisolated(unsafe) private var didRegisterBuiltinSymbols = false
-
 private let _sfSymbolCircle = "M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20Z"
 private let _sfSymbolDocBase = "M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Zm0 0v6h6"
 private let _sfSymbolWinBase = "M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Zm0 4h18"
 private let _sfSymbolCloudBase = "M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"
 
-private func _registerSFSymbolTable(_ table: StaticString, strokeWidth: Double) {
-  table.withUTF8Buffer { buf in
-    let raw = String(decoding: buf, as: UTF8.self)
-    for line in raw.split(separator: "\n") {
-      guard let tab = line.firstIndex(of: "\t") else { continue }
-      let name = String(line[..<tab])
-      let rest = line[line.index(after: tab)...]
-      var paths: [String] = []
-      for seg in rest.split(separator: "|") {
-        switch seg {
-        case "$C": paths.append(_sfSymbolCircle)
-        case "$D": paths.append(_sfSymbolDocBase)
-        case "$W": paths.append(_sfSymbolWinBase)
-        case "$L": paths.append(_sfSymbolCloudBase)
-        default: paths.append(String(seg))
+private func _expandSFSymbolSpec(_ spec: UnsafeBufferPointer<UInt8>) -> [String] {
+  let raw = String(decoding: spec, as: UTF8.self)
+  var paths: [String] = []
+  for seg in raw.split(separator: "|") {
+    switch seg {
+    case "$C": paths.append(_sfSymbolCircle)
+    case "$D": paths.append(_sfSymbolDocBase)
+    case "$W": paths.append(_sfSymbolWinBase)
+    case "$L": paths.append(_sfSymbolCloudBase)
+    default: paths.append(String(seg))
+    }
+  }
+  return paths
+}
+
+/// Scans a static `name\tspec\n` UTF-8 symbol table for `name` without allocating
+/// entries for unrelated symbols.
+private func _lookupInSFSymbolTable(
+  _ nameUTF8: [UInt8],
+  in table: StaticString
+) -> [String]? {
+  let nameCount = nameUTF8.count
+  guard nameCount > 0 else { return nil }
+  return table.withUTF8Buffer { buf in
+    let count = buf.count
+    var lineStart = 0
+    while lineStart < count {
+      var lineEnd = lineStart
+      while lineEnd < count && buf[lineEnd] != 0x0A {
+        lineEnd += 1
+      }
+      if lineStart + nameCount < lineEnd && buf[lineStart + nameCount] == 0x09 {
+        var matched = true
+        for k in 0..<nameCount where buf[lineStart + k] != nameUTF8[k] {
+          matched = false
+          break
+        }
+        if matched {
+          let specStart = lineStart + nameCount + 1
+          let specLen = lineEnd - specStart
+          if specLen > 0, let base = buf.baseAddress {
+            return _expandSFSymbolSpec(UnsafeBufferPointer(start: base + specStart, count: specLen))
+          }
+          return []
         }
       }
-      VectorImage.registerSymbol(name, strokeWidth: strokeWidth, paths: paths)
+      lineStart = lineEnd + 1
     }
+    return nil
   }
 }
 
-internal func ensureBuiltinSFSymbolsRegistered() {
-  guard !didRegisterBuiltinSymbols else { return }
-  didRegisterBuiltinSymbols = true
-  _registerSFSymbolTable(_outlineSFSymbolTable, strokeWidth: 2.0)
-  _registerSFSymbolTable(_filledSFSymbolTable, strokeWidth: 0)
+/// Lazily looks up a single built-in SF Symbol definition on demand.
+/// Checks filled definitions first so duplicates preserve the original table precedence.
+internal func lookupBuiltinSFSymbol(
+  _ name: String
+) -> (viewBox: CGRect, strokeWidth: Double, paths: [String])? {
+  let nameUTF8 = Array(name.utf8)
+  let box = CGRect(x: 0, y: 0, width: 24, height: 24)
+  if let paths = _lookupInSFSymbolTable(nameUTF8, in: _filledSFSymbolTable) {
+    return (box, 0, paths)
+  }
+  if let paths = _lookupInSFSymbolTable(nameUTF8, in: _outlineSFSymbolTable) {
+    return (box, 2.0, paths)
+  }
+  return nil
 }
 
 private let _outlineSFSymbolTable: StaticString = """
@@ -319,6 +350,7 @@ person.2	M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z|M2 20a7 7 0 0 1 14 0|M16 3.13a4 4 0 
 play.rectangle	M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z|M10 8l6 4-6 4Z
 rectangle.split.1x2	M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z|M3 12h18
 rectangle.split.2x1	M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z|M12 3v18
+square.split.2x1	M4 6a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z|M12 4v16
 scissors	M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z|M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z|M20 4 8.12 15.88M14.47 14.48 20 20M8.12 8.12 12 12
 server.rack	M3 4h18a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2Z|M3 12h18a2 2 0 0 1 2 2v4a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2v-4a2 2 0 0 1 2-2Z|M6 8h.01M6 16h.01
 shippingbox	M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z|M7.5 4.21l9 5.19M3.3 7L12 12l8.7-5M12 22V12
@@ -387,6 +419,36 @@ timer	M10 2h4|M12 14l3-3|M12 6a8 8 0 1 0 0 16 8 8 0 1 0 0-16Z
 moon.stars	M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z|M18 3v4M16 5h4|M14 8v2M13 9h2
 cloud.rain	$L|M8 19v3M12 19v3M16 19v3
 water.waves	M2 9c2-2 4-2 6 0s4 2 6 0 4-2 6 0|M2 15c2-2 4-2 6 0s4 2 6 0 4-2 6 0
+camera.filters	M4 8h3l1.5-2h7L17 8h3a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z|M9 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z|M12 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z|M15 13a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z
+crop.rotate	M7 3v12a2 2 0 0 0 2 2h12|M3 7h12a2 2 0 0 1 2 2v12|M13 5a5 5 0 0 1 8 3|M21 3v5h-5
+rectangle.dashed	M5 3h4M15 3h4M21 5v4M21 15v4M19 21h-4M9 21H5M3 19v-4M3 9V5
+eraser	M14.5 3a2 2 0 0 1 1.4.6l4.5 4.5a2 2 0 0 1 0 2.8l-9.2 9.2a2 2 0 0 1-1.4.6H5a2 2 0 0 1-2-2v-5a2 2 0 0 1 .6-1.4l9.3-9.3A2 2 0 0 1 14.5 3Z|M7 10l7 7
+rectangle.on.rectangle	M7 7V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2h-2|M3 9a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z
+scribble	M3 15c2-4 4 4 6 0s4 4 6 0 4 4 6 0
+camera.aperture	M12 4a8 8 0 1 0 0 16 8 8 0 1 0 0-16Z|M9 7h6l3 5-3 5H9l-3-5Z
+thermometer	M14 14.76V5a2 2 0 1 0-4 0v9.76a4 4 0 1 0 4 0Z|M12 8v7
+eyedropper.halffull	M17.5 3a2.5 2.5 0 0 1 3.5 3.5L9 18.5 3.5 20.5 5.5 15Z|M6 15l3 3
+chart.xyaxis.line	M3 3v18h18|M6 15l4-4 3 3 6-7
+circle.circle	$C|M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z
+circle.grid.cross	$C|M8 3v18M16 3v18|M3 12h18
+circle.lefthalf.filled.stripe	$C|M12 2v20|M12 6H7M12 10H5M12 14H5M12 18H7
+dot.square	M4 4h16v16H4Z|M12 12h.01
+random	M2 6h4l12 12h4|M18 4l4 4-4 4|M2 18h4l4-4|M14 10l4-4h4|M18 16l4 4-4 4
+rectangle.badge.xmark	M21 11V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h7|M18 15a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z|M16.5 16.5l3 3M19.5 16.5l-3 3
+ripple.wave	M12 20h.01|M8 17a6 6 0 0 1 8 0|M5 14a10 10 0 0 1 14 0|M2 11a14 14 0 0 1 20 0
+rotate.left	M3 12a9 9 0 1 0 2.64-6.36L3 8|M3 3v5h5
+sharp.points	M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2Z|M5 5l1.5 1.5M19 5l-1.5 1.5M5 19l1.5-1.5M19 19l-1.5-1.5
+snowflake	M12 2v20M4 7l16 10M20 7 4 17|M9 4l3 2 3-2M9 20l3-2 3 2
+square.dashed	M9 3h6M21 9v6M15 21H9M3 15V9|M6 3H5a2 2 0 0 0-2 2v1M18 3h1a2 2 0 0 1 2 2v1M21 18v1a2 2 0 0 1-2 2h-1M6 21H5a2 2 0 0 1-2-2v-1
+square.max	M4 4h16v16H4Z|M9 9h6v6H9Z
+square.min	M9 9h6v6H9Z
+square.on.circle	$C|M8 8h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2Z
+squeeze	M4 12h6M14 12h6|M8 8l-4 4 4 4M16 8l4 4-4 4|M9 4v16M15 4v16
+tornado	M4 5h16M6 9h12M8 13h8M10 17h4|M12 21h.01
+waveform.path	M2 12h20|M4 9v6M8 6v12M12 3v18M16 7v10M20 10v4
+wind	M3 8h11a3 3 0 1 0-3-3|M3 12h16a3 3 0 1 1-3 3|M3 16h8
+
+
 """
 
 private let _filledSFSymbolTable: StaticString = """
@@ -431,4 +493,10 @@ arrow.up.arrow.down.circle.fill	$C|M9.3 15.8V9.6l-1.6 1.6a.8.8 0 1 1-1.1-1.1l2.9
 exclamationmark.circle.fill	$C|M11.1 6.8h1.8v6.2h-1.8Z|M12 14.8a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 1 0 0-2.4Z
 questionmark.circle.fill	$C|M9.2 9.4a2.8 2.8 0 1 1 4.6 2.1c-.8.7-1 1.1-1 2.1h-1.7c0-1.5.5-2.3 1.4-3.1a1.2 1.2 0 1 0-1.7-1.1Z|M12 15.1a1.15 1.15 0 1 0 0 2.3 1.15 1.15 0 1 0 0-2.3Z
 checkmark.square.fill	M4.5 3h15A1.5 1.5 0 0 1 21 4.5v15a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 19.5v-15A1.5 1.5 0 0 1 4.5 3Z|M16.9 8.2a1 1 0 0 1 0 1.4l-5.6 5.6a1 1 0 0 1-1.4 0l-2.8-2.8a1 1 0 1 1 1.4-1.4l2.1 2.1 4.9-4.9a1 1 0 0 1 1.4 0Z
+circle.circle.fill	$C|M12 6a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z
+circle.righthalf.filled	$C|M12 2v20|M12 7h5M12 10h7M12 14h7M12 17h5
+sharp.points.fill	M12 2l2 6 6 2-6 2-2 6-2-6-6-2 6-2Z
+square.fill	M2 2h20v20H2Z
+
+
 """

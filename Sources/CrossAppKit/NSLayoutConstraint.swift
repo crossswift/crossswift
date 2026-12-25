@@ -49,17 +49,106 @@ open class NSLayoutConstraint: NSObject {
 
   private static let registryLock = NSLock()
   nonisolated(unsafe) private static var activeRegistry: [ObjectIdentifier: NSLayoutConstraint] = [:]
+  nonisolated(unsafe) private static var activeOrder: [ObjectIdentifier] = []
+  nonisolated(unsafe) private static var activeIndex: [ObjectIdentifier: Int] = [:]
+  nonisolated(unsafe) private static var bucketsByItem: [ObjectIdentifier: Set<ObjectIdentifier>] = [:]
+  nonisolated(unsafe) private static var pruneCursor: Int = 0
+  nonisolated(unsafe) private static var mutationEpoch: UInt64 = 1
+
+  public static var _mutationEpoch: UInt64 {
+    registryLock.lock()
+    let epoch = mutationEpoch
+    registryLock.unlock()
+    return epoch
+  }
+
+  private static func bumpMutationEpoch() {
+    registryLock.lock()
+    mutationEpoch &+= 1
+    registryLock.unlock()
+  }
 
   private var isOrphaned: Bool {
     (hadFirstItem && firstItem == nil) || (hadSecondItem && secondItem == nil)
   }
 
+  private static func insertLocked(_ constraint: NSLayoutConstraint, key: ObjectIdentifier) {
+    guard activeRegistry[key] == nil else { return }
+    activeRegistry[key] = constraint
+    activeIndex[key] = activeOrder.count
+    activeOrder.append(key)
+    if let firstID = constraint.firstItemID {
+      bucketsByItem[firstID, default: []].insert(key)
+    }
+    if let secondID = constraint.secondItemID, secondID != constraint.firstItemID {
+      bucketsByItem[secondID, default: []].insert(key)
+    }
+  }
+
+  @discardableResult
+  private static func removeLocked(key: ObjectIdentifier) -> NSLayoutConstraint? {
+    guard let constraint = activeRegistry.removeValue(forKey: key) else { return nil }
+    if let idx = activeIndex.removeValue(forKey: key) {
+      let last = activeOrder.removeLast()
+      if idx < activeOrder.count {
+        activeOrder[idx] = last
+        activeIndex[last] = idx
+      }
+    }
+    if let firstID = constraint.firstItemID {
+      if var bucket = bucketsByItem[firstID] {
+        bucket.remove(key)
+        if bucket.isEmpty {
+          bucketsByItem.removeValue(forKey: firstID)
+        } else {
+          bucketsByItem[firstID] = bucket
+        }
+      }
+    }
+    if let secondID = constraint.secondItemID, secondID != constraint.firstItemID {
+      if var bucket = bucketsByItem[secondID] {
+        bucket.remove(key)
+        if bucket.isEmpty {
+          bucketsByItem.removeValue(forKey: secondID)
+        } else {
+          bucketsByItem[secondID] = bucket
+        }
+      }
+    }
+    return constraint
+  }
+
+  private static func pruneOrphanedStepLocked(limit: Int) -> [NSLayoutConstraint] {
+    var orphaned: [NSLayoutConstraint] = []
+    var checked = 0
+    while checked < limit && !activeOrder.isEmpty {
+      if pruneCursor >= activeOrder.count { pruneCursor = 0 }
+      let key = activeOrder[pruneCursor]
+      if let constraint = activeRegistry[key], constraint.isOrphaned {
+        if let removed = removeLocked(key: key) {
+          orphaned.append(removed)
+        }
+      } else {
+        pruneCursor += 1
+      }
+      checked += 1
+    }
+    return orphaned
+  }
+
   private static func detachOrphanedLocked() -> [NSLayoutConstraint] {
     var orphaned: [NSLayoutConstraint] = []
-    for (key, constraint) in activeRegistry where constraint.isOrphaned {
-      orphaned.append(constraint)
-      activeRegistry.removeValue(forKey: key)
+    var idx = activeOrder.count - 1
+    while idx >= 0 {
+      let key = activeOrder[idx]
+      if let constraint = activeRegistry[key], constraint.isOrphaned {
+        if let removed = removeLocked(key: key) {
+          orphaned.append(removed)
+        }
+      }
+      idx -= 1
     }
+    if pruneCursor >= activeOrder.count { pruneCursor = 0 }
     return orphaned
   }
 
@@ -70,6 +159,40 @@ open class NSLayoutConstraint: NSObject {
     registryLock.unlock()
     withExtendedLifetime(orphaned) {}
     return live
+  }
+
+  public static func _activeConstraints(for items: [AnyObject]) -> [NSLayoutConstraint] {
+    guard !items.isEmpty else { return [] }
+    registryLock.lock()
+    var result: [NSLayoutConstraint] = []
+    var seen = Set<ObjectIdentifier>()
+    var orphaned: [NSLayoutConstraint] = []
+    for item in items {
+      let itemID = ObjectIdentifier(item)
+      guard let bucket = bucketsByItem[itemID], !bucket.isEmpty else { continue }
+      var deadKeys: [ObjectIdentifier] = []
+      for key in bucket {
+        guard let constraint = activeRegistry[key] else {
+          deadKeys.append(key)
+          continue
+        }
+        if constraint.isOrphaned {
+          deadKeys.append(key)
+          continue
+        }
+        if seen.insert(key).inserted {
+          result.append(constraint)
+        }
+      }
+      for deadKey in deadKeys {
+        if let removed = removeLocked(key: deadKey) {
+          orphaned.append(removed)
+        }
+      }
+    }
+    registryLock.unlock()
+    withExtendedLifetime(orphaned) {}
+    return result
   }
 
   public class func constraints(
@@ -87,23 +210,32 @@ open class NSLayoutConstraint: NSObject {
   public weak var secondItem: AnyObject?
   public let secondAttribute: Attribute
   public let multiplier: CGFloat
-  public var constant: CGFloat = 0
+  public var constant: CGFloat = 0 {
+    didSet {
+      if oldValue != constant && isActive {
+        Self.bumpMutationEpoch()
+      }
+    }
+  }
   public var priority: NSLayoutPriority = .required
   public var identifier: String?
   private let hadFirstItem: Bool
   private let hadSecondItem: Bool
+  private let firstItemID: ObjectIdentifier?
+  private let secondItemID: ObjectIdentifier?
 
   public var isActive: Bool = false {
     didSet {
       guard isActive != oldValue else { return }
       let key = ObjectIdentifier(self)
       Self.registryLock.lock()
-      let orphaned = Self.detachOrphanedLocked()
+      var orphaned = Self.pruneOrphanedStepLocked(limit: 2)
       if isActive && !isOrphaned {
-        Self.activeRegistry[key] = self
-      } else {
-        Self.activeRegistry.removeValue(forKey: key)
+        Self.insertLocked(self, key: key)
+      } else if let removed = Self.removeLocked(key: key) {
+        orphaned.append(removed)
       }
+      Self.mutationEpoch &+= 1
       Self.registryLock.unlock()
       withExtendedLifetime(orphaned) {}
     }
@@ -119,6 +251,8 @@ open class NSLayoutConstraint: NSObject {
     self.constant = 0
     self.hadFirstItem = false
     self.hadSecondItem = false
+    self.firstItemID = nil
+    self.secondItemID = nil
     super.init()
   }
 
@@ -142,13 +276,15 @@ open class NSLayoutConstraint: NSObject {
     self.constant = c
     self.hadFirstItem = true
     self.hadSecondItem = secondObj != nil
+    self.firstItemID = ObjectIdentifier(firstObj)
+    self.secondItemID = secondObj.map(ObjectIdentifier.init)
     super.init()
   }
 
   deinit {
     let key = ObjectIdentifier(self)
     Self.registryLock.lock()
-    Self.activeRegistry.removeValue(forKey: key)
+    _ = Self.removeLocked(key: key)
     Self.registryLock.unlock()
   }
 

@@ -1,12 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 // MARK: - Divider
 
@@ -260,6 +251,9 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
     var descriptor = semantic
     descriptor.usesComposedContent = EnvironmentValues.current.drawsDesktopControls
     element.props.semanticControl = descriptor
+    if element.props.colorSchemeOverride == nil {
+      element.props.colorSchemeOverride = EnvironmentValues.current.colorScheme
+    }
     if descriptor.usesComposedContent {
       if element.props.accessibilityLabel.isEmpty {
         element.props.accessibilityLabel = descriptor.title
@@ -1325,7 +1319,7 @@ public struct Slider<Label: View, ValueLabel: View>: View {
             }
         )
       }
-      .frame(minWidth: 120, idealWidth: 160, minHeight: sliderHeight, maxHeight: sliderHeight),
+      .frame(minWidth: 120, idealWidth: 160, maxWidth: .infinity, minHeight: sliderHeight, maxHeight: sliderHeight),
       doubleAction: { newValue, ended in
         onEditingChanged(!ended)
         var raw = newValue

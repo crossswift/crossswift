@@ -11,15 +11,6 @@
 /// Rendering is synchronous on the calling thread, which must be the UI thread
 /// in a real app.
 
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 @MainActor @preconcurrency public final class Renderer {
   public let backend: any RenderBackend
@@ -86,7 +77,13 @@
   private var isAttached = false
 
   /// The last mounted element tree, with frames from the reference layout.
-  public private(set) var tree: Element?
+  public private(set) var tree: Element? {
+    didSet { treeIndexDirty = true }
+  }
+  private var treeIndexDirty = true
+  private var nodeByID: [NodeID: Element] = [:]
+  private var parentByID: [NodeID: NodeID] = [:]
+  private var treeHasLazyContainer = false
   /// The commands produced by the most recent render pass.
   public private(set) var lastCommands: [RenderCommand] = []
   /// Milliseconds spent in each stage of the most recent render transaction.
@@ -116,9 +113,13 @@
       self?.evaluations.invalidateAll()
       self?.scheduleRender()
     }, stateChange: { [weak self] key in
-      if self?.pendingScroll?.key != key { self?.pendingScroll = nil }
-      self?.evaluations.invalidate(key)
-      self?.scheduleRender()
+      guard let self else { return }
+      if StateRegistry.shared.isPublishedKey(key), !self.evaluations.hasReaders(for: key) {
+        return
+      }
+      if self.pendingScroll?.key != key { self.pendingScroll = nil }
+      self.evaluations.invalidate(key)
+      self.scheduleRender()
     })
     evaluations.onObservableChange = { [weak self] in
       self?.scheduleObservableRender()
@@ -634,14 +635,46 @@
       }
     }
   }
+  private func ensureTreeIndex() {
+    guard treeIndexDirty else { return }
+    treeIndexDirty = false
+    nodeByID.removeAll(keepingCapacity: true)
+    parentByID.removeAll(keepingCapacity: true)
+    treeHasLazyContainer = false
+    guard let root = tree else { return }
+    func indexNode(_ el: Element, parent: NodeID?) {
+      nodeByID[el.id] = el
+      if let parent { parentByID[el.id] = parent }
+      if el.props.isLazyContainer { treeHasLazyContainer = true }
+      for child in el.children {
+        indexNode(child, parent: el.id)
+      }
+    }
+    indexNode(root, parent: nil)
+  }
+
   private func find(_ id: NodeID, in node: Element?) -> Element? {
     guard let node else { return nil }
+    if let root = tree, node.id == root.id {
+      ensureTreeIndex()
+      return nodeByID[id]
+    }
     if node.id == id { return node }
     for child in node.children { if let found = find(id, in: child) { return found } }
     return nil
   }
   private func ancestry(_ id: NodeID, in node: Element?, into result: inout [Element]) -> Bool {
     guard let node else { return false }
+    if let root = tree, node.id == root.id {
+      ensureTreeIndex()
+      guard var cur = nodeByID[id] else { return false }
+      result.append(cur)
+      while let pid = parentByID[cur.id], let parentEl = nodeByID[pid] {
+        result.append(parentEl)
+        cur = parentEl
+      }
+      return true
+    }
     if node.id == id {
       result.append(node)
       return true
@@ -1221,6 +1254,10 @@
   }
 
   private func containsLazyContainer(_ element: Element) -> Bool {
+    if let root = tree, element.id == root.id {
+      ensureTreeIndex()
+      return treeHasLazyContainer
+    }
     if element.props.isLazyContainer { return true }
     return element.children.contains { containsLazyContainer($0) }
   }

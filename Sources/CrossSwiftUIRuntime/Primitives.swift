@@ -1,12 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 /// Read-only text, with wrapping and explicit newlines on the Windows backend.
 
@@ -395,7 +386,7 @@ extension Button: _PrimitiveView {
       if Label.self == Text.self, !title.isEmpty { return nativeButton(title) }
       let renderedLabel = _render(label, path: path.appending(index: 0))
       let resolvedTitle = title.isEmpty ? renderedLabel.joinedText : title
-      if renderedLabel.hasOnlyTextContent && !resolvedTitle.isEmpty {
+      if renderedLabel.hasOnlyTextContentForNativeButton && !resolvedTitle.isEmpty {
         return nativeButton(resolvedTitle)
       }
     }

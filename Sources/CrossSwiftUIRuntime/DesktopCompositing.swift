@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 extension Color {
   // The reference display composites in encoded Display P3. The desktop
   // canvases blend encoded sRGB. Solve source-over for a straight sRGB

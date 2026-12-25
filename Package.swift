@@ -113,7 +113,7 @@ var products: [Product] = [
 
 let buildCrossAppKit = hasNativeAPI
 var crossAppKitDependencies: [Target.Dependency] = hasNativeAPI
-  ? [.product(name: "NativeAPI", package: "NativeAPI")]
+  ? ["CrossSwiftUIRuntime", .product(name: "NativeAPI", package: "NativeAPI")]
   : []
 if buildCrossAppKit {
   products.append(.library(name: "CrossAppKit", targets: ["CrossAppKit"]))
@@ -368,21 +368,12 @@ if buildDesktopNative {
     .target(name: "AppleArchive", dependencies: ["System"], path: "Sources/AppleShims/AppleArchive"),
     .target(name: "Accelerate", path: "Sources/AppleShims/Accelerate"),
     .target(name: "notify", path: "Sources/AppleShims/notify"),
-    .target(name: "CommonCrypto", path: "Sources/AppleShims/CommonCrypto"),
+    .target(name: "CommonCrypto", dependencies: ["CryptoKit"], path: "Sources/AppleShims/CommonCrypto"),
     .target(name: "FoundationModels", path: "Sources/AppleShims/FoundationModels"),
     .target(name: "NaturalLanguage", path: "Sources/AppleShims/NaturalLanguage"),
     .target(name: "Translation", path: "Sources/AppleShims/Translation"),
     .target(name: "Cocoa", dependencies: ["CrossFoundation", "AppKit"], path: "Sources/Facades/Cocoa"),
-    .target(name: "Sparkle", dependencies: ["CrossFoundation"], path: "Sources/AppleShims/Sparkle"),
     .target(name: "Vision", dependencies: ["CoreGraphics"], path: "Sources/AppleShims/Vision"),
-    .target(name: "StoreKit", path: "Sources/AppleShims/StoreKit"),
-    .target(name: "UserNotifications", path: "Sources/AppleShims/UserNotifications"),
-    .target(name: "AppIntents", dependencies: ["CrossFoundation"], path: "Sources/AppleShims/AppIntents"),
-    .target(
-      name: "SwiftData",
-      dependencies: ["CrossFoundation", "CrossSwiftUIRuntime", "CrossSwiftUIRuntimeMacros"],
-      path: "Sources/AppleShims/SwiftData"
-    ),
     .target(name: "Carbon", path: "Sources/AppleShims/Carbon", publicHeadersPath: "include"),
     .target(
       name: "CoreGraphics",
@@ -441,6 +432,8 @@ if buildDesktopNative {
       name: "CrossShimsTests",
       dependencies: [
         "Combine",
+        "CommonCrypto",
+        "CryptoKit",
         "CrossFoundation",
         "JavaScriptCore",
         "QuickLookThumbnailing",
@@ -490,12 +483,7 @@ if buildDesktopNative {
     .library(name: "NaturalLanguage", targets: ["NaturalLanguage"]),
     .library(name: "Translation", targets: ["Translation"]),
     .library(name: "Cocoa", targets: ["Cocoa"]),
-    .library(name: "Sparkle", targets: ["Sparkle"]),
     .library(name: "Vision", targets: ["Vision"]),
-    .library(name: "StoreKit", targets: ["StoreKit"]),
-    .library(name: "UserNotifications", targets: ["UserNotifications"]),
-    .library(name: "AppIntents", targets: ["AppIntents"]),
-    .library(name: "SwiftData", targets: ["SwiftData"]),
     .library(name: "AppKit", targets: ["AppKit"]),
     .library(name: "UIKit", targets: ["UIKit"]),
     .library(name: "Carbon", targets: ["Carbon"]),

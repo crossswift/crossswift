@@ -301,17 +301,23 @@ public enum AndroidBuilder {
     let mainSourcesDir = buildRoot.appendingPathComponent("Sources/\(mainTarget.name)")
     try fm.createDirectory(at: mainSourcesDir, withIntermediateDirectories: true)
     let hostSwiftURL = mainSourcesDir.appendingPathComponent("AndroidAppHost.swift")
-    try renderAndroidAppHostSwift(
-      appTypeName: appTypeName,
-      androidPackageName: androidPackageName
-    ).write(to: hostSwiftURL, atomically: true, encoding: .utf8)
+    try IncrementalFileWriter.writeIfChanged(
+      text: renderAndroidAppHostSwift(
+        appTypeName: appTypeName,
+        androidPackageName: androidPackageName
+      ),
+      to: hostSwiftURL
+    )
 
     let abis = resolveAndroidABIs(for: project)
     let jniLibsDir = buildRoot.appendingPathComponent("jniLibs")
-    if fm.fileExists(atPath: jniLibsDir.path) {
-      try fm.removeItem(at: jniLibsDir)
-    }
     try fm.createDirectory(at: jniLibsDir, withIntermediateDirectories: true)
+    if let existingABIs = try? fm.contentsOfDirectory(atPath: jniLibsDir.path) {
+      let activeABIs = Set(abis)
+      for entry in existingABIs where !activeABIs.contains(entry) {
+        try? fm.removeItem(at: jniLibsDir.appendingPathComponent(entry))
+      }
+    }
 
     let libName = mainTarget.executableName
     let apiLevelInt = resolveAndroidAPILevel(for: project)
@@ -346,6 +352,19 @@ public enum AndroidBuilder {
         "--configuration", configuration.swiftPMFlag,
         "--product", libName,
       ]
+      if configuration == .release {
+        buildArgs += [
+          "-Xswiftc", "-Osize",
+          "-Xswiftc", "-Xllvm", "-Xswiftc", "-function-sections",
+          "-Xswiftc", "-Xllvm", "-Xswiftc", "-data-sections",
+          "-Xcc", "-Oz",
+          "-Xcc", "-ffunction-sections",
+          "-Xcc", "-fdata-sections",
+          "-Xcxx", "-Oz",
+          "-Xcxx", "-ffunction-sections",
+          "-Xcxx", "-fdata-sections",
+        ]
+      }
 
       let logURL = buildRoot.appendingPathComponent("swift-android-\(abi).log")
       if !quiet {
@@ -353,11 +372,16 @@ public enum AndroidBuilder {
           "Building Android \(abi) target \(libName) (\(configuration.rawValue)) — log: \(logURL.path)"
         )
       }
+      let swiftEnv = [
+        "CROSS_SWIFTUI_ANDROID": "1",
+        "ANDROID_NDK_HOME": ndkURL.path,
+        "ANDROID_NDK_ROOT": ndkURL.path,
+      ]
       let buildResult = try ProcessRunner.run(
         executable: swiftTool,
         arguments: buildArgs,
         workingDirectory: buildRoot,
-        environmentOverrides: ["CROSS_SWIFTUI_ANDROID": "1"],
+        environmentOverrides: swiftEnv,
         logFile: logURL,
         echoOutput: !quiet
       )
@@ -373,7 +397,7 @@ public enum AndroidBuilder {
         executable: swiftTool,
         arguments: buildArgs + ["--show-bin-path"],
         workingDirectory: buildRoot,
-        environmentOverrides: ["CROSS_SWIFTUI_ANDROID": "1"]
+        environmentOverrides: swiftEnv
       )
       if binPathResult.exitCode != 0 {
         throw ProcessRunnerError.commandFailed(
@@ -396,7 +420,7 @@ public enum AndroidBuilder {
       try fm.createDirectory(at: abiOutDir, withIntermediateDirectories: true)
 
       let strippedSO = abiOutDir.appendingPathComponent("lib\(libName).so")
-      try runStrip(stripBin: stripBin, input: builtSO, output: strippedSO)
+      try runStripIfNeeded(stripBin: stripBin, input: builtSO, output: strippedSO)
 
       let cxxShared = llvmPrebuilt.appendingPathComponent(
         "sysroot/usr/lib/\(arch)-linux-android/libc++_shared.so"
@@ -405,7 +429,7 @@ public enum AndroidBuilder {
         throw BuildBackendError.binaryMissing(cxxShared.path)
       }
       let strippedCxx = abiOutDir.appendingPathComponent("libc++_shared.so")
-      try runStrip(stripBin: stripBin, input: cxxShared, output: strippedCxx)
+      try runStripIfNeeded(stripBin: stripBin, input: cxxShared, output: strippedCxx)
     }
 
     return AndroidBuildArtifacts(
@@ -450,27 +474,29 @@ public enum AndroidBuilder {
       try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
-    // Copy compiled jniLibs (<abi>/lib<Exec>.so + libc++_shared.so)
-    try fm.copyItem(at: androidArtifacts.jniLibsDirectory, to: jniLibsDest)
+    // Incrementally sync compiled jniLibs (<abi>/lib<Exec>.so + libc++_shared.so)
+    try IncrementalFileWriter.syncDirectory(from: androidArtifacts.jniLibsDirectory, to: jniLibsDest)
 
-    // Copy compiled app resources into assets/Resources
-    try fm.copyItem(at: compiledAssets.resourcesDirectory, to: assetsResourcesDest)
+    // Incrementally sync compiled app resources into assets/Resources
+    try IncrementalFileWriter.syncDirectory(from: compiledAssets.resourcesDirectory, to: assetsResourcesDest)
 
-    // Copy shared CrossSwiftUI Android Compose host Kotlin sources so the project is self-contained
+    // Sync shared CrossSwiftUI Android Compose host Kotlin sources so the project is self-contained
     let swiftUIAndroidKotlin = crossSwiftRoot.appendingPathComponent(
       "Sources/CrossSwiftUI/Android/Kotlin/dev/crossswiftui/android"
     )
     if fm.fileExists(atPath: swiftUIAndroidKotlin.path) {
       let hostKotlinDest = kotlinRoot.appendingPathComponent("dev/crossswiftui/android")
-      try fm.createDirectory(at: hostKotlinDest.deletingLastPathComponent(), withIntermediateDirectories: true)
-      try fm.copyItem(at: swiftUIAndroidKotlin, to: hostKotlinDest)
+      try IncrementalFileWriter.syncDirectory(from: swiftUIAndroidKotlin, to: hostKotlinDest)
     }
 
     // Copy app icon if compiled
     let iconSource = compiledAssets.resourcesDirectory.appendingPathComponent("AppIcon.png")
     let hasLauncherIcon = fm.fileExists(atPath: iconSource.path)
     if hasLauncherIcon {
-      try fm.copyItem(at: iconSource, to: resMipmapDir.appendingPathComponent("ic_launcher.png"))
+      try IncrementalFileWriter.copyFileIfChanged(
+        from: iconSource,
+        to: resMipmapDir.appendingPathComponent("ic_launcher.png")
+      )
     }
 
     // Copy Gradle wrapper from Sources/CrossSwiftUI/Android/GradleWrapper
@@ -479,8 +505,7 @@ public enum AndroidBuilder {
       let src = templateRoot.appendingPathComponent(rel)
       let dst = destinationDir.appendingPathComponent(rel)
       if fm.fileExists(atPath: src.path) {
-        try fm.createDirectory(at: dst.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try fm.copyItem(at: src, to: dst)
+        try IncrementalFileWriter.copyFileIfChanged(from: src, to: dst)
       }
     }
     let gradlewURL = destinationDir.appendingPathComponent("gradlew")
@@ -491,116 +516,130 @@ public enum AndroidBuilder {
     #endif
 
     // settings.gradle & gradle.properties
-    try """
-    pluginManagement {
-        repositories {
-            google()
-            mavenCentral()
-            gradlePluginPortal()
-        }
-    }
+    try IncrementalFileWriter.writeIfChanged(
+      text: """
+      pluginManagement {
+          repositories {
+              google()
+              mavenCentral()
+              gradlePluginPortal()
+          }
+      }
 
-    dependencyResolutionManagement {
-        repositories {
-            google()
-            mavenCentral()
-        }
-    }
+      dependencyResolutionManagement {
+          repositories {
+              google()
+              mavenCentral()
+          }
+      }
 
-    rootProject.name = '\(escapeGroovy(target.productName))'
-    include ':app'
-    """.write(to: destinationDir.appendingPathComponent("settings.gradle"), atomically: true, encoding: .utf8)
+      rootProject.name = '\(escapeGroovy(target.productName))'
+      include ':app'
+      """,
+      to: destinationDir.appendingPathComponent("settings.gradle")
+    )
 
-    try """
-    android.useAndroidX=true
-    org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
-    """.write(to: destinationDir.appendingPathComponent("gradle.properties"), atomically: true, encoding: .utf8)
+    try IncrementalFileWriter.writeIfChanged(
+      text: """
+      android.useAndroidX=true
+      org.gradle.jvmargs=-Xmx2g -Dfile.encoding=UTF-8
+      """,
+      to: destinationDir.appendingPathComponent("gradle.properties")
+    )
 
     if let sdkURL = androidArtifacts.androidSDKURL {
       let escapedSDK = sdkURL.path.replacingOccurrences(of: "\\", with: "\\\\")
-      try "sdk.dir=\(escapedSDK)\n".write(
-        to: destinationDir.appendingPathComponent("local.properties"),
-        atomically: true,
-        encoding: .utf8
+      try IncrementalFileWriter.writeIfChanged(
+        text: "sdk.dir=\(escapedSDK)\n",
+        to: destinationDir.appendingPathComponent("local.properties")
       )
     }
 
     let abiFilterList = androidArtifacts.abis.map { "'\($0)'" }.joined(separator: ", ")
-    try """
-    plugins {
-        id 'com.android.application' version '9.0.1'
-        id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
-    }
+    try IncrementalFileWriter.writeIfChanged(
+      text: """
+      plugins {
+          id 'com.android.application' version '9.0.1'
+          id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
+      }
 
-    android {
-        namespace = '\(escapeGroovy(pkg))'
-        compileSdk = 36
+      android {
+          namespace = '\(escapeGroovy(pkg))'
+          compileSdk = 36
 
-        defaultConfig {
-            applicationId = '\(escapeGroovy(pkg))'
-            minSdk = \(androidArtifacts.apiLevel)
-            targetSdk = 36
-            versionCode = \(versionCode)
-            versionName = '\(escapeGroovy(target.marketingVersion))'
-            ndk.abiFilters.addAll([\(abiFilterList)])
-        }
+          defaultConfig {
+              applicationId = '\(escapeGroovy(pkg))'
+              minSdk = \(androidArtifacts.apiLevel)
+              targetSdk = 36
+              versionCode = \(versionCode)
+              versionName = '\(escapeGroovy(target.marketingVersion))'
+              ndk.abiFilters.addAll([\(abiFilterList)])
+          }
 
-        buildTypes {
-            release {
-                signingConfig = signingConfigs.debug
-            }
-        }
+          buildTypes {
+              release {
+                  signingConfig = signingConfigs.debug
+              }
+          }
 
-        compileOptions {
-            sourceCompatibility = JavaVersion.VERSION_17
-            targetCompatibility = JavaVersion.VERSION_17
-        }
+          compileOptions {
+              sourceCompatibility = JavaVersion.VERSION_17
+              targetCompatibility = JavaVersion.VERSION_17
+          }
 
-        buildFeatures {
-            compose = true
-        }
-    }
+          buildFeatures {
+              compose = true
+          }
+      }
 
-    dependencies {
-        implementation platform('androidx.compose:compose-bom:2026.03.01')
-        implementation 'androidx.compose.material3:material3'
-        implementation 'androidx.activity:activity-compose:1.11.0'
-        implementation 'androidx.navigation:navigation-compose:2.9.7'
-    }
-    """.write(to: appDir.appendingPathComponent("build.gradle"), atomically: true, encoding: .utf8)
+      dependencies {
+          implementation platform('androidx.compose:compose-bom:2026.03.01')
+          implementation 'androidx.compose.material3:material3'
+          implementation 'androidx.activity:activity-compose:1.11.0'
+          implementation 'androidx.navigation:navigation-compose:2.9.7'
+      }
+      """,
+      to: appDir.appendingPathComponent("build.gradle")
+    )
 
     let iconAttr = hasLauncherIcon ? "\n        android:icon=\"@mipmap/ic_launcher\"" : ""
-    try """
-    <?xml version="1.0" encoding="utf-8"?>
-    <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-        <application
-            android:label="\(escapeXML(displayName))"\(iconAttr)
-            android:theme="@style/AppTheme">
-            <activity
-                android:name=".MainActivity"
-                android:exported="true"
-                android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|density"
-                android:windowSoftInputMode="adjustResize">
-                <intent-filter>
-                    <action android:name="android.intent.action.MAIN" />
-                    <category android:name="android.intent.category.LAUNCHER" />
-                </intent-filter>
-            </activity>
-        </application>
-    </manifest>
-    """.write(to: mainDir.appendingPathComponent("AndroidManifest.xml"), atomically: true, encoding: .utf8)
+    try IncrementalFileWriter.writeIfChanged(
+      text: """
+      <?xml version="1.0" encoding="utf-8"?>
+      <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <application
+              android:label="\(escapeXML(displayName))"\(iconAttr)
+              android:theme="@style/AppTheme">
+              <activity
+                  android:name=".MainActivity"
+                  android:exported="true"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|density"
+                  android:windowSoftInputMode="adjustResize">
+                  <intent-filter>
+                      <action android:name="android.intent.action.MAIN" />
+                      <category android:name="android.intent.category.LAUNCHER" />
+                  </intent-filter>
+              </activity>
+          </application>
+      </manifest>
+      """,
+      to: mainDir.appendingPathComponent("AndroidManifest.xml")
+    )
 
-    try """
-    <?xml version="1.0" encoding="utf-8"?>
-    <resources>
-        <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
-            <item name="android:statusBarColor">@android:color/transparent</item>
-            <item name="android:navigationBarColor">@android:color/transparent</item>
-            <item name="android:windowLightStatusBar">true</item>
-            <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
-        </style>
-    </resources>
-    """.write(to: resValuesDir.appendingPathComponent("styles.xml"), atomically: true, encoding: .utf8)
+    try IncrementalFileWriter.writeIfChanged(
+      text: """
+      <?xml version="1.0" encoding="utf-8"?>
+      <resources>
+          <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+              <item name="android:statusBarColor">@android:color/transparent</item>
+              <item name="android:navigationBarColor">@android:color/transparent</item>
+              <item name="android:windowLightStatusBar">true</item>
+              <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+          </style>
+      </resources>
+      """,
+      to: resValuesDir.appendingPathComponent("styles.xml")
+    )
 
     let sdkRoot = (target.buildSettings["SDKROOT"] ?? "").lowercased()
     let defaultStyle = sdkRoot.contains("iphone") ? "ios" : "android"
@@ -612,8 +651,9 @@ public enum AndroidBuilder {
       ?? ProcessRunner.environmentValue("ANDROID_STYLE_SWITCHER")
       ?? "YES").uppercased() != "NO"
 
-    try """
-    package \(pkg)
+    try IncrementalFileWriter.writeIfChanged(
+      text: """
+      package \(pkg)
 
     import android.content.res.AssetManager
     import android.graphics.Color as AndroidColor
@@ -734,7 +774,9 @@ public enum AndroidBuilder {
             }
         }
     }
-    """.write(to: appKotlinDir.appendingPathComponent("MainActivity.kt"), atomically: true, encoding: .utf8)
+    """,
+      to: appKotlinDir.appendingPathComponent("MainActivity.kt")
+    )
 
     // Assemble APK automatically when Gradle wrapper, Java, and Android SDK are available
     guard fm.isExecutableFile(atPath: gradlewURL.path),
@@ -778,21 +820,29 @@ public enum AndroidBuilder {
       return nil
     }
     let stagedAPK = destinationDir.appendingPathComponent("\(target.productName).apk")
-    if fm.fileExists(atPath: stagedAPK.path) {
-      try fm.removeItem(at: stagedAPK)
-    }
-    try fm.copyItem(at: builtAPK, to: stagedAPK)
+    try IncrementalFileWriter.copyFileIfChanged(from: builtAPK, to: stagedAPK)
     return stagedAPK
   }
 
-  private static func runStrip(stripBin: URL, input: URL, output: URL) throws {
+  private static func runStripIfNeeded(stripBin: URL, input: URL, output: URL) throws {
+    let stampURL = output.appendingPathExtension("stamp")
+    let stamp = IncrementalFileWriter.fileStamp(for: input)
+    if let stamp,
+       FileManager.default.fileExists(atPath: output.path),
+       (try? String(contentsOf: stampURL, encoding: .utf8)) == stamp
+    {
+      return
+    }
     try ProcessRunner.runChecked(
       executable: stripBin,
       arguments: ["--strip-unneeded", input.path, "-o", output.path]
     )
+    if let stamp {
+      _ = try? IncrementalFileWriter.writeIfChanged(text: stamp, to: stampURL)
+    }
   }
 
-  private static func escapeGroovy(_ value: String) -> String { CodegenEscaping.singleQuoted(value) }
-  private static func escapeKotlin(_ value: String) -> String { CodegenEscaping.doubleQuoted(value) }
-  private static func escapeXML(_ value: String) -> String { CodegenEscaping.html(value) }
+  private static func escapeGroovy(_ value: String) -> String { CodegenEscaping.groovySingleQuoted(value) }
+  private static func escapeKotlin(_ value: String) -> String { CodegenEscaping.kotlinString(value) }
+  private static func escapeXML(_ value: String) -> String { CodegenEscaping.xml(value) }
 }

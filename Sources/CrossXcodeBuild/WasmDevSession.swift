@@ -292,7 +292,11 @@ public final class WasmDevSession: @unchecked Sendable {
         buildSettingOverrides: options.buildSettingOverrides
       )
       let assetsStaging = built.buildDirectory.appendingPathComponent("AssetsStaging")
-      let compiledAssets = try assetCompiler.compile(project: reloadedProject, stagingRoot: assetsStaging)
+      let compiledAssets = try assetCompiler.compile(
+        project: reloadedProject,
+        stagingRoot: assetsStaging,
+        platform: .wasm
+      )
 
       // Check whether GeneratedAssetSymbols.swift changed (e.g. colorset RGB or new symbol).
       let stagedSymbolsURL = built.buildDirectory

@@ -8,18 +8,15 @@ private func harmonyMeasureTextNative(
 ) -> Bool
 
 /// HarmonyOS `LeafMeasurer` backed by ArkUI's native text measurement bridge
-/// (`harmony_measure_text`), with bounded two-generation caches (2048 text /
-/// 512 control) strictly excluding paint-only properties from cache keys.
+/// (`harmony_measure_text`), delegating bounded two-generation caching
+/// (2048 text / 512 control) to `CachedLeafMeasurer`.
 public final class HarmonyLeafMeasurer: LeafMeasurer {
   public let pixelsPerPoint: Double
-  private let textCache = TwoGenerationCache<TextMeasureRequest, Size>(generationLimit: 2048)
-  private let controlCache = TwoGenerationCache<ControlMeasureRequest, Size>(generationLimit: 512)
-  private let fallbackMeasurer: DeterministicLeafMeasurer
+  private var cached: CachedLeafMeasurer!
 
   public init(pixelsPerPoint: Double, metrics: TextMetrics = .default) {
     self.pixelsPerPoint = pixelsPerPoint > 0 ? pixelsPerPoint : 1.0
-    self.fallbackMeasurer = DeterministicLeafMeasurer(metrics: metrics)
-    self.fallbackMeasurer.singleLineTextMeasurer = { [weak self] text, font in
+    self.cached = CachedLeafMeasurer(metrics: metrics) { [weak self] text, font in
       guard let self else {
         return Size(width: Double(text.count) * Double(font.size) * 0.6 + 3, height: Double(font.size))
       }
@@ -28,27 +25,15 @@ public final class HarmonyLeafMeasurer: LeafMeasurer {
   }
 
   public func measureText(_ request: TextMeasureRequest) -> Size {
-    if let cached = textCache.value(forKey: request) {
-      return cached
-    }
-    let measured = fallbackMeasurer.measureText(request)
-    textCache.setValue(measured, forKey: request)
-    return measured
+    cached.measureText(request)
   }
 
   public func measureControl(_ request: ControlMeasureRequest) -> Size {
-    if let cached = controlCache.value(forKey: request) {
-      return cached
-    }
-    let measured = fallbackMeasurer.measureControl(request)
-    controlCache.setValue(measured, forKey: request)
-    return measured
+    cached.measureControl(request)
   }
 
   public func invalidateCaches() {
-    textCache.removeAll()
-    controlCache.removeAll()
-    fallbackMeasurer.invalidateCaches()
+    cached.invalidateCaches()
   }
 
   private func measureSingleLine(_ text: String, _ font: Font) -> Size {

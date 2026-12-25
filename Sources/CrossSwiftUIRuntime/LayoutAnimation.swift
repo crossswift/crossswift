@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Tracks and interpolates layout-sizing properties across `withAnimation` and
 /// `.animation(_:value:)` transactions so sibling panes and native child controls
 /// reflow together frame by frame.
@@ -259,7 +253,8 @@ final class LayoutAnimator {
     inheritedAnimation: Animation?,
     renderPass: Int,
     now: TimeInterval,
-    transactionDisabled: Bool = false
+    transactionDisabled: Bool = false,
+    colorScheme: ColorScheme? = nil
   ) {
     let effectiveAnimation: Animation?
     if transactionDisabled {
@@ -390,7 +385,8 @@ final class LayoutAnimator {
             inheritedAnimation: effectiveAnimation,
             renderPass: renderPass,
             now: now,
-            transactionDisabled: transactionDisabled)
+            transactionDisabled: transactionDisabled,
+            colorScheme: colorScheme)
           if element.children[index].hasLayoutAnimation { element.hasLayoutAnimation = true }
           if element.children[index].hasScopedAnimation { element.hasScopedAnimation = true }
         }
@@ -430,7 +426,8 @@ final class LayoutAnimator {
             inheritedAnimation: effectiveAnimation,
             renderPass: renderPass,
             now: now,
-            transactionDisabled: transactionDisabled)
+            transactionDisabled: transactionDisabled,
+            colorScheme: colorScheme)
 
           if let ins = activeInsertions[tKey] {
             if !transactionDisabled && now < ins.start + ins.animation.duration {
@@ -456,7 +453,11 @@ final class LayoutAnimator {
             {
               let anim = transition.animationOverride ?? effectiveAnimation
               if let anim, anim.duration > 0, !anim.repeats {
-                let ghostID = AnyHashable("__crossswift_removal_\(parentID.rawValue)_\(oldChild.id.rawValue)")
+                // Preserve the departing child's explicit ID when available so the
+                // mounted native view animates out in-place instead of being destroyed
+                // and recreated as a brand-new ghost node.
+                let ghostID = oldChild.explicitID
+                  ?? AnyHashable("__crossswift_removal_\(parentID.rawValue)_\(oldChild.id.rawValue)")
                 activeRemovals[tKey] = ActiveRemoval(
                   snapshot: oldChild,
                   phase: transition.removal,
@@ -478,7 +479,15 @@ final class LayoutAnimator {
           if !transactionDisabled && now < rem.start + rem.animation.duration {
             let progress = rem.animation.progress(at: now, start: rem.start)
             var ghost = rem.snapshot
-            ghost.explicitID = rem.ghostID
+            if let colorScheme {
+              resolveEnvironment(&ghost, colorScheme: colorScheme)
+            }
+            let liveConflict = element.children.contains {
+              $0.explicitID != nil && $0.explicitID == rem.ghostID
+            }
+            ghost.explicitID = liveConflict
+              ? AnyHashable("__crossswift_removal_\(parentID.rawValue)_\(rem.snapshot.id.rawValue)")
+              : rem.ghostID
             ghost.props.hitTesting = false
             ghost.props.enabled = false
             ghost.reusesLayout = false
@@ -501,7 +510,8 @@ final class LayoutAnimator {
           inheritedAnimation: effectiveAnimation,
           renderPass: renderPass,
           now: now,
-          transactionDisabled: transactionDisabled)
+          transactionDisabled: transactionDisabled,
+          colorScheme: colorScheme)
         if element.children[index].hasScopedAnimation { element.hasScopedAnimation = true }
       }
     }

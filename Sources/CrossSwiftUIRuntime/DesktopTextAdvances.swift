@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 extension TextMeasureRequest {
   /// Estimate the ideal width of Latin text before rounding the
   /// host's individual advances to pixels. Keep the host's kerning and

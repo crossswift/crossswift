@@ -27,7 +27,6 @@ final class WebBackend: RenderBackend, PopupViewport {
   var tapHandler: ((NodeID) -> Void)?
   var animationTickHandler: (() -> Bool)?
   var environment = EnvironmentValues()
-  var needsRenderCommands: Bool { false }
 
   let document: JSObject
   let host: JSObject
@@ -49,6 +48,7 @@ final class WebBackend: RenderBackend, PopupViewport {
   private var rootChildIDs: [NodeID] = []
   private let supportsWindowPopups: Bool
   private var popupNodes: [JSObject] = []
+  private var cachedHostBounds: (left: Double, top: Double, scale: Double)?
 
   struct Node {
     let dom: JSObject
@@ -57,10 +57,19 @@ final class WebBackend: RenderBackend, PopupViewport {
     let content: JSObject?
     let contentStyle: JSObject?
     var vectorSVG: JSObject?
+    var svgPathElement: JSObject?
+    var svgDefsElement: JSObject?
+    var svgGradientElement: JSObject?
+    var svgGradientKind: String?
+    var svgGradientStops: [JSObject] = []
+    var svgHasStroke: Bool = false
+    var svgHasDash: Bool = false
     var childIDs: [NodeID] = []
     var containsEditor = false
     var lastSeenPass: UInt64 = 0
     var styleClass: String = "cs-n"
+    var dynamicInlineCSS: String = ""
+    var isAnimating: Bool = false
     var props: NodeProps?
     var frame: Rect?
     var origin: Point?
@@ -154,8 +163,6 @@ final class WebBackend: RenderBackend, PopupViewport {
     return true
   }
 
-  func perform(_ commands: [RenderCommand]) {}
-
   func connect(_ renderer: Renderer) {
     isDisconnected = false
     if let matchMedia: ((ConvertibleToJSValue...) -> JSValue) = JSObject.global.window.object?["matchMedia"],
@@ -174,13 +181,26 @@ final class WebBackend: RenderBackend, PopupViewport {
     }
 
     let resize = JSClosure { [weak self, weak renderer] _ in
-      if let self, !self.isDisconnected { renderer?.resize(to: self.size) }
+      if let self, !self.isDisconnected {
+        self.cachedHostBounds = nil
+        renderer?.resize(to: self.size)
+      }
       return .undefined
     }
     resizeClosure = resize
     let observer = JSObject.global.ResizeObserver.object!.new(resize)
     _ = observer.observe!(host)
     resizeObserver = observer
+
+    for type in ["resize", "scroll"] {
+      listen(type, on: JSObject.global) { [weak self, weak renderer] _ in
+        guard let self else { return }
+        self.cachedHostBounds = nil
+        if self.supportsWindowPopups, !self.popupNodes.isEmpty {
+          renderer?.tree?.popupPresentations.first?.dismiss?()
+        }
+      }
+    }
 
     if supportsWindowPopups {
       // The owning frame's backdrop cannot receive a press on another window
@@ -197,12 +217,6 @@ final class WebBackend: RenderBackend, PopupViewport {
         _ = event.preventDefault!()
         _ = event.stopPropagation!()
       }
-      for type in ["resize", "scroll"] {
-        listen(type, on: JSObject.global) { [weak self, weak renderer] _ in
-          guard let self, !self.popupNodes.isEmpty else { return }
-          renderer?.tree?.popupPresentations.first?.dismiss?()
-        }
-      }
     }
 
     listen("click", on: host) { [weak self] event in
@@ -211,6 +225,7 @@ final class WebBackend: RenderBackend, PopupViewport {
     }
     listen("pointerdown", on: host) { [weak self, weak renderer] event in
       guard let self, event.button.number == 0, event.isPrimary.boolean == true else { return }
+      self.cachedHostBounds = nil
       self.trackingPointer = event.pointerId.number.map { Int($0) }
       if let id = self.targetID(event, selector: "button[data-node]") {
         self.pressedButton = id
@@ -355,6 +370,7 @@ final class WebBackend: RenderBackend, PopupViewport {
       styleElement = nil
     }
     popupNodes.removeAll()
+    cachedHostBounds = nil
     pressedButton = nil
     trackingPointer = nil
     composing = nil
@@ -504,12 +520,25 @@ final class WebBackend: RenderBackend, PopupViewport {
     _ = target.addEventListener!(type, listener, capture)
   }
 
+  private func resolveHostBounds() -> (left: Double, top: Double, scale: Double) {
+    if let cached = cachedHostBounds {
+      return cached
+    }
+    let rect = host.getBoundingClientRect!().object!
+    let bounds = (
+      left: rect.left.number ?? 0,
+      top: rect.top.number ?? 0,
+      scale: clientScale
+    )
+    cachedHostBounds = bounds
+    return bounds
+  }
+
   private func point(_ event: JSObject) -> CGPoint {
-    let bounds = host.getBoundingClientRect!().object!
-    let scale = clientScale
+    let bounds = resolveHostBounds()
     return CGPoint(
-      x: ((event.clientX.number ?? 0) - (bounds.left.number ?? 0)) / scale,
-      y: ((event.clientY.number ?? 0) - (bounds.top.number ?? 0)) / scale)
+      x: ((event.clientX.number ?? 0) - bounds.left) / bounds.scale,
+      y: ((event.clientY.number ?? 0) - bounds.top) / bounds.scale)
   }
 
   private func targetID(_ event: JSObject, selector: String = "[data-node]") -> NodeID? {
@@ -521,19 +550,20 @@ final class WebBackend: RenderBackend, PopupViewport {
     return NodeID(rawValue: id)
   }
 
+  private static let baseStyleSheetCSS =
+    ".cs-n{position:absolute;box-sizing:border-box;isolation:isolate;}"
+    + ".cs-n[popover]{position:fixed;inset:auto;margin:0;padding:0;border:0;"
+    + "background:transparent;color:inherit;overflow:visible;}"
+    + ".cs-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;}"
+    + ".cs-sf{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;}"
+    + ".cs-img{display:block;width:100%;height:100%;}"
+    + ".cs-wrap{position:absolute;inset:0 auto auto 0;}"
+
   private func ensureStyleSheet() -> JSObject {
     if let existing = styleElement { return existing }
     let sheet = document.createElement!("style").object!
     _ = sheet.setAttribute!("data-crossswift-styles", "1")
-    let baseCSS =
-      ".cs-n{position:absolute;box-sizing:border-box;isolation:isolate;}"
-      + ".cs-n[popover]{position:fixed;inset:auto;margin:0;padding:0;border:0;"
-      + "background:transparent;color:inherit;overflow:visible;}"
-      + ".cs-svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;}"
-      + ".cs-sf{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;}"
-      + ".cs-img{display:block;width:100%;height:100%;}"
-      + ".cs-wrap{position:absolute;inset:0 auto auto 0;}"
-    _ = sheet.appendChild!(document.createTextNode!(baseCSS))
+    _ = sheet.appendChild!(document.createTextNode!(Self.baseStyleSheetCSS))
     if let container = document.head.object ?? document.documentElement.object {
       _ = container.appendChild!(sheet)
     }
@@ -542,10 +572,15 @@ final class WebBackend: RenderBackend, PopupViewport {
   }
 
   private func flushStyles() {
-    let pending = styleDeduplicator.drainPendingRules()
-    guard !pending.isEmpty else { return }
+    let batch = styleDeduplicator.drainBatch()
+    guard batch.didReset || !batch.rules.isEmpty else { return }
     let sheet = ensureStyleSheet()
-    _ = sheet.appendChild!(document.createTextNode!("\n" + pending.joined(separator: "\n")))
+    if batch.didReset {
+      sheet.textContent = .string(Self.baseStyleSheetCSS)
+    }
+    if !batch.rules.isEmpty {
+      _ = sheet.appendChild!(document.createTextNode!("\n" + batch.rules.joined(separator: "\n")))
+    }
   }
 
   private func markSubtreeVisited(_ id: NodeID) {
@@ -589,9 +624,10 @@ final class WebBackend: RenderBackend, PopupViewport {
     let expectedRoot = [root.id]
     let rootOrderChanged = rootChildIDs != expectedRoot
     var needsSweep = rootOrderChanged && !rootChildIDs.isEmpty
+    let isAnimatingFrame = root.hasLayoutAnimation
     reconcile(
       root, parent: host, index: 0, needsMount: rootOrderChanged, origin: .zero, opacity: 1,
-      focus: &focus, needsSweep: &needsSweep)
+      isAnimatingFrame: isAnimatingFrame, focus: &focus, needsSweep: &needsSweep)
     rootChildIDs = expectedRoot
 
     // Only losing an edge can orphan a node. A presentation may move the old
@@ -633,7 +669,7 @@ final class WebBackend: RenderBackend, PopupViewport {
 
   private func reconcile(
     _ element: Element, parent: JSObject, index: Int, needsMount: Bool, origin: Point,
-    opacity: Double, focus: inout JSObject?, needsSweep: inout Bool
+    opacity: Double, isAnimatingFrame: Bool, focus: inout JSObject?, needsSweep: inout Bool
   ) {
     let id = element.id
     if element.kind == .textField, let old = nodes[id],
@@ -673,12 +709,27 @@ final class WebBackend: RenderBackend, PopupViewport {
       return
     }
 
+    let acceptsPointer =
+      props.hitTesting
+      && (element.handlesPointerInput || element.needsNativeFocus || element.kind == .textField
+        || element.kind == .scroll)
+    let prevDynamicInline = node.dynamicInlineCSS
+    if node.props != props || node.frame?.size != frame.size
+      || node.acceptsPointer != acceptsPointer || node.isAnimating != isAnimatingFrame
+    {
+      node.dynamicInlineCSS = updateStyle(
+        &node, for: element, acceptsPointer: acceptsPointer, isAnimating: isAnimatingFrame)
+      node.acceptsPointer = acceptsPointer
+      node.isAnimating = isAnimatingFrame
+    }
+
     let relativeOpacity = opacity > 0 ? props.opacity / opacity : 0
     let nextClipPath: String? = element.clipPathBuilder.map { clip in
       let rect = CGRect(x: 0, y: 0, width: frame.width, height: frame.height)
       return clip(rect).svgData
     }
-    if node.frame != frame || node.relativeOpacity != relativeOpacity || node.clipPath != nextClipPath
+    if node.frame != frame || node.relativeOpacity != relativeOpacity
+      || node.clipPath != nextClipPath || node.dynamicInlineCSS != prevDynamicInline
     {
       var inlineCSS =
         "left:\(frame.minX)px;top:\(frame.minY)px;width:\(max(0, frame.width))px;height:\(max(0, frame.height))px;"
@@ -688,25 +739,17 @@ final class WebBackend: RenderBackend, PopupViewport {
       if let clip = nextClipPath {
         inlineCSS += "clip-path:path(\"\(clip)\");"
       }
+      if !node.dynamicInlineCSS.isEmpty {
+        inlineCSS += node.dynamicInlineCSS
+      }
       node.style.cssText = .string(inlineCSS)
       node.clipPath = nextClipPath
-    }
-
-    let acceptsPointer =
-      props.hitTesting
-      && (element.handlesPointerInput || element.needsNativeFocus || element.kind == .textField
-        || element.kind == .scroll)
-    if node.props != props || node.frame?.size != frame.size
-      || node.acceptsPointer != acceptsPointer
-    {
-      updateStyle(&node, for: element, acceptsPointer: acceptsPointer)
-      node.acceptsPointer = acceptsPointer
     }
 
     if let drawing = node.drawing {
       let path = drawingPath(for: element)
       if node.drawingPath != path || node.props != props || node.frame?.size != frame.size {
-        draw(element, path: path, in: drawing)
+        draw(element, path: path, node: &node, in: drawing)
         node.drawingPath = path
       }
     }
@@ -765,7 +808,8 @@ final class WebBackend: RenderBackend, PopupViewport {
     for (childIndex, child) in children.enumerated() {
       reconcile(
         child, parent: childParent, index: childIndex, needsMount: childOrderChanged,
-        origin: childOrigin, opacity: props.opacity, focus: &focus, needsSweep: &needsSweep)
+        origin: childOrigin, opacity: props.opacity, isAnimatingFrame: isAnimatingFrame,
+        focus: &focus, needsSweep: &needsSweep)
       if nodes[child.id]?.containsEditor == true { node.containsEditor = true }
     }
     nodes[id] = node

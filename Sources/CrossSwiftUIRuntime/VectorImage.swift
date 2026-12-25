@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// SVG path geometry for bundled template images. Parsing is cached by URL.
 /// Supports the SVG path grammar, including elliptical arcs and smooth curves.
 public struct VectorLayer {
@@ -47,6 +41,7 @@ public struct VectorImage {
   private static let lock = NSRecursiveLock()
   nonisolated(unsafe) package static var cache: [String: VectorImage] = [:]
   nonisolated(unsafe) package static var symbolDefinitions: [String: (viewBox: CGRect, strokeWidth: Double, paths: [String])] = [:]
+  nonisolated(unsafe) private static var missingBuiltinSymbols: Set<String> = []
 
   package static func registerSymbol(
     _ name: String,
@@ -56,7 +51,36 @@ public struct VectorImage {
   ) {
     lock.lock()
     symbolDefinitions[name] = (viewBox, strokeWidth, paths)
+    missingBuiltinSymbols.remove(name)
     lock.unlock()
+  }
+
+  /// Insert under `lock`; a document that cycles through many images must not grow the
+  /// process cache without bound, so the cache is dropped once it reaches the limit.
+  /// Rasterizing an evicted entry again is cheap compared to holding every image forever.
+  private static let cacheLimit = 512
+  private static func storeInCache(_ key: String, _ image: VectorImage) {
+    if cache.count >= cacheLimit, cache[key] == nil {
+      cache.removeAll(keepingCapacity: true)
+    }
+    cache[key] = image
+  }
+
+  private static func resolveSymbolDefinitionLocked(
+    _ name: String
+  ) -> (viewBox: CGRect, strokeWidth: Double, paths: [String])? {
+    if let existing = symbolDefinitions[name] {
+      return existing
+    }
+    if missingBuiltinSymbols.contains(name) {
+      return nil
+    }
+    if let builtin = lookupBuiltinSFSymbol(name) {
+      symbolDefinitions[name] = builtin
+      return builtin
+    }
+    missingBuiltinSymbols.insert(name)
+    return nil
   }
 
   private static func strippedSymbolVariant(_ name: String) -> String {
@@ -69,25 +93,23 @@ public struct VectorImage {
   package static func hasSymbol(_ name: String) -> Bool {
     lock.lock()
     defer { lock.unlock() }
-    ensureBuiltinSFSymbolsRegistered()
-    if symbolDefinitions[name] != nil { return true }
+    if resolveSymbolDefinitionLocked(name) != nil { return true }
     let stripped = strippedSymbolVariant(name)
-    return symbolDefinitions[stripped] != nil
+    return stripped != name && resolveSymbolDefinitionLocked(stripped) != nil
   }
 
   package static func loadSymbol(_ rawName: String) -> VectorImage? {
     lock.lock()
     defer { lock.unlock() }
-    ensureBuiltinSFSymbolsRegistered()
     let key = "sf://" + rawName
     if let cached = cache[key] { return cached }
     let def =
-      symbolDefinitions[rawName]
-      ?? symbolDefinitions[strippedSymbolVariant(rawName)]
-      ?? symbolDefinitions["circle"]
+      resolveSymbolDefinitionLocked(rawName)
+      ?? resolveSymbolDefinitionLocked(strippedSymbolVariant(rawName))
+      ?? resolveSymbolDefinitionLocked("circle")
     guard let def else { return nil }
     let img = VectorImage(bounds: def.viewBox, paths: def.paths.map { parse($0) }, strokeWidth: def.strokeWidth)
-    cache[key] = img
+    storeInCache(key, img)
     return img
   }
 
@@ -155,7 +177,7 @@ public struct VectorImage {
       strokeWidth: 0
     )
     lock.lock()
-    cache[file] = image
+    storeInCache(file, image)
     lock.unlock()
     return image
   }
@@ -316,7 +338,7 @@ public struct VectorImage {
     return .black
   }
 
-  private static func parse(_ source: String) -> Path {
+  static func parse(_ source: String) -> Path {
     let tokens = tokenizeSVGPath(source)
     var i = 0
     var command = "M"

@@ -50,7 +50,12 @@ extension WebBackend {
       dom: dom, style: style, drawing: drawing, content: content, contentStyle: contentStyle)
   }
 
-  func updateStyle(_ node: inout Node, for element: Element, acceptsPointer: Bool) {
+  func updateStyle(
+    _ node: inout Node,
+    for element: Element,
+    acceptsPointer: Bool,
+    isAnimating: Bool
+  ) -> String {
     let props = element.props
     let dom = node.dom
     let kind = element.kind
@@ -59,6 +64,9 @@ extension WebBackend {
     let interactive = props.enabled && props.hitTesting && props.visible
 
     var decl = ""
+    // High-entropy / continuously animated properties must go straight to inline
+    // styles instead of CSSStyleDeduplicator to keep `<style>` strictly bounded.
+    var dynamicInline = ""
     if !props.visible { decl += "visibility:hidden;" }
     decl += acceptsPointer ? "pointer-events:auto;" : "pointer-events:none;"
 
@@ -69,7 +77,7 @@ extension WebBackend {
     }
 
     if props.rotation != 0 || props.scaleX != 1 || props.scaleY != 1 {
-      decl += "transform:rotate(\(props.rotation)deg) scale(\(props.scaleX), \(props.scaleY));"
+      dynamicInline += "transform:rotate(\(props.rotation)deg) scale(\(props.scaleX), \(props.scaleY));"
     }
     if let anim = props.animation ?? props.transition?.animationOverride,
       anim.duration > 0, !anim.repeats
@@ -95,7 +103,7 @@ extension WebBackend {
       filters.append("contrast(\(max(0.0, props.contrast)))")
     }
     if !filters.isEmpty {
-      decl += "filter:\(filters.joined(separator: " "));"
+      dynamicInline += "filter:\(filters.joined(separator: " "));"
     }
 
     if props.gradient?.kind == .angular, let gradient = props.gradient, gradient.colors.count >= 2 {
@@ -109,18 +117,27 @@ extension WebBackend {
         let deg = loc * span
         return "\(color.css) \(deg)deg"
       }.joined(separator: ", ")
-      decl +=
+      dynamicInline +=
         "background-image:conic-gradient(from \(gradient.startAngle + 90)deg at \(cx)% \(cy)%, \(stops));"
     }
 
+    let routeDynamicVisualsInline = isAnimating || element.hasLayoutAnimation || props.animation != nil
     if let fg = props.foreground {
-      decl += "color:\(fg.css);"
+      if routeDynamicVisualsInline {
+        dynamicInline += "color:\(fg.css);"
+      } else {
+        decl += "color:\(fg.css);"
+      }
     }
     let effectiveCorner =
       props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)
     let radius = max(0, min(effectiveCorner, min(element.frame.width, element.frame.height) / 2))
     if radius > 0 || props.clipped {
-      decl += "border-radius:\(px(radius));"
+      if routeDynamicVisualsInline {
+        dynamicInline += "border-radius:\(px(radius));"
+      } else {
+        decl += "border-radius:\(px(radius));"
+      }
     }
 
     var bgColor: String? = node.drawing == nil ? props.background?.css : nil
@@ -138,7 +155,11 @@ extension WebBackend {
       }
     }
     if !shadowParts.isEmpty {
-      decl += "box-shadow:\(shadowParts.joined(separator: ", "));"
+      if routeDynamicVisualsInline {
+        dynamicInline += "box-shadow:\(shadowParts.joined(separator: ", "));"
+      } else {
+        decl += "box-shadow:\(shadowParts.joined(separator: ", "));"
+      }
     }
     if props.clipped {
       decl += "overflow:clip;"
@@ -357,15 +378,29 @@ extension WebBackend {
     }
 
     if let bgColor {
-      decl += "background-color:\(bgColor);"
+      if routeDynamicVisualsInline {
+        dynamicInline += "background-color:\(bgColor);"
+      } else {
+        decl += "background-color:\(bgColor);"
+      }
     }
 
-    let cls = styleDeduplicator.className(for: decl)
-    let nextClass = cls.isEmpty ? "cs-n" : "cs-n \(cls)"
+    let nextClass: String
+    if decl.isEmpty {
+      nextClass = "cs-n"
+    } else if let cls = styleDeduplicator.tryClassName(for: decl) {
+      nextClass = "cs-n \(cls)"
+    } else {
+      // Deduplicator hit its bounded rule cap: fall back to inline declarations
+      // so the stylesheet stays bounded while rendering stays visually identical.
+      nextClass = "cs-n"
+      dynamicInline = decl + dynamicInline
+    }
     if node.styleClass != nextClass {
       dom.className = .string(nextClass)
       node.styleClass = nextClass
     }
+    return dynamicInline
   }
 
   func drawingPath(for node: Element) -> String {
@@ -377,85 +412,136 @@ extension WebBackend {
     return path.svgData
   }
 
-  func draw(_ node: Element, path: String, in svg: JSObject) {
-    let props = node.props
-    let shape = svgElement("path")
+  func draw(_ element: Element, path: String, node: inout Node, in svg: JSObject) {
+    let props = element.props
+    let shape: JSObject
+    if let existing = node.svgPathElement {
+      shape = existing
+    } else {
+      let created = svgElement("path")
+      _ = svg.appendChild!(created)
+      node.svgPathElement = created
+      shape = created
+    }
+
     _ = shape.setAttribute!("d", path)
-    _ = shape.setAttribute!("fill", (props.background ?? .clear).css)
     if props.borderWidth > 0 {
       _ = shape.setAttribute!("stroke", props.borderColor.css)
       _ = shape.setAttribute!("stroke-width", props.borderWidth)
+      node.svgHasStroke = true
       if !props.dash.isEmpty {
         _ = shape.setAttribute!(
           "stroke-dasharray", props.dash.map { String($0) }.joined(separator: " "))
+        node.svgHasDash = true
+      } else if node.svgHasDash {
+        _ = shape.removeAttribute!("stroke-dasharray")
+        node.svgHasDash = false
+      }
+    } else if node.svgHasStroke {
+      _ = shape.removeAttribute!("stroke")
+      _ = shape.removeAttribute!("stroke-width")
+      node.svgHasStroke = false
+      if node.svgHasDash {
+        _ = shape.removeAttribute!("stroke-dasharray")
+        node.svgHasDash = false
       }
     }
 
-    _ = svg.replaceChildren!(shape)
-    if let gradient = props.gradient, !gradient.colors.isEmpty {
-      if gradient.colors.count == 1 {
-        _ = shape.setAttribute!("fill", gradient.colors.last!.css)
-        return
+    func clearGradientDefs() {
+      if let defs = node.svgDefsElement {
+        _ = defs.remove!()
+        node.svgDefsElement = nil
+        node.svgGradientElement = nil
+        node.svgGradientKind = nil
+        node.svgGradientStops.removeAll(keepingCapacity: true)
       }
-      if gradient.kind == .angular {
-        // Rendered via native CSS conic-gradient on the element box.
-        _ = shape.setAttribute!("fill", "none")
-        return
-      }
-      let id = "\(styleDeduplicator.classPrefix)gradient-\(node.id.rawValue)"
-      let fill: JSObject
-      if gradient.kind == .radial {
-        fill = svgElement("radialGradient")
-        _ = fill.setAttribute!("id", id)
-        _ = fill.setAttribute!("gradientUnits", "userSpaceOnUse")
-        let cx = gradient.start.x * node.frame.width
-        let cy = gradient.start.y * node.frame.height
-        let fallbackR = max(1.0, hypot(node.frame.width, node.frame.height) * 0.5)
-        let r1 = gradient.endRadius > 0 ? gradient.endRadius : fallbackR
-        let r0 = max(0.0, min(gradient.startRadius, r1))
-        _ = fill.setAttribute!("cx", cx)
-        _ = fill.setAttribute!("cy", cy)
-        _ = fill.setAttribute!("fx", cx)
-        _ = fill.setAttribute!("fy", cy)
-        _ = fill.setAttribute!("r", r1)
-        let innerRatio = r1 > 1e-6 ? r0 / r1 : 0.0
-        for (index, color) in gradient.colors.enumerated() {
-          let stop = svgElement("stop")
-          let rawLoc = index < gradient.locations.count
-            ? gradient.locations[index]
-            : Double(index) / Double(gradient.colors.count - 1)
-          let offset = innerRatio + rawLoc * (1.0 - innerRatio)
-          _ = stop.setAttribute!("offset", offset)
-          _ = stop.setAttribute!("stop-color", color.css)
-          _ = fill.appendChild!(stop)
-        }
-      } else {
-        if gradient.start == gradient.end {
-          _ = shape.setAttribute!("fill", gradient.colors.last!.css)
-          return
-        }
-        fill = svgElement("linearGradient")
-        _ = fill.setAttribute!("id", id)
-        _ = fill.setAttribute!("gradientUnits", "userSpaceOnUse")
-        _ = fill.setAttribute!("x1", gradient.start.x * node.frame.width)
-        _ = fill.setAttribute!("y1", gradient.start.y * node.frame.height)
-        _ = fill.setAttribute!("x2", gradient.end.x * node.frame.width)
-        _ = fill.setAttribute!("y2", gradient.end.y * node.frame.height)
-        for (index, color) in gradient.colors.enumerated() {
-          let stop = svgElement("stop")
-          let offset = index < gradient.locations.count
-            ? gradient.locations[index]
-            : Double(index) / Double(gradient.colors.count - 1)
-          _ = stop.setAttribute!("offset", offset)
-          _ = stop.setAttribute!("stop-color", color.css)
-          _ = fill.appendChild!(stop)
-        }
-      }
-      let definitions = svgElement("defs")
-      _ = definitions.appendChild!(fill)
-      _ = svg.insertBefore!(definitions, shape)
-      _ = shape.setAttribute!("fill", "url(#\(id))")
     }
+
+    guard let gradient = props.gradient, !gradient.colors.isEmpty else {
+      clearGradientDefs()
+      _ = shape.setAttribute!("fill", (props.background ?? .clear).css)
+      return
+    }
+    if gradient.colors.count == 1 {
+      clearGradientDefs()
+      _ = shape.setAttribute!("fill", gradient.colors.last!.css)
+      return
+    }
+    if gradient.kind == .angular {
+      // Rendered via native CSS conic-gradient on the element box.
+      clearGradientDefs()
+      _ = shape.setAttribute!("fill", "none")
+      return
+    }
+    if gradient.kind != .radial && gradient.start == gradient.end {
+      clearGradientDefs()
+      _ = shape.setAttribute!("fill", gradient.colors.last!.css)
+      return
+    }
+
+    let id = "\(styleDeduplicator.classPrefix)gradient-\(element.id.rawValue)"
+    let targetTag = gradient.kind == .radial ? "radialGradient" : "linearGradient"
+    let fill: JSObject
+    if node.svgGradientKind == targetTag, let existingGrad = node.svgGradientElement {
+      fill = existingGrad
+    } else {
+      clearGradientDefs()
+      let defs = svgElement("defs")
+      let createdGrad = svgElement(targetTag)
+      _ = createdGrad.setAttribute!("id", id)
+      _ = createdGrad.setAttribute!("gradientUnits", "userSpaceOnUse")
+      _ = defs.appendChild!(createdGrad)
+      _ = svg.insertBefore!(defs, shape)
+      node.svgDefsElement = defs
+      node.svgGradientElement = createdGrad
+      node.svgGradientKind = targetTag
+      fill = createdGrad
+    }
+
+    let colorCount = gradient.colors.count
+    var innerRatio = 0.0
+    if gradient.kind == .radial {
+      let cx = gradient.start.x * element.frame.width
+      let cy = gradient.start.y * element.frame.height
+      let fallbackR = max(1.0, hypot(element.frame.width, element.frame.height) * 0.5)
+      let r1 = gradient.endRadius > 0 ? gradient.endRadius : fallbackR
+      let r0 = max(0.0, min(gradient.startRadius, r1))
+      _ = fill.setAttribute!("cx", cx)
+      _ = fill.setAttribute!("cy", cy)
+      _ = fill.setAttribute!("fx", cx)
+      _ = fill.setAttribute!("fy", cy)
+      _ = fill.setAttribute!("r", r1)
+      innerRatio = r1 > 1e-6 ? r0 / r1 : 0.0
+    } else {
+      _ = fill.setAttribute!("x1", gradient.start.x * element.frame.width)
+      _ = fill.setAttribute!("y1", gradient.start.y * element.frame.height)
+      _ = fill.setAttribute!("x2", gradient.end.x * element.frame.width)
+      _ = fill.setAttribute!("y2", gradient.end.y * element.frame.height)
+    }
+
+    while node.svgGradientStops.count > colorCount {
+      if let extra = node.svgGradientStops.popLast() {
+        _ = extra.remove!()
+      }
+    }
+    for (index, color) in gradient.colors.enumerated() {
+      let stop: JSObject
+      if index < node.svgGradientStops.count {
+        stop = node.svgGradientStops[index]
+      } else {
+        let createdStop = svgElement("stop")
+        _ = fill.appendChild!(createdStop)
+        node.svgGradientStops.append(createdStop)
+        stop = createdStop
+      }
+      let rawLoc = index < gradient.locations.count
+        ? gradient.locations[index]
+        : Double(index) / Double(colorCount - 1)
+      let offset = gradient.kind == .radial ? (innerRatio + rawLoc * (1.0 - innerRatio)) : rawLoc
+      _ = stop.setAttribute!("offset", offset)
+      _ = stop.setAttribute!("stop-color", color.css)
+    }
+    _ = shape.setAttribute!("fill", "url(#\(id))")
   }
 
   private func svgElement(_ name: String) -> JSObject {

@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Parses Xcode `.xcstrings` JSON catalogs at runtime so `String(localized:)`,
 /// `LocalizedStringResource`, and `Text("literal")` resolve translations and
 /// plural variations on Windows and Linux with zero build-time asset compilation.

@@ -87,24 +87,19 @@ extension XcodeProjectLoader {
     }
 
     let rawTargets = (root["targets"] as? [Any] ?? []).compactMap { $0 as? [String: Any] }
+    let availableNames = rawTargets.compactMap { $0["name"] as? String }
+    let desiredTargetName = try Self.resolveDesiredTargetName(
+      targetName: targetName,
+      schemeName: schemeName,
+      projectURL: projectURL,
+      availableTargetNames: availableNames
+    )
 
-    var resolvedTargetNameFromScheme: String?
-    if let schemeName {
-      if let info = Self.resolveSchemeInfo(forScheme: schemeName, in: projectURL) {
-        resolvedTargetNameFromScheme = info.targetName
-      } else if rawTargets.contains(where: {
-        ($0["name"] as? String)?.caseInsensitiveCompare(schemeName) == .orderedSame
-      }) {
-        resolvedTargetNameFromScheme = schemeName
-      } else {
-        throw XcodeProjectLoaderError.applicationTargetNotFound(schemeName)
-      }
-    }
-    let desiredTargetName = targetName ?? resolvedTargetNameFromScheme
-
-    guard let mainTargetObj = Self.selectXCProjMainTarget(
-      rawTargets: rawTargets,
-      desiredName: desiredTargetName
+    guard let mainTargetObj = Self.selectMainTarget(
+      in: rawTargets,
+      desiredName: desiredTargetName,
+      nameOf: { $0["name"] as? String },
+      productTypeOf: { Self.normalizeXCProjProductType($0["product-type"] as? String) }
     ) else {
       throw XcodeProjectLoaderError.applicationTargetNotFound(desiredTargetName)
     }
@@ -121,34 +116,32 @@ extension XcodeProjectLoader {
       }
     }
 
-    var visitedTargets = Set<String>()
-    var orderedInternalTargets: [[String: Any]] = []
-    func collectTargetDependencies(_ targetObj: [String: Any]) {
-      let deps = targetObj["dependencies"] as? [Any] ?? []
-      for dep in deps {
-        let refKey: String?
-        if let s = dep as? String {
-          refKey = s
-        } else if let d = dep as? [String: Any] {
-          refKey = (d["target"] as? String) ?? (d["name"] as? String) ?? (d["id"] as? String)
-        } else {
-          refKey = nil
-        }
-        guard let refKey,
-              let childObj = targetsByName[refKey] ?? targetsByID[refKey],
-              let childName = childObj["name"] as? String
-        else {
-          continue
-        }
-        let ptype = Self.normalizeXCProjProductType(childObj["product-type"] as? String)
-        guard ptype.contains("framework") || ptype.contains("library") else { continue }
-        if visitedTargets.insert(childName).inserted {
-          collectTargetDependencies(childObj)
-          orderedInternalTargets.append(childObj)
+    let orderedInternalTargets = Self.collectOrderedDependencies(
+      root: mainTargetObj,
+      key: { ($0["name"] as? String) ?? "" },
+      directDependencies: { targetObj in
+        let deps = targetObj["dependencies"] as? [Any] ?? []
+        return deps.compactMap { dep -> [String: Any]? in
+          let refKey: String?
+          if let s = dep as? String {
+            refKey = s
+          } else if let d = dep as? [String: Any] {
+            refKey = (d["target"] as? String) ?? (d["name"] as? String) ?? (d["id"] as? String)
+          } else {
+            refKey = nil
+          }
+          guard let refKey,
+                let childObj = targetsByName[refKey] ?? targetsByID[refKey],
+                childObj["name"] is String
+          else {
+            return nil
+          }
+          let ptype = Self.normalizeXCProjProductType(childObj["product-type"] as? String)
+          guard ptype.contains("framework") || ptype.contains("library") else { return nil }
+          return childObj
         }
       }
-    }
-    collectTargetDependencies(mainTargetObj)
+    )
 
     let projectXCConfigURL = Self.resolveXCProjBaseConfigurationURL(
       in: root,
@@ -160,13 +153,9 @@ extension XcodeProjectLoader {
       configOverrides: root["build-configurations"] as? [String: Any],
       xcconfigURL: projectXCConfigURL,
       configuration: configuration,
-      baseSettings: [
-        "SRCROOT": projectRootURL.path,
-        "PROJECT_DIR": projectRootURL.path,
-        "PROJECT_NAME": projectName,
-        "ASSETCATALOG_COMPILER_APPICON_NAME": "AppIcon",
-        "ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS": "YES",
-      ],
+      baseSettings: Self.defaultProjectBaseSettings(
+        projectRootURL: projectRootURL, projectName: projectName
+      ),
       overlaySettings: buildSettingOverrides
     )
 
@@ -256,32 +245,6 @@ extension XcodeProjectLoader {
     default:
       return "com.apple.product-type.\(raw)"
     }
-  }
-
-  private static func selectXCProjMainTarget(
-    rawTargets: [[String: Any]],
-    desiredName: String?
-  ) -> [String: Any]? {
-    if let desiredName {
-      if let exact = rawTargets.first(where: { ($0["name"] as? String) == desiredName }) {
-        return exact
-      }
-      if let caseInsensitive = rawTargets.first(where: {
-        ($0["name"] as? String)?.lowercased() == desiredName.lowercased()
-      }) {
-        return caseInsensitive
-      }
-      return nil
-    }
-    if let appTarget = rawTargets.first(where: {
-      normalizeXCProjProductType($0["product-type"] as? String) == "com.apple.product-type.application"
-    }) {
-      return appTarget
-    }
-    return rawTargets.first(where: {
-      let ptype = normalizeXCProjProductType($0["product-type"] as? String)
-      return !ptype.contains("unit-test") && !ptype.contains("ui-testing")
-    })
   }
 
   private static func resolveXCProjBaseConfigurationURL(
@@ -656,31 +619,11 @@ extension XcodeProjectLoader {
     )
 
     let infoPlistFile = resolveInfoPlistFile(from: settings, projectRootURL: projectRootURL)
-
-    var swiftSources: [URL] = []
-    var cSources: [URL] = []
-    var assetCatalogs: [URL] = []
-    var stringCatalogs: [URL] = []
-    var otherResources: [URL] = []
-    var seenPaths = Set<String>()
-
-    func appendClassified(_ url: URL, isResource: Bool = false) {
-      classifyTargetFile(
-        url,
-        isResource: isResource,
-        infoPlistFile: infoPlistFile,
-        seenPaths: &seenPaths,
-        swiftSources: &swiftSources,
-        cSources: &cSources,
-        assetCatalogs: &assetCatalogs,
-        stringCatalogs: &stringCatalogs,
-        otherResources: &otherResources
-      )
-    }
+    var files = TargetFileCollector(infoPlistFile: infoPlistFile)
 
     // 1. Explicitly listed files with target-membership
     for file in explicitFiles {
-      appendClassified(file.url, isResource: file.isResource)
+      files.append(file.url, isResource: file.isResource)
     }
 
     // 2. Synchronized folder entries with target-membership matching this target
@@ -690,7 +633,7 @@ extension XcodeProjectLoader {
         at: folder.rootDir,
         excludedRelativePaths: excluded,
         onFile: { url, isResource in
-          appendClassified(url, isResource: isResource)
+          files.append(url, isResource: isResource)
         }
       )
     }
@@ -701,11 +644,11 @@ extension XcodeProjectLoader {
       settings: settings,
       projectRootURL: projectRootURL,
       infoPlistFile: infoPlistFile,
-      swiftSources: swiftSources,
-      cSources: cSources,
-      assetCatalogs: assetCatalogs,
-      stringCatalogs: stringCatalogs,
-      otherResources: otherResources
+      swiftSources: files.swiftSources,
+      cSources: files.cSources,
+      assetCatalogs: files.assetCatalogs,
+      stringCatalogs: files.stringCatalogs,
+      otherResources: files.otherResources
     )
   }
 

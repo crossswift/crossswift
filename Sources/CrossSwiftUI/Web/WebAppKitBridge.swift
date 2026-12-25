@@ -156,66 +156,6 @@ extension AttributeContainer {
   }
 }
 
-// MARK: - DispatchQueue (browser setTimeout-backed shim for WASI)
-
-public struct DispatchTime: Sendable {
-  public let uptimeNanoseconds: UInt64
-  public init(uptimeNanoseconds: UInt64) { self.uptimeNanoseconds = uptimeNanoseconds }
-  public static func now() -> DispatchTime { DispatchTime(uptimeNanoseconds: 0) }
-}
-
-public enum DispatchTimeInterval: Sendable {
-  case seconds(Int)
-  case milliseconds(Int)
-  case microseconds(Int)
-  case nanoseconds(Int)
-  case never
-
-  var nanoseconds: UInt64 {
-    switch self {
-    case .seconds(let v): return UInt64(max(0, v)) * 1_000_000_000
-    case .milliseconds(let v): return UInt64(max(0, v)) * 1_000_000
-    case .microseconds(let v): return UInt64(max(0, v)) * 1_000
-    case .nanoseconds(let v): return UInt64(max(0, v))
-    case .never: return UInt64.max
-    }
-  }
-}
-
-public func + (lhs: DispatchTime, rhs: DispatchTimeInterval) -> DispatchTime {
-  DispatchTime(uptimeNanoseconds: lhs.uptimeNanoseconds &+ rhs.nanoseconds)
-}
-
-public func + (lhs: DispatchTime, rhs: Double) -> DispatchTime {
-  DispatchTime(uptimeNanoseconds: lhs.uptimeNanoseconds &+ UInt64(max(0, rhs * 1_000_000_000)))
-}
-
-public final class DispatchQueue: @unchecked Sendable {
-  public static let main = DispatchQueue()
-  public static func global() -> DispatchQueue { main }
-
-  public func async(execute work: @escaping @Sendable () -> Void) {
-    _ = JSObject.global.setTimeout!(
-      JSOneshotClosure { _ in
-        work()
-        return .undefined
-      },
-      0
-    )
-  }
-
-  public func asyncAfter(deadline: DispatchTime, execute work: @escaping @Sendable () -> Void) {
-    let ms = Double(deadline.uptimeNanoseconds) / 1_000_000.0
-    _ = JSObject.global.setTimeout!(
-      JSOneshotClosure { _ in
-        work()
-        return .undefined
-      },
-      ms
-    )
-  }
-}
-
 // MARK: - Browser fetch()-backed URLSession shim for WASI
 
 public struct WebURLResponse: Sendable {

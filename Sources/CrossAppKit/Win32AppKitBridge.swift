@@ -198,11 +198,41 @@
       return TerminateProcess(hProc, 0)
     }
 
+    /// Quotes a single argument per Windows `CommandLineToArgvW` / MSVC CRT rules,
+    /// properly escaping embedded double quotes and runs of backslashes before `"` or end-of-string.
+    package static func quoteWindowsCommandLineArgument(_ argument: String) -> String {
+      var out = "\""
+      out.reserveCapacity(argument.count + 4)
+      var pendingBackslashes = 0
+      for scalar in argument.unicodeScalars {
+        if scalar == "\\" {
+          pendingBackslashes += 1
+        } else if scalar == "\"" {
+          if pendingBackslashes > 0 {
+            out.append(String(repeating: "\\", count: pendingBackslashes * 2))
+            pendingBackslashes = 0
+          }
+          out.append("\\\"")
+        } else {
+          if pendingBackslashes > 0 {
+            out.append(String(repeating: "\\", count: pendingBackslashes))
+            pendingBackslashes = 0
+          }
+          out.unicodeScalars.append(scalar)
+        }
+      }
+      if pendingBackslashes > 0 {
+        out.append(String(repeating: "\\", count: pendingBackslashes * 2))
+      }
+      out.append("\"")
+      return out
+    }
+
     package static func openWithApp(_ appPath: String, argument: String) -> Bool {
       guard !appPath.isEmpty else { return false }
       let verb = wideArray("open")
       let app = wideArray(appPath)
-      let quotedArg = argument.isEmpty ? "" : "\"\(argument)\""
+      let quotedArg = argument.isEmpty ? "" : quoteWindowsCommandLineArgument(argument)
       let argWide = wideArray(quotedArg)
       let res: HINSTANCE? = verb.withUnsafeBufferPointer { vBuf in
         app.withUnsafeBufferPointer { aBuf in
@@ -825,6 +855,63 @@
       return encoded.isEmpty ? nil : encoded
     }
 
+    /// Validates a `CF_DIB` buffer header, palette size, and pixel payload bounds before
+    /// advancing raw pointers or handing the DIB to `CreateDIBitmap`.
+    package static func validatedDIBBitsOffset(
+      bufferSize: Int,
+      headerSize: Int,
+      width: Int32,
+      height: Int32,
+      bitCount: UInt16,
+      compression: UInt32,
+      clrUsed: UInt32,
+      sizeImage: UInt32
+    ) -> Int? {
+      let minHdr = MemoryLayout<BITMAPINFOHEADER>.size
+      guard bufferSize >= minHdr, headerSize >= minHdr, headerSize <= bufferSize else { return nil }
+      let w = Int64(width)
+      let hRaw = Int64(height)
+      guard w > 0, hRaw != 0 else { return nil }
+      let absH = hRaw < 0 ? -hRaw : hRaw
+      let bpp = Int(bitCount)
+      guard bpp == 1 || bpp == 4 || bpp == 8 || bpp == 16 || bpp == 24 || bpp == 32 else {
+        return nil
+      }
+
+      let paletteBytes: Int
+      if compression == UInt32(BI_BITFIELDS) {
+        paletteBytes = headerSize == minHdr ? 12 : 0
+      } else if bpp <= 8 {
+        let maxColors = 1 << bpp
+        let colors = clrUsed != 0 ? Int(clrUsed) : maxColors
+        guard colors >= 0, colors <= maxColors else { return nil }
+        let (bytes, overflow) = colors.multipliedReportingOverflow(by: MemoryLayout<RGBQUAD>.size)
+        guard !overflow else { return nil }
+        paletteBytes = bytes
+      } else {
+        paletteBytes = 0
+      }
+
+      let (bitsOffset, offOverflow) = headerSize.addingReportingOverflow(paletteBytes)
+      guard !offOverflow, bitsOffset >= headerSize, bitsOffset <= bufferSize else { return nil }
+      let remaining = Int64(bufferSize - bitsOffset)
+
+      if compression == UInt32(BI_RGB) || compression == UInt32(BI_BITFIELDS) {
+        let (rowBits, rbOverflow) = w.multipliedReportingOverflow(by: Int64(bpp))
+        guard !rbOverflow else { return nil }
+        let (paddedBits, pbOverflow) = rowBits.addingReportingOverflow(31)
+        guard !pbOverflow else { return nil }
+        let rowStride = (paddedBits / 32) * 4
+        let (requiredBytes, reqOverflow) = rowStride.multipliedReportingOverflow(by: absH)
+        guard !reqOverflow, requiredBytes > 0, remaining >= requiredBytes else { return nil }
+      } else {
+        let imgBytes = Int64(sizeImage)
+        guard imgBytes > 0, remaining >= imgBytes else { return nil }
+      }
+
+      return bitsOffset
+    }
+
     package static func clipboardGetPNG() -> Data? {
       let pngFmt = registerClipboardFormat("PNG")
       let mimePngFmt = registerClipboardFormat("image/png")
@@ -856,27 +943,32 @@
       }
 
       if IsClipboardFormatAvailable(UINT(CF_DIB)),
-        let hDib = GetClipboardData(UINT(CF_DIB)),
-        let ptr = GlobalLock(hDib)
+        let hDib = GetClipboardData(UINT(CF_DIB))
       {
-        defer { _ = GlobalUnlock(hDib) }
-        let bi = ptr.assumingMemoryBound(to: BITMAPINFO.self)
-        let hdrSize = Int(bi.pointee.bmiHeader.biSize)
-        if hdrSize >= MemoryLayout<BITMAPINFOHEADER>.size, let hdc = GetDC(nil) {
-          defer { _ = ReleaseDC(nil, hdc) }
-          var paletteBytes = 0
-          if bi.pointee.bmiHeader.biCompression == DWORD(BI_BITFIELDS) {
-            paletteBytes = hdrSize == MemoryLayout<BITMAPINFOHEADER>.size ? 12 : 0
-          } else if bi.pointee.bmiHeader.biBitCount <= 8 {
-            let clrUsed = bi.pointee.bmiHeader.biClrUsed
-            let colors = clrUsed != 0 ? Int(clrUsed) : (1 << Int(bi.pointee.bmiHeader.biBitCount))
-            paletteBytes = colors * MemoryLayout<RGBQUAD>.size
-          }
-          let bits = ptr.advanced(by: hdrSize + paletteBytes)
-          var hdrCopy = bi.pointee.bmiHeader
-          if let hBmp = CreateDIBitmap(hdc, &hdrCopy, 0x04 /* CBM_INIT */, bits, bi, UINT(DIB_RGB_COLORS)) {
-            defer { _ = DeleteObject(hBmp) }
-            if let png = pngFromHBitmap(hBmp) { return png }
+        let dibSize = Int(GlobalSize(hDib))
+        if dibSize >= MemoryLayout<BITMAPINFOHEADER>.size,
+          let ptr = GlobalLock(hDib)
+        {
+          defer { _ = GlobalUnlock(hDib) }
+          let bi = ptr.assumingMemoryBound(to: BITMAPINFO.self)
+          let hdr = bi.pointee.bmiHeader
+          if let bitsOffset = validatedDIBBitsOffset(
+            bufferSize: dibSize,
+            headerSize: Int(hdr.biSize),
+            width: hdr.biWidth,
+            height: hdr.biHeight,
+            bitCount: hdr.biBitCount,
+            compression: hdr.biCompression,
+            clrUsed: hdr.biClrUsed,
+            sizeImage: hdr.biSizeImage
+          ), let hdc = GetDC(nil) {
+            defer { _ = ReleaseDC(nil, hdc) }
+            let bits = ptr.advanced(by: bitsOffset)
+            var hdrCopy = hdr
+            if let hBmp = CreateDIBitmap(hdc, &hdrCopy, 0x04 /* CBM_INIT */, bits, bi, UINT(DIB_RGB_COLORS)) {
+              defer { _ = DeleteObject(hBmp) }
+              if let png = pngFromHBitmap(hBmp) { return png }
+            }
           }
         }
       }

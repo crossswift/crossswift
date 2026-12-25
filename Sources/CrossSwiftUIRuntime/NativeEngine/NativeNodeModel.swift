@@ -1,9 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
 /// Compact 32-bit handle for a retained native control node.
 ///
 /// IDs are stable across updates and reused across recycled virtual-list rows

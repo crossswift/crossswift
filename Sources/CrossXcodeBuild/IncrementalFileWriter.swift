@@ -202,6 +202,17 @@ public enum IncrementalFileWriter {
     }
   }
 
+  /// Returns a fast `(size, mtime)` metadata stamp for `url` without reading file contents.
+  public static func fileStamp(for url: URL) -> String? {
+    guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
+          let size = fileSize(from: attrs),
+          let mtime = attrs[.modificationDate] as? Date
+    else {
+      return nil
+    }
+    return "\(size):\(mtime.timeIntervalSinceReferenceDate.bitPattern)"
+  }
+
   private static func fileSize(from attrs: [FileAttributeKey: Any]) -> UInt64? {
     guard let raw = attrs[.size] else { return nil }
     if let n = raw as? UInt64 { return n }

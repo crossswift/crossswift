@@ -9,6 +9,8 @@ typedef JNIEnv *SwiftUIJNIEnvironment;
 typedef struct SwiftUIAndroidBridge SwiftUIAndroidBridge;
 
 SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host);
+void swiftui_android_bridge_retain(SwiftUIAndroidBridge *bridge);
+void swiftui_android_bridge_release(SwiftUIAndroidBridge *bridge);
 void swiftui_android_bridge_destroy(JNIEnv *env, SwiftUIAndroidBridge *bridge);
 void swiftui_android_bridge_schedule_render(SwiftUIAndroidBridge *bridge);
 void swiftui_android_bridge_open_url(SwiftUIAndroidBridge *bridge, const char *url);
@@ -34,6 +36,14 @@ static inline jlong swiftui_android_measure_text(
   (*env)->DeleteLocalRef(env, text);
   (*env)->DeleteLocalRef(env, family);
   return measured;
+}
+
+static inline jbyteArray swiftui_android_byte_array(JNIEnv *env, const void *bytes, size_t length) {
+  if (!env || !bytes || length > 0x7fffffff) return NULL;
+  jbyteArray out = (*env)->NewByteArray(env, (jsize)length);
+  if (!out) return NULL;
+  (*env)->SetByteArrayRegion(env, out, 0, (jsize)length, (const jbyte *)bytes);
+  return out;
 }
 
 static inline const char *swiftui_android_get_utf8(JNIEnv *env, jstring str) {

@@ -16,6 +16,7 @@
 
     private let window: NativeAPI.Window
     public var nativeWindow: NativeAPI.Window { window }
+    private let nonActivating: Bool
     public var onBlur: (@MainActor () -> Void)?
     private final class ContentModel: ObservableObject {
       @Published var content: AnyView
@@ -48,17 +49,21 @@
     ) {
       NativeAPIViewBackend.prepareApplication()
       guard let window = NativeAPI.Window.create() else { return nil }
+      let style = chromeStyle ?? (frameless ? .frameless : .standard)
       window.setTitle(title)
       window.setResizable(resizable)
       window.setMinimizable(minimizable)
       window.setMaximizable(maximizable)
-      if frameless || chromeStyle == .frameless {
+      switch style {
+      case .standard:
+        break
+      case .frameless:
         _ = window.setFrameless(true)
+      case .hiddenTitlebar, .compactTitlebar:
+        window.setTitleBarStyle(.hidden)
       }
       if nonActivating {
-        // Match macOS `NSPanel(.nonactivatingPanel)` with `becomesKeyOnlyIfNeeded = false`:
-        // keep the floating inspector out of the taskbar while allowing keyboard focus
-        // (e.g. Esc / Ctrl+W) without pulling unrelated app windows forward.
+        window.setNonActivating(true)
         window.setVisibleInTaskbar(false)
       }
       window.setContentSize(NativeAPI.Size(width: width, height: height))
@@ -72,6 +77,7 @@
         self.lastSize = initialSize
       #endif
       self.window = window
+      self.nonActivating = nonActivating
 
       guard let backend = NativeAPIViewBackend(window: window) else {
         return nil
@@ -155,8 +161,12 @@
 
     public func show() {
       if window.isMinimized { window.restore() }
-      window.show()
-      window.focus()
+      if nonActivating {
+        window.showInactive()
+      } else {
+        window.show()
+        window.focus()
+      }
       nativeAPIBackend?.syncSize()
       let shownSize = window.contentSize
       if shownSize.width > 1, shownSize.height > 1 {

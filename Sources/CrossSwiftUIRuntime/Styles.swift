@@ -1,10 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  @_exported import FoundationEssentials
-#else
-  @_exported import Foundation
-#endif
-
 /// Timing for the supported Windows drawing-property animations.
 
 public struct Font: Hashable, Sendable {
@@ -367,7 +360,7 @@ extension View {
     self
   }
   public func textCase(_ textCase: Text.Case?) -> some View {
-    self
+    environment(\.textCase, textCase)
   }
   public func selectionDisabled(_ isDisabled: Bool = true) -> some View {
     self

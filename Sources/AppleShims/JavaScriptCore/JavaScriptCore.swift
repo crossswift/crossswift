@@ -335,10 +335,8 @@ import Foundation
         return qjs_new_bool(ctx, num.boolValue)
       }
       let d = num.doubleValue
-      if d.isFinite && d.rounded(.towardZero) == d && d >= Double(Int32.min)
-        && d <= Double(Int32.max) && !(d == 0 && d.sign == .minus)
-      {
-        return qjs_new_int32(ctx, Int32(d))
+      if !(d == 0 && d.sign == .minus), let exact = Int32(exactly: d) {
+        return qjs_new_int32(ctx, exact)
       }
       return qjs_new_float64(ctx, d)
     }
@@ -464,8 +462,8 @@ import Foundation
     ) -> Int {
       guard let ref else { return 0 }
       let d = qjs_to_float64(ctx, ref)
-      if d.isFinite && d >= Double(Int.min) && d <= Double(Int.max) {
-        return Int(d)
+      if d.isFinite, let exact = Int(exactly: d.rounded(.towardZero)) {
+        return exact
       }
       return Int(qjs_to_int32(ctx, ref))
     }
@@ -1417,10 +1415,8 @@ import Foundation
       }
       if qjs_is_number(ref) {
         let d = qjs_to_float64(box.raw, ref)
-        if d.isFinite && d.rounded(.towardZero) == d && d >= Double(Int.min)
-          && d <= Double(Int.max) && !(d == 0 && d.sign == .minus)
-        {
-          return Int(d)
+        if !(d == 0 && d.sign == .minus), let exact = Int(exactly: d) {
+          return exact
         }
         return d
       }

@@ -1,12 +1,3 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION
-#elseif CROSS_SWIFTUI_ESSENTIALS
-  import FoundationEssentials
-#else
-  import Foundation
-#endif
-#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
-  import CoreGraphics
-#endif
 
 public struct EventModifiers: OptionSet, Hashable, Sendable {
   public let rawValue: Int
@@ -219,6 +210,13 @@ public struct TextField: View, _PrimitiveView {
     p.font = env.font
     p.controlSize = env.controlSize
     p.fillWidth = true
+    // A field's chrome — placeholder opacity, caret, the inset a host paints
+    // behind it — belongs to the host, and it has to follow the scheme this
+    // field resolved: a page that sets `.environment(\.colorScheme, .dark)` on
+    // a light device still wants a dark field. Recording the resolved scheme
+    // here is what lets a host that draws its own chrome (Android's Compose
+    // renderer) stop guessing from the system setting.
+    p.colorSchemeOverride = env.colorScheme
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
     if env.drawsDesktopControls && !env.plainTextFieldStyle {
