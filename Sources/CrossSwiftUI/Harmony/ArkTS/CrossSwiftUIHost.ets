@@ -1,5 +1,14 @@
 import { displaySync } from '@kit.ArkGraphics2D';
-import { LengthMetrics, PathShape } from '@kit.ArkUI';
+import {
+  ItemRestriction,
+  LengthMetrics,
+  PathShape,
+  SegmentButton,
+  SegmentButtonOptions,
+  SegmentButtonTextItem,
+  SymbolGlyphModifier,
+  window
+} from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
 import { image } from '@kit.ImageKit';
 import nativeApp from 'lib{{NATIVE_LIB_NAME}}.so';
@@ -7,6 +16,275 @@ import nativeApp from 'lib{{NATIVE_LIB_NAME}}.so';
 // Empty unless the app opts in with HARMONY_SURFACE_LIBRARY. The named module
 // must register an XComponent surface with the engine.
 const NATIVE_SURFACE_LIBRARY: string = '{{NATIVE_SURFACE_LIB_NAME}}';
+const SHOW_STYLE_SWITCHER: boolean = {{SHOW_STYLE_SWITCHER}};
+
+function formatArgb(value: number | undefined, fallback: string): string {
+  if (value === undefined || value < 0) return fallback;
+  return '#' + (value >>> 0).toString(16).padStart(8, '0');
+}
+
+function argbWithAlpha(argb: number, alphaByte: number): string {
+  const rgb = (argb >>> 0) & 0x00ffffff;
+  const combined = (((alphaByte & 0xff) << 24) | rgb) >>> 0;
+  return '#' + combined.toString(16).padStart(8, '0');
+}
+
+function colorLuminance(argb: number): number {
+  const u = argb >>> 0;
+  const r = (u >>> 16) & 0xff;
+  const g = (u >>> 8) & 0xff;
+  const b = u & 0xff;
+  return 0.299 * r + 0.587 * g + 0.114 * b;
+}
+
+function onAccentInk(argb: number | undefined): string {
+  if (argb === undefined || argb < 0) return '#ffffffff';
+  return colorLuminance(argb) > 168 ? '#ff111c2e' : '#ffffffff';
+}
+
+function scaleSvgPathToPx(pathData: string, scale: number): string {
+  if (!pathData || pathData.length === 0 || !Number.isFinite(scale) || scale <= 0 || Math.abs(scale - 1) < 0.001) {
+    return pathData;
+  }
+  let out = '';
+  let i = 0;
+  const n = pathData.length;
+  while (i < n) {
+    const ch = pathData.charCodeAt(i);
+    const isNumStart = (ch >= 48 && ch <= 57) || ch === 45 || ch === 43 || ch === 46;
+    if (isNumStart) {
+      let j = i + 1;
+      while (j < n) {
+        const c = pathData.charCodeAt(j);
+        if ((c >= 48 && c <= 57) || c === 46) {
+          j++;
+        } else if ((c === 101 || c === 69) && j + 1 < n) {
+          j++;
+          const next = pathData.charCodeAt(j);
+          if (next === 43 || next === 45) j++;
+        } else {
+          break;
+        }
+      }
+      const token = pathData.substring(i, j);
+      const val = Number(token);
+      if (!Number.isNaN(val)) {
+        const scaled = Math.round(val * scale * 100) / 100;
+        out += String(scaled);
+      } else {
+        out += token;
+      }
+      i = j;
+    } else {
+      out += pathData.charAt(i);
+      i++;
+    }
+  }
+  return out;
+}
+
+function navBackArrowSvg24(): string {
+  return 'M15 5 L8.5 12 L15 19';
+}
+
+interface TabIconVectorLayer {
+  commands?: number[];
+  svgPath?: string;
+  fill?: number;
+  stroke?: number;
+  strokeWidth?: number;
+}
+
+interface TabIconVector {
+  bounds?: number[];
+  layers?: TabIconVectorLayer[];
+}
+
+function dateFromEpochSec(sec: number | undefined): Date {
+  if (sec === undefined || !Number.isFinite(sec) || sec <= 1) {
+    return new Date();
+  }
+  return new Date(sec * 1000);
+}
+
+function datePickerStartDate(minSec: number | undefined, maxSec: number | undefined): Date {
+  if (minSec !== undefined && maxSec !== undefined && maxSec > minSec && minSec > 1) {
+    return new Date(minSec * 1000);
+  }
+  if (minSec !== undefined && Number.isFinite(minSec) && minSec > 1) {
+    return new Date(minSec * 1000);
+  }
+  return new Date('1970-01-01T00:00:00');
+}
+
+function datePickerEndDate(minSec: number | undefined, maxSec: number | undefined): Date {
+  if (minSec !== undefined && maxSec !== undefined && maxSec > minSec && maxSec > 1) {
+    return new Date(maxSec * 1000);
+  }
+  if (maxSec !== undefined && Number.isFinite(maxSec) && maxSec > 1) {
+    return new Date(maxSec * 1000);
+  }
+  return new Date('2100-12-31T23:59:59');
+}
+
+function formatDateSummary(epochSec: number | undefined, mode: string): string {
+  const d = dateFromEpochSec(epochSec);
+  const pad = (n: number): string => String(n).padStart(2, '0');
+  const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  if (mode === 'hourAndMinute') return timeStr;
+  if (mode === 'date') return dateStr;
+  return `${dateStr} ${timeStr}`;
+}
+
+function buildSegmentButtonsTuple(items: string[]): ItemRestriction<SegmentButtonTextItem> {
+  const b0: SegmentButtonTextItem = { text: items.length > 0 ? items[0] : '' };
+  const b1: SegmentButtonTextItem = { text: items.length > 1 ? items[1] : '' };
+  if (items.length <= 2) {
+    return [b0, b1];
+  }
+  const b2: SegmentButtonTextItem = { text: items[2] };
+  if (items.length === 3) {
+    return [b0, b1, b2];
+  }
+  const b3: SegmentButtonTextItem = { text: items[3] };
+  if (items.length === 4) {
+    return [b0, b1, b2, b3];
+  }
+  const b4: SegmentButtonTextItem = { text: items[4] };
+  return [b0, b1, b2, b3, b4];
+}
+
+function transformSvgPathToBoxPx(
+  pathData: string,
+  minX: number,
+  minY: number,
+  vbW: number,
+  vbH: number,
+  targetVp: number,
+  pxScale: number
+): string {
+  if (!pathData || pathData.length === 0) return '';
+  const safeW = Math.max(0.001, vbW);
+  const safeH = Math.max(0.001, vbH);
+  const scale = Math.min(targetVp / safeW, targetVp / safeH);
+  const tx = (targetVp - safeW * scale) * 0.5 - minX * scale;
+  const ty = (targetVp - safeH * scale) * 0.5 - minY * scale;
+  const totalScale = scale * pxScale;
+  const txPx = tx * pxScale;
+  const tyPx = ty * pxScale;
+  let out = '';
+  let i = 0;
+  let coordIdx = 0;
+  const n = pathData.length;
+  while (i < n) {
+    const ch = pathData.charCodeAt(i);
+    const isNumStart = (ch >= 48 && ch <= 57) || ch === 45 || ch === 43 || ch === 46;
+    if (isNumStart) {
+      let j = i + 1;
+      while (j < n) {
+        const c = pathData.charCodeAt(j);
+        if ((c >= 48 && c <= 57) || c === 46) {
+          j++;
+        } else if ((c === 101 || c === 69) && j + 1 < n) {
+          j++;
+          const next = pathData.charCodeAt(j);
+          if (next === 43 || next === 45) j++;
+        } else {
+          break;
+        }
+      }
+      const token = pathData.substring(i, j);
+      const val = Number(token);
+      if (!Number.isNaN(val)) {
+        const mapped = (coordIdx % 2 === 0) ? (val * totalScale + txPx) : (val * totalScale + tyPx);
+        out += String(Math.round(mapped * 100) / 100);
+        coordIdx++;
+      } else {
+        out += token;
+      }
+      i = j;
+    } else {
+      if ((ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122)) {
+        coordIdx = 0;
+      }
+      out += pathData.charAt(i);
+      i++;
+    }
+  }
+  return out;
+}
+
+function tabVectorLayerCommandsPx(vec: TabIconVector, layer: TabIconVectorLayer, targetVp: number, pxScale: number): string {
+  const raw = layer.svgPath ?? '';
+  if (raw.length === 0) return '';
+  const b = vec.bounds;
+  const minX = b && b.length >= 4 ? b[0] : 0;
+  const minY = b && b.length >= 4 ? b[1] : 0;
+  const vbW = b && b.length >= 4 ? b[2] : 24;
+  const vbH = b && b.length >= 4 ? b[3] : 24;
+  return transformSvgPathToBoxPx(raw, minX, minY, vbW, vbH, targetVp, pxScale);
+}
+
+function isTabVectorLayerStroked(layer: TabIconVectorLayer): boolean {
+  return layer.stroke !== undefined && (layer.strokeWidth ?? 0) > 0;
+}
+
+function tabVectorLayerStrokeWidthVp(vec: TabIconVector, layer: TabIconVectorLayer, targetVp: number): number {
+  const b = vec.bounds;
+  const vbW = b && b.length >= 4 ? Math.max(0.001, b[2]) : 24;
+  const vbH = b && b.length >= 4 ? Math.max(0.001, b[3]) : 24;
+  const scale = Math.min(targetVp / vbW, targetVp / vbH);
+  return Math.max(1.2, (layer.strokeWidth ?? 1.8) * scale);
+}
+
+function hasValidTabVector(v: TabIconVector | null | undefined): boolean {
+  if (!v || !v.layers || v.layers.length === 0) return false;
+  for (let i = 0; i < v.layers.length; i++) {
+    if (v.layers[i].svgPath && (v.layers[i].svgPath as string).length > 0) return true;
+  }
+  return false;
+}
+
+function tabIconSvg24(symbolName: string): string {
+  const base = symbolName.replace('.fill', '').replace('.filled', '');
+  if (base === 'square.grid.2x2' || base === 'rectangle.grid.2x2') {
+    return 'M4.5 3 L9 3 C9.83 3 10.5 3.67 10.5 4.5 L10.5 9 C10.5 9.83 9.83 10.5 9 10.5 L4.5 10.5 C3.67 10.5 3 9.83 3 9 L3 4.5 C3 3.67 3.67 3 4.5 3 Z '
+      + 'M15 3 L19.5 3 C20.33 3 21 3.67 21 4.5 L21 9 C21 9.83 20.33 10.5 19.5 10.5 L15 10.5 C14.17 10.5 13.5 9.83 13.5 9 L13.5 4.5 C13.5 3.67 14.17 3 15 3 Z '
+      + 'M4.5 13.5 L9 13.5 C9.83 13.5 10.5 14.17 10.5 15 L10.5 19.5 C10.5 20.33 9.83 21 9 21 L4.5 21 C3.67 21 3 20.33 3 19.5 L3 15 C3 14.17 3.67 13.5 4.5 13.5 Z '
+      + 'M15 13.5 L19.5 13.5 C20.33 13.5 21 14.17 21 15 L21 19.5 C21 20.33 20.33 21 19.5 21 L15 21 C14.17 21 13.5 20.33 13.5 19.5 L13.5 15 C13.5 14.17 14.17 13.5 15 13.5 Z';
+  }
+  if (base === 'paintpalette' || base === 'swatchpalette') {
+    return 'M12 2.5 C6.75 2.5 2.5 6.75 2.5 12 C2.5 17.25 6.75 21.5 12 21.5 C13.38 21.5 14.5 20.38 14.5 19 C14.5 18.38 14.26 17.81 13.87 17.37 C13.5 16.96 13.27 16.41 13.27 15.81 C13.27 14.53 14.31 13.5 15.59 13.5 L17.5 13.5 C19.71 13.5 21.5 11.71 21.5 9.5 C21.5 5.63 17.25 2.5 12 2.5 Z '
+      + 'M7.5 10.5 C7.5 11.05 7.05 11.5 6.5 11.5 C5.95 11.5 5.5 11.05 5.5 10.5 C5.5 9.95 5.95 9.5 6.5 9.5 C7.05 9.5 7.5 9.95 7.5 10.5 Z '
+      + 'M10.5 7 C10.5 7.55 10.05 8 9.5 8 C8.95 8 8.5 7.55 8.5 7 C8.5 6.45 8.95 6 9.5 6 C10.05 6 10.5 6.45 10.5 7 Z '
+      + 'M15.5 7 C15.5 7.55 15.05 8 14.5 8 C13.95 8 13.5 7.55 13.5 7 C13.5 6.45 13.95 6 14.5 6 C15.05 6 15.5 6.45 15.5 7 Z '
+      + 'M18.5 10.5 C18.5 11.05 18.05 11.5 17.5 11.5 C16.95 11.5 16.5 11.05 16.5 10.5 C16.5 9.95 16.95 9.5 17.5 9.5 C18.05 9.5 18.5 9.95 18.5 10.5 Z';
+  }
+  if (base === 'house') {
+    return 'M3 11 L12 3.5 L21 11 M5.5 9.5 L5.5 20.5 L18.5 20.5 L18.5 9.5 M10 20.5 L10 14.5 L14 14.5 L14 20.5';
+  }
+  if (base === 'magnifyingglass') {
+    return 'M11 4 C7.13 4 4 7.13 4 11 C4 14.87 7.13 18 11 18 C14.87 18 18 14.87 18 11 C18 7.13 14.87 4 11 4 Z M16.2 16.2 L20.5 20.5';
+  }
+  if (base === 'gear' || base === 'gearshape') {
+    return 'M12 8.5 C10.07 8.5 8.5 10.07 8.5 12 C8.5 13.93 10.07 15.5 12 15.5 C13.93 15.5 15.5 13.93 15.5 12 C15.5 10.07 13.93 8.5 12 8.5 Z '
+      + 'M12 3 L12 5.2 M12 18.8 L12 21 M3 12 L5.2 12 M18.8 12 L21 12 M5.6 5.6 L7.2 7.2 M16.8 16.8 L18.4 18.4 M18.4 5.6 L16.8 7.2 M7.2 16.8 L5.6 18.4';
+  }
+  if (base === 'person') {
+    return 'M12 4 C9.79 4 8 5.79 8 8 C8 10.21 9.79 12 12 12 C14.21 12 16 10.21 16 8 C16 5.79 14.21 4 12 4 Z M4.5 20.5 C4.5 16.9 7.86 14.5 12 14.5 C16.14 14.5 19.5 16.9 19.5 20.5';
+  }
+  if (base === 'star') {
+    return 'M12 3 L14.8 8.7 L21 9.6 L16.5 14 L17.6 20.2 L12 17.3 L6.4 20.2 L7.5 14 L3 9.6 L9.2 8.7 Z';
+  }
+  if (base === 'folder') {
+    return 'M3 6.5 C3 5.4 3.9 4.5 5 4.5 L9.5 4.5 L11.5 7 L19 7 C20.1 7 21 7.9 21 9 L21 17.5 C21 18.6 20.1 19.5 19 19.5 L5 19.5 C3.9 19.5 3 18.6 3 17.5 Z';
+  }
+  if (base === 'list.bullet') {
+    return 'M9 6 L20 6 M9 12 L20 12 M9 18 L20 18 M4.5 6 L5.5 6 M4.5 12 L5.5 12 M4.5 18 L5.5 18';
+  }
+  return 'M12 3.5 C7.3 3.5 3.5 7.3 3.5 12 C3.5 16.7 7.3 20.5 12 20.5 C16.7 20.5 20.5 16.7 20.5 12 C20.5 7.3 16.7 3.5 12 3.5 Z';
+}
 
 interface AlertActionNode {
   title: string;
@@ -79,6 +357,8 @@ interface GalleryNode {
   stepValue?: number;
   intValue?: number;
   items?: string[];
+  itemIcons?: string[];
+  itemIconVectors?: (TabIconVector | null)[];
   title?: string;
   subtitle?: string;
   styleName?: string;
@@ -153,6 +433,8 @@ interface RawGalleryNode {
   stepValue?: number;
   intValue?: number;
   items?: string[];
+  itemIcons?: string[];
+  itemIconVectors?: (TabIconVector | null)[];
   title?: string;
   subtitle?: string;
   styleName?: string;
@@ -250,6 +532,8 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     stepValue: raw.stepValue ?? 0,
     intValue: raw.intValue ?? 0,
     items: raw.items,
+    itemIcons: raw.itemIcons,
+    itemIconVectors: raw.itemIconVectors,
     title: raw.title,
     subtitle: raw.subtitle,
     styleName: raw.styleName,
@@ -293,6 +577,138 @@ class GalleryModel {
     });
     this.setChildrenIfChanged(next);
   }
+}
+
+function cloneGalleryNodeWithWidth(src: GalleryNode, nextX: number, nextW: number): GalleryNode {
+  return {
+    id: src.id,
+    kind: src.kind,
+    x: nextX,
+    y: src.y,
+    width: nextW,
+    height: src.height,
+    text: src.text,
+    label: src.label,
+    placeholder: src.placeholder,
+    secure: src.secure,
+    multiline: src.multiline,
+    plainTextField: src.plainTextField,
+    dark: src.dark,
+    image: src.image,
+    imageTemplate: src.imageTemplate,
+    fontSize: src.fontSize,
+    fontWeight: src.fontWeight,
+    fontFamily: src.fontFamily,
+    textAlignment: src.textAlignment,
+    lineSpacing: src.lineSpacing,
+    tracking: src.tracking,
+    underline: src.underline,
+    lineLimit: src.lineLimit,
+    path: src.path,
+    clipPath: src.clipPath,
+    rotation: src.rotation,
+    scaleX: src.scaleX,
+    scaleY: src.scaleY,
+    dash: src.dash,
+    foreground: src.foreground,
+    background: src.background,
+    border: src.border,
+    borderWidth: src.borderWidth,
+    radius: src.radius,
+    opacity: src.opacity,
+    blurRadius: src.blurRadius,
+    backdropBlurRadius: src.backdropBlurRadius,
+    grayscale: src.grayscale,
+    isDark: src.isDark,
+    shadowColor: src.shadowColor,
+    shadowRadius: src.shadowRadius,
+    shadowX: src.shadowX,
+    shadowY: src.shadowY,
+    windowTransparent: src.windowTransparent,
+    windowBleed: src.windowBleed,
+    windowCornerRadius: src.windowCornerRadius,
+    clip: src.clip,
+    scrollIndicators: src.scrollIndicators,
+    scrollDirection: src.scrollDirection,
+    scrollOffsetX: src.scrollOffsetX,
+    scrollOffsetY: src.scrollOffsetY,
+    selected: src.selected,
+    enabled: src.enabled,
+    hitTesting: src.hitTesting,
+    gradientKind: src.gradientKind,
+    gradientAngle: src.gradientAngle,
+    gradientColors: src.gradientColors,
+    boolValue: src.boolValue,
+    doubleValue: src.doubleValue,
+    minValue: src.minValue,
+    maxValue: src.maxValue,
+    stepValue: src.stepValue,
+    intValue: src.intValue,
+    items: src.items,
+    itemIcons: src.itemIcons,
+    itemIconVectors: src.itemIconVectors,
+    title: src.title,
+    subtitle: src.subtitle,
+    styleName: src.styleName,
+    canGoBack: src.canGoBack,
+    tint: src.tint,
+    alertActions: src.alertActions,
+    children: src.children
+  };
+}
+
+function refitSheetSubtree(
+  model: GalleryModel,
+  parentOldX: number,
+  parentOldW: number,
+  parentNewX: number,
+  parentNewW: number,
+  isRoot: boolean
+): GalleryModel {
+  const s = model.snapshot;
+  const oldW = s.width;
+  const localX = s.x - parentOldX;
+  const pdx = parentNewW - parentOldW;
+  let nextLocalX = localX;
+  let nextW = oldW;
+
+  if (isRoot) {
+    nextLocalX = 0;
+    nextW = parentNewW;
+  } else if (pdx < -0.5) {
+    const spansParent = oldW >= parentOldW * 0.45 && (localX + oldW) >= parentOldW - 36;
+    const overflowsParent = (localX + oldW) > parentNewW + 1 && oldW > parentNewW * 0.45;
+    const isCentered = Math.abs((localX + oldW * 0.5) - parentOldW * 0.5) <= 6 && localX >= 8;
+    const isTrailing = localX > parentOldW * 0.45 && (localX + oldW) >= parentOldW - 56;
+    if (spansParent || overflowsParent) {
+      nextLocalX = Math.min(localX, Math.max(0, parentNewW - 16));
+      nextW = Math.max(0, Math.min(parentNewW - nextLocalX, oldW + pdx));
+    } else if (isCentered) {
+      nextW = Math.min(oldW, parentNewW);
+      nextLocalX = Math.max(0, (parentNewW - nextW) * 0.5);
+    } else if (isTrailing) {
+      nextW = Math.min(oldW, parentNewW);
+      nextLocalX = Math.max(0, localX + pdx);
+    } else {
+      nextLocalX = localX;
+      nextW = Math.min(oldW, Math.max(0, parentNewW - localX));
+    }
+  }
+
+  const nextX = parentNewX + nextLocalX;
+  const clonedSnap = cloneGalleryNodeWithWidth(s, nextX, nextW);
+  const nextChildren: GalleryModel[] = [];
+  for (let i = 0; i < model.children.length; i++) {
+    nextChildren.push(refitSheetSubtree(model.children[i], s.x, oldW, nextX, nextW, false));
+  }
+  return new GalleryModel(clonedSnap, nextChildren);
+}
+
+function refitSheetModel(model: GalleryModel, targetWidth: number): GalleryModel {
+  if (targetWidth <= 0 || model.snapshot.width <= targetWidth + 1) {
+    return model;
+  }
+  return refitSheetSubtree(model, model.snapshot.x, model.snapshot.width, 0, targetWidth, true);
 }
 
 /// Renders an in-memory image frame (`mem://frame/…`) by decoding its bytes
@@ -394,6 +810,7 @@ struct MemoryFrameImage {
 
 class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
   private snap: GalleryNode;
+  private pxScale: number;
   private resetClipShape: boolean;
   private resetShadow: boolean;
   private resetRotate: boolean;
@@ -403,6 +820,7 @@ class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
 
   constructor(
     snap: GalleryNode,
+    pxScale: number,
     resetClipShape: boolean,
     resetShadow: boolean,
     resetRotate: boolean,
@@ -411,6 +829,7 @@ class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
     resetGrayscale: boolean
   ) {
     this.snap = snap;
+    this.pxScale = pxScale;
     this.resetClipShape = resetClipShape;
     this.resetShadow = resetShadow;
     this.resetRotate = resetRotate;
@@ -422,7 +841,7 @@ class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
   applyNormalAttribute(instance: StackAttribute): void {
     const snap = this.snap;
     if (snap.clipPath) {
-      instance.clipShape(new PathShape({ commands: snap.clipPath }));
+      instance.clipShape(new PathShape({ commands: scaleSvgPathToPx(snap.clipPath, this.pxScale) }));
     } else if (this.resetClipShape) {
       instance.clipShape(undefined);
     }
@@ -471,15 +890,555 @@ class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
 }
 
 @Component
+struct NativeTabBarHost {
+  @ObjectLink @Watch('syncIndex') model: GalleryModel;
+  @Prop bottomSafeExt: number = 0;
+  @Consume('surfaceId') surfaceId: number;
+  @Consume('themeDark') themeDark: boolean;
+  @Consume('themeSurfaceBg') themeSurfaceBg: number;
+  @Consume('themeAccent') themeAccent: number;
+  @Consume('pxScale') pxScale: number;
+  @State private activeIndex: number = 0;
+  private controller: TabsController = new TabsController();
+
+  aboutToAppear(): void {
+    this.activeIndex = Math.max(0, this.model.snapshot.intValue ?? 0);
+  }
+
+  private syncIndex(): void {
+    const next = Math.max(0, this.model.snapshot.intValue ?? 0);
+    if (next !== this.activeIndex) {
+      this.activeIndex = next;
+      try {
+        this.controller.changeIndex(next);
+      } catch (_err) {
+      }
+    }
+  }
+
+  private isAppDark(): boolean {
+    return this.model.snapshot.dark ?? this.themeDark;
+  }
+
+  private activeAccentNum(): number | undefined {
+    if (this.model.snapshot.tint !== undefined) return this.model.snapshot.tint;
+    return this.themeAccent >= 0 ? this.themeAccent : undefined;
+  }
+
+  private activeAccentHex(): string {
+    return formatArgb(this.activeAccentNum(), '#ff0a59f7');
+  }
+
+  private barBgHex(): string {
+    if (this.themeSurfaceBg >= 0) {
+      return formatArgb(this.themeSurfaceBg, this.isAppDark() ? '#ff121215' : '#fff7f8fa');
+    }
+    return this.isAppDark() ? '#ff121215' : '#fff7f8fa';
+  }
+
+  private tabActiveFillHex(): string {
+    const accentNum = this.activeAccentNum();
+    if (accentNum !== undefined) {
+      return argbWithAlpha(accentNum, this.isAppDark() ? 0x30 : 0x1a);
+    }
+    return '#180a59f7';
+  }
+
+  private tabIconAt(idx: number): string {
+    const icons = this.model.snapshot.itemIcons;
+    if (icons && idx >= 0 && idx < icons.length && icons[idx].length > 0) {
+      return icons[idx];
+    }
+    return '';
+  }
+
+  private tabVectorAt(idx: number): TabIconVector | undefined {
+    const vecs = this.model.snapshot.itemIconVectors;
+    if (vecs && idx >= 0 && idx < vecs.length) {
+      const v = vecs[idx];
+      if (hasValidTabVector(v)) {
+        return v as TabIconVector;
+      }
+    }
+    return undefined;
+  }
+
+  private tabVectorLayersAt(idx: number): TabIconVectorLayer[] {
+    const v = this.tabVectorAt(idx);
+    return v && v.layers ? v.layers : [];
+  }
+
+  private hasIconAt(idx: number): boolean {
+    return this.tabVectorAt(idx) !== undefined || this.tabIconAt(idx).length > 0;
+  }
+
+  private emitTabSelect(idx: number): void {
+    if (this.surfaceId === 0) {
+      nativeApp.appEvent(this.model.snapshot.id, 12, String(idx));
+    } else {
+      nativeApp.surfaceEvent(this.surfaceId, this.model.snapshot.id, 12, String(idx));
+    }
+  }
+
+  @Builder
+  private buildTabItem(label: string, idx: number) {
+    Column({ space: 4 }) {
+      if (this.tabVectorAt(idx) !== undefined) {
+        Stack() {
+          ForEach(this.tabVectorLayersAt(idx), (layer: TabIconVectorLayer, layerIdx: number) => {
+            if (isTabVectorLayerStroked(layer)) {
+              Path()
+                .commands(tabVectorLayerCommandsPx(this.tabVectorAt(idx) as TabIconVector, layer, 22, this.pxScale))
+                .width(22)
+                .height(22)
+                .fill('#00000000')
+                .stroke(idx === this.activeIndex
+                  ? this.activeAccentHex()
+                  : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                .strokeWidth(tabVectorLayerStrokeWidthVp(this.tabVectorAt(idx) as TabIconVector, layer, 22))
+                .strokeLineCap(LineCapStyle.Round)
+                .strokeLineJoin(LineJoinStyle.Round)
+                .antiAlias(true)
+                .hitTestBehavior(HitTestMode.None)
+            } else {
+              Path()
+                .commands(tabVectorLayerCommandsPx(this.tabVectorAt(idx) as TabIconVector, layer, 22, this.pxScale))
+                .width(22)
+                .height(22)
+                .fill(idx === this.activeIndex
+                  ? this.activeAccentHex()
+                  : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                .stroke('#00000000')
+                .antiAlias(true)
+                .hitTestBehavior(HitTestMode.None)
+            }
+          }, (_layer: TabIconVectorLayer, layerIdx: number) => `${idx}_${layerIdx}`)
+        }
+        .width(22)
+        .height(22)
+        .hitTestBehavior(HitTestMode.None)
+      } else if (this.tabIconAt(idx).length > 0) {
+        Path()
+          .commands(scaleSvgPathToPx(tabIconSvg24(this.tabIconAt(idx)), (22 / 24) * this.pxScale))
+          .width(22)
+          .height(22)
+          .fill(idx === this.activeIndex ? this.tabActiveFillHex() : '#00000000')
+          .stroke(idx === this.activeIndex
+            ? this.activeAccentHex()
+            : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+          .strokeWidth(idx === this.activeIndex ? 2.0 : 1.7)
+          .strokeLineCap(LineCapStyle.Round)
+          .strokeLineJoin(LineJoinStyle.Round)
+          .antiAlias(true)
+          .hitTestBehavior(HitTestMode.None)
+      }
+      Text(label)
+        .fontSize(this.hasIconAt(idx) ? 11 : 13)
+        .fontWeight(idx === this.activeIndex ? FontWeight.Medium : FontWeight.Normal)
+        .fontColor(idx === this.activeIndex
+          ? this.activeAccentHex()
+          : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+    }
+    .width('100%')
+    .height('100%')
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Center)
+  }
+
+  private barHeightVp(): number {
+    return this.model.snapshot.height > 0 ? this.model.snapshot.height : 56;
+  }
+
+  build() {
+    Column() {
+      Tabs({ barPosition: BarPosition.End, index: this.activeIndex, controller: this.controller }) {
+        ForEach(this.model.snapshot.items ?? [], (label: string, idx: number) => {
+          TabContent() {
+            Column().width('100%').height(0)
+          }
+          .tabBar(this.buildTabItem(label, idx))
+        }, (label: string, idx: number) => `${idx}_${label}`)
+      }
+      .width('100%')
+      .height(this.barHeightVp())
+      .barMode(BarMode.Fixed)
+      .barHeight(this.barHeightVp())
+      .barBackgroundColor(this.barBgHex())
+      .divider({
+        strokeWidth: 0.5,
+        color: this.isAppDark() ? '#1fffffff' : '#14000000'
+      })
+      .scrollable(false)
+      .animationDuration(0)
+      .onTabBarClick((index: number) => {
+        this.activeIndex = index;
+        this.emitTabSelect(index);
+      })
+      if (this.bottomSafeExt > 0) {
+        Row()
+          .width('100%')
+          .height(this.bottomSafeExt)
+          .backgroundColor(this.barBgHex())
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .backgroundColor(this.barBgHex())
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+  }
+}
+
+@Component
+struct NativeSegmentButtonHost {
+  @ObjectLink @Watch('syncState') model: GalleryModel;
+  @Consume('surfaceId') surfaceId: number;
+  @Consume('themeDark') @Watch('syncState') themeDark: boolean;
+  @Consume('themeAccent') @Watch('syncState') themeAccent: number;
+  @State tabOptions: SegmentButtonOptions = SegmentButtonOptions.tab({
+    buttons: [{ text: 'A' }, { text: 'B' }]
+  });
+  @State selectedIndexes: number[] = [0];
+
+  aboutToAppear(): void {
+    this.syncState();
+  }
+
+  private isAppDark(): boolean {
+    return this.model.snapshot.dark ?? this.themeDark;
+  }
+
+  private activeAccentNum(): number | undefined {
+    if (this.model.snapshot.tint !== undefined) return this.model.snapshot.tint;
+    return this.themeAccent >= 0 ? this.themeAccent : undefined;
+  }
+
+  private resolveSelectedFg(): string {
+    const accent = this.activeAccentNum();
+    if (accent !== undefined) {
+      const lum = colorLuminance(accent);
+      if (this.isAppDark() && lum < 80) return '#ffffffff';
+      if (!this.isAppDark() && lum > 200) return '#ff182431';
+      return formatArgb(accent, '#ff0a59f7');
+    }
+    return this.isAppDark() ? '#ff5291ff' : '#ff0a59f7';
+  }
+
+  private syncState(): void {
+    const items = this.model.snapshot.items ?? [];
+    if (items.length < 2 || items.length > 5) return;
+    const dark = this.isAppDark();
+    const clampedIdx = Math.max(0, Math.min(items.length - 1, this.model.snapshot.intValue ?? 0));
+    this.tabOptions = SegmentButtonOptions.tab({
+      buttons: buildSegmentButtonsTuple(items),
+      fontColor: dark ? '#a6ffffff' : '#99000000',
+      selectedFontColor: this.resolveSelectedFg(),
+      fontSize: 13,
+      selectedFontSize: 13,
+      fontWeight: FontWeight.Normal,
+      selectedFontWeight: FontWeight.Medium,
+      backgroundColor: dark ? '#1affffff' : '#12000000',
+      selectedBackgroundColor: dark ? '#ff2c2c32' : '#ffffffff',
+      backgroundBlurStyle: BlurStyle.NONE,
+      textPadding: { top: 6, bottom: 6, left: 6, right: 6 }
+    });
+    if (this.selectedIndexes.length !== 1 || this.selectedIndexes[0] !== clampedIdx) {
+      this.selectedIndexes = [clampedIdx];
+    }
+  }
+
+  private emitSelect(idx: number): void {
+    if (!this.model.snapshot.enabled) return;
+    if (this.surfaceId === 0) {
+      nativeApp.appEvent(this.model.snapshot.id, 12, String(idx));
+    } else {
+      nativeApp.surfaceEvent(this.surfaceId, this.model.snapshot.id, 12, String(idx));
+    }
+  }
+
+  build() {
+    if ((this.model.snapshot.items ?? []).length >= 2 && (this.model.snapshot.items ?? []).length <= 5) {
+      Row() {
+        SegmentButton({
+          options: this.tabOptions,
+          selectedIndexes: $selectedIndexes,
+          onItemClicked: (index: number) => {
+            this.emitSelect(index);
+          }
+        })
+          .width('100%')
+          .enabled(this.model.snapshot.enabled)
+      }
+      .width('100%')
+      .height('100%')
+      .opacity(this.model.snapshot.enabled ? 1 : 0.45)
+      .alignItems(VerticalAlign.Center)
+    } else {
+      Row() {
+        ForEach(this.model.snapshot.items ?? [], (item: string, idx: number) => {
+          Text(item)
+            .fontSize(13)
+            .fontWeight(idx === (this.model.snapshot.intValue ?? 0) ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(idx === (this.model.snapshot.intValue ?? 0)
+              ? this.resolveSelectedFg()
+              : (this.isAppDark() ? '#a6ffffff' : '#99000000'))
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+            .layoutWeight(1)
+            .height('100%')
+            .borderRadius(999)
+            .backgroundColor(idx === (this.model.snapshot.intValue ?? 0)
+              ? (this.isAppDark() ? '#ff2c2c32' : '#ffffffff')
+              : '#00000000')
+            .onClick(() => this.emitSelect(idx))
+        }, (item: string, idx: number) => `${idx}_${item}`)
+      }
+      .width('100%')
+      .height('100%')
+      .padding(3)
+      .borderRadius(999)
+      .backgroundColor(this.isAppDark() ? '#1affffff' : '#12000000')
+    }
+  }
+}
+
+@Component
+struct NativeDialogBridge {
+  @ObjectLink model: GalleryModel;
+  @Consume('surfaceId') surfaceId: number;
+  @Consume('themeDark') themeDark: boolean;
+  @Consume('themeAccent') themeAccent: number;
+  private presentedId: number = -1;
+
+  aboutToAppear(): void {
+    this.presentIfNeeded();
+  }
+
+  private emitEvent(id: number, event: number, text: string): void {
+    if (this.surfaceId === 0) {
+      nativeApp.appEvent(id, event, text);
+    } else {
+      nativeApp.surfaceEvent(this.surfaceId, id, event, text);
+    }
+  }
+
+  private presentIfNeeded(): void {
+    const snap = this.model.snapshot;
+    if (snap.id === this.presentedId) return;
+    this.presentedId = snap.id;
+    const isDark = snap.dark ?? this.themeDark;
+    const accentHex = formatArgb(snap.tint !== undefined ? snap.tint : (this.themeAccent >= 0 ? this.themeAccent : undefined), '#ff0a59f7');
+    const bgHex = isDark ? '#ff242428' : '#ffffffff';
+    const actions: AlertActionNode[] = snap.alertActions && snap.alertActions.length > 0
+      ? snap.alertActions
+      : [{ title: 'OK', role: 'default', enabled: true }];
+
+    if (snap.kind === 'confirmationDialog') {
+      const sheets: SheetInfo[] = [];
+      let cancelIdx = -1;
+      let cancelTitle = '';
+      for (let i = 0; i < actions.length; i++) {
+        const act = actions[i];
+        if (act.role === 'cancel' && cancelIdx < 0) {
+          cancelIdx = i;
+          cancelTitle = act.title;
+        } else {
+          const actionIndex = i;
+          sheets.push({
+            title: act.title,
+            action: () => {
+              this.emitEvent(snap.id, 12, String(actionIndex));
+            }
+          });
+        }
+      }
+      if (sheets.length === 0 && cancelIdx >= 0) {
+        const idx = cancelIdx;
+        sheets.push({
+          title: cancelTitle,
+          action: () => {
+            this.emitEvent(snap.id, 12, String(idx));
+          }
+        });
+        cancelIdx = -1;
+      }
+      const options: ActionSheetOptions = {
+        title: snap.title ?? '',
+        message: snap.subtitle ?? '',
+        autoCancel: true,
+        alignment: DialogAlignment.Bottom,
+        backgroundColor: bgHex,
+        sheets: sheets,
+        confirm: cancelIdx >= 0 ? {
+          value: cancelTitle,
+          action: () => {
+            this.emitEvent(snap.id, 12, String(cancelIdx));
+          }
+        } : undefined,
+        cancel: () => {
+          this.emitEvent(snap.id, 15, '');
+        }
+      };
+      this.getUIContext().showActionSheet(options);
+    } else {
+      const buttons: AlertDialogButtonOptions[] = actions.map((act: AlertActionNode, idx: number): AlertDialogButtonOptions => ({
+        value: act.title,
+        enabled: act.enabled,
+        fontColor: act.role === 'destructive'
+          ? '#ffe84026'
+          : (act.role === 'cancel' ? (isDark ? '#ccffffff' : '#99000000') : accentHex),
+        style: act.role === 'default' && idx === actions.length - 1
+          ? DialogButtonStyle.HIGHLIGHT
+          : DialogButtonStyle.DEFAULT,
+        action: () => {
+          this.emitEvent(snap.id, 12, String(idx));
+        }
+      }));
+      this.getUIContext().showAlertDialog({
+        title: snap.title ?? '',
+        message: snap.subtitle ?? '',
+        autoCancel: true,
+        alignment: DialogAlignment.Center,
+        backgroundColor: bgHex,
+        buttons: buttons,
+        cancel: () => {
+          this.emitEvent(snap.id, 15, '');
+        }
+      });
+    }
+  }
+
+  build() {
+    Column().width(0).height(0).hitTestBehavior(HitTestMode.None)
+  }
+}
+
+@Component
+struct NativeSheetBodyHost {
+  @ObjectLink model: GalleryModel;
+  @Prop targetWidth: number = 0;
+  @Prop bottomInset: number = 0;
+  @Provide({ allowOverride: 'inSheet' }) inSheet: boolean = true;
+
+  private refitted(): GalleryModel {
+    return refitSheetModel(this.model, this.targetWidth);
+  }
+
+  private isFullWidthSheet(): boolean {
+    const fitted = this.refitted();
+    return this.targetWidth <= 0 || fitted.snapshot.width >= this.targetWidth - 4;
+  }
+
+  build() {
+    Column() {
+      Stack({ alignContent: Alignment.TopStart }) {
+        ForEach(this.refitted().children, (child: GalleryModel) => {
+          GalleryElement({
+            model: child,
+            parentX: this.refitted().snapshot.x,
+            parentY: this.refitted().snapshot.y,
+            parentOpacity: this.refitted().snapshot.opacity
+          })
+        }, (child: GalleryModel) => String(child.snapshot.id))
+      }
+      .width(this.refitted().snapshot.width)
+      .height(this.refitted().snapshot.height)
+    }
+    .width('100%')
+    .alignItems(this.isFullWidthSheet() ? HorizontalAlign.Start : HorizontalAlign.Center)
+    .padding({
+      left: this.isFullWidthSheet() ? 0 : 16,
+      right: this.isFullWidthSheet() ? 0 : 16,
+      top: 4,
+      bottom: Math.max(16, this.bottomInset)
+    })
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.BOTTOM])
+  }
+}
+
+@Component
+struct NativeSheetHost {
+  @ObjectLink model: GalleryModel;
+  @Consume('surfaceId') surfaceId: number;
+  @Consume('themeDark') themeDark: boolean;
+  @Consume('themeSurfaceBg') themeSurfaceBg: number;
+  @Consume('viewportWidth') viewportWidth: number;
+  @Consume('safeBottom') safeBottom: number;
+  @State private sheetOpen: boolean = true;
+  private dismissed: boolean = false;
+
+  private surfaceHex(): string {
+    if (this.themeSurfaceBg >= 0) {
+      return formatArgb(this.themeSurfaceBg, this.themeDark ? '#ff18181b' : '#fff7f8fa');
+    }
+    return this.themeDark ? '#ff18181b' : '#fff7f8fa';
+  }
+
+  private sendDismiss(): void {
+    this.sheetOpen = false;
+    if (this.dismissed) return;
+    this.dismissed = true;
+    if (this.surfaceId === 0) {
+      nativeApp.appEvent(this.model.snapshot.id, 15, '');
+    } else {
+      nativeApp.surfaceEvent(this.surfaceId, this.model.snapshot.id, 15, '');
+    }
+  }
+
+  @Builder
+  private buildSheetBody() {
+    NativeSheetBodyHost({
+      model: this.model,
+      targetWidth: this.viewportWidth,
+      bottomInset: this.safeBottom
+    })
+  }
+
+  build() {
+    Column()
+      .width(0)
+      .height(0)
+      .hitTestBehavior(HitTestMode.None)
+      .bindSheet(this.sheetOpen, this.buildSheetBody(), {
+        detents: [SheetSize.MEDIUM, SheetSize.LARGE],
+        preferType: SheetType.BOTTOM,
+        dragBar: true,
+        showClose: true,
+        backgroundColor: this.surfaceHex(),
+        maskColor: '#52000000',
+        onWillDismiss: (action: DismissSheetAction) => {
+          action.dismiss();
+          this.sendDismiss();
+        },
+        onDisappear: () => {
+          this.sendDismiss();
+        }
+      })
+  }
+}
+
+@Component
 struct GalleryElement {
   @ObjectLink model: GalleryModel;
   @Prop parentX: number = 0;
   @Prop parentY: number = 0;
   @Prop parentOpacity: number = 1;
+  @Prop navTopInset: number = 0;
+  @Prop extraHeight: number = 0;
+  @Prop yShift: number = 0;
   @Consume('uiStyle') uiStyle: string;
   @Consume('isDesktop') isDesktop: boolean;
   @Consume('surfaceId') surfaceId: number;
   @Consume('effectiveDark') isDark: boolean;
+  @Consume('themeDark') themeDark: boolean;
+  @Consume('themeSurfaceBg') themeSurfaceBg: number;
+  @Consume('themeAccent') themeAccent: number;
+  @Consume('pxScale') pxScale: number;
+  @Consume('safeTop') safeTop: number;
+  @Consume('safeBottom') safeBottom: number;
+  @Consume('viewportHeight') viewportHeight: number;
+  @Consume('inSheet') inSheet: boolean;
 
   private scroller: Scroller = new Scroller();
   private hadClipShape: boolean = false;
@@ -518,6 +1477,7 @@ struct GalleryElement {
     }
     return new GalleryEffectModifier(
       snap,
+      this.pxScale,
       resetClipShape,
       resetShadow,
       resetRotate,
@@ -529,6 +1489,102 @@ struct GalleryElement {
 
   private isIOS(): boolean {
     return this.uiStyle === 'ios';
+  }
+
+  private isAppDark(): boolean {
+    return this.model.snapshot.dark ?? this.themeDark;
+  }
+
+  private activeAccentNum(): number | undefined {
+    if (this.model.snapshot.tint !== undefined) return this.model.snapshot.tint;
+    return this.themeAccent >= 0 ? this.themeAccent : undefined;
+  }
+
+  private activeAccentHex(): string {
+    return this.color(this.activeAccentNum(), this.isIOS() ? '#ff007aff' : '#ff0a59f7');
+  }
+
+  private activeSurfaceHex(fallbackLight: string, fallbackDark: string): string {
+    if (this.themeSurfaceBg >= 0) {
+      return formatArgb(this.themeSurfaceBg, this.isAppDark() ? fallbackDark : fallbackLight);
+    }
+    return this.isAppDark() ? fallbackDark : fallbackLight;
+  }
+
+  private isGroupedCard(): boolean {
+    const snap = this.model.snapshot;
+    return !this.isDesktop && !this.isIOS() &&
+      snap.radius >= 22 &&
+      snap.borderWidth === 0 &&
+      (snap.background === 0xffffffff || snap.background === 0xff1c1c1f || snap.background === 0xff1c1c1e);
+  }
+
+  private isGroupedSectionContainer(): boolean {
+    if (this.isDesktop || this.isIOS()) return false;
+    const rows = this.groupedRows();
+    if (rows.length === 0) return false;
+    for (let i = 1; i < rows.length; i++) {
+      if (rows[i].snapshot.y < rows[i - 1].snapshot.y + rows[i - 1].snapshot.height - 2) {
+        return false;
+      }
+    }
+    let allListItems = true;
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i].snapshot.kind !== 'listItem') {
+        allListItems = false;
+        break;
+      }
+    }
+    if (allListItems) return true;
+    return this.isGroupedCard() && rows.length >= 2;
+  }
+
+  private isDividerChild(child: GalleryModel): boolean {
+    const s = child.snapshot;
+    if (s.kind === 'divider') return true;
+    if (s.height <= 2 && child.children.length === 1 && child.children[0].snapshot.kind === 'divider') {
+      return true;
+    }
+    return false;
+  }
+
+  private groupedRows(): GalleryModel[] {
+    const out: GalleryModel[] = [];
+    const kids = this.model.children;
+    for (let i = 0; i < kids.length; i++) {
+      if (!this.isDividerChild(kids[i])) {
+        out.push(kids[i]);
+      }
+    }
+    return out;
+  }
+
+  private hasInteractiveDescendant(node: GalleryModel, depth: number = 0): boolean {
+    const s = node.snapshot;
+    if (s.kind === 'button' || s.kind === 'semanticButton') return true;
+    if (depth >= 4) return false;
+    for (let i = 0; i < node.children.length; i++) {
+      if (this.hasInteractiveDescendant(node.children[i], depth + 1)) return true;
+    }
+    return false;
+  }
+
+  private groupedCardBgHex(): string {
+    const snap = this.model.snapshot;
+    if (this.isAppDark()) {
+      if (this.themeSurfaceBg === 0xff09090b &&
+        (snap.background === 0xff1c1c1f || snap.background === 0xff1c1c1e || snap.background === 0xffffffff || snap.background === undefined)) {
+        return '#ff121216';
+      }
+      if (snap.background !== undefined && snap.background !== 0xffffffff) {
+        return formatArgb(snap.background, '#ff1c1c1f');
+      }
+      return '#ff1c1c1f';
+    }
+    if (snap.background !== undefined) {
+      return formatArgb(snap.background, '#ffffffff');
+    }
+    return '#ffffffff';
   }
 
   private imageSource(path: string): string {
@@ -551,7 +1607,7 @@ struct GalleryElement {
   }
 
   private color(value: number | undefined, fallback: string): string {
-    return value === undefined ? fallback : '#' + value.toString(16).padStart(8, '0');
+    return formatArgb(value, fallback);
   }
 
   private emitEvent(id: number, event: number, text: string): void {
@@ -570,18 +1626,89 @@ struct GalleryElement {
 
   private resolvedBackground(): string {
     const snap = this.model.snapshot;
-    if (snap.kind === 'path' || snap.kind === 'navBar' || snap.kind === 'tabBar' || snap.kind === 'alert') {
+    if (snap.kind === 'path' || snap.kind === 'navBar' || snap.kind === 'tabBar' ||
+      snap.kind === 'alert' || snap.kind === 'confirmationDialog' || snap.kind === 'sheet' ||
+      snap.kind === 'searchField' || snap.kind === 'datePicker') {
       return '#00000000';
+    }
+    if (this.isGroupedSectionContainer()) {
+      return '#00000000';
+    }
+    if (!this.isDesktop && !this.isIOS() && this.themeSurfaceBg >= 0 &&
+      snap.radius === 0 && snap.borderWidth === 0 && snap.width >= 300 &&
+      (snap.background === 0xfff2f2f7 || snap.background === 0xff000000)) {
+      return '#00000000';
+    }
+    if (this.isGroupedCard() && this.isAppDark() && this.themeSurfaceBg === 0xff09090b) {
+      return '#ff121216';
     }
     return this.color(snap.background, '#00000000');
   }
 
+  private groupedListRowBgHex(): string {
+    if (this.model.snapshot.background === undefined) {
+      return '#00000000';
+    }
+    return this.groupedCardBgHex();
+  }
+
   private resolvedRadius(): number {
-    const snap = this.model.snapshot;
-    if (!this.isDesktop && !this.isIOS() && snap.background === 0xffffffff && snap.radius >= 22) {
+    if (this.isGroupedCard()) {
       return 16;
     }
-    return snap.radius;
+    return this.model.snapshot.radius;
+  }
+
+  private resolvedBorderWidth(): number {
+    const snap = this.model.snapshot;
+    if (snap.kind === 'path' || snap.kind === 'sheet') return 0;
+    if (this.isGroupedCard()) {
+      const sameAsSurface = this.themeSurfaceBg >= 0 && snap.background === this.themeSurfaceBg;
+      return (sameAsSurface || this.isAppDark()) ? 0.8 : 0.5;
+    }
+    return snap.borderWidth;
+  }
+
+  private resolvedBorderColor(): string {
+    const snap = this.model.snapshot;
+    if (snap.kind === 'path' || snap.kind === 'sheet') return '#00000000';
+    if (this.isGroupedCard()) {
+      if (this.isAppDark()) return '#1fffffff';
+      const sameAsSurface = this.themeSurfaceBg >= 0 && snap.background === this.themeSurfaceBg;
+      return sameAsSurface ? '#1609090b' : '#0f000000';
+    }
+    return this.color(snap.border, '#00000000');
+  }
+
+  private touchesSafeTop(): boolean {
+    return !this.isDesktop && !this.inSheet && this.safeTop > 0 &&
+      Math.abs(this.model.snapshot.y - this.safeTop) <= 2;
+  }
+
+  private touchesSafeBottom(): boolean {
+    const absBottom = this.model.snapshot.y + this.model.snapshot.height + this.extraHeight;
+    return !this.isDesktop && !this.inSheet && this.safeBottom > 0 && this.viewportHeight > 0 &&
+      Math.abs(absBottom - (this.viewportHeight - this.safeBottom)) <= 2;
+  }
+
+  private safeTopExtension(): number {
+    const k = this.model.snapshot.kind;
+    if (k === 'navStack' || k === 'navBar' || k === 'scroll') {
+      return this.touchesSafeTop() ? this.safeTop : 0;
+    }
+    return 0;
+  }
+
+  private safeBottomExtension(): number {
+    const k = this.model.snapshot.kind;
+    if (k === 'tabBar' || k === 'navStack' || k === 'scroll') {
+      return this.touchesSafeBottom() ? this.safeBottom : 0;
+    }
+    return 0;
+  }
+
+  private resolvedNavTopInset(): number {
+    return this.navTopInset > 0 ? this.navTopInset : (this.model.snapshot.kind === 'navBar' ? this.safeTopExtension() : 0);
   }
 
   @Builder
@@ -629,62 +1756,75 @@ struct GalleryElement {
           .padding({ left: 68, right: 86 })
           .hitTestBehavior(HitTestMode.None)
 
-        Row() {
-          Button('iOS 27', { type: ButtonType.Capsule })
-            .height(32)
-            .fontSize(12)
-            .fontWeight(FontWeight.Medium)
-            .fontColor('#ff007aff')
-            .backgroundColor('#e8ffffff')
-            .border({ width: 0.8, color: '#ccffffff' })
-            .shadow({ radius: 8, color: '#20000000', offsetY: 2 })
-            .onClick(() => {
-              this.uiStyle = 'harmony';
-            })
+        if (SHOW_STYLE_SWITCHER) {
+          Row() {
+            Button('iOS 27', { type: ButtonType.Capsule })
+              .height(32)
+              .fontSize(12)
+              .fontWeight(FontWeight.Medium)
+              .fontColor(this.activeAccentHex())
+              .backgroundColor(this.isAppDark() ? '#28ffffff' : '#e8ffffff')
+              .border({ width: 0.8, color: this.isAppDark() ? '#33ffffff' : '#ccffffff' })
+              .shadow({ radius: 8, color: '#20000000', offsetY: 2 })
+              .onClick(() => {
+                this.uiStyle = 'harmony';
+              })
+          }
+          .width('100%')
+          .justifyContent(FlexAlign.End)
+          .padding({ right: 16 })
+          .hitTestBehavior(HitTestMode.Transparent)
         }
-        .width('100%')
-        .justifyContent(FlexAlign.End)
-        .padding({ right: 16 })
-        .hitTestBehavior(HitTestMode.Transparent)
       }
       .width('100%')
       .height('100%')
+      .padding({ top: this.resolvedNavTopInset() })
     } else {
       // HarmonyOS Native navigation header
       Row({ space: 10 }) {
         if (this.model.snapshot.canGoBack) {
           Button({ type: ButtonType.Circle }) {
-            Text('←')
-              .fontSize(18)
-              .fontWeight(FontWeight.Medium)
-              .fontColor('#ff182431')
+            Path().commands(scaleSvgPathToPx(navBackArrowSvg24(), (18 / 24) * this.pxScale))
+              .width(18)
+              .height(18)
+              .fill('#00000000')
+              .stroke(this.isAppDark() ? '#e6ffffff' : '#ff182431')
+              .strokeWidth(2.0)
+              .strokeLineCap(LineCapStyle.Round)
+              .strokeLineJoin(LineJoinStyle.Round)
+              .antiAlias(true)
+              .hitTestBehavior(HitTestMode.None)
           }
           .width(38)
           .height(38)
-          .backgroundColor('#0d000000')
+          .backgroundColor(this.isAppDark() ? '#18ffffff' : '#0d000000')
           .onClick(() => this.emitEvent(this.model.snapshot.id, 14, ''))
         }
         Text(this.model.snapshot.title ?? '')
-          .fontSize(20)
+          .fontSize(this.model.snapshot.canGoBack ? 20 : 22)
           .fontWeight(FontWeight.Bold)
-          .fontColor('#ff182431')
+          .fontColor(this.isAppDark() ? '#f2ffffff' : '#ff182431')
           .maxLines(1)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
-        Button('HarmonyOS', { type: ButtonType.Capsule })
-          .height(32)
-          .fontSize(12)
-          .fontWeight(FontWeight.Medium)
-          .fontColor('#ff0a59f7')
-          .backgroundColor('#180a59f7')
-          .onClick(() => {
-            this.uiStyle = 'ios';
-          })
+        if (SHOW_STYLE_SWITCHER) {
+          Button('HarmonyOS', { type: ButtonType.Capsule })
+            .height(32)
+            .fontSize(12)
+            .fontWeight(FontWeight.Medium)
+            .fontColor(this.activeAccentHex())
+            .backgroundColor(this.activeAccentNum() !== undefined
+              ? argbWithAlpha(this.activeAccentNum() as number, this.isAppDark() ? 0x2e : 0x18)
+              : '#180a59f7')
+            .onClick(() => {
+              this.uiStyle = 'ios';
+            })
+        }
       }
       .width('100%')
       .height('100%')
-      .padding({ left: 16, right: 16 })
-      .backgroundColor('#fff1f3f5')
+      .padding({ top: this.resolvedNavTopInset(), left: 16, right: 16 })
+      .backgroundColor(this.activeSurfaceHex('#fff1f3f5', '#ff09090b'))
       .alignItems(VerticalAlign.Center)
     }
   }
@@ -819,35 +1959,39 @@ struct GalleryElement {
 
   @Builder
   private renderSegmented() {
-    Row() {
-      ForEach(this.model.snapshot.items ?? [], (item: string, idx: number) => {
-        Text(item)
-          .fontSize(13)
-          .fontWeight(idx === (this.model.snapshot.intValue ?? 0) ? FontWeight.Medium : FontWeight.Normal)
-          .fontColor(idx === (this.model.snapshot.intValue ?? 0)
-            ? (this.isIOS() ? '#ff000000' : '#ff0a59f7')
-            : '#ff3c3c43')
-          .textAlign(TextAlign.Center)
-          .maxLines(1)
-          .layoutWeight(1)
-          .height('100%')
-          .borderRadius(999)
-          .backgroundColor(idx === (this.model.snapshot.intValue ?? 0)
-            ? (this.isIOS() ? '#ffffffff' : '#ffffffff')
-            : '#00000000')
-          .shadow(idx === (this.model.snapshot.intValue ?? 0) ? { radius: 4, color: '#1c000000', offsetY: 1 } : undefined)
-          .onClick(() => {
-            if (this.model.snapshot.enabled) {
-              this.emitEvent(this.model.snapshot.id, 12, String(idx));
-            }
-          })
-      }, (item: string, idx: number) => `${idx}_${item}`)
+    if (!this.isIOS()) {
+      NativeSegmentButtonHost({ model: this.model })
+    } else {
+      Row() {
+        ForEach(this.model.snapshot.items ?? [], (item: string, idx: number) => {
+          Text(item)
+            .fontSize(13)
+            .fontWeight(idx === (this.model.snapshot.intValue ?? 0) ? FontWeight.Medium : FontWeight.Normal)
+            .fontColor(idx === (this.model.snapshot.intValue ?? 0)
+              ? '#ff000000'
+              : '#ff3c3c43')
+            .textAlign(TextAlign.Center)
+            .maxLines(1)
+            .layoutWeight(1)
+            .height('100%')
+            .borderRadius(999)
+            .backgroundColor(idx === (this.model.snapshot.intValue ?? 0)
+              ? '#ffffffff'
+              : '#00000000')
+            .shadow(idx === (this.model.snapshot.intValue ?? 0) ? { radius: 4, color: '#1c000000', offsetY: 1 } : undefined)
+            .onClick(() => {
+              if (this.model.snapshot.enabled) {
+                this.emitEvent(this.model.snapshot.id, 12, String(idx));
+              }
+            })
+        }, (item: string, idx: number) => `${idx}_${item}`)
+      }
+      .width('100%')
+      .height('100%')
+      .padding(3)
+      .borderRadius(999)
+      .backgroundColor('#1f767680')
     }
-    .width('100%')
-    .height('100%')
-    .padding(3)
-    .borderRadius(999)
-    .backgroundColor(this.isIOS() ? '#1f767680' : '#14000000')
   }
 
   @Builder
@@ -938,59 +2082,395 @@ struct GalleryElement {
     const snap = this.model.snapshot;
     const isDestructive = snap.subtitle === 'destructive';
     const style = snap.styleName ?? 'bordered';
+    const accentNum = this.activeAccentNum();
     const accent = isDestructive
       ? (this.isIOS() ? '#ffff3b30' : '#ffe84026')
-      : this.color(snap.tint, this.isIOS() ? '#ff007aff' : '#ff0a59f7');
+      : this.color(accentNum, this.isIOS() ? '#ff007aff' : '#ff0a59f7');
     if (style === 'borderedProminent' || style === 'filled') return accent;
     if (style === 'borderless' || style === 'link' || style === 'plain') return '#00000000';
-    if (snap.tint !== undefined && !isDestructive) {
-      return '#' + ((snap.tint & 0x00ffffff) | 0x26000000).toString(16).padStart(8, '0');
+    if (isDestructive) {
+      return this.isAppDark() ? '#2ee84026' : '#18e84026';
     }
-    return this.isIOS() ? '#1f767680' : '#0f000000';
+    if (accentNum !== undefined) {
+      return argbWithAlpha(accentNum, this.isAppDark() ? 0x2e : 0x1c);
+    }
+    return this.isAppDark() ? '#1fffffff' : (this.isIOS() ? '#1f767680' : '#0f000000');
   }
 
   private resolveButtonFg(): string {
     const snap = this.model.snapshot;
     const isDestructive = snap.subtitle === 'destructive';
     const style = snap.styleName ?? 'bordered';
-    if (style === 'borderedProminent' || style === 'filled') return '#ffffffff';
+    const accentNum = this.activeAccentNum();
+    if (style === 'borderedProminent' || style === 'filled') {
+      if (isDestructive) return '#ffffffff';
+      return onAccentInk(accentNum);
+    }
     if (isDestructive) return this.isIOS() ? '#ffff3b30' : '#ffe84026';
-    return this.color(snap.tint, this.isIOS() ? '#ff007aff' : '#ff0a59f7');
+    return this.color(accentNum, this.isIOS() ? '#ff007aff' : '#ff0a59f7');
+  }
+
+  private tabIconAt(idx: number): string {
+    const icons = this.model.snapshot.itemIcons;
+    if (icons && idx >= 0 && idx < icons.length && icons[idx].length > 0) {
+      return icons[idx];
+    }
+    return '';
+  }
+
+  private tabActiveFillHex(): string {
+    const accentNum = this.activeAccentNum();
+    if (accentNum !== undefined) {
+      return argbWithAlpha(accentNum, this.isAppDark() ? 0x30 : 0x1a);
+    }
+    return '#180a59f7';
+  }
+
+  private tabVectorAt(idx: number): TabIconVector | undefined {
+    const vecs = this.model.snapshot.itemIconVectors;
+    if (vecs && idx >= 0 && idx < vecs.length) {
+      const v = vecs[idx];
+      if (hasValidTabVector(v)) {
+        return v as TabIconVector;
+      }
+    }
+    return undefined;
+  }
+
+  private tabVectorLayersAt(idx: number): TabIconVectorLayer[] {
+    const v = this.tabVectorAt(idx);
+    return v && v.layers ? v.layers : [];
   }
 
   @Builder
   private renderTabBar() {
-    Row() {
+    if (!this.isIOS()) {
+      NativeTabBarHost({ model: this.model, bottomSafeExt: this.safeBottomExtension() })
+    } else {
       Row() {
-        ForEach(this.model.snapshot.items ?? [], (label: string, idx: number) => {
-          Column({ space: 2 }) {
-            Text(label)
-              .fontSize(13)
-              .fontWeight(idx === (this.model.snapshot.intValue ?? 0) ? FontWeight.Medium : FontWeight.Normal)
-              .fontColor(idx === (this.model.snapshot.intValue ?? 0)
-                ? (this.isIOS() ? '#ff007aff' : '#ff0a59f7')
-                : '#ff6e6e73')
-          }
-          .layoutWeight(1)
-          .height('100%')
-          .justifyContent(FlexAlign.Center)
-          .borderRadius(999)
-          .backgroundColor(idx === (this.model.snapshot.intValue ?? 0) && this.isIOS() ? '#18007aff' : '#00000000')
-          .onClick(() => this.emitEvent(this.model.snapshot.id, 12, String(idx)))
-        }, (label: string, idx: number) => `${idx}_${label}`)
+        Row() {
+          ForEach(this.model.snapshot.items ?? [], (label: string, idx: number) => {
+            Column({ space: 4 }) {
+              if (this.tabVectorAt(idx) !== undefined) {
+                Stack() {
+                  ForEach(this.tabVectorLayersAt(idx), (layer: TabIconVectorLayer, layerIdx: number) => {
+                    if (isTabVectorLayerStroked(layer)) {
+                      Path()
+                        .commands(tabVectorLayerCommandsPx(this.tabVectorAt(idx) as TabIconVector, layer, 22, this.pxScale))
+                        .width(22)
+                        .height(22)
+                        .fill('#00000000')
+                        .stroke(idx === (this.model.snapshot.intValue ?? 0)
+                          ? this.activeAccentHex()
+                          : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                        .strokeWidth(tabVectorLayerStrokeWidthVp(this.tabVectorAt(idx) as TabIconVector, layer, 22))
+                        .strokeLineCap(LineCapStyle.Round)
+                        .strokeLineJoin(LineJoinStyle.Round)
+                        .antiAlias(true)
+                        .hitTestBehavior(HitTestMode.None)
+                    } else {
+                      Path()
+                        .commands(tabVectorLayerCommandsPx(this.tabVectorAt(idx) as TabIconVector, layer, 22, this.pxScale))
+                        .width(22)
+                        .height(22)
+                        .fill(idx === (this.model.snapshot.intValue ?? 0)
+                          ? this.activeAccentHex()
+                          : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                        .stroke('#00000000')
+                        .antiAlias(true)
+                        .hitTestBehavior(HitTestMode.None)
+                    }
+                  }, (_layer: TabIconVectorLayer, layerIdx: number) => `${idx}_${layerIdx}`)
+                }
+                .width(22)
+                .height(22)
+                .hitTestBehavior(HitTestMode.None)
+              } else if (this.tabIconAt(idx).length > 0) {
+                Path().commands(scaleSvgPathToPx(tabIconSvg24(this.tabIconAt(idx)), (22 / 24) * this.pxScale))
+                  .width(22)
+                  .height(22)
+                  .fill(idx === (this.model.snapshot.intValue ?? 0) ? this.tabActiveFillHex() : '#00000000')
+                  .stroke(idx === (this.model.snapshot.intValue ?? 0)
+                    ? this.activeAccentHex()
+                    : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                  .strokeWidth(idx === (this.model.snapshot.intValue ?? 0) ? 2.0 : 1.7)
+                  .strokeLineCap(LineCapStyle.Round)
+                  .strokeLineJoin(LineJoinStyle.Round)
+                  .antiAlias(true)
+                  .hitTestBehavior(HitTestMode.None)
+              }
+              Text(label)
+                .fontSize((this.tabVectorAt(idx) !== undefined || this.tabIconAt(idx).length > 0) ? 11 : 13)
+                .fontWeight(idx === (this.model.snapshot.intValue ?? 0) ? FontWeight.Medium : FontWeight.Normal)
+                .fontColor(idx === (this.model.snapshot.intValue ?? 0)
+                  ? this.activeAccentHex()
+                  : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+            }
+            .layoutWeight(1)
+            .height('100%')
+            .justifyContent(FlexAlign.Center)
+            .alignItems(HorizontalAlign.Center)
+            .borderRadius(999)
+            .backgroundColor(idx === (this.model.snapshot.intValue ?? 0) ? this.tabActiveFillHex() : '#00000000')
+            .onClick(() => this.emitEvent(this.model.snapshot.id, 12, String(idx)))
+          }, (label: string, idx: number) => `${idx}_${label}`)
+        }
+        .width('100%')
+        .height(56)
+        .padding(4)
+        .borderRadius(28)
+        .backgroundColor(this.isAppDark() ? '#e61c1c20' : '#ecffffff')
+        .border({ width: 0.8, color: this.isAppDark() ? '#28ffffff' : '#ccffffff' })
+        .shadow({ radius: 14, color: '#26000000', offsetY: 4 })
       }
       .width('100%')
-      .height(this.isIOS() ? 56 : '100%')
-      .padding(this.isIOS() ? 4 : 0)
-      .borderRadius(this.isIOS() ? 28 : 0)
-      .backgroundColor(this.isIOS() ? '#ecffffff' : '#fff7f8fa')
-      .border(this.isIOS() ? { width: 0.8, color: '#ccffffff' } : { width: { top: 0.5 }, color: '#1a000000' })
-      .shadow(this.isIOS() ? { radius: 14, color: '#26000000', offsetY: 4 } : undefined)
+      .height('100%')
+      .padding({ left: 16, right: 16, top: 6, bottom: 6 + this.safeBottomExtension() })
+      .alignItems(VerticalAlign.Center)
+    }
+  }
+
+  @Builder
+  private renderMenuPicker() {
+    if (!this.isIOS()) {
+      Select((this.model.snapshot.items ?? []).map((label: string): SelectOption => ({ value: label })))
+        .selected(Math.max(0, this.model.snapshot.intValue ?? 0))
+        .value(this.model.snapshot.title ?? this.model.snapshot.text ?? '')
+        .font({ size: 14, weight: FontWeight.Medium })
+        .fontColor(this.activeAccentHex())
+        .selectedOptionFont({ size: 14, weight: FontWeight.Medium })
+        .selectedOptionFontColor(this.activeAccentHex())
+        .selectedOptionBgColor(this.activeAccentNum() !== undefined
+          ? argbWithAlpha(this.activeAccentNum() as number, this.isAppDark() ? 0x2e : 0x18)
+          : '#180a59f7')
+        .optionFont({ size: 14, weight: FontWeight.Normal })
+        .optionFontColor(this.isAppDark() ? '#e6ffffff' : '#ff182431')
+        .optionBgColor(this.isAppDark() ? '#ff242428' : '#ffffffff')
+        .menuBackgroundColor(this.isAppDark() ? '#ff242428' : '#ffffffff')
+        .arrowModifier(new SymbolGlyphModifier($r('sys.symbol.chevron_down')).fontColor([this.activeAccentHex()]))
+        .backgroundColor(this.activeAccentNum() !== undefined
+          ? argbWithAlpha(this.activeAccentNum() as number, this.isAppDark() ? 0x2e : 0x16)
+          : '#120a59f7')
+        .controlSize(ControlSize.SMALL)
+        .enabled(this.model.snapshot.enabled)
+        .width('100%')
+        .height('100%')
+        .onSelect((idx: number, _val: string) => {
+          this.emitEvent(this.model.snapshot.id, 12, String(idx));
+        })
+    } else {
+      Button((this.model.snapshot.title ?? '') + ' ⌄', { type: ButtonType.Capsule })
+        .width('100%')
+        .height('100%')
+        .fontSize(14)
+        .fontColor('#ff007aff')
+        .backgroundColor('#1f767680')
+        .bindMenu((this.model.snapshot.items ?? []).map((label: string, idx: number): MenuElement => ({
+          value: idx === (this.model.snapshot.intValue ?? 0) ? '✓ ' + label : label,
+          action: () => this.emitEvent(this.model.snapshot.id, 12, String(idx))
+        })))
+    }
+  }
+
+  private resolvedSearchText(): string {
+    if (this.model.snapshot.text.length > 0) return this.model.snapshot.text;
+    return this.model.snapshot.subtitle ?? '';
+  }
+
+  private resolvedSearchPlaceholder(): string {
+    if (this.model.snapshot.placeholder.length > 0) return this.model.snapshot.placeholder;
+    if ((this.model.snapshot.title ?? '').length > 0) return this.model.snapshot.title as string;
+    return 'Search';
+  }
+
+  @Builder
+  private renderSearchField() {
+    Search({
+      value: this.resolvedSearchText(),
+      placeholder: this.resolvedSearchPlaceholder()
+    })
+      .width('100%')
+      .height('100%')
+      .margin(0)
+      .backgroundColor(this.isNodeDark() ? '#1cffffff' : '#0f000000')
+      .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#f2ffffff' : '#ff182431'))
+      .placeholderColor(this.isNodeDark() ? '#80ffffff' : '#73000000')
+      .placeholderFont({ size: 15, weight: FontWeight.Normal })
+      .textFont({ size: 15, weight: FontWeight.Normal })
+      .searchIcon({ size: 16, color: this.isNodeDark() ? '#99ffffff' : '#80000000' })
+      .cancelButton({
+        style: CancelButtonStyle.INPUT,
+        icon: { size: 16, color: this.isNodeDark() ? '#99ffffff' : '#80000000' }
+      })
+      .caretStyle({ color: this.activeAccentHex() })
+      .enabled(this.model.snapshot.enabled)
+      .onEditChange((isEditing: boolean) => this.action(isEditing ? 8 : 9))
+      .onSubmit((_value: string) => this.emitEvent(this.model.snapshot.id, 16, ''))
+      .onChange((value: string) => {
+        if (value !== this.resolvedSearchText()) {
+          this.emitEvent(this.model.snapshot.id, 7, value);
+        }
+      })
+  }
+
+  private openNativeDateOrTimeDialog(): void {
+    const snap = this.model.snapshot;
+    const mode = snap.subtitle ?? 'dateAndTime';
+    const current = dateFromEpochSec(snap.doubleValue);
+    const accent = this.activeAccentHex();
+    const bgHex = this.isAppDark() ? '#ff242428' : '#ffffffff';
+    const textHex = this.isAppDark() ? '#e6ffffff' : '#ff182431';
+    const dimHex = this.isAppDark() ? '#66ffffff' : '#66182431';
+    if (mode === 'hourAndMinute') {
+      this.getUIContext().showTimePickerDialog({
+        selected: current,
+        useMilitaryTime: true,
+        backgroundColor: bgHex,
+        selectedTextStyle: { color: accent, font: { size: 20, weight: FontWeight.Bold } },
+        textStyle: { color: textHex, font: { size: 16 } },
+        disappearTextStyle: { color: dimHex, font: { size: 14 } },
+        acceptButtonStyle: { fontColor: accent },
+        cancelButtonStyle: { fontColor: this.isAppDark() ? '#ccffffff' : '#99000000' },
+        onAccept: (res: TimePickerResult) => {
+          const next = new Date(current.getTime());
+          next.setHours(res.hour, res.minute, 0, 0);
+          this.emitEvent(snap.id, 20, String(next.getTime() / 1000));
+        }
+      });
+    } else {
+      this.getUIContext().showDatePickerDialog({
+        start: datePickerStartDate(snap.minValue, snap.maxValue),
+        end: datePickerEndDate(snap.minValue, snap.maxValue),
+        selected: current,
+        showTime: mode === 'dateAndTime',
+        useMilitaryTime: true,
+        backgroundColor: bgHex,
+        selectedTextStyle: { color: accent, font: { size: 20, weight: FontWeight.Bold } },
+        textStyle: { color: textHex, font: { size: 16 } },
+        disappearTextStyle: { color: dimHex, font: { size: 14 } },
+        acceptButtonStyle: { fontColor: accent },
+        cancelButtonStyle: { fontColor: this.isAppDark() ? '#ccffffff' : '#99000000' },
+        onDateAccept: (val: Date) => {
+          this.emitEvent(snap.id, 20, String(val.getTime() / 1000));
+        }
+      });
+    }
+  }
+
+  @Builder
+  private renderDatePicker() {
+    if (this.model.snapshot.styleName === 'graphical' || this.model.snapshot.styleName === 'wheel' ||
+      this.model.snapshot.height >= 120) {
+      if ((this.model.snapshot.subtitle ?? 'dateAndTime') === 'hourAndMinute') {
+        TimePicker({ selected: dateFromEpochSec(this.model.snapshot.doubleValue) })
+          .useMilitaryTime(true)
+          .selectedTextStyle({ color: this.activeAccentHex(), font: { size: 18, weight: FontWeight.Bold } })
+          .textStyle({ color: this.isAppDark() ? '#ccffffff' : '#ff182431', font: { size: 15 } })
+          .disappearTextStyle({ color: this.isAppDark() ? '#66ffffff' : '#66182431', font: { size: 13 } })
+          .enabled(this.model.snapshot.enabled)
+          .width('100%')
+          .height('100%')
+          .onChange((res: TimePickerResult) => {
+            const next = dateFromEpochSec(this.model.snapshot.doubleValue);
+            next.setHours(res.hour, res.minute, 0, 0);
+            this.emitEvent(this.model.snapshot.id, 20, String(next.getTime() / 1000));
+          })
+      } else {
+        DatePicker({
+          start: datePickerStartDate(this.model.snapshot.minValue, this.model.snapshot.maxValue),
+          end: datePickerEndDate(this.model.snapshot.minValue, this.model.snapshot.maxValue),
+          selected: dateFromEpochSec(this.model.snapshot.doubleValue)
+        })
+          .selectedTextStyle({ color: this.activeAccentHex(), font: { size: 18, weight: FontWeight.Bold } })
+          .textStyle({ color: this.isAppDark() ? '#ccffffff' : '#ff182431', font: { size: 15 } })
+          .disappearTextStyle({ color: this.isAppDark() ? '#66ffffff' : '#66182431', font: { size: 13 } })
+          .enabled(this.model.snapshot.enabled)
+          .width('100%')
+          .height('100%')
+          .onDateChange((val: Date) => {
+            this.emitEvent(this.model.snapshot.id, 20, String(val.getTime() / 1000));
+          })
+      }
+    } else {
+      Button(formatDateSummary(this.model.snapshot.doubleValue, this.model.snapshot.subtitle ?? 'dateAndTime'),
+        { type: ButtonType.Capsule })
+        .width('100%')
+        .height('100%')
+        .fontSize(13)
+        .fontWeight(FontWeight.Medium)
+        .fontColor(this.activeAccentHex())
+        .backgroundColor(this.activeAccentNum() !== undefined
+          ? argbWithAlpha(this.activeAccentNum() as number, this.isAppDark() ? 0x2e : 0x18)
+          : '#180a59f7')
+        .enabled(this.model.snapshot.enabled)
+        .opacity(this.model.snapshot.enabled ? 1 : 0.45)
+        .onClick(() => {
+          if (this.model.snapshot.enabled) {
+            this.openNativeDateOrTimeDialog();
+          }
+        })
+    }
+  }
+
+  @Builder
+  private renderGroupedList() {
+    List() {
+      ListItemGroup() {
+        ForEach(this.groupedRows(), (row: GalleryModel) => {
+          if (this.hasInteractiveDescendant(row)) {
+            ListItem() {
+              Stack({ alignContent: Alignment.TopStart }) {
+                GalleryElement({
+                  model: row,
+                  parentX: this.model.snapshot.x,
+                  parentY: row.snapshot.y,
+                  parentOpacity: this.model.snapshot.opacity
+                })
+              }
+              .width('100%')
+              .height(row.snapshot.height)
+            }
+            .stateStyles({
+              normal: {
+                .backgroundColor(this.groupedListRowBgHex())
+              },
+              pressed: {
+                .backgroundColor(this.isAppDark() ? '#1fffffff' : '#0d000000')
+              }
+            })
+          } else {
+            ListItem() {
+              Stack({ alignContent: Alignment.TopStart }) {
+                GalleryElement({
+                  model: row,
+                  parentX: this.model.snapshot.x,
+                  parentY: row.snapshot.y,
+                  parentOpacity: this.model.snapshot.opacity
+                })
+              }
+              .width('100%')
+              .height(row.snapshot.height)
+            }
+            .backgroundColor(this.groupedListRowBgHex())
+          }
+        }, (row: GalleryModel) => String(row.snapshot.id))
+      }
+      .divider({
+        strokeWidth: 0.5,
+        color: this.isAppDark() ? '#1fffffff' : '#14000000',
+        startMargin: 16,
+        endMargin: 16
+      })
     }
     .width('100%')
     .height('100%')
-    .padding(this.isIOS() ? { left: 16, right: 16, top: 6, bottom: 6 } : 0)
-    .alignItems(VerticalAlign.Center)
+    .scrollBar(BarState.Off)
+    .enableScrollInteraction(false)
+    .borderRadius(this.isGroupedCard() ? 16 : 0)
+    .backgroundColor(this.groupedListRowBgHex())
+    .clip(this.isGroupedCard())
   }
 
   @Builder
@@ -1059,13 +2539,23 @@ struct GalleryElement {
   @Builder
   private content() {
     if (this.model.snapshot.kind === 'navStack') {
-      NavStackHost({ model: this.model })
+      NavStackHost({ model: this.model, topSafeExt: this.safeTopExtension() })
     } else if (this.model.snapshot.kind === 'navBar') {
       this.renderNavBar()
     } else if (this.model.snapshot.kind === 'tabBar') {
       this.renderTabBar()
-    } else if (this.model.snapshot.kind === 'alert') {
-      this.renderAlert()
+    } else if (this.model.snapshot.kind === 'alert' || this.model.snapshot.kind === 'confirmationDialog') {
+      if (!this.isIOS()) {
+        NativeDialogBridge({ model: this.model })
+      } else {
+        this.renderAlert()
+      }
+    } else if (this.model.snapshot.kind === 'sheet' && !this.isIOS() && !this.isDesktop) {
+      NativeSheetHost({ model: this.model })
+    } else if (this.model.snapshot.kind === 'searchField') {
+      this.renderSearchField()
+    } else if (this.model.snapshot.kind === 'datePicker') {
+      this.renderDatePicker()
     } else if (this.model.snapshot.kind === 'switch') {
       this.renderSwitch()
     } else if (this.model.snapshot.kind === 'slider') {
@@ -1090,16 +2580,7 @@ struct GalleryElement {
           }
         })
     } else if (this.model.snapshot.kind === 'menu') {
-      Button((this.model.snapshot.title ?? '') + ' ⌄', { type: ButtonType.Capsule })
-        .width('100%')
-        .height('100%')
-        .fontSize(14)
-        .fontColor(this.isIOS() ? '#ff007aff' : '#ff0a59f7')
-        .backgroundColor(this.isIOS() ? '#1f767680' : '#120a59f7')
-        .bindMenu((this.model.snapshot.items ?? []).map((label: string, idx: number): MenuElement => ({
-          value: idx === (this.model.snapshot.intValue ?? 0) ? '✓ ' + label : label,
-          action: () => this.emitEvent(this.model.snapshot.id, 12, String(idx))
-        })))
+      this.renderMenuPicker()
     } else if (this.model.snapshot.kind === 'progressLinear') {
       Progress({ value: (this.model.snapshot.doubleValue ?? 0) * 100, total: 100, type: ProgressType.Linear })
         .color(this.color(this.model.snapshot.tint, this.isIOS() ? '#ff007aff' : '#ff007dff'))
@@ -1193,7 +2674,7 @@ struct GalleryElement {
           .hitTestBehavior(HitTestMode.None)
       }
     } else if (this.model.snapshot.kind === 'path') {
-      Path().commands(this.model.snapshot.path)
+      Path().commands(scaleSvgPathToPx(this.model.snapshot.path, this.pxScale))
         .width('100%')
         .height('100%')
         .fill(this.color(this.model.snapshot.background, '#00000000'))
@@ -1202,6 +2683,7 @@ struct GalleryElement {
         .strokeLineCap(LineCapStyle.Round)
         .strokeLineJoin(LineJoinStyle.Round)
         .strokeDashArray(this.model.snapshot.dash)
+        .antiAlias(true)
         .hitTestBehavior(HitTestMode.None)
     } else if (this.model.snapshot.kind === 'editor') {
       if (this.model.snapshot.multiline) {
@@ -1258,16 +2740,25 @@ struct GalleryElement {
     } else if (this.model.snapshot.kind === 'scroll') {
       Scroll(this.scroller) {
         Stack({ alignContent: Alignment.TopStart }) {
-          this.children()
+          ForEach(this.model.children, (child: GalleryModel) => {
+            GalleryElement({
+              model: child,
+              parentX: this.model.snapshot.x,
+              parentY: this.model.snapshot.y - this.safeTopExtension(),
+              parentOpacity: this.model.snapshot.opacity
+            })
+          }, (child: GalleryModel) => String(child.snapshot.id))
         }
         .width(this.model.children.length > 0 ? this.model.children[0].snapshot.width : this.model.snapshot.width)
-        .height(this.model.children.length > 0 ? this.model.children[0].snapshot.height : this.model.snapshot.height)
+        .height((this.model.children.length > 0 ? this.model.children[0].snapshot.height : this.model.snapshot.height)
+          + this.safeTopExtension() + this.safeBottomExtension())
       }
       .align(Alignment.TopStart)
       .width('100%')
       .height('100%')
       .scrollable(this.model.snapshot.scrollDirection === 'both' ? ScrollDirection.FREE :
         this.model.snapshot.scrollDirection === 'horizontal' ? ScrollDirection.Horizontal : ScrollDirection.Vertical)
+      .edgeEffect(EdgeEffect.Spring)
       .scrollBar(this.model.snapshot.scrollIndicators ? BarState.Auto : BarState.Off)
     } else if (this.model.snapshot.kind === 'button' && this.model.children.length === 0) {
       Text(this.model.snapshot.text)
@@ -1279,6 +2770,8 @@ struct GalleryElement {
         .height('100%')
         .align(Alignment.Center)
         .hitTestBehavior(HitTestMode.None)
+    } else if (this.isGroupedSectionContainer()) {
+      this.renderGroupedList()
     } else {
       this.children()
     }
@@ -1351,13 +2844,16 @@ struct GalleryElement {
       this.visual()
     }
     .width(this.model.snapshot.width)
-    .height(this.model.snapshot.height)
-    .position({ x: this.model.snapshot.x - this.parentX, y: this.model.snapshot.y - this.parentY })
+    .height(this.model.snapshot.height + this.extraHeight + this.safeTopExtension() + this.safeBottomExtension())
+    .position({
+      x: this.model.snapshot.x - this.parentX,
+      y: this.model.snapshot.y - this.parentY - this.safeTopExtension() + this.yShift
+    })
     .backgroundColor(this.resolvedBackground())
     .border({
-      width: this.model.snapshot.kind === 'path' ? 0 : this.model.snapshot.borderWidth,
+      width: this.resolvedBorderWidth(),
       radius: this.resolvedRadius(),
-      color: this.color(this.model.snapshot.border, '#00000000')
+      color: this.resolvedBorderColor()
     })
     .borderRadius(this.resolvedRadius())
     .clip(this.model.snapshot.clip && !this.model.snapshot.clipPath)
@@ -1380,11 +2876,22 @@ struct GalleryElement {
 @Component
 struct NavStackHost {
   @ObjectLink @Watch('syncNavStack') model: GalleryModel;
+  @Prop topSafeExt: number = 0;
   @Consume('uiStyle') uiStyle: string;
   @Consume('surfaceId') surfaceId: number;
+  @Consume('themeDark') themeDark: boolean;
+  @Consume('themeSurfaceBg') themeSurfaceBg: number;
   @State private rootModel: GalleryModel | undefined = undefined;
   private pageInfos: NavPathStack = new NavPathStack();
   private pageCache: Map<string, GalleryModel> = new Map<string, GalleryModel>();
+
+  private resolvedDestinationBg(): string {
+    if (this.themeSurfaceBg >= 0) {
+      return formatArgb(this.themeSurfaceBg, this.themeDark ? '#ff09090b' : '#fff1f3f5');
+    }
+    if (this.themeDark) return '#ff09090b';
+    return this.uiStyle === 'ios' ? '#fff2f2f7' : '#fff1f3f5';
+  }
 
   aboutToAppear(): void {
     this.syncNavStack();
@@ -1446,7 +2953,7 @@ struct NavStackHost {
           GalleryElement({
             model: this.pageCache.get(name) as GalleryModel,
             parentX: this.model.snapshot.x,
-            parentY: this.model.snapshot.y,
+            parentY: this.model.snapshot.y - this.topSafeExt,
             parentOpacity: this.model.snapshot.opacity
           })
         }
@@ -1455,7 +2962,8 @@ struct NavStackHost {
       }
     }
     .hideTitleBar(true)
-    .backgroundColor(this.uiStyle === 'ios' ? '#fff2f2f7' : '#fff1f3f5')
+    .backgroundColor(this.resolvedDestinationBg())
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .onBackPressed(() => {
       if ((this.model.snapshot.intValue ?? 0) > 0) {
         if (this.surfaceId === 0) {
@@ -1475,7 +2983,7 @@ struct NavStackHost {
           GalleryElement({
             model: this.rootModel,
             parentX: this.model.snapshot.x,
-            parentY: this.model.snapshot.y,
+            parentY: this.model.snapshot.y - this.topSafeExt,
             parentOpacity: this.model.snapshot.opacity
           })
         }
@@ -1489,6 +2997,7 @@ struct NavStackHost {
     .navDestination(this.buildDestination)
     .width('100%')
     .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
   }
 }
 
@@ -1505,8 +3014,25 @@ struct Index {
   @Provide('isDesktop') isDesktop: boolean = {{IS_DESKTOP}};
   @Provide('surfaceId') surfaceId: number = 0;
   @Provide('effectiveDark') effectiveDark: boolean = false;
+  @Provide('themeDark') themeDark: boolean = false;
+  @Provide('themeSurfaceBg') themeSurfaceBg: number = -1;
+  @Provide('themeAccent') themeAccent: number = -1;
+  @Provide('pxScale') pxScale: number = 3;
+  @Provide('safeTop') safeTop: number = 0;
+  @Provide('safeBottom') safeBottom: number = 0;
+  @Provide('safeLeft') safeLeft: number = 0;
+  @Provide('safeRight') safeRight: number = 0;
+  @Provide('viewportWidth') viewportWidth: number = 0;
+  @Provide('viewportHeight') viewportHeight: number = 0;
+  @Provide('inSheet') inSheet: boolean = false;
   @StorageProp('crossSwiftIsDark') @Watch('onColorModeChange') isDark: boolean = false;
+  @StorageProp('crossSwiftSafeTopPx') @Watch('onSafeAreaChange') safeTopPx: number = 0;
+  @StorageProp('crossSwiftSafeBottomPx') @Watch('onSafeAreaChange') safeBottomPx: number = 0;
+  @StorageProp('crossSwiftSafeLeftPx') @Watch('onSafeAreaChange') safeLeftPx: number = 0;
+  @StorageProp('crossSwiftSafeRightPx') @Watch('onSafeAreaChange') safeRightPx: number = 0;
   private mounted: boolean = false;
+  private lastSysBarDark: boolean | undefined = undefined;
+  private lastSysBarBg: string = '';
   private modelById: Map<number, GalleryModel> = new Map<number, GalleryModel>();
   private sessionGeneration: number = -1;
   private awaitingFullSync: boolean = false;
@@ -1523,6 +3049,93 @@ struct Index {
     const id = storage?.get<number>('crossSwiftSurfaceId');
     this.surfaceId = typeof id === 'number' ? id : 0;
     this.effectiveDark = this.isDark;
+    this.themeDark = this.isDark;
+    const scale = this.getUIContext().vp2px(1);
+    if (Number.isFinite(scale) && scale > 0) {
+      this.pxScale = scale;
+    }
+    this.updateSafeAreaInsets(false);
+  }
+
+  private pxToVpSafe(px: number): number {
+    if (!Number.isFinite(px) || px <= 0) return 0;
+    try {
+      const vp = this.getUIContext().px2vp(px);
+      if (Number.isFinite(vp) && vp >= 0) return vp;
+    } catch (_err) {
+    }
+    return this.pxScale > 0 ? (px / this.pxScale) : px;
+  }
+
+  private updateSafeAreaInsets(pushToNative: boolean): void {
+    if (this.isDesktop || this.surfaceId !== 0) return;
+    const top = this.pxToVpSafe(this.safeTopPx);
+    const bottom = this.pxToVpSafe(this.safeBottomPx);
+    const left = this.pxToVpSafe(this.safeLeftPx);
+    const right = this.pxToVpSafe(this.safeRightPx);
+    const changed = Math.abs(this.safeTop - top) > 0.25 ||
+      Math.abs(this.safeBottom - bottom) > 0.25 ||
+      Math.abs(this.safeLeft - left) > 0.25 ||
+      Math.abs(this.safeRight - right) > 0.25;
+    if (changed) {
+      this.safeTop = top;
+      this.safeBottom = bottom;
+      this.safeLeft = left;
+      this.safeRight = right;
+    }
+    if (pushToNative) {
+      try {
+        nativeApp.setSafeAreaInsets(this.safeTop, this.safeLeft, this.safeBottom, this.safeRight);
+      } catch (_err) {
+      }
+    }
+  }
+
+  onSafeAreaChange(): void {
+    this.updateSafeAreaInsets(this.mounted);
+  }
+
+  private syncSystemBarStyle(): void {
+    if (this.isDesktop || this.surfaceId !== 0 || this.windowTransparent) return;
+    const dark = this.themeDark;
+    const bgHex = this.themeSurfaceBg >= 0
+      ? formatArgb(this.themeSurfaceBg, dark ? '#ff09090b' : '#fff1f3f5')
+      : (dark ? '#ff09090b' : (this.uiStyle === 'ios' ? '#fff2f2f7' : '#fff1f3f5'));
+    if (this.lastSysBarDark === dark && this.lastSysBarBg === bgHex) return;
+    this.lastSysBarDark = dark;
+    this.lastSysBarBg = bgHex;
+    const contentColor = dark ? '#FFFFFFFF' : '#FF000000';
+    const applyToWin = (win: window.Window): void => {
+      try {
+        win.setWindowSystemBarProperties({
+          statusBarColor: '#00000000',
+          navigationBarColor: '#00000000',
+          statusBarContentColor: contentColor,
+          navigationBarContentColor: contentColor,
+          isStatusBarLightIcon: dark,
+          isNavigationBarLightIcon: dark
+        }).catch(() => {});
+      } catch (_err) {
+      }
+      try {
+        win.setWindowBackgroundColor(bgHex);
+      } catch (_err) {
+      }
+    };
+    const stored = AppStorage.get<window.Window>('crossSwiftMainWindow');
+    if (stored) {
+      applyToWin(stored);
+      return;
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext();
+      if (ctx) {
+        window.getLastWindow(ctx).then((win: window.Window) => {
+          applyToWin(win);
+        }).catch(() => {});
+      }
+    } catch (_err) {
+    }
   }
 
   private emitEvent(id: number, event: number, text: string): void {
@@ -1652,6 +3265,7 @@ struct Index {
           hilog.info(0x0000, 'CrossSwiftUI', 'CROSSSWIFT_HARMONY mounted surface=%{public}d', this.surfaceId);
         }
       }
+      this.syncThemeFromRoot(root);
       return;
     }
 
@@ -1695,11 +3309,53 @@ struct Index {
       if (root && this.tree !== root) {
         this.tree = root;
       }
+      this.syncThemeFromRoot(root);
     }
+  }
+
+  private syncThemeFromRoot(root: GalleryModel | undefined): void {
+    let foundSurface = -1;
+    let foundAccent = -1;
+    if (root) {
+      const rs = root.snapshot;
+      if (rs.background !== undefined && (((rs.background >>> 24) & 0xff) >= 240)) {
+        foundSurface = rs.background >>> 0;
+      } else {
+        for (let i = 0; i < root.children.length; i++) {
+          const cs = root.children[i].snapshot;
+          if (cs.background !== undefined &&
+            (((cs.background >>> 24) & 0xff) >= 240) &&
+            cs.width >= rs.width - 4 &&
+            cs.height >= rs.height - 4) {
+            foundSurface = cs.background >>> 0;
+            break;
+          }
+        }
+      }
+      for (let i = 0; i < root.children.length; i++) {
+        const cs = root.children[i].snapshot;
+        if (cs.kind === 'tabBar' && cs.tint !== undefined) {
+          foundAccent = cs.tint >>> 0;
+          break;
+        }
+      }
+      if (foundAccent < 0) {
+        this.modelById.forEach((m: GalleryModel) => {
+          if (foundAccent < 0 && m.snapshot.tint !== undefined) {
+            foundAccent = m.snapshot.tint >>> 0;
+          }
+        });
+      }
+    }
+    this.themeSurfaceBg = foundSurface;
+    this.themeAccent = foundAccent;
+    this.themeDark = foundSurface >= 0 ? (colorLuminance(foundSurface) < 128) : this.effectiveDark;
+    this.syncSystemBarStyle();
   }
 
   onColorModeChange(): void {
     this.effectiveDark = this.isDark;
+    this.syncSystemBarStyle();
     if (this.mounted) {
       nativeApp.setColorScheme(this.isDark);
     }
@@ -1768,26 +3424,43 @@ struct Index {
     }
     .width('100%')
     .height('100%')
+    .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
     .backgroundColor(
       this.windowTransparent
         ? '#00000000'
         : (this.isDesktop
             ? (this.effectiveDark ? '#ff1b1b1f' : '#fff6f6f8')
-            : (this.effectiveDark ? '#ff1e1e22' : (this.uiStyle === 'ios' ? '#fff2f2f7' : '#fff1f3f5')))
+            : (this.themeSurfaceBg >= 0
+                ? formatArgb(this.themeSurfaceBg, this.themeDark ? '#ff09090b' : '#fff1f3f5')
+                : (this.themeDark ? '#ff09090b' : (this.uiStyle === 'ios' ? '#fff2f2f7' : '#fff1f3f5'))))
     )
     .onKeyEvent((event: KeyEvent) => this.dispatchKey(event))
     .onAreaChange((_old: Area, area: Area) => {
       const width = Number(area.width);
       const height = Number(area.height);
       if (width <= 0 || height <= 0) return;
+      this.viewportWidth = width;
+      this.viewportHeight = height;
+      const scale = this.getUIContext().vp2px(1);
+      if (Number.isFinite(scale) && scale > 0) {
+        this.pxScale = scale;
+      }
+      this.updateSafeAreaInsets(false);
       if (this.mounted) {
         if (this.surfaceId === 0) {
+          this.updateSafeAreaInsets(true);
           nativeApp.resizeApp(width, height);
         } else {
           nativeApp.resizeSurface(this.surfaceId, width, height);
         }
       } else {
         this.mounted = true;
+        if (!this.isDesktop && this.surfaceId === 0) {
+          try {
+            nativeApp.setSafeAreaInsets(this.safeTop, this.safeLeft, this.safeBottom, this.safeRight);
+          } catch (_err) {
+          }
+        }
         const onTree = (json: string): void => {
           const envelope = JSON.parse(json) as HarmonyFrameEnvelope;
           if (envelope.mode === 'noop' || envelope.mode === 'full' || envelope.mode === 'delta') {
@@ -1809,14 +3482,15 @@ struct Index {
             this.tree = new GalleryModel(snapshot);
             hilog.info(0x0000, 'CrossSwiftUI', 'CROSSSWIFT_HARMONY mounted surface=%{public}d', this.surfaceId);
           }
+          this.syncThemeFromRoot(this.tree);
         };
-        const scale = this.getUIContext().vp2px(1);
         if (this.surfaceId === 0) {
           nativeApp.mountApp(onTree, width, height, scale);
         } else {
           nativeApp.mountSurface(this.surfaceId, onTree, width, height, scale);
         }
         nativeApp.setColorScheme(this.isDark);
+        this.syncSystemBarStyle();
       }
     })
   }

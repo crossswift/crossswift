@@ -95,6 +95,19 @@ public enum ElementKind: Hashable, CustomStringConvertible {
 
   public var description: String { identityName }
 }
+extension VectorLayer: Equatable {
+  public static func == (lhs: VectorLayer, rhs: VectorLayer) -> Bool {
+    lhs.path == rhs.path && lhs.fill == rhs.fill && lhs.stroke == rhs.stroke
+      && lhs.strokeWidth == rhs.strokeWidth
+  }
+}
+
+extension VectorImage: Equatable {
+  public static func == (lhs: VectorImage, rhs: VectorImage) -> Bool {
+    lhs.bounds == rhs.bounds && lhs.layers == rhs.layers && lhs.strokeWidth == rhs.strokeWidth
+  }
+}
+
 public struct SemanticControl: Equatable {
   public struct AlertActionItem: Equatable {
     public var title: String
@@ -120,6 +133,7 @@ public struct SemanticControl: Equatable {
   public var intValue: Int = 0
   public var items: [String] = []
   public var itemIcons: [String] = []
+  public var itemIconVectors: [VectorImage?] = []
   public var title: String = ""
   public var subtitle: String = ""
   public var styleName: String = ""
@@ -139,6 +153,7 @@ public struct SemanticControl: Equatable {
     intValue: Int = 0,
     items: [String] = [],
     itemIcons: [String] = [],
+    itemIconVectors: [VectorImage?] = [],
     title: String = "",
     subtitle: String = "",
     styleName: String = "",
@@ -157,6 +172,7 @@ public struct SemanticControl: Equatable {
     self.intValue = intValue
     self.items = items
     self.itemIcons = itemIcons
+    self.itemIconVectors = itemIconVectors
     self.title = title
     self.subtitle = subtitle
     self.styleName = styleName
@@ -588,6 +604,7 @@ public struct Element {
     var semanticAlertActions: [() -> Void] = []
     var tabItemTitle: String? = nil
     var tabItemIcon: String? = nil
+    var tabItemIconVector: VectorImage? = nil
     var tabItemContent: AnyView? = nil
     var virtualListSource: NativeVirtualListSource? = nil
     var alphaMaskBuilder: ((CGRect) -> LinearGradient.Data?)? = nil
@@ -658,6 +675,7 @@ public struct Element {
       semanticAlertActions = other.semanticAlertActions
       tabItemTitle = other.tabItemTitle
       tabItemIcon = other.tabItemIcon
+      tabItemIconVector = other.tabItemIconVector
       tabItemContent = other.tabItemContent
       virtualListSource = other.virtualListSource
       alphaMaskBuilder = other.alphaMaskBuilder
@@ -1077,6 +1095,13 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.tabItemIcon
+    }
+  }
+  package var tabItemIconVector: VectorImage? {
+    get { extras.tabItemIconVector }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.tabItemIconVector
     }
   }
   package var tabItemContent: AnyView? {

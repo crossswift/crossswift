@@ -223,6 +223,20 @@ public final class HarmonyBackend: RenderBackend {
     lastWindowMeta = nil
   }
 
+  /// Updates the environment's safe-area insets; returns `true` when the value changed.
+  @discardableResult
+  public func setSafeAreaInsets(_ insets: EdgeInsets) -> Bool {
+    let normalized = EdgeInsets(
+      top: max(0, insets.top),
+      leading: max(0, insets.leading),
+      bottom: max(0, insets.bottom),
+      trailing: max(0, insets.trailing)
+    )
+    guard environment.safeAreaInsets != normalized else { return false }
+    environment.safeAreaInsets = normalized
+    return true
+  }
+
   deinit {
     stopAnimationTimer()
   }
@@ -444,6 +458,18 @@ public final class HarmonyBackend: RenderBackend {
     var enabled: Bool
   }
 
+  private struct VectorIconLayerNode: Equatable, Encodable {
+    var svgPath: String
+    var fill: UInt32?
+    var stroke: UInt32?
+    var strokeWidth: Double
+  }
+
+  private struct VectorIconNode: Equatable, Encodable {
+    var bounds: [Double]
+    var layers: [VectorIconLayerNode]
+  }
+
   private struct Node: Equatable, Encodable {
     var id: Int
     var kind: String
@@ -500,6 +526,8 @@ public final class HarmonyBackend: RenderBackend {
     var stepValue: Double
     var intValue: Int
     var items: [String]?
+    var itemIcons: [String]?
+    var itemIconVectors: [VectorIconNode?]?
     var title: String?
     var subtitle: String?
     var styleName: String?
@@ -519,7 +547,7 @@ public final class HarmonyBackend: RenderBackend {
       case selected, enabled, hitTesting
       case gradientKind, gradientAngle, gradientColors
       case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
-      case items, title, subtitle, styleName, canGoBack, tint, alertActions
+      case items, itemIcons, itemIconVectors, title, subtitle, styleName, canGoBack, tint, alertActions
     }
 
     /// Compact encoding omits default/zero/false/empty values to minimize N-API JSON payloads.
@@ -585,6 +613,8 @@ public final class HarmonyBackend: RenderBackend {
       if stepValue != 0 { try c.encode(stepValue, forKey: .stepValue) }
       if intValue != 0 { try c.encode(intValue, forKey: .intValue) }
       try c.encodeIfPresent(items, forKey: .items)
+      try c.encodeIfPresent(itemIcons, forKey: .itemIcons)
+      try c.encodeIfPresent(itemIconVectors, forKey: .itemIconVectors)
       try c.encodeIfPresent(title, forKey: .title)
       try c.encodeIfPresent(subtitle, forKey: .subtitle)
       try c.encodeIfPresent(styleName, forKey: .styleName)
@@ -600,8 +630,8 @@ public final class HarmonyBackend: RenderBackend {
   private static let nativeSemanticKinds: Set<String> = [
     "switch", "checkbox", "slider", "segmented", "stepper",
     "progressLinear", "progressCircular", "button",
-    "navBar", "tabBar", "alert", "menu", "divider",
-    "nativeSurface",
+    "navBar", "tabBar", "alert", "confirmationDialog", "menu", "divider",
+    "searchField", "datePicker", "nativeSurface",
   ]
   #endif
 
@@ -627,8 +657,8 @@ public final class HarmonyBackend: RenderBackend {
     var resolvedGradient: [UInt32]? = nil
     var includeChildren = true
 
-    if let sem, sem.kind == "navStack" {
-      kind = "navStack"
+    if let sem, sem.kind == "navStack" || sem.kind == "sheet" || sem.kind == "listItem" {
+      kind = sem.kind
       includeChildren = true
     } else if let sem, Self.nativeSemanticKinds.contains(sem.kind) {
       kind = sem.kind == "button" ? "semanticButton" : sem.kind
@@ -797,6 +827,8 @@ public final class HarmonyBackend: RenderBackend {
       stepValue: number(sem?.stepValue ?? 0),
       intValue: sem?.intValue ?? 0,
       items: sem.flatMap { $0.items.isEmpty ? nil : $0.items },
+      itemIcons: sem.flatMap { $0.itemIcons.isEmpty ? nil : $0.itemIcons },
+      itemIconVectors: sem.flatMap { encodeTabIconVectors($0) },
       title: sem.flatMap { $0.title.isEmpty ? nil : $0.title },
       subtitle: sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle },
       styleName: sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName },
@@ -811,8 +843,51 @@ public final class HarmonyBackend: RenderBackend {
     return nodeID
   }
 
+  private func encodeTabIconVectors(_ sem: SemanticControl) -> [VectorIconNode?]? {
+    guard sem.kind == "tabBar" else { return nil }
+    let count = max(sem.items.count, max(sem.itemIcons.count, sem.itemIconVectors.count))
+    guard count > 0 else { return nil }
+    var out: [VectorIconNode?] = []
+    out.reserveCapacity(count)
+    var hasAny = false
+    for i in 0..<count {
+      let vec: VectorImage?
+      if i < sem.itemIconVectors.count, let custom = sem.itemIconVectors[i], !custom.layers.isEmpty {
+        vec = custom
+      } else if i < sem.itemIcons.count, !sem.itemIcons[i].isEmpty {
+        vec = VectorImage.load("sf://\(sem.itemIcons[i])")
+      } else {
+        vec = nil
+      }
+      if let vec, !vec.layers.isEmpty {
+        let b = vec.bounds
+        let layers = vec.layers.map { layer in
+          VectorIconLayerNode(
+            svgPath: layer.path.svgPathData(pixelScale: 1),
+            fill: SnapshotBridgeHelpers.argb(layer.fill),
+            stroke: SnapshotBridgeHelpers.argb(layer.stroke),
+            strokeWidth: SnapshotBridgeHelpers.finite(layer.strokeWidth)
+          )
+        }
+        out.append(VectorIconNode(
+          bounds: [
+            SnapshotBridgeHelpers.finite(b.minX),
+            SnapshotBridgeHelpers.finite(b.minY),
+            SnapshotBridgeHelpers.finite(b.width),
+            SnapshotBridgeHelpers.finite(b.height),
+          ],
+          layers: layers
+        ))
+        hasAny = true
+      } else {
+        out.append(nil)
+      }
+    }
+    return hasAny ? out : nil
+  }
+
   private func scaledCommands(_ path: Path, scale: Double, tx: Double, ty: Double) -> String {
-    path.svgPathData(scale: scale, offsetX: tx, offsetY: ty, pixelScale: pixelsPerPoint)
+    path.svgPathData(scale: scale, offsetX: tx, offsetY: ty, pixelScale: 1)
   }
 
   private func buttonLabel(_ element: Element) -> String {
@@ -820,6 +895,6 @@ public final class HarmonyBackend: RenderBackend {
   }
 
   private func commands(_ path: Path) -> String {
-    path.svgPathData(pixelScale: pixelsPerPoint)
+    path.svgPathData(pixelScale: 1)
   }
 }

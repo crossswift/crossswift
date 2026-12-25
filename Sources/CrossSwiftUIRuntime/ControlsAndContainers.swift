@@ -243,6 +243,10 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
   var decrementAction: (() -> Void)? = nil
   var backAction: (() -> Void)? = nil
   var tapAction: (() -> Void)? = nil
+  var textAction: ((String) -> Void)? = nil
+  var submitAction: (() -> Void)? = nil
+  var textValue: String? = nil
+  var placeholderValue: String? = nil
 
   var body: Never { fatalError("SemanticControlWrapper is primitive") }
 
@@ -254,6 +258,8 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
     if element.props.colorSchemeOverride == nil {
       element.props.colorSchemeOverride = EnvironmentValues.current.colorScheme
     }
+    if let textValue { element.props.text = textValue }
+    if let placeholderValue { element.props.placeholder = placeholderValue }
     if descriptor.usesComposedContent {
       if element.props.accessibilityLabel.isEmpty {
         element.props.accessibilityLabel = descriptor.title
@@ -272,6 +278,8 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
     if let decrementAction { element.semanticDecrementAction = decrementAction }
     if let backAction { element.semanticBackAction = backAction }
     if let tapAction { element.action = tapAction }
+    if let textAction { element.textAction = textAction }
+    if let submitAction { element.submitAction = submitAction }
     element.markExternallyTransformedIfEvaluated()
     return element
   }
@@ -2750,39 +2758,54 @@ extension View {
 
   private func searchableImpl(text: Binding<String>, promptText: String) -> some View {
     VStack(spacing: 0) {
-      HStack(spacing: 6) {
-        Image(systemName: "magnifyingglass")
-          .font(.system(size: 12, weight: .medium))
-          .foregroundStyle(.secondary)
-        TextField(promptText, text: text)
-          .textFieldStyle(.plain)
-          .font(.callout)
-        if !text.wrappedValue.isEmpty {
-          Button {
-            text.wrappedValue = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill")
-              .font(.system(size: 12))
-              .foregroundStyle(.secondary)
+      SemanticControlWrapper(
+        semantic: SemanticControl(
+          kind: "searchField",
+          title: promptText,
+          subtitle: text.wrappedValue,
+          tint: EnvironmentValues.current.tint
+        ),
+        content: HStack(spacing: 6) {
+          Image(systemName: "magnifyingglass")
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.secondary)
+          TextField(promptText, text: text)
+            .textFieldStyle(.plain)
+            .font(.callout)
+          if !text.wrappedValue.isEmpty {
+            Button {
+              text.wrappedValue = ""
+            } label: {
+              Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
           }
-          .buttonStyle(.plain)
         }
-      }
-      .padding(.horizontal, 8)
-      .padding(.vertical, 5)
-      .frame(minHeight: 28)
-      .background(
-        Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.05) },
-        in: RoundedRectangle(cornerRadius: 7)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .frame(minHeight: 28)
+        .background(
+          Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.05) },
+          in: RoundedRectangle(cornerRadius: 7)
+        )
+        .overlay {
+          RoundedRectangle(cornerRadius: 7)
+            .strokeBorder(
+              Color { s in s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.08) },
+              lineWidth: 1
+            )
+            .allowsHitTesting(false)
+        },
+        textAction: { newValue in
+          if text.wrappedValue != newValue {
+            text.wrappedValue = newValue
+          }
+        },
+        textValue: text.wrappedValue,
+        placeholderValue: promptText
       )
-      .overlay {
-        RoundedRectangle(cornerRadius: 7)
-          .strokeBorder(
-            Color { s in s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.08) },
-            lineWidth: 1
-          )
-          .allowsHitTesting(false)
-      }
       .padding(.horizontal, 10)
       .padding(.top, 10)
       .padding(.bottom, 6)
@@ -3100,6 +3123,7 @@ public struct Link<Label: View>: View {
 private struct _TabItemDescriptor {
   let title: String
   let systemImage: String
+  let iconVector: VectorImage?
   let tag: AnyHashable?
   let content: AnyView
 }
@@ -3123,9 +3147,88 @@ private struct _TabItemModifierView<Content: View, Label: View>: View, _Primitiv
       }
       return ""
     }
+    func extractVectorIcon(from root: Element, scheme: ColorScheme) -> VectorImage? {
+      var layers: [VectorLayer] = []
+      var resolvedWidth: Double? = nil
+      var resolvedHeight: Double? = nil
+      var fallbackImage: VectorImage? = nil
+
+      func walk(_ el: Element, curW: Double?, curH: Double?) {
+        let w = el.props.frameWidth ?? curW
+        let h = el.props.frameHeight ?? curH
+        if el.kind == .image {
+          let p = el.props.imagePath
+          if !p.isEmpty, !p.hasPrefix("sf://"), fallbackImage == nil,
+            let vec = VectorImage.load(p), !vec.layers.isEmpty
+          {
+            fallbackImage = vec
+          }
+        } else if el.kind == .shape, let builder = el.pathBuilder {
+          let hasStroke = el.props.borderWidth > 0 && el.props.borderColor.opacity > 0
+          let hasFill = (el.props.background?.opacity ?? 0) > 0
+          if hasFill || hasStroke {
+            let bw = w ?? h ?? 24
+            let bh = h ?? w ?? 24
+            if bw > 0, bh > 0 {
+              let path = builder(CGRect(x: 0, y: 0, width: bw, height: bh))
+              if !path.commands.isEmpty {
+                if resolvedWidth == nil {
+                  resolvedWidth = bw
+                  resolvedHeight = bh
+                }
+                layers.append(
+                  VectorLayer(
+                    path: path,
+                    fill: hasFill ? el.props.background?.resolved(in: scheme) : nil,
+                    stroke: hasStroke ? el.props.borderColor.resolved(in: scheme) : nil,
+                    strokeWidth: hasStroke ? el.props.borderWidth : 0
+                  )
+                )
+              }
+            }
+          }
+        } else if el.kind == .path, !el.props.path.commands.isEmpty {
+          let hasStroke = el.props.borderWidth > 0 && el.props.borderColor.opacity > 0
+          let hasFill = (el.props.background?.opacity ?? 0) > 0 || !hasStroke
+          let bw = w ?? h ?? 24
+          let bh = h ?? w ?? 24
+          if resolvedWidth == nil {
+            resolvedWidth = bw
+            resolvedHeight = bh
+          }
+          layers.append(
+            VectorLayer(
+              path: el.props.path,
+              fill: hasFill ? (el.props.background ?? el.props.foreground ?? .black).resolved(in: scheme) : nil,
+              stroke: hasStroke ? el.props.borderColor.resolved(in: scheme) : nil,
+              strokeWidth: hasStroke ? el.props.borderWidth : 0
+            )
+          )
+        }
+        for c in el.children {
+          walk(c, curW: w, curH: h)
+        }
+      }
+
+      walk(root, curW: nil, curH: nil)
+      if !layers.isEmpty {
+        let bw = max(1, resolvedWidth ?? 24)
+        let bh = max(1, resolvedHeight ?? 24)
+        let maxStroke = layers.map(\.strokeWidth).max() ?? 0
+        return VectorImage(
+          bounds: CGRect(x: 0, y: 0, width: bw, height: bh),
+          layers: layers,
+          strokeWidth: maxStroke
+        )
+      }
+      return fallbackImage
+    }
+    let symbol = findSymbol(labelEl)
+    let scheme = EnvironmentValues.current.colorScheme
     var el = _render(content, path: path.appending(index: 0))
     el.tabItemTitle = labelEl.firstNonEmptyText
-    el.tabItemIcon = findSymbol(labelEl)
+    el.tabItemIcon = symbol
+    el.tabItemIconVector = symbol.isEmpty ? extractVectorIcon(from: labelEl, scheme: scheme) : nil
     el.tabItemContent = AnyView(content)
     return el
   }
@@ -3147,6 +3250,7 @@ private func _extractTabItems<C: View>(from content: C) -> [_TabItemDescriptor] 
         _TabItemDescriptor(
           title: el.tabItemTitle ?? "",
           systemImage: el.tabItemIcon ?? "",
+          iconVector: el.tabItemIconVector,
           tag: el.tagValue ?? el.explicitID,
           content: tabContent
         )
@@ -3199,12 +3303,15 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
       if !tabs.isEmpty {
+        let iconVectors: [VectorImage?] =
+          tabs.contains(where: { $0.iconVector != nil }) ? tabs.map(\.iconVector) : []
         SemanticControlWrapper(
           semantic: SemanticControl(
             kind: "tabBar",
             intValue: activeIndex,
             items: tabs.map(\.title),
             itemIcons: tabs.map(\.systemImage),
+            itemIconVectors: iconVectors,
             tint: EnvironmentValues.current.tint
           ),
           content: HStack(spacing: 0) {
@@ -3284,12 +3391,15 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
       .padding(.top, tabs.isEmpty ? 0 : 12)
 
       if !tabs.isEmpty {
+        let iconVectors: [VectorImage?] =
+          tabs.contains(where: { $0.iconVector != nil }) ? tabs.map(\.iconVector) : []
         SemanticControlWrapper(
           semantic: SemanticControl(
             kind: "tabBar",
             intValue: activeIndex,
             items: tabs.map(\.title),
             itemIcons: tabs.map(\.systemImage),
+            itemIconVectors: iconVectors,
             tint: EnvironmentValues.current.tint
           ),
           content: HStack(spacing: 0) {

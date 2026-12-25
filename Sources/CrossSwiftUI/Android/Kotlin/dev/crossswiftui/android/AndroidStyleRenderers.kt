@@ -10,6 +10,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,6 +30,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,7 +46,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ColorScheme
+import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDefaults
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,11 +59,15 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
@@ -65,15 +76,20 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TimePicker
+import androidx.compose.material3.TimePickerDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
+import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -85,20 +101,30 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -109,10 +135,18 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
+import java.text.DateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -130,7 +164,110 @@ data class AlertActionItem(
     val title: String,
     val role: String,
     val enabled: Boolean,
+    val actionId: Long = 0L,
 )
+
+// MARK: - Dynamic Material 3 Theme Derivation
+
+internal fun contrastOn(background: Color): Color =
+    if (background.luminance() > 0.42f) Color(0xFF111318) else Color.White
+
+private fun readableAccentInk(accent: Color, dark: Boolean): Color =
+    if (dark) {
+        if (accent.luminance() >= 0.34f) accent else lerp(accent, Color.White, 0.48f)
+    } else {
+        if (accent.luminance() <= 0.36f) accent else lerp(accent, Color(0xFF111318), 0.45f)
+    }
+
+internal fun buildCrossSwiftMaterialColorScheme(
+    dark: Boolean,
+    accent: Color?,
+    surface: Color?,
+): ColorScheme {
+    val base = if (dark) darkColorScheme() else lightColorScheme()
+    if (accent == null && surface == null) return base
+
+    val bg = surface ?: base.background
+    val primary = accent ?: base.primary
+    val onPrimary = contrastOn(primary)
+    val primaryContainer = if (dark) lerp(bg, primary, 0.22f) else lerp(bg, primary, 0.14f)
+    val onPrimaryContainer = readableAccentInk(primary, dark)
+    val secondaryContainer = if (dark) lerp(bg, primary, 0.20f) else lerp(bg, primary, 0.13f)
+    val onSecondaryContainer = readableAccentInk(primary, dark)
+
+    return if (dark) {
+        val surfaceContainerLowest = lerp(bg, Color.Black, 0.22f)
+        val surfaceContainerLow = lerp(bg, Color.White, 0.055f)
+        val surfaceContainer = lerp(bg, Color.White, 0.085f)
+        val surfaceContainerHigh = lerp(bg, Color.White, 0.12f)
+        val surfaceContainerHighest = lerp(bg, Color.White, 0.16f)
+        darkColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = primary,
+            onSecondary = onPrimary,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = primary,
+            onTertiary = onPrimary,
+            background = bg,
+            onBackground = Color(0xFFF3F4F6),
+            surface = bg,
+            onSurface = Color(0xFFF3F4F6),
+            surfaceVariant = surfaceContainerHigh,
+            onSurfaceVariant = Color(0xFFA1A7B3),
+            surfaceContainerLowest = surfaceContainerLowest,
+            surfaceContainerLow = surfaceContainerLow,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceContainerHigh,
+            surfaceContainerHighest = surfaceContainerHighest,
+            outline = lerp(bg, Color.White, 0.34f),
+            outlineVariant = lerp(bg, Color.White, 0.14f),
+            error = Color(0xFFF87171),
+            onError = Color(0xFF1F0909),
+            errorContainer = Color(0xFF5C1D1D),
+            onErrorContainer = Color(0xFFFECACA),
+        )
+    } else {
+        val isPureWhite = bg == Color.White
+        val surfaceContainerLowest = Color.White
+        val surfaceContainerLow = if (isPureWhite) Color(0xFFF7F7F9) else Color.White
+        val surfaceContainer = if (isPureWhite) Color(0xFFF3F4F6) else lerp(bg, Color.Black, 0.032f)
+        val surfaceContainerHigh = if (isPureWhite) Color(0xFFECEEF1) else lerp(bg, Color.Black, 0.055f)
+        val surfaceContainerHighest = if (isPureWhite) Color(0xFFE4E6EB) else lerp(bg, Color.Black, 0.085f)
+        lightColorScheme(
+            primary = primary,
+            onPrimary = onPrimary,
+            primaryContainer = primaryContainer,
+            onPrimaryContainer = onPrimaryContainer,
+            secondary = primary,
+            onSecondary = onPrimary,
+            secondaryContainer = secondaryContainer,
+            onSecondaryContainer = onSecondaryContainer,
+            tertiary = primary,
+            onTertiary = onPrimary,
+            background = bg,
+            onBackground = Color(0xFF14161A),
+            surface = bg,
+            onSurface = Color(0xFF14161A),
+            surfaceVariant = surfaceContainerHigh,
+            onSurfaceVariant = Color(0xFF525866),
+            surfaceContainerLowest = surfaceContainerLowest,
+            surfaceContainerLow = surfaceContainerLow,
+            surfaceContainer = surfaceContainer,
+            surfaceContainerHigh = surfaceContainerHigh,
+            surfaceContainerHighest = surfaceContainerHighest,
+            outline = lerp(bg, Color.Black, 0.32f),
+            outlineVariant = lerp(bg, Color.Black, 0.12f),
+            error = Color(0xFFDC2626),
+            onError = Color.White,
+            errorContainer = Color(0xFFFEE2E2),
+            onErrorContainer = Color(0xFF7F1D1D),
+        )
+    }
+}
 
 private object Ios27Palette {
     val SystemBlue = Color(0xFF007AFF)
@@ -189,14 +326,14 @@ internal fun RenderDualStyleSwitch(
 ) {
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
-            val colors = if (tint != null) {
-                SwitchDefaults.colors(
-                    checkedTrackColor = tint,
-                    checkedThumbColor = Color.White,
-                )
-            } else {
-                SwitchDefaults.colors()
-            }
+            val activeTint = tint ?: MaterialTheme.colorScheme.primary
+            val colors = SwitchDefaults.colors(
+                checkedTrackColor = activeTint,
+                checkedThumbColor = contrastOn(activeTint),
+                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                uncheckedThumbColor = MaterialTheme.colorScheme.outline,
+                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+            )
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Switch(
                     checked = checked,
@@ -338,13 +475,13 @@ internal fun RenderDualStyleSlider(
             val stepCount = if (stepValue > 0.0) ((span / stepValue).roundToInt() - 1).coerceAtLeast(0) else 0
             val steps = if (stepCount <= 20) stepCount else 0
             val activeTint = tint ?: MaterialTheme.colorScheme.primary
-            val inactiveTrack = (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.28f else 0.16f)
-            val inactiveTick = (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.36f else 0.25f)
+            val inactiveTrack = MaterialTheme.colorScheme.surfaceContainerHighest
+            val inactiveTick = MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
             val sliderColors = SliderDefaults.colors(
                 thumbColor = activeTint,
                 activeTrackColor = activeTint,
                 inactiveTrackColor = inactiveTrack,
-                activeTickColor = if (dark) Color.Black else Color.White,
+                activeTickColor = contrastOn(activeTint),
                 inactiveTickColor = inactiveTick,
             )
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -514,12 +651,32 @@ internal fun RenderDualStyleSegmentedControl(
     items: List<String>,
     selectedIndex: Int,
     enabled: Boolean,
+    tint: Color? = null,
     modifier: Modifier,
     onSelect: (Int) -> Unit,
 ) {
     if (items.isEmpty()) return
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
+            val dark = LocalCrossSwiftDark.current
+            val activeBg = if (tint != null) {
+                lerp(MaterialTheme.colorScheme.surface, tint, if (dark) 0.24f else 0.15f)
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+            val activeFg = if (tint != null) {
+                readableAccentInk(tint, dark)
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            }
+            val segColors = SegmentedButtonDefaults.colors(
+                activeContainerColor = activeBg,
+                activeContentColor = activeFg,
+                activeBorderColor = MaterialTheme.colorScheme.outline,
+                inactiveContainerColor = Color.Transparent,
+                inactiveContentColor = MaterialTheme.colorScheme.onSurface,
+                inactiveBorderColor = MaterialTheme.colorScheme.outlineVariant,
+            )
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     items.forEachIndexed { index, label ->
@@ -527,6 +684,7 @@ internal fun RenderDualStyleSegmentedControl(
                             selected = index == selectedIndex,
                             onClick = { if (enabled) onSelect(index) },
                             enabled = enabled,
+                            colors = segColors,
                             shape = SegmentedButtonDefaults.itemShape(index = index, count = items.size),
                             icon = {},
                         ) {
@@ -535,6 +693,7 @@ internal fun RenderDualStyleSegmentedControl(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 fontSize = 13.sp,
+                                fontWeight = if (index == selectedIndex) FontWeight.SemiBold else FontWeight.Medium,
                             )
                         }
                     }
@@ -606,35 +765,71 @@ internal fun RenderDualStyleSegmentedControl(
     }
 }
 
-// MARK: - Stepper (iOS 27 Full Capsule vs Material 3 Tonal Pair)
+// MARK: - Stepper (iOS 27 Full Capsule vs Material 3 Segmented Tonal Pair)
 
 @Composable
 internal fun RenderDualStyleStepper(
     uiStyle: AndroidUIStyle,
     enabled: Boolean,
+    tint: Color? = null,
     modifier: Modifier,
     onStep: (Int) -> Unit,
 ) {
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
+            val dark = LocalCrossSwiftDark.current
+            val containerColor = if (tint != null) {
+                lerp(MaterialTheme.colorScheme.surface, tint, if (dark) 0.22f else 0.14f)
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+            val contentColor = if (tint != null) {
+                readableAccentInk(tint, dark)
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            }
+            val stepperColors = IconButtonDefaults.filledTonalIconButtonColors(
+                containerColor = containerColor,
+                contentColor = contentColor,
+            )
+            val leftShape = RoundedCornerShape(
+                topStart = 18.dp,
+                bottomStart = 18.dp,
+                topEnd = 4.dp,
+                bottomEnd = 4.dp,
+            )
+            val rightShape = RoundedCornerShape(
+                topStart = 4.dp,
+                bottomStart = 4.dp,
+                topEnd = 18.dp,
+                bottomEnd = 18.dp,
+            )
             Row(
                 modifier = modifier.fillMaxSize(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
+                horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 FilledTonalIconButton(
                     onClick = { onStep(-1) },
                     enabled = enabled,
-                    modifier = Modifier.size(width = 44.dp, height = 34.dp),
+                    shape = leftShape,
+                    colors = stepperColors,
+                    modifier = Modifier
+                        .size(width = 46.dp, height = 34.dp)
+                        .semantics { contentDescription = "Decrement" },
                 ) {
-                    Text("−", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                    DrawMinusIcon(color = if (enabled) contentColor else contentColor.copy(alpha = 0.38f))
                 }
                 FilledTonalIconButton(
                     onClick = { onStep(1) },
                     enabled = enabled,
-                    modifier = Modifier.size(width = 44.dp, height = 34.dp),
+                    shape = rightShape,
+                    colors = stepperColors,
+                    modifier = Modifier
+                        .size(width = 46.dp, height = 34.dp)
+                        .semantics { contentDescription = "Increment" },
                 ) {
-                    Text("+", fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                    DrawPlusIcon(color = if (enabled) contentColor else contentColor.copy(alpha = 0.38f))
                 }
             }
         }
@@ -697,10 +892,16 @@ internal fun RenderDualStyleButton(
     val isDestructive = role == "destructive"
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
+            val dark = LocalCrossSwiftDark.current
             val accent = when {
                 isDestructive -> MaterialTheme.colorScheme.error
                 tint != null -> tint
                 else -> MaterialTheme.colorScheme.primary
+            }
+            val accentInk = when {
+                isDestructive -> MaterialTheme.colorScheme.error
+                tint != null -> readableAccentInk(tint, dark)
+                else -> readableAccentInk(MaterialTheme.colorScheme.primary, dark)
             }
             when (styleName) {
                 "borderedProminent", "filled" -> {
@@ -708,7 +909,10 @@ internal fun RenderDualStyleButton(
                         onClick = onClick,
                         enabled = enabled,
                         modifier = modifier.fillMaxSize(),
-                        colors = ButtonDefaults.buttonColors(containerColor = accent),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = accent,
+                            contentColor = contrastOn(accent),
+                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     ) {
                         Text(title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -716,16 +920,29 @@ internal fun RenderDualStyleButton(
                 }
 
                 "bordered", "gray", "tinted" -> {
+                    val tonalBg = when {
+                        isDestructive -> MaterialTheme.colorScheme.errorContainer
+                        tint != null -> lerp(MaterialTheme.colorScheme.surface, tint, if (dark) 0.22f else 0.14f)
+                        else -> MaterialTheme.colorScheme.secondaryContainer
+                    }
+                    val tonalFg = when {
+                        isDestructive -> MaterialTheme.colorScheme.onErrorContainer
+                        tint != null -> readableAccentInk(tint, dark)
+                        else -> MaterialTheme.colorScheme.onSecondaryContainer
+                    }
                     FilledTonalButton(
                         onClick = onClick,
                         enabled = enabled,
                         modifier = modifier.fillMaxSize(),
+                        colors = ButtonDefaults.filledTonalButtonColors(
+                            containerColor = tonalBg,
+                            contentColor = tonalFg,
+                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     ) {
                         Text(
                             title,
                             fontSize = 14.sp,
-                            color = if (isDestructive) MaterialTheme.colorScheme.error else Color.Unspecified,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -733,13 +950,19 @@ internal fun RenderDualStyleButton(
                 }
 
                 "borderless", "link", "plain" -> {
+                    val labelColor = if (textColorOverride != Color.Unspecified && !isDestructive) {
+                        textColorOverride
+                    } else {
+                        accentInk
+                    }
                     TextButton(
                         onClick = onClick,
                         enabled = enabled,
                         modifier = modifier.fillMaxSize(),
+                        colors = ButtonDefaults.textButtonColors(contentColor = labelColor),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     ) {
-                        Text(title, fontSize = 14.sp, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
 
@@ -748,9 +971,11 @@ internal fun RenderDualStyleButton(
                         onClick = onClick,
                         enabled = enabled,
                         modifier = modifier.fillMaxSize(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = accentInk),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     ) {
-                        Text(title, fontSize = 14.sp, color = accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(title, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
             }
@@ -875,6 +1100,7 @@ internal fun RenderDualStyleTextField(
                     enabled = enabled,
                     textColor = textColor,
                     textStyle = textStyle,
+                    cursorColor = MaterialTheme.colorScheme.primary,
                     modifier = modifier,
                     visualTransformation = visualTransformation,
                     keyboardOptions = keyboardOptions,
@@ -1024,13 +1250,14 @@ private fun RenderMaterialOutlinedTextField(
     keyboardActions: KeyboardActions,
     onValueChange: (String) -> Unit,
 ) {
-    val resolvedTextColor = if (textColor != Color.Unspecified) textColor else if (dark) Color.White else Color.Black
-    val secondary = if (dark) Color(0xFF9A9AA0) else Color(0xFF6C6C72)
-    val shape = RoundedCornerShape(4.dp)
+    val resolvedTextColor = if (textColor != Color.Unspecified) textColor else MaterialTheme.colorScheme.onSurface
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val borderColor = MaterialTheme.colorScheme.outline
+    val shape = RoundedCornerShape(8.dp)
     Box(
         modifier = modifier
             .fillMaxSize()
-            .border(1.dp, secondary, shape)
+            .border(1.dp, borderColor, shape)
             .padding(horizontal = 12.dp, vertical = if (multiline) 6.dp else 0.dp),
         contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
     ) {
@@ -1069,6 +1296,7 @@ private fun RenderPlainTextField(
     enabled: Boolean,
     textColor: Color,
     textStyle: TextStyle,
+    cursorColor: Color = Ios27Palette.SystemBlue,
     modifier: Modifier,
     visualTransformation: VisualTransformation,
     keyboardOptions: KeyboardOptions,
@@ -1108,7 +1336,7 @@ private fun RenderPlainTextField(
             enabled = enabled,
             singleLine = !multiline,
             textStyle = textStyle.copy(color = resolvedTextColor),
-            cursorBrush = SolidColor(Ios27Palette.SystemBlue),
+            cursorBrush = SolidColor(cursorColor),
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
@@ -1134,6 +1362,7 @@ internal fun RenderDualStyleLinearProgress(
                 LinearProgressIndicator(
                     progress = { clamped },
                     color = active,
+                    trackColor = active.copy(alpha = 0.22f),
                     modifier = Modifier.fillMaxWidth().height(5.dp).clip(CircleShape),
                 )
             }
@@ -1228,48 +1457,70 @@ internal fun RenderDualStyleNavigationBar(
     title: String,
     backTitle: String,
     canGoBack: Boolean,
+    topSystemBarInset: Dp = 0.dp,
+    startSystemBarInset: Dp = 0.dp,
+    endSystemBarInset: Dp = 0.dp,
     modifier: Modifier,
     onBack: () -> Unit,
     onToggleStyle: (() -> Unit)? = null,
+    actionsContent: (@Composable () -> Unit)? = null,
 ) {
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
-            TopAppBar(
+            Surface(
                 modifier = modifier.fillMaxSize(),
-                windowInsets = WindowInsets(0, 0, 0, 0),
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.background,
-                ),
-                title = {
-                    Text(
-                        text = title,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                navigationIcon = {
-                    if (canGoBack) {
-                        IconButton(onClick = onBack) {
-                            DrawArrowBackIcon(color = MaterialTheme.colorScheme.onSurface)
+                color = MaterialTheme.colorScheme.background,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                TopAppBar(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = topSystemBarInset,
+                            start = startSystemBarInset,
+                            end = endSystemBarInset,
+                        ),
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = Color.Transparent,
+                        titleContentColor = MaterialTheme.colorScheme.onSurface,
+                        navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                        actionIconContentColor = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    title = {
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    },
+                    navigationIcon = {
+                        if (canGoBack) {
+                            IconButton(onClick = onBack) {
+                                DrawArrowBackIcon(color = MaterialTheme.colorScheme.onSurface)
+                            }
                         }
-                    }
-                },
-                actions = {
-                    if (onToggleStyle != null) {
-                        FilledTonalButton(
-                            onClick = onToggleStyle,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                            modifier = Modifier.padding(end = 8.dp).height(32.dp),
-                        ) {
-                            Text(
-                                text = "M3",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                    },
+                    actions = {
+                        actionsContent?.invoke()
+                        if (onToggleStyle != null) {
+                            FilledTonalButton(
+                                onClick = onToggleStyle,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                modifier = Modifier.padding(end = 8.dp).height(32.dp),
+                            ) {
+                                Text(
+                                    text = "M3",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
                         }
-                    }
-                },
-            )
+                    },
+                )
+            }
         }
 
         AndroidUIStyle.IOS -> {
@@ -1287,7 +1538,11 @@ internal fun RenderDualStyleNavigationBar(
                 modifier = modifier
                     .fillMaxSize()
                     .background(Color.Transparent)
-                    .padding(horizontal = 16.dp),
+                    .padding(
+                        top = topSystemBarInset,
+                        start = startSystemBarInset + 16.dp,
+                        end = endSystemBarInset + 16.dp,
+                    ),
             ) {
                 if (canGoBack) {
                     // iOS 27 floating circular Liquid Glass back button
@@ -1320,40 +1575,46 @@ internal fun RenderDualStyleNavigationBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(horizontal = if (canGoBack || onToggleStyle != null) 72.dp else 16.dp),
+                        .padding(horizontal = if (canGoBack || onToggleStyle != null || actionsContent != null) 88.dp else 16.dp),
                 )
 
-                if (onToggleStyle != null) {
-                    val pillInteraction = remember { MutableInteractionSource() }
-                    val pillPressed by pillInteraction.collectIsPressedAsState()
-                    val pillScale by animateFloatAsState(
-                        targetValue = if (pillPressed) 0.94f else 1f,
-                        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
-                        label = "ios27StylePillScale",
-                    )
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .height(34.dp)
-                            .graphicsLayer {
-                                scaleX = pillScale
-                                scaleY = pillScale
-                            }
-                            .ios27LiquidGlass(shape = CircleShape, dark = dark, elevation = 6.dp)
-                            .clickable(
-                                interactionSource = pillInteraction,
-                                indication = null,
-                                onClick = onToggleStyle,
-                            )
-                            .padding(horizontal = 12.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "iOS 27",
-                            color = Ios27Palette.SystemBlue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    actionsContent?.invoke()
+                    if (onToggleStyle != null) {
+                        val pillInteraction = remember { MutableInteractionSource() }
+                        val pillPressed by pillInteraction.collectIsPressedAsState()
+                        val pillScale by animateFloatAsState(
+                            targetValue = if (pillPressed) 0.94f else 1f,
+                            animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
+                            label = "ios27StylePillScale",
                         )
+                        Box(
+                            modifier = Modifier
+                                .height(34.dp)
+                                .graphicsLayer {
+                                    scaleX = pillScale
+                                    scaleY = pillScale
+                                }
+                                .ios27LiquidGlass(shape = CircleShape, dark = dark, elevation = 6.dp)
+                                .clickable(
+                                    interactionSource = pillInteraction,
+                                    indication = null,
+                                    onClick = onToggleStyle,
+                                )
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "iOS 27",
+                                color = Ios27Palette.SystemBlue,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
                     }
                 }
             }
@@ -1368,45 +1629,104 @@ internal fun RenderDualStyleTabBar(
     uiStyle: AndroidUIStyle,
     items: List<String>,
     itemIcons: List<String>,
+    itemIconVectors: List<VectorIconData?> = emptyList(),
     selectedIndex: Int,
+    tint: Color? = null,
+    bottomSystemBarInset: Dp = 0.dp,
+    startSystemBarInset: Dp = 0.dp,
+    endSystemBarInset: Dp = 0.dp,
     modifier: Modifier,
     onSelect: (Int) -> Unit,
 ) {
     if (items.isEmpty()) return
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
-            NavigationBar(modifier = modifier.fillMaxSize()) {
-                items.forEachIndexed { idx, label ->
-                    val selected = idx == selectedIndex
-                    val iconName = itemIcons.getOrNull(idx) ?: ""
-                    NavigationBarItem(
-                        selected = selected,
-                        onClick = { onSelect(idx) },
-                        icon = {
-                            DrawTabGlyph(
-                                name = iconName,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onSecondaryContainer
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        },
-                        label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
+            val dark = LocalCrossSwiftDark.current
+            val barContainer = MaterialTheme.colorScheme.surfaceContainer
+            val indicatorColor = if (tint != null) {
+                lerp(barContainer, tint, if (dark) 0.24f else 0.14f)
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            }
+            val selectedIconColor = if (tint != null) {
+                readableAccentInk(tint, dark)
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            }
+            val selectedTextColor = MaterialTheme.colorScheme.onSurface
+            val unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
+
+            val itemColors = NavigationBarItemDefaults.colors(
+                selectedIconColor = selectedIconColor,
+                selectedTextColor = selectedTextColor,
+                indicatorColor = indicatorColor,
+                unselectedIconColor = unselectedColor,
+                unselectedTextColor = unselectedColor,
+            )
+
+            Surface(
+                modifier = modifier.fillMaxSize(),
+                color = barContainer,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                NavigationBar(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            start = startSystemBarInset,
+                            end = endSystemBarInset,
+                            bottom = bottomSystemBarInset,
+                        ),
+                    containerColor = Color.Transparent,
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 0.dp,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
+                    items.forEachIndexed { idx, label ->
+                        val selected = idx == selectedIndex
+                        val iconName = itemIcons.getOrNull(idx) ?: ""
+                        val iconVec = itemIconVectors.getOrNull(idx)
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { onSelect(idx) },
+                            colors = itemColors,
+                            icon = {
+                                RenderVectorIconGlyph(
+                                    icon = iconVec,
+                                    fallbackName = iconName,
+                                    color = if (selected) selectedIconColor else unselectedColor,
+                                    size = 22.dp,
+                                )
+                            },
+                            label = {
+                                Text(
+                                    text = label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                )
+                            },
+                        )
+                    }
                 }
             }
         }
 
         AndroidUIStyle.IOS -> {
             val dark = LocalCrossSwiftDark.current
-            val pillBg = if (dark) Color(0x30FFFFFF) else Color(0x18007AFF)
+            val accent = tint ?: Ios27Palette.SystemBlue
+            val pillBg = if (dark) Color(0x30FFFFFF) else accent.copy(alpha = 0.12f)
             val inactiveFg = if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
 
             Box(
                 modifier = modifier
                     .fillMaxSize()
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                    .padding(
+                        start = startSystemBarInset + 18.dp,
+                        end = endSystemBarInset + 18.dp,
+                        top = 6.dp,
+                        bottom = bottomSystemBarInset + 6.dp,
+                    ),
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
@@ -1418,8 +1738,9 @@ internal fun RenderDualStyleTabBar(
                 ) {
                     items.forEachIndexed { idx, label ->
                         val selected = idx == selectedIndex
-                        val color = if (selected) Ios27Palette.SystemBlue else inactiveFg
+                        val color = if (selected) accent else inactiveFg
                         val iconName = itemIcons.getOrNull(idx) ?: ""
+                        val iconVec = itemIconVectors.getOrNull(idx)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
@@ -1435,7 +1756,12 @@ internal fun RenderDualStyleTabBar(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center,
                         ) {
-                            DrawTabGlyph(name = iconName, color = color)
+                            RenderVectorIconGlyph(
+                                icon = iconVec,
+                                fallbackName = iconName,
+                                color = color,
+                                size = 20.dp,
+                            )
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = label,
@@ -1470,6 +1796,9 @@ internal fun RenderDualStyleAlert(
             val confirmIdx = actions.indexOfFirst { it.role != "cancel" }.takeIf { it >= 0 } ?: 0
             AlertDialog(
                 onDismissRequest = onDismiss,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                titleContentColor = MaterialTheme.colorScheme.onSurface,
+                textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                 title = if (title.isNotEmpty()) { { Text(title) } } else null,
                 text = if (message.isNotEmpty()) { { Text(message) } } else null,
                 confirmButton = {
@@ -1663,6 +1992,61 @@ private fun DrawArrowBackIcon(color: Color) {
 }
 
 @Composable
+private fun RenderVectorIconGlyph(
+    icon: VectorIconData?,
+    fallbackName: String,
+    color: Color,
+    size: Dp = 22.dp,
+) {
+    if (icon != null && icon.bounds.size == 4 && icon.layers.isNotEmpty()) {
+        Canvas(modifier = Modifier.size(size)) {
+            val vbX = icon.bounds[0].toFloat()
+            val vbY = icon.bounds[1].toFloat()
+            val vbW = icon.bounds[2].toFloat().coerceAtLeast(0.001f)
+            val vbH = icon.bounds[3].toFloat().coerceAtLeast(0.001f)
+            val scale = minOf(this.size.width / vbW, this.size.height / vbH)
+            val tx = (this.size.width - vbW * scale) / 2f - vbX * scale
+            val ty = (this.size.height - vbH * scale) / 2f - vbY * scale
+            val combinedFill = Path().apply { fillType = PathFillType.EvenOdd }
+            var hasFill = false
+            for (layer in icon.layers) {
+                if (layer.fill != null) {
+                    appendComposePath(combinedFill, layer.commands, scale, tx, ty)
+                    hasFill = true
+                }
+            }
+            if (hasFill) {
+                drawPath(path = combinedFill, color = color, style = Fill)
+            }
+            for (layer in icon.layers) {
+                if (layer.stroke != null) {
+                    val path = buildComposePath(layer.commands, scale, tx, ty)
+                    val sw = (layer.strokeWidth.toFloat().coerceAtLeast(0.5f) * scale)
+                    val effect = layer.dash?.takeIf { it.isNotEmpty() }?.let { pattern ->
+                        PathEffect.dashPathEffect(
+                            pattern.map { (it * scale).toFloat() }.toFloatArray(),
+                            0f,
+                        )
+                    }
+                    drawPath(
+                        path = path,
+                        color = color,
+                        style = Stroke(
+                            width = sw,
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = effect,
+                        ),
+                    )
+                }
+            }
+        }
+    } else {
+        DrawTabGlyph(name = fallbackName, color = color)
+    }
+}
+
+@Composable
 private fun DrawTabGlyph(name: String, color: Color) {
     Canvas(modifier = Modifier.size(20.dp)) {
         val sw = 1.8.dp.toPx()
@@ -1709,7 +2093,10 @@ internal fun RenderDualStyleDivider(
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                HorizontalDivider()
+                HorizontalDivider(
+                    thickness = 1.dp,
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
             }
         }
 
@@ -1733,6 +2120,7 @@ internal fun RenderMaterial3SectionCard(modifier: Modifier) {
         colors = CardDefaults.outlinedCardColors(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
         ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {}
 }
 
@@ -1749,11 +2137,17 @@ internal fun RenderDualStyleCheckbox(
 ) {
     when (uiStyle) {
         AndroidUIStyle.ANDROID_NATIVE -> {
+            val activeTint = tint ?: MaterialTheme.colorScheme.primary
             Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Checkbox(
                     checked = checked,
                     onCheckedChange = onCheckedChange,
                     enabled = enabled,
+                    colors = CheckboxDefaults.colors(
+                        checkedColor = activeTint,
+                        checkmarkColor = contrastOn(activeTint),
+                        uncheckedColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    ),
                 )
             }
         }
@@ -1818,9 +2212,17 @@ internal fun RenderDualStyleMenu(
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
         when (uiStyle) {
             AndroidUIStyle.ANDROID_NATIVE -> {
+                val dark = LocalCrossSwiftDark.current
+                val accentInk = if (tint != null) {
+                    readableAccentInk(tint, dark)
+                } else {
+                    readableAccentInk(MaterialTheme.colorScheme.primary, dark)
+                }
                 OutlinedButton(
                     onClick = { if (enabled) expanded = true },
                     enabled = enabled,
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = accentInk),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     modifier = Modifier.fillMaxSize(),
                 ) {
@@ -1857,6 +2259,7 @@ internal fun RenderDualStyleMenu(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
         ) {
             items.forEachIndexed { idx, label ->
                 DropdownMenuItem(
@@ -1901,7 +2304,1038 @@ internal fun RenderDualStyleSheet(
         sheetState = sheetState,
         shape = shape,
         containerColor = containerColor,
+        contentColor = MaterialTheme.colorScheme.onSurface,
     ) {
-        content()
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            content()
+        }
+    }
+}
+
+// MARK: - Search Bar (Material 3 Pill SearchBar vs iOS 27 Search Field)
+
+@Composable
+internal fun RenderDualStyleSearchBar(
+    uiStyle: AndroidUIStyle,
+    dark: Boolean,
+    text: String,
+    placeholder: String?,
+    enabled: Boolean,
+    modifier: Modifier,
+    onValueChange: (String) -> Unit,
+    onSubmit: (() -> Unit)? = null,
+) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search)
+    val keyboardActions = KeyboardActions(
+        onSearch = {
+            keyboardController?.hide()
+            onSubmit?.invoke()
+        },
+        onDone = {
+            keyboardController?.hide()
+            onSubmit?.invoke()
+        },
+    )
+    var isFocused by remember { mutableStateOf(false) }
+
+    when (uiStyle) {
+        AndroidUIStyle.ANDROID_NATIVE -> {
+            val containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+            val borderStroke = if (isFocused) {
+                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+            } else {
+                BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+            }
+            val iconColor = if (isFocused) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val textStyle = MaterialTheme.typography.bodyMedium.copy(
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            Surface(
+                modifier = modifier.fillMaxSize(),
+                shape = CircleShape,
+                color = containerColor,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                border = borderStroke,
+                tonalElevation = 0.dp,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 14.dp, end = if (text.isNotEmpty()) 6.dp else 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    DrawSearchIcon(color = iconColor)
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        if (text.isEmpty()) {
+                            Text(
+                                text = placeholder?.takeIf { it.isNotEmpty() } ?: "Search",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                style = MaterialTheme.typography.bodyMedium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        CrossSwiftTextInput(
+                            text = text,
+                            onValueChange = onValueChange,
+                            enabled = enabled,
+                            singleLine = true,
+                            textStyle = textStyle,
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            visualTransformation = VisualTransformation.None,
+                            keyboardOptions = keyboardOptions,
+                            keyboardActions = keyboardActions,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .onFocusChanged { isFocused = it.isFocused },
+                        )
+                    }
+                    if (text.isNotEmpty() && enabled) {
+                        IconButton(
+                            onClick = { onValueChange("") },
+                            modifier = Modifier
+                                .size(28.dp)
+                                .semantics { contentDescription = "Clear search" },
+                        ) {
+                            DrawClearIcon(color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+
+        AndroidUIStyle.IOS -> {
+            val fillBg = if (dark) Ios27Palette.FillTertiaryDark else Ios27Palette.FillTertiaryLight
+            val textColor = if (dark) Color.White else Color.Black
+            val placeholderColor = if (dark) Color(0x88EBEBF5) else Color(0x783C3C43)
+            Row(
+                modifier = modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(fillBg)
+                    .border(0.6.dp, Ios27Palette.specularRimBrush(dark), CircleShape)
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DrawSearchIcon(color = placeholderColor)
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (text.isEmpty()) {
+                        Text(
+                            text = placeholder?.takeIf { it.isNotEmpty() } ?: "Search",
+                            color = placeholderColor,
+                            fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    CrossSwiftTextInput(
+                        text = text,
+                        onValueChange = onValueChange,
+                        enabled = enabled,
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 15.sp, color = textColor),
+                        cursorBrush = SolidColor(Ios27Palette.SystemBlue),
+                        visualTransformation = VisualTransformation.None,
+                        keyboardOptions = keyboardOptions,
+                        keyboardActions = keyboardActions,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .onFocusChanged { isFocused = it.isFocused },
+                    )
+                }
+                if (text.isNotEmpty() && enabled) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(placeholderColor.copy(alpha = 0.25f))
+                            .clickable { onValueChange("") },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        DrawClearIcon(color = placeholderColor, size = 12.dp)
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Confirmation Dialog (Material 3 ModalBottomSheet Action List vs iOS 27 Action Sheet)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RenderDualStyleConfirmationDialog(
+    uiStyle: AndroidUIStyle,
+    title: String,
+    message: String,
+    actions: List<AlertActionItem>,
+    onAction: (Int) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (uiStyle) {
+        AndroidUIStyle.ANDROID_NATIVE -> {
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            val nonCancelIndices = actions.indices.filter { actions[it].role != "cancel" }
+            val cancelIndices = actions.indices.filter { actions[it].role == "cancel" }
+
+            ModalBottomSheet(
+                onDismissRequest = onDismiss,
+                sheetState = sheetState,
+                shape = MaterialTheme.shapes.extraLarge,
+                containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 16.dp),
+                ) {
+                    if (title.isNotEmpty() || message.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 24.dp)
+                                .padding(bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (title.isNotEmpty()) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            if (message.isNotEmpty()) {
+                                Text(
+                                    text = message,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    }
+
+                    nonCancelIndices.forEach { idx ->
+                        val act = actions[idx]
+                        val isDestructive = act.role == "destructive"
+                        val inkColor = when {
+                            !act.enabled -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+                            isDestructive -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+                        ListItem(
+                            headlineContent = {
+                                Text(
+                                    text = act.title,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (isDestructive) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = inkColor,
+                                )
+                            },
+                            colors = ListItemDefaults.colors(
+                                containerColor = Color.Transparent,
+                                headlineColor = inkColor,
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = act.enabled) { onAction(idx) },
+                        )
+                    }
+
+                    if (cancelIndices.isNotEmpty()) {
+                        HorizontalDivider(
+                            modifier = Modifier.padding(vertical = 4.dp),
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                        )
+                        cancelIndices.forEach { idx ->
+                            val act = actions[idx]
+                            ListItem(
+                                headlineContent = {
+                                    Text(
+                                        text = act.title,
+                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                },
+                                colors = ListItemDefaults.colors(
+                                    containerColor = Color.Transparent,
+                                    headlineColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable(enabled = act.enabled) { onAction(idx) },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        AndroidUIStyle.IOS -> {
+            val dark = LocalCrossSwiftDark.current
+            val surface = if (dark) Ios27Palette.AlertSurfaceDark else Ios27Palette.AlertSurfaceLight
+            val dividerColor = if (dark) Color(0x28FFFFFF) else Color(0x1E3C3C43)
+            val titleColor = if (dark) Color(0x99EBEBF5) else Color(0x993C3C43)
+            val nonCancelIndices = actions.indices.filter { actions[it].role != "cancel" }
+            val cancelIndices = actions.indices.filter { actions[it].role == "cancel" }
+
+            Dialog(
+                onDismissRequest = onDismiss,
+                properties = DialogProperties(usePlatformDefaultWidth = false),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onDismiss,
+                        )
+                        .navigationBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 16.dp),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .ios27LiquidGlass(
+                                    shape = RoundedCornerShape(22.dp),
+                                    dark = dark,
+                                    elevation = 18.dp,
+                                    fillOverride = surface,
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            if (title.isNotEmpty() || message.isNotEmpty()) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    if (title.isNotEmpty()) {
+                                        Text(
+                                            text = title,
+                                            color = titleColor,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                    if (message.isNotEmpty()) {
+                                        Text(
+                                            text = message,
+                                            color = titleColor,
+                                            fontSize = 12.sp,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                }
+                                HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                            }
+                            nonCancelIndices.forEachIndexed { pos, idx ->
+                                val act = actions[idx]
+                                if (pos > 0) {
+                                    HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(52.dp)
+                                        .clickable(enabled = act.enabled) { onAction(idx) },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = act.title,
+                                        color = when {
+                                            !act.enabled -> titleColor.copy(alpha = 0.45f)
+                                            act.role == "destructive" -> Ios27Palette.SystemRed
+                                            else -> Ios27Palette.SystemBlue
+                                        },
+                                        fontSize = 17.sp,
+                                        fontWeight = FontWeight.Normal,
+                                    )
+                                }
+                            }
+                        }
+
+                        cancelIndices.forEach { idx ->
+                            val act = actions[idx]
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .ios27LiquidGlass(
+                                        shape = RoundedCornerShape(22.dp),
+                                        dark = dark,
+                                        elevation = 16.dp,
+                                        fillOverride = surface,
+                                    )
+                                    .clickable(enabled = act.enabled) { onAction(idx) },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = act.title,
+                                    color = Ios27Palette.SystemBlue,
+                                    fontSize = 17.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Popover (Material 3 DropdownMenu Elevated Card vs iOS 27 Glass Popover)
+
+@Composable
+internal fun RenderDualStylePopover(
+    uiStyle: AndroidUIStyle,
+    contentWidth: Dp,
+    contentHeight: Dp,
+    onDismiss: () -> Unit,
+    content: @Composable () -> Unit,
+) {
+    when (uiStyle) {
+        AndroidUIStyle.ANDROID_NATIVE -> {
+            Box(modifier = Modifier.size(0.dp)) {
+                DropdownMenu(
+                    expanded = true,
+                    onDismissRequest = onDismiss,
+                    offset = DpOffset(0.dp, 0.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    tonalElevation = 3.dp,
+                    shadowElevation = 6.dp,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                ) {
+                    Box(modifier = Modifier.size(width = contentWidth, height = contentHeight)) {
+                        content()
+                    }
+                }
+            }
+        }
+
+        AndroidUIStyle.IOS -> {
+            val dark = LocalCrossSwiftDark.current
+            Popup(
+                onDismissRequest = onDismiss,
+                properties = PopupProperties(focusable = true),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = contentWidth, height = contentHeight)
+                        .ios27LiquidGlass(
+                            shape = RoundedCornerShape(16.dp),
+                            dark = dark,
+                            elevation = 16.dp,
+                        ),
+                ) {
+                    content()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - DisclosureGroup Expandable Header (Material 3 Expandable Row with Animated Chevron)
+
+@Composable
+internal fun RenderDualStyleDisclosureHeader(
+    uiStyle: AndroidUIStyle,
+    expanded: Boolean,
+    enabled: Boolean,
+    modifier: Modifier,
+    onToggle: () -> Unit,
+    labelContent: @Composable () -> Unit,
+) {
+    when (uiStyle) {
+        AndroidUIStyle.ANDROID_NATIVE -> {
+            val rotation by animateFloatAsState(
+                targetValue = if (expanded) 180f else 0f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                label = "m3DisclosureChevron",
+            )
+            val chevronColor = if (enabled) {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            } else {
+                MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f)
+            }
+            Row(
+                modifier = modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = enabled, onClick = onToggle),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    labelContent()
+                }
+                Box(
+                    modifier = Modifier
+                        .padding(start = 8.dp)
+                        .size(24.dp)
+                        .graphicsLayer { rotationZ = rotation },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DrawChevronDownIcon(color = chevronColor)
+                }
+            }
+        }
+
+        AndroidUIStyle.IOS -> {
+            val dark = LocalCrossSwiftDark.current
+            val rotation by animateFloatAsState(
+                targetValue = if (expanded) 90f else 0f,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                label = "iosDisclosureChevron",
+            )
+            val chevronColor = (if (dark) Color(0x99EBEBF5) else Color(0x993C3C43))
+                .copy(alpha = if (enabled) 1f else 0.4f)
+            Row(
+                modifier = modifier
+                    .fillMaxSize()
+                    .clickable(enabled = enabled, onClick = onToggle),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .graphicsLayer { rotationZ = rotation },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    DrawChevronRightIcon(color = chevronColor)
+                }
+                Box(
+                    modifier = Modifier.weight(1f).fillMaxHeight(),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    labelContent()
+                }
+            }
+        }
+    }
+}
+
+// MARK: - DatePicker & TimePicker (Material 3 DatePicker / DatePickerDialog / TimePicker)
+
+private fun epochSecondsToUtcMidnightMillis(epochSeconds: Double): Long {
+    val localCal = Calendar.getInstance()
+    localCal.timeInMillis = (epochSeconds * 1000.0).toLong()
+    val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    utcCal.clear()
+    utcCal.set(
+        localCal.get(Calendar.YEAR),
+        localCal.get(Calendar.MONTH),
+        localCal.get(Calendar.DAY_OF_MONTH),
+        0,
+        0,
+        0,
+    )
+    return utcCal.timeInMillis
+}
+
+private fun mergeUtcDateMillisIntoEpochSeconds(utcDateMillis: Long, baseEpochSeconds: Double): Double {
+    val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC"))
+    utcCal.timeInMillis = utcDateMillis
+    val localCal = Calendar.getInstance()
+    localCal.timeInMillis = (baseEpochSeconds * 1000.0).toLong()
+    localCal.set(Calendar.YEAR, utcCal.get(Calendar.YEAR))
+    localCal.set(Calendar.MONTH, utcCal.get(Calendar.MONTH))
+    localCal.set(Calendar.DAY_OF_MONTH, utcCal.get(Calendar.DAY_OF_MONTH))
+    return localCal.timeInMillis / 1000.0
+}
+
+private fun mergeLocalTimeIntoEpochSeconds(hour: Int, minute: Int, baseEpochSeconds: Double): Double {
+    val localCal = Calendar.getInstance()
+    localCal.timeInMillis = (baseEpochSeconds * 1000.0).toLong()
+    localCal.set(Calendar.HOUR_OF_DAY, hour)
+    localCal.set(Calendar.MINUTE, minute)
+    localCal.set(Calendar.SECOND, 0)
+    localCal.set(Calendar.MILLISECOND, 0)
+    return localCal.timeInMillis / 1000.0
+}
+
+private fun formatDateLabel(epochSeconds: Double, compact: Boolean = false): String {
+    val localCal = Calendar.getInstance()
+    localCal.timeInMillis = (epochSeconds * 1000.0).toLong()
+    if (compact) {
+        return String.format(
+            Locale.getDefault(),
+            "%04d-%02d-%02d",
+            localCal.get(Calendar.YEAR),
+            localCal.get(Calendar.MONTH) + 1,
+            localCal.get(Calendar.DAY_OF_MONTH),
+        )
+    }
+    val date = Date((epochSeconds * 1000.0).toLong())
+    return DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()).format(date)
+}
+
+private fun formatTimeLabel(epochSeconds: Double): String {
+    val localCal = Calendar.getInstance()
+    localCal.timeInMillis = (epochSeconds * 1000.0).toLong()
+    return String.format(
+        Locale.getDefault(),
+        "%02d:%02d",
+        localCal.get(Calendar.HOUR_OF_DAY),
+        localCal.get(Calendar.MINUTE),
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun RenderDualStyleDatePicker(
+    uiStyle: AndroidUIStyle,
+    title: String,
+    epochSeconds: Double,
+    minEpochSeconds: Double?,
+    maxEpochSeconds: Double?,
+    components: String,
+    styleName: String,
+    enabled: Boolean,
+    tint: Color?,
+    modifier: Modifier,
+    onDateChange: (Double) -> Unit,
+) {
+    val safeEpoch = if (epochSeconds > 1000.0) epochSeconds else System.currentTimeMillis() / 1000.0
+    val showsDate = components != "hourAndMinute" && components != "time"
+    val showsTime = components != "date"
+    val isGraphical = styleName == "graphical"
+    val accent = tint ?: MaterialTheme.colorScheme.primary
+
+    var showDateDialog by remember { mutableStateOf(false) }
+    var showTimeDialog by remember { mutableStateOf(false) }
+
+    fun clampEpoch(candidate: Double): Double {
+        var result = candidate
+        if (minEpochSeconds != null && result < minEpochSeconds) result = minEpochSeconds
+        if (maxEpochSeconds != null && result > maxEpochSeconds) result = maxEpochSeconds
+        return result
+    }
+
+    val dateColors = DatePickerDefaults.colors(
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        titleContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        headlineContentColor = MaterialTheme.colorScheme.onSurface,
+        weekdayContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        subheadContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        navigationContentColor = MaterialTheme.colorScheme.onSurface,
+        yearContentColor = MaterialTheme.colorScheme.onSurface,
+        currentYearContentColor = accent,
+        selectedYearContentColor = contrastOn(accent),
+        selectedYearContainerColor = accent,
+        dayContentColor = MaterialTheme.colorScheme.onSurface,
+        selectedDayContentColor = contrastOn(accent),
+        selectedDayContainerColor = accent,
+        todayContentColor = accent,
+        todayDateBorderColor = accent,
+    )
+
+    if (isGraphical && showsDate) {
+        val initialUtcMillis = remember(safeEpoch) { epochSecondsToUtcMidnightMillis(safeEpoch) }
+        val pickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialUtcMillis,
+            initialDisplayedMonthMillis = initialUtcMillis,
+        )
+        LaunchedEffect(safeEpoch) {
+            val target = epochSecondsToUtcMidnightMillis(safeEpoch)
+            if (pickerState.selectedDateMillis != target) {
+                pickerState.selectedDateMillis = target
+            }
+        }
+        LaunchedEffect(pickerState.selectedDateMillis) {
+            val selected = pickerState.selectedDateMillis ?: return@LaunchedEffect
+            val currentUtc = epochSecondsToUtcMidnightMillis(safeEpoch)
+            if (selected != currentUtc && enabled) {
+                onDateChange(clampEpoch(mergeUtcDateMillisIntoEpochSeconds(selected, safeEpoch)))
+            }
+        }
+        Surface(
+            shape = MaterialTheme.shapes.large,
+            color = MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = modifier.fillMaxSize(),
+        ) {
+            DatePicker(
+                state = pickerState,
+                title = null,
+                headline = null,
+                showModeToggle = false,
+                colors = dateColors,
+            )
+        }
+        return
+    }
+
+    val dark = LocalCrossSwiftDark.current
+    val chipBg = when (uiStyle) {
+        AndroidUIStyle.ANDROID_NATIVE -> MaterialTheme.colorScheme.surfaceContainerHigh
+        AndroidUIStyle.IOS -> if (dark) Ios27Palette.FillTertiaryDark else Ios27Palette.FillTertiaryLight
+    }
+    val chipFg = when (uiStyle) {
+        AndroidUIStyle.ANDROID_NATIVE -> MaterialTheme.colorScheme.onSurface
+        AndroidUIStyle.IOS -> if (dark) Color.White else Color.Black
+    }
+    val chipIconColor = when (uiStyle) {
+        AndroidUIStyle.ANDROID_NATIVE -> readableAccentInk(accent, dark)
+        AndroidUIStyle.IOS -> tint ?: Ios27Palette.SystemBlue
+    }
+    val chipShape = if (uiStyle == AndroidUIStyle.ANDROID_NATIVE) {
+        RoundedCornerShape(10.dp)
+    } else {
+        RoundedCornerShape(8.dp)
+    }
+
+    val isDualChip = showsDate && showsTime
+    val chipPadH = if (isDualChip) 7.dp else 10.dp
+    val chipGap = if (isDualChip) 4.dp else 6.dp
+    val chipTextStyle = if (isDualChip) {
+        MaterialTheme.typography.labelMedium
+    } else {
+        MaterialTheme.typography.labelLarge
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxSize()
+            .semantics { if (title.isNotEmpty()) contentDescription = title },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(chipGap, Alignment.End),
+    ) {
+        if (showsDate) {
+            Surface(
+                shape = chipShape,
+                color = chipBg,
+                contentColor = chipFg,
+                modifier = Modifier
+                    .clip(chipShape)
+                    .clickable(enabled = enabled) { showDateDialog = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = chipPadH, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    DrawCalendarIcon(color = chipIconColor.copy(alpha = if (enabled) 1f else 0.38f))
+                    Text(
+                        text = formatDateLabel(safeEpoch, compact = isDualChip),
+                        style = chipTextStyle,
+                        color = chipFg.copy(alpha = if (enabled) 1f else 0.38f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+
+        if (showsTime) {
+            Surface(
+                shape = chipShape,
+                color = chipBg,
+                contentColor = chipFg,
+                modifier = Modifier
+                    .clip(chipShape)
+                    .clickable(enabled = enabled) { showTimeDialog = true },
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = chipPadH, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    DrawClockIcon(color = chipIconColor.copy(alpha = if (enabled) 1f else 0.38f))
+                    Text(
+                        text = formatTimeLabel(safeEpoch),
+                        style = chipTextStyle,
+                        color = chipFg.copy(alpha = if (enabled) 1f else 0.38f),
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+        }
+    }
+
+    if (showDateDialog) {
+        val initialUtcMillis = epochSecondsToUtcMidnightMillis(safeEpoch)
+        val datePickerState = rememberDatePickerState(
+            initialSelectedDateMillis = initialUtcMillis,
+            initialDisplayedMonthMillis = initialUtcMillis,
+        )
+        DatePickerDialog(
+            onDismissRequest = { showDateDialog = false },
+            colors = dateColors,
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val picked = datePickerState.selectedDateMillis
+                        if (picked != null) {
+                            onDateChange(clampEpoch(mergeUtcDateMillisIntoEpochSeconds(picked, safeEpoch)))
+                        }
+                        showDateDialog = false
+                    },
+                ) {
+                    Text("OK")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDateDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+        ) {
+            DatePicker(
+                state = datePickerState,
+                colors = dateColors,
+            )
+        }
+    }
+
+    if (showTimeDialog) {
+        val localCal = Calendar.getInstance().apply {
+            timeInMillis = (safeEpoch * 1000.0).toLong()
+        }
+        val timePickerState = rememberTimePickerState(
+            initialHour = localCal.get(Calendar.HOUR_OF_DAY),
+            initialMinute = localCal.get(Calendar.MINUTE),
+            is24Hour = true,
+        )
+        val timeColors = TimePickerDefaults.colors(
+            clockDialColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            selectorColor = accent,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            clockDialSelectedContentColor = contrastOn(accent),
+            clockDialUnselectedContentColor = MaterialTheme.colorScheme.onSurface,
+            timeSelectorSelectedContainerColor = lerp(
+                MaterialTheme.colorScheme.surfaceContainerHigh,
+                accent,
+                if (dark) 0.28f else 0.16f,
+            ),
+            timeSelectorSelectedContentColor = readableAccentInk(accent, dark),
+            timeSelectorUnselectedContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+            timeSelectorUnselectedContentColor = MaterialTheme.colorScheme.onSurface,
+        )
+        Dialog(onDismissRequest = { showTimeDialog = false }) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 6.dp,
+            ) {
+                Column(
+                    modifier = Modifier.padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        text = title.ifEmpty { "Select time" },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 16.dp),
+                    )
+                    TimePicker(
+                        state = timePickerState,
+                        colors = timeColors,
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.End,
+                    ) {
+                        TextButton(onClick = { showTimeDialog = false }) {
+                            Text("Cancel")
+                        }
+                        TextButton(
+                            onClick = {
+                                onDateChange(
+                                    clampEpoch(
+                                        mergeLocalTimeIntoEpochSeconds(
+                                            timePickerState.hour,
+                                            timePickerState.minute,
+                                            safeEpoch,
+                                        ),
+                                    ),
+                                )
+                                showTimeDialog = false
+                            },
+                        ) {
+                            Text("OK")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Additional Crisp Material 3 Vector Glyphs
+
+@Composable
+private fun DrawMinusIcon(color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val sw = 2.dp.toPx()
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.2f, size.height * 0.5f),
+            end = Offset(size.width * 0.8f, size.height * 0.5f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun DrawPlusIcon(color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val sw = 2.dp.toPx()
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.2f, size.height * 0.5f),
+            end = Offset(size.width * 0.8f, size.height * 0.5f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+        drawLine(
+            color = color,
+            start = Offset(size.width * 0.5f, size.height * 0.2f),
+            end = Offset(size.width * 0.5f, size.height * 0.8f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun DrawSearchIcon(color: Color, size: Dp = 18.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.8.dp.toPx()
+        val r = this.size.width * 0.28f
+        val cx = this.size.width * 0.43f
+        val cy = this.size.height * 0.43f
+        drawCircle(color = color, radius = r, center = Offset(cx, cy), style = Stroke(sw))
+        drawLine(
+            color = color,
+            start = Offset(cx + r * 0.72f, cy + r * 0.72f),
+            end = Offset(this.size.width * 0.86f, this.size.height * 0.86f),
+            strokeWidth = sw,
+            cap = StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun DrawClearIcon(color: Color, size: Dp = 16.dp) {
+    Canvas(modifier = Modifier.size(size)) {
+        val sw = 1.8.dp.toPx()
+        val p = this.size.width * 0.25f
+        val q = this.size.width * 0.75f
+        drawLine(color, Offset(p, p), Offset(q, q), sw, StrokeCap.Round)
+        drawLine(color, Offset(q, p), Offset(p, q), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun DrawChevronDownIcon(color: Color) {
+    Canvas(modifier = Modifier.size(16.dp)) {
+        val sw = 1.9.dp.toPx()
+        drawLine(
+            color,
+            Offset(size.width * 0.22f, size.height * 0.36f),
+            Offset(size.width * 0.5f, size.height * 0.66f),
+            sw,
+            StrokeCap.Round,
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.5f, size.height * 0.66f),
+            Offset(size.width * 0.78f, size.height * 0.36f),
+            sw,
+            StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun DrawChevronRightIcon(color: Color) {
+    Canvas(modifier = Modifier.size(14.dp)) {
+        val sw = 1.9.dp.toPx()
+        drawLine(
+            color,
+            Offset(size.width * 0.36f, size.height * 0.22f),
+            Offset(size.width * 0.66f, size.height * 0.5f),
+            sw,
+            StrokeCap.Round,
+        )
+        drawLine(
+            color,
+            Offset(size.width * 0.66f, size.height * 0.5f),
+            Offset(size.width * 0.36f, size.height * 0.78f),
+            sw,
+            StrokeCap.Round,
+        )
+    }
+}
+
+@Composable
+private fun DrawCalendarIcon(color: Color) {
+    Canvas(modifier = Modifier.size(15.dp)) {
+        val sw = 1.5.dp.toPx()
+        val w = size.width
+        val h = size.height
+        drawRoundRect(
+            color = color,
+            topLeft = Offset(w * 0.12f, h * 0.22f),
+            size = Size(w * 0.76f, h * 0.66f),
+            cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
+            style = Stroke(sw),
+        )
+        drawLine(color, Offset(w * 0.14f, h * 0.44f), Offset(w * 0.86f, h * 0.44f), sw)
+        drawLine(color, Offset(w * 0.32f, h * 0.10f), Offset(w * 0.32f, h * 0.28f), sw, StrokeCap.Round)
+        drawLine(color, Offset(w * 0.68f, h * 0.10f), Offset(w * 0.68f, h * 0.28f), sw, StrokeCap.Round)
+    }
+}
+
+@Composable
+private fun DrawClockIcon(color: Color) {
+    Canvas(modifier = Modifier.size(15.dp)) {
+        val sw = 1.5.dp.toPx()
+        val r = size.minDimension * 0.40f
+        val c = Offset(size.width * 0.5f, size.height * 0.5f)
+        drawCircle(color = color, radius = r, center = c, style = Stroke(sw))
+        drawLine(color, c, Offset(c.x, c.y - r * 0.55f), sw, StrokeCap.Round)
+        drawLine(color, c, Offset(c.x + r * 0.45f, c.y + r * 0.15f), sw, StrokeCap.Round)
     }
 }

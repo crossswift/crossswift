@@ -20,16 +20,20 @@ public enum DirectoryWalker {
     visit: (URL, Bool) throws -> DirectoryWalkDecision
   ) rethrows {
     let fm = FileManager.default
+    let rootIsSymlink = (try? root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) ?? false
+    let startDirectory = rootIsSymlink ? root.resolvingSymlinksInPath() : root
     var rootIsDir: ObjCBool = false
-    guard fm.fileExists(atPath: root.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
+    guard fm.fileExists(atPath: startDirectory.path, isDirectory: &rootIsDir), rootIsDir.boolValue else {
       return
     }
     var resourceKeys = Set(keys)
     resourceKeys.insert(.isDirectoryKey)
+    resourceKeys.insert(.isSymbolicLinkKey)
     let keyList = Array(resourceKeys)
     let options: FileManager.DirectoryEnumerationOptions = skipsHiddenFiles ? [.skipsHiddenFiles] : []
 
     var shouldStop = false
+    var visitedDirectories: Set<String> = [startDirectory.resolvingSymlinksInPath().standardizedFileURL.path]
 
     func recurse(into directory: URL) throws {
       guard !shouldStop else { return }
@@ -42,11 +46,25 @@ public enum DirectoryWalker {
       }
       for child in children {
         guard !shouldStop else { return }
-        let isDirectory = (try? child.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+        let values = try? child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        let isSymlink = values?.isSymbolicLink ?? false
+        var isDirectory = values?.isDirectory ?? false
+        var targetDirectory = child
+        if isSymlink {
+          let resolvedChild = child.resolvingSymlinksInPath()
+          var childIsDir: ObjCBool = false
+          if fm.fileExists(atPath: resolvedChild.path, isDirectory: &childIsDir), childIsDir.boolValue {
+            isDirectory = true
+            targetDirectory = resolvedChild
+          }
+        }
         switch try visit(child, isDirectory) {
         case .descend:
           if isDirectory {
-            try recurse(into: child)
+            let canonical = targetDirectory.resolvingSymlinksInPath().standardizedFileURL.path
+            if visitedDirectories.insert(canonical).inserted {
+              try recurse(into: targetDirectory)
+            }
           }
         case .skipDescendants:
           continue
@@ -57,7 +75,7 @@ public enum DirectoryWalker {
       }
     }
 
-    try recurse(into: root)
+    try recurse(into: startDirectory)
   }
 
   public static func collectFiles(

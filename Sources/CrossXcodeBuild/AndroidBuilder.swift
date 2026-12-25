@@ -673,12 +673,11 @@ public enum AndroidBuilder {
     import androidx.compose.foundation.layout.navigationBars
     import androidx.compose.material3.MaterialTheme
     import androidx.compose.material3.Surface
-    import androidx.compose.material3.darkColorScheme
-    import androidx.compose.material3.lightColorScheme
     import androidx.compose.runtime.LaunchedEffect
     import androidx.compose.ui.Modifier
     import androidx.compose.ui.graphics.Color
     import androidx.compose.ui.graphics.luminance
+    import androidx.core.view.WindowCompat
     import dev.crossswiftui.android.AndroidUIStyle
     import dev.crossswiftui.android.SwiftUIComposeHost
     import java.io.File
@@ -694,11 +693,15 @@ public enum AndroidBuilder {
             )
             super.onCreate(savedInstanceState)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                window.attributes.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                window.attributes.layoutInDisplayCutoutMode =
-                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 window.isNavigationBarContrastEnforced = false
@@ -716,21 +719,41 @@ public enum AndroidBuilder {
                 showStyleSwitcher = \(showStyleSwitcher ? "true" : "false"),
             )
             setContent {
-                val dark = isSystemInDarkTheme()
-                val colors = if (dark) darkColorScheme() else lightColorScheme()
+                val systemDark = isSystemInDarkTheme()
+                val colors = host.resolveMaterialColorScheme(systemDark)
+                val effectiveDark = host.themeDark ?: systemDark
                 val surfaceBg = when (host.uiStyle) {
-                    AndroidUIStyle.IOS -> if (dark) Color.Black else Color(0xFFF2F2F7)
+                    AndroidUIStyle.IOS -> if (effectiveDark) Color.Black else Color(0xFFF2F2F7)
                     AndroidUIStyle.ANDROID_NATIVE -> colors.background
                 }
                 val effectiveBg = host.rootBackground ?: surfaceBg
-                val useDarkBars = effectiveBg.luminance() < 0.5f
-                LaunchedEffect(useDarkBars) {
-                    val barStyle = if (useDarkBars) {
+                val useDarkStatusBars = effectiveBg.luminance() < 0.5f
+                val navBarBg = if (host.uiStyle == AndroidUIStyle.ANDROID_NATIVE) {
+                    colors.surfaceContainer
+                } else {
+                    effectiveBg
+                }
+                val useDarkNavBars = navBarBg.luminance() < 0.5f
+                LaunchedEffect(useDarkStatusBars, useDarkNavBars) {
+                    val statusStyle = if (useDarkStatusBars) {
                         SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                     } else {
                         SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                     }
-                    enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                    val navStyle = if (useDarkNavBars) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
+                    enableEdgeToEdge(statusBarStyle = statusStyle, navigationBarStyle = navStyle)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        window.isNavigationBarContrastEnforced = false
+                        window.isStatusBarContrastEnforced = false
+                    }
+                    WindowCompat.getInsetsController(window, window.decorView).apply {
+                        isAppearanceLightStatusBars = !useDarkStatusBars
+                        isAppearanceLightNavigationBars = !useDarkNavBars
+                    }
                 }
                 val bottomNavInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 MaterialTheme(colorScheme = colors) {

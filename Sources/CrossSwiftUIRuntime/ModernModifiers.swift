@@ -903,6 +903,7 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
   let actions: Actions
   let message: Message
   var emitsAlertSemanticControl: Bool = false
+  var semanticKind: String? = nil
   @Environment(\.colorScheme) private var scheme
 
   var body: Never { fatalError("ModalCardPresentation is primitive") }
@@ -918,10 +919,11 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
         message: message,
         path: path.appending(index: 1)
       )
-      if emitsAlertSemanticControl {
+      if let resolvedSemanticKind = semanticKind ?? (emitsAlertSemanticControl ? "alert" : nil) {
         let msgTree = _render(message, path: path.appending(index: 2))
         let messageText = msgTree.allNonEmptyTexts.joined(separator: "\n")
         let actionsTree = _render(actions, path: path.appending(index: 3))
+        let resolvedRed = Color.red._resolvePrimaryColor(in: EnvironmentValues.current)
         var alertItems: [SemanticControl.AlertActionItem] = []
         var alertClosures: [() -> Void] = []
         func collectButtons(_ el: Element, inheritedEnabled: Bool) {
@@ -929,9 +931,12 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
           if el.kind == .button || el.kind == .styledButton {
             let label = el.props.text.isEmpty ? el.allNonEmptyTexts.joined(separator: " ") : el.props.text
             let role: String
-            if el.props.keyboardShortcut == .cancelAction {
+            if el.props.keyboardShortcut == .cancelAction
+              || el.props.semanticControl?.subtitle == "cancel"
+            {
               role = "cancel"
             } else if el.props.foreground == Color(hex: 0xb91c1c) || el.props.foreground == .red
+              || el.props.foreground == resolvedRed
               || el.props.semanticControl?.subtitle == "destructive"
             {
               role = "destructive"
@@ -948,17 +953,38 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
         }
         collectButtons(actionsTree, inheritedEnabled: true)
         if alertItems.isEmpty {
-          alertItems.append(SemanticControl.AlertActionItem(title: "OK", role: "default", enabled: true))
+          let fallbackTitle = resolvedSemanticKind == "confirmationDialog" ? "Cancel" : "OK"
+          let fallbackRole = resolvedSemanticKind == "confirmationDialog" ? "cancel" : "default"
+          alertItems.append(
+            SemanticControl.AlertActionItem(title: fallbackTitle, role: fallbackRole, enabled: true)
+          )
           alertClosures.append({})
         }
+        let isConfirmationDialog = resolvedSemanticKind == "confirmationDialog"
+        let effectiveTitle = isConfirmationDialog && titleVisibility == .hidden ? "" : title
+        let visibilityName: String = switch titleVisibility {
+        case .hidden: "hidden"
+        case .visible: "visible"
+        case .automatic: "automatic"
+        }
         panelElement.props.semanticControl = SemanticControl(
-          kind: "alert",
-          title: title,
+          kind: resolvedSemanticKind,
+          items: alertItems.map(\.title),
+          title: effectiveTitle,
           subtitle: messageText,
+          styleName: isConfirmationDialog ? visibilityName : "",
           alertActions: alertItems
         )
         panelElement.semanticAlertActions = alertClosures
         panelElement.dismissPresentation = { isPresented.wrappedValue = false }
+        if resolvedSemanticKind != "alert" {
+          panelElement.semanticIntAction = { idx in
+            if idx >= 0, idx < alertClosures.count {
+              alertClosures[idx]()
+            }
+            isPresented.wrappedValue = false
+          }
+        }
       }
       children.append(panelElement)
     }
@@ -1050,7 +1076,8 @@ extension View {
       titleVisibility: titleVisibility,
       isPresented: isPresented,
       actions: actions(),
-      message: message()
+      message: message(),
+      semanticKind: "confirmationDialog"
     )
   }
 
@@ -1079,7 +1106,8 @@ extension View {
       titleVisibility: titleVisibility,
       isPresented: isPresented,
       actions: actions(),
-      message: message()
+      message: message(),
+      semanticKind: "confirmationDialog"
     )
   }
 
@@ -1112,7 +1140,8 @@ extension View {
         set: { isPresented.wrappedValue = $0 }
       ),
       actions: Group { if let data { actions(data) } },
-      message: Group { if let data { message(data) } }
+      message: Group { if let data { message(data) } },
+      semanticKind: "confirmationDialog"
     )
   }
 
@@ -1147,7 +1176,8 @@ extension View {
         set: { isPresented.wrappedValue = $0 }
       ),
       actions: Group { if let data { actions(data) } },
-      message: Group { if let data { message(data) } }
+      message: Group { if let data { message(data) } },
+      semanticKind: "confirmationDialog"
     )
   }
 

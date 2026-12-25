@@ -456,33 +456,83 @@ public struct DatePicker<Label: View>: View {
     .frame(width: 240)
   }
 
+  private var componentsSubtitle: String {
+    let hasDate = displayedComponents.contains(.date)
+    let hasTime = displayedComponents.contains(.hourAndMinute)
+    if hasDate && hasTime { return "dateAndTime" }
+    if hasTime { return "hourAndMinute" }
+    return "date"
+  }
+
+  private var styleNameString: String {
+    switch style.kind {
+    case .automatic: return "automatic"
+    case .compact: return "compact"
+    case .graphical: return "graphical"
+    case .field: return "field"
+    case .stepperField: return "stepperField"
+    }
+  }
+
+  private func resolvedLabelTitle() -> String {
+    if let text = label as? Text {
+      return text.localizedKey?.resolved(tableName: text.localizedTableName) ?? text.content
+    }
+    return withDetachedViewPath { _render(label, path: $0) }.firstNonEmptyText
+  }
+
   public var body: some View {
+    let semantic = SemanticControl(
+      kind: "datePicker",
+      doubleValue: selection.wrappedValue.timeIntervalSince1970,
+      minValue: minDate?.timeIntervalSince1970 ?? 0,
+      maxValue: maxDate?.timeIntervalSince1970 ?? 0,
+      title: resolvedLabelTitle(),
+      subtitle: componentsSubtitle,
+      styleName: styleNameString,
+      tint: EnvironmentValues.current.tint
+    )
+    let updateDate: (Double, Bool) -> Void = { newValue, _ in
+      selection.wrappedValue = clamp(Date(timeIntervalSince1970: newValue))
+    }
     if style.kind == .graphical {
       VStack(alignment: .leading, spacing: 6) {
-        label
-        calendarGrid()
+        if !EnvironmentValues.current.labelsHidden {
+          label
+        }
+        SemanticControlWrapper(
+          semantic: semantic,
+          content: calendarGrid(),
+          doubleAction: updateDate
+        )
       }
     } else {
       HStack(spacing: 8) {
-        label
-        Spacer()
-        Button {
-          isExpanded.toggle()
-        } label: {
-          HStack(spacing: 6) {
-            Image(systemName: "calendar")
-              .font(.system(size: 12))
-              .foregroundStyle(.secondary)
-            Text(verbatim: formattedSummary(selection.wrappedValue))
+        if !EnvironmentValues.current.labelsHidden {
+          label
+          Spacer()
+        }
+        SemanticControlWrapper(
+          semantic: semantic,
+          content: Button {
+            isExpanded.toggle()
+          } label: {
+            HStack(spacing: 6) {
+              Image(systemName: displayedComponents == .hourAndMinute ? "clock" : "calendar")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+              Text(verbatim: formattedSummary(selection.wrappedValue))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
           }
-          .padding(.horizontal, 10)
-          .padding(.vertical, 5)
-          .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
-        }
-        .buttonStyle(.plain)
-        .popover(isPresented: $isExpanded) {
-          calendarGrid()
-        }
+          .buttonStyle(.plain)
+          .popover(isPresented: $isExpanded) {
+            calendarGrid()
+          },
+          doubleAction: updateDate
+        )
       }
     }
   }

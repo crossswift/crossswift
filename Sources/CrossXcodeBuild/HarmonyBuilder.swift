@@ -145,6 +145,8 @@ public enum HarmonyBuilder {
       private var _harmonyAppBootstrapped = false
       @MainActor
       private var _harmonyIsDark = false
+      @MainActor
+      private var _harmonySafeAreaInsets: EdgeInsets = .zero
 
       @MainActor
       private func _harmonyInstallRootView(_ rootView: AnyView, forSurface surfaceId: Int) {
@@ -193,6 +195,7 @@ public enum HarmonyBuilder {
         )
         backend.usesExternalFrameDriver = true
         backend.environment.colorScheme = _harmonyIsDark ? .dark : .light
+        backend.environment.safeAreaInsets = _harmonySafeAreaInsets
         let session = HarmonySurfaceSession(
           backend: backend,
           viewportSize: Size(width: width, height: height)
@@ -269,6 +272,28 @@ public enum HarmonyBuilder {
           session.backend.environment.colorScheme = target
           session.renderer?.setNeedsRender()
           session.renderer?.renderIfNeeded()
+        }
+      }
+
+      @MainActor @_cdecl("swift_set_safe_area_insets")
+      public func swiftSetSafeAreaInsets(
+        _ top: Double,
+        _ leading: Double,
+        _ bottom: Double,
+        _ trailing: Double
+      ) {
+        let insets = EdgeInsets(
+          top: max(0, top),
+          leading: max(0, leading),
+          bottom: max(0, bottom),
+          trailing: max(0, trailing)
+        )
+        _harmonySafeAreaInsets = insets
+        for session in _harmonySessions.values {
+          if session.backend.setSafeAreaInsets(insets) {
+            session.renderer?.setNeedsRender()
+            session.renderer?.renderIfNeeded()
+          }
         }
       }
 
@@ -384,6 +409,8 @@ public enum HarmonyBuilder {
     private var _harmonyAppRenderer: Renderer?
     @MainActor
     private var _harmonyAppBackend: HarmonyBackend?
+    @MainActor
+    private var _harmonySafeAreaInsets: EdgeInsets = .zero
 
     @MainActor @_cdecl("swift_configure_resources")
     public func swiftConfigureResources(
@@ -424,6 +451,7 @@ public enum HarmonyBuilder {
       }
       let backend = HarmonyBackend(context: context, update: update, pixelsPerPoint: pixelsPerPoint)
       backend.usesExternalFrameDriver = true
+      backend.environment.safeAreaInsets = _harmonySafeAreaInsets
       let renderer = Renderer(
         backend: backend,
         root: rootView,
@@ -469,6 +497,27 @@ public enum HarmonyBuilder {
       backend.environment.colorScheme = target
       renderer.setNeedsRender()
       renderer.renderIfNeeded()
+    }
+
+    @MainActor @_cdecl("swift_set_safe_area_insets")
+    public func swiftSetSafeAreaInsets(
+      _ top: Double,
+      _ leading: Double,
+      _ bottom: Double,
+      _ trailing: Double
+    ) {
+      let insets = EdgeInsets(
+        top: max(0, top),
+        leading: max(0, leading),
+        bottom: max(0, bottom),
+        trailing: max(0, trailing)
+      )
+      _harmonySafeAreaInsets = insets
+      guard let backend = _harmonyAppBackend, let renderer = _harmonyAppRenderer else { return }
+      if backend.setSafeAreaInsets(insets) {
+        renderer.setNeedsRender()
+        renderer.renderIfNeeded()
+      }
     }
 
     @MainActor @_cdecl("swift_app_event")
@@ -1297,6 +1346,7 @@ public enum HarmonyBuilder {
       export const mountApp: (onTree: (json: string) => void, width: number, height: number, scale: number) => void;
       export const resizeApp: (width: number, height: number) => void;
       export const setColorScheme: (isDark: boolean) => void;
+      export const setSafeAreaInsets: (top: number, leading: number, bottom: number, trailing: number) => void;
       export const appEvent: (id: number, event: number, text: string) => void;
       export const imageBytes: (path: string) => ArrayBuffer | undefined;
       export const imageBytesAsync: (path: string) => Promise<ArrayBuffer | undefined>;
@@ -1843,11 +1893,79 @@ public enum HarmonyBuilder {
           });
       """
     } else {
-      entryAbilityFields = ""
-      entryAbilityConfigHook = ""
+      entryAbilityFields = """
+        private mainWindow: window.Window | undefined = undefined;
+
+        private syncAvoidArea(win: window.Window): void {
+          try {
+            const sys = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_SYSTEM);
+            const nav = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR);
+            const cutout = win.getWindowAvoidArea(window.AvoidAreaType.TYPE_CUTOUT);
+            const topPx = Math.max(sys.topRect.height, cutout.topRect.height);
+            const bottomPx = Math.max(sys.bottomRect.height, nav.bottomRect.height, cutout.bottomRect.height);
+            const leftPx = Math.max(sys.leftRect.width, cutout.leftRect.width);
+            const rightPx = Math.max(sys.rightRect.width, cutout.rightRect.width);
+            AppStorage.setOrCreate('crossSwiftSafeTopPx', topPx);
+            AppStorage.setOrCreate('crossSwiftSafeBottomPx', bottomPx);
+            AppStorage.setOrCreate('crossSwiftSafeLeftPx', leftPx);
+            AppStorage.setOrCreate('crossSwiftSafeRightPx', rightPx);
+          } catch (error) {
+            hilog.warn(0x0000, 'CrossSwiftUI', 'syncAvoidArea note: %{public}s', String(error));
+          }
+        }
+
+        private applySystemBarStyle(isDark: boolean): void {
+          if (!this.mainWindow) return;
+          const contentColor = isDark ? '#FFFFFFFF' : '#FF000000';
+          try {
+            this.mainWindow.setWindowSystemBarProperties({
+              statusBarColor: '#00000000',
+              navigationBarColor: '#00000000',
+              statusBarContentColor: contentColor,
+              navigationBarContentColor: contentColor,
+              isStatusBarLightIcon: isDark,
+              isNavigationBarLightIcon: isDark
+            }).catch(() => {});
+          } catch {}
+          try {
+            this.mainWindow.setWindowBackgroundColor(isDark ? '#FF09090B' : '#FFF1F3F5');
+          } catch {}
+        }
+
+      """
+      entryAbilityConfigHook = "\n          this.applySystemBarStyle(isDark);"
       entryAbilityForegroundHook = ""
       entryAbilityWindowStageBody = """
+          try {
+            const mainWin = stage.getMainWindowSync();
+            this.mainWindow = mainWin;
+            AppStorage.setOrCreate('crossSwiftMainWindow', mainWin);
+            mainWin.setWindowLayoutFullScreen(true).then(() => {
+              this.syncAvoidArea(mainWin);
+            }).catch(() => {});
+            this.syncAvoidArea(mainWin);
+            mainWin.on('avoidAreaChange', () => {
+              this.syncAvoidArea(mainWin);
+            });
+            const isDark = AppStorage.get<boolean>('crossSwiftIsDark') ?? false;
+            this.applySystemBarStyle(isDark);
+          } catch (error) {
+            hilog.warn(0x0000, 'CrossSwiftUI', 'Window full-screen pre-setup note: %{public}s', String(error));
+          }
           stage.loadContent('pages/Index').then(() => {
+            try {
+              const mainWin = this.mainWindow ?? stage.getMainWindowSync();
+              this.mainWindow = mainWin;
+              AppStorage.setOrCreate('crossSwiftMainWindow', mainWin);
+              mainWin.setWindowLayoutFullScreen(true).then(() => {
+                this.syncAvoidArea(mainWin);
+              }).catch(() => {});
+              this.syncAvoidArea(mainWin);
+              const isDark = AppStorage.get<boolean>('crossSwiftIsDark') ?? false;
+              this.applySystemBarStyle(isDark);
+            } catch (error) {
+              hilog.warn(0x0000, 'CrossSwiftUI', 'Window full-screen setup note: %{public}s', String(error));
+            }
           }).catch((error: Error) => {
             hilog.error(0x0000, 'CrossSwiftUI', 'Could not load Index page: %{public}s', error.message);
           });
@@ -1958,6 +2076,10 @@ public enum HarmonyBuilder {
     let initialUIStyle = (target.buildSettings["HARMONY_UI_STYLE"]
       ?? ProcessRunner.environmentValue("HARMONY_UI_STYLE")
       ?? defaultStyle).lowercased() == "harmony" ? "harmony" : "ios"
+    let rawStyleSwitcher = (target.buildSettings["HARMONY_STYLE_SWITCHER"]
+      ?? ProcessRunner.environmentValue("HARMONY_STYLE_SWITCHER")
+      ?? "YES").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    let showStyleSwitcher = !(rawStyleSwitcher == "no" || rawStyleSwitcher == "false" || rawStyleSwitcher == "0")
     // A native surface hosts an XComponent whose library registers the surface
     // with the app's engine. Empty keeps a plain, module-less surface.
     let nativeSurfaceLibrary = target.buildSettings["HARMONY_SURFACE_LIBRARY"]
@@ -1976,6 +2098,7 @@ public enum HarmonyBuilder {
       .replacingOccurrences(of: "{{NATIVE_LIB_NAME}}", with: nativeLibName)
       .replacingOccurrences(of: "{{NATIVE_SURFACE_LIB_NAME}}", with: nativeSurfaceLibrary)
       .replacingOccurrences(of: "{{INITIAL_UI_STYLE}}", with: initialUIStyle)
+      .replacingOccurrences(of: "{{SHOW_STYLE_SWITCHER}}", with: showStyleSwitcher ? "true" : "false")
       .replacingOccurrences(of: "{{IS_DESKTOP}}", with: isDesktopApp ? "true" : "false")
     try writeText(adapted, to: etsPagesDir.appendingPathComponent("Index.ets"))
 
@@ -2112,6 +2235,7 @@ public enum HarmonyBuilder {
     extern "C" void swift_resize_app(double width, double height);
     extern "C" void swift_resize_surface(std::int32_t surfaceId, double width, double height);
     extern "C" void swift_set_color_scheme(std::int32_t isDark);
+    extern "C" void swift_set_safe_area_insets(double top, double leading, double bottom, double trailing);
     extern "C" void swift_app_event(std::intptr_t id, std::int32_t event, const char* text);
     extern "C" std::int64_t crossswift_harmony_image_bytes(const char* path, std::uint8_t* out,
                                                            std::size_t capacity);
@@ -2958,6 +3082,26 @@ public enum HarmonyBuilder {
       return Undefined(env);
     }
 
+    static napi_value SetSafeAreaInsets(napi_env env, napi_callback_info info) {
+      napi_value args[4];
+      size_t count = 4;
+      double top = 0, leading = 0, bottom = 0, trailing = 0;
+      if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 4 ||
+          napi_get_value_double(env, args[0], &top) != napi_ok ||
+          napi_get_value_double(env, args[1], &leading) != napi_ok ||
+          napi_get_value_double(env, args[2], &bottom) != napi_ok ||
+          napi_get_value_double(env, args[3], &trailing) != napi_ok) {
+        napi_throw_type_error(env, nullptr, "Expected four numeric safe area insets");
+        return nullptr;
+      }
+      if (!std::isfinite(top)) top = 0;
+      if (!std::isfinite(leading)) leading = 0;
+      if (!std::isfinite(bottom)) bottom = 0;
+      if (!std::isfinite(trailing)) trailing = 0;
+      swift_set_safe_area_insets(top, leading, bottom, trailing);
+      return Undefined(env);
+    }
+
     static napi_value Init(napi_env env, napi_value exports) {
       if (!nativeapi::ohos::Initialize(env) || !nativeapi::swift_ohos::Initialize(env)) {
         napi_throw_error(env, nullptr, "Cannot initialize NativeAPI and Swift runtime on the ArkTS UI thread");
@@ -2975,6 +3119,7 @@ public enum HarmonyBuilder {
           {"mountApp", nullptr, MountApp, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"resizeApp", nullptr, ResizeApp, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"setColorScheme", nullptr, SetColorScheme, nullptr, nullptr, nullptr, napi_default, nullptr},
+          {"setSafeAreaInsets", nullptr, SetSafeAreaInsets, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"appEvent", nullptr, AppEvent, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"imageBytes", nullptr, ImageBytes, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"imageBytesAsync", nullptr, ImageBytesAsync, nullptr, nullptr, nullptr, napi_default, nullptr},
