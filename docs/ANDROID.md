@@ -35,8 +35,8 @@ Two build workflows are supported:
    stage `<ProductName>.apk`:
    ```bash
    swift run crossxcodebuild \
-     -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
-     -scheme MobileUIGallery \
+     -project Examples/Galleries/SwiftUI/SwiftUIGallery.xcodeproj \
+     -scheme SwiftUIGallery \
      -configuration Release \
      -destination generic/platform=Android \
      -derivedDataPath build clean build
@@ -51,7 +51,7 @@ Two build workflows are supported:
 Per [`specs/mobile-toolkits.md`](../specs/mobile-toolkits.md), CrossSwift separates mobile rendering into two orthogonal channels:
 
 - **`SwiftUI` channel (iOS 1:1 replication)**: `SwiftUIComposeHost` always renders faithful iOS 1:1 UI/UX on Android — translucent Liquid Glass bars, grouped inset lists, capsule switches/sliders/segmented controls/steppers, sheets, action sheets, and alerts — while preserving native Android OS plumbing (edge-to-edge safe areas, system bar luminance sync, IME editing/composition, accessibility, system back gesture, clipboard/URL intents, and vector icon rendering).
-- **`SwiftCompose` channel (native Android Material 3)**: Apps and cross-platform component libraries targeting native Android Material 3 controls, layout, typography, ripples, and motion should use the generated `SwiftCompose` module instead of heuristic morphing on a `SwiftUI` tree.
+- **`SwiftCompose` channel (native Android Material 3)**: Apps and cross-platform component libraries targeting native Android Material 3 controls, layout, typography, ripples, and motion should use the generated `SwiftCompose` module instead of heuristic morphing on a `SwiftUI` tree (see the [SwiftCompose gallery](../Examples/Galleries/SwiftCompose)).
 
 > **Deprecated settings**: `ANDROID_UI_STYLE` and `ANDROID_STYLE_SWITCHER` are deprecated and ignored (non-iOS / enabled values emit a build warning to stderr). The `SwiftUI` channel always renders iOS 1:1 without a runtime style switcher.
 

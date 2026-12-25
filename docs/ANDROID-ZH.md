@@ -22,8 +22,8 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI �
    `AndroidBuilder` 会自动为 `arm64-v8a`（及可选 `x86_64`）交叉编译应用 Target，裁剪原生 `.so` 符号，打包 `libc++_shared.so` 与编译后的 `.xcassets` / `.xcstrings` 资源，生成接入 `_crossSwiftAndroidCreate` 的 Jetpack Compose `MainActivity.kt`，并调用 Gradle 产出 `<ProductName>.apk`：
    ```bash
    swift run crossxcodebuild \
-     -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
-     -scheme MobileUIGallery \
+     -project Examples/Galleries/SwiftUI/SwiftUIGallery.xcodeproj \
+     -scheme SwiftUIGallery \
      -configuration Release \
      -destination generic/platform=Android \
      -derivedDataPath build clean build
@@ -36,7 +36,7 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI �
 遵循 [`specs/mobile-toolkits.md`](../specs/mobile-toolkits.md)，CrossSwift 在 Android 上采用正交双通道架构：
 
 - **`SwiftUI` 通道（iOS 1:1 复刻）**：`SwiftUIComposeHost` 始终在 Android 上忠实复刻 iOS 1:1 的视觉、几何与交互体验（包括半透明玻璃导航栏/标签栏、内嵌分组列表、胶囊开关/滑块/分段/步进器、底部卡片、操作表与弹窗），同时完整保留 Android 原生系统底座能力（边到边安全区、系统栏前景亮度同步、输入法 IME 组合输入与选区、无障碍语义、系统返回手势、剪贴板/外部 URL 跳转与矢量图标绘制）。
-- **`SwiftCompose` 通道（地道原生 Android Material 3）**：需要原生 Android Material 3 组件、原生布局、排版、涟漪反馈与动效的应用或跨平台组件库，请直接使用代码生成的 `SwiftCompose` 模块，而不再对 `SwiftUI` 视图树做启发式变形。
+- **`SwiftCompose` 通道（地道原生 Android Material 3）**：需要原生 Android Material 3 组件、原生布局、排版、涟漪反馈与动效的应用或跨平台组件库，请直接使用代码生成的 `SwiftCompose` 模块，而不再对 `SwiftUI` 视图树做启发式变形（示例参见 [SwiftCompose 示例工程](../Examples/Galleries/SwiftCompose)）。
 
 > **废弃配置说明**：`ANDROID_UI_STYLE` 与 `ANDROID_STYLE_SWITCHER` 已标记废弃并忽略（设置为非 `ios` 或启用值时会在构建期向 `stderr` 输出废弃警告）。`SwiftUI` 通道不再提供运行时风格切换按钮，固定按 iOS 1:1 渲染。
 

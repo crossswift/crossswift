@@ -46,7 +46,7 @@ to try hot reload. Press Ctrl+C to stop the server.
 ## Next steps
 
 - [Build your own Xcode project](docs/BUILDING.md#use-your-own-xcode-project) or [run the SwiftPM counter](docs/BUILDING.md#tests).
-- Browse the [desktop](Examples/DesktopUIGallery) and [mobile](Examples/MobileUIGallery) galleries, or see how [UIKitDemo](Examples/UIKitDemo) embeds SwiftUI in UIKit.
+- Browse the [desktop](Examples/DesktopUIGallery) and mobile galleries ([SwiftUI](Examples/Galleries/SwiftUI), [SwiftCompose](Examples/Galleries/SwiftCompose), and [SwiftArkUI](Examples/Galleries/SwiftArkUI)), or see how [UIKitDemo](Examples/UIKitDemo) embeds SwiftUI in UIKit.
 - Explore the [runtime and platform backends](docs/ARCHITECTURE.md), [Android integration](docs/ANDROID.md), and [CLI skill for coding agents](skills/README.md).
 
 CrossSwift is an independent project unaffiliated with Apple. [MIT license](LICENSE).
