@@ -95,6 +95,11 @@ jobs:
       - name: Test UI bridge and native frameworks
         run: swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|NativeGalleryTests'
 
+      - name: Check native list patch size and count
+        run: |
+          swiftc -O -parse-as-library Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
+          .build/native-bridge-bench
+
       - name: Test CrossXcodeBuildTests
         run: swift test --filter CrossXcodeBuildTests
 

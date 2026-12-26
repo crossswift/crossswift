@@ -160,6 +160,11 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
       encoding: .utf8
     )
     XCTAssertTrue(mainActivity.contains("package dev.example.demo.mobile.example"))
+    let manifest = try String(contentsOf: destDir.appendingPathComponent("app/src/main/AndroidManifest.xml"),
+                              encoding: .utf8)
+    XCTAssertTrue(manifest.contains(#"android:launchMode="singleTop""#))
+    XCTAssertTrue(mainActivity.contains("store.active = false"))
+    XCTAssertTrue(mainActivity.contains("store.dispose()"))
     XCTAssertTrue(mainActivity.contains("ComposeRoot("))
     XCTAssertTrue(mainActivity.contains("System.loadLibrary(\"SampleLibraryExample\")"))
     XCTAssertTrue(mainActivity.contains("onThemeModeChange ="))

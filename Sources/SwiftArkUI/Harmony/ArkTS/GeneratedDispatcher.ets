@@ -1206,6 +1206,23 @@ function localCalendarDay(epochSeconds: number): Date {
   return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
 }
 
+// The Android dispatcher uses the same UTF-16 boundary rules.
+function remapOffset(before: string, after: string, offset: number): number {
+  const pos: number = Math.min(before.length, Math.max(0, offset));
+  const limit: number = Math.min(before.length, after.length);
+  let prefix: number = 0;
+  while (prefix < limit && before.charCodeAt(prefix) === after.charCodeAt(prefix)) prefix++;
+  let suffix: number = 0;
+  while (suffix < limit - prefix &&
+    before.charCodeAt(before.length - 1 - suffix) === after.charCodeAt(after.length - 1 - suffix)) suffix++;
+  const mapped: number = pos >= before.length - suffix ? after.length - (before.length - pos) :
+    (pos <= prefix ? pos : Math.min(pos, after.length - suffix));
+  if (mapped > 0 && mapped < after.length &&
+    after.charCodeAt(mapped) >= 0xDC00 && after.charCodeAt(mapped) <= 0xDFFF &&
+    after.charCodeAt(mapped - 1) >= 0xD800 && after.charCodeAt(mapped - 1) <= 0xDBFF) return mapped + 1;
+  return mapped;
+}
+
 export class ArkUIWireStore {
   root: WireNode | null = null;
   sessionEpoch: number = 0;
@@ -1214,6 +1231,8 @@ export class ArkUIWireStore {
   revision: number = 0;
   private controlledStates: Map<string, ControlledEntry> = new Map<string, ControlledEntry>();
   private suppressingOnChange: boolean = false;
+  private nodes: Map<number, WireNode> = new Map<number, WireNode>();
+  active: boolean = true;
 
   private controlledKey(epoch: number, nodeId: number, propId: number): string {
     return epoch.toString() + ':' + nodeId.toString() + ':' + propId.toString();
@@ -1221,6 +1240,8 @@ export class ArkUIWireStore {
 
   resetForMount(): void {
     this.root = null;
+    this.nodes.clear();
+    this.active = true;
     this.sessionEpoch = 0;
     this.terminated = false;
     this.terminationError = '';
@@ -1289,7 +1310,8 @@ export class ArkUIWireStore {
       }
       this.sessionEpoch = batch.sessionEpoch;
       this.root = batch.root;
-      this.applyControlledAcks(batch.root, batch.ackEdits);
+      this.rebuildIndex(batch.root);
+      this.applyControlledAcks(batch.ackEdits);
       this.revision += 1;
       return true;
     }
@@ -1303,7 +1325,8 @@ export class ArkUIWireStore {
       }
       const updated: WireNode = patchMap.size === 0 ? this.root : this.applyPatches(this.root, patchMap);
       this.root = updated;
-      this.applyControlledAcks(updated, batch.ackEdits);
+      if (patchMap.size > 0) this.rebuildIndex(updated);
+      this.applyControlledAcks(batch.ackEdits);
       this.revision += 1;
       return true;
     }
@@ -1312,10 +1335,41 @@ export class ArkUIWireStore {
   }
 
   findNode(nodeId: number): WireNode | null {
-    if (this.root === null) {
-      return null;
+    const node: WireNode | undefined = this.nodes.get(nodeId);
+    return node === undefined ? null : node;
+  }
+
+  dispatchBack(send: (json: string) => void): boolean {
+    if (!this.active || this.terminated || this.root === null) return false;
+    const target: WireNode | null = this.backTarget(this.root);
+    if (target === null || target.kindId !== KIND_NAVIGATION) return false;
+    this.dispatchAction(target.nodeId, PROP_ON_BACK, getHandlerProp(target, PROP_ON_BACK), send);
+    return true;
+  }
+
+  private backTarget(node: WireNode): WireNode | null {
+    // Leave overlays to the platform. Never pop a page under a visible sheet.
+    if (node.kindId === KIND_SHEET || node.kindId === KIND_ALERT_DIALOG || node.kindId === KIND_ACTION_SHEET) {
+      if (getBoolProp(node, PROP_IS_PRESENTED, false)) return node;
+    } else if (node.kindId === KIND_TABS) {
+      const index: number = this.effectiveInt(node, PROP_INDEX, 0);
+      return index >= 0 && index < node.children.length ? this.backTarget(node.children[index]) : null;
+    } else {
+      for (let i: number = node.slots.length - 1; i >= 0; i--) {
+        const children: WireNode[] = node.slots[i].children;
+        for (let j: number = children.length - 1; j >= 0; j--) {
+          const hit: WireNode | null = this.backTarget(children[j]);
+          if (hit !== null) return hit;
+        }
+      }
     }
-    return this.findNodeIn(this.root, nodeId);
+    for (let i: number = node.children.length - 1; i >= 0; i--) {
+      const hit: WireNode | null = this.backTarget(node.children[i]);
+      if (hit !== null) return hit;
+    }
+    if (node.kindId === KIND_NAVIGATION && getBoolProp(node, PROP_SHOW_BACK, false) &&
+      getHandlerProp(node, PROP_ON_BACK) !== 0) return node;
+    return null;
   }
 
   effectiveBool(node: WireNode, propId: number, defaultValue: boolean): boolean {
@@ -1361,7 +1415,7 @@ export class ArkUIWireStore {
     newValue: boolean,
     onEventJson: (json: string) => void
   ): void {
-    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
+    if (!this.active || this.terminated || this.suppressingOnChange || handlerToken === 0) {
       return;
     }
     const current: boolean = this.effectiveBool(node, propId, false);
@@ -1395,7 +1449,7 @@ export class ArkUIWireStore {
     newValue: number,
     onEventJson: (json: string) => void
   ): void {
-    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
+    if (!this.active || this.terminated || this.suppressingOnChange || handlerToken === 0) {
       return;
     }
     const current: number = this.effectiveInt(node, propId, 0);
@@ -1429,7 +1483,7 @@ export class ArkUIWireStore {
     newValue: number,
     onEventJson: (json: string) => void
   ): void {
-    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
+    if (!this.active || this.terminated || this.suppressingOnChange || handlerToken === 0) {
       return;
     }
     const current: number = this.effectiveDouble(node, propId, 0);
@@ -1464,7 +1518,7 @@ export class ArkUIWireStore {
     isComposing: boolean,
     onEventJson: (json: string) => void
   ): void {
-    if (this.terminated || this.suppressingOnChange || handlerToken === 0) {
+    if (!this.active || this.terminated || this.suppressingOnChange || handlerToken === 0) {
       return;
     }
     const key: string = this.controlledKey(this.sessionEpoch, node.nodeId, propId);
@@ -1506,7 +1560,7 @@ export class ArkUIWireStore {
     value: WireValue | null,
     onEventJson: (json: string) => void
   ): void {
-    if (this.terminated || handlerToken === 0) {
+    if (!this.active || this.terminated || handlerToken === 0) {
       return;
     }
     const ev: WireHostEvent = new WireHostEvent();
@@ -1524,11 +1578,12 @@ export class ArkUIWireStore {
     this.terminated = true;
     this.terminationError = message;
     this.root = null;
+    this.nodes.clear();
     this.controlledStates.clear();
     this.revision += 1;
   }
 
-  private applyControlledAcks(treeRoot: WireNode, ackEdits: WireControlledAck[]): void {
+  private applyControlledAcks(ackEdits: WireControlledAck[]): void {
     const ackMap: Map<string, WireControlledAck> = new Map<string, WireControlledAck>();
     for (let i: number = 0; i < ackEdits.length; i++) {
       const ack: WireControlledAck = ackEdits[i];
@@ -1549,7 +1604,7 @@ export class ArkUIWireStore {
         keysToDelete.push(key);
         return;
       }
-      const node: WireNode | null = this.findNodeIn(treeRoot, nodeId);
+      const node: WireNode | null = this.findNode(nodeId);
       if (node === null) {
         keysToDelete.push(key);
         return;
@@ -1628,26 +1683,18 @@ export class ArkUIWireStore {
     return result;
   }
 
-  private findNodeIn(node: WireNode, nodeId: number): WireNode | null {
-    if (node.nodeId === nodeId) {
-      return node;
-    }
+  private rebuildIndex(root: WireNode): void {
+    this.nodes.clear();
+    this.indexNode(root);
+  }
+
+  private indexNode(node: WireNode): void {
+    this.nodes.set(node.nodeId, node);
     for (let i: number = 0; i < node.slots.length; i++) {
-      const s: WireSlot = node.slots[i];
-      for (let j: number = 0; j < s.children.length; j++) {
-        const found: WireNode | null = this.findNodeIn(s.children[j], nodeId);
-        if (found !== null) {
-          return found;
-        }
-      }
+      const children: WireNode[] = node.slots[i].children;
+      for (let j: number = 0; j < children.length; j++) this.indexNode(children[j]);
     }
-    for (let i: number = 0; i < node.children.length; i++) {
-      const found: WireNode | null = this.findNodeIn(node.children[i], nodeId);
-      if (found !== null) {
-        return found;
-      }
-    }
-    return null;
+    for (let i: number = 0; i < node.children.length; i++) this.indexNode(node.children[i]);
   }
 }
 
@@ -3320,6 +3367,51 @@ struct ArkWireNodeHost {
   @State private sliderMin: number = 0;
   @State private sliderMax: number = 100;
   @State private sliderStep: number = 1;
+  private inputController?: TextInputController;
+  private searchController?: SearchController;
+  private draft: string = '';
+  private selectionStart: number = 0;
+  private selectionEnd: number = 0;
+  private focused: boolean = false;
+  private editGeneration: number = 0;
+
+  private setSelectionRange(start: number, end: number): void {
+    this.selectionStart = start;
+    this.selectionEnd = end;
+  }
+
+  private trackDraft(value: string): void {
+    this.editGeneration++;
+    this.setSelectionRange(remapOffset(this.draft, value, this.selectionStart),
+      remapOffset(this.draft, value, this.selectionEnd));
+    this.draft = value;
+  }
+
+  private syncEditor(value: string): void {
+    this.effectiveStringVal = value;
+    if (this.draft === value) return;
+    this.trackDraft(value);
+    if (!this.focused) return;
+    // The store defers formatter overrides until the preview is committed.
+    // Apply the selection after ArkUI has accepted the new text.
+    const generation: number = this.editGeneration;
+    const start: number = this.selectionStart;
+    const end: number = this.selectionEnd;
+    setTimeout(() => {
+      if (!this.focused || !this.store.active || generation !== this.editGeneration) return;
+      if (this.nodeKind === KIND_SEARCH) {
+        this.searchController?.setTextSelection(start, end);
+      } else {
+        this.inputController?.setTextSelection(start, end);
+      }
+    }, 0);
+  }
+
+  aboutToDisappear(): void {
+    this.focused = false;
+    this.editGeneration++;
+  }
+
   @State private inputPlaceholder: string = '';
   @State private inputErrorText: string = '';
   @State private inputSupportingText: string = '';
@@ -3395,7 +3487,12 @@ struct ArkWireNodeHost {
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
         break;
       case KIND_TEXT_INPUT:
-        this.effectiveStringVal = this.store.effectiveString(found, PROP_TEXT, '');
+        if (this.inputController === undefined) {
+          if (canIUse('SystemCapability.ArkUI.ArkUI.Full')) {
+            this.inputController = new TextInputController();
+          }
+        }
+        this.syncEditor(this.store.effectiveString(found, PROP_TEXT, ''));
         this.inputPlaceholder = getStringProp(found, PROP_PLACEHOLDER, '');
         this.inputErrorText = getStringProp(found, PROP_ERROR_TEXT, '');
         this.inputSupportingText = getStringProp(found, PROP_SUPPORTING_TEXT, '');
@@ -3404,7 +3501,8 @@ struct ArkWireNodeHost {
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
         break;
       case KIND_SEARCH:
-        this.effectiveStringVal = this.store.effectiveString(found, PROP_VALUE, '');
+        if (this.searchController === undefined) this.searchController = new SearchController();
+        this.syncEditor(this.store.effectiveString(found, PROP_VALUE, ''));
         this.inputPlaceholder = getStringProp(found, PROP_PLACEHOLDER, '');
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
         break;
@@ -3848,6 +3946,7 @@ struct ArkWireNodeHost {
       } else if (this.nodeKind === KIND_TEXT_INPUT) {
         Column({ space: 4 }) {
           TextInput({
+            controller: this.inputController,
             text: this.effectiveStringVal,
             placeholder: this.inputPlaceholder
           })
@@ -3859,9 +3958,13 @@ struct ArkWireNodeHost {
             .borderWidth(this.inputErrorText.length > 0 ? 1.5 : 0)
             .borderColor(this.inputErrorText.length > 0 ? this.activeTheme.alert : '#00000000')
             .enabled(this.controlEnabled)
+            .onFocus(() => { this.focused = true; })
+            .onBlur(() => { this.focused = false; this.editGeneration++; })
+            .onTextSelectionChange((start: number, end: number) => { this.setSelectionRange(start, end); })
             .onChange((value: string, previewText?: PreviewText) => {
               if (this.node !== null) {
                 const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+                this.trackDraft(value);
                 this.store.dispatchControlledString(
                   this.node as WireNode,
                   PROP_TEXT,
@@ -3905,13 +4008,18 @@ struct ArkWireNodeHost {
         .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_SEARCH) {
         Search({
+          controller: this.searchController,
           value: this.effectiveStringVal,
           placeholder: this.inputPlaceholder
         })
           .enabled(this.controlEnabled)
+          .onFocus(() => { this.focused = true; })
+          .onBlur(() => { this.focused = false; this.editGeneration++; })
+          .onTextSelectionChange((start: number, end: number) => { this.setSelectionRange(start, end); })
           .onChange((value: string, previewText?: PreviewText) => {
             if (this.node !== null) {
               const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+              this.trackDraft(value);
               this.store.dispatchControlledString(
                 this.node as WireNode,
                 PROP_VALUE,

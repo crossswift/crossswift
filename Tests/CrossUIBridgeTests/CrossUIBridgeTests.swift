@@ -212,6 +212,33 @@ final class CrossUIBridgeTests: XCTestCase {
     XCTAssertEqual(host.root, session.currentRoot)
   }
 
+  func testLargeListDiffAcrossStructuralChanges() throws {
+    var rows = (1...2000).map { NativeNode(nodeId: UInt64($0), kindId: 2) }
+    let session = BridgeSession(schema: testSchema) { _ in
+      NativeNode(nodeId: 0, kindId: 1, children: rows)
+    }
+    let host = NativeHeadlessHost(hostSchema: testSchema)
+    let full = session.render()
+    try host.applyBatch(full)
+    rows[999] = NativeNode(nodeId: 1000, kindId: 2, props: [NativeProp(propId: 1, value: .string("你好"))])
+    let delta = session.render()
+    XCTAssertEqual(delta.patches.map(\.nodeId), [1000])
+    XCTAssertLessThan(session.encodeBatchJSON(delta).utf8.count * 100, session.encodeBatchJSON(full).utf8.count)
+    try host.applyBatch(delta)
+    XCTAssertEqual(session.render().mode, "noop")
+    rows.swapAt(4, 999)
+    let moved = session.render()
+    XCTAssertEqual(moved.mode, "delta")
+    XCTAssertEqual(moved.patches.map(\.nodeId), [0])
+    try host.applyBatch(moved)
+    XCTAssertEqual(host.root, session.currentRoot)
+    rows.removeLast(1500)
+    let trimmed = session.render()
+    XCTAssertEqual(trimmed.mode, "full")
+    try host.applyBatch(trimmed)
+    XCTAssertEqual(host.root, session.currentRoot)
+  }
+
   // MARK: - Re-entrant Pass Limit (Max 8)
 
   func testReentrantPassCapAt8() {

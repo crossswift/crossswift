@@ -155,83 +155,35 @@ public final class BridgeSession {
     activeHandlersBySlot = finalBuilder.handlersBySlot
     activeHandlersByToken = finalBuilder.handlersByToken
 
-    let newIndex = Self.indexNodes(builtRoot)
-    let ackEdits = collectControlledAcks(newNodesById: newIndex)
-
+    let newIndex = controlledStates.isEmpty ? nil : Self.indexNodes(builtRoot)
+    let acks = newIndex.map { collectControlledAcks(newNodesById: $0) } ?? []
     let previous = currentRoot
     currentRoot = builtRoot
 
-    guard !forceFull, let oldRoot = previous else {
-      return NativeCommitBatch(
-        schema: schema,
-        sessionEpoch: sessionEpoch,
-        mode: NativeCommitMode.full.rawValue,
-        root: builtRoot,
-        patches: [],
-        ackEdits: ackEdits
-      )
+    func full() -> NativeCommitBatch {
+      NativeCommitBatch(schema: schema, sessionEpoch: sessionEpoch,
+        mode: NativeCommitMode.full.rawValue, root: builtRoot, patches: [], ackEdits: acks)
     }
+    guard !forceFull, let old = previous, old.nodeId == builtRoot.nodeId,
+      old.kindId == builtRoot.kindId else { return full() }
 
-    if oldRoot == builtRoot {
-      if ackEdits.isEmpty {
-        return NativeCommitBatch(
-          schema: schema,
-          sessionEpoch: sessionEpoch,
-          mode: NativeCommitMode.noop.rawValue,
-          root: nil,
-          patches: [],
-          ackEdits: []
-        )
-      }
-      return NativeCommitBatch(
-        schema: schema,
-        sessionEpoch: sessionEpoch,
-        mode: NativeCommitMode.delta.rawValue,
-        root: nil,
-        patches: [],
-        ackEdits: ackEdits
-      )
+    var diff = Diff()
+    Self.collectPatches(old: old, new: builtRoot, into: &diff)
+    // Unchanged branches and leaf edits need no ID maps. A subtree replacement
+    // can hide moves, insertions and deletions, so count those by identity.
+    if diff.replacedSubtree {
+      let before = Self.indexNodes(old)
+      let after = newIndex ?? Self.indexNodes(builtRoot)
+      diff.visited = max(before.count, after.count)
+      diff.changed = Self.countChangedNodes(oldIndex: before, newIndex: after)
     }
-
-    if oldRoot.nodeId != builtRoot.nodeId || oldRoot.kindId != builtRoot.kindId {
-      return NativeCommitBatch(
-        schema: schema,
-        sessionEpoch: sessionEpoch,
-        mode: NativeCommitMode.full.rawValue,
-        root: builtRoot,
-        patches: [],
-        ackEdits: ackEdits
-      )
+    if diff.visited >= Self.fullFallbackMinNodeCount,
+      Double(diff.changed) / Double(diff.visited) >= Self.fullFallbackChangeRatio {
+      return full()
     }
-
-    let oldIndex = Self.indexNodes(oldRoot)
-    let totalNodes = max(oldIndex.count, newIndex.count)
-    if totalNodes >= Self.fullFallbackMinNodeCount {
-      let changedCount = Self.countChangedNodes(oldIndex: oldIndex, newIndex: newIndex)
-      let ratio = Double(changedCount) / Double(totalNodes)
-      if ratio >= Self.fullFallbackChangeRatio {
-        return NativeCommitBatch(
-          schema: schema,
-          sessionEpoch: sessionEpoch,
-          mode: NativeCommitMode.full.rawValue,
-          root: builtRoot,
-          patches: [],
-          ackEdits: ackEdits
-        )
-      }
-    }
-
-    var patches: [NativeNodePatch] = []
-    Self.collectPatches(old: oldRoot, new: builtRoot, into: &patches)
-
-    return NativeCommitBatch(
-      schema: schema,
-      sessionEpoch: sessionEpoch,
-      mode: NativeCommitMode.delta.rawValue,
-      root: nil,
-      patches: patches,
-      ackEdits: ackEdits
-    )
+    let mode: NativeCommitMode = diff.patches.isEmpty && acks.isEmpty ? .noop : .delta
+    return NativeCommitBatch(schema: schema, sessionEpoch: sessionEpoch,
+      mode: mode.rawValue, root: nil, patches: diff.patches, ackEdits: acks)
   }
 
   /// Encodes a commit batch to deterministic flat-tagged wire JSON.
@@ -465,15 +417,27 @@ public final class BridgeSession {
     return true
   }
 
+  private struct Diff {
+    var patches: [NativeNodePatch] = []
+    var visited = 0
+    var changed = 0
+    var replacedSubtree = false
+  }
+
   private static func collectPatches(
     old: NativeNode,
     new: NativeNode,
-    into patches: inout [NativeNodePatch]
+    into diff: inout Diff
   ) {
+    diff.visited += 1
     if !shallowEquals(old, new) {
       // Node's own props, modifiers, slot layout, or direct child identity changed:
       // emit a single patch for this node carrying its updated slots/children.
-      patches.append(NativeNodePatch(node: new))
+      if !old.children.isEmpty || !old.slots.isEmpty || !new.children.isEmpty || !new.slots.isEmpty {
+        diff.replacedSubtree = true
+      }
+      diff.changed += 1
+      diff.patches.append(NativeNodePatch(node: new))
       return
     }
     // Shallow properties and child identities match; recurse into slots & children.
@@ -481,11 +445,11 @@ public final class BridgeSession {
       let oldChildren = old.slots[sIdx].children
       let newChildren = new.slots[sIdx].children
       for cIdx in oldChildren.indices {
-        collectPatches(old: oldChildren[cIdx], new: newChildren[cIdx], into: &patches)
+        collectPatches(old: oldChildren[cIdx], new: newChildren[cIdx], into: &diff)
       }
     }
     for cIdx in old.children.indices {
-      collectPatches(old: old.children[cIdx], new: new.children[cIdx], into: &patches)
+      collectPatches(old: old.children[cIdx], new: new.children[cIdx], into: &diff)
     }
   }
 }

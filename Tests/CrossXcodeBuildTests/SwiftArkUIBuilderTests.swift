@@ -85,6 +85,10 @@ final class SwiftArkUIBuilderTests: MobileBuildTestCase {
     XCTAssertTrue(indexEts.contains("import nativeArkUI from 'libswiftarkui.so';"))
     XCTAssertTrue(indexEts.contains("syncThemeChrome()"))
     XCTAssertTrue(indexEts.contains("setWindowSystemBarProperties"))
+    XCTAssertTrue(indexEts.contains("onBackPress()"))
+    XCTAssertTrue(indexEts.contains("onPageShow()"))
+    XCTAssertTrue(indexEts.contains("onPageHide()"))
+    XCTAssertTrue(indexEts.contains("generation === this.generation"))
     XCTAssertTrue(indexEts.contains("ArkUIRoot({"))
   }
 }

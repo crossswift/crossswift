@@ -630,6 +630,7 @@ public enum SwiftComposeBuilder {
               android:theme="@style/AppTheme">
               <activity
                   android:name=".MainActivity"
+                  android:launchMode="singleTop"
                   android:exported="true"
                   android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|uiMode|keyboard|keyboardHidden|density"
                   android:windowSoftInputMode="adjustResize">
@@ -832,7 +833,18 @@ public enum SwiftComposeBuilder {
             }
         }
 
+        override fun onStart() {
+            super.onStart()
+            store.active = true
+        }
+
+        override fun onStop() {
+            store.active = false
+            super.onStop()
+        }
+
         override fun onDestroy() {
+            store.dispose()
             if (nativeHandle != 0L) {
                 ComposeBridge.nativeDestroy(nativeHandle)
                 nativeHandle = 0L

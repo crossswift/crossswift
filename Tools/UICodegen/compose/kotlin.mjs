@@ -23,6 +23,9 @@ export function emitComposeKotlin(schema) {
 package dev.crossswiftui.compose
 
 import android.app.Activity
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.ui.platform.LocalFocusManager
 import android.content.Context
 import android.content.ContextWrapper
 import androidx.compose.animation.animateContentSize
@@ -320,6 +323,26 @@ private data class ControlledKey(
     val propId: Int,
 )
 
+// Offsets are UTF-16. Preserve the unchanged ends around a formatter edit,
+// including a caret just after an inserted separator.
+internal fun remapOffset(before: String, after: String, offset: Int): Int {
+    val pos = offset.coerceIn(0, before.length)
+    val limit = minOf(before.length, after.length)
+    var prefix = 0
+    while (prefix < limit && before[prefix] == after[prefix]) prefix++
+    var suffix = 0
+    while (suffix < limit - prefix &&
+        before[before.lastIndex - suffix] == after[after.lastIndex - suffix]
+    ) suffix++
+    val mapped = when {
+        pos >= before.length - suffix -> after.length - (before.length - pos)
+        pos <= prefix -> pos
+        else -> minOf(pos, after.length - suffix)
+    }
+    return if (mapped in 1 until after.length && after[mapped].isLowSurrogate() &&
+        after[mapped - 1].isHighSurrogate()) mapped + 1 else mapped
+}
+
 private class ControlledState(localValue: WireValue) {
     var localValue by mutableStateOf(localValue)
     var localEditSeq = 0L
@@ -494,6 +517,14 @@ class ComposeWireStore {
 
     private val controlledStates = androidx.compose.runtime.mutableStateMapOf<ControlledKey, ControlledState>()
     private var suppressingOnChange: Boolean = false
+    var active = true
+
+    fun dispose() {
+        active = false
+        terminated = true
+        root = null
+        controlledStates.clear()
+    }
 
     fun validateHandshake(swiftSchemaJson: String): Boolean {
         if (terminated) return false
@@ -613,7 +644,7 @@ class ComposeWireStore {
         newValue: Boolean,
         onEventJson: (String) -> Unit,
     ) {
-        if (terminated || suppressingOnChange) return
+        if (!active || terminated || suppressingOnChange) return
         val key = ControlledKey(sessionEpoch, nodeId, propId)
         val state = controlledStates.getOrPut(key) {
             ControlledState(localValue = WireValue.boolVal(newValue))
@@ -644,7 +675,7 @@ class ComposeWireStore {
         newValue: Double,
         onEventJson: (String) -> Unit,
     ) {
-        if (terminated || suppressingOnChange) return
+        if (!active || terminated || suppressingOnChange) return
         val key = ControlledKey(sessionEpoch, nodeId, propId)
         val state = controlledStates.getOrPut(key) {
             ControlledState(localValue = WireValue.doubleVal(newValue))
@@ -676,7 +707,7 @@ class ComposeWireStore {
         isComposing: Boolean,
         onEventJson: (String) -> Unit,
     ) {
-        if (terminated || suppressingOnChange) return
+        if (!active || terminated || suppressingOnChange) return
         val key = ControlledKey(sessionEpoch, nodeId, propId)
         val state = controlledStates.getOrPut(key) {
             ControlledState(localValue = WireValue.stringVal(newValue))
@@ -712,7 +743,7 @@ class ComposeWireStore {
         value: WireValue? = null,
         onEventJson: (String) -> Unit,
     ) {
-        if (terminated || handlerToken == 0L) return
+        if (!active || terminated || handlerToken == 0L) return
         onEventJson(
             encodeEventJson(
                 nodeId = nodeId,
@@ -757,6 +788,11 @@ class ComposeWireStore {
     }
 
     private fun applyControlledAcks(treeRoot: WireNode, ackEdits: List<WireControlledAck>) {
+        if (controlledStates.isEmpty()) return
+        // Resolve all active editors in one walk, even after scrolling a long form.
+        val targets = controlledStates.keys.mapTo(HashSet()) { it.nodeId }
+        val nodes = HashMap<Long, WireNode>(targets.size)
+        collectControls(treeRoot, targets, nodes)
         val ackMap = HashMap<ControlledKey, WireControlledAck>(ackEdits.size)
         for (ack in ackEdits) {
             ackMap[ControlledKey(ack.sessionEpoch, ack.nodeId, ack.propId)] = ack
@@ -770,7 +806,7 @@ class ComposeWireStore {
                     iterator.remove()
                     continue
                 }
-                val node = findNode(treeRoot, key.nodeId) ?: run {
+                val node = nodes[key.nodeId] ?: run {
                     iterator.remove()
                     continue
                 }
@@ -833,19 +869,18 @@ class ComposeWireStore {
         return result ?: items
     }
 
-    private fun findNode(node: WireNode, nodeId: Long): WireNode? {
-        if (node.nodeId == nodeId) return node
+    private fun collectControls(node: WireNode, targets: Set<Long>, nodes: MutableMap<Long, WireNode>) {
+        if (node.nodeId in targets) nodes[node.nodeId] = node
         for (slot in node.slots) {
             for (child in slot.children) {
-                val found = findNode(child, nodeId)
-                if (found != null) return found
+                if (nodes.size == targets.size) return
+                collectControls(child, targets, nodes)
             }
         }
         for (child in node.children) {
-            val found = findNode(child, nodeId)
-            if (found != null) return found
+            if (nodes.size == targets.size) return
+            collectControls(child, targets, nodes)
         }
-        return null
     }
 }
 
@@ -1192,7 +1227,7 @@ private fun RenderComposeNode(
             }
             CompositionLocalProvider(LocalTopAppBarScrollBehavior provides scrollBehavior) {
                 Scaffold(
-                    modifier = scaffoldModifier,
+                    modifier = scaffoldModifier.imePadding(),
                     topBar = {
                         for (child in topBarNodes) {
                             RenderComposeNode(child, store, onEventJson, onThemeModeChange)
@@ -1220,6 +1255,9 @@ private fun RenderComposeNode(
             val style = node.enumProp(ComposePropID.STYLE) ?: 0
             val showBack = node.boolProp(ComposePropID.SHOW_BACK, false)
             val backToken = node.handlerProp(ComposePropID.ON_BACK) ?: 0L
+            BackHandler(enabled = showBack && backToken != 0L) {
+                store.dispatchAction(node.nodeId, ComposePropID.ON_BACK, backToken, onEventJson = onEventJson)
+            }
             val titleNodes = node.slotChildren(ComposeSlotID.TITLE)
             val actionNodes = node.slotChildren(ComposeSlotID.ACTIONS)
             val inheritedScrollBehavior = LocalTopAppBarScrollBehavior.current
@@ -1511,14 +1549,17 @@ private fun RenderComposeNode(
                 (textFieldValue.text != effectiveText && textFieldValue.composition == null)
             ) {
                 appliedRev = overrideRev
-                val clampedStart = textFieldValue.selection.start.coerceIn(0, effectiveText.length)
-                val clampedEnd = textFieldValue.selection.end.coerceIn(0, effectiveText.length)
+                val prior = textFieldValue
                 textFieldValue = TextFieldValue(
                     text = effectiveText,
-                    selection = TextRange(clampedStart, clampedEnd),
+                    selection = TextRange(
+                        remapOffset(prior.text, effectiveText, prior.selection.start),
+                        remapOffset(prior.text, effectiveText, prior.selection.end),
+                    ),
                 )
             }
 
+            val focus = LocalFocusManager.current
             val triggerSubmit: () -> Unit = {
                 if (submitToken != 0L) {
                     store.dispatchAction(
@@ -1534,7 +1575,13 @@ private fun RenderComposeNode(
             OutlinedTextField(
                 value = textFieldValue,
                 onValueChange = { nextValue ->
+                    val prior = textFieldValue
                     textFieldValue = nextValue
+                    // Selection-only motion stays local. The final IME commit may
+                    // carry the same text as its last preview and still needs an ack.
+                    if (prior.text == nextValue.text &&
+                        (prior.composition == null) == (nextValue.composition == null)
+                    ) return@OutlinedTextField
                     store.dispatchControlledString(
                         nodeId = node.nodeId,
                         propId = ComposePropID.VALUE,
@@ -1557,10 +1604,10 @@ private fun RenderComposeNode(
                 },
                 keyboardOptions = KeyboardOptions(imeAction = mapImeAction(imeActionCode)),
                 keyboardActions = KeyboardActions(
-                    onDone = { triggerSubmit() },
-                    onNext = { triggerSubmit() },
-                    onSearch = { triggerSubmit() },
-                    onSend = { triggerSubmit() },
+                    onDone = { focus.clearFocus(); triggerSubmit() },
+                    onNext = { defaultKeyboardAction(ImeAction.Next); triggerSubmit() },
+                    onSearch = { focus.clearFocus(); triggerSubmit() },
+                    onSend = { focus.clearFocus(); triggerSubmit() },
                 ),
                 singleLine = singleLine,
             )

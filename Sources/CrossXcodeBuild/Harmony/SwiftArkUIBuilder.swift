@@ -771,9 +771,24 @@ public enum SwiftArkUIBuilder {
       private lastBarKey: string = '';
 
       private mounted: boolean = false;
+      private generation: number = 0;
+
+      onPageHide(): void {
+        this.store.active = false;
+      }
+
+      onPageShow(): void {
+        this.store.active = true;
+      }
+
+      onBackPress(): boolean {
+        return this.mounted && this.store.dispatchBack((json: string) => this.handleEvent(json));
+      }
 
       aboutToAppear(): void {
         if (this.mounted) return;
+        this.generation += 1;
+        const generation: number = this.generation;
         this.store.resetForMount();
         this.mountError = '';
         this.lastBarKey = '';
@@ -788,7 +803,7 @@ public enum SwiftArkUIBuilder {
 
         this.mounted = true;
         const err: string = nativeArkUI.mount(hostSchemaJson, (batchJson: string) => {
-          if (this.mounted) this.applyIncomingBatch(batchJson);
+          if (this.mounted && generation === this.generation) this.applyIncomingBatch(batchJson);
         });
         if (err.length > 0) {
           this.mounted = false;
@@ -801,6 +816,8 @@ public enum SwiftArkUIBuilder {
         if (!this.mounted) return;
         this.mounted = false;
         nativeArkUI.unmount();
+        this.store.resetForMount();
+        this.store.active = false;
       }
 
       private syncThemeChrome(): void {
@@ -829,7 +846,9 @@ public enum SwiftArkUIBuilder {
           if (canIUse('SystemCapability.WindowManager.WindowManager.Core')) {
             const hostCtx: common.Context | undefined = this.getUIContext().getHostContext();
             if (hostCtx !== undefined) {
+              const generation: number = this.generation;
               window.getLastWindow(hostCtx).then((win: window.Window) => {
+                if (!this.mounted || generation !== this.generation || barKey !== this.lastBarKey) return;
                 const contentHex: string = dark ? '#FFFFFFFF' : '#FF000000';
                 win.setWindowBackgroundColor(bgHex);
                 win.setWindowSystemBarProperties({

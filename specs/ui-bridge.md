@@ -112,6 +112,7 @@ swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|Native
 2. **输入法组合态保护（IME Composition Hygiene）**：
    - 文本变更上行事件必须携带 `isComposing` 标记，指示原生编辑器当前是否处于未上屏组合输入态（composing region active）。
    - 当 `isComposing == true` 时：宿主不得以普通回声同步打断组合态或重置选区光标，Swift 侧的常规输入校验与格式化亦不得下发 `forceOverride = true`；仅显式外部重置（如用户点击清空按钮、表单重置）或控件卸载允许安全终止组合态并应用新值。
+   - 组合结束后的单段格式化按 UTF-16 偏移分别映射选区两端。保留相同前缀中的偏移与相同后缀中的相对位置，插入点落到新内容之后。替换区内部的偏移截到替换区末尾，避免切开代理对。仅移动光标不产生文本变更。ArkUI 延迟设置选区前要检查焦点、页面活跃状态和编辑代次。
 3. **模态层与导航栈并发竞态消解（Dismiss & Navigation Race Guard）**：
    - **模态层（Sheet / Dialog / Alert）**：
      - 每次模态呈现绑定唯一不可复用的 `presentationToken`，并支持声明式 `isDismissable`（或关闭拦截请求）控制是否允许用户手势/外部点击直接关闭；
@@ -167,8 +168,20 @@ SwiftUI 与原生框架在移动端均须满足以下统一的操作系统边界
    - **Android（Kotlin Compose）**：生成的 Kotlin 分发器与手写控制器/矢量绘制层必须在目标工具链下通过零未穷举分支、零类型警告的严格编译，并运行分发器级节点展开与回写防环路测试。
    - **HarmonyOS（严格 ArkTS）**：生成的 ArkTS 分发器与手写控制器/矢量绘制层必须在目标 HarmonyOS SDK 严格 ArkTS 静态检查与编译下零错误通过，明确拦截 `any`、隐式 `unknown`、索引签名与无类型属性袋、动态属性索引与非名义类型展开。
 
+### 设备与增量更新回归
+
+- Android 的栈顶 Activity 处理重复启动。宿主进入后台时保留会话，暂停交互事件，恢复后继续使用原模型。销毁时释放节点和受控状态。鸿蒙重新挂载后，旧挂载的批次和异步窗口回调失效。
+- 系统返回优先由原生弹层处理。普通详情页使用导航栏的返回回调。鸿蒙只查找当前选中的标签页。设备回归命令见 [SwiftComposeGallery](../Examples/SwiftComposeGallery/README.md) 和 [SwiftArkUIGallery](../Examples/SwiftArkUIGallery/README.md)。
+- Swift 对未变树和叶节点更新单次遍历生成补丁，结构变动仍按节点身份计数。ArkUI 每次树变动后重建一次节点索引，仅回执批次复用索引。Compose 在一次遍历中定位所有已编辑控件。
+- 运行下列基准检查 2,000 行列表的单行更新和相邻空提交。计时包括 Swift 差分、数组写入及增量编码，不含平台布局、绘制或设备通信。以补丁数量和相对字节数作为可重复断言。
+
+```sh
+swiftc -O -parse-as-library Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
+.build/native-bridge-bench
+```
+
 ## 4. 未决问题
 
 - 原生框架跨边界增量批次的底层线格式选型（定长二进制帧 vs. 紧凑结构化缓冲）以及高频滚动观察回调的节流阈值，如何与 [performance.md](performance.md) §6.2 保持统一的性能度量口径。
-- 受控文本输入在高频键入期间同时叠加业务侧同步格式化（如号码分组或小数位限制）时，如何在不打断 IME 组合态的前提下定义跨 Android 与 HarmonyOS 一致的光标/选区重映射契约。
+- 多段同时替换或重排字素簇时，业务格式化器如何提供显式选区映射。
 - 当上层应用需要在 `SwiftCompose` 或 `SwiftArkUI` 页面中嵌入少量外部第三方原生组件（如地图或视频播放器）时，自定义原生扩展槽位的白名单注册、模式指纹扩展与生命周期桥接如何对外开放。
