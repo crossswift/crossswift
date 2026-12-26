@@ -9,8 +9,12 @@ import {
 export const SITE_URL = 'https://crossswift.dev'
 export const SITE_NAME = 'CrossSwift'
 export const GA_MEASUREMENT_ID = ''
-export const DEFAULT_OG_IMAGE = `${SITE_URL}/og-default.png`
 export const GITHUB_REPO_URL = 'https://github.com/crossswift/crossswift'
+
+const defaultOgImages: Record<Locale, string> = {
+  en: `${SITE_URL}/og-default.png`,
+  zh: `${SITE_URL}/og-default-zh.png`,
+}
 
 const hrefLangMap: Record<Locale, string> = {
   en: 'en',
@@ -105,7 +109,7 @@ export function buildPageHead(options: PageHeadOptions) {
     pathForLocale,
     noindex = false,
     type = 'website',
-    image = DEFAULT_OG_IMAGE,
+    image = defaultOgImages[locale],
     article,
     jsonLd,
     extraLinks = [],
@@ -337,7 +341,7 @@ export function buildBlogPostJsonLd(options: {
       datePublished: options.date,
       dateModified: options.date,
       inLanguage: localeTag(options.locale),
-      image: absoluteUrl(options.image ?? DEFAULT_OG_IMAGE),
+      image: absoluteUrl(options.image ?? defaultOgImages[options.locale]),
       keywords: options.tags.join(', '),
       author: {
         '@type': 'Person',
