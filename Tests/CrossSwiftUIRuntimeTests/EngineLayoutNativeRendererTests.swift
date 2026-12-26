@@ -2536,7 +2536,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     struct ExactTooltip: View {
       @State var hovered = false
       @State var open = false
-      @State var scheduler = ExactTooltipScheduler()
+      @State var scheduler: ExactTooltipScheduler
       var shouldPresent: Bool { hovered }
       var body: some View {
         ForEach([0], id: \.self) { _ in
@@ -2620,12 +2620,13 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     }
 
     struct ExactApp: View {
+      let tooltipScheduler: ExactTooltipScheduler
       @StateObject var scene = ExactSceneState()
       var body: some View {
         ScrollView {
           VStack(alignment: .leading, spacing: 24) {
             ExactDialogNode()
-            ExactTooltip()
+            ExactTooltip(scheduler: tooltipScheduler)
             ExactTreeNodeView()
           }
           .padding(40)
@@ -2637,7 +2638,8 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
 
     let backend = FakeNativeBackend()
     var now: TimeInterval = 100.0
-    let renderer = NativeRenderer(backend: backend, root: AnyView(ExactApp()))
+    let tooltipScheduler = ExactTooltipScheduler()
+    let renderer = NativeRenderer(backend: backend, root: AnyView(ExactApp(tooltipScheduler: tooltipScheduler)))
     renderer.clock = { now }
     renderer.resize(to: Size(width: 600, height: 600))
     renderer.mount()
@@ -2669,12 +2671,13 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
     now = 100.6
     _ = renderer.stepAnimations()
 
-    // B. Hover Tooltip "Top", wait 60ms for Task.sleep(20ms), step animations
+    // B. Wait for the hover task to open the tooltip before advancing the renderer clock.
     let topID = try XCTUnwrap(backend.liveNodes.first { $0.value.props.text == "Top" }?.key)
     let topRect = try XCTUnwrap(absoluteFrame(of: topID, in: backend))
     let topPt = Point(x: topRect.minX + topRect.width / 2, y: topRect.minY + topRect.height / 2)
     renderer.dispatchPointer(PointerEvent(kind: .move, location: topPt, timestamp: 2.0))
-    try await Task.sleep(nanoseconds: 80_000_000)
+    let openTask = try XCTUnwrap(tooltipScheduler.task, "Hover must schedule the tooltip")
+    await openTask.value
     now = 101.0
     _ = renderer.stepAnimations()
     let tipNode = backend.liveNodes.values.first { $0.props.text.contains("On the top") }
