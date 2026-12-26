@@ -835,13 +835,16 @@ struct GalleryElement {
 
   private updateScrollPosition(): void {
     if (!this.tabPositions && !this.isNavigationScroll()) return;
-    const offset = Math.max(0, this.scroller.currentOffset().yOffset);
+    // Overscroll is temporary. Keep its signed displacement for the pinned drawer,
+    // but never restore it as the page's saved position.
+    const travel = this.scroller.currentOffset().yOffset;
+    const offset = Math.max(0, travel);
     this.tabPositions?.offsets.set(this.scrollKey(), offset);
     if (!this.isNavigationScroll()) return;
     const title = this.scrollingTitleHeight();
     const collapsed = title > 0 && offset >= title * 0.75;
     if (this.navigationTitleCollapsed !== collapsed) this.navigationTitleCollapsed = collapsed;
-    const shift = Math.max(0, title - offset);
+    const shift = Math.max(0, title - travel);
     if (this.drawerShift !== shift) this.drawerShift = shift;
     const snap = this.model.snapshot;
     const content = this.model.children[0]?.snapshot.height ?? snap.height;
@@ -1632,6 +1635,13 @@ struct GalleryElement {
     return v && v.layers ? v.layers : [];
   }
 
+  // A floating bar can use the clear space above the gesture indicator.
+  // Keep the full inset for taller system navigation bars.
+  private tabBarDrop(): number {
+    const inset = this.safeBottomExtension();
+    return inset <= 34 ? Math.min(12, Math.max(0, inset - 16)) : 0;
+  }
+
   @Builder
   private renderTabBar() {
     Row() {
@@ -1715,7 +1725,8 @@ struct GalleryElement {
     }
     .width('100%')
     .height('100%')
-    .padding({ left: 16, right: 16, top: 6, bottom: 6 + this.safeBottomExtension() })
+    .padding({ left: 16, right: 16,
+      top: 6 + this.tabBarDrop(), bottom: 6 + this.safeBottomExtension() - this.tabBarDrop() })
     .alignItems(VerticalAlign.Center)
   }
 

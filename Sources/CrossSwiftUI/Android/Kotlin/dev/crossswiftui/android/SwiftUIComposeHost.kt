@@ -24,6 +24,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -65,6 +67,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -108,7 +111,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
@@ -200,6 +207,35 @@ private fun isNavigationTitleCollapsed(scroll: ScrollState?, height: Int, densit
         derivedStateOf { scroll != null && scroll.value >= threshold }
     }
     return collapsed
+}
+
+// ScrollState stops at zero. Consume just the remaining downward drag so that
+// the pinned drawer and the scrolling title share one resisted translation.
+private class DrawerPull(private val scroll: ScrollState, private val limit: Float) : NestedScrollConnection {
+    private var drag by mutableFloatStateOf(0f)
+    val displacement: Float get() = limit * drag / (2f * limit + drag)
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || available.y <= 0f || scroll.value != 0) return Offset.Zero
+        drag += available.y
+        return Offset(0f, available.y)
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (drag <= 0f || available.y >= 0f) return Offset.Zero
+        val delta = max(-drag, available.y)
+        drag += delta
+        return Offset(0f, delta)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity =
+        if (drag > 0f) Velocity(0f, available.y) else Velocity.Zero
+
+    suspend fun release() {
+        if (drag > 0f) animate(drag, 0f, animationSpec = spring(stiffness = 400f)) { value, _ ->
+            drag = value.coerceAtLeast(0f)
+        }
+    }
 }
 
 // Record the page once. Only the narrow strips behind the bars need a blur.
@@ -651,6 +687,14 @@ class SwiftUIComposeHost(
             it.kind == "searchField" && it.styleName == "navigationBarDrawer.always"
         }
         val pageScroll = if (drawer != null) LocalNavigationScroll.current else null
+        val pull = if (pageScroll != null && navBar?.styleName == "collapsible") {
+            val connection = remember(pageScroll, density) { DrawerPull(pageScroll, 180f * density.density) }
+            val scrolling = pageScroll.isScrollInProgress
+            LaunchedEffect(connection, scrolling) {
+                if (!scrolling) connection.release()
+            }
+            connection
+        } else null
         val bleeds = nodes.map { frame ->
             val safe = computeEdgeBleed(
                 frame = frame,
@@ -694,6 +738,7 @@ class SwiftUIComposeHost(
                             control = control,
                             metrics = metrics,
                             bleed = bleed,
+                            drawerPull = if (bleed.drawer > 0) pull else null,
                             screenOriginX = childScreenX,
                             screenOriginY = childScreenY,
                             allowSafeAreaBleed = allowSafeAreaBleed,
@@ -726,7 +771,8 @@ class SwiftUIComposeHost(
                     } else 0
                     child.place(
                         ((frame.x + childOffsetX - bleed.left) * scale).roundToInt(),
-                        ((frame.y + childOffsetY - bleed.top) * scale).roundToInt() + drawerOffset,
+                        ((frame.y + childOffsetY - bleed.top) * scale).roundToInt() + drawerOffset +
+                            (if (frame === drawer) pull?.displacement?.roundToInt() ?: 0 else 0),
                         zIndex = if (frame === navBar || frame === drawer) 1f else 0f,
                     )
                 }
@@ -817,6 +863,7 @@ class SwiftUIComposeHost(
         control: Control,
         metrics: TextMetrics,
         bleed: EdgeBleed = EdgeBleed(),
+        drawerPull: DrawerPull? = null,
         screenOriginX: Double = 0.0,
         screenOriginY: Double = 0.0,
         allowSafeAreaBleed: Boolean = false,
@@ -903,7 +950,11 @@ class SwiftUIComposeHost(
                 // A sheet disables input on the underlying page. Keep the scroll
                 // layout mounted so its content and navigation title stay in sync.
                 if (control.scrollVertical) {
+                    if (drawerPull != null) scrollMod = scrollMod.nestedScroll(drawerPull)
                     scrollMod = scrollMod.verticalScroll(vScroll, enabled = control.enabled)
+                    if (drawerPull != null) {
+                        scrollMod = scrollMod.graphicsLayer { translationY = drawerPull.displacement }
+                    }
                 }
                 if (control.scrollHorizontal) {
                     scrollMod = scrollMod.horizontalScroll(hScroll, enabled = control.enabled)
