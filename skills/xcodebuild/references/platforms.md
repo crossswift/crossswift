@@ -36,8 +36,10 @@ When both a build setting and an environment variable exist, the build setting t
 
 - **Host**: macOS or Linux.
 - **Architecture**: `arm64-v8a` (`aarch64-swift-linux-musl`, configurable via `HARMONY_ABIS`).
-- **Prerequisites**: Swift 6.4.2 `swiftc`, ARM64 Swift Static Linux SDK (`musl-1.2.5.sdk/aarch64`), and `nativeapi/bindings/swift`. DevEco Studio is optional — when present, `ohpm` + `hvigorw` run automatically to produce `<ProductName>.hap`.
+- **Prerequisites**: Swift 6.4.2 `swiftc`, ARM64 Swift Static Linux SDK (`musl-1.2.5.sdk/aarch64`), and `nativeapi/bindings/swift` (required only for the default `swiftui` channel; not required for `CROSS_MOBILE_TOOLKIT=arkui`). DevEco Studio is optional — when present, `ohpm` + `hvigorw` run automatically to produce `<ProductName>.hap`.
 - **Settings / env**:
+  - `CROSS_MOBILE_TOOLKIT` (build setting or env): Toolkit channel selection: `swiftui` (default, iOS 1:1 SwiftUI), `arkui` (native HarmonyOS ArkUI via `CrossNativeToolkitCore` + `SwiftArkUI` + `SwiftArkUIHarmony` and N-API module `libswiftarkui.so`), or `auto` (selects `arkui` when project sources import `SwiftArkUI`, otherwise `swiftui`).
+  - `CROSS_TOOLKIT_SOURCES` (build setting or env, `arkui` channel): Optional comma- or space-separated list of app Swift source filenames/relative paths to compile; when unset, SwiftUI/UIKit/AppKit-only files are automatically excluded.
   - `SWIFT_STATIC_LINUX_SDK` (env): Path to the Static Linux SDK artifact bundle or `.../musl-1.2.5.sdk/aarch64` (also searched under `~/Library/org.swift.swiftpm/swift-sdks` and `~/.swiftpm/swift-sdks`).
   - `DEVECO_STUDIO_HOME` (env): Path to DevEco Studio `Contents` directory (default fallback on macOS: `/Applications/DevEco-Studio.app/Contents`).
   - `HARMONY_SDK_VERSION` (build setting or env): Target/compile SDK version in `build-profile.json5` (default: `6.0.2(22)`).
@@ -55,8 +57,10 @@ When both a build setting and an environment variable exist, the build setting t
 - **Host**: macOS or Linux.
 - **Prerequisites**: Swift SDK for Android (e.g. `swift-6.4.2-RELEASE_android`), Android NDK (with `llvm-strip`), Android SDK, and JDK 17.
 - **Settings / env**:
+  - `CROSS_MOBILE_TOOLKIT` (build setting or env): Toolkit channel selection: `swiftui` (default, iOS 1:1 SwiftUI), `compose` (native Android Jetpack Compose Material 3 via `CrossNativeToolkitCore` + `SwiftCompose` + `SwiftComposeAndroid`, staging `GeneratedComposeDispatcher.kt` + `SwiftComposeBridge.kt` + `MainActivity.kt` with Compose BOM `2026.03.01`, AGP `9.0.1`, Kotlin `2.2.10`, and `allWarningsAsErrors = true`), or `auto` (selects `compose` when project sources import `SwiftCompose`, otherwise `swiftui`).
+  - `CROSS_TOOLKIT_SOURCES` (build setting or env, `compose` channel): Optional comma- or space-separated list of app Swift source filenames/relative paths to compile; when unset, SwiftUI/UIKit/AppKit-only files are automatically excluded.
   - `ANDROID_ABIS` (build setting or env): Comma- or space-separated ABIs. Supported: `arm64-v8a`, `x86_64` (default: `arm64-v8a`).
-  - `ANDROID_API_LEVEL` (build setting): Target Android API level for `--triple` (default: `23`).
+  - `ANDROID_API_LEVEL` (build setting): Target Android API level for `--triple` (default: `23` for `swiftui`, `28` for `compose`).
   - `SWIFT_ANDROID_SDK` (build setting or env): Explicit Swift Android SDK ID (default: auto-detects `swift-6.4.2-RELEASE_android` or first `*_android` SDK).
   - `SWIFTUI_ANDROID_SDKS_PATH` (build setting or env): Extra `--swift-sdks-path` directory.
   - `SWIFT_ANDROID_TOOLCHAIN` (env): `swiftly` toolchain version (default: `6.4.2`).

@@ -9,6 +9,7 @@ public struct AndroidBuildArtifacts: Sendable {
   public let androidSDKURL: URL?
   public let androidNDKURL: URL
   public let apiLevel: Int
+  public let toolkitChannel: MobileToolkitChannel
 
   public init(
     jniLibsDirectory: URL,
@@ -18,7 +19,8 @@ public struct AndroidBuildArtifacts: Sendable {
     configuration: BuildConfiguration,
     androidSDKURL: URL?,
     androidNDKURL: URL,
-    apiLevel: Int = 23
+    apiLevel: Int = 23,
+    toolkitChannel: MobileToolkitChannel = .swiftui
   ) {
     self.jniLibsDirectory = jniLibsDirectory
     self.abis = abis
@@ -28,6 +30,7 @@ public struct AndroidBuildArtifacts: Sendable {
     self.androidSDKURL = androidSDKURL
     self.androidNDKURL = androidNDKURL
     self.apiLevel = apiLevel
+    self.toolkitChannel = toolkitChannel
   }
 }
 
@@ -143,13 +146,16 @@ public enum AndroidBuilder {
     return ToolchainDiscovery.parseDelimitedList(raw, defaultValue: ["arm64-v8a"])
   }
 
-  public static func resolveAndroidAPILevel(for project: ResolvedXcodeProject) -> Int {
+  public static func resolveAndroidAPILevel(
+    for project: ResolvedXcodeProject,
+    channel: MobileToolkitChannel = .swiftui
+  ) -> Int {
     let raw = project.mainTarget.buildSettings["ANDROID_API_LEVEL"]
       ?? ProcessRunner.environmentValue("ANDROID_API_LEVEL")
     if let raw, let parsed = Int(raw.trimmingCharacters(in: .whitespacesAndNewlines)), parsed >= 21 {
       return parsed
     }
-    return 23
+    return channel == .compose ? 28 : 23
   }
 
   public static func resolveAndroidSDK() -> URL? {
@@ -452,6 +458,16 @@ public enum AndroidBuilder {
     destinationDir: URL,
     quiet: Bool = false
   ) throws -> URL? {
+    if androidArtifacts.toolkitChannel == .compose {
+      return try NativeToolkitAndroidBuilder.stageProject(
+        project: project,
+        androidArtifacts: androidArtifacts,
+        compiledAssets: compiledAssets,
+        crossSwiftRoot: crossSwiftRoot,
+        destinationDir: destinationDir,
+        quiet: quiet
+      )
+    }
     let fm = FileManager.default
     let target = project.mainTarget
     let displayName = target.infoPlistKeys["CFBundleDisplayName"] ?? target.productName
@@ -846,7 +862,38 @@ public enum AndroidBuilder {
     return stagedAPK
   }
 
-  private static func runStripIfNeeded(stripBin: URL, input: URL, output: URL) throws {
+  internal static func resolveJavaHome() -> URL? {
+    let fm = FileManager.default
+    if let envJava = ProcessRunner.environmentValue("JAVA_HOME"), !envJava.isEmpty {
+      let url = URL(fileURLWithPath: envJava)
+      if fm.isExecutableFile(atPath: url.appendingPathComponent("bin/java").path) {
+        return url
+      }
+    }
+    let brewJDK17 = URL(fileURLWithPath: "/opt/homebrew/opt/openjdk@17/libexec/openjdk.jdk/Contents/Home")
+    if fm.isExecutableFile(atPath: brewJDK17.appendingPathComponent("bin/java").path) {
+      return brewJDK17
+    }
+    let javaHomeExe = URL(fileURLWithPath: "/usr/libexec/java_home")
+    if fm.isExecutableFile(atPath: javaHomeExe.path) {
+      for args in [["-v", "17"], []] {
+        if let res = try? ProcessRunner.run(executable: javaHomeExe, arguments: args),
+           res.exitCode == 0
+        {
+          let path = res.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+          if !path.isEmpty {
+            let url = URL(fileURLWithPath: path)
+            if fm.isExecutableFile(atPath: url.appendingPathComponent("bin/java").path) {
+              return url
+            }
+          }
+        }
+      }
+    }
+    return nil
+  }
+
+  internal static func runStripIfNeeded(stripBin: URL, input: URL, output: URL) throws {
     let stampURL = output.appendingPathExtension("stamp")
     let stamp = IncrementalFileWriter.fileStamp(for: input)
     if let stamp,

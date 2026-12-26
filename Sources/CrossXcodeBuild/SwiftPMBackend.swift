@@ -80,9 +80,10 @@ public final class SwiftPMBackend {
     options: XcodeBuildOptions
   ) throws -> BuiltTargetArtifacts {
     let fm = FileManager.default
+    let toolkitChannel = try MobileToolkitChannel.resolve(for: project, platform: platform)
     let crossSwiftRoot = try Self.resolveCrossSwiftRoot(explicit: options.crossSwiftPath)
     let nativeAPISwiftRoot: URL?
-    if platform == .android {
+    if platform == .android || (platform == .harmonyos && toolkitChannel == .arkui) {
       nativeAPISwiftRoot = nil
     } else if platform == .wasm {
       nativeAPISwiftRoot = try? Self.resolveNativeAPISwiftRoot(
@@ -126,6 +127,30 @@ public final class SwiftPMBackend {
     )
 
     if platform == .harmonyos {
+      if toolkitChannel == .arkui {
+        let harmony = try NativeToolkitHarmonyBuilder.build(
+          project: project,
+          configuration: configuration,
+          buildRoot: buildRoot,
+          compiledAssets: compiledAssets,
+          crossSwiftRoot: crossSwiftRoot,
+          quiet: options.quiet
+        )
+        let swiftExe = (try? locateSwiftExecutable()) ?? URL(fileURLWithPath: "/usr/bin/swift")
+        return BuiltTargetArtifacts(
+          targetPlatform: .harmonyos,
+          architecture: .arm64,
+          executableURL: harmony.appObjectURL,
+          buildDirectory: buildRoot,
+          scratchDirectory: scratchDir,
+          compiledAssets: compiledAssets,
+          swiftExecutableURL: swiftExe,
+          crossSwiftRoot: crossSwiftRoot,
+          wasmPackageDirectory: nil,
+          harmonyArtifacts: harmony,
+          adaptedRemotePackageDirectories: []
+        )
+      }
       guard let nativeAPISwiftRoot else {
         throw BuildBackendError.nativeAPINotFound(crossSwiftRoot.deletingLastPathComponent().path)
       }
@@ -189,6 +214,35 @@ public final class SwiftPMBackend {
         wasmPackageDirectory: nil,
         harmonyArtifacts: harmony,
         adaptedRemotePackageDirectories: Array(adaptedPackages.remote.values)
+      )
+    }
+
+    if platform == .android && toolkitChannel == .compose {
+      let android = try NativeToolkitAndroidBuilder.build(
+        project: project,
+        configuration: configuration,
+        buildRoot: buildRoot,
+        scratchDir: scratchDir,
+        crossSwiftRoot: crossSwiftRoot,
+        quiet: options.quiet
+      )
+      let firstAbi = android.abis.first ?? "arm64-v8a"
+      let primarySO = android.jniLibsDirectory
+        .appendingPathComponent("\(firstAbi)/lib\(android.libraryName).so")
+      let swiftExe = (try? locateSwiftExecutable()) ?? URL(fileURLWithPath: "/usr/bin/swift")
+      return BuiltTargetArtifacts(
+        targetPlatform: .android,
+        architecture: firstAbi == "x86_64" ? .x64 : .arm64,
+        executableURL: primarySO,
+        buildDirectory: buildRoot,
+        scratchDirectory: scratchDir,
+        compiledAssets: compiledAssets,
+        swiftExecutableURL: swiftExe,
+        crossSwiftRoot: crossSwiftRoot,
+        wasmPackageDirectory: nil,
+        harmonyArtifacts: nil,
+        androidArtifacts: android,
+        adaptedRemotePackageDirectories: []
       )
     }
 
@@ -616,8 +670,10 @@ public final class SwiftPMBackend {
     scratchDirectory: URL?
   ) -> URL {
     let slug = ProcessRunner.sanitizedSlug(project.mainTarget.executableName).prefix(16)
+    let resolvedChannel = (try? MobileToolkitChannel.resolve(for: project, platform: platform)) ?? .swiftui
+    let channelSuffix = resolvedChannel == .swiftui ? "" : "|\(resolvedChannel.rawValue)"
     let hash = ProcessRunner.fnv1aHex(
-      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)")
+      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)\(channelSuffix)")
 
     if let scratch = scratchDirectory {
       return scratch.appendingPathComponent("\(slug)-\(hash)").standardizedFileURL

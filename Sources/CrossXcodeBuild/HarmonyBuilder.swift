@@ -5,16 +5,18 @@ public struct HarmonyBuildArtifacts: Sendable {
   public let appObjectURL: URL
   public let internalObjectNames: [String]
   public let staticLinuxSDKURL: URL
-  public let nativeAPISwiftRoot: URL
+  public let nativeAPISwiftRoot: URL?
   public let usesDesktopShims: Bool
+  public let toolkitChannel: MobileToolkitChannel
 
   public init(
     runtimeDirectory: URL,
     appObjectURL: URL,
     internalObjectNames: [String],
     staticLinuxSDKURL: URL,
-    nativeAPISwiftRoot: URL,
-    usesDesktopShims: Bool = false
+    nativeAPISwiftRoot: URL? = nil,
+    usesDesktopShims: Bool = false,
+    toolkitChannel: MobileToolkitChannel = .swiftui
   ) {
     self.runtimeDirectory = runtimeDirectory
     self.appObjectURL = appObjectURL
@@ -22,6 +24,7 @@ public struct HarmonyBuildArtifacts: Sendable {
     self.staticLinuxSDKURL = staticLinuxSDKURL
     self.nativeAPISwiftRoot = nativeAPISwiftRoot
     self.usesDesktopShims = usesDesktopShims
+    self.toolkitChannel = toolkitChannel
   }
 }
 
@@ -1075,6 +1078,16 @@ public enum HarmonyBuilder {
     destinationDir: URL,
     quiet: Bool = false
   ) throws -> URL? {
+    if harmonyArtifacts.toolkitChannel == .arkui {
+      return try NativeToolkitHarmonyBuilder.stageProject(
+        project: project,
+        harmonyArtifacts: harmonyArtifacts,
+        compiledAssets: compiledAssets,
+        crossSwiftRoot: crossSwiftRoot,
+        destinationDir: destinationDir,
+        quiet: quiet
+      )
+    }
     let fm = FileManager.default
     let target = project.mainTarget
     let displayName = target.infoPlistKeys["CFBundleDisplayName"] ?? target.productName
@@ -1405,7 +1418,7 @@ public enum HarmonyBuilder {
       set(SWIFT_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../runtime")
       set(NATIVEAPI_SWIFT_PATH "$ENV{NATIVEAPI_SWIFT_PATH}")
       if(NOT NATIVEAPI_SWIFT_PATH)
-        set(NATIVEAPI_SWIFT_PATH "\(harmonyArtifacts.nativeAPISwiftRoot.path)")
+        set(NATIVEAPI_SWIFT_PATH "\(harmonyArtifacts.nativeAPISwiftRoot?.path ?? "")")
       endif()
       add_subdirectory("${NATIVEAPI_SWIFT_PATH}/ohos" nativeapi-swift-ohos)
 
@@ -2127,12 +2140,14 @@ public enum HarmonyBuilder {
       if let existing = ProcessRunner.environmentValue("PATH"), !existing.isEmpty {
         pathEntries.append(existing)
       }
-      let env = [
+      var env = [
         "DEVECO_SDK_HOME": devEcoHome.appendingPathComponent("sdk").path,
         "JAVA_HOME": javaHome.path,
-        "NATIVEAPI_SWIFT_PATH": harmonyArtifacts.nativeAPISwiftRoot.path,
         "PATH": pathEntries.joined(separator: ":"),
       ]
+      if let nativeAPIRoot = harmonyArtifacts.nativeAPISwiftRoot {
+        env["NATIVEAPI_SWIFT_PATH"] = nativeAPIRoot.path
+      }
       if fm.isExecutableFile(atPath: ohpmBin.path) {
         if !quiet {
           ProcessRunner.writeStdoutLine("Installing HarmonyOS packages (ohpm)...")
@@ -2187,7 +2202,7 @@ public enum HarmonyBuilder {
     return nil
   }
 
-  private static func locateDevEcoStudioHome() -> URL? {
+  internal static func locateDevEcoStudioHome() -> URL? {
     let fm = FileManager.default
     var candidates: [URL] = []
     if let env = ProcessRunner.environmentValue("DEVECO_STUDIO_HOME"), !env.isEmpty {
@@ -3153,7 +3168,7 @@ public enum HarmonyBuilder {
     """
   }
 
-  private static func isUpToDate(outputs: [URL], inputs: [URL]) -> Bool {
+  internal static func isUpToDate(outputs: [URL], inputs: [URL]) -> Bool {
     let fm = FileManager.default
     var oldestOutput: Date?
     for out in outputs {
@@ -3182,7 +3197,7 @@ public enum HarmonyBuilder {
     return true
   }
 
-  private static func collectSwiftFiles(in directory: URL) -> [URL] {
+  internal static func collectSwiftFiles(in directory: URL) -> [URL] {
     DirectoryWalker.collectFiles(
       under: directory,
       withExtension: "swift",
