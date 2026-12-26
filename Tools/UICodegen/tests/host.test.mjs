@@ -108,3 +108,14 @@ test('filtering a list refreshes the group builder while row edits preserve it',
   assert.notEqual(host.listChildKey(group('Actions', [3, 2])), key)
   assert.equal(host.listChildKey(group('Actions', [2, 3], 'updated')), key)
 })
+
+test('a theme change refreshes the background captured by a retained list group', () => {
+  const group = node(1, host.KIND_LIST_ITEM_GROUP, [], [node(2, host.KIND_LIST_ITEM)])
+  const color = Object.assign(new host.WireValue(), { t: 'color', c: 0xffffffff })
+  group.modifiers = [{ modifierId: host.MOD_BACKGROUND_COLOR, args: [color] }]
+  const light = host.listChildKey(group)
+  color.c = 0xff202020
+  assert.notEqual(host.listChildKey(group), light)
+  color.c = 0xffffffff
+  assert.equal(host.listChildKey(group), light)
+})

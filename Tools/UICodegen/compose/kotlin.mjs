@@ -24,6 +24,7 @@ package dev.crossswiftui.compose
 
 import android.app.Activity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.ui.platform.LocalFocusManager
 import android.content.Context
@@ -1374,7 +1375,7 @@ private fun RenderComposeNode(
                         SnackbarHost(hostState = snackbarHostState)
                     },
                 ) { innerPadding ->
-                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                    Box(modifier = Modifier.fillMaxSize().padding(innerPadding).consumeWindowInsets(innerPadding)) {
                         for (child in contentNodes) {
                             RenderComposeNode(child, store, onEventJson, onThemeModeChange)
                         }

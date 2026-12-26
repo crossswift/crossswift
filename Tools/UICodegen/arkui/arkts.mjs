@@ -1562,8 +1562,8 @@ function getSlotChildren(node: WireNode, slotId: number): WireNode[] {
   return [];
 }
 
-// ForEach retains the ListItemGroup builder by key. The header, spacing
-// and nested ForEach input are captured here, outside the reactive row hosts.
+// ForEach retains the ListItemGroup builder by key. The header, spacing,
+// group modifiers and nested ForEach input are captured here, outside the reactive row hosts.
 function listChildKey(node: WireNode): string {
   const key: string = node.nodeId.toString();
   if (node.kindId !== KIND_LIST_ITEM_GROUP) return key;
@@ -1572,7 +1572,7 @@ function listChildKey(node: WireNode): string {
     ids.push(node.children[i].nodeId.toString());
   }
   return key + ':' + ids.join(',') + ':' + getDoubleProp(node, PROP_SPACE, 0).toString() +
-    ':' + getStringProp(node, PROP_HEADER, '');
+    ':' + JSON.stringify(node.modifiers) + ':' + getStringProp(node, PROP_HEADER, '');
 }
 
 function buildColumnsTemplate(columns: number): string {

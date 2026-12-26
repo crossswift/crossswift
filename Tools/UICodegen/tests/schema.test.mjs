@@ -53,6 +53,8 @@ test('schemaHash parity between Swift DSL and Kotlin / ArkTS dispatchers', () =>
   assert.ok(composeKt.includes('PullToRefreshBox('), 'Compose must emit PullToRefreshBox')
   assert.ok(composeKt.includes('SwipeToDismissBox('), 'Compose must emit SwipeToDismissBox')
   assert.ok(composeKt.includes('TopAppBarDefaults.exitUntilCollapsedScrollBehavior()'), 'Compose must wire collapsing top app bar')
+  assert.ok(composeKt.includes('.padding(innerPadding).consumeWindowInsets(innerPadding)'),
+    'Scaffold content must consume the insets it has already applied')
   assert.ok(composeKt.includes('SnackbarHost(hostState = snackbarHostState)'), 'Compose Scaffold must wire SnackbarHost')
   assert.ok(composeKt.includes('GridCells.Adaptive(minSize = minColumnWidth.dp)'), 'Compose LazyVerticalGrid must support GridCells.Adaptive')
   assert.ok(composeKt.includes('animateContentSize('), 'Compose Card must apply animateContentSize')
