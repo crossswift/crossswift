@@ -111,12 +111,12 @@ var targets: [Target] = [
   .target(
     name: "SwiftCompose",
     dependencies: ["CrossUIBridge"],
-    exclude: ["Android"]
+    exclude: ["Android", "README.md"]
   ),
   .target(
     name: "SwiftArkUI",
     dependencies: ["CrossUIBridge"],
-    exclude: ["Harmony"]
+    exclude: ["Harmony", "README.md"]
   ),
 ]
 

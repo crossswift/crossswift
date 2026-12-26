@@ -11,7 +11,7 @@ keep `import SwiftUI` and use Apple's SDKs for macOS and iOS builds.
 
 ## UI frameworks
 
-[SwiftUI](specs/swiftui.md) targets iOS 27 on mobile and macOS 27 on desktop. Import [SwiftCompose](specs/swiftcompose.md) for native Android Material 3 or [SwiftArkUI](specs/swiftarkui.md) for native HarmonyOS. CrossXcodeBuild uses the destination and source imports to build the host.
+[SwiftUI](specs/swiftui.md) targets iOS 27 on mobile and macOS 27 on desktop. Import [SwiftCompose](Sources/SwiftCompose/README.md) for native Android Material 3 or [SwiftArkUI](Sources/SwiftArkUI/README.md) for native HarmonyOS. CrossXcodeBuild uses the destination and source imports to build the host.
 
 ## Choose a target
 
