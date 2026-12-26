@@ -25,6 +25,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
@@ -138,6 +141,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -246,9 +250,9 @@ private fun Modifier.scrollEdgeEffect(
     top: Dp, drawer: Dp, bottom: Dp, title: Dp, scroll: ScrollState, surface: Color,
 ): Modifier = drawWithCache {
     val page = obtainGraphicsLayer()
-    val radius = 6.dp.toPx()
-    val feather = 24.dp.toPx()
-    val topExtent = if (top > 0.dp) top.toPx() + 8.dp.toPx() else 0f
+    val radius = 9.dp.toPx()
+    val feather = 32.dp.toPx()
+    val topExtent = if (top > 0.dp) top.toPx() + 18.dp.toPx() else 0f
     val bottomExtent = if (bottom > 0.dp) bottom.toPx() + 6.dp.toPx() else 0f
     val blur = BlurEffect(radius, radius, TileMode.Clamp)
     val topLayer = obtainGraphicsLayer().apply { renderEffect = blur }
@@ -267,7 +271,7 @@ private fun Modifier.scrollEdgeEffect(
             val strip = extent.coerceIn(1f, max(1f, size.height / 2))
             val y = if (atTop) 0f else size.height - strip
             val layer = if (atTop) topLayer else bottomLayer
-            val fade = min(feather, strip)
+            val fade = min(if (atTop) 22.dp.toPx() else feather, strip)
             if (blur.isSupported()) {
                 // Fade the actual blurred pixels as well as the tint. A rectangular
                 // blur alone produces a hard cut through text near the scroll edge.
@@ -285,9 +289,9 @@ private fun Modifier.scrollEdgeEffect(
                 translate(top = y) { drawLayer(layer) }
             }
             val stops = if (atTop) {
-                arrayOf(0f to surface, 0.75f to surface.copy(alpha = 0.84f), 1f to Color.Transparent)
+                arrayOf(0f to surface, 0.70f to surface.copy(alpha = if (blur.isSupported()) 0.54f else 0.84f), 1f to Color.Transparent)
             } else {
-                arrayOf(0f to Color.Transparent, 0.58f to surface.copy(alpha = 0.72f), 1f to surface)
+                arrayOf(0f to Color.Transparent, 0.58f to surface.copy(alpha = if (blur.isSupported()) 0.48f else 0.72f), 1f to surface)
             }
             clipRect(top = y, bottom = y + strip) {
                 drawRect(Brush.verticalGradient(*stops, startY = y, endY = y + strip), alpha = strength)
@@ -1174,8 +1178,15 @@ class SwiftUIComposeHost(
                         }
                     }
                 }
+                // Let NavHost seek the same transitions for predictive back, including
+                // a cancelled gesture. Only a committed pop changes the Swift path.
+                val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1 else 1
                 NavHost(
                     navController = navController,
+                    enterTransition = { slideInHorizontally(tween(340)) { direction * it } },
+                    exitTransition = { slideOutHorizontally(tween(340)) { -direction * it / 3 } },
+                    popEnterTransition = { slideInHorizontally(tween(310)) { -direction * it / 3 } },
+                    popExitTransition = { slideOutHorizontally(tween(310)) { direction * it } },
                     startDestination = "home",
                     modifier = baseModifier.fillMaxSize().background(pageBg),
                 ) {
@@ -1187,8 +1198,11 @@ class SwiftUIComposeHost(
             }
 
             "listItem" -> {
-                val hitNode = control.children.lastOrNull {
-                    it.kind == "hitArea" && it.width >= control.width * 0.7
+                // Only extend a row action through the 12dp vertical list insets.
+                // A wide button inside a taller row keeps its own hit and press bounds.
+                val hitNode = control.children.singleOrNull {
+                    it.kind == "hitArea" && it.width >= control.width * 0.7 &&
+                        it.height + 24.0 >= control.height
                 }
                 val clickModifier = if (hitNode != null && hitNode.enabled) {
                     baseModifier

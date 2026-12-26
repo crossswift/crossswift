@@ -647,10 +647,16 @@ extension View {
       )
     #else
       let fill = Color { scheme in
-        let base: (r: Double, g: Double, b: Double, a: Double) =
-          glass.variant == .clear
-            ? (scheme == .dark ? (1.0, 1.0, 1.0, 0.06) : (1.0, 1.0, 1.0, 0.42))
-            : (scheme == .dark ? (0.15, 0.15, 0.17, 0.82) : (0.935, 0.935, 0.955, 0.85))
+        let base: (r: Double, g: Double, b: Double, a: Double)
+        if glass.variant == .clear {
+          base = scheme == .dark ? (1, 1, 1, 0.06) : (1, 1, 1, 0.42)
+        } else {
+          #if os(Android) || CROSS_SWIFTUI_HARMONY
+          base = scheme == .dark ? (0.14, 0.14, 0.16, 0.76) : (1, 1, 1, 0.68)
+          #else
+          base = scheme == .dark ? (0.15, 0.15, 0.17, 0.82) : (0.935, 0.935, 0.955, 0.85)
+          #endif
+        }
         if let tint = glass.tintColor {
           let t = tint.resolved(in: scheme)
           let srcA = max(0.0, min(1.0, t.opacity))
@@ -668,27 +674,29 @@ extension View {
         }
         return base
       }
-      let border = Color { scheme in
-        scheme == .dark ? (1.0, 1.0, 1.0, 0.16) : (0.0, 0.0, 0.0, 0.18)
-      }
-      #if CROSS_SWIFTUI_HARMONY
-        if shape.cornerRadius > 0 {
-          let shadowColor = Color { scheme in
-            scheme == .dark ? (0.0, 0.0, 0.0, 0.42) : (0.0, 0.0, 0.0, 0.14)
-          }
-          return AnyView(
-            self
-              .background(fill, in: shape)
-              .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
-              .shadow(color: shadowColor, radius: 14, x: 0, y: 4)
-          )
+      #if os(Android) || CROSS_SWIFTUI_HARMONY
+        // Keep shadow and backdrop on the actual glass contour. Applying them
+        // to the label wrapper gives capsule buttons rectangular shadows.
+        let border = Color { scheme in
+          scheme == .dark ? (1, 1, 1, 0.21) : (1, 1, 1, 0.88)
+        }
+        let shadow = Color { scheme in
+          scheme == .dark ? (0, 0, 0, 0.35) : (0.06, 0.07, 0.12, 0.10)
         }
         return AnyView(
           self
-            .background(fill, in: shape)
-            .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
+            .background {
+              shape.fill(fill)
+                ._glassSurface()
+                ._backdropBlur(radius: glass.variant == .clear ? 10 : 18)
+                .shadow(color: shadow, radius: 9, y: 3)
+            }
+            .overlay { shape.strokeBorder(border, lineWidth: 0.8).allowsHitTesting(false) }
         )
       #else
+        let border = Color { scheme in
+          scheme == .dark ? (1.0, 1.0, 1.0, 0.16) : (0.0, 0.0, 0.0, 0.18)
+        }
         let inferredRadius = Self.inferCornerRadius(of: shape)
         if inferredRadius > 0 {
           let shadowColor = Color { scheme in

@@ -587,6 +587,7 @@ public final class HarmonyBackend: RenderBackend {
     var maxValue: Double
     var stepValue: Double
     var intValue: Int
+    var sheetDragging: Bool
     var items: [String]?
     var itemIcons: [String]?
     var itemIconVectors: [VectorIconNode?]?
@@ -608,7 +609,7 @@ public final class HarmonyBackend: RenderBackend {
       case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY, scrollBottomInset
       case selected, enabled, hitTesting
       case gradientKind, gradientAngle, gradientColors
-      case boolValue, doubleValue, dateOffsetSeconds, minValue, maxValue, stepValue, intValue
+      case boolValue, doubleValue, dateOffsetSeconds, minValue, maxValue, stepValue, intValue, sheetDragging
       case items, itemIcons, itemIconVectors, title, subtitle, styleName, tint, alertActions
     }
 
@@ -680,6 +681,7 @@ public final class HarmonyBackend: RenderBackend {
       if minValue != 0 { try c.encode(minValue, forKey: .minValue) }
       if maxValue != 1 { try c.encode(maxValue, forKey: .maxValue) }
       if stepValue != 0 { try c.encode(stepValue, forKey: .stepValue) }
+      if sheetDragging { try c.encode(true, forKey: .sheetDragging) }
       if intValue != 0 { try c.encode(intValue, forKey: .intValue) }
       try c.encodeIfPresent(items, forKey: .items)
       try c.encodeIfPresent(itemIcons, forKey: .itemIcons)
@@ -936,6 +938,7 @@ public final class HarmonyBackend: RenderBackend {
       maxValue: number(sem?.maxValue ?? 1),
       stepValue: number(sem?.stepValue ?? 0),
       intValue: sem?.intValue ?? 0,
+      sheetDragging: kind == "sheet" && (element.presentationConfig?.dragOffset ?? 0) != 0,
       items: sem.flatMap { $0.items.isEmpty ? nil : $0.items },
       itemIcons: sem.flatMap { $0.itemIcons.isEmpty ? nil : $0.itemIcons },
       itemIconVectors: sem.flatMap { encodeTabIconVectors($0) },

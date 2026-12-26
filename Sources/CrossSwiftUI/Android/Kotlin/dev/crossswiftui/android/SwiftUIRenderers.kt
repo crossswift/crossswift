@@ -102,6 +102,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
@@ -130,7 +131,6 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.launch
@@ -262,8 +262,8 @@ private object SwiftUIPalette {
     val FillTertiaryDark = Color(0x3D767680)
     val TrackOffLight = Color(0x33787880)
     val TrackOffDark = Color(0x5C787880)
-    val GlassSurfaceLight = Color(0xE8FFFFFF)
-    val GlassSurfaceDark = Color(0xD82C2C2E)
+    val GlassSurfaceLight = Color(0xC9FFFFFF)
+    val GlassSurfaceDark = Color(0xCC242427)
     val AlertSurfaceLight = Color(0xF5F7F7FA)
     val AlertSurfaceDark = Color(0xF2242428)
     val AlertButtonLight = Color(0x14000000)
@@ -1268,7 +1268,14 @@ internal fun RenderAlert(
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         val window = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect { window?.setDimAmount(0.18f) }
+        val blurPx = with(LocalDensity.current) { 10.dp.roundToPx() }
+        LaunchedEffect(window, blurPx) {
+            window?.setDimAmount(0.18f)
+            if (window != null && android.os.Build.VERSION.SDK_INT >= 31) {
+                window.addFlags(android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
+                window.attributes = window.attributes.apply { blurBehindRadius = blurPx }
+            }
+        }
         Box(
             modifier = Modifier
                 .widthIn(min = 276.dp, max = 316.dp)
@@ -1777,11 +1784,13 @@ private class SheetDrag(
         delta = 0f
     }
 
-    fun finish() {
+    fun finish(velocityY: Float) {
+        // Project a short flick in points, but never dismiss on velocity alone.
+        val projected = delta + (velocityY / density * 0.12f).coerceIn(-60f, 60f)
         when {
-            delta < -32f && canGrow -> select(index + 1)
-            delta > 32f && index > 0 -> select(index - 1)
-            delta > 80f -> dismiss()
+            delta < -8f && projected < -32f && canGrow -> select(index + 1)
+            delta > 8f && projected > 32f && index > 0 -> select(index - 1)
+            delta > 80f && projected > 32f && index <= 0 -> dismiss()
             else -> cancel()
         }
         delta = 0f
@@ -1803,16 +1812,27 @@ private class SheetDrag(
 
     override suspend fun onPreFling(available: Velocity): Velocity {
         if (delta == 0f) return Velocity.Zero
-        finish()
+        finish(available.y)
         return Velocity(0f, available.y)
     }
 }
 
 private fun Modifier.sheetDrag(drag: SheetDrag) = pointerInput(drag) {
+    val tracker = VelocityTracker()
+    var distance = 0f
     detectVerticalDragGestures(
-        onDragEnd = drag::finish,
+        onDragStart = {
+            tracker.resetTracking()
+            distance = 0f
+        },
+        onDragEnd = { drag.finish(tracker.calculateVelocity().y) },
         onDragCancel = drag::cancel,
-        onVerticalDrag = { _, amount -> drag.move(amount) },
+        onVerticalDrag = { change, amount ->
+            // The sheet's local origin moves during a drag. Track cumulative travel.
+            distance += amount
+            tracker.addPosition(change.uptimeMillis, Offset(0f, distance))
+            drag.move(amount)
+        },
     )
 }
 
@@ -1846,7 +1866,7 @@ internal fun RenderSheet(
     val resizable = detentCount > 1 && activeIdx >= 0
     val animatedHeight by animateDpAsState(
         targetValue = (contentHeightDp - (if (resizable) 0f else drag.delta)).coerceAtLeast(0.0).dp,
-        animationSpec = if (resizable && drag.delta != 0f) snap() else spring(dampingRatio = 0.82f, stiffness = 420f),
+        animationSpec = if (resizable && drag.delta != 0f) snap() else spring(dampingRatio = 0.86f, stiffness = 310f),
         label = "ios27SheetDetentHeight",
     )
 
@@ -1942,7 +1962,7 @@ internal fun RenderSearchBar(
     val fillBg = when {
         isToolbar -> if (dark) Color(0x2EFFFFFF) else Color(0x16767680)
         isSidebar -> if (dark) Color(0x22FFFFFF) else Color(0x12767680)
-        placement.startsWith("navigationBarDrawer") -> if (dark) Color(0xEB252527) else Color(0xEBFAFAFC)
+        placement.startsWith("navigationBarDrawer") -> if (dark) Color(0xCD252527) else Color(0xC4FAFAFC)
         else -> if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
     }
     val textColor = if (dark) Color.White else Color.Black
@@ -1958,9 +1978,14 @@ internal fun RenderSearchBar(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxHeight()
-                .clip(shape)
-                .background(fillBg)
-                .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), shape)
+                .then(
+                    if (placement.startsWith("navigationBarDrawer")) {
+                        Modifier.liquidGlass(shape, dark, elevation = 5.dp, fillOverride = fillBg)
+                    } else {
+                        Modifier.clip(shape).background(fillBg)
+                            .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), shape)
+                    }
+                )
                 .padding(horizontal = if (isToolbar) 10.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),

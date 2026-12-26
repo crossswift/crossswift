@@ -925,11 +925,14 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
       return try XCTUnwrap(findSemantic("sheet", in: try XCTUnwrap(renderer.tree)))
     }
     let partial = try preview(-60)
+    XCTAssertEqual(partial.presentationConfig?.dragOffset, -60)
     XCTAssertEqual(partial.frame.height, 320, accuracy: 1)
     XCTAssertEqual(partial.frame.maxY, sheet1.frame.maxY, accuracy: 1)
     XCTAssertEqual(partial.props.semanticControl?.intValue, 0)
     XCTAssertEqual(try preview(-600).frame.height, 400, accuracy: 1)
-    XCTAssertEqual(try preview(0, ended: true).frame.height, 260, accuracy: 1)
+    let cancelled = try preview(0, ended: true)
+    XCTAssertEqual(cancelled.presentationConfig?.dragOffset, 0)
+    XCTAssertEqual(cancelled.frame.height, 260, accuracy: 1)
     _ = try preview(-50)
 
     // Host detent snap (index 2 -> .large) updates Swift selection binding and resizes sheet!
@@ -938,6 +941,7 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     let tree2 = try XCTUnwrap(renderer.tree)
     let sheet2 = try XCTUnwrap(findSemantic("sheet", in: tree2))
     XCTAssertTrue(allTextStrings(in: tree2).contains("Detent:large"))
+    XCTAssertEqual(sheet2.presentationConfig?.dragOffset, 0)
     XCTAssertEqual(sheet2.props.semanticControl?.intValue, 2)
     XCTAssertEqual(sheet2.frame.height, 800 * 0.92, accuracy: 1.0)
 

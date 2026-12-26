@@ -164,7 +164,7 @@ package struct PresentationConfig {
   package var selectedDetent: PresentationDetent? = nil
   package var setSelectedDetent: ((PresentationDetent) -> Void)? = nil
   // Transient displacement from the selected detent. Only a snap changes the binding.
-  var dragOffset: Double = 0
+  package var dragOffset: Double = 0
   var setDragOffset: ((Double) -> Void)?
   package var dragIndicator: Visibility? = nil
   package var compactAdaptationHorizontal: PresentationAdaptation? = nil

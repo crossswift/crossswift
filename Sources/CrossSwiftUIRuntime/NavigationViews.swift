@@ -1322,7 +1322,12 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
     vp.spacing = 0
     vp.fillWidth = true
     vp.fillHeight = true
-    let pageEl = Element(kind: .container(.vertical), props: vp, children: stackChildren)
+    var pageEl = Element(kind: .container(.vertical), props: vp, children: stackChildren)
+    #if CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP
+    // ArkUI retains both pages through a transition. Reusing the page element
+    // would mutate the covered destination into a copy of the incoming one.
+    pageEl.explicitID = pageKey
+    #endif
 
     var outerProps = NodeProps()
     outerProps.fillWidth = true

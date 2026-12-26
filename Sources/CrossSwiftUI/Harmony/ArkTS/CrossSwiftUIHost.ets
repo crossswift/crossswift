@@ -1,3 +1,4 @@
+import curves from '@ohos.curves';
 import { displaySync } from '@kit.ArkGraphics2D';
 import {
   LengthMetrics,
@@ -325,6 +326,7 @@ interface GalleryNode {
   maxValue?: number;
   stepValue?: number;
   intValue?: number;
+  sheetDragging?: boolean;
   items?: string[];
   itemIcons?: string[];
   itemIconVectors?: (TabIconVector | null)[];
@@ -407,6 +409,7 @@ interface RawGalleryNode {
   maxValue?: number;
   stepValue?: number;
   intValue?: number;
+  sheetDragging?: boolean;
   items?: string[];
   itemIcons?: string[];
   itemIconVectors?: (TabIconVector | null)[];
@@ -512,6 +515,7 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     maxValue: raw.maxValue ?? 1,
     stepValue: raw.stepValue ?? 0,
     intValue: raw.intValue ?? 0,
+    sheetDragging: raw.sheetDragging,
     items: raw.items,
     itemIcons: raw.itemIcons,
     itemIconVectors: raw.itemIconVectors,
@@ -825,18 +829,19 @@ struct SheetPanel {
     if (this.gate.enabled) this.emitEvent(this.model.snapshot.id, 11, String(displacement));
   }
 
-  private finishDrag(cancelled: boolean): void {
+  private finishDrag(cancelled: boolean, velocityY: number = 0): void {
     const dy = this.displacement;
     this.displacement = 0;
     this.gate.listDrag = undefined;
     this.usingHandle = false;
     if (dy === 0) return;
     const current = this.model.snapshot.intValue ?? 0;
-    if (!cancelled && dy < -32 && this.gate.canGrow) {
+    const projected = dy + Math.max(-60, Math.min(60, velocityY * 0.12));
+    if (!cancelled && dy < -8 && projected < -32 && this.gate.canGrow) {
       this.emitEvent(this.model.snapshot.id, 12, String(current + 1));
-    } else if (!cancelled && dy > 32 && current > 0) {
+    } else if (!cancelled && dy > 8 && projected > 32 && current > 0) {
       this.emitEvent(this.model.snapshot.id, 12, String(current - 1));
-    } else if (!cancelled && dy > 80) {
+    } else if (!cancelled && dy > 80 && projected > 32 && current <= 0) {
       this.emitEvent(0, 17, '27');
     } else {
       this.emitEvent(this.model.snapshot.id, 20, '0');
@@ -895,7 +900,7 @@ struct SheetPanel {
     .parallelGesture(
       PanGesture({ direction: PanDirection.Vertical })
         .onActionUpdate((event: GestureEvent) => this.updateDrag(event))
-        .onActionEnd(() => this.finishDrag(false))
+        .onActionEnd((event: GestureEvent) => this.finishDrag(false, event.velocityY))
         .onActionCancel(() => this.finishDrag(true))
     )
   }
@@ -903,7 +908,7 @@ struct SheetPanel {
 
 @Component
 struct GalleryElement {
-  @ObjectLink @Watch('syncEditorFocus') model: GalleryModel;
+  @ObjectLink @Watch('syncControlState') model: GalleryModel;
   @Prop parentX: number = 0;
   @Prop parentY: number = 0;
   @Prop parentOpacity: number = 1;
@@ -928,6 +933,7 @@ struct GalleryElement {
   @Consume('drawerShift') drawerShift: number;
   @State private topTravel: number = 0;
   @State private edgeBottom: number = 0;
+  @State private pressedPart: number = -1;
   @Consume('tabScrollPositions') tabPositions: TabScrollPositions | undefined;
   private scroller: Scroller = new Scroller();
 
@@ -1002,12 +1008,12 @@ struct GalleryElement {
   private edgeBlur(): LinearGradientBlurOptions {
     const top = this.safeTopExtension();
     const viewport = Math.max(1, top + this.model.snapshot.height + this.safeBottomExtension());
-    const start = Math.min(0.45, this.topEdge() / viewport);
+    const start = Math.min(0.45, (this.topEdge() + 16) / viewport);
     const end = Math.max(0.55, 1 - this.safeBottomExtension() / viewport);
-    const fade = 24 / viewport;
+    const fade = 32 / viewport;
     return {
       direction: GradientDirection.Bottom,
-      fractionStops: [[this.topStrength(), 0], [this.topStrength(), Math.max(0, start - fade)], [0, start],
+      fractionStops: [[this.topStrength(), 0], [this.topStrength(), Math.max(0, start - 22 / viewport)], [0, start],
         [0, end], [this.edgeBottom, Math.min(1, end + fade)], [this.edgeBottom, 1]]
     };
   }
@@ -1017,10 +1023,10 @@ struct GalleryElement {
     if (this.topTravel > 0) {
       Row()
         .width('100%')
-        .height(this.topEdge() + 8)
+        .height(this.topEdge() + 16)
         .linearGradient({ direction: GradientDirection.Bottom,
           colors: [[this.isAppDark() ? '#ff000000' : '#fff2f2f7', 0],
-            [this.isAppDark() ? '#e6000000' : '#e6f2f2f7', 0.82],
+            [this.isAppDark() ? '#90000000' : '#90f2f2f7', 0.70],
             [this.isAppDark() ? '#00000000' : '#00f2f2f7', 1]] })
         .opacity(this.topStrength())
         .hitTestBehavior(HitTestMode.None)
@@ -1032,7 +1038,7 @@ struct GalleryElement {
         .position({ x: 0, y: this.safeTopExtension() + this.model.snapshot.height - 6 })
         .linearGradient({ direction: GradientDirection.Bottom,
           colors: [[this.isAppDark() ? '#00000000' : '#00f2f2f7', 0],
-            [this.isAppDark() ? '#ce000000' : '#cef2f2f7', 0.58],
+            [this.isAppDark() ? '#80000000' : '#80f2f2f7', 0.58],
             [this.isAppDark() ? '#ff000000' : '#fff2f2f7', 1]] })
         .opacity(this.edgeBottom)
         .hitTestBehavior(HitTestMode.None)
@@ -1048,8 +1054,9 @@ struct GalleryElement {
   private editorFocused: boolean = false;
   private lastFocusRequest?: boolean;
 
-  private syncEditorFocus(): void {
+  private syncControlState(): void {
     const snap = this.model.snapshot;
+    if (!snap.enabled && this.pressedPart !== -1) this.pressedPart = -1;
     if (snap.kind !== 'editor' || snap.boundFocus === this.lastFocusRequest) return;
     this.lastFocusRequest = snap.boundFocus;
     if (snap.boundFocus === undefined || snap.boundFocus === this.editorFocused) return;
@@ -1496,6 +1503,17 @@ struct GalleryElement {
     return 6;
   }
 
+  private trackPress(event: TouchEvent, part: number): void {
+    if (this.isDesktop || !this.model.snapshot.enabled) return;
+    if (event.type === TouchType.Down) this.pressedPart = part;
+    if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.pressedPart = -1;
+    if (event.type === TouchType.Move && this.pressedPart === part && event.touches.length > 0) {
+      const point = event.touches[0];
+      if (point.x < 0 || point.y < 0 || point.x > Number(event.target.area.width) ||
+        point.y > Number(event.target.area.height)) this.pressedPart = -1;
+    }
+  }
+
   @Builder
   private renderSlider() {
     // iOS 27 6vp capsule track + elongated 36x22 white pill thumb
@@ -1519,6 +1537,7 @@ struct GalleryElement {
         .backgroundColor('#ffffffff')
         .border({ width: 0.6, color: '#14000000' })
         .shadow({ radius: 6, color: '#2b000000', offsetY: 2 })
+        .scale({ x: this.pressedPart === 0 ? 1.09 : 1, y: this.pressedPart === 0 ? 1.09 : 1 })
         .position({
           x: Math.max(0, Math.min(
             Math.max(0, this.model.snapshot.width - 36),
@@ -1530,10 +1549,18 @@ struct GalleryElement {
     .width('100%')
     .height('100%')
     .onTouch((event: TouchEvent) => {
-      if (!this.model.snapshot.enabled || event.touches.length === 0) return;
+      if (!this.model.snapshot.enabled) return;
+      this.trackPress(event, 0);
+      if (event.type === TouchType.Cancel) {
+        this.emitEvent(this.model.snapshot.id, 20, String(this.model.snapshot.doubleValue ?? 0));
+        return;
+      }
+      const point = event.changedTouches[0] ?? event.touches[0];
+      if (!point) return;
       if (event.type === TouchType.Down || event.type === TouchType.Move || event.type === TouchType.Up) {
-        const w = Math.max(1, this.model.snapshot.width);
-        const frac = Math.max(0, Math.min(1, event.touches[0].x / w));
+        const inset = this.isDesktop ? 0 : Math.min(18, this.model.snapshot.width / 2);
+        const w = Math.max(1, this.model.snapshot.width - 2 * inset);
+        const frac = Math.max(0, Math.min(1, (point.x - inset) / w));
         const minV = this.model.snapshot.minValue ?? 0;
         const maxV = this.model.snapshot.maxValue ?? 1;
         const val = minV + frac * (maxV - minV);
@@ -1561,7 +1588,9 @@ struct GalleryElement {
           .borderRadius(999)
           .backgroundColor(idx === (this.model.snapshot.intValue ?? 0)
             ? (this.isAppDark() ? '#ff636366' : '#ffffffff')
-            : '#00000000')
+            : this.pressedPart === idx ? '#28787880' : '#00000000')
+          .opacity(this.pressedPart === idx && idx === (this.model.snapshot.intValue ?? 0) ? 0.7 : 1)
+          .onTouch((event: TouchEvent) => this.trackPress(event, idx))
           .shadow(idx === (this.model.snapshot.intValue ?? 0) ? { radius: 4, color: '#1c000000', offsetY: 1 } : undefined)
           .onClick(() => {
             if (this.model.snapshot.enabled) {
@@ -1587,6 +1616,8 @@ struct GalleryElement {
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .height('100%')
+          .backgroundColor(this.pressedPart === 0 ? '#28787880' : '#00000000')
+          .onTouch((event: TouchEvent) => this.trackPress(event, 0))
           .onClick(() => {
             if (this.model.snapshot.enabled) this.emitEvent(this.model.snapshot.id, 13, '-1');
           })
@@ -1597,6 +1628,8 @@ struct GalleryElement {
           .textAlign(TextAlign.Center)
           .layoutWeight(1)
           .height('100%')
+          .backgroundColor(this.pressedPart === 1 ? '#28787880' : '#00000000')
+          .onTouch((event: TouchEvent) => this.trackPress(event, 1))
           .onClick(() => {
             if (this.model.snapshot.enabled) this.emitEvent(this.model.snapshot.id, 13, '1');
           })
@@ -1604,6 +1637,7 @@ struct GalleryElement {
       .width(96)
       .height(34)
       .borderRadius(17)
+      .clip(true)
       .backgroundColor(this.isAppDark() ? '#3d767680' : '#1f767680')
       .opacity(this.model.snapshot.enabled ? 1 : 0.4)
     }
@@ -1632,7 +1666,10 @@ struct GalleryElement {
       .padding(0)
       .backgroundColor(this.resolveButtonBg())
       .enabled(this.model.snapshot.enabled)
-      .opacity(this.model.snapshot.enabled ? 1 : 0.45)
+      .stateEffect(this.isDesktop)
+      .opacity(this.model.snapshot.enabled ? (this.pressedPart === 0 ? 0.8 : 1) : 0.45)
+      .scale({ x: this.pressedPart === 0 ? 0.96 : 1, y: this.pressedPart === 0 ? 0.96 : 1 })
+      .onTouch((event: TouchEvent) => this.trackPress(event, 0))
       .onClick(() => this.action(1))
   }
 
@@ -1780,7 +1817,9 @@ struct GalleryElement {
       .height(60)
       .padding(4)
       .borderRadius(30)
-      .backgroundColor(this.isAppDark() ? '#e61c1c20' : '#ecffffff')
+      .backgroundColor(this.isDesktop ? (this.isAppDark() ? '#e61c1c20' : '#ecffffff')
+        : (this.isAppDark() ? '#cc242427' : '#c9ffffff'))
+      .backdropBlur(this.isDesktop ? 0 : 22)
       .border({ width: 0.8, color: this.isAppDark() ? '#28ffffff' : '#ccffffff' })
       .shadow({ radius: 14, color: '#26000000', offsetY: 4 })
     }
@@ -1843,9 +1882,12 @@ struct GalleryElement {
         .margin(0)
         .backgroundColor(this.model.snapshot.styleName === 'toolbar'
           ? (this.isNodeDark() ? '#28ffffff' : '#16767680')
-          : this.isPinnedDrawer() ? (this.isNodeDark() ? '#f5252527' : '#f5fafafc')
+          : this.isPinnedDrawer() && this.isDesktop ? (this.isNodeDark() ? '#f5252527' : '#f5fafafc')
+          : this.isPinnedDrawer() ? (this.isNodeDark() ? '#cd252527' : '#c4fafafc')
           : (this.isNodeDark() ? '#24ffffff' : '#88ffffff'))
         .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#f2ffffff' : '#ff182431'))
+        .backdropBlur(!this.isDesktop && this.isPinnedDrawer() ? 18 : 0)
+        .shadow(!this.isDesktop && this.isPinnedDrawer() ? { radius: 8, color: '#14000000', offsetY: 3 } : undefined)
         .placeholderColor(this.isNodeDark() ? '#80ffffff' : '#73000000')
         .placeholderFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 17, weight: FontWeight.Normal })
         .textFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 17, weight: FontWeight.Normal })
@@ -2085,7 +2127,9 @@ struct GalleryElement {
     .height(this.stackAlertActions() ? '100%' : undefined)
     .padding(this.model.snapshot.kind === 'confirmationDialog' ? 16 : (this.stackAlertActions() ? 12 : 20))
     .borderRadius(28)
-    .backgroundColor(this.isAppDark() ? '#f2242428' : '#f5f7f7fa')
+    .backgroundColor(this.isDesktop ? (this.isAppDark() ? '#f2242428' : '#f5f7f7fa')
+      : (this.isAppDark() ? '#d9242428' : '#def7f7fa'))
+    .backdropBlur(this.isDesktop ? 0 : 26)
     .border({ width: 0.8, color: this.isAppDark() ? '#33ffffff' : '#ccffffff' })
     .shadow({ radius: 28, color: '#38000000', offsetY: 10 })
   }
@@ -2294,7 +2338,7 @@ struct GalleryElement {
           .height('100%')
           .id('swift-editor-' + String(this.model.snapshot.id))
           .enterKeyType(this.editorEnterKey())
-          .onAppear(() => this.syncEditorFocus())
+          .onAppear(() => this.syncControlState())
           .onFocus(() => { this.editorFocused = true; this.action(8); })
           .onBlur(() => { this.editorFocused = false; this.action(9); })
           .onChange((value: string) => {
@@ -2325,7 +2369,7 @@ struct GalleryElement {
           .onSubmit(() => this.emitEvent(this.model.snapshot.id, 16, ''))
           .id('swift-editor-' + String(this.model.snapshot.id))
           .enterKeyType(this.editorEnterKey())
-          .onAppear(() => this.syncEditorFocus())
+          .onAppear(() => this.syncControlState())
           .onFocus(() => { this.editorFocused = true; this.action(8); })
           .onBlur(() => { this.editorFocused = false; this.action(9); })
           .onChange((value: string) => {
@@ -2539,6 +2583,9 @@ struct GalleryElement {
 // Scope the inline title to a single retained destination, just like the scroller.
 @Component
 struct NavigationPage {
+  @Consume('backLeaving') leaving: string;
+  @Consume('backTravel') travel: number;
+  @Prop destinationBg: string = '#00000000';
   @Provide({ allowOverride: 'navigationKey' }) navigationKey: string = '0';
   @ObjectLink model: GalleryModel;
   @Prop parentX: number;
@@ -2550,6 +2597,10 @@ struct NavigationPage {
 
   aboutToAppear(): void {
     this.syncOrigin();
+  }
+
+  private shift(x: number, leaving: string, key: string): number {
+    return leaving === key ? x : (leaving ? (x - this.model.snapshot.width) / 3 : 0);
   }
 
   private syncOrigin(): void {
@@ -2567,12 +2618,14 @@ struct NavigationPage {
     }
     .width('100%')
     .height('100%')
+    .backgroundColor(this.destinationBg)
+    .translate({ x: this.shift(this.travel, this.leaving, this.navigationKey) })
   }
 }
 
 @Component
 struct NavStackHost {
-  @ObjectLink @Watch('syncNavStack') model: GalleryModel;
+  @ObjectLink @Watch('scheduleSync') model: GalleryModel;
   @Prop topSafeExt: number = 0;
   @Consume('surfaceId') surfaceId: number;
   @Consume('themeDark') themeDark: boolean;
@@ -2580,6 +2633,78 @@ struct NavStackHost {
   @State private rootModel: GalleryModel | undefined = undefined;
   private pageInfos: NavPathStack = new NavPathStack();
   private pageCache: Map<string, GalleryModel> = new Map<string, GalleryModel>();
+
+  @Consume('isDesktop') isDesktop: boolean;
+  @Provide({ allowOverride: 'backLeaving' }) leaving: string = '';
+  @Provide({ allowOverride: 'backTravel' }) travel: number = 0;
+  private swipeProxy?: NavigationTransitionProxy;
+  private progress: number = 0;
+  private decision?: boolean;
+  private syncPending: boolean = false;
+
+  private sendBack(): void {
+    if (this.surfaceId === 0) {
+      nativeApp.appEvent(this.model.snapshot.id, 14, '');
+    } else {
+      nativeApp.surfaceEvent(this.surfaceId, this.model.snapshot.id, 14, '');
+    }
+  }
+
+  private beginBack(event: GestureEvent): void {
+    const snap = this.model.snapshot;
+    const finger = event.fingerList[0];
+    if (this.isDesktop || this.leaving || !snap.enabled || !finger ||
+      finger.localX - event.offsetX > 30 || event.offsetX <= 0 ||
+      !snap.subtitle || this.pageInfos.size() < 1 ||
+      this.pageInfos.getAllPathName()[this.pageInfos.size() - 1] !== snap.subtitle) return;
+    this.leaving = snap.subtitle;
+    this.progress = 0;
+    this.decision = undefined;
+    this.pageInfos.pop(true);
+    this.updateBack(event);
+  }
+
+  private updateBack(event: GestureEvent): void {
+    if (!this.leaving || this.decision !== undefined) return;
+    this.progress = Math.min(1, Math.max(0, event.offsetX / Math.max(1, this.model.snapshot.width)));
+    this.swipeProxy?.updateTransition?.(this.progress);
+  }
+
+  private endBack(commit: boolean): void {
+    if (!this.leaving) return;
+    this.decision = commit;
+    if (commit) this.swipeProxy?.finishTransition();
+    else this.swipeProxy?.cancelTransition?.();
+  }
+
+  // ArkUI temporarily pops the destination while seeking. Only publish the
+  // change to Swift once the transition commits. Cancellation restores ArkUI.
+  // Leave systemTransition unset on the destination. SLIDE_RIGHT would run
+  // to completion on its own clock while the user is still dragging.
+  private backTransition(operation: NavigationOperation): NavigationAnimatedTransition | undefined {
+    if (!this.leaving || operation !== NavigationOperation.POP) return undefined;
+    const destination = this.leaving;
+    return {
+      isInteractive: true,
+      transition: (proxy: NavigationTransitionProxy) => {
+        this.swipeProxy = proxy;
+        this.getUIContext().animateTo({ duration: 310, curve: Curve.Linear }, () => {
+          this.travel = this.model.snapshot.width;
+        });
+        proxy.updateTransition?.(this.progress);
+        if (this.decision !== undefined) this.endBack(this.decision);
+      },
+      onTransitionEnd: (success: boolean) => {
+        if (this.leaving !== destination) return;
+        const commit = success && this.decision === true && this.model.snapshot.subtitle === this.leaving;
+        this.swipeProxy = undefined;
+        this.leaving = '';
+        this.travel = 0;
+        if (commit) this.sendBack();
+        else this.syncNavStack();
+      }
+    };
+  }
 
   private resolvedDestinationBg(): string {
     if (this.themeSurfaceBg >= 0) {
@@ -2592,22 +2717,39 @@ struct NavStackHost {
     this.syncNavStack();
   }
 
+  // One Swift frame patches the stack's key and its children separately.
+  // Wait for both before binding a destination to its retained page model.
+  private scheduleSync(): void {
+    if (this.isDesktop) {
+      this.syncNavStack();
+      return;
+    }
+    if (this.syncPending) return;
+    this.syncPending = true;
+    Promise.resolve().then(() => {
+      this.syncPending = false;
+      this.syncNavStack();
+    });
+  }
+
   private syncNavStack(): void {
     const snap = this.model.snapshot;
+    if (this.leaving) return;
     const pageKey = snap.subtitle ?? '0';
     const depth = snap.intValue ?? 0;
     const pageModel = this.model.children.length > 0 ? this.model.children[0] : undefined;
     if (!pageModel) return;
 
+    // A covered destination keeps its original ObjectLink. Refresh it in
+    // place when Swift supplies the new page tree on return.
+    const names = this.pageInfos.getAllPathName();
     const existing = this.pageCache.get(pageKey);
-    if (existing && existing !== pageModel) {
-      const mountedNames = this.pageInfos.getAllPathName();
-      if (pageKey === '0' || mountedNames.includes(pageKey)) {
-        existing.snapshot = pageModel.snapshot;
-        existing.setChildrenIfChanged(pageModel.children);
-      }
+    if (existing && existing !== pageModel && (pageKey === '0' || names.includes(pageKey))) {
+      existing.snapshot = pageModel.snapshot;
+      existing.setChildrenIfChanged(pageModel.children);
+    } else {
+      this.pageCache.set(pageKey, pageModel);
     }
-    this.pageCache.set(pageKey, pageModel);
 
     if (depth === 0 || pageKey === '0') {
       this.rootModel = this.pageCache.get('0') ?? this.pageCache.get(pageKey);
@@ -2624,7 +2766,6 @@ struct NavStackHost {
       this.rootModel = this.pageCache.get('0') ?? this.pageCache.get(pageKey);
     }
 
-    const names = this.pageInfos.getAllPathName();
     const topName = names.length > 0 ? names[names.length - 1] : '';
     if (topName === pageKey && names.length === depth) {
       return;
@@ -2646,6 +2787,7 @@ struct NavStackHost {
       if (this.pageCache.has(name)) {
         NavigationPage({
           navigationKey: name,
+          destinationBg: this.resolvedDestinationBg(),
           model: this.pageCache.get(name) as GalleryModel,
           parentX: this.model.snapshot.x,
           parentY: this.model.snapshot.y - this.topSafeExt,
@@ -2654,15 +2796,26 @@ struct NavStackHost {
       }
     }
     .hideTitleBar(true)
-    .backgroundColor(this.resolvedDestinationBg())
+    .backgroundColor(Color.Transparent)
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
+    .parallelGesture(
+      PanGesture({ direction: PanDirection.Right })
+        .onActionStart((event: GestureEvent) => this.beginBack(event))
+        .onActionUpdate((event: GestureEvent) => this.updateBack(event))
+        .onActionEnd((event: GestureEvent) => this.endBack(this.progress + event.velocityX * 0.12 /
+          Math.max(1, this.model.snapshot.width) > 0.4))
+        .onActionCancel(() => this.endBack(false))
+    )
+    .onDisAppear(() => {
+      // A pop removes the path before ArkUI finishes rendering the departing
+      // page. Keep its model through the last frame, including cancelled pops.
+      if (!this.pageInfos.getAllPathName().includes(name) && this.model.snapshot.subtitle !== name) {
+        this.pageCache.delete(name);
+      }
+    })
     .onBackPressed(() => {
       if ((this.model.snapshot.intValue ?? 0) > 0) {
-        if (this.surfaceId === 0) {
-          nativeApp.appEvent(this.model.snapshot.id, 14, '');
-        } else {
-          nativeApp.surfaceEvent(this.surfaceId, this.model.snapshot.id, 14, '');
-        }
+        if (!this.leaving) this.sendBack();
         return true;
       }
       return false;
@@ -2684,6 +2837,8 @@ struct NavStackHost {
     .hideTitleBar(true)
     .hideToolBar(true)
     .navDestination(this.buildDestination)
+    .customNavContentTransition((_from: NavContentInfo, _to: NavContentInfo, operation: NavigationOperation) =>
+      this.backTransition(operation))
     .width('100%')
     .height('100%')
     .expandSafeArea([SafeAreaType.SYSTEM], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM])
@@ -2892,6 +3047,18 @@ struct Index {
       if (child) resolved.push(child);
     }
     return resolved;
+  }
+
+  // Animate the entire layout transaction, including pinned actions, only when
+  // settling. A drag frame must reach the screen without an implicit animation.
+  private settlesSheet(envelope: HarmonyFrameEnvelope): boolean {
+    if (this.isDesktop || envelope.mode !== 'delta') return false;
+    return (envelope.upserts ?? []).some((next: RawGalleryNode) => {
+      if (next.kind !== 'sheet' || next.sheetDragging) return false;
+      const old = this.modelById.get(next.id)?.snapshot;
+      return old?.kind === 'sheet' &&
+        (old.sheetDragging === true || (old.intValue ?? 0) !== (next.intValue ?? 0));
+    });
   }
 
   private applyEnvelope(envelope: HarmonyFrameEnvelope): void {
@@ -3156,7 +3323,13 @@ struct Index {
         const onTree = (json: string): void => {
           const envelope = JSON.parse(json) as HarmonyFrameEnvelope;
           if (envelope.mode === 'noop' || envelope.mode === 'full' || envelope.mode === 'delta') {
-            this.applyEnvelope(envelope);
+            if (this.settlesSheet(envelope)) {
+              this.getUIContext().animateTo({ curve: curves.springMotion(0.36, 0.86) }, () => {
+                this.applyEnvelope(envelope);
+              });
+            } else {
+              this.applyEnvelope(envelope);
+            }
             return;
           }
           const snapshot = hydrateGalleryNode(JSON.parse(json) as RawGalleryNode);
