@@ -124,7 +124,7 @@ final class SwiftComposeDSLTests: XCTestCase {
             .fillMaxSize()
             .padding(horizontal: 16, vertical: 12)
           } else {
-            LazyColumn(verticalSpacing: 8) {
+            LazyColumn(scrollKey: "inventory", verticalSpacing: 8) {
               for idx in 0..<3 {
                 ListItem(
                   headlineContent: { Text("Row \(idx)") },
@@ -292,6 +292,7 @@ final class SwiftComposeDSLTests: XCTestCase {
       updatedRoot.slots.first(where: { $0.slotId == ComposeSlotID.content })?.children.first
     )
     XCTAssertEqual(lazyCol.kindId, ComposeKindID.lazyColumn)
+    XCTAssertEqual(lazyCol.props.first(where: { $0.propId == ComposePropID.scrollKey })?.value, .string("inventory"))
     XCTAssertEqual(lazyCol.children.count, 3)
 
     let firstRow = lazyCol.children[0]
@@ -490,7 +491,7 @@ final class SwiftComposeDSLTests: XCTestCase {
             Text("Menu Anchor")
           }
 
-          DatePicker(epochSeconds: selectedDate) { selectedDate = $0 }
+          DatePicker(dialogLabel: "Delivery", epochSeconds: selectedDate) { selectedDate = $0 }
 
           ModalBottomSheet(
             isPresented: sheetPresented,
@@ -624,6 +625,7 @@ final class SwiftComposeDSLTests: XCTestCase {
 
     // Verify DatePicker double callback
     let pickerNode = col.children[14]
+    XCTAssertEqual(pickerNode.props.first(where: { $0.propId == ComposePropID.dialogLabel })?.value, .string("Delivery"))
     guard case .handler(let pickerTok)? = pickerNode.props.first(where: { $0.propId == ComposePropID.onDateSelected })?.value else {
       return XCTFail("Expected onDateSelected handler on DatePicker")
     }

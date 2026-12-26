@@ -1012,6 +1012,7 @@ function remapOffset(before: string, after: string, offset: number): number {
 }
 
 export class ArkUIWireStore {
+  private listOffsets: Map<string, number> = new Map<string, number>();
   root: WireNode | null = null;
   sessionEpoch: number = 0;
   terminated: boolean = false;
@@ -1026,6 +1027,17 @@ export class ArkUIWireStore {
     return epoch.toString() + ':' + nodeId.toString() + ':' + propId.toString();
   }
 
+  listOffset(key: string): number {
+    return this.listOffsets.get(key) ?? 0;
+  }
+
+  saveListOffset(nodeId: number, key: string, offset: number): void {
+    // ArkUI emits a final zero offset when the old navigation page detaches.
+    const current = this.findNode(nodeId);
+    if (key.length === 0 || current === null || getStringProp(current, PROP_SCROLL_KEY, '') !== key) return;
+    this.listOffsets.set(key, Math.max(0, offset));
+  }
+
   resetForMount(): void {
     this.root = null;
     this.nodes.clear();
@@ -1033,6 +1045,7 @@ export class ArkUIWireStore {
     this.sessionEpoch = 0;
     this.terminated = false;
     this.terminationError = '';
+    this.listOffsets.clear();
     this.controlledStates.clear();
     this.suppressingOnChange = false;
     this.revision += 1;
@@ -1094,6 +1107,7 @@ export class ArkUIWireStore {
         return false;
       }
       if (batch.sessionEpoch !== this.sessionEpoch) {
+        this.listOffsets.clear();
         this.controlledStates.clear();
       }
       this.sessionEpoch = batch.sessionEpoch;
@@ -1367,6 +1381,7 @@ export class ArkUIWireStore {
     this.terminationError = message;
     this.root = null;
     this.nodes.clear();
+    this.listOffsets.clear();
     this.controlledStates.clear();
     this.revision += 1;
   }
@@ -3241,6 +3256,19 @@ struct ArkWireNodeHost {
     }, 0);
   }
 
+  private selectDate(date: Date): void {
+    const day: number = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 1000;
+    if (this.node !== null && this.controlEnabled && day !== Math.floor(this.dateEpochSeconds / 86400) * 86400) {
+      this.store.dispatchActionWithValue(
+        this.targetNodeId,
+        PROP_ON_DATE_SELECTED,
+        getHandlerProp(this.node as WireNode, PROP_ON_DATE_SELECTED),
+        WireValue.makeDouble(day),
+        this.onEventJson
+      );
+    }
+  }
+
   aboutToDisappear(): void {
     this.focused = false;
     this.editGeneration++;
@@ -3295,6 +3323,9 @@ struct ArkWireNodeHost {
 
   @State private selectOptions: SelectOption[] = [];
   @State private selectLabels: string[] = [];
+  private listScroller?: Scroller;
+  private pendingListOffset: number = 0;
+  @State private listScrollKey: string = '';
   @State private dateEpochSeconds: number = 0;
   @Prop insideSwipeListItem: boolean = false;
   @Prop isRTL: boolean = false;
@@ -3422,6 +3453,7 @@ struct ArkWireNodeHost {
       }
       case KIND_DATE_PICKER:
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        this.buttonLabel = getStringProp(found, PROP_DIALOG_LABEL, '');
         this.dateEpochSeconds = getDoubleProp(found, PROP_EPOCH_SECONDS, 0);
         break;
       case KIND_STACK:
@@ -3480,6 +3512,13 @@ struct ArkWireNodeHost {
       case KIND_SWIPE_ROW:
         break;
       case KIND_LIST:
+        this.listScrollKey = getStringProp(found, PROP_SCROLL_KEY, '');
+        if (this.listScrollKey.length > 0 && !this.listScroller) {
+          this.listScroller = new Scroller();
+          this.pendingListOffset = this.store.listOffset(this.listScrollKey);
+        }
+        this.spaceVal = getDoubleProp(found, PROP_SPACE, 0);
+        break;
       case KIND_LIST_ITEM_GROUP:
         this.spaceVal = getDoubleProp(found, PROP_SPACE, 0);
         this.navTitle = getStringProp(found, PROP_HEADER, '');
@@ -4022,36 +4061,45 @@ struct ArkWireNodeHost {
           })
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_DATE_PICKER) {
-        DatePicker({
-          selected: localCalendarDay(this.dateEpochSeconds)
-        })
-          .enabled(this.controlEnabled)
-          .disappearTextStyle({
-            color: this.activeTheme.fontTertiary,
-            font: { size: 14, weight: FontWeight.Regular }
+        if (this.buttonLabel.length > 0) {
+          Button(this.buttonLabel, { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .enabled(this.controlEnabled)
+            .fontColor(this.activeTheme.brand)
+            .onClick(() => {
+              const target = this.store.findNode(this.targetNodeId);
+              this.getUIContext().showDatePickerDialog({
+                selected: localCalendarDay(this.dateEpochSeconds),
+                onDateAccept: (date: Date) => {
+                  if (target !== null && this.store.active && this.store.findNode(this.targetNodeId) === target) {
+                    this.selectDate(date);
+                  }
+                }
+              });
+            })
+            .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        } else {
+          DatePicker({
+            selected: localCalendarDay(this.dateEpochSeconds)
           })
-          .textStyle({
-            color: this.activeTheme.fontSecondary,
-            font: { size: 16, weight: FontWeight.Normal }
-          })
-          .selectedTextStyle({
-            color: this.activeTheme.brand,
-            font: { size: 20, weight: FontWeight.Bold }
-          })
-          .backgroundColor(this.activeTheme.compBackgroundPrimary)
-          .onDateChange((date: Date) => {
-            const day: number = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 1000;
-            if (this.node !== null && this.controlEnabled && day !== Math.floor(this.dateEpochSeconds / 86400) * 86400) {
-              this.store.dispatchActionWithValue(
-                this.targetNodeId,
-                PROP_ON_DATE_SELECTED,
-                getHandlerProp(this.node as WireNode, PROP_ON_DATE_SELECTED),
-                WireValue.makeDouble(day),
-                this.onEventJson
-              );
-            }
-          })
-          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+            .enabled(this.controlEnabled)
+            .disappearTextStyle({
+              color: this.activeTheme.fontTertiary,
+              font: { size: 14, weight: FontWeight.Regular }
+            })
+            .textStyle({
+              color: this.activeTheme.fontSecondary,
+              font: { size: 16, weight: FontWeight.Normal }
+            })
+            .selectedTextStyle({
+              color: this.activeTheme.brand,
+              font: { size: 20, weight: FontWeight.Bold }
+            })
+            .backgroundColor(this.activeTheme.compBackgroundPrimary)
+            .onDateChange((date: Date) => {
+              this.selectDate(date)
+            })
+            .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        }
       } else if (this.nodeKind === KIND_STACK) {
         Stack({ alignContent: mapAlignment(this.stackAlign) }) {
           ForEach(
@@ -4419,7 +4467,7 @@ struct ArkWireNodeHost {
         }
         .width('100%')
       } else if (this.nodeKind === KIND_LIST) {
-        List({ space: this.spaceVal }) {
+        List({ space: this.spaceVal, scroller: this.listScroller }) {
           ForEach(
             this.nodeChildren,
             (listChild: WireNode) => {
@@ -4547,6 +4595,18 @@ struct ArkWireNodeHost {
             (listChild: WireNode): string => listChildKey(listChild)
           )
         }
+        .onAreaChange(() => {
+          if (this.listScroller && this.pendingListOffset > 0) {
+            const offset = this.pendingListOffset;
+            this.pendingListOffset = 0;
+            this.listScroller.scrollTo({ xOffset: 0, yOffset: offset, animation: false });
+          }
+        })
+        .onDidScroll(() => {
+          if (this.listScroller && this.pendingListOffset === 0) {
+            this.store.saveListOffset(this.targetNodeId, this.listScrollKey, this.listScroller.currentOffset().yOffset);
+          }
+        })
         .width('100%')
         .height('100%')
         .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))

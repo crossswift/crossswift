@@ -17,10 +17,14 @@ swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|Native
 
 | 框架 | 组件 | 有序修饰符 | 属性 ID | 插槽 ID |
 | --- | ---: | ---: | ---: | ---: |
-| SwiftCompose | 42 | 13 | 116 | 12 |
-| SwiftArkUI | 42 | 12 | 119 | 6 |
+| SwiftCompose | 42 | 13 | 118 | 12 |
+| SwiftArkUI | 42 | 12 | 121 | 6 |
 
 两个框架的 `ActionMenu` 在宿主内管理展开状态，选择时通过 `onSelect` 返回从零开始的索引。`contextual` 开启长按菜单。`InfoPopover` 在触发控件旁显示说明。`WebLink` 仅接受 HTTPS 链接，默认交给系统打开，设置 `share: true` 后调起系统分享面板，用户自行选择接收方。
+
+SwiftCompose 的 `LazyColumn` 和 SwiftArkUI 的 `List` 可传入非空 `scrollKey`。使用会话内唯一且稳定的页面标识，宿主会在页面重建时恢复位置，会话重置时清除记录。Compose 的列表作为 Scaffold 唯一内容时还会还原大标题折叠位置。
+
+两端 `DatePicker` 默认内嵌。传入非空 `dialogLabel` 时显示同名按钮，点击使用系统日期对话框。选择新日期并确认后才触发 `onDateSelected`，取消或关闭保留原值。日期仍按 UTC 零点秒数传递。
 
 计数按框架内去重的 ID 统计。静态检查验证映射存在，不能推断整个上游 SDK 的覆盖率或全部交互行为。[原生 Gallery 测试](../Tests/NativeGalleryTests/CatalogTests.swift) 使用真实入口和无界面宿主，经过 JSON 批次回放，检查输入、清空、列表详情、点击、返回和会话重建。视觉、输入法与平台生命周期仍需用 CrossXcodeBuild 构建后在设备上复核。
 

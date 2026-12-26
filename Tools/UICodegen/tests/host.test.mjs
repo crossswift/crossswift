@@ -47,6 +47,25 @@ test('node lookup tracks slots, patch replacements, unmount and repeated mount',
   assert.equal(store.findNode(1).kindId, host.KIND_TEXT)
 })
 
+test('list offsets survive navigation and ignore teardown callbacks until the session changes', () => {
+  const store = new host.ArkUIWireStore()
+  const list = key => node(1, host.KIND_LIST, [
+    { propId: host.PROP_SCROLL_KEY, value: host.WireValue.makeString(key) },
+  ])
+  assert.ok(store.applyBatch(batch(list('catalog'))))
+  store.saveListOffset(1, 'catalog', 412.5)
+  assert.ok(store.applyBatch(batch(list('detail'))))
+  store.saveListOffset(1, 'catalog', 0)
+  store.saveListOffset(1, 'detail', 32)
+  assert.equal(store.listOffset('catalog'), 412.5)
+  assert.equal(store.listOffset('detail'), 32)
+  assert.ok(store.applyBatch({ ...batch(list('catalog')), sessionEpoch: 2 }))
+  assert.equal(store.listOffset('catalog'), 0)
+  store.saveListOffset(1, 'catalog', 50)
+  store.resetForMount()
+  assert.equal(store.listOffset('catalog'), 0)
+})
+
 test('system back visits only the active tab and leaves native overlays alone', () => {
   const store = new host.ArkUIWireStore()
   const nav = id => node(id, host.KIND_NAVIGATION, [

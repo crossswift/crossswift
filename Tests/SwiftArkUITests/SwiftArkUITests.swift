@@ -128,7 +128,7 @@ final class SwiftArkUIDSLTests: XCTestCase {
                 )
               },
               content: {
-                List(space: 8) {
+                List(scrollKey: "inventory", space: 8) {
                   ListItemGroup(header: "Components", space: 4) {
                     for idx in 0..<3 {
                       ListItem(
@@ -296,6 +296,7 @@ final class SwiftArkUIDSLTests: XCTestCase {
       listTab.slots.first(where: { $0.slotId == ArkUISlotID.content })?.children.first
     )
     XCTAssertEqual(listNode.kindId, ArkUIKindID.list)
+    XCTAssertEqual(listNode.props.first(where: { $0.propId == ArkUIPropID.scrollKey })?.value, .string("inventory"))
     let groupNode = listNode.children[0]
     XCTAssertEqual(groupNode.kindId, ArkUIKindID.listItemGroup)
     XCTAssertEqual(groupNode.children.count, 3)
@@ -437,7 +438,7 @@ final class SwiftArkUIDSLTests: XCTestCase {
           Select(options: ["Small", "Medium", "Large"], selectedIndex: selectIndex, placeholder: "Size") {
             selectIndex = $0
           }
-          DatePicker(epochSeconds: selectedDate) {
+          DatePicker(dialogLabel: "Delivery", epochSeconds: selectedDate) {
             selectedDate = $0
           }
 
@@ -553,6 +554,17 @@ final class SwiftArkUIDSLTests: XCTestCase {
     XCTAssertTrue(try session.dispatchEventJSON(NativeWireJSON.encodeEvent(selEv)))
     XCTAssertEqual(selectIndex, 0)
 
+    let pickerNode = col.children[14]
+    XCTAssertEqual(pickerNode.kindId, ArkUIKindID.datePicker)
+    XCTAssertEqual(pickerNode.props.first(where: { $0.propId == ArkUIPropID.dialogLabel })?.value, .string("Delivery"))
+    guard case .handler(let dateToken)? = pickerNode.props.first(where: { $0.propId == ArkUIPropID.onDateSelected })?.value else {
+      return XCTFail("Expected onDateSelected handler on DatePicker")
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(
+      sessionEpoch: session.sessionEpoch, nodeId: pickerNode.nodeId, propId: ArkUIPropID.onDateSelected,
+      handlerToken: dateToken, value: .double(1_766_707_200.0))))
+    XCTAssertEqual(selectedDate, 1_766_707_200.0, accuracy: 1e-6)
+
     // Verify Sheet slot isolation + onDismiss
     let sheetNode = col.children[15]
     XCTAssertEqual(sheetNode.kindId, ArkUIKindID.sheet)
@@ -586,7 +598,7 @@ final class SwiftArkUIDSLTests: XCTestCase {
     XCTAssertEqual(nextBatch.ackEdits.count, 4)
     try host.applyBatchJSON(session.encodeBatchJSON(nextBatch))
     XCTAssertEqual(host.root, session.currentRoot)
-    _ = (cardClicks, iconClicks, chipActivated, checkboxSelected, radioChecked, searchSubmitted, selectedDate, dialogDismissed, actionDismissed)
+    _ = (cardClicks, iconClicks, chipActivated, checkboxSelected, radioChecked, searchSubmitted, dialogDismissed, actionDismissed)
   }
 
   func testArkUIDeepMobileCapabilities() throws {

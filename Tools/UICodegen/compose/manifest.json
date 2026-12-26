@@ -328,6 +328,7 @@
       "swiftName": "DatePicker",
       "upstreamSymbol": "DatePicker",
       "props": [
+        { "key": "dialogLabel", "wireType": "string", "synthetic": true, "required": false },
         { "key": "epochSeconds", "wireType": "double", "synthetic": true, "required": true },
         { "key": "enabled", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "true" },
         { "key": "onDateSelected", "wireType": "handlerDouble", "synthetic": true, "required": true }
@@ -515,6 +516,7 @@
       "upstreamSymbol": "LazyColumn",
       "hasChildren": true,
       "props": [
+        { "key": "scrollKey", "wireType": "string", "synthetic": true, "required": false },
         { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
         { "key": "horizontalAlignment", "wireType": "enum", "enumType": "HorizontalAlignment", "upstreamParam": "horizontalAlignment", "required": false }
       ]

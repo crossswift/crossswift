@@ -61,6 +61,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -79,6 +80,7 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.DatePickerDialog
 import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.DropdownMenu
@@ -124,6 +126,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.rememberTopAppBarState
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.material3.contentColorFor
@@ -135,6 +138,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
@@ -514,7 +518,11 @@ object ComposeWireDecoder {
     }
 }
 
+internal data class ListPosition(val index: Int, val offset: Int, val appBarOffset: Float)
+
 class ComposeWireStore {
+    // Keep only offsets, never a composition or a reference to its list contents.
+    internal val listPositions = mutableMapOf<String, ListPosition>()
     var root: WireNode? by mutableStateOf(null)
         private set
     var sessionEpoch: Long by mutableLongStateOf(0L)
@@ -534,6 +542,7 @@ class ComposeWireStore {
         active = false
         terminated = true
         root = null
+        listPositions.clear()
         controlledStates.clear()
     }
 
@@ -590,6 +599,7 @@ class ComposeWireStore {
                     return false
                 }
                 if (batch.sessionEpoch != sessionEpoch) {
+                    listPositions.clear()
                     controlledStates.clear()
                 }
                 sessionEpoch = batch.sessionEpoch
@@ -794,6 +804,7 @@ class ComposeWireStore {
         terminated = true
         terminationError = message
         root = null
+        listPositions.clear()
         controlledStates.clear()
         revision += 1L
     }
@@ -1355,7 +1366,13 @@ private fun RenderComposeNode(
             }
             val topBarStyle = findTopAppBarStyle(topBarNodes)
             val scrollBehavior = if (topBarStyle == 2 || topBarStyle == 3) {
-                TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+                val listKey = contentNodes.singleOrNull()?.stringProp(ComposePropID.SCROLL_KEY).orEmpty()
+                key(store.sessionEpoch, listKey) {
+                    val offset = store.listPositions[listKey]?.appBarOffset ?: 0f
+                    TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+                        state = rememberTopAppBarState(initialHeightOffset = offset),
+                    )
+                }
             } else {
                 null
             }
@@ -1852,23 +1869,8 @@ private fun RenderComposeNode(
             val initialMillis = Math.floorDiv(epochSeconds.toLong(), 86400L) * 86400000L
             val enabled = node.boolProp(ComposePropID.ENABLED, true)
             val selectToken = node.handlerProp(ComposePropID.ON_DATE_SELECTED) ?: 0L
-            val pickerState = key(node.nodeId, enabled) {
-                rememberDatePickerState(
-                    initialSelectedDateMillis = initialMillis,
-                    selectableDates = object : SelectableDates {
-                        override fun isSelectableDate(utcTimeMillis: Long) = enabled
-                        override fun isSelectableYear(year: Int) = enabled
-                    },
-                )
-            }
-            LaunchedEffect(initialMillis, pickerState) {
-                if (pickerState.selectedDateMillis != initialMillis) {
-                    pickerState.selectedDateMillis = initialMillis
-                    pickerState.displayedMonthMillis = initialMillis
-                }
-            }
-            LaunchedEffect(pickerState.selectedDateMillis) {
-                val selected = pickerState.selectedDateMillis
+            val dialogLabel = node.stringProp(ComposePropID.DIALOG_LABEL)
+            val selectDate: (Long?) -> Unit = { selected ->
                 if (enabled && selected != null && selected != initialMillis) {
                     store.dispatchAction(
                         nodeId = node.nodeId,
@@ -1879,7 +1881,49 @@ private fun RenderComposeNode(
                     )
                 }
             }
-            DatePicker(state = pickerState, modifier = modifier)
+            if (dialogLabel.isNotEmpty()) {
+                var open by remember(node.nodeId, enabled, initialMillis) { mutableStateOf(false) }
+                TextButton(onClick = { open = true }, enabled = enabled, modifier = modifier) {
+                    Text(dialogLabel)
+                }
+                if (open) {
+                    val state = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
+                    DatePickerDialog(
+                        onDismissRequest = { open = false },
+                        confirmButton = {
+                            TextButton(enabled = state.selectedDateMillis != null, onClick = {
+                                open = false
+                                selectDate(state.selectedDateMillis)
+                            }) { Text(androidx.compose.ui.res.stringResource(android.R.string.ok)) }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { open = false }) {
+                                Text(androidx.compose.ui.res.stringResource(android.R.string.cancel))
+                            }
+                        },
+                    ) { DatePicker(state = state) }
+                }
+            } else {
+                val pickerState = key(node.nodeId, enabled) {
+                    rememberDatePickerState(
+                        initialSelectedDateMillis = initialMillis,
+                        selectableDates = object : SelectableDates {
+                            override fun isSelectableDate(utcTimeMillis: Long) = enabled
+                            override fun isSelectableYear(year: Int) = enabled
+                        },
+                    )
+                }
+                LaunchedEffect(initialMillis, pickerState) {
+                    if (pickerState.selectedDateMillis != initialMillis) {
+                        pickerState.selectedDateMillis = initialMillis
+                        pickerState.displayedMonthMillis = initialMillis
+                    }
+                }
+                LaunchedEffect(pickerState.selectedDateMillis) {
+                    selectDate(pickerState.selectedDateMillis)
+                }
+                DatePicker(state = pickerState, modifier = modifier)
+            }
         }
 
         ComposeKindID.MODAL_BOTTOM_SHEET -> {
@@ -2420,7 +2464,27 @@ private fun RenderComposeNode(
             val spacing = node.doubleProp(ComposePropID.VERTICAL_SPACING)
             val verticalArrangement = if (spacing != null) Arrangement.spacedBy(spacing.dp) else Arrangement.Top
             val horizontalAlignment = mapHorizontalAlignment(node.enumProp(ComposePropID.HORIZONTAL_ALIGNMENT))
+            val scrollKey = node.stringProp(ComposePropID.SCROLL_KEY)
+            val listState = key(store.sessionEpoch, scrollKey) {
+                val saved = store.listPositions[scrollKey]
+                val state = rememberLazyListState(saved?.index ?: 0, saved?.offset ?: 0)
+                if (scrollKey.isNotEmpty()) {
+                    val epoch = store.sessionEpoch
+                    val appBar = LocalTopAppBarScrollBehavior.current?.state
+                    DisposableEffect(store, state) {
+                        onDispose {
+                            if (store.active && !store.terminated && store.sessionEpoch == epoch) {
+                                store.listPositions[scrollKey] = ListPosition(
+                                    state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, appBar?.heightOffset ?: 0f,
+                                )
+                            }
+                        }
+                    }
+                }
+                state
+            }
             LazyColumn(
+                state = listState,
                 modifier = modifier,
                 verticalArrangement = verticalArrangement,
                 horizontalAlignment = horizontalAlignment,
