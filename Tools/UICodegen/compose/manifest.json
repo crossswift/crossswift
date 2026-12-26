@@ -573,6 +573,39 @@
         { "key": "size", "wireType": "double", "synthetic": true, "required": false },
         { "key": "contentDescription", "wireType": "string", "synthetic": true, "required": false }
       ]
+    },
+    {
+      "key": "actionMenu",
+      "swiftName": "ActionMenu",
+      "upstreamSymbol": "DropdownMenu",
+      "props": [
+        { "key": "label", "wireType": "string", "synthetic": true, "required": true },
+        { "key": "items", "wireType": "stringList", "synthetic": true, "required": true },
+        { "key": "contextual", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "false" },
+        { "key": "enabled", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "true" },
+        { "key": "onSelect", "wireType": "handlerInt", "synthetic": true, "required": true }
+      ]
+    },
+    {
+      "key": "infoPopover",
+      "swiftName": "InfoPopover",
+      "upstreamSymbol": "DropdownMenu",
+      "props": [
+        { "key": "label", "wireType": "string", "synthetic": true, "required": true },
+        { "key": "message", "wireType": "string", "synthetic": true, "required": true },
+        { "key": "enabled", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "true" }
+      ]
+    },
+    {
+      "key": "webLink",
+      "swiftName": "WebLink",
+      "upstreamSymbol": "TextButton",
+      "props": [
+        { "key": "label", "wireType": "string", "synthetic": true, "required": true },
+        { "key": "url", "wireType": "string", "synthetic": true, "required": true },
+        { "key": "share", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "false" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" }
+      ]
     }
   ],
   "modifiers": [

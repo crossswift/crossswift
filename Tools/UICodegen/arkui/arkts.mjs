@@ -23,6 +23,8 @@ export function emitArkUIEts(schema) {
 // Strict Nominal ArkTS: zero any, zero unknown, zero index signatures, zero Object.keys.
 
 import { common } from '@kit.AbilityKit';
+import { systemShare } from '@kit.ShareKit';
+import { uniformTypeDescriptor } from '@kit.ArkData';
 import {
   Chip,
   CustomColors,
@@ -3249,6 +3251,48 @@ struct ArkWireNodeHost {
   @State private inputSupportingText: string = '';
   @State private inputEnterKeyType: number = 0;
   @State private inputSecure: boolean = false;
+  @State private menuItems: string[] = [];
+  @State private contextual: boolean = false;
+  @State private popupVisible: boolean = false;
+  @State private popupMessage: string = '';
+  @State private webUrl: string = '';
+  @State private shareUrl: boolean = false;
+
+  @Builder
+  actionMenu() {
+    Menu() {
+      ForEach(this.menuItems, (item: string, index: number) => {
+        MenuItem({ content: item })
+          .onClick(() => {
+            if (this.node !== null && this.controlEnabled) {
+              this.store.dispatchActionWithValue(this.targetNodeId, PROP_ON_SELECT,
+                getHandlerProp(this.node, PROP_ON_SELECT), WireValue.makeInt(index), this.onEventJson);
+            }
+          })
+      }, (item: string, index: number) => index.toString() + ':' + item)
+    }
+  }
+
+  private async activateWebLink(): Promise<void> {
+    const context = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    if (!context || !this.controlEnabled) {
+      return;
+    }
+    try {
+      if (this.shareUrl) {
+        const data = new systemShare.SharedData({
+          utd: uniformTypeDescriptor.UniformDataType.HYPERLINK, content: this.webUrl
+        });
+        const controller = new systemShare.ShareController(data);
+        await controller.show(context, {});
+      } else {
+        await context.startAbility({ action: 'ohos.want.action.viewData', uri: this.webUrl });
+      }
+    } catch {
+      this.getUIContext().getPromptAction().showToast({ message: 'No app available' });
+    }
+  }
+
   @State private selectOptions: SelectOption[] = [];
   @State private selectLabels: string[] = [];
   @State private dateEpochSeconds: number = 0;
@@ -3283,6 +3327,26 @@ struct ArkWireNodeHost {
       case KIND_TABS:
         this.tabsBarPosition = getEnumProp(found, PROP_BAR_POSITION, 1);
         this.effectiveIntVal = this.store.effectiveInt(found, PROP_INDEX, 0);
+        break;
+      case KIND_ACTION_MENU:
+        this.buttonLabel = getStringProp(found, PROP_LABEL, '');
+        this.menuItems = getStringListProp(found, PROP_ITEMS);
+        this.contextual = getBoolProp(found, PROP_CONTEXTUAL, false);
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true) && this.menuItems.length > 0;
+        break;
+      case KIND_INFO_POPOVER:
+        this.buttonLabel = getStringProp(found, PROP_LABEL, '');
+        this.popupMessage = getStringProp(found, PROP_MESSAGE, '');
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        if (!this.controlEnabled) {
+          this.popupVisible = false;
+        }
+        break;
+      case KIND_WEB_LINK:
+        this.buttonLabel = getStringProp(found, PROP_LABEL, '');
+        this.shareUrl = getBoolProp(found, PROP_SHARE, false);
+        this.webUrl = getStringProp(found, PROP_URL, '');
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true) && /^https:\\/\\/[^/\\s?#]+/.test(this.webUrl);
         break;
       case KIND_BUTTON:
         this.buttonLabel = getStringProp(found, PROP_LABEL, '');
@@ -3650,6 +3714,33 @@ struct ArkWireNodeHost {
           brandColor: this.brandColor,
           onEventJson: this.onEventJson
         })
+      } else if (this.nodeKind === KIND_ACTION_MENU) {
+        if (this.contextual) {
+          Button(this.buttonLabel, { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .enabled(this.controlEnabled)
+            .bindContextMenu(this.actionMenu, ResponseType.LongPress)
+            .bindMenu(this.actionMenu)
+            .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        } else {
+          Button(this.buttonLabel, { buttonStyle: ButtonStyleMode.TEXTUAL })
+            .enabled(this.controlEnabled)
+            .bindMenu(this.actionMenu)
+            .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+        }
+      } else if (this.nodeKind === KIND_INFO_POPOVER) {
+        Button(this.buttonLabel, { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .enabled(this.controlEnabled)
+          .onClick(() => { this.popupVisible = !this.popupVisible; })
+          .bindPopup(this.popupVisible, {
+            message: this.popupMessage,
+            onStateChange: (event: PopupStateChangeParam) => { this.popupVisible = event.isVisible; }
+          })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_WEB_LINK) {
+        Button(this.buttonLabel, { buttonStyle: ButtonStyleMode.TEXTUAL })
+          .enabled(this.controlEnabled)
+          .onClick(() => { this.activateWebLink(); })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_BUTTON) {
         Button(this.buttonLabel, {
           type: mapButtonType(this.buttonType),

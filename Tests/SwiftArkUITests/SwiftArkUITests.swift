@@ -2,6 +2,31 @@ import SwiftArkUI
 import XCTest
 
 final class SwiftArkUIDSLTests: XCTestCase {
+  func testContextMenuDispatchAndSystemLinks() throws {
+    var selections = [Int]()
+    let session = ArkUISession {
+      Column {
+        ActionMenu(label: "Edit", items: ["Pin", "Archive"], contextual: true) { selections.append($0) }
+        InfoPopover(label: "Help", message: "Choose an action")
+        WebLink(label: "Share", url: "https://example.com", share: true)
+      }
+    }
+    let root = try XCTUnwrap(session.render().root)
+    XCTAssertEqual(root.children.map(\.kindId),
+      [ArkUIKindID.actionMenu, ArkUIKindID.infoPopover, ArkUIKindID.webLink])
+    let menu = root.children[0]
+    XCTAssertTrue(menu.props.contains { $0.propId == ArkUIPropID.contextual && $0.value == .bool(true) })
+    XCTAssertTrue(root.children[1].props.contains { $0.propId == ArkUIPropID.message && $0.value == .string("Choose an action") })
+    XCTAssertTrue(root.children[2].props.contains { $0.propId == ArkUIPropID.share && $0.value == .bool(true) })
+    guard case .handler(let token) = menu.props.first(where: { $0.propId == ArkUIPropID.onSelect })?.value else {
+      return XCTFail("Missing menu handler")
+    }
+    let event = NativeHostEvent(sessionEpoch: session.sessionEpoch, nodeId: menu.nodeId,
+      propId: ArkUIPropID.onSelect, handlerToken: token, value: .int(1))
+    XCTAssertTrue(try session.dispatchEventJSON(NativeWireJSON.encodeEvent(event)))
+    XCTAssertEqual(selections, [1])
+  }
+
   func testWrappingLayoutPreservesChildAndModifierOrder() throws {
     let session = ArkUISession {
       Flex(wrap: true, mainSpace: 8, crossSpace: 6) {

@@ -23,6 +23,12 @@ export function emitComposeKotlin(schema) {
 package dev.crossswiftui.compose
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import android.widget.Toast
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.ui.platform.LocalContext
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.imePadding
@@ -1314,7 +1320,7 @@ private fun RenderComposeNode(
             val snackbarActionToken = node.handlerProp(ComposePropID.ON_SNACKBAR_ACTION) ?: 0L
             val snackbarDismissToken = node.handlerProp(ComposePropID.ON_SNACKBAR_DISMISS) ?: 0L
             val snackbarHostState = remember(node.nodeId) { SnackbarHostState() }
-            LaunchedEffect(snackbarRevision) {
+            LaunchedEffect(snackbarRevision, snackbarMessage) {
                 if (snackbarRevision > 0 && !snackbarMessage.isNullOrEmpty()) {
                     snackbarHostState.currentSnackbarData?.dismiss()
                     val result = snackbarHostState.showSnackbar(
@@ -1730,6 +1736,77 @@ private fun RenderComposeNode(
                     onEventJson = onEventJson,
                 )
             }
+        }
+
+        ComposeKindID.INFO_POPOVER -> {
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
+            var expanded by remember(node.nodeId, enabled) { mutableStateOf(false) }
+            Box(modifier = modifier) {
+                TextButton(enabled = enabled, onClick = { expanded = true }) {
+                    Text(node.stringProp(ComposePropID.LABEL, ""))
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    Text(node.stringProp(ComposePropID.MESSAGE, ""), modifier = Modifier.padding(16.dp))
+                }
+            }
+        }
+
+        ComposeKindID.ACTION_MENU -> {
+            val items = node.stringListProp(ComposePropID.ITEMS)
+            val enabled = node.boolProp(ComposePropID.ENABLED, true) && items.isNotEmpty()
+            val label = node.stringProp(ComposePropID.LABEL, "")
+            val selectToken = node.handlerProp(ComposePropID.ON_SELECT) ?: 0L
+            var expanded by remember(node.nodeId, enabled) { mutableStateOf(false) }
+            Box(modifier = modifier) {
+                if (node.boolProp(ComposePropID.CONTEXTUAL, false)) {
+                    Text(
+                        label,
+                        color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                        modifier = Modifier.combinedClickable(
+                            enabled = enabled,
+                            onLongClick = { expanded = true },
+                            onClick = { expanded = true },
+                        ).padding(horizontal = 12.dp, vertical = 14.dp),
+                    )
+                } else {
+                    TextButton(enabled = enabled, onClick = { expanded = true }) { Text(label) }
+                }
+                DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
+                    items.forEachIndexed { idx, item ->
+                        DropdownMenuItem(text = { Text(item) }, onClick = {
+                            expanded = false
+                            store.dispatchAction(
+                                nodeId = node.nodeId, propId = ComposePropID.ON_SELECT,
+                                handlerToken = selectToken, value = WireValue.intVal(idx),
+                                onEventJson = onEventJson,
+                            )
+                        })
+                    }
+                }
+            }
+        }
+
+        ComposeKindID.WEB_LINK -> {
+            val context = LocalContext.current
+            val url = node.stringProp(ComposePropID.URL, "")
+            val uri = Uri.parse(url)
+            val share = node.boolProp(ComposePropID.SHARE, false)
+            val enabled = node.boolProp(ComposePropID.ENABLED, true) && uri.scheme == "https" && !uri.host.isNullOrEmpty()
+            TextButton(modifier = modifier, enabled = enabled, onClick = {
+                val intent = if (share) {
+                    Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, url)
+                    }, null)
+                } else {
+                    Intent(Intent.ACTION_VIEW, uri)
+                }
+                try {
+                    context.startActivity(intent)
+                } catch (_: ActivityNotFoundException) {
+                    Toast.makeText(context, "No app available", Toast.LENGTH_SHORT).show()
+                }
+            }) { Text(node.stringProp(ComposePropID.LABEL, "")) }
         }
 
         ComposeKindID.DROPDOWN_MENU -> {

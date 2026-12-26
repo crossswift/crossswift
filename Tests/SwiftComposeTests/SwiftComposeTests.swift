@@ -2,6 +2,31 @@ import SwiftCompose
 import XCTest
 
 final class SwiftComposeDSLTests: XCTestCase {
+  func testContextMenuDispatchAndSystemLinks() throws {
+    var selections = [Int]()
+    let session = ComposeSession {
+      Column {
+        ActionMenu(label: "Edit", items: ["Pin", "Archive"], contextual: true) { selections.append($0) }
+        InfoPopover(label: "Help", message: "Choose an action")
+        WebLink(label: "Share", url: "https://example.com", share: true)
+      }
+    }
+    let root = try XCTUnwrap(session.render().root)
+    XCTAssertEqual(root.children.map(\.kindId),
+      [ComposeKindID.actionMenu, ComposeKindID.infoPopover, ComposeKindID.webLink])
+    let menu = root.children[0]
+    XCTAssertTrue(menu.props.contains { $0.propId == ComposePropID.contextual && $0.value == .bool(true) })
+    XCTAssertTrue(root.children[1].props.contains { $0.propId == ComposePropID.message && $0.value == .string("Choose an action") })
+    XCTAssertTrue(root.children[2].props.contains { $0.propId == ComposePropID.share && $0.value == .bool(true) })
+    guard case .handler(let token) = menu.props.first(where: { $0.propId == ComposePropID.onSelect })?.value else {
+      return XCTFail("Missing menu handler")
+    }
+    let event = NativeHostEvent(sessionEpoch: session.sessionEpoch, nodeId: menu.nodeId,
+      propId: ComposePropID.onSelect, handlerToken: token, value: .int(1))
+    XCTAssertTrue(try session.dispatchEventJSON(NativeWireJSON.encodeEvent(event)))
+    XCTAssertEqual(selections, [1])
+  }
+
   func testWrappingLayoutPreservesChildAndModifierOrder() throws {
     let session = ComposeSession {
       FlowRow(horizontalSpacing: 8, verticalSpacing: 6, maxItemsInEachRow: 2) {
