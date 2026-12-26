@@ -2,6 +2,8 @@
 
 状态：现行规范
 
+本协议适用于 CrossSwiftUI。移动宿主参照 iOS 27，桌面宿主参照 macOS 27。SwiftCompose 与 SwiftArkUI 的协议见 [CrossUIBridge](ui-bridge.md)。
+
 本规范定义四层架构中 **Layer 3（共享控制面）与 Layer 2（数据面宿主）之间的唯一协议契约**（见 [architecture.md](architecture.md)），确保所有桌面与跨端宿主共享同一套节点模型、事件坐标系、弹层接口与样式分级边界，杜绝按平台复制演化导致的语义漂移。
 
 ## 1. 协议单一权威原则（SSOT）
@@ -61,7 +63,7 @@
 
 ## 5. 桌面组件样式
 
-Windows 和 Linux 上的 SwiftUI 标准组件以 macOS 为视觉参照。桌面宿主固定使用这一外观，不提供系统主题控件切换入口。桌面环境中的 `usesNativeDefaultButton` 和 `usesNativeMenuPicker` 固定返回 false，应用局部覆盖也不能改用系统外观。其他宿主沿用各自的样式约定。
+Windows 和 Linux 上的 SwiftUI 标准组件以 macOS 27 为视觉参照。桌面宿主固定使用这一外观，不提供系统主题控件切换入口。桌面环境中的 `usesNativeDefaultButton` 和 `usesNativeMenuPicker` 固定返回 false，应用局部覆盖也不能改用系统外观。其他宿主沿用各自的样式约定。
 
 - 默认按钮、开关、复选框、滑块、进度条和菜单选择器由 Layer 3 组合文字、图形和手势。测量与提交使用同一棵组件树，保留控件值和操作语义。宿主不得把已经绘制的组件替换成系统控件，也不得额外叠加平台边框或内边距。
 - 单行、密文和多行输入保留系统编辑器。外层由框架绘制圆角、背景、焦点环，内部编辑器无边框。焦点请求、输入法、选区和提交仍作用于编辑器。显式使用 `.plain` 或隐藏编辑区背景时，省略外框。

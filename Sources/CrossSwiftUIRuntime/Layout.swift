@@ -2275,21 +2275,45 @@ public struct LayoutEngine {
         }
         let explicitW = panel.props.frameWidth ?? panel.props.idealWidth
         let availW = rect.width > 0 ? rect.width : (pass?.viewportSize.width ?? 0)
-        let isMobileSheet = panel.props.semanticControl?.kind == "sheet" && availW > 0 && availW <= 560
-        let defaultW = isMobileSheet
-          ? availW
-          : (availW > 0 ? min(640.0, max(240.0, availW - 24.0)) : 640.0)
-        let proposedW: CGFloat = CGFloat(explicitW ?? defaultW)
+        let availH = rect.height > 0 ? rect.height : (pass?.viewportSize.height ?? 0)
+        let isSheet = panel.props.semanticControl?.kind == "sheet"
+        let isFullScreenSheet = isSheet && panel.props.semanticControl?.styleName == "fullScreenCover"
+        let activeDetent = isSheet ? panel.presentationConfig?.selectedDetent : nil
+        let isMobileSheet = isSheet && availW > 0 && availW <= 560
+        let defaultW: Double
+        if isFullScreenSheet && availW > 0 {
+          defaultW = availW
+        } else if isMobileSheet {
+          defaultW = availW
+        } else {
+          defaultW = availW > 0 ? min(640.0, max(240.0, availW - 24.0)) : 640.0
+        }
+        let proposedW: CGFloat = CGFloat(isFullScreenSheet ? defaultW : (explicitW ?? defaultW))
         let explicitH = panel.props.frameHeight ?? panel.props.idealHeight
+        let detentH: Double? =
+          isFullScreenSheet
+          ? (availH > 0 ? availH : nil)
+          : activeDetent.map { $0.resolvedHeight(in: availH) }
         let proposedH: CGFloat? =
-          explicitH.map { CGFloat($0) }
+          detentH.map { CGFloat($0) }
+          ?? explicitH.map { CGFloat($0) }
           ?? unboundedScrollContentHeight(panel, width: proposedW).map { CGFloat(min(520, max(10, $0))) }
         var size = measure(panel, ProposedViewSize(width: proposedW, height: proposedH))
-        if explicitW == nil && availW > 0 && size.width > Double(proposedW) {
-          size.width = Double(proposedW)
-        }
-        if explicitH == nil && size.height > 520 {
-          size.height = 520
+        if isFullScreenSheet && availW > 0 && availH > 0 {
+          size = Size(width: availW, height: availH)
+        } else if let detentH {
+          if explicitW == nil && availW > 0 {
+            size.width = Double(proposedW)
+          }
+          size.height = detentH
+          e.children[1].props.semanticControl?.doubleValue = detentH
+        } else {
+          if explicitW == nil && availW > 0 && size.width > Double(proposedW) {
+            size.width = Double(proposedW)
+          }
+          if explicitH == nil && size.height > 520 {
+            size.height = 520
+          }
         }
         place(
           &e.children[1],

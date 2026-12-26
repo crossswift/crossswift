@@ -105,22 +105,24 @@ var targets: [Target] = [
       // Deep declarative view trees exceed Windows' 1 MiB default in debug builds.
       .unsafeFlags(["-Xlinker", "/STACK:16777216"], .when(platforms: [.windows]))
     ]),
-  // Zero-platform-dependency Channel-B native toolkit core & DSLs
-  // (specs/mobile-toolkits.md): available across desktop, Android, HarmonyOS, and Web.
-  .target(name: "CrossNativeToolkitCore"),
+  // Platform-independent UI bridge and native framework declarations
+  // (specs/ui-bridge.md): available across desktop, Android, HarmonyOS, and Web.
+  .target(name: "CrossUIBridge"),
   .target(
     name: "SwiftCompose",
-    dependencies: ["CrossNativeToolkitCore"]
+    dependencies: ["CrossUIBridge"],
+    exclude: ["Android"]
   ),
   .target(
     name: "SwiftArkUI",
-    dependencies: ["CrossNativeToolkitCore"]
+    dependencies: ["CrossUIBridge"],
+    exclude: ["Harmony"]
   ),
 ]
 
 var products: [Product] = [
   .library(name: "CrossSwiftUIRuntime", targets: ["CrossSwiftUIRuntime"]),
-  .library(name: "CrossNativeToolkitCore", targets: ["CrossNativeToolkitCore"]),
+  .library(name: "CrossUIBridge", targets: ["CrossUIBridge"]),
   .library(name: "SwiftCompose", targets: ["SwiftCompose"]),
   .library(name: "SwiftArkUI", targets: ["SwiftArkUI"]),
 ]
@@ -189,11 +191,11 @@ var counterDependencies: [Target.Dependency] = []
 if buildForAndroid {
   targets += [
     .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
-    .target(name: "CSwiftUIAndroid"),
+    .target(name: "CSwiftUIAndroid", path: "Sources/CrossSwiftUI/Android/JNI"),
     .target(
       name: "CrossSwiftUI",
       dependencies: ["CrossSwiftUIRuntime", "CSwiftUIAndroid"],
-      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/GradleWrapper"]
+      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/JNI"]
     ),
     .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
@@ -547,7 +549,8 @@ if buildForDesktop {
   targets += [
     .target(
       name: "CrossXcodeBuild",
-      dependencies: ["CrossSwiftUIRuntime"]
+      dependencies: ["CrossSwiftUIRuntime"],
+      exclude: ["Android/GradleWrapper"]
     ),
     .executableTarget(
       name: "CrossXcodeBuildCLI",
@@ -590,12 +593,9 @@ targets.append(
     dependencies: ["CrossSwiftUIRuntime"]
   )
 )
-targets.append(
-  .testTarget(
-    name: "NativeToolkitsTests",
-    dependencies: ["CrossNativeToolkitCore", "SwiftCompose", "SwiftArkUI"]
-  )
-)
+for module in ["CrossUIBridge", "SwiftCompose", "SwiftArkUI"] {
+  targets.append(.testTarget(name: "\(module)Tests", dependencies: [.byName(name: module)]))
+}
 let package = Package(
   name: "CrossSwiftUI",
   platforms: [.macOS(.v14)],

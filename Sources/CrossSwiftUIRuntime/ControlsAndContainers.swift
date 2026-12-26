@@ -760,7 +760,7 @@ public struct Toggle<Label: View>: View {
 // MARK: - Picker & PickerStyle
 
 public enum PickerStyleKind: Sendable {
-  case menu, segmented, inline, radioGroup
+  case menu, segmented, inline, radioGroup, wheel
 }
 
 public struct PickerStyle: Sendable {
@@ -770,7 +770,7 @@ public struct PickerStyle: Sendable {
   public static let segmented = PickerStyle(kind: .segmented)
   public static let inline = PickerStyle(kind: .inline)
   public static let radioGroup = PickerStyle(kind: .radioGroup)
-  public static let wheel = PickerStyle(kind: .inline)
+  public static let wheel = PickerStyle(kind: .wheel)
 }
 
 private enum PickerStyleKey: EnvironmentKey {
@@ -1094,6 +1094,78 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
           }
         )
 
+      case .wheel:
+        let selectedIdx = options.firstIndex(where: { $0.tag == currentKey }) ?? 0
+        let rowHeight: CGFloat = 36
+        let visibleSlots = [-2, -1, 0, 1, 2]
+        SemanticControlWrapper(
+          semantic: SemanticControl(
+            kind: "wheelPicker",
+            intValue: selectedIdx,
+            items: options.map(\.title),
+            title: selectedTitle,
+            tint: EnvironmentValues.current.tint
+          ),
+          content: ZStack {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+              .fill(Color { s in s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.06) })
+              .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+              .padding(.horizontal, 8)
+              .allowsHitTesting(false)
+
+            VStack(spacing: 0) {
+              ForEach(visibleSlots, id: \.self) { delta in
+                let idx = selectedIdx + delta
+                if idx >= 0 && idx < options.count {
+                  let opt = options[idx]
+                  let absDelta = abs(delta)
+                  let fontSize: CGFloat = absDelta == 0 ? 18 : (absDelta == 1 ? 16 : 14)
+                  let weight: Font.Weight = absDelta == 0 ? .semibold : .regular
+                  let rowOpacity: Double = absDelta == 0 ? 1.0 : (absDelta == 1 ? 0.58 : 0.30)
+                  Button {
+                    if let typed = opt.tag.base as? SelectionValue {
+                      selection.wrappedValue = typed
+                    }
+                  } label: {
+                    Text(verbatim: opt.title)
+                      .font(.system(size: fontSize, weight: weight))
+                      .foregroundStyle(Color.primary)
+                      .opacity(rowOpacity)
+                      .lineLimit(1)
+                      .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+                      .contentShape(Rectangle())
+                  }
+                  .buttonStyle(.plain)
+                  .accessibilityLabel(opt.title)
+                } else {
+                  Color.clear
+                    .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
+                }
+              }
+            }
+          }
+          .frame(maxWidth: .infinity, minHeight: rowHeight * 5, maxHeight: rowHeight * 5)
+          .clipped()
+          .gesture(
+            DragGesture(minimumDistance: 12)
+              .onEnded { value in
+                guard !options.isEmpty else { return }
+                let steps = Int((-value.translation.height / rowHeight).rounded())
+                let stepDelta = steps == 0 ? (value.translation.height < 0 ? 1 : -1) : steps
+                let nextIdx = max(0, min(options.count - 1, selectedIdx + stepDelta))
+                if nextIdx != selectedIdx, let typed = options[nextIdx].tag.base as? SelectionValue {
+                  selection.wrappedValue = typed
+                }
+              }
+          ),
+          intAction: { idx in
+            guard idx >= 0, idx < options.count else { return }
+            if let typed = options[idx].tag.base as? SelectionValue {
+              selection.wrappedValue = typed
+            }
+          }
+        )
+
       case .inline, .radioGroup:
         if EnvironmentValues.current.drawsDesktopControls {
           desktopRadios(options, current: currentKey)
@@ -1196,7 +1268,7 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
       }
     }
 
-    if labelsHidden {
+    if labelsHidden || style.kind == .wheel {
       control
     } else if EnvironmentValues.current.drawsDesktopControls && style.kind != .menu {
       let radio = style.kind == .inline || style.kind == .radioGroup
@@ -2006,8 +2078,9 @@ public struct Form<Content: View>: View {
   }
 
   public var body: some View {
-    ScrollView(.vertical) {
-      VStack(alignment: .leading, spacing: 14) {
+    let sectionSpacing = EnvironmentValues.current.listSectionSpacing.value.map { max(0, $0) } ?? 14
+    return ScrollView(.vertical) {
+      VStack(alignment: .leading, spacing: sectionSpacing) {
         content
       }
       .padding(.horizontal, 20)
@@ -2087,97 +2160,103 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
   }
 
   public var body: some View {
-    if inGroupedForm {
-      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      VStack(alignment: .leading, spacing: 8) {
-        if Parent.self != EmptyView.self {
-          header
-            .font(.system(size: 14, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 16)
-        }
-        GroupedSectionRows(content: content)
-          .background(
-            Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (1, 1, 1, 1) },
-            in: RoundedRectangle(cornerRadius: 26)
-          )
-        if Footer.self != EmptyView.self {
-          footer
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 16)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      #else
-      VStack(alignment: .leading, spacing: 6) {
-        if Parent.self != EmptyView.self {
-          header
-            .font(.system(size: 13, weight: .semibold))
-            .foregroundStyle(.primary)
-            .padding(.horizontal, 4)
-        }
-        GroupedSectionRows(content: content)
-          .background(
-            Color { s in s == .dark ? (1, 1, 1, 0.055) : (1, 1, 1, 1.0) },
-            in: RoundedRectangle(cornerRadius: 10)
-          )
-          .overlay {
-            RoundedRectangle(cornerRadius: 10)
-              .strokeBorder(
-                Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) },
-                lineWidth: 1
-              )
-              .allowsHitTesting(false)
+    let hasCustomSectionSpacing = EnvironmentValues.current.listSectionSpacing.value != nil
+    let sectionBody = Group {
+      if inGroupedForm {
+        #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        VStack(alignment: .leading, spacing: 8) {
+          if Parent.self != EmptyView.self {
+            header
+              .font(.system(size: 14, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 16)
           }
-        if Footer.self != EmptyView.self {
-          footer
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 4)
+          GroupedSectionRows(content: content)
+            .background(
+              Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (1, 1, 1, 1) },
+              in: RoundedRectangle(cornerRadius: 26)
+            )
+          if Footer.self != EmptyView.self {
+            footer
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 16)
+          }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #else
+        VStack(alignment: .leading, spacing: 6) {
+          if Parent.self != EmptyView.self {
+            header
+              .font(.system(size: 13, weight: .semibold))
+              .foregroundStyle(.primary)
+              .padding(.horizontal, 4)
+          }
+          GroupedSectionRows(content: content)
+            .background(
+              Color { s in s == .dark ? (1, 1, 1, 0.055) : (1, 1, 1, 1.0) },
+              in: RoundedRectangle(cornerRadius: 10)
+            )
+            .overlay {
+              RoundedRectangle(cornerRadius: 10)
+                .strokeBorder(
+                  Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) },
+                  lineWidth: 1
+                )
+                .allowsHitTesting(false)
+            }
+          if Footer.self != EmptyView.self {
+            footer
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 4)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        #endif
+      } else if EnvironmentValues.current.isSidebarList {
+        let active = EnvironmentValues.current.desktopWindowActive
+        let heading = Color { scheme in
+          scheme == .dark ? (1, 1, 1, 0.24) : (0, 0, 0, active ? 0.325 : 0.315)
+        }
+        VStack(alignment: .leading, spacing: 0) {
+          if Parent.self != EmptyView.self {
+            header
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(heading)
+              .padding(.horizontal, 4)
+              .frame(height: 19)
+          }
+          content
+          if Footer.self != EmptyView.self {
+            footer.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, hasCustomSectionSpacing ? 0 : 13)
+      } else {
+        VStack(alignment: .leading, spacing: 2) {
+          if Parent.self != EmptyView.self {
+            header
+              .font(.system(size: 11, weight: .semibold))
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 8)
+              .padding(.top, hasCustomSectionSpacing ? 0 : 10)
+              .padding(.bottom, 2)
+          }
+          content
+          if Footer.self != EmptyView.self {
+            footer
+              .font(.caption)
+              .foregroundStyle(.secondary)
+              .padding(.horizontal, 8)
+          }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
       }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      #endif
-    } else if EnvironmentValues.current.isSidebarList {
-      let active = EnvironmentValues.current.desktopWindowActive
-      let heading = Color { scheme in
-        scheme == .dark ? (1, 1, 1, 0.24) : (0, 0, 0, active ? 0.325 : 0.315)
-      }
-      VStack(alignment: .leading, spacing: 0) {
-        if Parent.self != EmptyView.self {
-          header
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(heading)
-            .padding(.horizontal, 4)
-            .frame(height: 19)
-        }
-        content
-        if Footer.self != EmptyView.self {
-          footer.font(.caption).foregroundStyle(.secondary).padding(.horizontal, 4)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .padding(.bottom, 13)
-    } else {
-      VStack(alignment: .leading, spacing: 2) {
-        if Parent.self != EmptyView.self {
-          header
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-            .padding(.top, 10)
-            .padding(.bottom, 2)
-        }
-        content
-        if Footer.self != EmptyView.self {
-          footer
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 8)
-        }
-      }
-      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    return TransformView(content: sectionBody) { element in
+      element.props.isListSection = true
     }
   }
 }
@@ -2441,12 +2520,13 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         }
         decorateStatic(&root)
       }
+      let (finalChildren, resolvedSpacing) = rowsWithSectionSpacing(root, spacing: spacing, env: env)
       var vp = NodeProps()
       vp.foreground = sidebarInk
-      vp.spacing = spacing
+      vp.spacing = resolvedSpacing
       vp.horizontalAlignment = .leading
       vp.fillWidth = true
-      return Element(kind: .container(.vertical), props: vp, children: flattenChildren(root))
+      return Element(kind: .container(.vertical), props: vp, children: finalChildren)
     }
     var root: Element
     if Content.self is ListRowCollection.Type {
@@ -2500,16 +2580,42 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       }
     }
     decorate(&root)
+    let (finalChildren, resolvedSpacing) = rowsWithSectionSpacing(root, spacing: spacing, env: env)
     var vp = NodeProps()
     vp.foreground = sidebarInk
-    vp.spacing = spacing
+    vp.spacing = resolvedSpacing
     vp.horizontalAlignment = .leading
     vp.fillWidth = true
     vp.isLazyContainer = Content.self is ListRowCollection.Type && root.props.isLazyContainer
-    var stack = Element(kind: .container(.vertical), props: vp, children: flattenChildren(root))
+    var stack = Element(kind: .container(.vertical), props: vp, children: finalChildren)
     if vp.isLazyContainer { stack.lazyCacheKey = path }
     return stack
   }
+  private func rowsWithSectionSpacing(
+    _ root: Element, spacing: Double, env: EnvironmentValues
+  ) -> ([Element], Double) {
+    let rows = flattenChildren(root)
+    guard let requested = env.listSectionSpacing.value, rows.contains(where: { $0.props.isListSection })
+    else { return (rows, spacing) }
+    let gap = max(0, Double(requested))
+    if rows.allSatisfy({ $0.props.isListSection }) { return (rows, gap) }
+
+    // Mixed lists keep their ordinary row spacing even for a zero section gap.
+    var result: [Element] = []
+    for (index, row) in rows.enumerated() {
+      if index > 0 {
+        let height = row.props.isListSection || rows[index - 1].props.isListSection ? gap : spacing
+        if height > 0 {
+          var props = NodeProps()
+          props.frameHeight = height
+          result.append(Element(kind: .frame, props: props))
+        }
+      }
+      result.append(row)
+    }
+    return (result, 0)
+  }
+
 }
 
 public protocol DynamicViewContent: View {
@@ -2590,32 +2696,98 @@ public struct List<SelectionValue: Hashable, Content: View>: View {
 
 // MARK: - Toolbar & Searchable
 
-public struct ToolbarItemPlacement: Equatable, Sendable {
-  public static let automatic = ToolbarItemPlacement()
-  public static let principal = ToolbarItemPlacement()
-  public static let navigation = ToolbarItemPlacement()
-  public static let primaryAction = ToolbarItemPlacement()
-  public static let secondaryAction = ToolbarItemPlacement()
-  public static let status = ToolbarItemPlacement()
-  public static let confirmationAction = ToolbarItemPlacement()
-  public static let cancellationAction = ToolbarItemPlacement()
-  public static let destructiveAction = ToolbarItemPlacement()
-  public static let keyboard = ToolbarItemPlacement()
-  public static let topBarLeading = ToolbarItemPlacement()
-  public static let topBarTrailing = ToolbarItemPlacement()
-  public static let bottomBar = ToolbarItemPlacement()
-  public static let navigationBarLeading = ToolbarItemPlacement()
-  public static let navigationBarTrailing = ToolbarItemPlacement()
+enum _ToolbarRegion: Equatable, Hashable, Sendable {
+  case leading
+  case principal
+  case trailing
+  case secondary
+  case bottom
+  case status
+  case keyboard
 }
 
-public struct ToolbarRemoving: Equatable, Sendable {
-  public static let sidebarToggle = ToolbarRemoving()
+public struct ToolbarItemPlacement: Equatable, Hashable, Sendable {
+  enum Kind: String, Equatable, Hashable, Sendable {
+    case automatic
+    case principal
+    case navigation
+    case primaryAction
+    case secondaryAction
+    case status
+    case confirmationAction
+    case cancellationAction
+    case destructiveAction
+    case keyboard
+    case topBarLeading
+    case topBarTrailing
+    case bottomBar
+    case navigationBarLeading
+    case navigationBarTrailing
+  }
+
+  let kind: Kind
+
+  var region: _ToolbarRegion {
+    switch kind {
+    case .navigation, .topBarLeading, .navigationBarLeading, .cancellationAction:
+      return .leading
+    case .principal:
+      return .principal
+    case .automatic, .primaryAction, .confirmationAction, .topBarTrailing, .navigationBarTrailing,
+      .destructiveAction:
+      return .trailing
+    case .secondaryAction:
+      return .secondary
+    case .bottomBar:
+      return .bottom
+    case .status:
+      return .status
+    case .keyboard:
+      return .keyboard
+    }
+  }
+
+  public static let automatic = ToolbarItemPlacement(kind: .automatic)
+  public static let principal = ToolbarItemPlacement(kind: .principal)
+  public static let navigation = ToolbarItemPlacement(kind: .navigation)
+  public static let primaryAction = ToolbarItemPlacement(kind: .primaryAction)
+  public static let secondaryAction = ToolbarItemPlacement(kind: .secondaryAction)
+  public static let status = ToolbarItemPlacement(kind: .status)
+  public static let confirmationAction = ToolbarItemPlacement(kind: .confirmationAction)
+  public static let cancellationAction = ToolbarItemPlacement(kind: .cancellationAction)
+  public static let destructiveAction = ToolbarItemPlacement(kind: .destructiveAction)
+  public static let keyboard = ToolbarItemPlacement(kind: .keyboard)
+  public static let topBarLeading = ToolbarItemPlacement(kind: .topBarLeading)
+  public static let topBarTrailing = ToolbarItemPlacement(kind: .topBarTrailing)
+  public static let bottomBar = ToolbarItemPlacement(kind: .bottomBar)
+  public static let navigationBarLeading = ToolbarItemPlacement(kind: .navigationBarLeading)
+  public static let navigationBarTrailing = ToolbarItemPlacement(kind: .navigationBarTrailing)
 }
 
-public struct ToolbarTitleDisplayMode: Equatable, Sendable {
-  public static let automatic = ToolbarTitleDisplayMode()
-  public static let inline = ToolbarTitleDisplayMode()
-  public static let large = ToolbarTitleDisplayMode()
+public struct ToolbarRemoving: Equatable, Hashable, Sendable {
+  private let rawValue: Int
+  private init(rawValue: Int) { self.rawValue = rawValue }
+  public static let sidebarToggle = ToolbarRemoving(rawValue: 0)
+}
+
+public struct ToolbarTitleDisplayMode: Equatable, Hashable, Sendable {
+  enum Kind: Int, Equatable, Hashable, Sendable {
+    case automatic = 0
+    case inline = 1
+    case large = 2
+  }
+  let kind: Kind
+  public static let automatic = ToolbarTitleDisplayMode(kind: .automatic)
+  public static let inline = ToolbarTitleDisplayMode(kind: .inline)
+  public static let large = ToolbarTitleDisplayMode(kind: .large)
+
+  var navDisplayMode: NavigationBarItem.TitleDisplayMode {
+    switch kind {
+    case .automatic: return .automatic
+    case .inline: return .inline
+    case .large: return .large
+    }
+  }
 }
 
 public enum NavigationBarItem {
@@ -2623,6 +2795,161 @@ public enum NavigationBarItem {
     case automatic
     case inline
     case large
+  }
+}
+
+struct _CollectedToolbarSlots {
+  var leading: [AnyView] = []
+  var principal: [AnyView] = []
+  var trailing: [AnyView] = []
+  var secondary: [AnyView] = []
+  var bottom: [AnyView] = []
+  var status: [AnyView] = []
+  var keyboard: [AnyView] = []
+
+  var hasTopBarItems: Bool {
+    !leading.isEmpty || !principal.isEmpty || !trailing.isEmpty || !secondary.isEmpty
+  }
+
+  var hasBottomBarItems: Bool {
+    !bottom.isEmpty || !status.isEmpty
+  }
+
+  var hasKeyboardItems: Bool {
+    !keyboard.isEmpty
+  }
+
+  var isEmpty: Bool {
+    !hasTopBarItems && !hasBottomBarItems && !hasKeyboardItems
+  }
+
+  mutating func append(_ view: AnyView, placement: ToolbarItemPlacement) {
+    switch placement.region {
+    case .leading: leading.append(view)
+    case .principal: principal.append(view)
+    case .trailing: trailing.append(view)
+    case .secondary: secondary.append(view)
+    case .bottom: bottom.append(view)
+    case .status: status.append(view)
+    case .keyboard: keyboard.append(view)
+    }
+  }
+
+  mutating func merge(_ other: _CollectedToolbarSlots) {
+    leading.append(contentsOf: other.leading)
+    principal.append(contentsOf: other.principal)
+    trailing.append(contentsOf: other.trailing)
+    secondary.append(contentsOf: other.secondary)
+    bottom.append(contentsOf: other.bottom)
+    status.append(contentsOf: other.status)
+    keyboard.append(contentsOf: other.keyboard)
+  }
+}
+
+final class _ToolbarSlotExtractor {
+  var slots = _CollectedToolbarSlots()
+  var capturedAny = false
+}
+
+final class _NavigationChromeCollector {
+  var title: String? = nil
+  var titleDisplayMode: NavigationBarItem.TitleDisplayMode? = nil
+  var toolbarSlots = _CollectedToolbarSlots()
+  var toolbarSearchView: AnyView? = nil
+}
+
+private enum _ActiveToolbarSlotExtractorKey: EnvironmentKey {
+  static let defaultValue: _ToolbarSlotExtractor? = nil
+}
+
+private enum _NavigationChromeCollectorKey: EnvironmentKey {
+  static let defaultValue: _NavigationChromeCollector? = nil
+}
+
+private enum _NavigationTitleDisplayModeOverrideKey: EnvironmentKey {
+  static let defaultValue: NavigationBarItem.TitleDisplayMode? = nil
+}
+
+private enum _InSplitSidebarKey: EnvironmentKey {
+  static let defaultValue: Bool = false
+}
+
+struct _SidebarSearchBox {
+  let view: AnyView
+}
+
+private enum _SidebarSearchBoxKey: EnvironmentKey {
+  static let defaultValue: _SidebarSearchBox? = nil
+}
+
+extension EnvironmentValues {
+  var _activeToolbarSlotExtractor: _ToolbarSlotExtractor? {
+    get { self[_ActiveToolbarSlotExtractorKey.self] }
+    set { self[_ActiveToolbarSlotExtractorKey.self] = newValue }
+  }
+
+  var _navigationChromeCollector: _NavigationChromeCollector? {
+    get { self[_NavigationChromeCollectorKey.self] }
+    set { self[_NavigationChromeCollectorKey.self] = newValue }
+  }
+
+  var _navigationTitleDisplayModeOverride: NavigationBarItem.TitleDisplayMode? {
+    get { self[_NavigationTitleDisplayModeOverrideKey.self] }
+    set { self[_NavigationTitleDisplayModeOverrideKey.self] = newValue }
+  }
+
+  var _inSplitSidebar: Bool {
+    get { self[_InSplitSidebarKey.self] }
+    set { self[_InSplitSidebarKey.self] = newValue }
+  }
+
+  var _sidebarSearchBox: _SidebarSearchBox? {
+    get { self[_SidebarSearchBoxKey.self] }
+    set { self[_SidebarSearchBoxKey.self] = newValue }
+  }
+}
+
+struct _NavigationTitleDisplayModePreferenceKey: PreferenceKey {
+  static let defaultValue: NavigationBarItem.TitleDisplayMode? = nil
+  static func reduce(
+    value: inout NavigationBarItem.TitleDisplayMode?,
+    nextValue: () -> NavigationBarItem.TitleDisplayMode?
+  ) {
+    if let next = nextValue() { value = next }
+  }
+}
+
+@MainActor
+func _extractToolbarSlots<V: View>(from toolbar: V) -> _CollectedToolbarSlots {
+  let extractor = _ToolbarSlotExtractor()
+  let saved = EnvironmentValues.current._activeToolbarSlotExtractor
+  EnvironmentValues.current._activeToolbarSlotExtractor = extractor
+  let probe = withDetachedViewPath { _render(toolbar, path: $0) }
+  EnvironmentValues.current._activeToolbarSlotExtractor = saved
+  if extractor.capturedAny {
+    return extractor.slots
+  }
+  let flattened = flattenChildren(probe)
+  if !flattened.isEmpty {
+    extractor.slots.append(AnyView(toolbar), placement: .automatic)
+  }
+  return extractor.slots
+}
+
+private struct _ToolbarItemPrimitiveView<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let placement: ToolbarItemPlacement
+  let content: Content
+
+  var body: Never { fatalError("_ToolbarItemPrimitiveView is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    if let extractor = EnvironmentValues.current._activeToolbarSlotExtractor {
+      extractor.capturedAny = true
+      extractor.slots.append(AnyView(content), placement: placement)
+      return Element(kind: .empty)
+    }
+    return _render(content, path: path)
   }
 }
 
@@ -2666,141 +2993,324 @@ public enum ToolbarContentBuilder {
 }
 
 public struct ToolbarItem<ID, Content: View>: ToolbarContent {
+  let placement: ToolbarItemPlacement
   let content: Content
   public init(placement: ToolbarItemPlacement = .automatic, @ViewBuilder content: () -> Content)
   where ID == Void {
+    self.placement = placement
     self.content = content()
   }
   public init(id: ID, placement: ToolbarItemPlacement = .automatic, @ViewBuilder content: () -> Content) {
+    self.placement = placement
     self.content = content()
   }
-  public var body: some View { content }
+  public var body: some View {
+    _ToolbarItemPrimitiveView(placement: placement, content: content)
+  }
 }
 
 public struct ToolbarItemGroup<Content: View>: ToolbarContent {
+  let placement: ToolbarItemPlacement
   let content: Content
   public init(placement: ToolbarItemPlacement = .automatic, @ViewBuilder content: () -> Content) {
+    self.placement = placement
     self.content = content()
   }
-  public var body: some View { HStack(spacing: 6) { content } }
+  public var body: some View {
+    _ToolbarItemPrimitiveView(placement: placement, content: HStack(spacing: 8) { content })
+  }
 }
 
-private struct _ToolbarHostView<Content: View, Toolbar: View>: View {
-  let content: Content
-  let toolbar: Toolbar
-  @Environment(\._navigationActions) private var navActions
+struct _SecondaryOverflowMenuButton: View {
+  let items: [AnyView]
+  @State private var expanded = false
 
   var body: some View {
-    if navActions.push != nil {
-      VStack(spacing: 0) {
-        HStack(spacing: 8) {
-          Spacer()
-          toolbar
-            .labelsHidden()
+    Button {
+      expanded.toggle()
+    } label: {
+      Image(systemName: "ellipsis.circle")
+        .font(.system(size: 16, weight: .medium))
+        .foregroundStyle(Color.accentColor)
+        .frame(width: 28, height: 28)
+    }
+    .buttonStyle(.plain)
+    .accessibilityLabel("More")
+    ._menuPopover(isPresented: $expanded, arrowEdge: .top) {
+      VStack(alignment: .leading, spacing: 4) {
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+          item
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: .infinity, minHeight: 42, maxHeight: 42)
-        .background(Color { s in s == .dark ? (0.13, 0.13, 0.145, 1) : (0.96, 0.96, 0.97, 1) })
-        Divider()
-        content
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
       }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-    } else {
-      content
-        .environment(\._navigationToolbarContent, _ToolbarContentBox(view: AnyView(toolbar)))
+      ._menuPopupChrome()
     }
   }
 }
 
-public struct SearchFieldPlacement: Equatable, Sendable {
-  public struct NavigationBarDrawerDisplayMode: Equatable, Hashable, Sendable {
-    public static let automatic = NavigationBarDrawerDisplayMode()
-    public static let always = NavigationBarDrawerDisplayMode()
-  }
+struct _ToolbarSlotsRowView: View {
+  let items: [AnyView]
+  let slotKind: String
 
-  public static let automatic = SearchFieldPlacement()
-  public static let sidebar = SearchFieldPlacement()
-  public static let toolbar = SearchFieldPlacement()
-  public static let navigationBarDrawer = SearchFieldPlacement()
-  public static func navigationBarDrawer(
-    displayMode: NavigationBarDrawerDisplayMode
-  ) -> SearchFieldPlacement {
-    SearchFieldPlacement()
+  var body: some View {
+    SemanticControlWrapper(
+      semantic: SemanticControl(kind: slotKind),
+      content: HStack(spacing: 8) {
+        ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+          item
+        }
+      }
+    )
   }
 }
 
-extension View {
-  public func toolbar<Content: View>(@ViewBuilder content: () -> Content) -> some View {
-    _ToolbarHostView(content: self, toolbar: content())
+struct _ToolbarBottomBarView: View {
+  let bottomItems: [AnyView]
+  let statusItems: [AnyView]
+
+  var body: some View {
+    SemanticControlWrapper(
+      semantic: SemanticControl(kind: "bottomBar"),
+      content: VStack(spacing: 0) {
+        Divider()
+        ZStack {
+          HStack(spacing: 12) {
+            ForEach(Array(bottomItems.enumerated()), id: \.offset) { idx, item in
+              if idx > 0 {
+                Spacer(minLength: 8)
+              }
+              item
+            }
+          }
+          if !statusItems.isEmpty {
+            HStack(spacing: 6) {
+              ForEach(Array(statusItems.enumerated()), id: \.offset) { _, item in
+                item
+              }
+            }
+            .font(.footnote)
+            .foregroundStyle(.secondary)
+          }
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+        .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) })
+      }
+    )
+  }
+}
+
+struct _ToolbarKeyboardAccessoryView: View {
+  let items: [AnyView]
+
+  var body: some View {
+    SemanticControlWrapper(
+      semantic: SemanticControl(kind: "keyboardToolbar"),
+      content: VStack(spacing: 0) {
+        Divider()
+        HStack(spacing: 10) {
+          Spacer(minLength: 4)
+          ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+            item
+          }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)
+        .background(Color { s in s == .dark ? (0.14, 0.14, 0.16, 1) : (0.95, 0.95, 0.97, 1) })
+      }
+    )
+  }
+}
+
+private struct _ToolbarHostView<Content: View, Toolbar: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+  let toolbar: Toolbar
+
+  var body: Never { fatalError("_ToolbarHostView is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let slots = _extractToolbarSlots(from: toolbar)
+    if let collector = EnvironmentValues.current._navigationChromeCollector {
+      collector.toolbarSlots.merge(slots)
+      return _render(content, path: path)
+    }
+    if slots.isEmpty {
+      return _render(content, path: path)
+    }
+    let desktop = EnvironmentValues.current.drawsDesktopControls
+    let hasTop = slots.hasTopBarItems
+    let hasBottom = slots.hasBottomBarItems
+    let hasKeyboard = slots.hasKeyboardItems
+    let wrapped = VStack(spacing: 0) {
+      if hasTop {
+        ZStack {
+          HStack(spacing: 8) {
+            if !slots.leading.isEmpty {
+              _ToolbarSlotsRowView(items: slots.leading, slotKind: "navBarLeading")
+            }
+            Spacer(minLength: 8)
+            if !slots.secondary.isEmpty {
+              if desktop {
+                _ToolbarSlotsRowView(items: slots.secondary, slotKind: "navBarSecondary")
+              } else {
+                _SecondaryOverflowMenuButton(items: slots.secondary)
+              }
+            }
+            if !slots.trailing.isEmpty {
+              _ToolbarSlotsRowView(items: slots.trailing, slotKind: "navBarTrailing")
+            }
+          }
+          if !slots.principal.isEmpty {
+            _ToolbarSlotsRowView(items: slots.principal, slotKind: "navBarPrincipal")
+          }
+        }
+        .padding(.horizontal, 12)
+        .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
+        .background(Color { s in s == .dark ? (0.13, 0.13, 0.145, 1) : (0.96, 0.96, 0.97, 1) })
+        Divider()
+      }
+      content
+        .environment(\._navigationToolbarContent, _ToolbarContentBox(view: AnyView(toolbar)))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+      if hasBottom {
+        _ToolbarBottomBarView(bottomItems: slots.bottom, statusItems: slots.status)
+      }
+      if hasKeyboard {
+        _ToolbarKeyboardAccessoryView(items: slots.keyboard)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    return _render(wrapped, path: path)
+  }
+}
+
+public struct SearchFieldPlacement: Equatable, Hashable, Sendable {
+  public struct NavigationBarDrawerDisplayMode: Equatable, Hashable, Sendable {
+    enum Kind: Int, Equatable, Hashable, Sendable {
+      case automatic = 0
+      case always = 1
+    }
+    let kind: Kind
+    public static let automatic = NavigationBarDrawerDisplayMode(kind: .automatic)
+    public static let always = NavigationBarDrawerDisplayMode(kind: .always)
   }
 
-  public func toolbar(removing: ToolbarRemoving?) -> some View { self }
-  public func toolbarTitleDisplayMode(_ mode: ToolbarTitleDisplayMode) -> some View { self }
-  public func navigationBarTitleDisplayMode(
-    _ displayMode: NavigationBarItem.TitleDisplayMode
-  ) -> some View { self }
-  public func toolbarBackground(_ visibility: Visibility, for bars: Any...) -> some View { self }
-
-  public func searchable(
-    text: Binding<String>,
-    placement: SearchFieldPlacement = .automatic,
-    prompt: LocalizedStringKey
-  ) -> some View {
-    searchableImpl(text: text, promptText: prompt.resolved())
+  enum Kind: Equatable, Hashable, Sendable {
+    case automatic
+    case sidebar
+    case toolbar
+    case navigationBarDrawer(NavigationBarDrawerDisplayMode)
   }
 
-  @_disfavoredOverload
-  public func searchable<S: StringProtocol>(
-    text: Binding<String>,
-    placement: SearchFieldPlacement = .automatic,
-    prompt: S
-  ) -> some View {
-    searchableImpl(text: text, promptText: String(prompt))
+  let kind: Kind
+
+  public static let automatic = SearchFieldPlacement(kind: .automatic)
+  public static let sidebar = SearchFieldPlacement(kind: .sidebar)
+  public static let toolbar = SearchFieldPlacement(kind: .toolbar)
+  public static let navigationBarDrawer = SearchFieldPlacement(kind: .navigationBarDrawer(.automatic))
+  public static func navigationBarDrawer(
+    displayMode: NavigationBarDrawerDisplayMode
+  ) -> SearchFieldPlacement {
+    SearchFieldPlacement(kind: .navigationBarDrawer(displayMode))
   }
 
-  public func searchable(
-    text: Binding<String>,
-    isPresented: Binding<Bool>,
-    placement: SearchFieldPlacement = .automatic,
-    prompt: LocalizedStringKey
-  ) -> some View {
-    searchableImpl(text: text, promptText: prompt.resolved())
+  package var wireStyleName: String {
+    switch kind {
+    case .automatic: return "automatic"
+    case .sidebar: return "sidebar"
+    case .toolbar: return "toolbar"
+    case .navigationBarDrawer(let mode):
+      return mode == .always ? "navigationBarDrawer.always" : "navigationBarDrawer.automatic"
+    }
   }
+}
 
-  @_disfavoredOverload
-  public func searchable<S: StringProtocol>(
-    text: Binding<String>,
-    isPresented: Binding<Bool>,
-    placement: SearchFieldPlacement = .automatic,
-    prompt: S
-  ) -> some View {
-    searchableImpl(text: text, promptText: String(prompt))
+private struct _NavigationTitleDisplayModeModifier<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+  let displayMode: NavigationBarItem.TitleDisplayMode
+
+  var body: Never { fatalError("_NavigationTitleDisplayModeModifier is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    if let collector = EnvironmentValues.current._navigationChromeCollector {
+      collector.titleDisplayMode = displayMode
+    }
+    return _render(
+      content
+        .preference(key: _NavigationTitleDisplayModePreferenceKey.self, value: displayMode)
+        .environment(\._navigationTitleDisplayModeOverride, displayMode),
+      path: path
+    )
   }
+}
 
-  public func searchable(
-    text: Binding<String>,
-    placement: SearchFieldPlacement = .automatic
-  ) -> some View {
-    searchableImpl(text: text, promptText: "Search")
-  }
+private struct _SearchableControlView: View {
+  let text: Binding<String>
+  let isPresented: Binding<Bool>?
+  let placement: SearchFieldPlacement
+  let promptText: String
 
-  private func searchableImpl(text: Binding<String>, promptText: String) -> some View {
-    VStack(spacing: 0) {
-      SemanticControlWrapper(
+  var body: some View {
+    let env = EnvironmentValues.current
+    let effectivePlacement: SearchFieldPlacement = {
+      if placement == .automatic {
+        if env._inSplitSidebar { return .sidebar }
+        if env.drawsDesktopControls { return .toolbar }
+        return .navigationBarDrawer(displayMode: .automatic)
+      }
+      return placement
+    }()
+    let isCompactToolbar = effectivePlacement == .toolbar
+    let isSidebar = effectivePlacement == .sidebar
+    let isActive = isPresented?.wrappedValue ?? !text.wrappedValue.isEmpty
+    let isCollapsedToolbarButton =
+      isCompactToolbar && isPresented != nil && !isActive && text.wrappedValue.isEmpty
+    let isCollapsedDrawer: Bool = {
+      if case .navigationBarDrawer(let mode) = effectivePlacement.kind,
+        mode == .automatic,
+        let isPresented,
+        !isPresented.wrappedValue,
+        text.wrappedValue.isEmpty
+      {
+        return true
+      }
+      return false
+    }()
+
+    if isCollapsedDrawer {
+      EmptyView()
+    } else if isCollapsedToolbarButton {
+      Button {
+        isPresented?.wrappedValue = true
+      } label: {
+        Image(systemName: "magnifyingglass")
+          .font(.system(size: 15, weight: .medium))
+          .foregroundStyle(Color.accentColor)
+          .frame(width: 30, height: 30)
+      }
+      .buttonStyle(.plain)
+      .accessibilityLabel(promptText)
+    } else {
+      let field = SemanticControlWrapper(
         semantic: SemanticControl(
           kind: "searchField",
+          boolValue: isActive,
           title: promptText,
           subtitle: text.wrappedValue,
-          tint: EnvironmentValues.current.tint
+          styleName: effectivePlacement.wireStyleName,
+          tint: env.tint
         ),
         content: HStack(spacing: 6) {
           Image(systemName: "magnifyingglass")
-            .font(.system(size: 12, weight: .medium))
+            .font(.system(size: isCompactToolbar ? 12 : 13, weight: .medium))
             .foregroundStyle(.secondary)
           TextField(promptText, text: text)
             .textFieldStyle(.plain)
             .font(.callout)
+            .onSubmit {
+              isPresented?.wrappedValue = true
+            }
           if !text.wrappedValue.isEmpty {
             Button {
               text.wrappedValue = ""
@@ -2810,37 +3320,206 @@ extension View {
                 .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("Clear")
+          }
+          if isPresented != nil && isActive {
+            Button("Cancel") {
+              text.wrappedValue = ""
+              isPresented?.wrappedValue = false
+            }
+            .buttonStyle(.plain)
+            .font(.callout)
+            .foregroundStyle(Color.accentColor)
           }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .frame(minHeight: 28)
+        .padding(.horizontal, isCompactToolbar ? 10 : 10)
+        .padding(.vertical, isCompactToolbar ? 4 : 6)
+        .frame(minHeight: isCompactToolbar ? 30 : 34)
         .background(
-          Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.05) },
-          in: RoundedRectangle(cornerRadius: 7)
+          Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) },
+          in: RoundedRectangle(cornerRadius: isCompactToolbar ? 15 : 10)
         )
         .overlay {
-          RoundedRectangle(cornerRadius: 7)
+          RoundedRectangle(cornerRadius: isCompactToolbar ? 15 : 10)
             .strokeBorder(
               Color { s in s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.08) },
               lineWidth: 1
             )
             .allowsHitTesting(false)
         },
+        boolAction: { active in
+          isPresented?.wrappedValue = active
+          if !active {
+            text.wrappedValue = ""
+          }
+        },
         textAction: { newValue in
           if text.wrappedValue != newValue {
             text.wrappedValue = newValue
+          }
+          if !newValue.isEmpty && isPresented?.wrappedValue == false {
+            isPresented?.wrappedValue = true
           }
         },
         textValue: text.wrappedValue,
         placeholderValue: promptText
       )
-      .padding(.horizontal, 10)
-      .padding(.top, 10)
-      .padding(.bottom, 6)
-
-      self
+      TransformView(content: field) { el in
+        el.props.keyboardType = env.keyboardTypeName
+        el.props.autocapitalization = env.textInputAutocapitalization?.wireName
+      }
+      .padding(
+        isCompactToolbar
+          ? EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
+          : (isSidebar
+            ? EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
+            : EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+      )
     }
+  }
+}
+
+private struct _SearchableModifierView<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+  let text: Binding<String>
+  let isPresented: Binding<Bool>?
+  let placement: SearchFieldPlacement
+  let promptText: String
+
+  var body: Never { fatalError("_SearchableModifierView is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let env = EnvironmentValues.current
+    let resolvedPlacement: SearchFieldPlacement = {
+      if placement == .automatic {
+        if env._inSplitSidebar { return .sidebar }
+        if env.drawsDesktopControls { return .toolbar }
+        return .navigationBarDrawer(displayMode: .automatic)
+      }
+      return placement
+    }()
+    let searchControl = _SearchableControlView(
+      text: text,
+      isPresented: isPresented,
+      placement: resolvedPlacement,
+      promptText: promptText
+    )
+    if resolvedPlacement == .toolbar, let collector = env._navigationChromeCollector {
+      collector.toolbarSearchView = AnyView(
+        searchControl.frame(minWidth: 120, maxWidth: 220)
+      )
+      return _render(content, path: path)
+    }
+    if resolvedPlacement == .sidebar && !env._inSplitSidebar {
+      // If wrapping a NavigationSplitView, forward into its sidebar; otherwise render inline at top.
+      var wrapped = _render(
+        content.environment(\._sidebarSearchBox, _SidebarSearchBox(view: AnyView(searchControl))),
+        path: path.appending(index: 1)
+      )
+      func containsSplitSearch(_ el: Element) -> Bool {
+        if el.props.semanticControl?.kind == "searchField" { return true }
+        return el.children.contains(where: containsSplitSearch)
+      }
+      if containsSplitSearch(wrapped) {
+        return wrapped
+      }
+      wrapped = _render(
+        VStack(spacing: 0) {
+          searchControl
+          content
+        },
+        path: path
+      )
+      return wrapped
+    }
+    return _render(
+      VStack(spacing: 0) {
+        searchControl
+        content
+      },
+      path: path
+    )
+  }
+}
+
+extension View {
+  public func toolbar<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+    _ToolbarHostView(content: self, toolbar: content())
+  }
+
+  public func toolbar(removing: ToolbarRemoving?) -> some View { self }
+
+  public func toolbarTitleDisplayMode(_ mode: ToolbarTitleDisplayMode) -> some View {
+    _NavigationTitleDisplayModeModifier(content: self, displayMode: mode.navDisplayMode)
+  }
+
+  public func navigationBarTitleDisplayMode(
+    _ displayMode: NavigationBarItem.TitleDisplayMode
+  ) -> some View {
+    _NavigationTitleDisplayModeModifier(content: self, displayMode: displayMode)
+  }
+
+  public func toolbarBackground(_ visibility: Visibility, for bars: Any...) -> some View { self }
+
+  public func searchable(
+    text: Binding<String>,
+    placement: SearchFieldPlacement = .automatic,
+    prompt: LocalizedStringKey
+  ) -> some View {
+    searchableImpl(text: text, isPresented: nil, placement: placement, promptText: prompt.resolved())
+  }
+
+  @_disfavoredOverload
+  public func searchable<S: StringProtocol>(
+    text: Binding<String>,
+    placement: SearchFieldPlacement = .automatic,
+    prompt: S
+  ) -> some View {
+    searchableImpl(text: text, isPresented: nil, placement: placement, promptText: String(prompt))
+  }
+
+  public func searchable(
+    text: Binding<String>,
+    isPresented: Binding<Bool>,
+    placement: SearchFieldPlacement = .automatic,
+    prompt: LocalizedStringKey
+  ) -> some View {
+    searchableImpl(
+      text: text, isPresented: isPresented, placement: placement, promptText: prompt.resolved())
+  }
+
+  @_disfavoredOverload
+  public func searchable<S: StringProtocol>(
+    text: Binding<String>,
+    isPresented: Binding<Bool>,
+    placement: SearchFieldPlacement = .automatic,
+    prompt: S
+  ) -> some View {
+    searchableImpl(
+      text: text, isPresented: isPresented, placement: placement, promptText: String(prompt))
+  }
+
+  public func searchable(
+    text: Binding<String>,
+    placement: SearchFieldPlacement = .automatic
+  ) -> some View {
+    searchableImpl(text: text, isPresented: nil, placement: placement, promptText: "Search")
+  }
+
+  private func searchableImpl(
+    text: Binding<String>,
+    isPresented: Binding<Bool>?,
+    placement: SearchFieldPlacement,
+    promptText: String
+  ) -> some View {
+    _SearchableModifierView(
+      content: self,
+      text: text,
+      isPresented: isPresented,
+      placement: placement,
+      promptText: promptText
+    )
   }
 }
 

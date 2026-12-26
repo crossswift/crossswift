@@ -51,6 +51,8 @@ private struct RenderNode: Equatable, Encodable {
   let placeholder: String?
   let secure: Bool
   let multiline: Bool
+  let keyboardType: String?
+  let autocapitalization: String?
   let plainTextField: Bool
   /// The color scheme this node resolved, when it is a text field. Compose's
   /// renderers paint a field's placeholder and inset themselves and used to
@@ -87,6 +89,7 @@ private struct RenderNode: Equatable, Encodable {
   let accessibilityLabel: String
   let accessibilityHidden: Bool
   let draggable: Bool
+  let magnifiable: Bool
   // Scroll & clip container properties
   let scrollVertical: Bool
   let scrollHorizontal: Bool
@@ -121,13 +124,14 @@ private struct RenderNode: Equatable, Encodable {
   let alertActions: [EncodedAlertAction]?
 
   private enum CodingKeys: String, CodingKey {
-    case id, kind, button, text, placeholder, secure, multiline, plainTextField, imagePath, dark
+    case id, kind, button, text, placeholder, secure, multiline, keyboardType, autocapitalization
+    case plainTextField, imagePath, dark
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
     case enabled, opacity, blurRadius, rotation, scaleX, scaleY
     case clipCommands, shadowColor, shadowRadius, shadowX, shadowY
     case foreground, background, borderColor, borderWidth, cornerRadius
-    case accessibilityLabel, accessibilityHidden, draggable
+    case accessibilityLabel, accessibilityHidden, draggable, magnifiable
     case scrollVertical, scrollHorizontal, scrollOffsetX, scrollOffsetY
     case contentWidth, contentHeight
     case gradientKind, gradientColors, gradientStops
@@ -147,6 +151,8 @@ private struct RenderNode: Equatable, Encodable {
     try c.encodeIfPresent(placeholder, forKey: .placeholder)
     if secure { try c.encode(true, forKey: .secure) }
     if multiline { try c.encode(true, forKey: .multiline) }
+    try c.encodeIfPresent(keyboardType, forKey: .keyboardType)
+    try c.encodeIfPresent(autocapitalization, forKey: .autocapitalization)
     if plainTextField { try c.encode(true, forKey: .plainTextField) }
     try c.encodeIfPresent(dark, forKey: .dark)
     try c.encodeIfPresent(imagePath, forKey: .imagePath)
@@ -181,6 +187,7 @@ private struct RenderNode: Equatable, Encodable {
     if !accessibilityLabel.isEmpty { try c.encode(accessibilityLabel, forKey: .accessibilityLabel) }
     if accessibilityHidden { try c.encode(true, forKey: .accessibilityHidden) }
     if draggable { try c.encode(true, forKey: .draggable) }
+    if magnifiable { try c.encode(true, forKey: .magnifiable) }
     if scrollVertical { try c.encode(true, forKey: .scrollVertical) }
     if scrollHorizontal { try c.encode(true, forKey: .scrollHorizontal) }
     if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
@@ -366,6 +373,8 @@ private struct RenderNode: Equatable, Encodable {
     }
     secure = props.secure
     multiline = props.multiline
+    keyboardType = props.keyboardType
+    autocapitalization = props.autocapitalization
     plainTextField = props.plainTextField
     dark = darkOverride ?? props.colorSchemeOverride.map { $0 == .dark }
     imagePath = resolvedImagePath
@@ -430,6 +439,7 @@ private struct RenderNode: Equatable, Encodable {
     }
     accessibilityHidden = props.accessibilityHidden
     draggable = element.handlesPointerInput && kindOverride == "dragArea"
+    magnifiable = element.hasMagnifyGesture && kindOverride == "dragArea"
 
     scrollVertical = resolvedKind == "scroll" && props.scrollAxes.contains(.vertical)
     scrollHorizontal = resolvedKind == "scroll" && props.scrollAxes.contains(.horizontal)
@@ -1211,18 +1221,112 @@ private final class AndroidBackend: RenderBackend {
 
     // Semantic controls render with iOS 1:1 visual styling in Compose
     if let sem = element.props.semanticControl {
-      if let h = hoist, path == h.navBarPath, sem.kind == "navBar" {
+      if sem.kind == "navBar" {
+        var slotKeys: [String] = []
+        func collectNavSlots(_ node: Element) {
+          guard node.props.visible else { return }
+          if let slotSem = node.props.semanticControl,
+            slotSem.kind == "navBarLeading" || slotSem.kind == "navBarPrincipal"
+              || slotSem.kind == "navBarTrailing"
+          {
+            var innerKeys: [String] = []
+            for c in node.children {
+              collect(
+                c,
+                originX: node.frame.minX,
+                originY: node.frame.minY,
+                inheritedEnabled: effectiveEnabled,
+                inheritedDark: effectiveDark,
+                seenCounts: &seenCounts,
+                orderOut: &innerKeys
+              )
+            }
+            if !innerKeys.isEmpty {
+              emitNode(
+                RenderNode(
+                  node,
+                  originX: element.frame.minX,
+                  originY: element.frame.minY,
+                  inheritedEnabled: effectiveEnabled,
+                  kindOverride: slotSem.kind,
+                  darkOverride: effectiveDark,
+                  contentWidth: node.frame.width,
+                  contentHeight: node.frame.height
+                ),
+                childKeys: innerKeys,
+                seenCounts: &seenCounts,
+                orderOut: &slotKeys
+              )
+            }
+            return
+          }
+          for c in node.children {
+            collectNavSlots(c)
+          }
+        }
+        for c in element.children {
+          collectNavSlots(c)
+        }
+        if let h = hoist, path == h.navBarPath {
+          if !h.actionKeys.isEmpty {
+            slotKeys.append(contentsOf: h.actionKeys)
+          }
+          emitNode(
+            RenderNode(
+              element,
+              originX: originX,
+              originY: originY,
+              inheritedEnabled: effectiveEnabled,
+              darkOverride: effectiveDark,
+              contentWidth: h.actionsWidth,
+              contentHeight: h.actionsHeight
+            ),
+            childKeys: slotKeys,
+            seenCounts: &seenCounts,
+            orderOut: &orderOut
+          )
+          return
+        }
         emitNode(
           RenderNode(
             element,
             originX: originX,
-            originY: originY,
+            originY: emitOriginY,
             inheritedEnabled: effectiveEnabled,
             darkOverride: effectiveDark,
-            contentWidth: h.actionsWidth,
-            contentHeight: h.actionsHeight
+            heightDelta: emitHeightDelta
           ),
-          childKeys: h.actionKeys,
+          childKeys: slotKeys,
+          seenCounts: &seenCounts,
+          orderOut: &orderOut
+        )
+        return
+      }
+      if sem.kind == "bottomBar" || sem.kind == "keyboardToolbar" {
+        var childKeys: [String] = []
+        for child in element.children {
+          collect(
+            child,
+            originX: element.frame.minX,
+            originY: element.frame.minY,
+            inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
+            seenCounts: &seenCounts,
+            orderOut: &childKeys
+          )
+        }
+        emitNode(
+          RenderNode(
+            element,
+            originX: originX,
+            originY: emitOriginY,
+            inheritedEnabled: effectiveEnabled,
+            darkOverride: effectiveDark,
+            contentWidth: element.frame.width,
+            contentHeight: element.frame.height + emitHeightDelta,
+            heightDelta: emitHeightDelta
+          ),
+          childKeys: childKeys,
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
@@ -1292,11 +1396,18 @@ private final class AndroidBackend: RenderBackend {
             actionsHeight: actionsH
           )
         }
+        var sheetGrabberShift = 0.0
         for (idx, child) in element.children.enumerated() {
+          if sem.kind == "sheet",
+            child.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator"
+          {
+            sheetGrabberShift = max(sheetGrabberShift, child.frame.height)
+            continue
+          }
           collect(
             child,
             originX: element.frame.minX,
-            originY: element.frame.minY,
+            originY: element.frame.minY + sheetGrabberShift,
             inheritedEnabled: effectiveEnabled,
             inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
@@ -1313,7 +1424,7 @@ private final class AndroidBackend: RenderBackend {
             inheritedEnabled: effectiveEnabled,
             darkOverride: effectiveDark,
             contentWidth: element.frame.width,
-            contentHeight: element.frame.height + emitHeightDelta,
+            contentHeight: max(0, element.frame.height - sheetGrabberShift) + emitHeightDelta,
             heightDelta: emitHeightDelta
           ),
           childKeys: childKeys,
@@ -1363,7 +1474,7 @@ private final class AndroidBackend: RenderBackend {
           orderOut: &orderOut
         )
         if sem.kind == "nativeSurface", hasSize, element.handlesPointerInput {
-          let hitKind = element.action != nil ? "hitArea" : "dragArea"
+          let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
           emitNode(
             RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
@@ -1383,7 +1494,7 @@ private final class AndroidBackend: RenderBackend {
           orderOut: &orderOut
         )
         if element.kind != .button && element.kind != .textField && element.handlesPointerInput {
-          let hitKind = element.action != nil ? "hitArea" : "dragArea"
+          let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
           emitNode(
             RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
@@ -1585,7 +1696,7 @@ private final class AndroidBackend: RenderBackend {
         }
       }
       if hasSize && element.handlesPointerInput {
-        let hitKind = element.action != nil ? "hitArea" : "dragArea"
+        let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
         emitNode(
           RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
@@ -1655,7 +1766,7 @@ private final class AndroidBackend: RenderBackend {
         }
       }
       if hasSize && element.handlesPointerInput {
-        let hitKind = element.action != nil ? "hitArea" : "dragArea"
+        let hitKind = (element.hasDragGesture || element.hasMagnifyGesture) ? "dragArea" : (element.action != nil ? "hitArea" : "dragArea")
         emitNode(
           RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
@@ -2103,6 +2214,24 @@ public func androidDrag(
   guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
   return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.input(id: NodeID(rawValue: Int(id)), event: Int(phase), point: CGPoint(x: x, y: y))
+  }
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeMagnify")
+public func androidMagnify(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong,
+  _ phase: jint, _ magnification: jdouble, _ velocity: jdouble, _ centerX: jdouble, _ centerY: jdouble
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  let resolvedPhase = MagnifyPhase(rawValue: Int(phase)) ?? .changed
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
+    _ = $0.performMagnify(
+      id: id == 0 ? nil : NodeID(rawValue: Int(id)),
+      phase: resolvedPhase,
+      magnification: magnification,
+      velocity: velocity,
+      center: CGPoint(x: centerX, y: centerY)
+    )
   }
 }
 

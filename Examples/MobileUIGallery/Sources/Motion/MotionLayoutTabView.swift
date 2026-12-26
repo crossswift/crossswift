@@ -20,9 +20,9 @@ struct MotionLayoutTabView: View {
     @State private var selectedTileID: String? = "spring"
     @State private var springResponse: Double = 0.42
     @State private var springDamping: Double = 0.76
-    @State private var dragOffset: CGSize = .zero
+    @GestureState private var dragOffset: CGSize = .zero
     @State private var baseScale: CGFloat = 1.0
-    @State private var gestureScale: CGFloat = 1.0
+    @GestureState private var gestureScale: CGFloat = 1.0
     @State private var adaptiveActionStatus = "Reflows automatically between portrait and landscape"
 
     private var surface: GallerySurfaceColors {
@@ -524,29 +524,24 @@ struct MotionLayoutTabView: View {
                 .shadow(color: theme.tintColor.opacity(0.28), radius: 10, y: 5)
                 .scaleEffect(effectiveScale)
                 .offset(dragOffset)
+                .animation(dragOffset == .zero ? activeSpring : nil, value: dragOffset)
                 .gesture(
                     DragGesture()
-                        .onChanged { value in
-                            dragOffset = CGSize(
+                        .updating($dragOffset) { value, offset, _ in
+                            offset = CGSize(
                                 width: min(max(value.translation.width, -110), 110),
                                 height: min(max(value.translation.height, -40), 40)
                             )
                         }
-                        .onEnded { _ in
-                            withAnimation(activeSpring) {
-                                dragOffset = .zero
-                            }
-                        }
                 )
                 .simultaneousGesture(
                     MagnifyGesture()
-                        .onChanged { value in
-                            gestureScale = value.magnification
+                        .updating($gestureScale) { value, scale, _ in
+                            scale = value.magnification
                         }
                         .onEnded { value in
                             withAnimation(activeSpring) {
                                 baseScale = min(max(baseScale * value.magnification, 0.75), 1.6)
-                                gestureScale = 1.0
                             }
                         }
                 )
@@ -573,9 +568,7 @@ struct MotionLayoutTabView: View {
         withAnimation(.snappy(duration: 0.25)) {
             springResponse = 0.42
             springDamping = 0.76
-            dragOffset = .zero
             baseScale = 1.0
-            gestureScale = 1.0
             isHeroExpanded = false
             selectedTileID = "spring"
             adaptiveActionStatus = "Reflows automatically between portrait and landscape"

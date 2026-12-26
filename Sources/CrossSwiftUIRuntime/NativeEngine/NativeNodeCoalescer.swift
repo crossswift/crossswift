@@ -94,6 +94,9 @@ struct NativeNodeHandlers {
   var highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)? = nil
   var highPriorityDragMinimumDistance: Double = 10
   var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
+  var magnifyAction: Element.MagnifyConfig? = nil
+  var highPriorityMagnifyAction: Element.MagnifyConfig? = nil
+  var simultaneousMagnifyActions: [Element.MagnifyConfig] = []
   var longPressAction: Element.LongPressConfig? = nil
   var pressedAction: ((Bool) -> Void)? = nil
   var textAction: ((String) -> Void)?
@@ -141,6 +144,11 @@ struct NativeNodeHandlers {
     }
     if !outer.simultaneousDragActions.isEmpty {
       simultaneousDragActions.append(contentsOf: outer.simultaneousDragActions)
+    }
+    if magnifyAction == nil { magnifyAction = outer.magnifyAction }
+    if highPriorityMagnifyAction == nil { highPriorityMagnifyAction = outer.highPriorityMagnifyAction }
+    if !outer.simultaneousMagnifyActions.isEmpty {
+      simultaneousMagnifyActions.append(contentsOf: outer.simultaneousMagnifyActions)
     }
     if longPressAction == nil { longPressAction = outer.longPressAction }
     if pressedAction == nil { pressedAction = outer.pressedAction }
@@ -747,6 +755,9 @@ enum NativeNodeCoalescer {
       highPriorityDragAction: element.highPriorityDragAction,
       highPriorityDragMinimumDistance: element.highPriorityDragMinimumDistance,
       simultaneousDragActions: element.simultaneousDragActions,
+      magnifyAction: element.magnifyAction,
+      highPriorityMagnifyAction: element.highPriorityMagnifyAction,
+      simultaneousMagnifyActions: element.simultaneousMagnifyActions,
       longPressAction: element.longPressAction,
       pressedAction: element.pressedAction,
       textAction: element.textAction,

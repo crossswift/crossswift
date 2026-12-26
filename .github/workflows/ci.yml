@@ -64,8 +64,8 @@ jobs:
           path: crossswift/.build/performance.json
           if-no-files-found: warn
 
-  native-toolkits:
-    name: native toolkits (codegen, Swift DSLs, Compose Kotlin)
+  ui-bridge:
+    name: UI bridge and Swift framework tests
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
@@ -74,20 +74,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.gradle/caches
-            ~/.gradle/wrapper
-          key: gradle-native-toolkits-${{ runner.os }}-${{ hashFiles('Examples/SwiftComposeGallery/AndroidApp/app/build.gradle.kts', 'Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.properties') }}
-          restore-keys: |
-            gradle-native-toolkits-${{ runner.os }}-
 
       - name: Install Swift 6.4.2
         run: |
@@ -100,43 +86,17 @@ jobs:
           echo "/opt/swift/usr/bin" >> "$GITHUB_PATH"
           /opt/swift/usr/bin/swift --version
 
-      - name: Check ToolkitCodegen drift
-        run: node Tools/ToolkitCodegen/generate.mjs --check
+      - name: Check UICodegen drift
+        run: node Tools/UICodegen/generate.mjs --check
 
-      - name: Test ToolkitCodegen
-        run: node --test Tools/ToolkitCodegen/codegen.test.mjs
+      - name: Test UICodegen
+        run: node --test Tools/UICodegen/tests/*.test.mjs
 
-      - name: Test NativeToolkitsTests
-        run: swift test --filter NativeToolkitsTests
+      - name: Test UI bridge and native frameworks
+        run: swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests'
 
       - name: Test CrossXcodeBuildTests
         run: swift test --filter CrossXcodeBuildTests
-
-      - name: Compile SwiftCompose Android Kotlin (zero warnings)
-        run: |
-          sdk_dir="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-          if [[ -z "$sdk_dir" || ! -d "$sdk_dir" ]]; then
-            echo "Android SDK not available on runner; skipping Kotlin compile check."
-            exit 0
-          fi
-          diff -u \
-            Sources/SwiftComposeAndroid/Kotlin/dev/crossswiftui/compose/GeneratedComposeDispatcher.kt \
-            Examples/SwiftComposeGallery/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/GeneratedComposeDispatcher.kt
-          diff -u \
-            Sources/SwiftComposeAndroid/Kotlin/dev/crossswiftui/compose/SwiftComposeBridge.kt \
-            Examples/SwiftComposeGallery/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/SwiftComposeBridge.kt
-          stage_dir="$(mktemp -d)"
-          trap 'rm -rf "$stage_dir"' EXIT
-          cp -R Examples/SwiftComposeGallery/AndroidApp/. "$stage_dir/"
-          mkdir -p "$stage_dir/gradle/wrapper"
-          cp Sources/CrossSwiftUI/Android/GradleWrapper/gradlew "$stage_dir/"
-          cp Sources/CrossSwiftUI/Android/GradleWrapper/gradlew.bat "$stage_dir/"
-          cp Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.jar \
-            Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.properties \
-            "$stage_dir/gradle/wrapper/"
-          chmod +x "$stage_dir/gradlew"
-          printf 'sdk.dir=%s\n' "$sdk_dir" > "$stage_dir/local.properties"
-          (cd "$stage_dir" && ./gradlew :app:compileDebugKotlin --no-daemon)
 
   web:
     name: build browser bundle (WebAssembly)
@@ -177,7 +137,7 @@ jobs:
             node Tests/WebBackend/run.cjs --demo build/Build/Products/Release/XcodeDemo
 
   android:
-    name: build Android APK (XcodeDemo)
+    name: build Android APKs (SwiftUI and SwiftCompose)
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     steps:
@@ -193,7 +153,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-android-${{ runner.os }}-${{ hashFiles('Sources/CrossXcodeBuild/AndroidBuilder.swift') }}
+          key: gradle-android-${{ runner.os }}-${{ hashFiles('Sources/CrossXcodeBuild/Android/**') }}
           restore-keys: |
             gradle-android-${{ runner.os }}-
 
@@ -208,6 +168,10 @@ jobs:
           echo "/opt/swift/usr/bin" >> "$GITHUB_PATH"
           /opt/swift/usr/bin/swift --version
 
+      - name: Install Android NDK r30
+        run: |
+          sdkmanager "ndk;30.0.16248370"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
       - name: Install Swift SDK for Android
         run: |
           swift sdk install \
@@ -219,7 +183,7 @@ jobs:
           d="$(mktemp -d)"
           trap 'rm -rf "$d"' EXIT
           src="Sources/CrossSwiftUI/Android/Kotlin/dev/crossswiftui/android/SwiftUIComposeHost.kt"
-          sed -n '1p;/^internal class ControlChildOrders/,$p' "$src" > "$d/ControlChildOrders.kt"
+          sed -n '1p;/^internal class ControlChildOrders/,/^}/p' "$src" > "$d/ControlChildOrders.kt"
           kotlinc -jvm-target 17 "$d/ControlChildOrders.kt" Tests/Android/ControlChildOrdersTest.kt -include-runtime -d "$d/test.jar"
           java -Xms512m -Xmx512m -XX:+UseSerialGC -jar "$d/test.jar"
 
@@ -235,11 +199,23 @@ jobs:
             clean build
           test -f build/ci-android/Build/Products/Release/XcodeDemo/XcodeDemo.apk
 
+      - name: Build SwiftCompose Gallery with Kotlin warnings as errors
+        run: |
+          swift run crossxcodebuild \
+            -project Examples/SwiftComposeGallery/SwiftComposeGallery.xcodeproj \
+            -scheme SwiftComposeGallery -configuration Debug \
+            -destination generic/platform=Android \
+            -derivedDataPath build/ci-compose build
+          test -s build/ci-compose/Build/Products/Debug/SwiftComposeGallery/SwiftComposeGallery.apk
+
   harmony:
     name: cross-compile HarmonyOS ARM64 runtime (XcodeDemo)
     runs-on: ubuntu-latest
     container: swift:6.4.2-noble
     timeout-minutes: 30
+    env:
+      SWIFT_STATIC_LINUX_SDK: /tmp/static-linux-sdk/swift-6.4.2-RELEASE_static-linux-0.1.0.artifactbundle
+      SWIFT_TOOLCHAIN_BIN: /usr/bin
     defaults:
       run:
         working-directory: crossswift
@@ -272,9 +248,6 @@ jobs:
             "${sdk_name}.artifactbundle/${sdk_name}/swift-linux-musl/musl-1.2.5.sdk/aarch64"
 
       - name: Cross-compile XcodeDemo for HarmonyOS via crossxcodebuild
-        env:
-          SWIFT_STATIC_LINUX_SDK: /tmp/static-linux-sdk/swift-6.4.2-RELEASE_static-linux-0.1.0.artifactbundle
-          SWIFT_TOOLCHAIN_BIN: /usr/bin
         run: |
           swift run crossxcodebuild \
             -project Examples/XcodeDemo/XcodeDemo.xcodeproj \
@@ -285,6 +258,17 @@ jobs:
             clean build
           test -f build/ci-harmony/Build/Products/Release/XcodeDemo/runtime/XcodeDemo.o
           test -f build/ci-harmony/Build/Products/Release/XcodeDemo/entry/src/main/ets/pages/Index.ets
+
+      - name: Cross-compile SwiftArkUI Gallery and stage its ArkTS host
+        run: |
+          swift run crossxcodebuild \
+            -project Examples/SwiftArkUIGallery/SwiftArkUIGallery.xcodeproj \
+            -scheme SwiftArkUIGallery -configuration Debug \
+            -destination generic/platform=HarmonyOS \
+            -derivedDataPath build/ci-arkui build
+          product=build/ci-arkui/Build/Products/Debug/SwiftArkUIGallery
+          test -s "$product/runtime/SwiftArkUIGallery.o"
+          test -s "$product/entry/src/main/ets/pages/GeneratedDispatcher.ets"
 
   linux:
     name: build and smoke (Linux)

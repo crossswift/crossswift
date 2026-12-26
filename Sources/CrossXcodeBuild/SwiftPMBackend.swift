@@ -80,10 +80,11 @@ public final class SwiftPMBackend {
     options: XcodeBuildOptions
   ) throws -> BuiltTargetArtifacts {
     let fm = FileManager.default
-    let toolkitChannel = try MobileToolkitChannel.resolve(for: project, platform: platform)
+    let modules = SwiftSourceUtilities.nativeImports(in: project, for: platform)
+    try SwiftSourceUtilities.validateNativeImports(modules, for: platform)
     let crossSwiftRoot = try Self.resolveCrossSwiftRoot(explicit: options.crossSwiftPath)
     let nativeAPISwiftRoot: URL?
-    if platform == .android || (platform == .harmonyos && toolkitChannel == .arkui) {
+    if platform == .android || (platform == .harmonyos && modules.contains("SwiftArkUI")) {
       nativeAPISwiftRoot = nil
     } else if platform == .wasm {
       nativeAPISwiftRoot = try? Self.resolveNativeAPISwiftRoot(
@@ -127,8 +128,8 @@ public final class SwiftPMBackend {
     )
 
     if platform == .harmonyos {
-      if toolkitChannel == .arkui {
-        let harmony = try NativeToolkitHarmonyBuilder.build(
+      if modules.contains("SwiftArkUI") {
+        let harmony = try SwiftArkUIBuilder.build(
           project: project,
           configuration: configuration,
           buildRoot: buildRoot,
@@ -217,8 +218,8 @@ public final class SwiftPMBackend {
       )
     }
 
-    if platform == .android && toolkitChannel == .compose {
-      let android = try NativeToolkitAndroidBuilder.build(
+    if platform == .android && modules.contains("SwiftCompose") {
+      let android = try SwiftComposeBuilder.build(
         project: project,
         configuration: configuration,
         buildRoot: buildRoot,
@@ -670,10 +671,10 @@ public final class SwiftPMBackend {
     scratchDirectory: URL?
   ) -> URL {
     let slug = ProcessRunner.sanitizedSlug(project.mainTarget.executableName).prefix(16)
-    let resolvedChannel = (try? MobileToolkitChannel.resolve(for: project, platform: platform)) ?? .swiftui
-    let channelSuffix = resolvedChannel == .swiftui ? "" : "|\(resolvedChannel.rawValue)"
+    let modules = SwiftSourceUtilities.nativeImports(in: project, for: platform)
+    let moduleSuffix = modules.sorted().map { "|\($0)" }.joined()
     let hash = ProcessRunner.fnv1aHex(
-      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)\(channelSuffix)")
+      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)\(moduleSuffix)")
 
     if let scratch = scratchDirectory {
       return scratch.appendingPathComponent("\(slug)-\(hash)").standardizedFileURL

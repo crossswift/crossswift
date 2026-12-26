@@ -82,18 +82,17 @@ Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
   and multi-layer SVG/PDF vectors), and web `.xcassets` / `.xcstrings` / SF
   Symbol loader via `JavaScriptKit`, compiled into the unified `CrossSwiftUI`
   module when `CROSS_SWIFTUI_WEB=1`.
+- [SwiftCompose](../specs/swiftcompose.md) and [SwiftArkUI](../specs/swiftarkui.md) use their respective native components. They share [CrossUIBridge](../specs/ui-bridge.md) for node identity, sessions and event encoding. CrossSwiftUI targets iOS 27 on mobile and macOS 27 on desktop.
 - `CrossSwiftUI/Android` (`Sources/CrossSwiftUI/Android/`) + `CSwiftUIAndroid`:
   Android thread-safe `JavaVM` async bridge (`AndroidHost`), `Choreographer`
   animation loop, dark-mode & `openURL` sync, and Jetpack Compose host
-  (`SwiftUIComposeHost`, `AndroidStyleRenderers`) supporting live switching
-  between Material 3 + Navigation Compose and iOS 27 Liquid Glass styling,
+  (`SwiftUIComposeHost`, `SwiftUIRenderers`) targeting iOS 27,
   compiled into the unified `CrossSwiftUI` module when
   `CROSS_SWIFTUI_ANDROID=1`. See [ANDROID.md](ANDROID.md).
 - `CrossSwiftUI/Harmony` (`Sources/CrossSwiftUI/Harmony/`): formal HarmonyOS
   runtime backend (`HarmonyBackend`) and parameterized ArkTS host
   (`CrossSwiftUIHost.ets`) with async render push, 60 Hz animation ticks,
-  dark-mode sync, `rawfile/Resources` extraction, and HarmonyOS Native / iOS
-  Liquid Glass dual-style rendering, compiled into the unified `CrossSwiftUI`
+  dark-mode sync, `rawfile/Resources` extraction, and iOS 27 rendering, compiled into the unified `CrossSwiftUI`
   module when `CROSS_SWIFTUI_HARMONY=1`.
 - `Facades` (`Sources/Facades/`): user-facing `import SwiftUI`, `import AppKit`,
   `import UIKit`, and `import Cocoa` facade modules on non-Apple targets.

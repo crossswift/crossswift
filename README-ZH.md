@@ -6,6 +6,10 @@
 
 CrossSwift 提供 Apple 框架兼容层和命令行工具 `crossxcodebuild`，可以直接读取现有的 `.xcodeproj` 和 `.xcworkspace`，编译 Swift 源码并打包资源和本地化文件。你可以保留 `import SwiftUI`，继续用 Apple SDK 构建 macOS 和 iOS 版本。
 
+## UI 框架
+
+[SwiftUI](specs/swiftui.md) 在移动端参照 iOS 27、在桌面端参照 macOS 27。Android 原生应用可导入 [SwiftCompose](specs/swiftcompose.md)，鸿蒙原生应用可导入 [SwiftArkUI](specs/swiftarkui.md)。CrossXcodeBuild 根据目标平台和源文件依赖生成宿主。
+
 ## 选择目标平台
 
 | 目标平台 | 构建环境 | 构建产物 |

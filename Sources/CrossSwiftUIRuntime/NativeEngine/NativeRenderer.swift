@@ -427,8 +427,24 @@ public final class NativeRenderer {
     {
       return
     }
+    let previousSizeClasses = viewportSize.map {
+      UserInterfaceSizeClass.resolve(
+        for: $0,
+        drawsDesktopControls: backend.environment.drawsDesktopControls
+      )
+    }
+    let nextSizeClasses = UserInterfaceSizeClass.resolve(
+      for: size,
+      drawsDesktopControls: backend.environment.drawsDesktopControls
+    )
     viewportSize = size
     guard isAttached else { return }
+    if previousSizeClasses?.horizontal != nextSizeClasses.horizontal
+      || previousSizeClasses?.vertical != nextSizeClasses.vertical
+      || previousLaidOut?.hasPresentation == true
+    {
+      evaluations.invalidateAll()
+    }
     notePerfTrigger("resize")
     scheduleRender()
   }
@@ -685,6 +701,28 @@ public final class NativeRenderer {
   public func checkPointerLongPressTimeout(at timestamp: TimeInterval) -> Bool {
     performInteractiveAction {
       pointerArbiter.checkLongPressTimeout(at: timestamp, scene: session)
+    }
+  }
+
+  /// Dispatches a magnification / pinch gesture sample over the retained `NativeTreeSession`.
+  @discardableResult
+  public func dispatchMagnify(
+    phase: MagnifyPhase,
+    magnification: Double,
+    velocity: Double = 0,
+    center: Point,
+    timestamp: TimeInterval? = nil
+  ) -> Bool {
+    performInteractiveAction {
+      pointerArbiter.handleMagnify(
+        phase: phase,
+        magnification: magnification,
+        velocity: velocity,
+        center: center,
+        timestamp: timestamp ?? clock(),
+        targetID: nil,
+        scene: session
+      )
     }
   }
 
@@ -1066,6 +1104,9 @@ public final class NativeRenderer {
 
       let savedEnv = EnvironmentValues.current
       var env = backend.environment
+      if let vp = viewportSize {
+        env.applyViewportSize(vp)
+      }
       env.usesNativeVirtualization = true
       env.usesNativeScroll = true
       EnvironmentValues.current = env

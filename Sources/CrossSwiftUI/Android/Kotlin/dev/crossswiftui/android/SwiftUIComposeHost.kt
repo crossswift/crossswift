@@ -29,6 +29,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredHeight
@@ -345,7 +346,7 @@ class SwiftUIComposeHost(
                 left = if (atLeft) leftInset else 0.0,
                 right = if (atRight) rightInset else 0.0,
             )
-            "tabBar" -> EdgeBleed(
+            "tabBar", "bottomBar" -> EdgeBleed(
                 left = if (atLeft) leftInset else 0.0,
                 bottom = if (atBottom) bottomInset else 0.0,
                 right = if (atRight) rightInset else 0.0,
@@ -777,11 +778,11 @@ class SwiftUIComposeHost(
             }
 
             "divider" -> {
-                RenderIosDivider(modifier = baseModifier)
+                RenderDivider(modifier = baseModifier)
             }
 
             "checkbox" -> {
-                RenderIosCheckbox(
+                RenderCheckbox(
                     checked = control.boolValue,
                     enabled = control.enabled,
                     tint = control.tint,
@@ -793,7 +794,7 @@ class SwiftUIComposeHost(
             }
 
             "menu" -> {
-                RenderIosMenu(
+                RenderMenu(
                     title = control.title ?: "",
                     items = control.items,
                     selectedIndex = control.intValue,
@@ -938,25 +939,49 @@ class SwiftUIComposeHost(
             }
 
             "sheet" -> {
-                val maxSheetW = if (viewportWidthDp > 0.0) viewportWidthDp else control.contentWidth
-                val minSheetW = 280.0.coerceAtMost(maxSheetW)
-                val sheetW = control.contentWidth.coerceIn(minSheetW, maxSheetW).dp
-                val sheetH = control.contentHeight.coerceAtLeast(220.0).dp
                 val sheetDark = control.dark
                     ?: control.children.firstNotNullOfOrNull { it.dark }
                     ?: LocalCrossSwiftDark.current
-                CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
-                    RenderIosSheet(
-                        dark = sheetDark,
-                        onDismiss = {
-                            if (handle != 0L) update(nativeDismissPresentation(handle))
-                        },
-                    ) {
-                        RenderNodeList(
-                            nodes = control.children,
-                            metrics = metrics,
-                            modifier = Modifier.width(sheetW).height(sheetH),
-                        )
+                val isFullScreen = control.styleName == "fullScreenCover"
+                if (isFullScreen) {
+                    CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
+                        RenderFullScreenCover(
+                            dark = sheetDark,
+                            onDismiss = {
+                                if (handle != 0L) update(nativeDismissPresentation(handle))
+                            },
+                        ) {
+                            RenderNodeList(
+                                nodes = control.children,
+                                metrics = metrics,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                } else {
+                    val maxSheetW = if (viewportWidthDp > 0.0) viewportWidthDp else control.contentWidth
+                    val minSheetW = 280.0.coerceAtMost(maxSheetW)
+                    val sheetW = control.contentWidth.coerceIn(minSheetW, maxSheetW).dp
+                    CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
+                        RenderSheet(
+                            dark = sheetDark,
+                            detentCount = control.items.size,
+                            selectedDetentIndex = control.intValue,
+                            showsDragIndicator = control.boolValue,
+                            contentHeightDp = control.contentHeight,
+                            onSelectDetent = { idx ->
+                                if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
+                            },
+                            onDismiss = {
+                                if (handle != 0L) update(nativeDismissPresentation(handle))
+                            },
+                        ) { resolvedHeightDp ->
+                            RenderNodeList(
+                                nodes = control.children,
+                                metrics = metrics,
+                                modifier = Modifier.width(sheetW).height(resolvedHeightDp),
+                            )
+                        }
                     }
                 }
             }
@@ -1132,35 +1157,132 @@ class SwiftUIComposeHost(
 
             "dragArea" -> {
                 val densityScale = metrics.density.density.toDouble()
-                val originX = control.minValue
-                val originY = control.maxValue
+                // The view can move under the pointer. Keep the same gesture coroutine
+                // while translating samples with the latest frame.
+                val originX by rememberUpdatedState(control.minValue)
+                val originY by rememberUpdatedState(control.maxValue)
+                val supportsMagnify = control.magnifiable
                 val dragModifier = if (control.enabled) {
-                    Modifier.pointerInput(control.id, originX, originY) {
+                    Modifier.pointerInput(control.id, densityScale, supportsMagnify) {
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
                             var lastX = originX + down.position.x / densityScale
                             var lastY = originY + down.position.y / densityScale
+                            var dragStarted = true
+                            var pinchActive = false
+                            var initialSpan = 1f
+                            var lastScale = 1.0
+                            var lastPinchTimeMs = System.currentTimeMillis()
+                            var lastCenterX = lastX
+                            var lastCenterY = lastY
+
                             if (handle != 0L) {
-                                update(nativeDrag(handle, 0L, 2, lastX, lastY))
+                                update(nativeDrag(handle, control.id, 2, lastX, lastY))
                             }
+
                             do {
                                 val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-                                if (change != null) {
-                                    lastX = originX + change.position.x / densityScale
-                                    lastY = originY + change.position.y / densityScale
-                                    if (change.pressed) {
-                                        if ((change.position - down.position).getDistance() > 2f) {
-                                            change.consume()
-                                        }
+                                val pressed = event.changes.filter { it.pressed }
+                                if (supportsMagnify && pressed.size >= 2) {
+                                    val p0 = pressed[0].position
+                                    val p1 = pressed[1].position
+                                    val span = (p1 - p0).getDistance().coerceAtLeast(1f)
+                                    val mid = (p0 + p1) * 0.5f
+                                    lastCenterX = originX + mid.x / densityScale
+                                    lastCenterY = originY + mid.y / densityScale
+                                    val nowMs = System.currentTimeMillis()
+                                    if (!pinchActive) {
+                                        // The Swift renderer cancels the initial drag when the pinch begins.
+                                        dragStarted = false
+                                        pinchActive = true
+                                        initialSpan = span
+                                        lastScale = 1.0
+                                        lastPinchTimeMs = nowMs
                                         if (handle != 0L) {
-                                            update(nativeDrag(handle, 0L, 1, lastX, lastY))
+                                            update(
+                                                nativeMagnify(
+                                                    handle,
+                                                    control.id,
+                                                    0,
+                                                    1.0,
+                                                    0.0,
+                                                    lastCenterX,
+                                                    lastCenterY,
+                                                )
+                                            )
+                                        }
+                                    } else {
+                                        val scale = (span / initialSpan).toDouble().coerceAtLeast(0.01)
+                                        val dtSec = ((nowMs - lastPinchTimeMs).coerceAtLeast(1L)) / 1000.0
+                                        val velocity = (scale - lastScale) / dtSec
+                                        lastScale = scale
+                                        lastPinchTimeMs = nowMs
+                                        pressed.forEach { it.consume() }
+                                        if (handle != 0L) {
+                                            update(
+                                                nativeMagnify(
+                                                    handle,
+                                                    control.id,
+                                                    1,
+                                                    scale,
+                                                    velocity,
+                                                    lastCenterX,
+                                                    lastCenterY,
+                                                )
+                                            )
+                                        }
+                                    }
+                                } else if (pinchActive) {
+                                    pinchActive = false
+                                    if (handle != 0L) {
+                                        update(
+                                            nativeMagnify(
+                                                handle,
+                                                control.id,
+                                                2,
+                                                lastScale,
+                                                0.0,
+                                                lastCenterX,
+                                                lastCenterY,
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                    if (change != null) {
+                                        lastX = originX + change.position.x / densityScale
+                                        lastY = originY + change.position.y / densityScale
+                                        if (change.pressed && dragStarted) {
+                                            if ((change.position - down.position).getDistance() > 2f) {
+                                                change.consume()
+                                            }
+                                            if (handle != 0L) {
+                                                update(nativeDrag(handle, control.id, 1, lastX, lastY))
+                                            }
                                         }
                                     }
                                 }
                             } while (event.changes.any { it.pressed })
-                            if (handle != 0L) {
-                                update(nativeDrag(handle, 0L, 3, lastX, lastY))
+
+                            if (pinchActive) {
+                                if (handle != 0L) {
+                                    update(
+                                        nativeMagnify(
+                                            handle,
+                                            control.id,
+                                            2,
+                                            lastScale,
+                                            0.0,
+                                            lastCenterX,
+                                            lastCenterY,
+                                        )
+                                    )
+                                }
+                            } else if (dragStarted) {
+                                if (handle != 0L) {
+                                    update(nativeDrag(handle, control.id, 3, lastX, lastY))
+                                }
                             }
                         }
                     }
@@ -1171,7 +1293,7 @@ class SwiftUIComposeHost(
             }
 
             "switch" -> {
-                RenderIosSwitch(
+                RenderSwitch(
                     checked = control.boolValue,
                     enabled = control.enabled,
                     tint = control.tint,
@@ -1183,7 +1305,7 @@ class SwiftUIComposeHost(
             }
 
             "slider" -> {
-                RenderIosSlider(
+                RenderSlider(
                     dark = control.dark ?: LocalCrossSwiftDark.current,
                     value = control.doubleValue,
                     minValue = control.minValue,
@@ -1199,7 +1321,7 @@ class SwiftUIComposeHost(
             }
 
             "segmented" -> {
-                RenderIosSegmentedControl(
+                RenderSegmentedControl(
                     items = control.items,
                     selectedIndex = control.intValue,
                     enabled = control.enabled,
@@ -1210,8 +1332,21 @@ class SwiftUIComposeHost(
                 )
             }
 
+            "wheelPicker" -> {
+                RenderWheelPicker(
+                    items = control.items,
+                    selectedIndex = control.intValue,
+                    enabled = control.enabled,
+                    tint = control.tint,
+                    modifier = baseModifier,
+                    onSelect = { idx ->
+                        if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
+                    },
+                )
+            }
+
             "stepper" -> {
-                RenderIosStepper(
+                RenderStepper(
                     enabled = control.enabled,
                     modifier = baseModifier,
                     onStep = { delta ->
@@ -1221,14 +1356,21 @@ class SwiftUIComposeHost(
             }
 
             "searchField" -> {
-                RenderIosSearchBar(
+                RenderSearchBar(
                     dark = control.dark ?: LocalCrossSwiftDark.current,
                     text = control.text,
                     placeholder = control.placeholder ?: control.title,
+                    placement = control.styleName ?: "automatic",
+                    isActive = control.boolValue,
+                    keyboardType = control.keyboardType,
+                    autocapitalization = control.autocapitalization,
                     enabled = control.enabled,
                     modifier = baseModifier,
                     onValueChange = { newText ->
                         if (handle != 0L) update(nativeTextInput(handle, control.id, newText))
+                    },
+                    onActiveChange = { active ->
+                        if (handle != 0L) update(nativeBoolInput(handle, control.id, active))
                     },
                     onSubmit = {
                         if (handle != 0L) update(nativeSubmit(handle, control.id))
@@ -1239,7 +1381,7 @@ class SwiftUIComposeHost(
             "datePicker", "timePicker" -> {
                 val components = control.subtitle ?: if (control.kind == "timePicker") "hourAndMinute" else "dateAndTime"
                 val hasBounds = control.maxValue > control.minValue && control.maxValue > 1000.0
-                RenderIosDatePicker(
+                RenderDatePicker(
                     title = control.title ?: "",
                     epochSeconds = control.doubleValue,
                     minEpochSeconds = if (hasBounds && control.minValue > 0.0) control.minValue else null,
@@ -1256,7 +1398,7 @@ class SwiftUIComposeHost(
             }
 
             "confirmationDialog" -> {
-                RenderIosConfirmationDialog(
+                RenderConfirmationDialog(
                     title = control.title ?: "",
                     message = control.subtitle ?: "",
                     actions = control.alertActions,
@@ -1279,7 +1421,7 @@ class SwiftUIComposeHost(
             "popover" -> {
                 val popW = control.contentWidth.coerceAtLeast(control.width).coerceAtLeast(120.0).dp
                 val popH = control.contentHeight.coerceAtLeast(control.height).coerceAtLeast(48.0).dp
-                RenderIosPopover(
+                RenderPopover(
                     contentWidth = popW,
                     contentHeight = popH,
                     onDismiss = {
@@ -1295,7 +1437,7 @@ class SwiftUIComposeHost(
             }
 
             "disclosureHeader" -> {
-                RenderIosDisclosureHeader(
+                RenderDisclosureHeader(
                     expanded = control.boolValue,
                     enabled = control.enabled,
                     modifier = baseModifier,
@@ -1312,7 +1454,7 @@ class SwiftUIComposeHost(
             }
 
             "progressLinear" -> {
-                RenderIosLinearProgress(
+                RenderLinearProgress(
                     progress = control.doubleValue,
                     tint = control.tint,
                     modifier = baseModifier,
@@ -1320,35 +1462,88 @@ class SwiftUIComposeHost(
             }
 
             "progressCircular" -> {
-                RenderIosCircularProgress(
+                RenderCircularProgress(
                     tint = control.tint,
                     modifier = baseModifier,
                 )
             }
 
             "navBar" -> {
-                val actionsW = control.contentWidth
-                val actionsH = control.contentHeight
-                val hoistedActions = control.children
-                val actionsSlot: (@Composable () -> Unit)? = if (hoistedActions.isNotEmpty() && actionsW > 0.0 && actionsH > 0.0) {
+                val leadingSlotNode = control.children.firstOrNull { it.kind == "navBarLeading" }
+                val principalSlotNode = control.children.firstOrNull { it.kind == "navBarPrincipal" }
+                val trailingSlotNode = control.children.firstOrNull { it.kind == "navBarTrailing" }
+                val legacyHoisted = control.children.filter {
+                    it.kind != "navBarLeading" && it.kind != "navBarPrincipal" && it.kind != "navBarTrailing"
+                }
+
+                val leadingSlot: (@Composable () -> Unit)? = leadingSlotNode?.takeIf { it.children.isNotEmpty() }?.let { slot ->
                     {
                         Box(
                             modifier = Modifier
-                                .padding(end = 8.dp)
-                                .width(actionsW.dp)
-                                .height(actionsH.dp),
+                                .width(slot.contentWidth.coerceAtLeast(slot.width).coerceAtLeast(24.0).dp)
+                                .height(slot.contentHeight.coerceAtLeast(slot.height).coerceAtLeast(28.0).dp),
                         ) {
                             RenderNodeList(
-                                nodes = hoistedActions,
+                                nodes = slot.children,
                                 metrics = metrics,
                                 modifier = Modifier.fillMaxSize(),
                             )
                         }
                     }
-                } else null
+                }
+                val principalSlot: (@Composable () -> Unit)? = principalSlotNode?.takeIf { it.children.isNotEmpty() }?.let { slot ->
+                    {
+                        Box(
+                            modifier = Modifier
+                                .width(slot.contentWidth.coerceAtLeast(slot.width).coerceAtLeast(24.0).dp)
+                                .height(slot.contentHeight.coerceAtLeast(slot.height).coerceAtLeast(28.0).dp),
+                        ) {
+                            RenderNodeList(
+                                nodes = slot.children,
+                                metrics = metrics,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        }
+                    }
+                }
+                val actionsSlot: (@Composable () -> Unit)? = when {
+                    trailingSlotNode != null && trailingSlotNode.children.isNotEmpty() -> {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .width(trailingSlotNode.contentWidth.coerceAtLeast(trailingSlotNode.width).coerceAtLeast(24.0).dp)
+                                    .height(trailingSlotNode.contentHeight.coerceAtLeast(trailingSlotNode.height).coerceAtLeast(28.0).dp),
+                            ) {
+                                RenderNodeList(
+                                    nodes = trailingSlotNode.children,
+                                    metrics = metrics,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                    legacyHoisted.isNotEmpty() && control.contentWidth > 0.0 && control.contentHeight > 0.0 -> {
+                        {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .width(control.contentWidth.dp)
+                                    .height(control.contentHeight.dp),
+                            ) {
+                                RenderNodeList(
+                                    nodes = legacyHoisted,
+                                    metrics = metrics,
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+                    }
+                    else -> null
+                }
 
-                RenderIosNavigationBar(
+                RenderNavigationBar(
                     title = control.title ?: "",
+                    titleDisplayMode = control.styleName ?: "inline",
                     canGoBack = control.canGoBack,
                     topSystemBarInset = bleed.top.dp,
                     startSystemBarInset = bleed.left.dp,
@@ -1357,12 +1552,46 @@ class SwiftUIComposeHost(
                     onBack = {
                         if (handle != 0L) update(nativeBack(handle, control.id))
                     },
+                    leadingContent = leadingSlot,
+                    principalContent = principalSlot,
                     actionsContent = actionsSlot,
                 )
             }
 
+            "bottomBar" -> {
+                Box(
+                    modifier = baseModifier
+                        .fillMaxSize()
+                        .padding(
+                            start = bleed.left.dp,
+                            end = bleed.right.dp,
+                            bottom = bleed.bottom.dp,
+                        ),
+                ) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
+            "keyboardToolbar" -> {
+                Box(
+                    modifier = baseModifier
+                        .fillMaxSize()
+                        .imePadding(),
+                ) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+            }
+
             "tabBar" -> {
-                RenderIosTabBar(
+                RenderTabBar(
                     items = control.items,
                     itemIcons = control.itemIcons,
                     itemIconVectors = control.itemIconVectors,
@@ -1379,7 +1608,7 @@ class SwiftUIComposeHost(
             }
 
             "alert" -> {
-                RenderIosAlert(
+                RenderAlert(
                     title = control.title ?: "",
                     message = control.subtitle ?: "",
                     actions = control.alertActions,
@@ -1393,12 +1622,14 @@ class SwiftUIComposeHost(
             }
 
             "textField" -> {
-                RenderIosTextField(
+                RenderTextField(
                     dark = resolvedDark,
                     text = control.text,
                     placeholder = control.placeholder,
                     secure = control.secure,
                     multiline = control.multiline,
+                    keyboardType = control.keyboardType,
+                    autocapitalization = control.autocapitalization,
                     plain = control.plainTextField,
                     enabled = control.enabled,
                     textColor = control.color,
@@ -1414,7 +1645,7 @@ class SwiftUIComposeHost(
             }
 
             "semanticButton", "button" -> {
-                RenderIosButton(
+                RenderButton(
                     title = control.title ?: control.text,
                     styleName = control.styleName ?: "borderedProminent",
                     role = control.subtitle ?: "",
@@ -1834,6 +2065,8 @@ class SwiftUIComposeHost(
         val placeholder: String?,
         val secure: Boolean,
         val multiline: Boolean,
+        val keyboardType: String?,
+        val autocapitalization: String?,
         val plainTextField: Boolean,
         val dark: Boolean?,
         val imagePath: String?,
@@ -1865,6 +2098,7 @@ class SwiftUIComposeHost(
         val cornerRadius: Double,
         val accessibilityLabel: String,
         val accessibilityHidden: Boolean,
+        val magnifiable: Boolean,
         val scrollVertical: Boolean,
         val scrollHorizontal: Boolean,
         val scrollOffsetX: Double,
@@ -1905,6 +2139,8 @@ class SwiftUIComposeHost(
             placeholder = if (node.has("placeholder") && !node.isNull("placeholder")) node.getString("placeholder") else null,
             secure = node.optBoolean("secure", false),
             multiline = node.optBoolean("multiline", false),
+            keyboardType = if (node.has("keyboardType") && !node.isNull("keyboardType")) node.getString("keyboardType") else null,
+            autocapitalization = if (node.has("autocapitalization") && !node.isNull("autocapitalization")) node.getString("autocapitalization") else null,
             plainTextField = node.optBoolean("plainTextField", false),
             dark = if (node.has("dark") && !node.isNull("dark")) node.getBoolean("dark") else null,
             imagePath = if (node.has("imagePath") && !node.isNull("imagePath")) node.getString("imagePath") else null,
@@ -1960,6 +2196,7 @@ class SwiftUIComposeHost(
             cornerRadius = node.optDouble("cornerRadius", 0.0),
             accessibilityLabel = node.optString("accessibilityLabel", ""),
             accessibilityHidden = node.optBoolean("accessibilityHidden", false),
+            magnifiable = node.optBoolean("magnifiable", false),
             scrollVertical = node.optBoolean("scrollVertical", false),
             scrollHorizontal = node.optBoolean("scrollHorizontal", false),
             scrollOffsetX = node.optDouble("scrollOffsetX", 0.0),
@@ -2050,6 +2287,9 @@ class SwiftUIComposeHost(
     private external fun nativeStepInput(handle: Long, id: Long, delta: Int): String?
     private external fun nativeBack(handle: Long, id: Long): String?
     private external fun nativeDrag(handle: Long, id: Long, phase: Int, x: Double, y: Double): String?
+    private external fun nativeMagnify(
+        handle: Long, id: Long, phase: Int, magnification: Double, velocity: Double, centerX: Double, centerY: Double,
+    ): String?
     private external fun nativeDismissPresentation(handle: Long): String?
     private external fun nativeFlushRender(handle: Long): String?
     private external fun nativeRequestFullSync(handle: Long): String?

@@ -261,7 +261,13 @@ final class VectorAndLocaleFuzzTests: XCTestCase {
     ]
     for id in identifiers {
       let locale = Locale(identifier: id)
-      XCTAssertEqual(locale.identifier, id)
+      #if CROSS_SWIFTUI_ZERO_FOUNDATION || (CROSS_SWIFTUI_ESSENTIALS && (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)))
+        XCTAssertEqual(locale.identifier, id)
+      #else
+        // Foundation may canonicalize identifiers such as zh_Hans_CN, C and POSIX.
+        XCTAssertEqual(Locale(identifier: locale.identifier).identifier, locale.identifier)
+        if !id.isEmpty { XCTAssertFalse(locale.identifier.isEmpty) }
+      #endif
     }
 
     #if CROSS_SWIFTUI_ESSENTIALS && !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI) && (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY))

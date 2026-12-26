@@ -21,6 +21,33 @@ private struct _SymbolRenderingModeKey: EnvironmentKey {
 public enum UserInterfaceSizeClass: Hashable, Sendable {
   case compact
   case regular
+
+  /// Resolves dynamic iOS 27 / macOS 27 horizontal and vertical size classes
+  /// for the given viewport dimensions in logical points.
+  package static func resolve(
+    for viewportSize: Size,
+    drawsDesktopControls: Bool
+  ) -> (horizontal: UserInterfaceSizeClass, vertical: UserInterfaceSizeClass) {
+    #if CROSS_SWIFTUI_HARMONY_DESKTOP
+      return (.regular, .regular)
+    #else
+      if drawsDesktopControls {
+        return (.regular, .regular)
+      }
+      guard viewportSize.width > 0, viewportSize.height > 0 else {
+        #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          return (.compact, .regular)
+        #else
+          return (.regular, .regular)
+        #endif
+      }
+      let vertical: UserInterfaceSizeClass = viewportSize.height < 500 ? .compact : .regular
+      let horizontalThreshold: Double = vertical == .compact ? 850 : 672
+      let horizontal: UserInterfaceSizeClass =
+        viewportSize.width >= horizontalThreshold ? .regular : .compact
+      return (horizontal, vertical)
+    #endif
+  }
 }
 
 private struct _HorizontalSizeClassKey: EnvironmentKey {
@@ -98,6 +125,24 @@ public struct EnvironmentValues {
 
   package mutating func configureDesktopControls() {
     drawsDesktopControls = true
+  }
+
+  private(set) var viewportHeight: Double = 0
+
+  /// Populates dynamic horizontal and vertical size classes from the active
+  /// viewport size unless explicitly overridden in this environment.
+  package mutating func applyViewportSize(_ size: Size) {
+    viewportHeight = size.height
+    let resolved = UserInterfaceSizeClass.resolve(
+      for: size,
+      drawsDesktopControls: drawsDesktopControls
+    )
+    if values[ObjectIdentifier(_HorizontalSizeClassKey.self)] == nil {
+      self[_HorizontalSizeClassKey.self] = resolved.horizontal
+    }
+    if values[ObjectIdentifier(_VerticalSizeClassKey.self)] == nil {
+      self[_VerticalSizeClassKey.self] = resolved.vertical
+    }
   }
 
   var objects: [ObjectIdentifier: AnyObject] = [:]

@@ -364,11 +364,6 @@ public final class XcodeBuildDriver {
     settings["MARKETING_VERSION"] = project.mainTarget.marketingVersion
     settings["CURRENT_PROJECT_VERSION"] = project.mainTarget.buildVersion
     settings["PLATFORM_NAME"] = platformName
-    if let platform, (platform == .android || platform == .harmonyos),
-       let resolvedChannel = try? MobileToolkitChannel.resolve(for: project, platform: platform)
-    {
-      settings["CROSS_MOBILE_TOOLKIT"] = resolvedChannel.rawValue
-    }
     return settings
   }
 

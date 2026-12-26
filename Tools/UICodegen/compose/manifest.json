@@ -1,0 +1,633 @@
+{
+  "toolkitId": "compose",
+  "schemaVersion": 1,
+  "upstream": {
+    "name": "androidx-compose-material3",
+    "version": "1.4.0",
+    "snapshotFile": "upstream/compose-material3.api.txt",
+    "snapshotSha256": "e08235deacc64c237a3f7007640c7840d45d5285b40b639b5e2131eb1570964e"
+  },
+  "enums": {
+    "ButtonVariant": {
+      "cases": [
+        { "name": "filled", "code": 0 },
+        { "name": "tonal", "code": 1 },
+        { "name": "outlined", "code": 2 },
+        { "name": "text", "code": 3 }
+      ]
+    },
+    "IconButtonVariant": {
+      "cases": [
+        { "name": "standard", "code": 0 },
+        { "name": "filled", "code": 1 },
+        { "name": "tonal", "code": 2 },
+        { "name": "outlined", "code": 3 }
+      ]
+    },
+    "CardVariant": {
+      "cases": [
+        { "name": "elevated", "code": 0 },
+        { "name": "filled", "code": 1 },
+        { "name": "outlined", "code": 2 }
+      ]
+    },
+    "TopAppBarStyle": {
+      "cases": [
+        { "name": "small", "code": 0 },
+        { "name": "centerAligned", "code": 1 },
+        { "name": "medium", "code": 2 },
+        { "name": "large", "code": 3 }
+      ]
+    },
+    "ImeAction": {
+      "upstreamEnum": "ImeAction",
+      "cases": [
+        { "name": "done", "code": 0, "upstreamMember": "Done" },
+        { "name": "next", "code": 1, "upstreamMember": "Next" },
+        { "name": "search", "code": 2, "upstreamMember": "Search" },
+        { "name": "send", "code": 3, "upstreamMember": "Send" }
+      ]
+    },
+    "FontWeight": {
+      "upstreamEnum": "FontWeight",
+      "cases": [
+        { "name": "normal", "code": 0, "upstreamMember": "Normal" },
+        { "name": "medium", "code": 1, "upstreamMember": "Medium" },
+        { "name": "semiBold", "code": 2, "upstreamMember": "SemiBold" },
+        { "name": "bold", "code": 3, "upstreamMember": "Bold" }
+      ]
+    },
+    "HorizontalAlignment": {
+      "upstreamEnum": "AlignmentHorizontal",
+      "cases": [
+        { "name": "start", "code": 0, "upstreamMember": "Start" },
+        { "name": "centerHorizontally", "code": 1, "upstreamMember": "CenterHorizontally" },
+        { "name": "end", "code": 2, "upstreamMember": "End" }
+      ]
+    },
+    "VerticalAlignment": {
+      "upstreamEnum": "AlignmentVertical",
+      "cases": [
+        { "name": "top", "code": 0, "upstreamMember": "Top" },
+        { "name": "centerVertically", "code": 1, "upstreamMember": "CenterVertically" },
+        { "name": "bottom", "code": 2, "upstreamMember": "Bottom" }
+      ]
+    },
+    "BoxAlignment": {
+      "upstreamEnum": "AlignmentBox",
+      "cases": [
+        { "name": "topStart", "code": 0, "upstreamMember": "TopStart" },
+        { "name": "topCenter", "code": 1, "upstreamMember": "TopCenter" },
+        { "name": "topEnd", "code": 2, "upstreamMember": "TopEnd" },
+        { "name": "centerStart", "code": 3, "upstreamMember": "CenterStart" },
+        { "name": "center", "code": 4, "upstreamMember": "Center" },
+        { "name": "centerEnd", "code": 5, "upstreamMember": "CenterEnd" },
+        { "name": "bottomStart", "code": 6, "upstreamMember": "BottomStart" },
+        { "name": "bottomCenter", "code": 7, "upstreamMember": "BottomCenter" },
+        { "name": "bottomEnd", "code": 8, "upstreamMember": "BottomEnd" }
+      ]
+    }
+  },
+  "components": [
+    {
+      "key": "theme",
+      "swiftName": "Theme",
+      "upstreamSymbol": "MaterialTheme",
+      "hasChildren": true,
+      "props": [
+        { "key": "darkTheme", "wireType": "bool", "synthetic": true, "required": true },
+        { "key": "primary", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onPrimary", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "primaryContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onPrimaryContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "secondary", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onSecondary", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "secondaryContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onSecondaryContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "tertiary", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onTertiary", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "tertiaryContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onTertiaryContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "error", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onError", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "errorContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onErrorContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "background", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onBackground", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "surface", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onSurface", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "surfaceVariant", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "onSurfaceVariant", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "surfaceContainerLowest", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "surfaceContainerLow", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "surfaceContainer", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "surfaceContainerHigh", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "surfaceContainerHighest", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "outline", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "outlineVariant", "wireType": "color", "synthetic": true, "required": true }
+      ]
+    },
+    {
+      "key": "scaffold",
+      "swiftName": "Scaffold",
+      "upstreamSymbol": "Scaffold",
+      "props": [
+        { "key": "snackbarMessage", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "snackbarActionLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "snackbarRevision", "wireType": "int", "synthetic": true, "required": false, "defaultSwift": "0" },
+        { "key": "onSnackbarAction", "wireType": "handlerVoid", "synthetic": true, "required": false },
+        { "key": "onSnackbarDismiss", "wireType": "handlerVoid", "synthetic": true, "required": false }
+      ],
+      "slots": [
+        { "key": "topBar", "upstreamParam": "topBar", "required": false },
+        { "key": "bottomBar", "upstreamParam": "bottomBar", "required": false },
+        { "key": "content", "upstreamParam": "content", "required": true }
+      ]
+    },
+    {
+      "key": "topAppBar",
+      "swiftName": "TopAppBar",
+      "upstreamSymbols": ["TopAppBar", "CenterAlignedTopAppBar", "MediumTopAppBar", "LargeTopAppBar"],
+      "props": [
+        { "key": "style", "wireType": "enum", "enumType": "TopAppBarStyle", "synthetic": true, "required": false, "defaultSwift": ".small" },
+        { "key": "showBack", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "false" },
+        { "key": "onBack", "wireType": "handlerVoid", "synthetic": true, "required": false }
+      ],
+      "slots": [
+        { "key": "title", "upstreamParam": "title", "required": true },
+        { "key": "actions", "upstreamParam": "actions", "required": false }
+      ]
+    },
+    {
+      "key": "navigationBar",
+      "swiftName": "NavigationBar",
+      "upstreamSymbol": "NavigationBar",
+      "hasChildren": true
+    },
+    {
+      "key": "navigationBarItem",
+      "swiftName": "NavigationBarItem",
+      "upstreamSymbol": "NavigationBarItem",
+      "props": [
+        { "key": "selected", "wireType": "bool", "upstreamParam": "selected", "required": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ],
+      "slots": [
+        { "key": "icon", "upstreamParam": "icon", "required": true },
+        { "key": "label", "upstreamParam": "label", "required": false }
+      ]
+    },
+    {
+      "key": "button",
+      "swiftName": "Button",
+      "upstreamSymbols": ["Button", "FilledTonalButton", "OutlinedButton", "TextButton"],
+      "hasChildren": true,
+      "labelConvenienceInit": true,
+      "props": [
+        { "key": "variant", "wireType": "enum", "enumType": "ButtonVariant", "synthetic": true, "required": false, "defaultSwift": ".filled" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ]
+    },
+    {
+      "key": "iconButton",
+      "swiftName": "IconButton",
+      "upstreamSymbols": ["IconButton", "FilledIconButton", "FilledTonalIconButton", "OutlinedIconButton"],
+      "hasChildren": true,
+      "props": [
+        { "key": "variant", "wireType": "enum", "enumType": "IconButtonVariant", "synthetic": true, "required": false, "defaultSwift": ".standard" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ]
+    },
+    {
+      "key": "switch",
+      "swiftName": "Switch",
+      "upstreamSymbol": "Switch",
+      "props": [
+        { "key": "checked", "wireType": "bool", "upstreamParam": "checked", "required": true, "controlled": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onCheckedChange", "wireType": "handlerBool", "upstreamParam": "onCheckedChange", "required": true, "controlledProp": "checked" }
+      ]
+    },
+    {
+      "key": "checkbox",
+      "swiftName": "Checkbox",
+      "upstreamSymbol": "Checkbox",
+      "props": [
+        { "key": "checked", "wireType": "bool", "upstreamParam": "checked", "required": true, "controlled": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onCheckedChange", "wireType": "handlerBool", "upstreamParam": "onCheckedChange", "required": true, "controlledProp": "checked" }
+      ]
+    },
+    {
+      "key": "radioButton",
+      "swiftName": "RadioButton",
+      "upstreamSymbol": "RadioButton",
+      "props": [
+        { "key": "selected", "wireType": "bool", "upstreamParam": "selected", "required": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ]
+    },
+    {
+      "key": "slider",
+      "swiftName": "Slider",
+      "upstreamSymbol": "Slider",
+      "props": [
+        { "key": "value", "wireType": "double", "upstreamParam": "value", "required": true, "controlled": true },
+        { "key": "min", "wireType": "double", "upstreamParam": "valueRange", "required": false, "defaultSwift": "0.0" },
+        { "key": "max", "wireType": "double", "upstreamParam": "valueRange", "required": false, "defaultSwift": "1.0" },
+        { "key": "steps", "wireType": "int", "upstreamParam": "steps", "required": false, "defaultSwift": "0" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onValueChange", "wireType": "handlerDouble", "upstreamParam": "onValueChange", "required": true, "controlledProp": "value" }
+      ]
+    },
+    {
+      "key": "outlinedTextField",
+      "swiftName": "OutlinedTextField",
+      "upstreamSymbol": "OutlinedTextField",
+      "props": [
+        { "key": "value", "wireType": "string", "upstreamParam": "value", "required": true, "controlled": true },
+        { "key": "label", "wireType": "string", "upstreamParam": "label", "required": false },
+        { "key": "placeholder", "wireType": "string", "upstreamParam": "placeholder", "required": false },
+        { "key": "supportingText", "wireType": "string", "upstreamParam": "supportingText", "required": false },
+        { "key": "errorText", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "isError", "wireType": "bool", "upstreamParam": "isError", "required": false, "defaultSwift": "false" },
+        { "key": "isSecure", "wireType": "bool", "upstreamParam": "visualTransformation", "required": false, "defaultSwift": "false" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "singleLine", "wireType": "bool", "upstreamParam": "singleLine", "required": false, "defaultSwift": "true" },
+        { "key": "imeAction", "wireType": "enum", "enumType": "ImeAction", "upstreamParam": "keyboardOptions", "required": false, "defaultSwift": ".done" },
+        { "key": "onSubmit", "wireType": "handlerString", "upstreamParam": "keyboardActions", "required": false },
+        { "key": "onValueChange", "wireType": "handlerString", "upstreamParam": "onValueChange", "required": true, "controlledProp": "value" }
+      ]
+    },
+    {
+      "key": "searchBar",
+      "swiftName": "SearchBar",
+      "upstreamSymbol": "SearchBar",
+      "props": [
+        { "key": "query", "wireType": "string", "synthetic": true, "required": true, "controlled": true },
+        { "key": "placeholder", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "enabled", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "true" },
+        { "key": "onQueryChange", "wireType": "handlerString", "synthetic": true, "required": true, "controlledProp": "query" },
+        { "key": "onSearch", "wireType": "handlerString", "synthetic": true, "required": false }
+      ]
+    },
+    {
+      "key": "singleChoiceSegmentedButtonRow",
+      "swiftName": "SingleChoiceSegmentedButtonRow",
+      "upstreamSymbol": "SingleChoiceSegmentedButtonRow",
+      "hasChildren": true
+    },
+    {
+      "key": "segmentedButton",
+      "swiftName": "SegmentedButton",
+      "upstreamSymbol": "SegmentedButton",
+      "props": [
+        { "key": "selected", "wireType": "bool", "upstreamParam": "selected", "required": true },
+        { "key": "label", "wireType": "string", "upstreamParam": "label", "required": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ]
+    },
+    {
+      "key": "dropdownMenu",
+      "swiftName": "DropdownMenu",
+      "upstreamSymbol": "DropdownMenu",
+      "hasChildren": true,
+      "optionalChildren": true,
+      "props": [
+        { "key": "expanded", "wireType": "bool", "upstreamParam": "expanded", "required": true },
+        { "key": "items", "wireType": "stringList", "synthetic": true, "required": true },
+        { "key": "onSelect", "wireType": "handlerInt", "synthetic": true, "required": true },
+        { "key": "onDismiss", "wireType": "handlerVoid", "upstreamParam": "onDismissRequest", "required": true }
+      ]
+    },
+    {
+      "key": "datePicker",
+      "swiftName": "DatePicker",
+      "upstreamSymbol": "DatePicker",
+      "props": [
+        { "key": "epochSeconds", "wireType": "double", "synthetic": true, "required": true },
+        { "key": "onDateSelected", "wireType": "handlerDouble", "synthetic": true, "required": true }
+      ]
+    },
+    {
+      "key": "modalBottomSheet",
+      "swiftName": "ModalBottomSheet",
+      "upstreamSymbol": "ModalBottomSheet",
+      "hasChildren": true,
+      "props": [
+        { "key": "isPresented", "wireType": "bool", "synthetic": true, "required": true },
+        { "key": "presentationToken", "wireType": "int", "synthetic": true, "required": false, "defaultSwift": "0" },
+        { "key": "onDismiss", "wireType": "handlerVoid", "upstreamParam": "onDismissRequest", "required": true }
+      ]
+    },
+    {
+      "key": "alertDialog",
+      "swiftName": "AlertDialog",
+      "upstreamSymbol": "AlertDialog",
+      "props": [
+        { "key": "isPresented", "wireType": "bool", "synthetic": true, "required": true },
+        { "key": "presentationToken", "wireType": "int", "synthetic": true, "required": false, "defaultSwift": "0" },
+        { "key": "title", "wireType": "string", "upstreamParam": "title", "required": true },
+        { "key": "message", "wireType": "string", "upstreamParam": "text", "required": true },
+        { "key": "confirmLabel", "wireType": "string", "upstreamParam": "confirmButton", "required": false, "defaultSwift": "\"OK\"" },
+        { "key": "dismissLabel", "wireType": "string", "upstreamParam": "dismissButton", "required": false },
+        { "key": "isDestructive", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "false" },
+        { "key": "onConfirm", "wireType": "handlerVoid", "synthetic": true, "required": true },
+        { "key": "onDismiss", "wireType": "handlerVoid", "upstreamParam": "onDismissRequest", "required": true }
+      ]
+    },
+    {
+      "key": "actionSheet",
+      "swiftName": "ActionSheet",
+      "upstreamSymbol": "ModalBottomSheet",
+      "props": [
+        { "key": "isPresented", "wireType": "bool", "synthetic": true, "required": true },
+        { "key": "presentationToken", "wireType": "int", "synthetic": true, "required": false, "defaultSwift": "0" },
+        { "key": "title", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "items", "wireType": "stringList", "synthetic": true, "required": true },
+        { "key": "destructiveIndex", "wireType": "int", "synthetic": true, "required": false, "defaultSwift": "-1" },
+        { "key": "cancelLabel", "wireType": "string", "synthetic": true, "required": false, "defaultSwift": "\"Cancel\"" },
+        { "key": "onSelect", "wireType": "handlerInt", "synthetic": true, "required": true },
+        { "key": "onDismiss", "wireType": "handlerVoid", "upstreamParam": "onDismissRequest", "required": true }
+      ]
+    },
+    {
+      "key": "box",
+      "swiftName": "Box",
+      "upstreamSymbol": "Box",
+      "hasChildren": true,
+      "props": [
+        { "key": "contentAlignment", "wireType": "enum", "enumType": "BoxAlignment", "upstreamParam": "contentAlignment", "required": false }
+      ]
+    },
+    {
+      "key": "spacer",
+      "swiftName": "Spacer",
+      "upstreamSymbol": "Spacer",
+      "props": [
+        { "key": "width", "wireType": "double", "synthetic": true, "required": false },
+        { "key": "height", "wireType": "double", "synthetic": true, "required": false }
+      ]
+    },
+    {
+      "key": "card",
+      "swiftName": "Card",
+      "upstreamSymbols": ["Card", "ElevatedCard", "OutlinedCard"],
+      "hasChildren": true,
+      "props": [
+        { "key": "variant", "wireType": "enum", "enumType": "CardVariant", "synthetic": true, "required": false, "defaultSwift": ".elevated" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": false }
+      ]
+    },
+    {
+      "key": "horizontalDivider",
+      "swiftName": "HorizontalDivider",
+      "upstreamSymbol": "HorizontalDivider",
+      "props": [
+        { "key": "thickness", "wireType": "double", "upstreamParam": "thickness", "required": false },
+        { "key": "color", "wireType": "color", "upstreamParam": "color", "required": false }
+      ]
+    },
+    {
+      "key": "linearProgressIndicator",
+      "swiftName": "LinearProgressIndicator",
+      "upstreamSymbol": "LinearProgressIndicator",
+      "props": [
+        { "key": "progress", "wireType": "double", "upstreamParam": "progress", "required": false },
+        { "key": "color", "wireType": "color", "upstreamParam": "color", "required": false },
+        { "key": "trackColor", "wireType": "color", "upstreamParam": "trackColor", "required": false }
+      ]
+    },
+    {
+      "key": "circularProgressIndicator",
+      "swiftName": "CircularProgressIndicator",
+      "upstreamSymbol": "CircularProgressIndicator",
+      "props": [
+        { "key": "progress", "wireType": "double", "upstreamParam": "progress", "required": false },
+        { "key": "color", "wireType": "color", "upstreamParam": "color", "required": false },
+        { "key": "trackColor", "wireType": "color", "upstreamParam": "trackColor", "required": false },
+        { "key": "strokeWidth", "wireType": "double", "upstreamParam": "strokeWidth", "required": false }
+      ]
+    },
+    {
+      "key": "badge",
+      "swiftName": "Badge",
+      "upstreamSymbol": "BadgedBox",
+      "hasChildren": true,
+      "optionalChildren": true,
+      "props": [
+        { "key": "text", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "containerColor", "wireType": "color", "synthetic": true, "required": false },
+        { "key": "contentColor", "wireType": "color", "synthetic": true, "required": false }
+      ]
+    },
+    {
+      "key": "filterChip",
+      "swiftName": "FilterChip",
+      "upstreamSymbol": "FilterChip",
+      "props": [
+        { "key": "selected", "wireType": "bool", "upstreamParam": "selected", "required": true },
+        { "key": "label", "wireType": "string", "upstreamParam": "label", "required": true },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "onClick", "wireType": "handlerVoid", "upstreamParam": "onClick", "required": true }
+      ],
+      "slots": [
+        { "key": "leadingIcon", "upstreamParam": "leadingIcon", "required": false }
+      ]
+    },
+    {
+      "key": "lazyVerticalGrid",
+      "swiftName": "LazyVerticalGrid",
+      "upstreamSymbol": "LazyVerticalGrid",
+      "hasChildren": true,
+      "props": [
+        { "key": "columns", "wireType": "int", "upstreamParam": "columns", "required": false, "defaultSwift": "2" },
+        { "key": "horizontalSpacing", "wireType": "double", "upstreamParam": "horizontalArrangement", "required": false },
+        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
+        { "key": "minColumnWidth", "wireType": "double", "upstreamParam": "columns", "required": false }
+      ]
+    },
+    {
+      "key": "pullToRefreshBox",
+      "swiftName": "PullToRefreshBox",
+      "upstreamSymbol": "PullToRefreshBox",
+      "hasChildren": true,
+      "props": [
+        { "key": "isRefreshing", "wireType": "bool", "upstreamParam": "isRefreshing", "required": false, "defaultSwift": "false" },
+        { "key": "onRefresh", "wireType": "handlerVoid", "upstreamParam": "onRefresh", "required": false }
+      ]
+    },
+    {
+      "key": "swipeToDismissBox",
+      "swiftName": "SwipeToDismissBox",
+      "upstreamSymbol": "SwipeToDismissBox",
+      "hasChildren": true,
+      "props": [
+        { "key": "enableStart", "wireType": "bool", "upstreamParam": "enableDismissFromStartToEnd", "required": false, "defaultSwift": "true" },
+        { "key": "enableEnd", "wireType": "bool", "upstreamParam": "enableDismissFromEndToStart", "required": false, "defaultSwift": "true" },
+        { "key": "startLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "endLabel", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "startColor", "wireType": "color", "synthetic": true, "required": false },
+        { "key": "endColor", "wireType": "color", "synthetic": true, "required": false },
+        { "key": "onDismissStart", "wireType": "handlerVoid", "synthetic": true, "required": false },
+        { "key": "onDismissEnd", "wireType": "handlerVoid", "synthetic": true, "required": false }
+      ]
+    },
+    {
+      "key": "listItem",
+      "swiftName": "ListItem",
+      "upstreamSymbol": "ListItem",
+      "slots": [
+        { "key": "headlineContent", "upstreamParam": "headlineContent", "required": true },
+        { "key": "supportingContent", "upstreamParam": "supportingContent", "required": false },
+        { "key": "leadingContent", "upstreamParam": "leadingContent", "required": false },
+        { "key": "trailingContent", "upstreamParam": "trailingContent", "required": false }
+      ]
+    },
+    {
+      "key": "lazyColumn",
+      "swiftName": "LazyColumn",
+      "upstreamSymbol": "LazyColumn",
+      "hasChildren": true,
+      "props": [
+        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
+        { "key": "horizontalAlignment", "wireType": "enum", "enumType": "HorizontalAlignment", "upstreamParam": "horizontalAlignment", "required": false }
+      ]
+    },
+    {
+      "key": "column",
+      "swiftName": "Column",
+      "upstreamSymbol": "Column",
+      "hasChildren": true,
+      "props": [
+        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
+        { "key": "horizontalAlignment", "wireType": "enum", "enumType": "HorizontalAlignment", "upstreamParam": "horizontalAlignment", "required": false }
+      ]
+    },
+    {
+      "key": "row",
+      "swiftName": "Row",
+      "upstreamSymbol": "Row",
+      "hasChildren": true,
+      "props": [
+        { "key": "horizontalSpacing", "wireType": "double", "upstreamParam": "horizontalArrangement", "required": false },
+        { "key": "verticalAlignment", "wireType": "enum", "enumType": "VerticalAlignment", "upstreamParam": "verticalAlignment", "required": false }
+      ]
+    },
+    {
+      "key": "text",
+      "swiftName": "Text",
+      "upstreamSymbol": "Text",
+      "unlabeledFirstProp": true,
+      "props": [
+        { "key": "text", "wireType": "string", "upstreamParam": "text", "required": true },
+        { "key": "fontSize", "wireType": "double", "upstreamParam": "fontSize", "required": false },
+        { "key": "fontWeight", "wireType": "enum", "enumType": "FontWeight", "upstreamParam": "fontWeight", "required": false },
+        { "key": "color", "wireType": "color", "upstreamParam": "color", "required": false },
+        { "key": "maxLines", "wireType": "int", "upstreamParam": "maxLines", "required": false }
+      ]
+    },
+    {
+      "key": "vectorIcon",
+      "swiftName": "VectorIcon",
+      "manualOverride": true,
+      "upstreamSymbol": "Canvas",
+      "props": [
+        { "key": "vectorPayload", "wireType": "vector", "synthetic": true, "required": true },
+        { "key": "size", "wireType": "double", "synthetic": true, "required": false },
+        { "key": "contentDescription", "wireType": "string", "synthetic": true, "required": false }
+      ]
+    }
+  ],
+  "modifiers": [
+    {
+      "key": "paddingAll",
+      "upstreamMethod": "padding",
+      "upstreamParams": ["all"],
+      "args": [
+        { "name": "all", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "paddingSymmetric",
+      "upstreamMethod": "padding",
+      "upstreamParams": ["horizontal", "vertical"],
+      "args": [
+        { "name": "horizontal", "wireType": "double" },
+        { "name": "vertical", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "fillMaxWidth",
+      "upstreamMethod": "fillMaxWidth",
+      "upstreamParams": ["fraction"],
+      "args": [
+        { "name": "fraction", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "fillMaxSize",
+      "upstreamMethod": "fillMaxSize",
+      "upstreamParams": ["fraction"],
+      "args": [
+        { "name": "fraction", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "background",
+      "upstreamMethod": "background",
+      "upstreamParams": ["color"],
+      "args": [
+        { "name": "color", "wireType": "color" }
+      ]
+    },
+    {
+      "key": "clipRounded",
+      "upstreamMethod": "clip",
+      "upstreamParams": ["shape"],
+      "args": [
+        { "name": "radius", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "clickable",
+      "upstreamMethod": "clickable",
+      "upstreamParams": ["onClick"],
+      "args": [
+        { "name": "onClick", "wireType": "handlerVoid" }
+      ]
+    },
+    {
+      "key": "border",
+      "upstreamMethod": "border",
+      "upstreamParams": ["width", "color"],
+      "args": [
+        { "name": "width", "wireType": "double" },
+        { "name": "color", "wireType": "color" },
+        { "name": "cornerRadius", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "opacity",
+      "upstreamMethod": "alpha",
+      "upstreamParams": ["alpha"],
+      "args": [
+        { "name": "alpha", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "weight",
+      "upstreamMethod": "weight",
+      "upstreamParams": ["weight"],
+      "args": [
+        { "name": "weight", "wireType": "double" }
+      ]
+    }
+  ]
+}

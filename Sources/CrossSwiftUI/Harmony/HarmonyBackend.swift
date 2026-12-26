@@ -11,6 +11,59 @@ private func harmonyMeasureText(
 ) -> Bool
 
 public enum HarmonyHost {
+  /// Shared by the single-window and multi-surface ArkTS hosts.
+  @MainActor public static func dispatchInput(
+    _ event: Int32, payload: String, id nodeID: NodeID, renderer: Renderer
+  ) {
+    switch event {
+    case 1: renderer.performTap(nodeID)
+    case 2, 3: renderer.interact(nodeID, .hover(event == 2))
+    case 4, 5: renderer.interact(nodeID, .pressed(event == 4))
+    case 7: renderer.input(id: nodeID, event: 7, text: payload)
+    case 8, 9: renderer.interact(nodeID, .focus(event == 8))
+    case 10: renderer.performBoolInput(nodeID, value: payload == "1" || payload == "true")
+    case 11, 20:
+      if let value = Double(payload), value.isFinite {
+        renderer.performDoubleInput(nodeID, value: value, ended: event == 20)
+      }
+    case 12:
+      if let idx = Int(payload) {
+        renderer.performIntInput(nodeID, value: idx)
+      }
+    case 13:
+      if let delta = Int(payload) {
+        renderer.performStepInput(nodeID, delta: delta)
+      }
+    case 14: renderer.performBackInput(nodeID)
+    case 15: renderer.dismissActivePresentation()
+    case 16: _ = renderer.input(id: nodeID, event: 6, value: 13)
+    case 17:
+      if let code = Int(payload) {
+        _ = renderer.input(id: nodeID, event: 6, value: code)
+      }
+    case 21:
+      let parts = payload.split(separator: "|", omittingEmptySubsequences: false)
+      guard parts.count == 5, let raw = Int(parts[0]), let phase = MagnifyPhase(rawValue: raw),
+        let scale = Double(parts[1]), scale.isFinite, scale > 0,
+        let velocity = Double(parts[2]), velocity.isFinite,
+        let x = Double(parts[3]), x.isFinite, let y = Double(parts[4]), y.isFinite
+      else { return }
+      renderer.performMagnify(
+        id: nodeID, phase: phase, magnification: scale, velocity: velocity, center: CGPoint(x: x, y: y))
+    case 22:
+      if payload == "cancel" {
+        renderer.cancelPointer()
+        return
+      }
+      let parts = payload.split(separator: "|", omittingEmptySubsequences: false)
+      guard parts.count == 3, let phase = Int(parts[0]), (1...3).contains(phase),
+        let x = Double(parts[1]), x.isFinite, let y = Double(parts[2]), y.isFinite
+      else { return }
+      _ = renderer.input(id: nodeID, event: phase, point: CGPoint(x: x, y: y))
+    default: break
+    }
+  }
+
   public struct SurfaceConfig {
     public var isTransparent: Bool = false
     public var fixedContentSize: Size? = nil
@@ -479,8 +532,11 @@ public final class HarmonyBackend: RenderBackend {
     var placeholder: String
     var secure: Bool
     var multiline: Bool
+    var keyboardType: String?
+    var autocapitalization: String?
     var plainTextField: Bool?
     var dark: Bool?
+    var magnifiable: Bool?
     var image: String
     var imageTemplate: Bool?
     var fontSize: Double
@@ -537,7 +593,8 @@ public final class HarmonyBackend: RenderBackend {
 
     private enum CodingKeys: String, CodingKey {
       case id, kind, x, y, width, height, text, label, placeholder
-      case secure, multiline, plainTextField, dark, image, imageTemplate
+      case secure, multiline, keyboardType, autocapitalization, plainTextField, dark, magnifiable
+      case image, imageTemplate
       case fontSize, fontWeight, fontFamily, textAlignment, lineSpacing, tracking, underline, lineLimit
       case path, clipPath, rotation, scaleX, scaleY, dash
       case foreground, background, border, borderWidth, radius, opacity
@@ -564,8 +621,11 @@ public final class HarmonyBackend: RenderBackend {
       if !placeholder.isEmpty { try c.encode(placeholder, forKey: .placeholder) }
       if secure { try c.encode(true, forKey: .secure) }
       if multiline { try c.encode(true, forKey: .multiline) }
+      try c.encodeIfPresent(keyboardType, forKey: .keyboardType)
+      try c.encodeIfPresent(autocapitalization, forKey: .autocapitalization)
       try c.encodeIfPresent(plainTextField, forKey: .plainTextField)
       try c.encodeIfPresent(dark, forKey: .dark)
+      try c.encodeIfPresent(magnifiable, forKey: .magnifiable)
       if !image.isEmpty { try c.encode(image, forKey: .image) }
       try c.encodeIfPresent(imageTemplate, forKey: .imageTemplate)
       if fontSize != 14 { try c.encode(fontSize, forKey: .fontSize) }
@@ -628,7 +688,7 @@ public final class HarmonyBackend: RenderBackend {
   private static let nativeSemanticKinds: Set<String> = ["progressCircular"]
   #else
   private static let nativeSemanticKinds: Set<String> = [
-    "switch", "checkbox", "slider", "segmented", "stepper",
+    "switch", "checkbox", "slider", "segmented", "wheelPicker", "stepper",
     "progressLinear", "progressCircular", "button",
     "navBar", "tabBar", "alert", "confirmationDialog", "menu", "divider",
     "searchField", "datePicker", "nativeSurface",
@@ -657,9 +717,29 @@ public final class HarmonyBackend: RenderBackend {
     var resolvedGradient: [UInt32]? = nil
     var includeChildren = true
 
-    if let sem, sem.kind == "navStack" || sem.kind == "sheet" || sem.kind == "listItem" {
+    var navBarSlotElements: [Element]? = nil
+    if let sem, sem.kind == "navStack" || sem.kind == "sheet" || sem.kind == "listItem"
+      || sem.kind == "bottomBar" || sem.kind == "keyboardToolbar"
+      || sem.kind == "navBarLeading" || sem.kind == "navBarPrincipal" || sem.kind == "navBarTrailing"
+    {
       kind = sem.kind
       includeChildren = true
+    } else if let sem, sem.kind == "navBar", Self.nativeSemanticKinds.contains("navBar") {
+      kind = "navBar"
+      includeChildren = false
+      var slots: [Element] = []
+      func findSlots(_ el: Element) {
+        guard el.props.visible else { return }
+        if let s = el.props.semanticControl,
+          s.kind == "navBarLeading" || s.kind == "navBarPrincipal" || s.kind == "navBarTrailing"
+        {
+          slots.append(el)
+          return
+        }
+        for c in el.children { findSlots(c) }
+      }
+      for c in orderedChildren { findSlots(c) }
+      if !slots.isEmpty { navBarSlotElements = slots }
     } else if let sem, Self.nativeSemanticKinds.contains(sem.kind) {
       kind = sem.kind == "button" ? "semanticButton" : sem.kind
       includeChildren = false
@@ -766,16 +846,28 @@ public final class HarmonyBackend: RenderBackend {
       // while Android's `dragArea` handled them. Children stay in the tree: the
       // overlay is transparent and the content below still paints.
       if kind == "group" && element.acceptsPointerInput {
-        kind = element.action != nil ? "button" : "dragArea"
+        kind = (element.hasDragGesture || element.hasMagnifyGesture)
+          ? "dragArea"
+          : (element.action != nil ? "button" : "dragArea")
       }
     }
     let effectiveCorner =
       props.shadows.isEmpty ? props.cornerRadius : max(props.cornerRadius, element.shadowCornerRadius)
     let nodeID = element.id.rawValue
     var childIDs: [Int] = []
-    if includeChildren {
+    if let slotElements = navBarSlotElements {
+      childIDs.reserveCapacity(slotElements.count)
+      for slot in slotElements where slot.props.visible {
+        childIDs.append(collectSnapshot(slot, into: &out))
+      }
+    } else if includeChildren {
       childIDs.reserveCapacity(orderedChildren.count)
       for child in orderedChildren where child.props.visible {
+        if sem?.kind == "sheet",
+          child.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator"
+        {
+          continue
+        }
         childIDs.append(collectSnapshot(child, into: &out))
       }
     }
@@ -787,8 +879,11 @@ public final class HarmonyBackend: RenderBackend {
       placeholder: props.placeholder,
       secure: props.secure,
       multiline: props.multiline,
+      keyboardType: props.keyboardType,
+      autocapitalization: props.autocapitalization,
       plainTextField: props.plainTextField ? true : nil,
       dark: props.colorSchemeOverride.map { $0 == .dark },
+      magnifiable: element.hasMagnifyGesture ? true : nil,
       image: props.imagePath,
       imageTemplate: props.imageTemplate ? true : nil,
       fontSize: number(font.size), fontWeight: fontWeight(font), fontFamily: fontFamily(font),

@@ -99,7 +99,7 @@ applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 | `Slider` | partial | continuous or stepped value dragging; native slider on mobile hosts |
 | `Stepper` | partial | increment/decrement buttons or value binding |
 | `Picker` | partial | `segmented`, `menu`, `inline`, and `radioGroup` styles |
-| `Menu` | partial | anchored dropdown popup (`_menuPopover`) in owned native popup windows on Windows and root-layer overlays on Linux/web; native/styled menu on mobile |
+| `Menu` | partial | anchored dropdown popup (`_menuPopover`) in owned native popup windows on Windows and root-layer overlays on Linux/web; iOS 27-style menu on mobile |
 | `ProgressView` | partial | determinate linear bar and indeterminate spinner |
 | `ControlGroup` | partial | grouped horizontal control container |
 | `Form`, `Section` | partial | grouped and columns form layouts with headers and footers |
@@ -166,7 +166,7 @@ applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 | `OpenURLAction`, `Text(AttributedString)` | partial | links invoke scoped `openURL`; SwiftUI font, foreground color, link, underline, and strikethrough attributes |
 | `Text.kerning` | partial | tracking metadata retained on plain and concatenated runs |
 | `ButtonRole` | partial | cancel shortcut and destructive styling |
-| `alert(_:isPresented:actions:message:)` | partial | centered modal panel on desktop/web; native/styled alert dialog on mobile |
+| `alert(_:isPresented:actions:message:)` | partial | centered modal panel on desktop/web; iOS 27-style alert dialog on mobile |
 | `saturation`, `grayscale` | partial | transforms explicit foreground/background/border colors rather than post-composited pixels |
 | `blur`, `brightness`, `contrast` | partial | real offscreen 3-pass box blur and brightness/contrast pixel filters on Windows and Linux; CSS `filter` on Web; Compose/ArkUI `.blur` on Android and HarmonyOS |
 | `LongPressGesture` | supported | timed duration and maximum-distance cancellation recognizer |

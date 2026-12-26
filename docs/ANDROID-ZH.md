@@ -4,13 +4,15 @@
 
 [English](./ANDROID.md) | 简体中文
 
-SwiftUI 视图与应用源码可直接针对 CrossSwift 的 `SwiftUI` 门面模块（`CrossSwiftUIRuntime` + `CrossSwiftUI`）交叉编译为 Android 原生库。`CrossSwiftUIRuntime` 在 Swift 侧负责视图求值、`@State` / `@Observable` 状态追踪、布局计算与 `NodeID` 身份维护；`CrossSwiftUI`（`Sources/CrossSwiftUI/Android`，`AndroidHost` + `CSwiftUIAndroid`）则通过 JNI 将布局快照与用户交互桥接至 Jetpack Compose（`SwiftUIComposeHost` 与 `AndroidStyleRenderers`）。
+SwiftUI 视图与应用源码可直接针对 CrossSwift 的 `SwiftUI` 门面模块（`CrossSwiftUIRuntime` + `CrossSwiftUI`）交叉编译为 Android 原生库。`CrossSwiftUIRuntime` 在 Swift 侧负责视图求值、`@State` / `@Observable` 状态追踪、布局计算与 `NodeID` 身份维护；`CrossSwiftUI`（`Sources/CrossSwiftUI/Android`，`AndroidHost` + `CSwiftUIAndroid`）则通过 JNI 将布局快照与用户交互桥接至 Jetpack Compose（`SwiftUIComposeHost` 与 `SwiftUIRenderers`）。
 
 ```text
 SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
                      ↑                                                        │
                      └───────── 点击、文本输入、选择、滚动与返回键 ──────────────┘
 ```
+
+Swift 6.4.2 需要 Android NDK r30 或更高版本。
 
 ## 包依赖图与构建方式
 
@@ -31,25 +33,18 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI �
 2. **独立 Gradle 工程集成**：
    使用 `CROSS_SWIFTUI_ANDROID=1`、`CrossSwiftUI` 与 `CSwiftUIAndroid` 编译动态库，并在自定义 Kotlin `Activity` 中通过 `SwiftUIComposeHost` 嵌入 `AndroidHost`。
 
-## 渲染通道分工（`SwiftUI` 与 `SwiftCompose`）
+## Android UI 框架
 
-遵循 [`specs/mobile-toolkits.md`](../specs/mobile-toolkits.md)，CrossSwift 在 Android 上采用正交双通道架构：
+`import SwiftUI` 使用 iOS 27 的布局与交互基准。[SwiftCompose](../specs/swiftcompose.md) 直接使用 Jetpack Compose Material 3。在应用的 `Entry.Android.swift` 中导入 `SwiftCompose` 并提供 `makeComposeSession() -> ComposeSession`。CrossXcodeBuild 根据当前目标的源文件生成 JNI 入口和 Gradle 工程。
 
-- **`SwiftUI` 通道（iOS 1:1 复刻，默认）**：`SwiftUIComposeHost` 始终在 Android 上忠实复刻 iOS 1:1 的视觉、几何与交互体验（包括半透明玻璃导航栏/标签栏、内嵌分组列表、胶囊开关/滑块/分段/步进器、底部卡片、操作表与弹窗），同时完整保留 Android 原生系统底座能力（边到边安全区、系统栏前景亮度同步、输入法 IME 组合输入与选区、无障碍语义、系统返回手势、剪贴板/外部 URL 跳转与矢量图标绘制）。
-- **`SwiftCompose` 通道（地道原生 Android Material 3）**：需要原生 Android Material 3 组件、原生布局、排版、涟漪反馈与动效的应用或跨平台组件库，可通过 `crossxcodebuild` 直接传入 `CROSS_MOBILE_TOOLKIT=compose`（或在源码直接 `import SwiftCompose` 时传入 `CROSS_MOBILE_TOOLKIT=auto`）一键构建 APK，无需在应用仓库手写任何 Gradle 脚手架。`crossxcodebuild` 会自动编排 `CrossNativeToolkitCore`、`SwiftCompose`、`SwiftComposeAndroid`、纯 Swift 本地 SwiftPM 依赖以及 Material 3 Gradle 宿主工程（`GeneratedComposeDispatcher.kt` + `SwiftComposeBridge.kt` + `MainActivity.kt`）：
-  ```bash
-  swift run crossxcodebuild \
-    -project /path/to/Example.xcodeproj \
-    -scheme Example \
-    -configuration Debug \
-    -destination generic/platform=Android \
-    -derivedDataPath build \
-    CROSS_MOBILE_TOOLKIT=compose \
-    build
-  ```
-  （另见 [SwiftCompose 示例工程](../Examples/SwiftComposeGallery)，HarmonyOS 原生 ArkUI 通道对应 `CROSS_MOBILE_TOOLKIT=arkui`。）
+构建 [SwiftComposeGallery](../Examples/SwiftComposeGallery)：
 
-> **废弃配置说明**：`ANDROID_UI_STYLE` 与 `ANDROID_STYLE_SWITCHER` 已标记废弃并忽略（设置为非 `ios` 或启用值时会在构建期向 `stderr` 输出废弃警告）。`SwiftUI` 通道不再提供运行时风格切换按钮，固定按 iOS 1:1 渲染。
+```sh
+swift run crossxcodebuild \
+  -project Examples/SwiftComposeGallery/SwiftComposeGallery.xcodeproj \
+  -scheme SwiftComposeGallery -configuration Debug \
+  -destination generic/platform=Android -derivedDataPath build build
+```
 
 ## 支持能力与宿主集成
 

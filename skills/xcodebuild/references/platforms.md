@@ -10,7 +10,7 @@ When both a build setting and an environment variable exist, the build setting t
 | Variable / Setting | Kind | Purpose |
 | --- | --- | --- |
 | `CROSS_SWIFTUI_PATH` | env (or `--crossswift-path`) | Path to the `crossswift` repository root (must contain `Package.swift` and `Sources/CrossSwiftUI`). |
-| `NATIVEAPI_SWIFT_PATH` | env (or `--nativeapi-path`) | Path to `nativeapi/bindings/swift` (must contain `Package.swift` and `Sources/CNativeAPI/core/src`). Required for Windows, Linux, and HarmonyOS; not required for Wasm or Android. |
+| `NATIVEAPI_SWIFT_PATH` | env (or `--nativeapi-path`) | Path to `nativeapi/bindings/swift` (must contain `Package.swift` and `Sources/CNativeAPI/core/src`). Required for Windows, Linux, and HarmonyOS SwiftUI; not required for Wasm or Android. |
 | `SWIFT_TOOLCHAIN_BIN` | env | Directory containing `swift` / `swiftc` to prefer over `swiftly` and `PATH` for Wasm, HarmonyOS, and Android cross-compiles. |
 | `SYMROOT` | build setting | Override `<derivedDataPath>/Build/Products`. |
 | `CONFIGURATION_BUILD_DIR` | build setting | Override `<SYMROOT>/<Configuration>` staging parent directory. |
@@ -34,19 +34,18 @@ When both a build setting and an environment variable exist, the build setting t
 
 ### HarmonyOS (`-destination generic/platform=HarmonyOS` / `-sdk harmonyos|ohos`)
 
+Import `SwiftArkUI` in `Entry.Harmony.swift` and implement `makeArkUISession() -> ArkUISession` to build with native controls. A SwiftUI app uses the iOS 27 presentation model. CrossXcodeBuild selects source files by destination and generates the host entry point.
+
+
 - **Host**: macOS or Linux.
 - **Architecture**: `arm64-v8a` (`aarch64-swift-linux-musl`, configurable via `HARMONY_ABIS`).
-- **Prerequisites**: Swift 6.4.2 `swiftc`, ARM64 Swift Static Linux SDK (`musl-1.2.5.sdk/aarch64`), and `nativeapi/bindings/swift` (required only for the default `swiftui` channel; not required for `CROSS_MOBILE_TOOLKIT=arkui`). DevEco Studio is optional — when present, `ohpm` + `hvigorw` run automatically to produce `<ProductName>.hap`.
+- **Prerequisites**: Swift 6.4.2 `swiftc`, ARM64 Swift Static Linux SDK (`musl-1.2.5.sdk/aarch64`), and `nativeapi/bindings/swift` (only for SwiftUI). DevEco Studio is optional — when present, `ohpm` + `hvigorw` run automatically to produce `<ProductName>.hap`.
 - **Settings / env**:
-  - `CROSS_MOBILE_TOOLKIT` (build setting or env): Toolkit channel selection: `swiftui` (default, iOS 1:1 SwiftUI), `arkui` (native HarmonyOS ArkUI via `CrossNativeToolkitCore` + `SwiftArkUI` + `SwiftArkUIHarmony` and N-API module `libswiftarkui.so`), or `auto` (selects `arkui` when project sources import `SwiftArkUI`, otherwise `swiftui`).
-  - `CROSS_TOOLKIT_SOURCES` (build setting or env, `arkui` channel): Optional comma- or space-separated list of app Swift source filenames/relative paths to compile; when unset, SwiftUI/UIKit/AppKit-only files are automatically excluded.
   - `SWIFT_STATIC_LINUX_SDK` (env): Path to the Static Linux SDK artifact bundle or `.../musl-1.2.5.sdk/aarch64` (also searched under `~/Library/org.swift.swiftpm/swift-sdks` and `~/.swiftpm/swift-sdks`).
   - `DEVECO_STUDIO_HOME` (env): Path to DevEco Studio `Contents` directory (default fallback on macOS: `/Applications/DevEco-Studio.app/Contents`).
   - `HARMONY_SDK_VERSION` (build setting or env): Target/compile SDK version in `build-profile.json5` (default: `6.0.2(22)`).
   - `HARMONY_COMPATIBLE_SDK_VERSION` (build setting or env): Compatible SDK version (default: `6.0.2(22)`).
   - `HARMONY_ABIS` (build setting or env): Comma- or space-separated ABIs for `externalNativeOptions` (default: `arm64-v8a`).
-  - `HARMONY_UI_STYLE` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to a non-`ios` value. The `SwiftUI` channel now always renders faithful iOS 1:1 UI/UX on HarmonyOS; use the generated `SwiftArkUI` module for native HarmonyOS ArkUI.
-  - `HARMONY_STYLE_SWITCHER` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to `YES`/`true`/`1`. The `SwiftUI` channel no longer displays a runtime style switcher.
 - **Staged layout** (`<BUILT_PRODUCTS_DIR>/<ProductName>/`):
   - `runtime/` (`NativeAPI.o`, `CrossSwiftUIRuntime.o`, `CrossSwiftUI.o`, `SwiftUI.o`, adapted SwiftPM package `.o` files, `<ExecutableName>.o`, static musl archives)
   - Stage-model HarmonyOS project (`AppScope/`, `entry/src/main/cpp/`, `entry/src/main/ets/` using `Sources/CrossSwiftUI/Harmony/ArkTS/CrossSwiftUIHost.ets`, `entry/src/main/resources/rawfile/Resources/` extracted at startup)
@@ -54,20 +53,19 @@ When both a build setting and an environment variable exist, the build setting t
 
 ### Android (`-destination generic/platform=Android` / `-sdk android`)
 
+Import `SwiftCompose` in `Entry.Android.swift` and implement `makeComposeSession() -> ComposeSession` to build with native controls. A SwiftUI app uses the iOS 27 presentation model. CrossXcodeBuild selects source files by destination and generates the host entry point.
+
+
 - **Host**: macOS or Linux.
-- **Prerequisites**: Swift SDK for Android (e.g. `swift-6.4.2-RELEASE_android`), Android NDK (with `llvm-strip`), Android SDK, and JDK 17.
+- **Prerequisites**: Swift SDK for Android (e.g. `swift-6.4.2-RELEASE_android`), Android NDK r30+ (with `llvm-strip`), Android SDK, and JDK 17.
 - **Settings / env**:
-  - `CROSS_MOBILE_TOOLKIT` (build setting or env): Toolkit channel selection: `swiftui` (default, iOS 1:1 SwiftUI), `compose` (native Android Jetpack Compose Material 3 via `CrossNativeToolkitCore` + `SwiftCompose` + `SwiftComposeAndroid`, staging `GeneratedComposeDispatcher.kt` + `SwiftComposeBridge.kt` + `MainActivity.kt` with Compose BOM `2026.03.01`, AGP `9.0.1`, Kotlin `2.2.10`, and `allWarningsAsErrors = true`), or `auto` (selects `compose` when project sources import `SwiftCompose`, otherwise `swiftui`).
-  - `CROSS_TOOLKIT_SOURCES` (build setting or env, `compose` channel): Optional comma- or space-separated list of app Swift source filenames/relative paths to compile; when unset, SwiftUI/UIKit/AppKit-only files are automatically excluded.
   - `ANDROID_ABIS` (build setting or env): Comma- or space-separated ABIs. Supported: `arm64-v8a`, `x86_64` (default: `arm64-v8a`).
-  - `ANDROID_API_LEVEL` (build setting): Target Android API level for `--triple` (default: `23` for `swiftui`, `28` for `compose`).
+  - `ANDROID_API_LEVEL` (build setting): Target Android API level for `--triple` (default: `23` for `SwiftUI`, `28` for `SwiftCompose`).
   - `SWIFT_ANDROID_SDK` (build setting or env): Explicit Swift Android SDK ID (default: auto-detects `swift-6.4.2-RELEASE_android` or first `*_android` SDK).
   - `SWIFTUI_ANDROID_SDKS_PATH` (build setting or env): Extra `--swift-sdks-path` directory.
   - `SWIFT_ANDROID_TOOLCHAIN` (env): `swiftly` toolchain version (default: `6.4.2`).
   - `ANDROID_HOME` / `ANDROID_SDK_ROOT` (env): Android SDK root (fallback: `~/Library/Android/sdk`, `~/Android/Sdk`).
   - `ANDROID_NDK_HOME` / `ANDROID_NDK_ROOT` (env): Android NDK root (fallback: newest NDK under `<ANDROID_HOME>/ndk` or `<crossswift>/.build/android-tools`).
-  - `ANDROID_UI_STYLE` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to a non-`ios` value. The `SwiftUI` channel now always renders faithful iOS 1:1 UI/UX on Android; use the generated `SwiftCompose` module for native Android Material 3 UI.
-  - `ANDROID_STYLE_SWITCHER` (deprecated, build setting or env): Ignored; emits a deprecation warning when set to `YES`/`true`/`1`. The `SwiftUI` channel no longer displays a runtime style switcher.
 - **Staged layout** (`<BUILT_PRODUCTS_DIR>/<ProductName>/`):
   - Gradle project (`app/`, `gradlew`, `app/src/main/jniLibs/<abi>/lib<ExecutableName>.so`, `libc++_shared.so`, `app/src/main/assets/Resources/`, Jetpack Compose `MainActivity.kt`)
   - `<ProductName>.apk`

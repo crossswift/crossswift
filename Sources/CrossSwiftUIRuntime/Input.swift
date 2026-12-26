@@ -64,8 +64,7 @@ public struct KeyPress: Sendable {
 }
 public enum MoveCommandDirection { case left, right, up, down }
 public protocol Gesture {
-  var changed: ((DragGesture.Value) -> Void)? { get }
-  var ended: ((DragGesture.Value) -> Void)? { get }
+  associatedtype Value
 }
 /// A transient value restored when its gesture ends or is cancelled.
 @propertyWrapper public struct GestureState<Value>: _StateProperty {
@@ -128,6 +127,13 @@ public struct DragGesture: Gesture {
   }
 }
 
+public enum MagnifyPhase: Int, Equatable, Hashable, Sendable {
+  case began = 0
+  case changed = 1
+  case ended = 2
+  case cancelled = 3
+}
+
 public struct MagnifyGesture: Gesture {
   public struct Value: Equatable, Sendable {
     public let time: Date
@@ -135,16 +141,49 @@ public struct MagnifyGesture: Gesture {
     public let velocity: CGFloat
     public let startAnchor: UnitPoint
     public let startLocation: CGPoint
+
+    public init(
+      time: Date = Date(),
+      magnification: CGFloat,
+      velocity: CGFloat = 0,
+      startAnchor: UnitPoint = .center,
+      startLocation: CGPoint = .zero
+    ) {
+      self.time = time
+      self.magnification = magnification
+      self.velocity = velocity
+      self.startAnchor = startAnchor
+      self.startLocation = startLocation
+    }
   }
 
   public let minimumScaleDelta: CGFloat
-  public var changed: ((DragGesture.Value) -> Void)? { nil }
-  public var ended: ((DragGesture.Value) -> Void)? { nil }
-  private var onChangedHandler: ((Value) -> Void)?
-  private var onEndedHandler: ((Value) -> Void)?
+  fileprivate var updateState: ((Value) -> Void)?
+  fileprivate var resetState: (() -> Void)?
+  var onChangedHandler: ((Value) -> Void)?
+  var onEndedHandler: ((Value) -> Void)?
 
   public init(minimumScaleDelta: CGFloat = 0.01) {
     self.minimumScaleDelta = minimumScaleDelta
+  }
+
+  public func updating<T>(
+    _ state: GestureState<T>,
+    body: @escaping (Value, inout T, inout Transaction) -> Void
+  ) -> Self {
+    var gesture = self
+    gesture.updateState = { [updateState] value in
+      updateState?(value)
+      var next = state.wrappedValue
+      var transaction = Transaction()
+      body(value, &next, &transaction)
+      withTransaction(transaction) { state.state.wrappedValue = next }
+    }
+    gesture.resetState = { [resetState] in
+      resetState?()
+      state.reset()
+    }
+    return gesture
   }
 
   public func onChanged(_ action: @escaping (Value) -> Void) -> Self {
@@ -238,6 +277,8 @@ public struct TextField: View, _PrimitiveView {
     p.placeholder = title
     p.multiline = axis == .vertical
     p.secure = secure
+    p.keyboardType = env.keyboardTypeName
+    p.autocapitalization = env.textInputAutocapitalization?.wireName
     p.plainTextField = env.plainTextFieldStyle || env.drawsDesktopControls
     p.font = env.font
     p.controlSize = env.controlSize
@@ -413,16 +454,38 @@ extension View {
   ) -> some View {
     TransformView(content: self) { el in
       guard isEnabled else { return }
-      if let lp = gesture as? LongPressGesture {
+      if let magnify = gesture as? MagnifyGesture {
+        let config = Element.MagnifyConfig(
+          minimumScaleDelta: max(0, Double(magnify.minimumScaleDelta)),
+          onChanged: { value in
+            magnify.updateState?(value)
+            magnify.onChangedHandler?(value)
+          },
+          onEnded: { value, cancelled in
+            if !cancelled {
+              magnify.onEndedHandler?(value)
+            }
+            magnify.resetState?()
+          }
+        )
+        switch priority {
+        case .standard:
+          el.magnifyAction = config
+        case .simultaneous:
+          el.simultaneousMagnifyActions.append(config)
+        case .highPriority:
+          el.highPriorityMagnifyAction = config
+        }
+      } else if let lp = gesture as? LongPressGesture {
         el.longPressAction = Element.LongPressConfig(
           minimumDuration: lp.minimumDuration,
           maximumDistance: Double(lp.maximumDistance),
           onPressingChanged: lp.pressingChanged,
           onEnded: {
-            lp.ended?(DragGesture.Value(location: .zero, startLocation: .zero, translation: .zero, time: Date()))
+            lp.ended?(true)
           }
         )
-      } else if let tap = gesture as? TapGesture, let cb = tap.tapCallback {
+      } else if let tap = gesture as? TapGesture, let cb = tap.ended {
         if tap.count == 2 {
           if priority == .simultaneous, let prev = el.doubleTapAction {
             el.doubleTapAction = {
@@ -439,30 +502,26 @@ extension View {
           case .highPriority: el.highPriorityAction = cb
           }
         }
-      } else if let spatial = gesture as? SpatialTapGesture, spatial.count == 2 {
-        let handler: (CGPoint) -> Void = { pt in
-          spatial.ended?(
-            DragGesture.Value(location: pt, startLocation: pt, translation: .zero, time: Date())
-          )
+      } else if let spatial = gesture as? SpatialTapGesture, let ended = spatial.ended {
+        let previous = spatial.count == 2 ? el.doubleTapLocationAction : el.tapLocationAction
+        let handler: (CGPoint) -> Void = { point in
+          ended(.init(location: point))
+          if priority == .simultaneous { previous?(point) }
         }
-        if priority == .simultaneous, let prev = el.doubleTapLocationAction {
-          el.doubleTapLocationAction = { pt in
-            handler(pt)
-            prev(pt)
-          }
-        } else {
+        if spatial.count == 2 {
           el.doubleTapLocationAction = handler
+        } else {
+          el.tapLocationAction = handler
         }
-      } else {
-        let minDist = Double((gesture as? DragGesture)?.minimumDistance ?? 0)
+      } else if let drag = gesture as? DragGesture {
+        let minDist = Double(drag.minimumDistance)
         let dragHandler: (DragGesture.Value, Bool) -> Void = { value, ended in
-          let drag = gesture as? DragGesture
           if ended {
-            if !value.cancelled { gesture.ended?(value) }
-            drag?.resetState?()
+            if !value.cancelled { drag.ended?(value) }
+            drag.resetState?()
           } else {
-            drag?.updateState?(value)
-            gesture.changed?(value)
+            drag.updateState?(value)
+            drag.changed?(value)
           }
         }
         switch priority {

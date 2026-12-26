@@ -276,8 +276,11 @@ interface GalleryNode {
   placeholder: string;
   secure?: boolean;
   multiline?: boolean;
+  keyboardType?: string;
+  autocapitalization?: string;
   plainTextField?: boolean;
   dark?: boolean;
+  magnifiable?: boolean;
   image: string;
   imageTemplate?: boolean;
   fontSize: number;
@@ -352,8 +355,11 @@ interface RawGalleryNode {
   placeholder?: string;
   secure?: boolean;
   multiline?: boolean;
+  keyboardType?: string;
+  autocapitalization?: string;
   plainTextField?: boolean;
   dark?: boolean;
+  magnifiable?: boolean;
   image?: string;
   imageTemplate?: boolean;
   fontSize?: number;
@@ -451,8 +457,11 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     placeholder: raw.placeholder ?? '',
     secure: raw.secure ?? false,
     multiline: raw.multiline ?? false,
+    keyboardType: raw.keyboardType,
+    autocapitalization: raw.autocapitalization,
     plainTextField: raw.plainTextField,
     dark: raw.dark,
+    magnifiable: raw.magnifiable ?? false,
     image: raw.image ?? '',
     imageTemplate: raw.imageTemplate,
     fontSize: raw.fontSize ?? 14,
@@ -750,6 +759,13 @@ struct GalleryElement {
   @Consume('viewportHeight') viewportHeight: number;
 
   private scroller: Scroller = new Scroller();
+  private pinchActive: boolean = false;
+  private pinchInitialSpan: number = 1;
+  private pinchLastScale: number = 1;
+  private pinchLastTimeMs: number = 0;
+  private pinchCenterX: number = 0;
+  private pinchCenterY: number = 0;
+  private sheetDragAccumY: number = 0;
   private hadClipShape: boolean = false;
   private hadShadow: boolean = false;
   private hadRotate: boolean = false;
@@ -893,10 +909,89 @@ struct GalleryElement {
 
   private safeBottomExtension(): number {
     const k = this.model.snapshot.kind;
-    if (k === 'tabBar' || k === 'navStack' || k === 'scroll') {
+    if (k === 'tabBar' || k === 'bottomBar' || k === 'navStack' || k === 'scroll') {
       return this.touchesSafeBottom() ? this.safeBottom : 0;
     }
     return 0;
+  }
+
+  private resolveInputType(): InputType {
+    const kb = this.model.snapshot.keyboardType;
+    if (this.model.snapshot.secure) {
+      if (kb === 'numberPad' || kb === 'asciiCapableNumberPad') {
+        return InputType.NUMBER_PASSWORD;
+      }
+      return InputType.Password;
+    }
+    if (kb === 'numberPad' || kb === 'asciiCapableNumberPad') return InputType.Number;
+    if (kb === 'decimalPad') return InputType.NUMBER_DECIMAL;
+    if (kb === 'phonePad' || kb === 'namePhonePad') return InputType.PhoneNumber;
+    if (kb === 'emailAddress') return InputType.Email;
+    if (kb === 'url' || kb === 'webSearch') return InputType.URL;
+    return InputType.Normal;
+  }
+
+  private resolveTextAreaType(): TextAreaType {
+    const kb = this.model.snapshot.keyboardType;
+    if (kb === 'numberPad' || kb === 'asciiCapableNumberPad') return TextAreaType.NUMBER;
+    if (kb === 'decimalPad') return TextAreaType.NUMBER_DECIMAL;
+    if (kb === 'phonePad' || kb === 'namePhonePad') return TextAreaType.PHONE_NUMBER;
+    if (kb === 'emailAddress') return TextAreaType.EMAIL;
+    if (kb === 'url' || kb === 'webSearch') return TextAreaType.URL;
+    return TextAreaType.NORMAL;
+  }
+
+  private applyAutocapitalization(prev: string, next: string): string {
+    const mode = this.model.snapshot.autocapitalization;
+    if (!mode || mode === 'never' || next.length <= prev.length) return next;
+    if (mode === 'characters') {
+      return next.toUpperCase();
+    }
+    if (!next.startsWith(prev)) return next;
+    const inserted = next.substring(prev.length);
+    if (mode === 'words') {
+      const capStart = prev.length === 0 || /\s$/.test(prev);
+      let out = '';
+      let capitalizeNext = capStart;
+      for (let i = 0; i < inserted.length; i++) {
+        const ch = inserted.charAt(i);
+        if (capitalizeNext && /[a-z]/.test(ch)) {
+          out += ch.toUpperCase();
+          capitalizeNext = false;
+        } else {
+          out += ch;
+          capitalizeNext = /\s/.test(ch);
+        }
+      }
+      return prev + out;
+    }
+    if (mode === 'sentences') {
+      const capStart = prev.length === 0 || /[.!?]\s+$/.test(prev);
+      if (capStart && inserted.length > 0 && /[a-z]/.test(inserted.charAt(0))) {
+        return prev + inserted.charAt(0).toUpperCase() + inserted.substring(1);
+      }
+    }
+    return next;
+  }
+
+  private navSlots(kind: string): GalleryModel[] {
+    return this.model.children.filter((child: GalleryModel) => child.snapshot.kind === kind);
+  }
+
+  @Builder
+  private renderNavSlot(kind: string) {
+    ForEach(this.navSlots(kind), (slot: GalleryModel) => {
+      Stack({ alignContent: Alignment.TopStart }) {
+        GalleryElement({
+          model: slot,
+          parentX: slot.snapshot.x,
+          parentY: slot.snapshot.y,
+          parentOpacity: this.model.snapshot.opacity
+        })
+      }
+      .width(slot.snapshot.width)
+      .height(slot.snapshot.height)
+    }, (slot: GalleryModel) => String(slot.snapshot.id))
   }
 
   private resolvedNavTopInset(): number {
@@ -915,41 +1010,181 @@ struct GalleryElement {
 
   @Builder
   private renderNavBar() {
-    // iOS 27 Liquid Glass navigation bar: floating circular < back button + centered title
-    Stack() {
-      if (this.model.snapshot.canGoBack) {
-        Row() {
-          Button({ type: ButtonType.Circle }) {
-            Text('‹')
-              .fontSize(24)
-              .fontWeight(FontWeight.Medium)
-              .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
-              .offset({ y: -1 })
+    // iOS 27 Liquid Glass navigation bar: inline or large title + leading/principal/trailing toolbar slots
+    Column() {
+      Stack() {
+        Row({ space: 8 }) {
+          if (this.model.snapshot.canGoBack) {
+            Button({ type: ButtonType.Circle }) {
+              Text('‹')
+                .fontSize(24)
+                .fontWeight(FontWeight.Medium)
+                .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
+                .offset({ y: -1 })
+            }
+            .width(40)
+            .height(40)
+            .backgroundColor(this.isAppDark() ? '#d82c2c2e' : '#e8ffffff')
+            .border({ width: 0.8, color: this.isAppDark() ? '#33ffffff' : '#ccffffff' })
+            .shadow({ radius: 10, color: '#22000000', offsetY: 3 })
+            .onClick(() => this.emitEvent(this.model.snapshot.id, 14, ''))
           }
-          .width(40)
-          .height(40)
-          .backgroundColor(this.isAppDark() ? '#d82c2c2e' : '#e8ffffff')
-          .border({ width: 0.8, color: this.isAppDark() ? '#33ffffff' : '#ccffffff' })
-          .shadow({ radius: 10, color: '#22000000', offsetY: 3 })
-          .onClick(() => this.emitEvent(this.model.snapshot.id, 14, ''))
+          this.renderNavSlot('navBarLeading')
+          Blank()
+          this.renderNavSlot('navBarTrailing')
         }
         .width('100%')
-        .justifyContent(FlexAlign.Start)
-        .padding({ left: 16 })
-      }
+        .height('100%')
+        .alignItems(VerticalAlign.Center)
+        .padding({ left: 16, right: 16 })
 
-      Text(this.model.snapshot.title ?? '')
-        .fontSize(17)
-        .fontWeight(FontWeight.Bold)
-        .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
-        .maxLines(1)
-        .textOverflow({ overflow: TextOverflow.Ellipsis })
-        .padding({ left: 68, right: 68 })
-        .hitTestBehavior(HitTestMode.None)
+        if (this.navSlots('navBarPrincipal').length > 0) {
+          this.renderNavSlot('navBarPrincipal')
+        } else if (this.model.snapshot.styleName !== 'large' && (this.model.snapshot.title ?? '').length > 0) {
+          Text(this.model.snapshot.title ?? '')
+            .fontSize(17)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .padding({ left: 68, right: 68 })
+            .hitTestBehavior(HitTestMode.None)
+        }
+      }
+      .width('100%')
+      .height(this.model.snapshot.styleName === 'large' ? '44vp' : '100%')
+
+      if (this.model.snapshot.styleName === 'large' && (this.model.snapshot.title ?? '').length > 0) {
+        Row() {
+          Text(this.model.snapshot.title ?? '')
+            .fontSize(34)
+            .fontWeight(FontWeight.Bold)
+            .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
+            .maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .hitTestBehavior(HitTestMode.None)
+        }
+        .width('100%')
+        .layoutWeight(1)
+        .alignItems(VerticalAlign.Bottom)
+        .padding({ left: 16, right: 16, bottom: 6 })
+      }
     }
     .width('100%')
     .height('100%')
     .padding({ top: this.resolvedNavTopInset() })
+  }
+
+  @Builder
+  private renderWheelPicker() {
+    TextPicker({
+      range: this.model.snapshot.items ?? [],
+      selected: this.model.snapshot.intValue ?? 0
+    })
+      .canLoop(false)
+      .selectedTextStyle({
+        color: this.model.snapshot.tint !== undefined
+          ? this.activeAccentHex()
+          : (this.isAppDark() ? '#ffffffff' : '#ff000000'),
+        font: { size: 19, weight: FontWeight.Bold }
+      })
+      .textStyle({
+        color: this.isAppDark() ? '#ccffffff' : '#ff3c3c43',
+        font: { size: 16, weight: FontWeight.Normal }
+      })
+      .disappearTextStyle({
+        color: this.isAppDark() ? '#55ffffff' : '#553c3c43',
+        font: { size: 14, weight: FontWeight.Normal }
+      })
+      .enabled(this.model.snapshot.enabled)
+      .opacity(this.model.snapshot.enabled ? 1 : 0.45)
+      .width('100%')
+      .height('100%')
+      .onChange((_value: string | string[], index: number | number[]) => {
+        const idx = Array.isArray(index) ? (index.length > 0 ? index[0] : 0) : index;
+        if (idx !== (this.model.snapshot.intValue ?? 0)) {
+          this.emitEvent(this.model.snapshot.id, 12, String(idx));
+        }
+      })
+  }
+
+  @Builder
+  private renderSheet() {
+    Column() {
+      if (this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) {
+        Row() {
+          Row()
+            .width(36)
+            .height(5)
+            .borderRadius(2.5)
+            .backgroundColor(this.isAppDark() ? '#52ffffff' : '#3d000000')
+        }
+        .width('100%')
+        .height(20)
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          const detents = this.model.snapshot.items ?? [];
+          if (detents.length > 1) {
+            const cur = Math.max(0, this.model.snapshot.intValue ?? 0);
+            const next = (cur + 1) % detents.length;
+            this.emitEvent(this.model.snapshot.id, 12, String(next));
+          }
+        })
+        .gesture(
+          PanGesture({ direction: PanDirection.Vertical })
+            .onActionStart(() => { this.sheetDragAccumY = 0; })
+            .onActionUpdate((event: GestureEvent) => { this.sheetDragAccumY = event.offsetY; })
+            .onActionEnd(() => {
+              const dy = this.sheetDragAccumY;
+              this.sheetDragAccumY = 0;
+              const detents = this.model.snapshot.items ?? [];
+              const cur = this.model.snapshot.intValue ?? 0;
+              if (dy < -32 && detents.length > 1 && cur + 1 < detents.length) {
+                this.emitEvent(this.model.snapshot.id, 12, String(cur + 1));
+              } else if (dy > 32) {
+                if (detents.length > 1 && cur > 0) {
+                  this.emitEvent(this.model.snapshot.id, 12, String(cur - 1));
+                } else if (dy > 80) {
+                  this.emitEvent(0, 17, '27');
+                }
+              }
+            })
+        )
+      }
+      Stack({ alignContent: Alignment.TopStart }) {
+        ForEach(this.model.children, (child: GalleryModel) => {
+          GalleryElement({
+            model: child,
+            parentX: this.model.snapshot.x,
+            parentY: this.model.snapshot.y + ((this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) ? 20 : 0),
+            parentOpacity: this.model.snapshot.opacity
+          })
+        }, (child: GalleryModel) => String(child.snapshot.id))
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .borderRadius(this.model.snapshot.styleName === 'fullScreenCover'
+      ? { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 }
+      : { topLeft: 32, topRight: 32, bottomLeft: 0, bottomRight: 0 })
+    .backgroundColor(this.isAppDark() ? '#ff1c1c1e' : '#fff2f2f7')
+    .shadow(this.model.snapshot.styleName === 'fullScreenCover'
+      ? { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 }
+      : { radius: 24, color: '#33000000', offsetX: 0, offsetY: -4 })
+    .clip(true)
+  }
+
+  @Builder
+  private renderBottomBar() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      this.children()
+    }
+    .width('100%')
+    .height('100%')
+    .padding({ bottom: this.safeBottomExtension() })
   }
 
   @Builder
@@ -1311,32 +1546,54 @@ struct GalleryElement {
 
   @Builder
   private renderSearchField() {
-    Search({
-      value: this.resolvedSearchText(),
-      placeholder: this.resolvedSearchPlaceholder()
-    })
-      .width('100%')
-      .height('100%')
-      .margin(0)
-      .backgroundColor(this.isNodeDark() ? '#1cffffff' : '#0f000000')
-      .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#f2ffffff' : '#ff182431'))
-      .placeholderColor(this.isNodeDark() ? '#80ffffff' : '#73000000')
-      .placeholderFont({ size: 15, weight: FontWeight.Normal })
-      .textFont({ size: 15, weight: FontWeight.Normal })
-      .searchIcon({ size: 16, color: this.isNodeDark() ? '#99ffffff' : '#80000000' })
-      .cancelButton({
-        style: CancelButtonStyle.INPUT,
-        icon: { size: 16, color: this.isNodeDark() ? '#99ffffff' : '#80000000' }
+    Row({ space: 8 }) {
+      Search({
+        value: this.resolvedSearchText(),
+        placeholder: this.resolvedSearchPlaceholder()
       })
-      .caretStyle({ color: this.activeAccentHex() })
-      .enabled(this.model.snapshot.enabled)
-      .onEditChange((isEditing: boolean) => this.action(isEditing ? 8 : 9))
-      .onSubmit((_value: string) => this.emitEvent(this.model.snapshot.id, 16, ''))
-      .onChange((value: string) => {
-        if (value !== this.resolvedSearchText()) {
-          this.emitEvent(this.model.snapshot.id, 7, value);
-        }
-      })
+        .layoutWeight(1)
+        .height('100%')
+        .margin(0)
+        .backgroundColor(this.model.snapshot.styleName === 'toolbar'
+          ? (this.isNodeDark() ? '#28ffffff' : '#16767680')
+          : (this.isNodeDark() ? '#1cffffff' : '#0f000000'))
+        .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#f2ffffff' : '#ff182431'))
+        .placeholderColor(this.isNodeDark() ? '#80ffffff' : '#73000000')
+        .placeholderFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 15, weight: FontWeight.Normal })
+        .textFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 15, weight: FontWeight.Normal })
+        .searchIcon({ size: 16, color: this.isNodeDark() ? '#99ffffff' : '#80000000' })
+        .cancelButton({
+          style: CancelButtonStyle.INPUT,
+          icon: { size: 16, color: this.isNodeDark() ? '#99ffffff' : '#80000000' }
+        })
+        .caretStyle({ color: this.activeAccentHex() })
+        .enabled(this.model.snapshot.enabled)
+        .onEditChange((isEditing: boolean) => {
+          this.action(isEditing ? 8 : 9);
+          if (isEditing && !(this.model.snapshot.boolValue ?? false)) {
+            this.emitEvent(this.model.snapshot.id, 10, '1');
+          }
+        })
+        .onSubmit((_value: string) => this.emitEvent(this.model.snapshot.id, 16, ''))
+        .onChange((value: string) => {
+          const normalized = this.applyAutocapitalization(this.resolvedSearchText(), value);
+          if (normalized !== this.resolvedSearchText()) {
+            this.emitEvent(this.model.snapshot.id, 7, normalized);
+          }
+        })
+
+      if ((this.model.snapshot.boolValue ?? false) && this.model.snapshot.styleName !== 'sidebar') {
+        Text('Cancel')
+          .fontSize(15)
+          .fontColor(this.activeAccentHex())
+          .onClick(() => {
+            this.emitEvent(this.model.snapshot.id, 10, '0');
+          })
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Center)
   }
 
   private openNativeDateOrTimeDialog(): void {
@@ -1507,6 +1764,10 @@ struct GalleryElement {
       NavStackHost({ model: this.model, topSafeExt: this.safeTopExtension() })
     } else if (this.model.snapshot.kind === 'navBar') {
       this.renderNavBar()
+    } else if (this.model.snapshot.kind === 'bottomBar') {
+      this.renderBottomBar()
+    } else if (this.model.snapshot.kind === 'sheet') {
+      this.renderSheet()
     } else if (this.model.snapshot.kind === 'tabBar') {
       this.renderTabBar()
     } else if (this.model.snapshot.kind === 'alert' || this.model.snapshot.kind === 'confirmationDialog') {
@@ -1521,6 +1782,8 @@ struct GalleryElement {
       this.renderSlider()
     } else if (this.model.snapshot.kind === 'segmented') {
       this.renderSegmented()
+    } else if (this.model.snapshot.kind === 'wheelPicker') {
+      this.renderWheelPicker()
     } else if (this.model.snapshot.kind === 'stepper') {
       this.renderStepper()
     } else if (this.model.snapshot.kind === 'semanticButton') {
@@ -1647,6 +1910,7 @@ struct GalleryElement {
     } else if (this.model.snapshot.kind === 'editor') {
       if (this.model.snapshot.multiline) {
         TextArea({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
+          .type(this.resolveTextAreaType())
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
             : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : '#14767680')))
           .padding(this.model.snapshot.plainTextField ? 0
@@ -1667,11 +1931,12 @@ struct GalleryElement {
           .onFocus(() => this.action(8))
           .onBlur(() => this.action(9))
           .onChange((value: string) => {
-            if (value !== this.model.snapshot.text) this.emitEvent(this.model.snapshot.id, 7, value);
+            const normalized = this.applyAutocapitalization(this.model.snapshot.text, value);
+            if (normalized !== this.model.snapshot.text) this.emitEvent(this.model.snapshot.id, 7, normalized);
           })
       } else {
         TextInput({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
-          .type(this.model.snapshot.secure ? InputType.Password : InputType.Normal)
+          .type(this.resolveInputType())
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
             : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : '#14767680')))
           .padding(this.model.snapshot.plainTextField ? 0
@@ -1693,7 +1958,8 @@ struct GalleryElement {
           .onFocus(() => this.action(8))
           .onBlur(() => this.action(9))
           .onChange((value: string) => {
-            if (value !== this.model.snapshot.text) this.emitEvent(this.model.snapshot.id, 7, value);
+            const normalized = this.applyAutocapitalization(this.model.snapshot.text, value);
+            if (normalized !== this.model.snapshot.text) this.emitEvent(this.model.snapshot.id, 7, normalized);
           })
       }
     } else if (this.model.snapshot.kind === 'scroll') {
@@ -1782,14 +2048,61 @@ struct GalleryElement {
       .hitTestBehavior(this.model.snapshot.hitTesting && this.model.snapshot.enabled
         ? HitTestMode.Transparent : HitTestMode.None)
       .onTouch((event: TouchEvent) => {
-        if (!this.model.snapshot.hitTesting || !this.model.snapshot.enabled
-          || event.touches.length === 0) return;
-        const touch = event.touches[0];
+        if (!this.model.snapshot.hitTesting || !this.model.snapshot.enabled) return;
+        if (event.type === TouchType.Cancel && !this.pinchActive) {
+          this.emitEvent(this.model.snapshot.id, 22, 'cancel');
+          return;
+        }
+        if (this.model.snapshot.magnifiable && event.touches.length >= 2) {
+          const t0 = event.touches[0];
+          const t1 = event.touches[1];
+          const dx = t1.x - t0.x;
+          const dy = t1.y - t0.y;
+          const span = Math.max(1, Math.hypot(dx, dy));
+          const cx = this.model.snapshot.x + (t0.x + t1.x) * 0.5;
+          const cy = this.model.snapshot.y + (t0.y + t1.y) * 0.5;
+          const nowMs = Date.now();
+          this.pinchCenterX = cx;
+          this.pinchCenterY = cy;
+          if (!this.pinchActive) {
+            this.pinchActive = true;
+            this.pinchInitialSpan = span;
+            this.pinchLastScale = 1.0;
+            this.pinchLastTimeMs = nowMs;
+            this.emitEvent(this.model.snapshot.id, 21, `0|1|0|${cx}|${cy}`);
+          } else if (event.type === TouchType.Cancel) {
+            this.pinchActive = false;
+            this.emitEvent(this.model.snapshot.id, 21, `3|${this.pinchLastScale}|0|${cx}|${cy}`);
+          } else if (event.type === TouchType.Up && event.touches.length <= 2) {
+            this.pinchActive = false;
+            this.emitEvent(this.model.snapshot.id, 21, `2|${this.pinchLastScale}|0|${cx}|${cy}`);
+          } else {
+            const scale = Math.max(0.01, span / this.pinchInitialSpan);
+            const dtSec = Math.max(1, nowMs - this.pinchLastTimeMs) / 1000.0;
+            const velocity = (scale - this.pinchLastScale) / dtSec;
+            this.pinchLastScale = scale;
+            this.pinchLastTimeMs = nowMs;
+            this.emitEvent(this.model.snapshot.id, 21, `1|${scale}|${velocity}|${cx}|${cy}`);
+          }
+          return;
+        }
+        if (this.pinchActive) {
+          this.pinchActive = false;
+          const endPhase = event.type === TouchType.Cancel ? 3 : 2;
+          this.emitEvent(
+            this.model.snapshot.id,
+            21,
+            `${endPhase}|${this.pinchLastScale}|0|${this.pinchCenterX}|${this.pinchCenterY}`
+          );
+          return;
+        }
+        if (event.touches.length === 0 && event.changedTouches.length === 0) return;
+        const touch = event.touches.length > 0 ? event.touches[0] : event.changedTouches[0];
         const pointX = this.model.snapshot.x + touch.x;
         const pointY = this.model.snapshot.y + touch.y;
         const phase = event.type === TouchType.Down ? 2
-          : (event.type === TouchType.Up || event.type === TouchType.Cancel) ? 3 : 1;
-        this.emitEvent(this.model.snapshot.id, 20, `${phase}|${pointX}|${pointY}`);
+          : event.type === TouchType.Up ? 3 : 1;
+        this.emitEvent(this.model.snapshot.id, 22, `${phase}|${pointX}|${pointY}`);
       })
     } else {
       this.content()

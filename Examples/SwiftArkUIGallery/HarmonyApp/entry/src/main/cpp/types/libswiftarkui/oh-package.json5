@@ -1,6 +1,0 @@
-{
-  "name": "libswiftarkui.so",
-  "types": "./Index.d.ts",
-  "version": "1.0.0",
-  "description": "SwiftArkUI Channel-B HarmonyOS Gallery native module"
-}

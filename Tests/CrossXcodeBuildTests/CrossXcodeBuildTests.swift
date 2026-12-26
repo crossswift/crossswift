@@ -1184,7 +1184,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(generated.contains("HarmonyHost.configureResources"))
     XCTAssertTrue(generated.contains("swift_set_color_scheme"))
     XCTAssertTrue(generated.contains("usesExternalFrameDriver = true"))
-    XCTAssertTrue(generated.contains("case 16:"))
+    XCTAssertTrue(generated.contains("HarmonyHost.dispatchInput(event, payload: payload, id: nodeID, renderer: renderer)"))
     XCTAssertTrue(generated.contains("case 18:"))
   }
 
@@ -1228,7 +1228,6 @@ final class CrossXcodeBuildTests: XCTestCase {
         "PRODUCT_NAME": "SampleApp",
         "HARMONY_SDK_VERSION": "20.0.0",
         "HARMONY_ABIS": "arm64-v8a, x86_64",
-        "HARMONY_UI_STYLE": "harmony",
       ],
       importedModules: []
     )
@@ -1317,6 +1316,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertTrue(hostSwift.contains("HarmonyHost.setMountHandler"))
     XCTAssertTrue(hostSwift.contains("swift_mount_surface"))
     XCTAssertTrue(hostSwift.contains("HarmonyHost.keyEventHandler"))
+    XCTAssertTrue(hostSwift.contains("HarmonyHost.dispatchInput("))
     XCTAssertTrue(hostSwift.contains("CustomLauncher.main()"))
 
     let target = ResolvedTarget(

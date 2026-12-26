@@ -1,0 +1,790 @@
+import Foundation
+import XCTest
+
+#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
+  import CoreGraphics
+#endif
+
+@testable import CrossSwiftUIRuntime
+
+private final class DesktopFakeBackend: RenderBackend {
+  var tapHandler: ((NodeID) -> Void)?
+  var environment: EnvironmentValues
+
+  init() {
+    var env = EnvironmentValues()
+    env.configureDesktopControls()
+    self.environment = env
+  }
+
+  func perform(_ commands: [RenderCommand]) {}
+}
+
+final class IOS27ModifiersAndPresentationsTests: XCTestCase {
+  override func setUp() {
+    super.setUp()
+    StateRegistry.shared.reset()
+  }
+
+  private func allTextStrings(in root: Element) -> [String] {
+    allNodes(root).compactMap { $0.kind == .text ? ($0.props.renderedText ?? $0.props.text) : nil }
+  }
+
+  private func findSemantic(_ kind: String, in root: Element) -> Element? {
+    allNodes(root).first { $0.props.semanticControl?.kind == kind }
+  }
+
+  private func findButton(labeled title: String, in root: Element) -> Element? {
+    allNodes(root).first { el in
+      guard el.action != nil else { return false }
+      if el.props.text == title || el.props.accessibilityLabel == title { return true }
+      return allTextStrings(in: el).contains(title)
+    }
+  }
+
+  // MARK: - 1. Dynamic horizontalSizeClass & verticalSizeClass
+
+  @MainActor
+  func testDynamicSizeClassesRespondToViewportResizeAndKeepDesktopRegular() async throws {
+    struct SizeClassProbe: View {
+      @Environment(\.horizontalSizeClass) var hClass
+      @Environment(\.verticalSizeClass) var vClass
+
+      var body: some View {
+        let h = hClass == .compact ? "C" : (hClass == .regular ? "R" : "N")
+        let v = vClass == .compact ? "C" : (vClass == .regular ? "R" : "N")
+        Text(verbatim: "SC:\(h)/\(v)")
+      }
+    }
+
+    // Mobile/dynamic renderer starts in iPhone portrait (390x844) -> compact / regular.
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(SizeClassProbe()),
+      size: Size(width: 390, height: 844)
+    )
+    renderer.mount()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("SC:C/R"))
+
+    // Rotate to standard iPhone landscape (844x390) -> compact / compact.
+    renderer.resize(to: Size(width: 844, height: 390))
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("SC:C/C"))
+
+    // Large iPhone Pro Max landscape (932x430) -> regular / compact.
+    renderer.resize(to: Size(width: 932, height: 430))
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("SC:R/C"))
+
+    // iPad portrait (768x1024) -> regular / regular.
+    renderer.resize(to: Size(width: 768, height: 1024))
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("SC:R/R"))
+
+    // Desktop backend (macOS 27) keeps regular / regular even at compact window width.
+    let desktopRenderer = Renderer(
+      backend: DesktopFakeBackend(),
+      root: AnyView(
+        VStack {
+          SizeClassProbe()
+          SizeClassProbe().environment(\.horizontalSizeClass, .compact)
+        }
+      ),
+      size: Size(width: 390, height: 844)
+    )
+    desktopRenderer.mount()
+    let desktopTexts = allTextStrings(in: try XCTUnwrap(desktopRenderer.tree))
+    XCTAssertTrue(desktopTexts.contains("SC:R/R"))
+    XCTAssertTrue(desktopTexts.contains("SC:C/R"))
+  }
+
+  // MARK: - 2. UIKeyboardType / keyboardType & textInputAutocapitalization
+
+  @MainActor
+  func testKeyboardTypeAndAutocapitalizationPropagateToTextFieldsAndSearch() async throws {
+    #if !canImport(UIKit)
+    struct InputForm: View {
+      @State var email = ""
+      @State var pin = ""
+      @State var notes = ""
+      @State var query = ""
+
+      var body: some View {
+        VStack {
+          TextField("Email", text: $email)
+            .keyboardType(.emailAddress)
+            .textInputAutocapitalization(.never)
+          TextField("PIN", text: $pin)
+            .keyboardType(.numberPad)
+            .textInputAutocapitalization(.characters)
+          TextEditor(text: $notes)
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.words)
+        }
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "Find")
+        .keyboardType(.webSearch)
+        .textInputAutocapitalization(.sentences)
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(InputForm()),
+      size: Size(width: 390, height: 700)
+    )
+    renderer.mount()
+    let tree = try XCTUnwrap(renderer.tree)
+    let textFields = allNodes(tree).filter { $0.kind == .textField }
+
+    let emailField = try XCTUnwrap(textFields.first { $0.props.placeholder == "Email" })
+    XCTAssertEqual(emailField.props.keyboardType, "emailAddress")
+    XCTAssertEqual(emailField.props.autocapitalization, "never")
+
+    let pinField = try XCTUnwrap(textFields.first { $0.props.placeholder == "PIN" })
+    XCTAssertEqual(pinField.props.keyboardType, "numberPad")
+    XCTAssertEqual(pinField.props.autocapitalization, "characters")
+
+    let editorField = try XCTUnwrap(textFields.first { $0.props.multiline })
+    XCTAssertEqual(editorField.props.keyboardType, "url")
+    XCTAssertEqual(editorField.props.autocapitalization, "words")
+
+    let searchNode = try XCTUnwrap(findSemantic("searchField", in: tree))
+    XCTAssertEqual(searchNode.props.keyboardType, "webSearch")
+    XCTAssertEqual(searchNode.props.autocapitalization, "sentences")
+    #endif
+  }
+
+  // MARK: - 3. listSectionSpacing
+
+  @MainActor
+  func testListSectionSpacingAdjustsMeasuredSectionGapsInListAndForm() async throws {
+    struct SpacedListView: View {
+      let spacing: ListSectionSpacing
+      var body: some View {
+        List {
+          Section("First") {
+            Text("Row A")
+          }
+          Section("Second") {
+            Text("Row B")
+          }
+        }
+        .listSectionSpacing(spacing)
+      }
+    }
+
+    func measureSectionGap(_ spacing: ListSectionSpacing) throws -> Double {
+      StateRegistry.shared.reset()
+      let renderer = Renderer(
+        backend: FakeBackend(),
+        root: AnyView(SpacedListView(spacing: spacing)),
+        size: Size(width: 390, height: 600)
+      )
+      renderer.mount()
+      let sections = allNodes(try XCTUnwrap(renderer.tree)).filter { $0.props.isListSection }
+      XCTAssertEqual(sections.count, 2)
+      return try XCTUnwrap(sections.last).frame.minY - XCTUnwrap(sections.first).frame.maxY
+    }
+
+    let compactGap = try measureSectionGap(.compact)
+    let customGap = try measureSectionGap(.custom(32))
+    let zeroGap = try measureSectionGap(.custom(0))
+    XCTAssertEqual(compactGap, 8, accuracy: 0.5)
+    XCTAssertEqual(customGap, 32, accuracy: 0.5)
+    XCTAssertEqual(zeroGap, 0, accuracy: 0.5)
+
+    // CGFloat overload on Form also controls inter-section gap.
+    StateRegistry.shared.reset()
+    let formRenderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(
+        Form {
+          Section("One") { Text("Alpha") }
+          Section("Two") { Text("Beta") }
+        }
+        .listSectionSpacing(28)
+      ),
+      size: Size(width: 390, height: 600)
+    )
+    formRenderer.mount()
+    let formSections = allNodes(try XCTUnwrap(formRenderer.tree)).filter { $0.props.isListSection }
+    XCTAssertEqual(formSections.count, 2)
+    XCTAssertEqual(try XCTUnwrap(formSections.last).frame.minY - XCTUnwrap(formSections.first).frame.maxY, 28, accuracy: 0.5)
+  }
+
+  // MARK: - 4. PickerStyle.wheel
+
+  @MainActor
+  func testWheelPickerEmitsWheelSemanticAndUpdatesSelection() async throws {
+    struct WheelHost: View {
+      @State var choice = "Banana"
+      var body: some View {
+        VStack {
+          Text(verbatim: "Selected:\(choice)")
+          Picker("Fruit", selection: $choice) {
+            Text("Apple").tag("Apple")
+            Text("Banana").tag("Banana")
+            Text("Cherry").tag("Cherry")
+            Text("Date").tag("Date")
+          }
+          .pickerStyle(.wheel)
+        }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(WheelHost()),
+      size: Size(width: 360, height: 320)
+    )
+    renderer.mount()
+    let tree1 = try XCTUnwrap(renderer.tree)
+    let wheel = try XCTUnwrap(findSemantic("wheelPicker", in: tree1))
+    XCTAssertEqual(wheel.props.semanticControl?.items, ["Apple", "Banana", "Cherry", "Date"])
+    XCTAssertEqual(wheel.props.semanticControl?.intValue, 1)
+    XCTAssertEqual(wheel.frame.height, 180, accuracy: 1.0)
+    XCTAssertTrue(allTextStrings(in: tree1).contains("Selected:Banana"))
+
+    // Native host wheel selection (Android/Harmony performIntInput) updates Swift binding.
+    renderer.performIntInput(wheel.id, value: 3)
+    renderer.renderIfNeeded()
+    let tree2 = try XCTUnwrap(renderer.tree)
+    XCTAssertTrue(allTextStrings(in: tree2).contains("Selected:Date"))
+    XCTAssertEqual(findSemantic("wheelPicker", in: tree2)?.props.semanticControl?.intValue, 3)
+
+    // Tapping a visible row in the composed wheel drum also updates selection.
+    let cherryBtn = try XCTUnwrap(findButton(labeled: "Cherry", in: tree2))
+    renderer.performTap(cherryBtn.id)
+    renderer.renderIfNeeded()
+    let tree3 = try XCTUnwrap(renderer.tree)
+    XCTAssertTrue(allTextStrings(in: tree3).contains("Selected:Cherry"))
+  }
+
+  // MARK: - 5. navigationBarTitleDisplayMode & ToolbarTitleDisplayMode
+
+  @MainActor
+  func testNavigationBarTitleDisplayModeControlsStyleAndHeight() async throws {
+    XCTAssertNotEqual(ToolbarTitleDisplayMode.automatic, ToolbarTitleDisplayMode.inline)
+    XCTAssertNotEqual(ToolbarTitleDisplayMode.inline, ToolbarTitleDisplayMode.large)
+
+    func renderNavBar(mode: NavigationBarItem.TitleDisplayMode) throws -> Element {
+      StateRegistry.shared.reset()
+      let renderer = Renderer(
+        backend: FakeBackend(),
+        root: AnyView(
+          NavigationStack {
+            Text("Body")
+              .navigationTitle("Settings")
+              .navigationBarTitleDisplayMode(mode)
+          }
+        ),
+        size: Size(width: 390, height: 844)
+      )
+      renderer.mount()
+      return try XCTUnwrap(findSemantic("navBar", in: try XCTUnwrap(renderer.tree)))
+    }
+
+    let largeBar = try renderNavBar(mode: .large)
+    let inlineBar = try renderNavBar(mode: .inline)
+    XCTAssertEqual(largeBar.props.semanticControl?.styleName, "large")
+    XCTAssertEqual(inlineBar.props.semanticControl?.styleName, "inline")
+    XCTAssertGreaterThan(largeBar.frame.height, inlineBar.frame.height + 20)
+
+    // toolbarTitleDisplayMode(.large) wires through the same pipeline.
+    StateRegistry.shared.reset()
+    let toolbarModeRenderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(
+        NavigationStack {
+          Text("Body")
+            .navigationTitle("Explore")
+            .toolbarTitleDisplayMode(.large)
+        }
+      ),
+      size: Size(width: 390, height: 844)
+    )
+    toolbarModeRenderer.mount()
+    let bar = try XCTUnwrap(findSemantic("navBar", in: try XCTUnwrap(toolbarModeRenderer.tree)))
+    XCTAssertEqual(bar.props.semanticControl?.styleName, "large")
+  }
+
+  // MARK: - 6. ToolbarItemPlacement
+
+  @MainActor
+  func testToolbarItemPlacementsDistinguishAndRouteToDistinctRegions() async throws {
+    XCTAssertNotEqual(ToolbarItemPlacement.topBarLeading, ToolbarItemPlacement.topBarTrailing)
+    XCTAssertNotEqual(ToolbarItemPlacement.navigationBarLeading, ToolbarItemPlacement.navigationBarTrailing)
+    XCTAssertNotEqual(ToolbarItemPlacement.principal, ToolbarItemPlacement.automatic)
+    XCTAssertNotEqual(ToolbarItemPlacement.bottomBar, ToolbarItemPlacement.status)
+    XCTAssertNotEqual(ToolbarItemPlacement.primaryAction, ToolbarItemPlacement.secondaryAction)
+    XCTAssertNotEqual(ToolbarItemPlacement.keyboard, ToolbarItemPlacement.bottomBar)
+
+    struct ToolbarDemo: View {
+      @State var log: String = ""
+      var body: some View {
+        NavigationStack {
+          VStack {
+            Text(verbatim: "Log:\(log)")
+          }
+          .navigationTitle("Editor")
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+              Button("Cancel") { log = "cancelled" }
+            }
+            ToolbarItem(placement: .principal) {
+              Text("CustomCenter")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+              Button("Save") { log = "saved" }
+            }
+            ToolbarItem(placement: .bottomBar) {
+              Button("Share") { log = "shared" }
+            }
+            ToolbarItem(placement: .status) {
+              Text("3 items")
+            }
+            ToolbarItem(placement: .keyboard) {
+              Button("DoneKB") { log = "kbDone" }
+            }
+          }
+        }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(ToolbarDemo()),
+      size: Size(width: 390, height: 844)
+    )
+    renderer.mount()
+    let tree = try XCTUnwrap(renderer.tree)
+
+    let leadingSlot = try XCTUnwrap(findSemantic("navBarLeading", in: tree))
+    let principalSlot = try XCTUnwrap(findSemantic("navBarPrincipal", in: tree))
+    let trailingSlot = try XCTUnwrap(findSemantic("navBarTrailing", in: tree))
+    let bottomBar = try XCTUnwrap(findSemantic("bottomBar", in: tree))
+    let kbBar = try XCTUnwrap(findSemantic("keyboardToolbar", in: tree))
+
+    XCTAssertNotNil(findButton(labeled: "Cancel", in: leadingSlot))
+    XCTAssertTrue(allTextStrings(in: principalSlot).contains("CustomCenter"))
+    XCTAssertNotNil(findButton(labeled: "Save", in: trailingSlot))
+    XCTAssertNotNil(findButton(labeled: "Share", in: bottomBar))
+    XCTAssertTrue(allTextStrings(in: bottomBar).contains("3 items"))
+    XCTAssertNotNil(findButton(labeled: "DoneKB", in: kbBar))
+
+    // Verify real geometric placement: leading < principal < trailing horizontally,
+    // and bottomBar sits below the top navBar.
+    XCTAssertLessThan(leadingSlot.frame.minX, principalSlot.frame.minX)
+    XCTAssertLessThan(principalSlot.frame.minX, trailingSlot.frame.minX)
+    let navBar = try XCTUnwrap(findSemantic("navBar", in: tree))
+    XCTAssertGreaterThan(bottomBar.frame.minY, navBar.frame.maxY)
+
+    // Verify actions fire live and mutate @State.
+    renderer.performTap(try XCTUnwrap(findButton(labeled: "Save", in: tree)).id)
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Log:saved"))
+
+    renderer.performTap(try XCTUnwrap(findButton(labeled: "Share", in: try XCTUnwrap(renderer.tree))).id)
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Log:shared"))
+
+    renderer.performTap(try XCTUnwrap(findButton(labeled: "DoneKB", in: try XCTUnwrap(renderer.tree))).id)
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Log:kbDone"))
+  }
+
+  // MARK: - 7. SearchFieldPlacement & searchable
+
+  @MainActor
+  func testSearchFieldPlacementsAndIsPresentedBehavior() async throws {
+    XCTAssertEqual(
+      SearchFieldPlacement.navigationBarDrawer,
+      SearchFieldPlacement.navigationBarDrawer(displayMode: .automatic)
+    )
+    XCTAssertNotEqual(
+      SearchFieldPlacement.navigationBarDrawer(displayMode: .always),
+      SearchFieldPlacement.navigationBarDrawer(displayMode: .automatic)
+    )
+    XCTAssertNotEqual(SearchFieldPlacement.toolbar, SearchFieldPlacement.sidebar)
+
+    // 1. Toolbar placement inside NavigationStack mounts searchField inside navBar.
+    struct ToolbarSearchView: View {
+      @State var query = ""
+      var body: some View {
+        NavigationStack {
+          Text(verbatim: "Q:\(query)")
+            .navigationTitle("Inbox")
+            .searchable(text: $query, placement: .toolbar, prompt: "Filter")
+        }
+      }
+    }
+    let tbRenderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(ToolbarSearchView()),
+      size: Size(width: 420, height: 600)
+    )
+    tbRenderer.mount()
+    let tbTree = try XCTUnwrap(tbRenderer.tree)
+    let navBar = try XCTUnwrap(findSemantic("navBar", in: tbTree))
+    let tbSearch = try XCTUnwrap(findSemantic("searchField", in: navBar))
+    XCTAssertEqual(tbSearch.props.semanticControl?.styleName, "toolbar")
+    _ = tbRenderer.input(id: tbSearch.id, event: 7, text: "swift")
+    tbRenderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(tbRenderer.tree)).contains("Q:swift"))
+
+    // 2. navigationBarDrawer(.always) stays visible when isPresented == false,
+    //    while navigationBarDrawer(.automatic) collapses until isPresented == true.
+    struct DrawerSearchView: View {
+      let mode: SearchFieldPlacement.NavigationBarDrawerDisplayMode
+      @State var query = ""
+      @State var searching = false
+      var body: some View {
+        VStack {
+          Button("OpenSearch") { searching = true }
+          Text(verbatim: "Active:\(searching)")
+        }
+        .searchable(
+          text: $query,
+          isPresented: $searching,
+          placement: .navigationBarDrawer(displayMode: mode),
+          prompt: "Search items"
+        )
+      }
+    }
+
+    StateRegistry.shared.reset()
+    let alwaysRenderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(DrawerSearchView(mode: .always)),
+      size: Size(width: 390, height: 600)
+    )
+    alwaysRenderer.mount()
+    let alwaysSearch = try XCTUnwrap(findSemantic("searchField", in: try XCTUnwrap(alwaysRenderer.tree)))
+    XCTAssertEqual(alwaysSearch.props.semanticControl?.styleName, "navigationBarDrawer.always")
+
+    StateRegistry.shared.reset()
+    let autoRenderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(DrawerSearchView(mode: .automatic)),
+      size: Size(width: 390, height: 600)
+    )
+    autoRenderer.mount()
+    XCTAssertNil(findSemantic("searchField", in: try XCTUnwrap(autoRenderer.tree)))
+    let openBtn = try XCTUnwrap(findButton(labeled: "OpenSearch", in: try XCTUnwrap(autoRenderer.tree)))
+    autoRenderer.performTap(openBtn.id)
+    autoRenderer.renderIfNeeded()
+    let autoSearch = try XCTUnwrap(findSemantic("searchField", in: try XCTUnwrap(autoRenderer.tree)))
+    XCTAssertEqual(autoSearch.props.semanticControl?.styleName, "navigationBarDrawer.automatic")
+    // Cancel via semantic bool input clears query and sets isPresented = false.
+    autoRenderer.performBoolInput(autoSearch.id, value: false)
+    autoRenderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(autoRenderer.tree)).contains("Active:false"))
+  }
+
+  // MARK: - 8. MagnifyGesture Callbacks & Multi-Touch Input
+
+  @MainActor
+  func testMagnifyGestureMultiTouchPinchAndDirectMagnifyCallbacks() async throws {
+    final class Recorder {
+      var changedValues: [MagnifyGesture.Value] = []
+      var endedValues: [MagnifyGesture.Value] = []
+      var gestureStates: [CGFloat] = []
+    }
+
+    struct PinchCanvas: View {
+      let recorder: Recorder
+      @GestureState private var liveScale: CGFloat = 1.0
+
+      var body: some View {
+        Rectangle()
+          .fill(Color.blue)
+          .frame(width: 200, height: 200)
+          .gesture(
+            MagnifyGesture(minimumScaleDelta: 0.05)
+              .updating($liveScale) { value, state, _ in
+                state = value.magnification
+              }
+              .onChanged { value in
+                recorder.changedValues.append(value)
+                recorder.gestureStates.append(liveScale)
+              }
+              .onEnded { value in
+                recorder.endedValues.append(value)
+              }
+          )
+      }
+    }
+
+    let recorder = Recorder()
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(PinchCanvas(recorder: recorder)),
+      size: Size(width: 200, height: 200)
+    )
+    renderer.mount()
+
+    // Two-finger pinch: fingers start at (80, 100) and (120, 100) -> distance 40, midpoint (100, 100).
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 80, y: 100), timestamp: 1.0, pointerID: 0))
+    renderer.dispatchPointer(PointerEvent(kind: .down, location: Point(x: 120, y: 100), timestamp: 1.01, pointerID: 1))
+
+    // Tiny movement below minimumScaleDelta (41 / 40 = 1.025, delta = 0.025 < 0.05) -> ignored.
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 121, y: 100), timestamp: 1.05, pointerID: 1))
+    XCTAssertTrue(recorder.changedValues.isEmpty)
+
+    // Spread to distance 80 (scale = 2.0) -> activates and fires onChanged.
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 60, y: 100), timestamp: 1.10, pointerID: 0))
+    renderer.dispatchPointer(PointerEvent(kind: .move, location: Point(x: 140, y: 100), timestamp: 1.20, pointerID: 1))
+    XCTAssertEqual(recorder.changedValues.count, 2)
+    let peak = try XCTUnwrap(recorder.changedValues.last)
+    XCTAssertEqual(Double(peak.magnification), 2.0, accuracy: 0.01)
+    XCTAssertGreaterThan(Double(peak.velocity), 0.0)
+    XCTAssertEqual(Double(peak.startAnchor.x), 0.5, accuracy: 0.01)
+    XCTAssertEqual(Double(peak.startAnchor.y), 0.5, accuracy: 0.01)
+    XCTAssertEqual(Double(peak.startLocation.x), 100.0, accuracy: 0.5)
+    XCTAssertEqual(Double(peak.startLocation.y), 100.0, accuracy: 0.5)
+    XCTAssertEqual(Double(recorder.gestureStates.last ?? 0), 2.0, accuracy: 0.01)
+
+    // Lifting one finger fires onEnded.
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 140, y: 100), timestamp: 1.25, pointerID: 1))
+    renderer.dispatchPointer(PointerEvent(kind: .up, location: Point(x: 60, y: 100), timestamp: 1.26, pointerID: 0))
+    XCTAssertEqual(recorder.endedValues.count, 1)
+    XCTAssertEqual(Double(try XCTUnwrap(recorder.endedValues.first).magnification), 2.0, accuracy: 0.01)
+
+    // Direct native bridge event (Android nativeMagnify / Harmony event 21) also drives callbacks.
+    let handledBegan = renderer.performMagnify(
+      phase: .began, magnification: 1.0, velocity: 0, center: CGPoint(x: 100, y: 100), timestamp: 2.0)
+    let handledChanged = renderer.performMagnify(
+      phase: .changed, magnification: 1.5, velocity: 2.5, center: CGPoint(x: 100, y: 100), timestamp: 2.2)
+    let handledEnded = renderer.performMagnify(
+      phase: .ended, magnification: 1.5, velocity: 0, center: CGPoint(x: 100, y: 100), timestamp: 2.3)
+    XCTAssertTrue(handledBegan && handledChanged && handledEnded)
+    XCTAssertEqual(recorder.endedValues.count, 2)
+    XCTAssertEqual(Double(try XCTUnwrap(recorder.endedValues.last).magnification), 1.5, accuracy: 0.01)
+
+    // A cancelled pinch must not run its completion handler.
+    let center = CGPoint(x: 100, y: 100)
+    XCTAssertTrue(renderer.performMagnify(phase: .began, magnification: 1, center: center))
+    XCTAssertTrue(renderer.performMagnify(phase: .changed, magnification: 1.8, center: center))
+    XCTAssertTrue(renderer.performMagnify(phase: .cancelled, magnification: 1.8, center: center))
+    XCTAssertEqual(recorder.endedValues.count, 2)
+  }
+
+  @MainActor
+  func testNativePinchCancelsSingleFingerDragWithoutCommittingIt() async throws {
+    var drags = 0
+    var commits = 0
+    let canvas = Rectangle().frame(width: 200, height: 200)
+      .gesture(DragGesture(minimumDistance: 5)
+        .onChanged { _ in drags += 1 }
+        .onEnded { _ in commits += 1 })
+      .simultaneousGesture(MagnifyGesture().onChanged { _ in })
+    let renderer = Renderer(
+      backend: FakeBackend(), root: AnyView(canvas), size: Size(width: 200, height: 200))
+    renderer.mount()
+    let point = CGPoint(x: 100, y: 100)
+    renderer.input(event: 2, point: point)
+    renderer.input(event: 1, point: CGPoint(x: 110, y: 100))
+    XCTAssertEqual(drags, 1)
+    XCTAssertTrue(renderer.performMagnify(phase: .began, magnification: 1, center: point))
+    renderer.performMagnify(phase: .changed, magnification: 1.4, center: point)
+    renderer.performMagnify(phase: .ended, magnification: 1.4, center: point)
+    renderer.input(event: 3, point: point)
+    XCTAssertEqual(commits, 0)
+
+    renderer.input(event: 2, point: point)
+    renderer.input(event: 1, point: CGPoint(x: 120, y: 100))
+    renderer.input(event: 3, point: point)
+    XCTAssertEqual(commits, 1)
+  }
+
+  // MARK: - 9. presentationDetents, presentationDragIndicator & presentationCompactAdaptation
+
+  @MainActor
+  func testPresentationDetentsBothOverloadsAndDragIndicator() async throws {
+    // 1. Two-argument overload with explicit selection binding + drag indicator.
+    struct DetentedSheetHost: View {
+      @State var presented = true
+      @State var detent: PresentationDetent = .height(260)
+
+      var body: some View {
+        VStack {
+          Text(verbatim: "Detent:\(detent.wireSpec)")
+          Button("Expand") { detent = .large }
+        }
+        .sheet(isPresented: $presented) {
+          VStack {
+            Text("SheetBody")
+          }
+          .presentationDetents([.height(260), .medium, .large], selection: $detent)
+          .presentationDragIndicator(.visible)
+        }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(DetentedSheetHost()),
+      size: Size(width: 390, height: 800)
+    )
+    renderer.mount()
+    let tree1 = try XCTUnwrap(renderer.tree)
+    let sheet1 = try XCTUnwrap(findSemantic("sheet", in: tree1))
+    XCTAssertEqual(sheet1.props.semanticControl?.items, ["height:260.0", "medium", "large"])
+    XCTAssertEqual(sheet1.props.semanticControl?.intValue, 0)
+    XCTAssertEqual(sheet1.props.semanticControl?.boolValue, true)
+    XCTAssertEqual(sheet1.frame.height, 260, accuracy: 1.0)
+    XCTAssertTrue(allNodes(sheet1).contains { $0.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator" })
+
+    // Host detent snap (index 2 -> .large) updates Swift selection binding and resizes sheet!
+    renderer.performIntInput(sheet1.id, value: 2)
+    renderer.renderIfNeeded()
+    let tree2 = try XCTUnwrap(renderer.tree)
+    let sheet2 = try XCTUnwrap(findSemantic("sheet", in: tree2))
+    XCTAssertTrue(allTextStrings(in: tree2).contains("Detent:large"))
+    XCTAssertEqual(sheet2.props.semanticControl?.intValue, 2)
+    XCTAssertEqual(sheet2.frame.height, 800 * 0.92, accuracy: 1.0)
+
+    // Host detent snap (index 1 -> .medium) resizes sheet to 50% of viewport height (400pt).
+    renderer.performIntInput(sheet2.id, value: 1)
+    renderer.renderIfNeeded()
+    let tree3 = try XCTUnwrap(renderer.tree)
+    let sheet3 = try XCTUnwrap(findSemantic("sheet", in: tree3))
+    XCTAssertTrue(allTextStrings(in: tree3).contains("Detent:medium"))
+    XCTAssertEqual(sheet3.frame.height, 400, accuracy: 1.0)
+
+    // A shorter viewport puts medium below the fixed-height detent.
+    renderer.resize(to: Size(width: 390, height: 510))
+    renderer.renderIfNeeded()
+    let resized = try XCTUnwrap(findSemantic("sheet", in: XCTUnwrap(renderer.tree)))
+    XCTAssertEqual(resized.props.semanticControl?.items, ["medium", "height:260.0", "large"])
+    XCTAssertEqual(resized.props.semanticControl?.intValue, 0)
+    XCTAssertEqual(resized.frame.height, 255, accuracy: 1)
+
+    // 2. One-argument overload tracks internal selection and obeys presentationDragIndicator(.hidden).
+    StateRegistry.shared.reset()
+    struct InternalDetentsHost: View {
+      @State var open = true
+      var body: some View {
+        Text("Base")
+          .sheet(isPresented: $open) {
+            Text("InternalSheet")
+              .presentationDetents([.fraction(0.4), .large])
+              .presentationDragIndicator(.hidden)
+          }
+      }
+    }
+
+    let r2 = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(InternalDetentsHost()),
+      size: Size(width: 390, height: 800)
+    )
+    r2.mount()
+    let s1 = try XCTUnwrap(findSemantic("sheet", in: try XCTUnwrap(r2.tree)))
+    XCTAssertEqual(s1.props.semanticControl?.boolValue, false)
+    XCTAssertFalse(allNodes(s1).contains { $0.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator" })
+    XCTAssertEqual(s1.frame.height, 320, accuracy: 1.0)
+
+    r2.performIntInput(s1.id, value: 1)
+    r2.renderIfNeeded()
+    let s2 = try XCTUnwrap(findSemantic("sheet", in: try XCTUnwrap(r2.tree)))
+    XCTAssertEqual(s2.props.semanticControl?.intValue, 1)
+    XCTAssertEqual(s2.frame.height, 800 * 0.92, accuracy: 1.0)
+  }
+
+  @MainActor
+  func testPresentationCompactAdaptationSingleAndDirectionalOverloads() async throws {
+    // 1. Popover with .presentationCompactAdaptation(.sheet) adapts in compact width,
+    //    stays popover in regular tablet width.
+    struct AdaptingPopover: View {
+      let horizontal: PresentationAdaptation
+      let vertical: PresentationAdaptation
+      @State var open = true
+      var body: some View {
+        Button("Open") { open = true }
+          .frame(width: 80, height: 32)
+          .popover(isPresented: $open) {
+            Text("PopoverBody")
+              .frame(width: 240, height: 140)
+              .presentationCompactAdaptation(horizontal: horizontal, vertical: vertical)
+          }
+      }
+    }
+
+    // Compact portrait (390x844 -> H:compact, V:regular): horizontal=.sheet adapts popover into sheet.
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(AdaptingPopover(horizontal: .sheet, vertical: .none)),
+      size: Size(width: 390, height: 844)
+    )
+    renderer.mount()
+    let compactTree = try XCTUnwrap(renderer.tree)
+    XCTAssertTrue(compactTree.popupPresentations.isEmpty)
+    XCTAssertEqual(findSemantic("sheet", in: compactTree)?.props.semanticControl?.styleName, "sheet")
+
+    // Resize to regular tablet (900x900 -> H:regular, V:regular): reverts to popover!
+    renderer.resize(to: Size(width: 900, height: 900))
+    renderer.renderIfNeeded()
+    let regularTree = try XCTUnwrap(renderer.tree)
+    XCTAssertEqual(regularTree.popupPresentations.count, 1)
+    XCTAssertEqual(try XCTUnwrap(regularTree.popupPresentations.first).style, .popover)
+
+    // Directional: horizontal=.none, vertical=.fullScreenCover
+    StateRegistry.shared.reset()
+    let dirRenderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(AdaptingPopover(horizontal: .none, vertical: .fullScreenCover)),
+      size: Size(width: 390, height: 844)
+    )
+    dirRenderer.mount()
+    // Portrait (H:compact, V:regular) -> uses horizontal (.none) -> stays popover!
+    XCTAssertEqual(try XCTUnwrap(dirRenderer.tree).popupPresentations.count, 1)
+
+    // Large landscape (932x430 -> H:regular, V:compact) -> uses vertical (.fullScreenCover)!
+    dirRenderer.resize(to: Size(width: 932, height: 430))
+    dirRenderer.renderIfNeeded()
+    let coverTree = try XCTUnwrap(dirRenderer.tree)
+    XCTAssertTrue(coverTree.popupPresentations.isEmpty)
+    let coverSheet = try XCTUnwrap(findSemantic("sheet", in: coverTree))
+    XCTAssertEqual(coverSheet.props.semanticControl?.styleName, "fullScreenCover")
+    XCTAssertEqual(coverSheet.frame.width, 932, accuracy: 1.0)
+    XCTAssertEqual(coverSheet.frame.height, 430, accuracy: 1.0)
+  }
+
+  // MARK: - 10. Tab inside TabView
+
+  @MainActor
+  func testTabStructWorksInsideTabView() async throws {
+    struct TabbedHost: View {
+      @State var tab = 0
+      var body: some View {
+        TabView(selection: $tab) {
+          Tab("Home", systemImage: "house", value: 0) {
+            Text("HomePage")
+          }
+          Tab("Settings", systemImage: "gear", value: 1) {
+            Text("SettingsPage")
+          }
+        }
+      }
+    }
+
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(TabbedHost()),
+      size: Size(width: 390, height: 844)
+    )
+    renderer.mount()
+    let tree1 = try XCTUnwrap(renderer.tree)
+    let tabBar = try XCTUnwrap(findSemantic("tabBar", in: tree1))
+    XCTAssertEqual(tabBar.props.semanticControl?.items, ["Home", "Settings"])
+    XCTAssertEqual(tabBar.props.semanticControl?.itemIcons, ["house", "gear"])
+    XCTAssertTrue(allTextStrings(in: tree1).contains("HomePage"))
+
+    renderer.performIntInput(tabBar.id, value: 1)
+    renderer.renderIfNeeded()
+    let tree2 = try XCTUnwrap(renderer.tree)
+    XCTAssertTrue(allTextStrings(in: tree2).contains("SettingsPage"))
+  }
+}

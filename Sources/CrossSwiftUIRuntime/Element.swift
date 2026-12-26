@@ -243,6 +243,8 @@ public struct NodeProps: Equatable {
   package var isLazyContainer = false
   public var placeholder = ""
   public var secure = false, multiline = false
+  public var keyboardType: String? = nil
+  public var autocapitalization: String? = nil
   package var plainTextField = false
   public var imagePath = ""
   public var imageData: Data? = nil
@@ -321,6 +323,7 @@ public struct NodeProps: Equatable {
   public var ignoredSafeAreaEdges: Edge.Set = []
   public var statusBarHidden: Bool? = nil
   public var isLazyPlaceholder: Bool = false
+  package var isListSection: Bool = false
   /// True when a `.shape` element is a standard box primitive (`Rectangle`, `RoundedRectangle`,
   /// `Capsule`, `Circle`) that native engines can draw directly as a styled box/border without
   /// rasterizing or freezing a fixed-size `pathBuilder` geometry.
@@ -371,6 +374,12 @@ public struct NodeProps: Equatable {
     rhs.semanticControl = nil
     lhs.statusBarHidden = nil
     rhs.statusBarHidden = nil
+    lhs.isListSection = false
+    rhs.isListSection = false
+    lhs.keyboardType = nil
+    rhs.keyboardType = nil
+    lhs.autocapitalization = nil
+    rhs.autocapitalization = nil
     lhs.transition = nil
     rhs.transition = nil
     lhs.scrollTargetBox = nil
@@ -519,6 +528,11 @@ public struct Element {
     let onPressingChanged: ((Bool) -> Void)?
     let onEnded: () -> Void
   }
+  struct MagnifyConfig {
+    let minimumScaleDelta: Double
+    let onChanged: (MagnifyGesture.Value) -> Void
+    let onEnded: (MagnifyGesture.Value, Bool) -> Void
+  }
   var continuousHoverGlobal = false
   var lazyCacheKey: ViewPath? {
     get { extras.lazyCacheKey }
@@ -571,6 +585,9 @@ public struct Element {
     var highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)? = nil
     var highPriorityDragMinimumDistance: Double = 10
     var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
+    var magnifyAction: MagnifyConfig? = nil
+    var highPriorityMagnifyAction: MagnifyConfig? = nil
+    var simultaneousMagnifyActions: [MagnifyConfig] = []
     var longPressAction: LongPressConfig? = nil
     var tapLocationAction: ((CGPoint) -> Void)? = nil
     var doubleTapLocationAction: ((CGPoint) -> Void)? = nil
@@ -591,6 +608,7 @@ public struct Element {
     var presentationStyle: PresentationStyle = .modal
     var presentationAlignment: UnitPoint? = nil
     var presentationID: ObjectIdentifier? = nil
+    var presentationConfig: PresentationConfig? = nil
     var popupPresentationIndex: Int? = nil
     var popupPresentationRole: PopupPresentationRole? = nil
     var popupPresentations: [PopupPresentationMetadata] = []
@@ -642,6 +660,9 @@ public struct Element {
       highPriorityDragAction = other.highPriorityDragAction
       highPriorityDragMinimumDistance = other.highPriorityDragMinimumDistance
       simultaneousDragActions = other.simultaneousDragActions
+      magnifyAction = other.magnifyAction
+      highPriorityMagnifyAction = other.highPriorityMagnifyAction
+      simultaneousMagnifyActions = other.simultaneousMagnifyActions
       longPressAction = other.longPressAction
       tapLocationAction = other.tapLocationAction
       doubleTapLocationAction = other.doubleTapLocationAction
@@ -662,6 +683,7 @@ public struct Element {
       presentationStyle = other.presentationStyle
       presentationAlignment = other.presentationAlignment
       presentationID = other.presentationID
+      presentationConfig = other.presentationConfig
       popupPresentationIndex = other.popupPresentationIndex
       popupPresentationRole = other.popupPresentationRole
       popupPresentations = other.popupPresentations
@@ -866,6 +888,31 @@ public struct Element {
       yield &box.simultaneousDragActions
     }
   }
+  /// Whether this element has any attached magnification gesture.
+  public var hasMagnifyGesture: Bool {
+    magnifyAction != nil || highPriorityMagnifyAction != nil || !simultaneousMagnifyActions.isEmpty
+  }
+  var magnifyAction: MagnifyConfig? {
+    get { extras.magnifyAction }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.magnifyAction
+    }
+  }
+  var highPriorityMagnifyAction: MagnifyConfig? {
+    get { extras.highPriorityMagnifyAction }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.highPriorityMagnifyAction
+    }
+  }
+  var simultaneousMagnifyActions: [MagnifyConfig] {
+    get { extras.simultaneousMagnifyActions }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.simultaneousMagnifyActions
+    }
+  }
   var longPressAction: LongPressConfig? {
     get { extras.longPressAction }
     _modify {
@@ -1004,6 +1051,13 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.presentationID
+    }
+  }
+  package var presentationConfig: PresentationConfig? {
+    get { extras.presentationConfig }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.presentationConfig
     }
   }
   package var popupPresentationIndex: Int? {
@@ -1162,7 +1216,9 @@ public struct Element {
   public var acceptsPointerInput: Bool { handlesPointerInput }
 
   package var handlesPointerInput: Bool {
-    action != nil || doubleTapAction != nil || dragAction != nil || secondaryAction != nil
+    action != nil || doubleTapAction != nil || dragAction != nil
+      || highPriorityDragAction != nil || !simultaneousDragActions.isEmpty
+      || hasMagnifyGesture || secondaryAction != nil || longPressAction != nil
   }
 
   package var supportsTranslation: Bool {
@@ -1310,6 +1366,7 @@ extension Element {
     from source: Element,
     inheritExplicitID: Bool
   ) {
+    if source.props.isListSection { props.isListSection = true }
     let sourceHasBackground = source.props.background != nil
     let sourceHasBorder = source.props.borderWidth > 0
     let sourceHasClip =

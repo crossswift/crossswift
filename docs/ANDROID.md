@@ -9,13 +9,15 @@ facade (`CrossSwiftUIRuntime` + `CrossSwiftUI`). `CrossSwiftUIRuntime` owns view
 evaluation, `@State` / `@Observable` tracking, layout, and `NodeID` identity in
 Swift, while `CrossSwiftUI` (`Sources/CrossSwiftUI/Android`, `AndroidHost` +
 `CSwiftUIAndroid`) bridges layout snapshots and user interactions over JNI to
-Jetpack Compose (`SwiftUIComposeHost` and `AndroidStyleRenderers`).
+Jetpack Compose (`SwiftUIComposeHost` and `SwiftUIRenderers`).
 
 ```text
 SwiftUI view → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
                      ↑                                                        │
                      └──────── taps, text, selection, scroll & back ──────────┘
 ```
+
+Swift 6.4.2 requires Android NDK r30 or newer.
 
 ## Package graph & build workflows
 
@@ -46,25 +48,21 @@ Two build workflows are supported:
    Swift library against `CROSS_SWIFTUI_ANDROID=1`, `CrossSwiftUI`, and
    `CSwiftUIAndroid`, and hosting it in Jetpack Compose with `SwiftUIComposeHost`.
 
-## Rendering model (`SwiftUI` vs `SwiftCompose`)
+## Android UI frameworks
 
-Per [`specs/mobile-toolkits.md`](../specs/mobile-toolkits.md), CrossSwift separates mobile rendering into two orthogonal channels:
+`import SwiftUI` targets the iOS 27 layout and interaction model.
+[SwiftCompose](../specs/swiftcompose.md) uses native Jetpack Compose Material 3.
+Import `SwiftCompose` and define `makeComposeSession() -> ComposeSession` in
+`Entry.Android.swift`. CrossXcodeBuild uses the target sources to generate a JNI
+entry point and a Gradle project. Build [SwiftComposeGallery](../Examples/SwiftComposeGallery)
+from the repository root.
 
-- **`SwiftUI` channel (iOS 1:1 replication, default)**: `SwiftUIComposeHost` always renders faithful iOS 1:1 UI/UX on Android — translucent Liquid Glass bars, grouped inset lists, capsule switches/sliders/segmented controls/steppers, sheets, action sheets, and alerts — while preserving native Android OS plumbing (edge-to-edge safe areas, system bar luminance sync, IME editing/composition, accessibility, system back gesture, clipboard/URL intents, and vector icon rendering).
-- **`SwiftCompose` channel (native Android Material 3)**: Apps and cross-platform component libraries targeting native Android Material 3 controls, layout, typography, ripples, and motion can build directly through `crossxcodebuild` by setting `CROSS_MOBILE_TOOLKIT=compose` (or `CROSS_MOBILE_TOOLKIT=auto` when project sources directly import `SwiftCompose`). `crossxcodebuild` stages `CrossNativeToolkitCore`, `SwiftCompose`, `SwiftComposeAndroid`, pure-Swift local SwiftPM dependencies, and the generated Kotlin Material 3 Gradle host (`GeneratedComposeDispatcher.kt` + `SwiftComposeBridge.kt` + `MainActivity.kt`) with zero hand-written Gradle files in the app repository:
-  ```bash
-  swift run crossxcodebuild \
-    -project /path/to/Example.xcodeproj \
-    -scheme Example \
-    -configuration Debug \
-    -destination generic/platform=Android \
-    -derivedDataPath build \
-    CROSS_MOBILE_TOOLKIT=compose \
-    build
-  ```
-  (See also the [SwiftCompose gallery](../Examples/SwiftComposeGallery) and `CROSS_MOBILE_TOOLKIT=arkui` for native HarmonyOS ArkUI builds.)
-
-> **Deprecated settings**: `ANDROID_UI_STYLE` and `ANDROID_STYLE_SWITCHER` are deprecated and ignored (non-iOS / enabled values emit a build warning to stderr). The `SwiftUI` channel always renders iOS 1:1 without a runtime style switcher.
+```sh
+swift run crossxcodebuild \
+  -project Examples/SwiftComposeGallery/SwiftComposeGallery.xcodeproj \
+  -scheme SwiftComposeGallery -configuration Debug \
+  -destination generic/platform=Android -derivedDataPath build build
+```
 
 ## Capabilities & host integration
 

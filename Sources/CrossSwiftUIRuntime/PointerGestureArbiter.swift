@@ -58,6 +58,9 @@ struct PointerTargetNode {
   let highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)?
   let highPriorityDragMinimumDistance: Double
   let simultaneousDragActions: [(DragGesture.Value, Bool) -> Void]
+  let magnifyAction: Element.MagnifyConfig?
+  let highPriorityMagnifyAction: Element.MagnifyConfig?
+  let simultaneousMagnifyActions: [Element.MagnifyConfig]
   let longPressAction: Element.LongPressConfig?
   let secondaryAction: ((CGPoint) -> Void)?
   let hoverAction: ((Bool) -> Void)?
@@ -85,6 +88,9 @@ struct PointerTargetNode {
     self.highPriorityDragAction = element.highPriorityDragAction
     self.highPriorityDragMinimumDistance = element.highPriorityDragMinimumDistance
     self.simultaneousDragActions = element.simultaneousDragActions
+    self.magnifyAction = element.magnifyAction
+    self.highPriorityMagnifyAction = element.highPriorityMagnifyAction
+    self.simultaneousMagnifyActions = element.simultaneousMagnifyActions
     self.longPressAction = element.longPressAction
     self.secondaryAction = element.secondaryAction
     self.hoverAction = element.hoverAction
@@ -123,6 +129,9 @@ struct PointerTargetNode {
     self.highPriorityDragAction = handlers.highPriorityDragAction
     self.highPriorityDragMinimumDistance = handlers.highPriorityDragMinimumDistance
     self.simultaneousDragActions = handlers.simultaneousDragActions
+    self.magnifyAction = handlers.magnifyAction
+    self.highPriorityMagnifyAction = handlers.highPriorityMagnifyAction
+    self.simultaneousMagnifyActions = handlers.simultaneousMagnifyActions
     self.longPressAction = handlers.longPressAction
     self.secondaryAction = handlers.secondaryAction.map { fn in
       { pt in fn(Point(x: Double(pt.x), y: Double(pt.y))) }
@@ -218,6 +227,7 @@ private struct ElementPointerScene: PointerTargetScene {
       || node.doubleTapLocationAction != nil
       || node.dragAction != nil || node.highPriorityDragAction != nil
       || !node.simultaneousDragActions.isEmpty
+      || node.hasMagnifyGesture
       || node.longPressAction != nil || node.scrollAction != nil
       || node.secondaryAction != nil || node.hoverAction != nil
       || node.continuousHoverAction != nil || node.pressedAction != nil
@@ -304,6 +314,37 @@ public final class PointerGestureArbiter {
     var fallbackSimultaneousActions: [(DragGesture.Value, Bool) -> Void] = []
   }
 
+  private struct PendingPinch {
+    var nodeID: Int
+    let isHighPriority: Bool
+    let simultaneousIDs: [Int]
+    let pointerA: Int
+    let pointerB: Int
+    let initialDistance: Double
+    let startRootCenter: Point
+    let targetFrame: Rect
+    let minimumScaleDelta: Double
+    var active: Bool
+    var lastScale: Double
+    var lastTimestamp: TimeInterval
+    var fallbackAction: Element.MagnifyConfig?
+    var fallbackSimultaneousActions: [Element.MagnifyConfig]
+  }
+
+  private struct ActiveDirectMagnify {
+    var nodeID: Int
+    let isHighPriority: Bool
+    let simultaneousIDs: [Int]
+    let startRootCenter: Point
+    let targetFrame: Rect
+    let minimumScaleDelta: Double
+    var active: Bool
+    var lastScale: Double
+    var lastTimestamp: TimeInterval
+    var fallbackAction: Element.MagnifyConfig?
+    var fallbackSimultaneousActions: [Element.MagnifyConfig]
+  }
+
   public var configuration: Configuration
 
   /// Optional observer invoked whenever a tappable/styled node's pressed visual
@@ -319,6 +360,9 @@ public final class PointerGestureArbiter {
   private var lastTap: LastTap?
   private var pendingLongPress: PendingLongPress?
   private var pendingDrag: PendingDrag?
+  private var activePointers: [Int: Point] = [:]
+  private var pendingPinch: PendingPinch?
+  private var activeDirectMagnify: ActiveDirectMagnify?
 
   private var pressedTargetID: Int?
   private var pressedActive = false
@@ -357,6 +401,17 @@ public final class PointerGestureArbiter {
     return NodeID(rawValue: drag.nodeID)
   }
 
+  /// The node owning the currently active magnification gesture, if any.
+  public var activeMagnifyNodeID: NodeID? {
+    if let pinch = pendingPinch, pinch.active {
+      return NodeID(rawValue: pinch.nodeID)
+    }
+    if let direct = activeDirectMagnify, direct.active {
+      return NodeID(rawValue: direct.nodeID)
+    }
+    return nil
+  }
+
   #if !os(WASI)
     /// The retained native node owning the currently active drag gesture, if any.
     public var activeDragNativeNodeID: NativeNodeID? {
@@ -388,6 +443,9 @@ public final class PointerGestureArbiter {
     pendingLongPress = nil
     pendingTap = nil
     cancelDrag(in: scene)
+    cancelPinch(in: scene)
+    cancelDirectMagnify(in: scene)
+    activePointers.removeAll()
     lastTap = nil
     clearHover()
   }
@@ -431,6 +489,165 @@ public final class PointerGestureArbiter {
   @discardableResult
   public func handle(_ event: PointerEvent, in root: Element?) -> Bool {
     handle(event, scene: root.map(ElementPointerScene.init(root:)))
+  }
+
+  /// Processes a native magnification/pinch gesture sample against the mounted `Element` tree.
+  @discardableResult
+  public func handleMagnify(
+    phase: MagnifyPhase,
+    magnification: Double,
+    velocity: Double = 0,
+    center: Point,
+    timestamp: TimeInterval = 0,
+    targetID: Int? = nil,
+    in root: Element?
+  ) -> Bool {
+    handleMagnify(
+      phase: phase,
+      magnification: magnification,
+      velocity: velocity,
+      center: center,
+      timestamp: timestamp,
+      targetID: targetID,
+      scene: root.map(ElementPointerScene.init(root:))
+    )
+  }
+
+  @discardableResult
+  func handleMagnify(
+    phase: MagnifyPhase,
+    magnification: Double,
+    velocity: Double = 0,
+    center: Point,
+    timestamp: TimeInterval = 0,
+    targetID: Int? = nil,
+    scene: (any PointerTargetScene)?
+  ) -> Bool {
+    let clampedScale = max(0.01, magnification.isFinite ? magnification : 1.0)
+    switch phase {
+    case .began:
+      cancelDirectMagnify(in: scene)
+      guard let scene else { return false }
+      let chain = resolveMagnifyChain(center: center, targetID: targetID, scene: scene)
+      guard let resolved = pickMagnifyTarget(in: chain, scene: scene) else { return false }
+      releasePressed(in: scene)
+      if let lp = pendingLongPress, !lp.fired {
+        lp.config.onPressingChanged?(false)
+      }
+      pendingLongPress = nil
+      pendingTap = nil
+      cancelDrag(in: scene)
+      var state = ActiveDirectMagnify(
+        nodeID: resolved.nodeID,
+        isHighPriority: resolved.isHighPriority,
+        simultaneousIDs: resolved.simultaneousIDs,
+        startRootCenter: center,
+        targetFrame: resolved.targetFrame,
+        minimumScaleDelta: resolved.minimumScaleDelta,
+        active: resolved.minimumScaleDelta <= 0 || abs(clampedScale - 1.0) >= resolved.minimumScaleDelta,
+        lastScale: clampedScale,
+        lastTimestamp: timestamp,
+        fallbackAction: resolved.primaryConfig,
+        fallbackSimultaneousActions: resolved.simultaneousConfigs
+      )
+      if state.active {
+        emitMagnify(
+          nodeID: &state.nodeID,
+          isHighPriority: state.isHighPriority,
+          simultaneousIDs: state.simultaneousIDs,
+          startRootCenter: state.startRootCenter,
+          targetFrame: state.targetFrame,
+          scale: clampedScale,
+          velocity: velocity,
+          timestamp: timestamp,
+          ended: false,
+          cancelled: false,
+          fallbackAction: &state.fallbackAction,
+          fallbackSimultaneousActions: &state.fallbackSimultaneousActions,
+          scene: scene
+        )
+      }
+      activeDirectMagnify = state
+      return true
+
+    case .changed:
+      if activeDirectMagnify == nil {
+        _ = handleMagnify(
+          phase: .began,
+          magnification: 1.0,
+          velocity: 0,
+          center: center,
+          timestamp: timestamp,
+          targetID: targetID,
+          scene: scene
+        )
+      }
+      guard var state = activeDirectMagnify else { return false }
+      if !state.active && abs(clampedScale - 1.0) >= state.minimumScaleDelta {
+        state.active = true
+      }
+      let dt = timestamp - state.lastTimestamp
+      let effectiveVelocity: Double
+      if velocity != 0 && velocity.isFinite {
+        effectiveVelocity = velocity
+      } else if dt > 1e-6 {
+        effectiveVelocity = (clampedScale - state.lastScale) / dt
+      } else {
+        effectiveVelocity = 0
+      }
+      state.lastScale = clampedScale
+      state.lastTimestamp = timestamp
+      if state.active {
+        emitMagnify(
+          nodeID: &state.nodeID,
+          isHighPriority: state.isHighPriority,
+          simultaneousIDs: state.simultaneousIDs,
+          startRootCenter: state.startRootCenter,
+          targetFrame: state.targetFrame,
+          scale: clampedScale,
+          velocity: effectiveVelocity,
+          timestamp: timestamp,
+          ended: false,
+          cancelled: false,
+          fallbackAction: &state.fallbackAction,
+          fallbackSimultaneousActions: &state.fallbackSimultaneousActions,
+          scene: scene
+        )
+      }
+      activeDirectMagnify = state
+      return true
+
+    case .ended, .cancelled:
+      guard var state = activeDirectMagnify else { return false }
+      activeDirectMagnify = nil
+      if state.active {
+        let dt = timestamp - state.lastTimestamp
+        let effectiveVelocity: Double
+        if velocity != 0 && velocity.isFinite {
+          effectiveVelocity = velocity
+        } else if dt > 1e-6 {
+          effectiveVelocity = (clampedScale - state.lastScale) / dt
+        } else {
+          effectiveVelocity = 0
+        }
+        emitMagnify(
+          nodeID: &state.nodeID,
+          isHighPriority: state.isHighPriority,
+          simultaneousIDs: state.simultaneousIDs,
+          startRootCenter: state.startRootCenter,
+          targetFrame: state.targetFrame,
+          scale: clampedScale,
+          velocity: effectiveVelocity,
+          timestamp: timestamp,
+          ended: true,
+          cancelled: phase == .cancelled,
+          fallbackAction: &state.fallbackAction,
+          fallbackSimultaneousActions: &state.fallbackSimultaneousActions,
+          scene: scene
+        )
+      }
+      return true
+    }
   }
 
   /// Drops any currently hovered node that has been unmounted, hidden,
@@ -490,7 +707,8 @@ public final class PointerGestureArbiter {
 
     case .cancel:
       let hadActive =
-        pressedTargetID != nil || pendingTap != nil || pendingLongPress != nil || pendingDrag != nil
+        pressedTargetID != nil || pendingTap != nil || pendingLongPress != nil
+        || pendingDrag != nil || pendingPinch != nil || activeDirectMagnify != nil
       releasePressed(in: scene)
       if let lp = pendingLongPress, !lp.fired {
         lp.config.onPressingChanged?(false)
@@ -498,6 +716,9 @@ public final class PointerGestureArbiter {
       pendingLongPress = nil
       pendingTap = nil
       cancelDrag(in: scene)
+      cancelPinch(in: scene)
+      cancelDirectMagnify(in: scene)
+      activePointers.removeAll()
       lastTap = nil
       return hadActive
 
@@ -533,6 +754,74 @@ public final class PointerGestureArbiter {
   // MARK: - Event Handlers
 
   private func handleDown(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
+    activePointers[event.pointerID] = event.location
+
+    if activePointers.count >= 2, pendingPinch == nil, let scene {
+      let orderedIDs = activePointers.keys.sorted()
+      let idA = orderedIDs[0]
+      let idB = orderedIDs[1]
+      if let pA = activePointers[idA], let pB = activePointers[idB] {
+        let mid = Point(x: (pA.x + pB.x) * 0.5, y: (pA.y + pB.y) * 0.5)
+        var chain = scene.hitTestTargets(at: mid, hover: false)
+        if pickMagnifyTarget(in: chain, scene: scene) == nil {
+          chain = scene.hitTestTargets(at: pA, hover: false)
+        }
+        if pickMagnifyTarget(in: chain, scene: scene) == nil {
+          chain = scene.hitTestTargets(at: pB, hover: false)
+        }
+        if let resolved = pickMagnifyTarget(in: chain, scene: scene) {
+          releasePressed(in: scene)
+          if let lp = pendingLongPress, !lp.fired {
+            lp.config.onPressingChanged?(false)
+          }
+          pendingLongPress = nil
+          pendingTap = nil
+          cancelDrag(in: scene)
+          lastTap = nil
+          let initDist = max(1.0, hypot(pB.x - pA.x, pB.y - pA.y))
+          var pinch = PendingPinch(
+            nodeID: resolved.nodeID,
+            isHighPriority: resolved.isHighPriority,
+            simultaneousIDs: resolved.simultaneousIDs,
+            pointerA: idA,
+            pointerB: idB,
+            initialDistance: initDist,
+            startRootCenter: mid,
+            targetFrame: resolved.targetFrame,
+            minimumScaleDelta: resolved.minimumScaleDelta,
+            active: resolved.minimumScaleDelta <= 0,
+            lastScale: 1.0,
+            lastTimestamp: event.timestamp,
+            fallbackAction: resolved.primaryConfig,
+            fallbackSimultaneousActions: resolved.simultaneousConfigs
+          )
+          if pinch.active {
+            emitMagnify(
+              nodeID: &pinch.nodeID,
+              isHighPriority: pinch.isHighPriority,
+              simultaneousIDs: pinch.simultaneousIDs,
+              startRootCenter: pinch.startRootCenter,
+              targetFrame: pinch.targetFrame,
+              scale: 1.0,
+              velocity: 0,
+              timestamp: event.timestamp,
+              ended: false,
+              cancelled: false,
+              fallbackAction: &pinch.fallbackAction,
+              fallbackSimultaneousActions: &pinch.fallbackSimultaneousActions,
+              scene: scene
+            )
+          }
+          pendingPinch = pinch
+          return true
+        }
+      }
+    }
+
+    if pendingPinch != nil {
+      return true
+    }
+
     releasePressed(in: scene)
     if let lp = pendingLongPress, !lp.fired {
       lp.config.onPressingChanged?(false)
@@ -678,6 +967,43 @@ public final class PointerGestureArbiter {
   }
 
   private func handleMove(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
+    if activePointers[event.pointerID] != nil {
+      activePointers[event.pointerID] = event.location
+    }
+
+    if var pinch = pendingPinch {
+      if let pA = activePointers[pinch.pointerA], let pB = activePointers[pinch.pointerB] {
+        let dist = hypot(pB.x - pA.x, pB.y - pA.y)
+        let scale = max(0.01, dist / pinch.initialDistance)
+        if !pinch.active && abs(scale - 1.0) >= pinch.minimumScaleDelta {
+          pinch.active = true
+        }
+        let dt = event.timestamp - pinch.lastTimestamp
+        let velocity = dt > 1e-6 ? (scale - pinch.lastScale) / dt : 0
+        pinch.lastScale = scale
+        pinch.lastTimestamp = event.timestamp
+        if pinch.active {
+          emitMagnify(
+            nodeID: &pinch.nodeID,
+            isHighPriority: pinch.isHighPriority,
+            simultaneousIDs: pinch.simultaneousIDs,
+            startRootCenter: pinch.startRootCenter,
+            targetFrame: pinch.targetFrame,
+            scale: scale,
+            velocity: velocity,
+            timestamp: event.timestamp,
+            ended: false,
+            cancelled: false,
+            fallbackAction: &pinch.fallbackAction,
+            fallbackSimultaneousActions: &pinch.fallbackSimultaneousActions,
+            scene: scene
+          )
+        }
+        pendingPinch = pinch
+      }
+      return true
+    }
+
     var handled = false
 
     if let lp = pendingLongPress, !lp.fired {
@@ -748,6 +1074,32 @@ public final class PointerGestureArbiter {
   }
 
   private func handleUp(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
+    activePointers.removeValue(forKey: event.pointerID)
+
+    if var pinch = pendingPinch {
+      if event.pointerID == pinch.pointerA || event.pointerID == pinch.pointerB || activePointers.count < 2 {
+        pendingPinch = nil
+        if pinch.active {
+          emitMagnify(
+            nodeID: &pinch.nodeID,
+            isHighPriority: pinch.isHighPriority,
+            simultaneousIDs: pinch.simultaneousIDs,
+            startRootCenter: pinch.startRootCenter,
+            targetFrame: pinch.targetFrame,
+            scale: pinch.lastScale,
+            velocity: 0,
+            timestamp: event.timestamp,
+            ended: true,
+            cancelled: false,
+            fallbackAction: &pinch.fallbackAction,
+            fallbackSimultaneousActions: &pinch.fallbackSimultaneousActions,
+            scene: scene
+          )
+        }
+      }
+      return true
+    }
+
     releasePressed(in: scene)
 
     if var drag = pendingDrag {
@@ -953,6 +1305,224 @@ public final class PointerGestureArbiter {
     pendingDrag = nil
     if drag.active {
       emitDrag(&drag, point: drag.startRoot, timestamp: 0, ended: true, cancelled: true, scene: scene)
+    }
+  }
+
+  private struct ResolvedMagnifyTarget {
+    let nodeID: Int
+    let isHighPriority: Bool
+    let simultaneousIDs: [Int]
+    let targetFrame: Rect
+    let minimumScaleDelta: Double
+    let primaryConfig: Element.MagnifyConfig?
+    let simultaneousConfigs: [Element.MagnifyConfig]
+  }
+
+  private func resolveMagnifyChain(
+    center: Point,
+    targetID: Int?,
+    scene: any PointerTargetScene
+  ) -> [PointerTargetNode] {
+    var chain = scene.hitTestTargets(at: center, hover: false)
+    if let targetID, let explicit = scene.targetNode(for: targetID),
+      !chain.contains(where: { $0.id == targetID })
+    {
+      chain.insert(explicit, at: 0)
+    }
+    return chain
+  }
+
+  private func pickMagnifyTarget(
+    in chain: [PointerTargetNode],
+    scene: any PointerTargetScene
+  ) -> ResolvedMagnifyTarget? {
+    let simNodes = chain.filter { !$0.simultaneousMagnifyActions.isEmpty }
+    let simIDs = simNodes.map(\.id)
+    let simConfigs = simNodes.flatMap(\.simultaneousMagnifyActions)
+
+    if let high = chain.reversed().first(where: { $0.highPriorityMagnifyAction != nil }),
+      let cfg = high.highPriorityMagnifyAction
+    {
+      return ResolvedMagnifyTarget(
+        nodeID: high.id,
+        isHighPriority: true,
+        simultaneousIDs: simIDs,
+        targetFrame: high.rootFrame,
+        minimumScaleDelta: cfg.minimumScaleDelta,
+        primaryConfig: cfg,
+        simultaneousConfigs: simConfigs
+      )
+    }
+    if let std = chain.first(where: { $0.magnifyAction != nil }),
+      let cfg = std.magnifyAction
+    {
+      return ResolvedMagnifyTarget(
+        nodeID: std.id,
+        isHighPriority: false,
+        simultaneousIDs: simIDs,
+        targetFrame: std.rootFrame,
+        minimumScaleDelta: cfg.minimumScaleDelta,
+        primaryConfig: cfg,
+        simultaneousConfigs: simConfigs
+      )
+    }
+    if let firstSimID = simIDs.first,
+      let simNode = scene.targetNode(for: firstSimID),
+      let firstCfg = simNode.simultaneousMagnifyActions.first
+    {
+      return ResolvedMagnifyTarget(
+        nodeID: simNode.id,
+        isHighPriority: false,
+        simultaneousIDs: simIDs,
+        targetFrame: simNode.rootFrame,
+        minimumScaleDelta: firstCfg.minimumScaleDelta,
+        primaryConfig: nil,
+        simultaneousConfigs: simConfigs
+      )
+    }
+    return nil
+  }
+
+  private func cancelPinch(in scene: (any PointerTargetScene)?) {
+    guard var pinch = pendingPinch else { return }
+    pendingPinch = nil
+    if pinch.active {
+      emitMagnify(
+        nodeID: &pinch.nodeID,
+        isHighPriority: pinch.isHighPriority,
+        simultaneousIDs: pinch.simultaneousIDs,
+        startRootCenter: pinch.startRootCenter,
+        targetFrame: pinch.targetFrame,
+        scale: pinch.lastScale,
+        velocity: 0,
+        timestamp: pinch.lastTimestamp,
+        ended: true,
+        cancelled: true,
+        fallbackAction: &pinch.fallbackAction,
+        fallbackSimultaneousActions: &pinch.fallbackSimultaneousActions,
+        scene: scene
+      )
+    }
+  }
+
+  private func cancelDirectMagnify(in scene: (any PointerTargetScene)?) {
+    guard var state = activeDirectMagnify else { return }
+    activeDirectMagnify = nil
+    if state.active {
+      emitMagnify(
+        nodeID: &state.nodeID,
+        isHighPriority: state.isHighPriority,
+        simultaneousIDs: state.simultaneousIDs,
+        startRootCenter: state.startRootCenter,
+        targetFrame: state.targetFrame,
+        scale: state.lastScale,
+        velocity: 0,
+        timestamp: state.lastTimestamp,
+        ended: true,
+        cancelled: true,
+        fallbackAction: &state.fallbackAction,
+        fallbackSimultaneousActions: &state.fallbackSimultaneousActions,
+        scene: scene
+      )
+    }
+  }
+
+  private func emitMagnify(
+    nodeID: inout Int,
+    isHighPriority: Bool,
+    simultaneousIDs: [Int],
+    startRootCenter: Point,
+    targetFrame: Rect,
+    scale: Double,
+    velocity: Double,
+    timestamp: TimeInterval,
+    ended: Bool,
+    cancelled: Bool,
+    fallbackAction: inout Element.MagnifyConfig?,
+    fallbackSimultaneousActions: inout [Element.MagnifyConfig],
+    scene: (any PointerTargetScene)?
+  ) {
+    let localStart = CGPoint(
+      x: startRootCenter.x - targetFrame.minX,
+      y: startRootCenter.y - targetFrame.minY
+    )
+    let anchorX = targetFrame.width > 0 ? max(0, min(1, Double(localStart.x) / targetFrame.width)) : 0.5
+    let anchorY = targetFrame.height > 0 ? max(0, min(1, Double(localStart.y) / targetFrame.height)) : 0.5
+    let value = MagnifyGesture.Value(
+      time: Date(timeIntervalSinceReferenceDate: timestamp),
+      magnification: CGFloat(scale),
+      velocity: CGFloat(velocity),
+      startAnchor: UnitPoint(x: CGFloat(anchorX), y: CGFloat(anchorY)),
+      startLocation: localStart
+    )
+
+    var primaryConfig: Element.MagnifyConfig? = scene?.targetNode(for: nodeID).flatMap {
+      isHighPriority ? $0.highPriorityMagnifyAction : $0.magnifyAction
+    }
+    if primaryConfig == nil, let scene {
+      let chain = scene.hitTestTargets(at: startRootCenter, hover: false)
+      let replacement: PointerTargetNode? =
+        isHighPriority
+        ? chain.reversed().first(where: { $0.highPriorityMagnifyAction != nil })
+        : chain.first(where: { $0.magnifyAction != nil })
+      if let replacement {
+        nodeID = replacement.id
+        primaryConfig = isHighPriority ? replacement.highPriorityMagnifyAction : replacement.magnifyAction
+      }
+    }
+    if let primaryConfig {
+      fallbackAction = primaryConfig
+      if ended {
+        primaryConfig.onEnded(value, cancelled)
+      } else {
+        primaryConfig.onChanged(value)
+      }
+    } else if let fallback = fallbackAction {
+      if ended {
+        fallback.onEnded(value, cancelled)
+      } else {
+        fallback.onChanged(value)
+      }
+    }
+
+    var invokedSimultaneous = false
+    for simID in simultaneousIDs {
+      if let simNode = scene?.targetNode(for: simID), !simNode.simultaneousMagnifyActions.isEmpty {
+        invokedSimultaneous = true
+        for cfg in simNode.simultaneousMagnifyActions {
+          if ended {
+            cfg.onEnded(value, cancelled)
+          } else {
+            cfg.onChanged(value)
+          }
+        }
+      }
+    }
+    if !invokedSimultaneous && !fallbackSimultaneousActions.isEmpty {
+      if let scene {
+        let chain = scene.hitTestTargets(at: startRootCenter, hover: false)
+        let fresh = chain.flatMap(\.simultaneousMagnifyActions)
+        if !fresh.isEmpty {
+          fallbackSimultaneousActions = fresh
+          for cfg in fresh {
+            if ended {
+              cfg.onEnded(value, cancelled)
+            } else {
+              cfg.onChanged(value)
+            }
+          }
+          invokedSimultaneous = true
+        }
+      }
+      if !invokedSimultaneous {
+        for cfg in fallbackSimultaneousActions {
+          if ended {
+            cfg.onEnded(value, cancelled)
+          } else {
+            cfg.onChanged(value)
+          }
+        }
+      }
     }
   }
 

@@ -84,11 +84,11 @@ Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows �
 | `Divider` | supported | 自适应主轴方向的分割线及菜单分隔符 |
 | `Label` | partial | 标题 + 图标组合，支持 `LabelStyle`（`titleAndIcon`、`iconOnly`、`titleOnly`） |
 | `LabeledContent` | supported | 标签与值对齐行 |
-| `Toggle` | partial | 支持 `switch`、`checkbox` 与 `button` 样式；在 Android 与 HarmonyOS 上映射原生/双风格开关 |
+| `Toggle` | partial | 支持 `switch`、`checkbox` 与 `button` 样式；在 Android 与 HarmonyOS 上映射iOS 27 风格开关 |
 | `Slider` | partial | 连续或分段步进滑块；移动端映射原生滑块 |
 | `Stepper` | partial | 增减按钮回调或数值绑定步进器 |
 | `Picker` | partial | 支持 `segmented`、`menu`、`inline` 与 `radioGroup` 样式 |
-| `Menu` | partial | Windows 端承载于原生所属弹出窗口（`_menuPopover`），Linux/Web 端为根层下拉弹出层；移动端映射原生或双风格菜单 |
+| `Menu` | partial | Windows 端承载于原生所属弹出窗口（`_menuPopover`），Linux/Web 端为根层下拉弹出层；移动端映射iOS 27 风格菜单 |
 | `ProgressView` | partial | 确定性线性进度条与不确定性加载指示器 |
 | `ControlGroup` | partial | 水平组合控件容器 |
 | `Form`, `Section` | partial | 带页眉与页脚的分组/双列设置表单容器 |
@@ -134,7 +134,7 @@ Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows �
 | `.onKeyPress` | partial | 原生键盘事件路由与向祖先冒泡；Windows 端采用无死键副作用的 `ToUnicodeEx` / `MapVirtualKeyExW` 键盘布局映射，Linux 端为基础映射 |
 | `.keyboardShortcut` | partial | 作用域键盘快捷键；Windows/Linux 上 `Command` 快捷键同时兼容 `Control` |
 | `.popover` | partial | Windows 端承载于原生所属弹出窗口（按显示器工作区自动钳制与四向翻转），Linux/Web 端为根层气泡，支持箭头外框、外部点击/Escape 关闭及 `presentationBackgroundInteraction` |
-| `.sheet` | partial | 桌面与 Web 端为模态卡片层；移动端为原生/双风格底部弹窗（Bottom Sheet） |
+| `.sheet` | partial | 桌面与 Web 端为模态卡片层；移动端为iOS 27 风格底部弹窗（Bottom Sheet） |
 | `.confirmationDialog` | partial | 支持破坏性与取消角色的操作确认弹窗 |
 | `.contextMenu` | partial | 右键触发的上下文菜单：Windows 端承载于原生所属弹出窗口，Linux/Web 端为根层覆盖层，选择菜单项后自动收起 |
 | `withAnimation` | partial | 将同步状态更新标记为支持属性、颜色、转场与布局插值的动画事务 |
@@ -155,7 +155,7 @@ Windows 与 Linux 使用 `CrossSwiftUIRuntime` 配合 `CrossSwiftUI`（Windows �
 | `OpenURLAction`, `Text(AttributedString)` | partial | 链接点击调用作用域 `openURL`；支持前景色、字体、链接、下划线与删除线等属性 |
 | `Text.kerning` | partial | 在纯文本与拼接片段上保留字距追踪元数据 |
 | `ButtonRole` | partial | 取消快捷键绑定与破坏性操作红色样式 |
-| `alert(_:isPresented:actions:message:)` | partial | 桌面与 Web 端为居中模态面板；移动端映射原生/双风格警告框 |
+| `alert(_:isPresented:actions:message:)` | partial | 桌面与 Web 端为居中模态面板；移动端映射iOS 27 风格警告框 |
 | `saturation`, `grayscale` | partial | 变换显式前景色/背景色/边框色，而非后处理像素级滤镜 |
 | `blur`, `brightness`, `contrast` | partial | Windows 与 Linux 支持离屏三次盒式模糊与亮度/对比度像素滤镜；Web 使用 CSS `filter`；Android/HarmonyOS 透传 `.blur` |
 | `LongPressGesture` | supported | 支持按压时长计时与最大位移取消的完整识别器 |

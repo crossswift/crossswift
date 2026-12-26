@@ -6,7 +6,7 @@ package dev.crossswiftui.android
  *
  * d=$(mktemp -d)
  * src=Sources/CrossSwiftUI/Android/Kotlin/dev/crossswiftui/android/SwiftUIComposeHost.kt
- * sed -n '1p;/^internal class ControlChildOrders/,$p' "$src" > "$d/ControlChildOrders.kt"
+ * sed -n '1p;/^internal class ControlChildOrders/,/^}/p' "$src" > "$d/ControlChildOrders.kt"
  * kotlinc -jvm-target 17 "$d/ControlChildOrders.kt" Tests/Android/ControlChildOrdersTest.kt -include-runtime -d "$d/test.jar"
  * java -Xms512m -Xmx512m -XX:+UseSerialGC -jar "$d/test.jar" --benchmark
  */

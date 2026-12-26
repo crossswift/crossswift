@@ -463,8 +463,13 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
             .padding(.horizontal, 8)
             .frame(height: toolbarHeight)
           }
+          if let sidebarSearch = EnvironmentValues.current._sidebarSearchBox {
+            sidebarSearch.view
+          }
           sidebar
             .environment(\.desktopSidebarInset, frameInsets.leading)
+            .environment(\._inSplitSidebar, true)
+            .environment(\._sidebarSearchBox, nil)
             .environment(\._navigationToolbarContent, nil)
             .environment(\._navigationTitleOverride, nil)
             .environment(\._splitSidebarDidSelect, sidebarHandler)
@@ -981,28 +986,127 @@ public struct NavigationStack<Data, Root: View>: View {
       return entries.last.map { String($0.id) } ?? "0"
     }()
 
+    let hasPushedContent = topExternalView != nil || entries.last != nil
+    let pageContent = _NavigationContentSwitch(
+      isPushed: hasPushedContent,
+      root: {
+        root
+          .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+            rootTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+          }
+      },
+      pushed: {
+        Group {
+          if let topExternalView {
+            topExternalView
+              .id(pageKey)
+              .environment(\.dismiss, DismissAction { actions.pop?() })
+              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+              }
+          } else if let top = entries.last {
+            top.view
+              .id(top.id)
+              .environment(\.dismiss, DismissAction { actions.pop?() })
+              .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
+                detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
+              }
+          }
+        }
+      }
+    )
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .environment(\._navigationActions, actions)
+    .environment(\._navigationDestinations, registry)
+
     return AnyView(
-      SemanticControlWrapper(
-        semantic: SemanticControl(
-          kind: "navStack",
-          intValue: totalDepth,
-          subtitle: pageKey,
-          canGoBack: totalDepth > 0
-        ),
-        content: VStack(spacing: 0) {
-          if !activeTitle.isEmpty || totalDepth > 0 {
-            #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-            SemanticControlWrapper(
-              semantic: SemanticControl(
-                kind: "navBar",
-                title: activeTitle,
-                subtitle: backTitle,
-                canGoBack: totalDepth > 0
-              ),
-              content: HStack(spacing: 8) {
+      _NavigationChromeLayoutView(
+        totalDepth: totalDepth,
+        fallbackTitle: activeTitle,
+        backTitle: backTitle,
+        pageKey: pageKey,
+        popAction: { actions.pop?() },
+        pageContent: pageContent
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+    )
+  }
+}
+
+private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let totalDepth: Int
+  let fallbackTitle: String
+  let backTitle: String
+  let pageKey: String
+  let popAction: () -> Void
+  let pageContent: PageContent
+
+  var body: Never { fatalError("_NavigationChromeLayoutView is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let collector = _NavigationChromeCollector()
+    let savedCollector = EnvironmentValues.current._navigationChromeCollector
+    EnvironmentValues.current._navigationChromeCollector = collector
+    let contentEl = _render(pageContent, path: path.appending(index: 1))
+    EnvironmentValues.current._navigationChromeCollector = savedCollector
+
+    let env = EnvironmentValues.current
+    let desktop = env.drawsDesktopControls
+    let activeTitle = (collector.title?.isEmpty == false ? collector.title : nil) ?? fallbackTitle
+    let explicitMode = collector.titleDisplayMode ?? .automatic
+    let slots = collector.toolbarSlots
+    let resolvedDisplayMode: String = {
+      switch explicitMode {
+      case .inline:
+        return "inline"
+      case .large:
+        return "large"
+      case .automatic:
+        #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          return (totalDepth == 0 && !activeTitle.isEmpty && slots.principal.isEmpty) ? "large" : "inline"
+        #else
+          return "inline"
+        #endif
+      }
+    }()
+    let isLargeTitle = resolvedDisplayMode == "large"
+    let hasNavBar = !activeTitle.isEmpty || totalDepth > 0 || slots.hasTopBarItems || collector.toolbarSearchView != nil
+
+    var trailingViews: [AnyView] = []
+    if let searchView = collector.toolbarSearchView {
+      trailingViews.append(searchView)
+    }
+    if !slots.secondary.isEmpty {
+      if desktop {
+        trailingViews.append(contentsOf: slots.secondary)
+      } else {
+        trailingViews.append(AnyView(_SecondaryOverflowMenuButton(items: slots.secondary)))
+      }
+    }
+    trailingViews.append(contentsOf: slots.trailing)
+
+    var stackChildren: [Element] = []
+
+    if hasNavBar {
+      let navBarView: AnyView
+      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+      let barHeight: CGFloat = isLargeTitle ? 96 : 56
+      navBarView = AnyView(
+        SemanticControlWrapper(
+          semantic: SemanticControl(
+            kind: "navBar",
+            title: activeTitle,
+            subtitle: backTitle,
+            styleName: resolvedDisplayMode,
+            canGoBack: totalDepth > 0
+          ),
+          content: VStack(alignment: .leading, spacing: 0) {
+            ZStack {
+              HStack(spacing: 8) {
                 if totalDepth > 0 {
                   Button {
-                    actions.pop?()
+                    popAction()
                   } label: {
                     HStack(spacing: 4) {
                       Image(systemName: "chevron.left")
@@ -1012,87 +1116,152 @@ public struct NavigationStack<Data, Root: View>: View {
                   }
                   .buttonStyle(.plain)
                 }
-                Spacer()
+                if !slots.leading.isEmpty {
+                  _ToolbarSlotsRowView(items: slots.leading, slotKind: "navBarLeading")
+                }
+                Spacer(minLength: 8)
+                if !trailingViews.isEmpty {
+                  _ToolbarSlotsRowView(items: trailingViews, slotKind: "navBarTrailing")
+                }
+              }
+              if !slots.principal.isEmpty {
+                _ToolbarSlotsRowView(items: slots.principal, slotKind: "navBarPrincipal")
+              } else if !isLargeTitle && !activeTitle.isEmpty {
                 Text(verbatim: activeTitle)
                   .font(.headline)
-                Spacer()
-                if totalDepth > 0 {
-                  Color.clear.frame(width: 44, height: 1)
-                }
-              }
-              .padding(.horizontal, 16)
-              .frame(maxWidth: .infinity, minHeight: 56, maxHeight: 56)
-              .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }),
-              backAction: { actions.pop?() }
-            )
-            #else
-            SemanticControlWrapper(
-              semantic: SemanticControl(
-                kind: "navBar",
-                title: activeTitle,
-                subtitle: backTitle,
-                canGoBack: totalDepth > 0
-              ),
-              content: HStack(spacing: 10) {
-                if totalDepth > 0 {
-                  _MacOSBackButton {
-                    actions.pop?()
-                  }
-                }
-                if !activeTitle.isEmpty {
-                  Text(verbatim: activeTitle)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                }
-                Spacer()
-              }
-              .padding(.horizontal, 16)
-              .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
-              .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) }),
-              backAction: { actions.pop?() }
-            )
-            Divider()
-            #endif
-          }
-
-          let hasPushedContent = topExternalView != nil || entries.last != nil
-          _NavigationContentSwitch(
-            isPushed: hasPushedContent,
-            root: {
-              root
-                .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                  rootTitle = (title?.isEmpty == false) ? (title ?? "") : ""
-                }
-            },
-            pushed: {
-              Group {
-                if let topExternalView {
-                  topExternalView
-                    .id(pageKey)
-                    .environment(\.dismiss, DismissAction { actions.pop?() })
-                    .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                      detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
-                    }
-                } else if let top = entries.last {
-                  top.view
-                    .id(top.id)
-                    .environment(\.dismiss, DismissAction { actions.pop?() })
-                    .onPreferenceChange(_NavigationTitlePreferenceKey.self) { title in
-                      detailTitle = (title?.isEmpty == false) ? (title ?? "") : ""
-                    }
-                }
+                  .lineLimit(1)
               }
             }
-          )
-          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-          .environment(\._navigationActions, actions)
-          .environment(\._navigationDestinations, registry)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity),
-        backAction: { actions.pop?() }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: isLargeTitle ? 44 : 56, maxHeight: isLargeTitle ? 44 : 56)
+
+            if isLargeTitle && !activeTitle.isEmpty {
+              Text(verbatim: activeTitle)
+                .font(.system(size: 34, weight: .bold))
+                .lineLimit(1)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .bottomLeading)
+            }
+          }
+          .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
+          .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }),
+          backAction: popAction
+        )
       )
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      #else
+      let barHeight: CGFloat = isLargeTitle ? (desktop ? 82 : 96) : (desktop ? 44 : 56)
+      let topRowHeight: CGFloat = isLargeTitle ? 44 : barHeight
+      let largeRowHeight: CGFloat = desktop ? 38 : 52
+      let largeFontSize: CGFloat = desktop ? 22 : 34
+      navBarView = AnyView(
+        VStack(spacing: 0) {
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "navBar",
+              title: activeTitle,
+              subtitle: backTitle,
+              styleName: resolvedDisplayMode,
+              canGoBack: totalDepth > 0
+            ),
+            content: VStack(alignment: .leading, spacing: 0) {
+              ZStack {
+                HStack(spacing: 10) {
+                  if totalDepth > 0 {
+                    _MacOSBackButton {
+                      popAction()
+                    }
+                  }
+                  if !slots.leading.isEmpty {
+                    _ToolbarSlotsRowView(items: slots.leading, slotKind: "navBarLeading")
+                  }
+                  if desktop && !isLargeTitle && slots.principal.isEmpty && !activeTitle.isEmpty {
+                    Text(verbatim: activeTitle)
+                      .font(.system(size: 15, weight: .semibold))
+                      .lineLimit(1)
+                  }
+                  Spacer(minLength: 8)
+                  if !trailingViews.isEmpty {
+                    _ToolbarSlotsRowView(items: trailingViews, slotKind: "navBarTrailing")
+                  }
+                }
+                if !slots.principal.isEmpty {
+                  _ToolbarSlotsRowView(items: slots.principal, slotKind: "navBarPrincipal")
+                } else if !desktop && !isLargeTitle && !activeTitle.isEmpty {
+                  Text(verbatim: activeTitle)
+                    .font(.system(size: 17, weight: .semibold))
+                    .lineLimit(1)
+                }
+              }
+              .padding(.horizontal, 16)
+              .frame(maxWidth: .infinity, minHeight: topRowHeight, maxHeight: topRowHeight)
+
+              if isLargeTitle && !activeTitle.isEmpty {
+                Text(verbatim: activeTitle)
+                  .font(.system(size: largeFontSize, weight: .bold))
+                  .lineLimit(1)
+                  .padding(.horizontal, 16)
+                  .padding(.bottom, desktop ? 6 : 8)
+                  .frame(
+                    maxWidth: .infinity,
+                    minHeight: largeRowHeight,
+                    maxHeight: largeRowHeight,
+                    alignment: .bottomLeading
+                  )
+              }
+            }
+            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
+            .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) }),
+            backAction: popAction
+          )
+          Divider()
+        }
+      )
+      #endif
+      stackChildren.append(_render(navBarView, path: path.appending(index: 0)))
+    }
+
+    stackChildren.append(contentEl)
+
+    if slots.hasBottomBarItems {
+      stackChildren.append(
+        _render(
+          _ToolbarBottomBarView(bottomItems: slots.bottom, statusItems: slots.status),
+          path: path.appending(index: 2)
+        )
+      )
+    }
+
+    if slots.hasKeyboardItems {
+      stackChildren.append(
+        _render(
+          _ToolbarKeyboardAccessoryView(items: slots.keyboard),
+          path: path.appending(index: 3)
+        )
+      )
+    }
+
+    var vp = NodeProps()
+    vp.spacing = 0
+    vp.fillWidth = true
+    vp.fillHeight = true
+    let pageEl = Element(kind: .container(.vertical), props: vp, children: stackChildren)
+
+    var outerProps = NodeProps()
+    outerProps.fillWidth = true
+    outerProps.fillHeight = true
+    var descriptor = SemanticControl(
+      kind: "navStack",
+      intValue: totalDepth,
+      subtitle: pageKey,
+      canGoBack: totalDepth > 0
     )
+    descriptor.usesComposedContent = desktop
+    outerProps.semanticControl = descriptor
+    outerProps.colorSchemeOverride = env.colorScheme
+    var rootEl = Element(kind: .frame, props: outerProps, children: [pageEl])
+    rootEl.semanticBackAction = popAction
+    return rootEl
   }
 }
 
@@ -1332,24 +1501,41 @@ extension View {
 
   public func navigationTitle(_ titleKey: LocalizedStringKey) -> some View {
     let resolved = titleKey.resolved()
-    return preference(key: _NavigationTitlePreferenceKey.self, value: resolved)
-      .environment(\._navigationTitleOverride, resolved)
+    return _NavigationTitleModifier(content: self, title: resolved)
   }
 
   @_disfavoredOverload
   public func navigationTitle<S: StringProtocol>(_ title: S) -> some View {
     let resolved = String(title)
-    return preference(key: _NavigationTitlePreferenceKey.self, value: resolved)
-      .environment(\._navigationTitleOverride, resolved)
+    return _NavigationTitleModifier(content: self, title: resolved)
   }
 
   public func navigationTitle(_ title: Text) -> some View {
-    preference(key: _NavigationTitlePreferenceKey.self, value: title.content)
-      .environment(\._navigationTitleOverride, title.content)
+    _NavigationTitleModifier(content: self, title: title.content)
   }
 
   public func navigationSubtitle(_ subtitleKey: LocalizedStringKey) -> some View { self }
 
   @_disfavoredOverload
   public func navigationSubtitle<S: StringProtocol>(_ subtitle: S) -> some View { self }
+}
+
+private struct _NavigationTitleModifier<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+  let title: String
+
+  var body: Never { fatalError("_NavigationTitleModifier is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    if let collector = EnvironmentValues.current._navigationChromeCollector {
+      collector.title = title
+    }
+    return _render(
+      content
+        .preference(key: _NavigationTitlePreferenceKey.self, value: title)
+        .environment(\._navigationTitleOverride, title),
+      path: path
+    )
+  }
 }
