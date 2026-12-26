@@ -85,7 +85,7 @@ jobs:
           path: |
             ~/.gradle/caches
             ~/.gradle/wrapper
-          key: gradle-native-toolkits-${{ runner.os }}-${{ hashFiles('Examples/Galleries/SwiftCompose/AndroidApp/app/build.gradle.kts', 'Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.properties') }}
+          key: gradle-native-toolkits-${{ runner.os }}-${{ hashFiles('Examples/SwiftComposeGallery/AndroidApp/app/build.gradle.kts', 'Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.properties') }}
           restore-keys: |
             gradle-native-toolkits-${{ runner.os }}-
 
@@ -121,13 +121,13 @@ jobs:
           fi
           diff -u \
             Sources/SwiftComposeAndroid/Kotlin/dev/crossswiftui/compose/GeneratedComposeDispatcher.kt \
-            Examples/Galleries/SwiftCompose/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/GeneratedComposeDispatcher.kt
+            Examples/SwiftComposeGallery/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/GeneratedComposeDispatcher.kt
           diff -u \
             Sources/SwiftComposeAndroid/Kotlin/dev/crossswiftui/compose/SwiftComposeBridge.kt \
-            Examples/Galleries/SwiftCompose/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/SwiftComposeBridge.kt
+            Examples/SwiftComposeGallery/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/SwiftComposeBridge.kt
           stage_dir="$(mktemp -d)"
           trap 'rm -rf "$stage_dir"' EXIT
-          cp -R Examples/Galleries/SwiftCompose/AndroidApp/. "$stage_dir/"
+          cp -R Examples/SwiftComposeGallery/AndroidApp/. "$stage_dir/"
           mkdir -p "$stage_dir/gradle/wrapper"
           cp Sources/CrossSwiftUI/Android/GradleWrapper/gradlew "$stage_dir/"
           cp Sources/CrossSwiftUI/Android/GradleWrapper/gradlew.bat "$stage_dir/"

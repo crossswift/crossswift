@@ -22,8 +22,8 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI �
    `AndroidBuilder` 会自动为 `arm64-v8a`（及可选 `x86_64`）交叉编译应用 Target，裁剪原生 `.so` 符号，打包 `libc++_shared.so` 与编译后的 `.xcassets` / `.xcstrings` 资源，生成接入 `_crossSwiftAndroidCreate` 的 Jetpack Compose `MainActivity.kt`，并调用 Gradle 产出 `<ProductName>.apk`：
    ```bash
    swift run crossxcodebuild \
-     -project Examples/Galleries/SwiftUI/SwiftUIGallery.xcodeproj \
-     -scheme SwiftUIGallery \
+     -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
+     -scheme MobileUIGallery \
      -configuration Release \
      -destination generic/platform=Android \
      -derivedDataPath build clean build
@@ -47,7 +47,7 @@ SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI �
     CROSS_MOBILE_TOOLKIT=compose \
     build
   ```
-  （另见 [SwiftCompose 示例工程](../Examples/Galleries/SwiftCompose)，HarmonyOS 原生 ArkUI 通道对应 `CROSS_MOBILE_TOOLKIT=arkui`。）
+  （另见 [SwiftCompose 示例工程](../Examples/SwiftComposeGallery)，HarmonyOS 原生 ArkUI 通道对应 `CROSS_MOBILE_TOOLKIT=arkui`。）
 
 > **废弃配置说明**：`ANDROID_UI_STYLE` 与 `ANDROID_STYLE_SWITCHER` 已标记废弃并忽略（设置为非 `ios` 或启用值时会在构建期向 `stderr` 输出废弃警告）。`SwiftUI` 通道不再提供运行时风格切换按钮，固定按 iOS 1:1 渲染。
 

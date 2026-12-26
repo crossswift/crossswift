@@ -20,7 +20,7 @@ Standalone HarmonyOS Design Catalog authored purely in Swift via `SwiftArkUI` (z
 ## Project Structure
 
 ```text
-Examples/Galleries/SwiftArkUI/
+Examples/SwiftArkUIGallery/
 ├── SwiftArkUIGalleryApp.swift   # Root coordinator (ArkTheme, ArkSheet, 4-tab ArkTabs, modals)
 ├── GalleryState.swift           # Pure-Swift reactive state, catalog entries & validation helpers
 ├── CatalogPages.swift           # Catalog home, 37-component directory & Inspector Detail pages
@@ -46,7 +46,7 @@ Examples/Galleries/SwiftArkUI/
 Build the unsigned HAP out-of-tree:
 
 ```bash
-./Examples/Galleries/SwiftArkUI/build-harmony-gallery.sh
+./Examples/SwiftArkUIGallery/build-harmony-gallery.sh
 ```
 
 Install and launch on a HarmonyOS emulator via `hdc`:

@@ -35,7 +35,7 @@ struct ValidatedFormFlowView: View {
         self.prefillValidationErrors = prefillValidationErrors
 
         if prefillValidationErrors {
-            _projectName = State(initialValue: "SwiftUI Gallery 2.4")
+            _projectName = State(initialValue: "Mobile UI Gallery 2.4")
             _ownerEmail = State(initialValue: "alex.chen@invalid")
             _targetDate = State(initialValue: Calendar.current.date(byAdding: .day, value: 5, to: .now) ?? .now)
             _priority = State(initialValue: .high)
@@ -132,7 +132,7 @@ struct ValidatedFormFlowView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Autofill Valid") {
                     withAnimation(.snappy(duration: 0.2)) {
-                        projectName = "SwiftUI Gallery 2.4"
+                        projectName = "Mobile UI Gallery 2.4"
                         ownerEmail = "maya.lin@swift.dev"
                         targetDate = Calendar.current.date(byAdding: .day, value: 5, to: .now) ?? .now
                         priority = .high

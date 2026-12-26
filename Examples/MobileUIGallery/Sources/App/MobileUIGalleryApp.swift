@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct SwiftUIGalleryApp: App {
+struct MobileUIGalleryApp: App {
     @State private var theme = GalleryTheme()
 
     var body: some Scene {

@@ -35,8 +35,8 @@ Two build workflows are supported:
    stage `<ProductName>.apk`:
    ```bash
    swift run crossxcodebuild \
-     -project Examples/Galleries/SwiftUI/SwiftUIGallery.xcodeproj \
-     -scheme SwiftUIGallery \
+     -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
+     -scheme MobileUIGallery \
      -configuration Release \
      -destination generic/platform=Android \
      -derivedDataPath build clean build
@@ -62,7 +62,7 @@ Per [`specs/mobile-toolkits.md`](../specs/mobile-toolkits.md), CrossSwift separa
     CROSS_MOBILE_TOOLKIT=compose \
     build
   ```
-  (See also the [SwiftCompose gallery](../Examples/Galleries/SwiftCompose) and `CROSS_MOBILE_TOOLKIT=arkui` for native HarmonyOS ArkUI builds.)
+  (See also the [SwiftCompose gallery](../Examples/SwiftComposeGallery) and `CROSS_MOBILE_TOOLKIT=arkui` for native HarmonyOS ArkUI builds.)
 
 > **Deprecated settings**: `ANDROID_UI_STYLE` and `ANDROID_STYLE_SWITCHER` are deprecated and ignored (non-iOS / enabled values emit a build warning to stderr). The `SwiftUI` channel always renders iOS 1:1 without a runtime style switcher.
 

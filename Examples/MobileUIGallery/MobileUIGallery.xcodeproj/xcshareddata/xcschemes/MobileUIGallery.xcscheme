@@ -15,10 +15,10 @@
             buildForAnalyzing = "YES">
             <BuildableReference
                BuildableIdentifier = "primary"
-               BlueprintIdentifier = "DCFCA25C88768BDB05AB76E9"
-               BuildableName = "SwiftUIGallery.app"
-               BlueprintName = "SwiftUIGallery"
-               ReferencedContainer = "container:SwiftUIGallery.xcodeproj">
+               BlueprintIdentifier = "3478993B49FE8F41FBE45CFB"
+               BuildableName = "MobileUIGallery.app"
+               BlueprintName = "MobileUIGallery"
+               ReferencedContainer = "container:MobileUIGallery.xcodeproj">
             </BuildableReference>
          </BuildActionEntry>
       </BuildActionEntries>
@@ -32,10 +32,10 @@
       <MacroExpansion>
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "DCFCA25C88768BDB05AB76E9"
-            BuildableName = "SwiftUIGallery.app"
-            BlueprintName = "SwiftUIGallery"
-            ReferencedContainer = "container:SwiftUIGallery.xcodeproj">
+            BlueprintIdentifier = "3478993B49FE8F41FBE45CFB"
+            BuildableName = "MobileUIGallery.app"
+            BlueprintName = "MobileUIGallery"
+            ReferencedContainer = "container:MobileUIGallery.xcodeproj">
          </BuildableReference>
       </MacroExpansion>
       <Testables>
@@ -55,10 +55,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "DCFCA25C88768BDB05AB76E9"
-            BuildableName = "SwiftUIGallery.app"
-            BlueprintName = "SwiftUIGallery"
-            ReferencedContainer = "container:SwiftUIGallery.xcodeproj">
+            BlueprintIdentifier = "3478993B49FE8F41FBE45CFB"
+            BuildableName = "MobileUIGallery.app"
+            BlueprintName = "MobileUIGallery"
+            ReferencedContainer = "container:MobileUIGallery.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
       <CommandLineArguments>
@@ -74,10 +74,10 @@
          runnableDebuggingMode = "0">
          <BuildableReference
             BuildableIdentifier = "primary"
-            BlueprintIdentifier = "DCFCA25C88768BDB05AB76E9"
-            BuildableName = "SwiftUIGallery.app"
-            BlueprintName = "SwiftUIGallery"
-            ReferencedContainer = "container:SwiftUIGallery.xcodeproj">
+            BlueprintIdentifier = "3478993B49FE8F41FBE45CFB"
+            BuildableName = "MobileUIGallery.app"
+            BlueprintName = "MobileUIGallery"
+            ReferencedContainer = "container:MobileUIGallery.xcodeproj">
          </BuildableReference>
       </BuildableProductRunnable>
    </ProfileAction>

@@ -12,7 +12,7 @@ set -euo pipefail
 #   ./build-harmony-gallery.sh [workspace-root] [build-dir]
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-ROOT="${1:-$(cd "$SCRIPT_DIR/../../.." && pwd)}"
+ROOT="${1:-$(cd "$SCRIPT_DIR/../.." && pwd)}"
 BUILD_DIR="${2:-/tmp/swift-arkui-gallery-deep}"
 HAP_DIR="$BUILD_DIR/hap"
 RUNTIME_DIR="$HAP_DIR/runtime"
@@ -47,7 +47,7 @@ fi
 
 echo "==> Staging HarmonyOS Stage HAP at $HAP_DIR"
 mkdir -p "$HAP_DIR" "$RUNTIME_DIR"
-cp -R "$ROOT/Examples/Galleries/SwiftArkUI/HarmonyApp/"* "$HAP_DIR/"
+cp -R "$ROOT/Examples/SwiftArkUIGallery/HarmonyApp/"* "$HAP_DIR/"
 
 # Generate 1x1 PNG app icons if absent
 mkdir -p "$HAP_DIR/AppScope/resources/base/media" "$HAP_DIR/entry/src/main/resources/base/media"
@@ -92,7 +92,7 @@ compile_module SwiftArkUI \
 compile_module SwiftArkUIHarmony \
   "$ROOT/Sources/SwiftArkUIHarmony/SwiftArkUIHarmonyHost.swift"
 compile_module SwiftArkUIGalleryApp \
-  "$ROOT"/Examples/Galleries/SwiftArkUI/*.swift
+  "$ROOT"/Examples/SwiftArkUIGallery/*.swift
 
 echo "==> Staging Swift Static Linux runtime archives (stripping local-exec TLS object)"
 for name in swiftCore swift_Concurrency swift_StringProcessing swift_RegexParser \

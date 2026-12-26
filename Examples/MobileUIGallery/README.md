@@ -1,10 +1,10 @@
-# SwiftUI Gallery (iOS)
+# Mobile UI Gallery (iOS)
 
 Standalone, pure-SwiftUI iOS Human Interface Guidelines showcase built for iOS 18+ with Swift 6 strict concurrency and zero `UIKit` imports.
 
 ## Structure
 
-- `Sources/App/SwiftUIGalleryApp.swift` — App entry point, 4-tab `TabView` shell (`Catalog`, `Flows`, `Motion`, `Theme`), and global detent `.sheet` presentation.
+- `Sources/App/MobileUIGalleryApp.swift` — App entry point, 4-tab `TabView` shell (`Catalog`, `Flows`, `Motion`, `Theme`), and global detent `.sheet` presentation.
 - `Sources/Theme/GalleryTheme.swift` — `@Observable` theme state (`System / Light / Dark`, 4 iOS accents, row density) and deterministic launch environment parsing.
 - `Sources/Theme/ThemeTabView.swift` — Appearance switcher, accent swatches, row density & typography preview, and semantic token inspection.
 - `Sources/Shared/GallerySharedViews.swift` — Shared pure-SwiftUI HIG badges, semantic surface colors, and `NativeInspectorSheet` (`.medium` & `.large` detents).
@@ -21,10 +21,10 @@ Standalone, pure-SwiftUI iOS Human Interface Guidelines showcase built for iOS 1
 ## Generate & Build
 
 ```bash
-cd Examples/Galleries/SwiftUI
+cd Examples/MobileUIGallery
 xcodegen generate
-xcodebuild -project SwiftUIGallery.xcodeproj \
-  -scheme SwiftUIGallery \
+xcodebuild -project MobileUIGallery.xcodeproj \
+  -scheme MobileUIGallery \
   -destination 'platform=iOS Simulator,name=iPhone 18 Pro' \
   CODE_SIGN_ALLOWED=NO \
   build

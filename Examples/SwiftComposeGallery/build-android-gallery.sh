@@ -9,7 +9,7 @@ set -euo pipefail
 #   ./build-android-gallery.sh [--install] [--serial <adb-serial>] [--build-dir <dir>]
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="${SWIFT_COMPOSE_GALLERY_BUILD_DIR:-/tmp/swift-compose-gallery-deep}"
 INSTALL_APK=0
 ADB_SERIAL="${ANDROID_SERIAL:-}"

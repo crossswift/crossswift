@@ -39,7 +39,7 @@ swift run crossxcodebuild \
 ## 接下来可以试试
 
 - [构建自己的 Xcode 工程](docs/BUILDING-ZH.md#构建自己的-xcode-工程)，或[运行 SwiftPM 计数器](docs/BUILDING-ZH.md#测试)。
-- 浏览[桌面端](Examples/DesktopUIGallery)和移动端组件示例（[SwiftUI](Examples/Galleries/SwiftUI)、[SwiftCompose](Examples/Galleries/SwiftCompose) 与 [SwiftArkUI](Examples/Galleries/SwiftArkUI)），或查看 [UIKitDemo](Examples/UIKitDemo) 如何在 UIKit 中嵌入 SwiftUI。
+- 浏览[桌面端](Examples/DesktopUIGallery)和移动端组件示例（[SwiftUI](Examples/MobileUIGallery)、[SwiftCompose](Examples/SwiftComposeGallery) 与 [SwiftArkUI](Examples/SwiftArkUIGallery)），或查看 [UIKitDemo](Examples/UIKitDemo) 如何在 UIKit 中嵌入 SwiftUI。
 - 了解[运行时与各平台后端](docs/ARCHITECTURE-ZH.md)、[Android 集成](docs/ANDROID-ZH.md)和[面向编程助手的 CLI 技能](skills/README-ZH.md)。
 
 CrossSwift 是独立的非官方项目，与 Apple 无关。采用 [MIT 许可证](LICENSE)。

@@ -25,8 +25,8 @@ A flagship, platform-authentic Android Material 3 component catalog authored pur
 
 ```bash
 # Build libSwiftComposeGallery.so and assemble the debug APK in /tmp/swift-compose-gallery-deep
-./Examples/Galleries/SwiftCompose/build-android-gallery.sh
+./Examples/SwiftComposeGallery/build-android-gallery.sh
 
 # Build, install, and launch on a connected Android device
-./Examples/Galleries/SwiftCompose/build-android-gallery.sh --install --serial <device-serial>
+./Examples/SwiftComposeGallery/build-android-gallery.sh --install --serial <device-serial>
 ```
