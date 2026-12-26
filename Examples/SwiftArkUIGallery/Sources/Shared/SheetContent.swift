@@ -46,7 +46,7 @@ enum SheetContent {
           Text("Catalog Coverage", fontSize: 13, fontWeight: .medium, fontColor: palette.fontSecondary)
             .weight(1)
           Text(
-            "\(SwiftArkUIGalleryState.totalComponentCount)/37 APIs",
+            "\(SwiftArkUIGalleryState.totalComponentCount) APIs",
             fontSize: 13,
             fontWeight: .bold,
             fontColor: palette.fontEmphasize

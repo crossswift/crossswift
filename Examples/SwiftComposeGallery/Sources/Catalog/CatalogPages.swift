@@ -1,7 +1,7 @@
 import SwiftCompose
 
 extension SwiftComposeGalleryRoot {
-  // MARK: - Tab 1: Catalog Home (37-Component Directory)
+  // MARK: - Tab 1: Catalog Home (Component Directory)
 
   @ComposeBuilder
   func catalogHomePage(palette: MaterialColorPalette) -> any ComposeElement {
@@ -43,7 +43,7 @@ extension SwiftComposeGalleryRoot {
           }
           Column(verticalSpacing: 2, modifier: .empty.weight(1.0)) {
             Text(
-              "37 Material 3 Components",
+              "\(state.totalCatalogComponents) Material 3 Components",
               fontSize: 16,
               fontWeight: .semiBold,
               color: palette.onPrimaryContainer
@@ -65,7 +65,7 @@ extension SwiftComposeGalleryRoot {
       ) {
         SearchBar(
           query: state.searchQuery,
-          placeholder: "Search 37 components…",
+          placeholder: "Search \(state.totalCatalogComponents) components…",
           onQueryChange: { state.searchQuery = $0 },
           modifier: .empty.fillMaxWidth(),
           onSearch: { submitted in
@@ -86,7 +86,7 @@ extension SwiftComposeGalleryRoot {
 
       // Quick-Jump Category Filter Chips (2 balanced rows, zero horizontal clipping)
       Column(verticalSpacing: 6, modifier: .empty.fillMaxWidth()) {
-        Row(horizontalSpacing: 8, verticalAlignment: .centerVertically, modifier: .empty.fillMaxWidth()) {
+        FlowRow(horizontalSpacing: 8, verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
           FilterChip(
             selected: state.selectedCategoryFilter == nil,
             label: "All",
@@ -131,11 +131,11 @@ extension SwiftComposeGalleryRoot {
             )
             Text("No matching components", fontSize: 16, fontWeight: .semiBold)
             Text(
-              "Clear your search or select All to browse all 37 components.",
+              "Clear your search or select All to browse all components.",
               fontSize: 13,
               color: palette.onSurfaceVariant
             )
-            Button("Show All 37 Components", variant: .tonal) {
+            Button("Show All Components", variant: .tonal) {
               state.searchQuery = ""
               state.selectedCategoryFilter = nil
             }
@@ -514,7 +514,7 @@ extension SwiftComposeGalleryRoot {
           }
         }
 
-        Row(horizontalSpacing: 8, verticalAlignment: .centerVertically, modifier: .empty.fillMaxWidth()) {
+        FlowRow(horizontalSpacing: 8, verticalSpacing: 8, modifier: .empty.fillMaxWidth()) {
           FilterChip(
             selected: state.stageFilterChipSelected,
             label: "Selected Chip",
@@ -630,6 +630,17 @@ extension SwiftComposeGalleryRoot {
     case "text-inputs":
       let fieldError: String? = state.stageTextValue.count < 3 ? "Enter at least 3 characters" : nil
       Column(verticalSpacing: 12, modifier: .empty.fillMaxWidth()) {
+        TextField(
+          value: state.stageNotes,
+          label: "Release notes",
+          placeholder: "Add details on multiple lines",
+          supportingText: "\(state.stageNotesFocused ? "Editing" : "Notes") · \(state.stageNotes.count) characters",
+          enabled: enabled,
+          minLines: 3, maxLines: 5,
+          onFocusChange: { state.stageNotesFocused = $0 },
+          modifier: .empty.fillMaxWidth()
+        ) { state.stageNotes = $0 }
+
         OutlinedTextField(
           value: state.stageTextValue,
           label: "Display Title",
@@ -834,11 +845,10 @@ extension SwiftComposeGalleryRoot {
           enabled: \(enabledStr)
         ) { index = 0 }
       }
-      FilterChip(
-        selected: isSelected,
-        label: "Selected Chip",
-        enabled: \(enabledStr)
-      ) { isSelected.toggle() }
+      FlowRow(horizontalSpacing: 8, verticalSpacing: 8) {
+        FilterChip(selected: isSelected, label: "Selected Chip",
+          enabled: \(enabledStr)) { isSelected.toggle() }
+      }
       """
     case "toggles-radios":
       return """
@@ -869,6 +879,8 @@ extension SwiftComposeGalleryRoot {
         imeAction: .send,
         onSubmit: { submit($0) }
       ) { title = $0 }
+      TextField(value: notes, minLines: 3, maxLines: 5,
+        onFocusChange: { editing = $0 }) { notes = $0 }
       """
     case "progress-badges":
       return """

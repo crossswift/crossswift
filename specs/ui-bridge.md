@@ -17,8 +17,8 @@ swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|Native
 
 | 框架 | 组件 | 有序修饰符 | 属性 ID | 插槽 ID |
 | --- | ---: | ---: | ---: | ---: |
-| SwiftCompose | 37 | 10 | 110 | 12 |
-| SwiftArkUI | 37 | 10 | 112 | 6 |
+| SwiftCompose | 39 | 13 | 113 | 12 |
+| SwiftArkUI | 39 | 12 | 116 | 6 |
 
 计数按框架内去重的 ID 统计。静态检查验证映射存在，不能推断整个上游 SDK 的覆盖率或全部交互行为。[原生 Gallery 测试](../Tests/NativeGalleryTests/CatalogTests.swift) 使用真实入口和无界面宿主，经过 JSON 批次回放，检查输入、清空、列表详情、点击、返回和会话重建。视觉、输入法与平台生命周期仍需用 CrossXcodeBuild 构建后在设备上复核。
 

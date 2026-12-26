@@ -28,6 +28,7 @@ import {
   CustomColors,
   CustomTheme,
   ItemRestriction,
+  LengthMetrics,
   SegmentButton,
   SegmentButtonOptions,
   SegmentButtonTextItem,
@@ -2039,6 +2040,14 @@ class WireCommonModifier implements AttributeModifier<CommonAttribute> {
           instance.width(pct.toString() + '%');
           break;
         }
+        case MOD_WIDTH: {
+          if (op.args.length > 0) instance.width(Math.max(0, op.args[0].d));
+          break;
+        }
+        case MOD_ASPECT_RATIO: {
+          if (op.args.length > 0 && op.args[0].d > 0) instance.aspectRatio(op.args[0].d);
+          break;
+        }
         case MOD_HEIGHT: {
           const h: number = op.args.length > 0 ? op.args[0].d : 0;
           instance.height(h);
@@ -3114,6 +3123,8 @@ struct ArkWireNodeHost {
   @State private buttonStyle: number = 0;
   @State private controlEnabled: boolean = true;
   @State private toggleType: number = 0;
+  @State private flexWrap: boolean = false;
+  @State private crossSpaceVal: number = 0;
   @State private spaceVal: number = 0;
   @State private alignItemsVal: number = 0;
   @State private textContent: string = '';
@@ -3165,6 +3176,7 @@ struct ArkWireNodeHost {
   @State private sliderMin: number = 0;
   @State private sliderMax: number = 100;
   @State private sliderStep: number = 1;
+  private areaController?: TextAreaController;
   private inputController?: TextInputController;
   private searchController?: SearchController;
   private draft: string = '';
@@ -3176,6 +3188,26 @@ struct ArkWireNodeHost {
   private setSelectionRange(start: number, end: number): void {
     this.selectionStart = start;
     this.selectionEnd = end;
+  }
+
+  private updateAreaFocus(focused: boolean): void {
+    if (this.focused === focused) return;
+    this.focused = focused;
+    if (!focused) this.editGeneration++;
+    if (this.node === null) return;
+    const token: number = getHandlerProp(this.node as WireNode, PROP_ON_FOCUS_CHANGE);
+    if (token !== 0) {
+      this.store.dispatchActionWithValue(this.targetNodeId, PROP_ON_FOCUS_CHANGE,
+        token, WireValue.makeBool(focused), this.onEventJson);
+    }
+  }
+
+  private updateInput(value: string, previewText?: PreviewText): void {
+    if (this.node === null) return;
+    const composing: boolean = previewText !== undefined && previewText.value.length > 0;
+    this.trackDraft(value);
+    this.store.dispatchControlledString(this.node as WireNode, PROP_TEXT,
+      getHandlerProp(this.node as WireNode, PROP_ON_CHANGE), value, composing, this.onEventJson);
   }
 
   private trackDraft(value: string): void {
@@ -3199,6 +3231,8 @@ struct ArkWireNodeHost {
       if (!this.focused || !this.store.active || generation !== this.editGeneration) return;
       if (this.nodeKind === KIND_SEARCH) {
         this.searchController?.setTextSelection(start, end);
+      } else if (this.nodeKind === KIND_TEXT_AREA) {
+        this.areaController?.setTextSelection(start, end);
       } else {
         this.inputController?.setTextSelection(start, end);
       }
@@ -3282,6 +3316,15 @@ struct ArkWireNodeHost {
         this.sliderMin = getDoubleProp(found, PROP_MIN, 0);
         this.sliderMax = getDoubleProp(found, PROP_MAX, 100);
         this.sliderStep = getDoubleProp(found, PROP_STEP, 1);
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
+        break;
+      case KIND_TEXT_AREA:
+        if (this.areaController === undefined && canIUse('SystemCapability.ArkUI.ArkUI.Full')) {
+          this.areaController = new TextAreaController();
+        }
+        this.syncEditor(this.store.effectiveString(found, PROP_TEXT, ''));
+        this.inputPlaceholder = getStringProp(found, PROP_PLACEHOLDER, '');
+        this.textMaxLines = Math.max(1, getIntProp(found, PROP_MAX_LINES, 2147483647));
         this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
         break;
       case KIND_TEXT_INPUT:
@@ -3386,6 +3429,11 @@ struct ArkWireNodeHost {
       case KIND_COLUMN:
         this.spaceVal = getDoubleProp(found, PROP_SPACE, 0);
         this.alignItemsVal = getEnumProp(found, PROP_ALIGN_ITEMS, 0);
+        break;
+      case KIND_FLEX:
+        this.flexWrap = getBoolProp(found, PROP_WRAP, false);
+        this.spaceVal = Math.max(0, getDoubleProp(found, PROP_MAIN_SPACE, 0));
+        this.crossSpaceVal = Math.max(0, getDoubleProp(found, PROP_CROSS_SPACE, 0));
         break;
       case KIND_ROW:
         this.spaceVal = getDoubleProp(found, PROP_SPACE, 0);
@@ -3741,6 +3789,22 @@ struct ArkWireNodeHost {
             }
           })
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_TEXT_AREA) {
+        TextArea({
+          controller: this.areaController,
+          text: this.effectiveStringVal,
+          placeholder: this.inputPlaceholder
+        })
+          .fontColor(this.activeTheme.fontPrimary)
+          .placeholderColor(this.activeTheme.fontSecondary)
+          .caretColor(this.activeTheme.brand)
+          .enabled(this.controlEnabled)
+          .maxLines(this.textMaxLines)
+          .onFocus(() => { this.updateAreaFocus(true); })
+          .onBlur(() => { this.updateAreaFocus(false); })
+          .onTextSelectionChange((start: number, end: number) => { this.setSelectionRange(start, end); })
+          .onChange((value: string, previewText?: PreviewText) => { this.updateInput(value, previewText); })
+          .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_TEXT_INPUT) {
         Column({ space: 4 }) {
           TextInput({
@@ -3759,20 +3823,7 @@ struct ArkWireNodeHost {
             .onFocus(() => { this.focused = true; })
             .onBlur(() => { this.focused = false; this.editGeneration++; })
             .onTextSelectionChange((start: number, end: number) => { this.setSelectionRange(start, end); })
-            .onChange((value: string, previewText?: PreviewText) => {
-              if (this.node !== null) {
-                const composing: boolean = previewText !== undefined && previewText.value.length > 0;
-                this.trackDraft(value);
-                this.store.dispatchControlledString(
-                  this.node as WireNode,
-                  PROP_TEXT,
-                  getHandlerProp(this.node as WireNode, PROP_ON_CHANGE),
-                  value,
-                  composing,
-                  this.onEventJson
-                );
-              }
-            })
+            .onChange((value: string, previewText?: PreviewText) => { this.updateInput(value, previewText); })
             .onSubmit((_enterKey: EnterKeyType, event: SubmitEvent) => {
               if (this.node !== null) {
                 const submitToken: number = getHandlerProp(this.node as WireNode, PROP_ON_SUBMIT);
@@ -4531,6 +4582,29 @@ struct ArkWireNodeHost {
           )
         }
         .alignItems(mapHorizontalAlign(this.alignItemsVal))
+        .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
+      } else if (this.nodeKind === KIND_FLEX) {
+        Flex({
+          wrap: this.flexWrap ? FlexWrap.Wrap : FlexWrap.NoWrap,
+          space: { main: LengthMetrics.vp(this.spaceVal), cross: LengthMetrics.vp(this.crossSpaceVal) }
+        }) {
+          ForEach(
+            this.nodeChildren,
+            (child: WireNode) => {
+              ArkWireNodeHost({
+                store: this.store,
+                targetNodeId: child.nodeId,
+                isRTL: this.isRTL,
+                contentColor: this.contentColor,
+                surfaceColor: this.surfaceColor,
+                dividerColor: this.dividerColor,
+                brandColor: this.brandColor,
+                onEventJson: this.onEventJson
+              })
+            },
+            (child: WireNode): string => child.nodeId.toString()
+          )
+        }
         .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_ROW) {
         Row({ space: this.spaceVal }) {

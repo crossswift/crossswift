@@ -2,6 +2,23 @@ import SwiftArkUI
 import XCTest
 
 final class SwiftArkUIDSLTests: XCTestCase {
+  func testWrappingLayoutPreservesChildAndModifierOrder() throws {
+    let session = ArkUISession {
+      Flex(wrap: true, mainSpace: 8, crossSpace: 6) {
+        Text("First").width(96).aspectRatio(2).height(48)
+        Text("Second")
+      }
+    }
+    let root = try XCTUnwrap(session.render().root)
+    XCTAssertEqual(root.kindId, ArkUIKindID.flex)
+    XCTAssertEqual(root.props.first { $0.propId == ArkUIPropID.wrap }?.value, .bool(true))
+    XCTAssertEqual(root.children.count, 2)
+    let first = try XCTUnwrap(root.children.first)
+    XCTAssertEqual(first.modifiers.map(\.modifierId),
+      [ArkUIModifierID.width, ArkUIModifierID.aspectRatio, ArkUIModifierID.height])
+    XCTAssertTrue(first.props.contains { $0.value == .string("First") })
+  }
+
   private let slidersPath =
     "M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Z"
   private let listBulletsPath =

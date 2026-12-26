@@ -42,10 +42,10 @@ test('schemaHash parity between Swift DSL and Kotlin / ArkTS dispatchers', () =>
   assert.ok(arkuiEts.includes(`ARKUI_SCHEMA_HASH: string = '${arkuiSchema.schemaHash}'`))
 
   // Verify curated mobile component + modifier + enum counts
-  assert.equal(composeSchema.components.length, 37)
-  assert.equal(arkuiSchema.components.length, 37)
-  assert.equal(composeSchema.modifiers.length, 10)
-  assert.equal(arkuiSchema.modifiers.length, 10)
+  assert.equal(composeSchema.components.length, 39)
+  assert.equal(arkuiSchema.components.length, 39)
+  assert.equal(composeSchema.modifiers.length, 13)
+  assert.equal(arkuiSchema.modifiers.length, 12)
   assert.equal(composeSchema.enums.length, 9)
   assert.equal(arkuiSchema.enums.length, 14)
 

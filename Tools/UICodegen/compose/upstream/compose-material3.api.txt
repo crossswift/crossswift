@@ -192,7 +192,27 @@ fun OutlinedTextField(
   visualTransformation: VisualTransformation = VisualTransformation.None,
   keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
   keyboardActions: KeyboardActions = KeyboardActions.Default,
-  singleLine: Boolean = false
+  singleLine: Boolean = false,
+  maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+  minLines: Int = 1
+)
+
+@Composable
+fun TextField(
+  value: TextFieldValue,
+  onValueChange: (TextFieldValue) -> Unit,
+  modifier: Modifier = Modifier,
+  enabled: Boolean = true,
+  label: (@Composable () -> Unit)? = null,
+  placeholder: (@Composable () -> Unit)? = null,
+  supportingText: (@Composable () -> Unit)? = null,
+  isError: Boolean = false,
+  visualTransformation: VisualTransformation = VisualTransformation.None,
+  keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+  keyboardActions: KeyboardActions = KeyboardActions.Default,
+  singleLine: Boolean = false,
+  maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
+  minLines: Int = 1
 )
 
 @Composable
@@ -444,6 +464,30 @@ fun Column(
   horizontalAlignment: Alignment.Horizontal = Alignment.Start,
   content: @Composable ColumnScope.() -> Unit
 )
+
+@Composable
+fun FlowRow(
+  modifier: Modifier = Modifier,
+  horizontalArrangement: Arrangement.Horizontal = Arrangement.Start,
+  verticalArrangement: Arrangement.Vertical = Arrangement.Top,
+  itemVerticalAlignment: Alignment.Vertical = Alignment.Top,
+  maxItemsInEachRow: Int = Int.MAX_VALUE,
+  maxLines: Int = Int.MAX_VALUE,
+  content: @Composable FlowRowScope.() -> Unit
+)
+
+fun Modifier.width(
+  width: Dp
+): Modifier
+
+fun Modifier.height(
+  height: Dp
+): Modifier
+
+fun Modifier.aspectRatio(
+  ratio: Float,
+  matchHeightConstraintsFirst: Boolean = false
+): Modifier
 
 @Composable
 fun Row(

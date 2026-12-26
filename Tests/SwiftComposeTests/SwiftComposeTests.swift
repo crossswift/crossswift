@@ -2,6 +2,23 @@ import SwiftCompose
 import XCTest
 
 final class SwiftComposeDSLTests: XCTestCase {
+  func testWrappingLayoutPreservesChildAndModifierOrder() throws {
+    let session = ComposeSession {
+      FlowRow(horizontalSpacing: 8, verticalSpacing: 6, maxItemsInEachRow: 2) {
+        Text("First").width(96).aspectRatio(2).height(48)
+        Text("Second")
+      }
+    }
+    let root = try XCTUnwrap(session.render().root)
+    XCTAssertEqual(root.kindId, ComposeKindID.flowRow)
+    XCTAssertEqual(root.props.first { $0.propId == ComposePropID.maxItemsInEachRow }?.value, .int(2))
+    XCTAssertEqual(root.children.count, 2)
+    let first = try XCTUnwrap(root.children.first)
+    XCTAssertEqual(first.modifiers.map(\.modifierId),
+      [ComposeModifierID.width, ComposeModifierID.aspectRatio, ComposeModifierID.height])
+    XCTAssertTrue(first.props.contains { $0.value == .string("First") })
+  }
+
   private let slidersPath =
     "M40,88H73a32,32,0,0,0,62,0h81a8,8,0,0,0,0-16H135a32,32,0,0,0-62,0H40a8,8,0,0,0,0,16Z"
   private let listBulletsPath =

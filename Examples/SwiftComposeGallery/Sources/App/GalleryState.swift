@@ -48,6 +48,8 @@ public final class SwiftComposeGalleryState {
   public var stageDropdownIndex: Int = 1
   public var stageDatePickerExpanded: Bool = false
   public var stageDateEpochSeconds: Double = 1798329600.0 // 2026-12-27 UTC
+  public var stageNotes = ""
+  public var stageNotesFocused = false
   public var stageTextValue: String = "Material 3 Expressive"
   public var stagePasswordValue: String = "swift-compose"
   public var stageSearchValue: String = ""
@@ -84,7 +86,7 @@ public final class SwiftComposeGalleryState {
   public var adaptiveProgress: Double = 0.72
   public let adaptiveCards: [AdaptiveCardItem] = SwiftComposeGalleryState.initialAdaptiveCards()
 
-  // Full 37-Component Catalog Directory (grouped across 6 categories)
+  // Full Component Catalog Directory (grouped across 6 categories)
   public let catalogEntries: [CatalogEntry] = [
     // Category 1: Actions (5 components)
     CatalogEntry(
@@ -99,9 +101,9 @@ public final class SwiftComposeGalleryState {
     CatalogEntry(
       id: "segmented-chips",
       title: "Segmented Buttons & Chips",
-      subtitle: "SingleChoiceSegmentedButtonRow · SegmentedButton · FilterChip",
+      subtitle: "SingleChoiceSegmentedButtonRow · SegmentedButton · FilterChip · FlowRow",
       category: .actions,
-      components: ["SingleChoiceSegmentedButtonRow", "SegmentedButton", "FilterChip"],
+      components: ["SingleChoiceSegmentedButtonRow", "SegmentedButton", "FilterChip", "FlowRow"],
       badge: "3 Controls",
       iconPath: PhosphorIcons.tag
     ),
@@ -129,10 +131,10 @@ public final class SwiftComposeGalleryState {
     // Category 3: Inputs & Forms (2 components)
     CatalogEntry(
       id: "text-inputs",
-      title: "Outlined Fields & Search Bar",
-      subtitle: "OutlinedTextField (errorText, IME) · SearchBar",
+      title: "Text Fields & Search Bar",
+      subtitle: "TextField · OutlinedTextField · SearchBar",
       category: .inputs,
-      components: ["OutlinedTextField", "SearchBar"],
+      components: ["TextField", "OutlinedTextField", "SearchBar"],
       badge: "IME Safe",
       iconPath: PhosphorIcons.search
     ),
@@ -358,7 +360,7 @@ public final class SwiftComposeGalleryState {
   public func fillValidFormDemo() {
     formProjectName = "CrossSwift 2.4 GA"
     formOwnerEmail = "release@crossswift.dev"
-    formReleaseNotes = "Verified 37 Material 3 components with collapsing TopAppBar and swipe actions"
+    formReleaseNotes = "Verified Material 3 components with collapsing TopAppBar and swipe actions"
     formPriorityIndex = 2
     formComplianceSigned = true
     formShowValidation = true

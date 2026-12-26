@@ -106,7 +106,7 @@ class Gallery:
         time.sleep(0.8)
         self.key("Back")
         self.find("No matching components" if self.android else "No Matching Components")
-        self.tap("Show All 37 Components" if self.android else "Reset Filters")
+        self.tap("Show All Components" if self.android else "Reset Filters")
         print("Search, keyboard dismissal and reset passed", flush=True)
 
     def check_scroll(self, title):

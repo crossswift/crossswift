@@ -1,6 +1,6 @@
 import SwiftArkUI
 
-/// Six HarmonyOS Design Catalog categories covering all 37 generated `SwiftArkUI` components.
+/// Six HarmonyOS Design Catalog categories covering all generated `SwiftArkUI` components.
 public enum CatalogCategory: Int, CaseIterable, Equatable {
   case actions = 0
   case selection = 1
@@ -47,7 +47,7 @@ public enum InspectorTone: Int, CaseIterable, Equatable {
   }
 }
 
-/// Component Catalog entry mapping one or more of the 37 generated `SwiftArkUI` components
+/// Component Catalog entry mapping one or more of the generated `SwiftArkUI` components
 /// to a dedicated interactive Detail Page.
 public struct CatalogEntry: Equatable {
   public let id: String
@@ -157,6 +157,8 @@ public final class SwiftArkUIGalleryState {
   public var stageSliderValue: Double = 65
   public var stageSelectIndex: Int = 1
   public var stageDateEpoch: Double = 1798416000  // 2026-12-28 UTC
+  public var stageNotes = ""
+  public var stageNotesFocused = false
   public var stageTextInput: String = "HarmonyOS 6.0"
   public var stageSecureInput: String = "arkui-token"
   public var stageSearchText: String = ""
@@ -176,7 +178,7 @@ public final class SwiftArkUIGalleryState {
       name: "HarmonyOS Design Core",
       codename: "Stage API 26",
       targetVersion: "v2.6.0",
-      summary: "Strict nominal ArkTS dispatcher, WithTheme propagation, and 37-component parity.",
+      summary: "Strict nominal ArkTS dispatcher, WithTheme propagation, and component coverage.",
       subtasks: [
         ProjectSubtask(
           id: "sub-nav",
@@ -344,7 +346,7 @@ public final class SwiftArkUIGalleryState {
     ]
   }
 
-  /// Complete catalog of 17 interactive entries showcasing all 37 generated `SwiftArkUI` components.
+  /// Complete catalog of 17 interactive entries showcasing all generated `SwiftArkUI` components.
   public static let catalogEntries: [CatalogEntry] = [
     // 1. Actions (5 components)
     CatalogEntry(
@@ -358,9 +360,9 @@ public final class SwiftArkUIGalleryState {
     CatalogEntry(
       id: "chips-segments",
       title: "Chips & SegmentButton",
-      subtitle: "Chip filter/closeable pills & SegmentButton tabs",
+      subtitle: "Flex wrap, Chip filters & SegmentButton tabs",
       category: .actions,
-      components: ["Chip", "SegmentButton"],
+      components: ["Chip", "SegmentButton", "Flex"],
       icon: PhosphorIcons.tag
     ),
     CatalogEntry(
@@ -401,10 +403,10 @@ public final class SwiftArkUIGalleryState {
     // 3. Inputs & Forms (3 components)
     CatalogEntry(
       id: "text-input",
-      title: "TextInput & Validation",
-      subtitle: "TextInput errorText, supportingText, secure & EnterKeyType",
+      title: "TextInput & TextArea",
+      subtitle: "Multiline notes, focus, validation & EnterKeyType",
       category: .inputs,
-      components: ["TextInput"],
+      components: ["TextInput", "TextArea"],
       icon: PhosphorIcons.search
     ),
     CatalogEntry(

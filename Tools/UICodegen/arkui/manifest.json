@@ -5,7 +5,7 @@
     "name": "openharmony-arkui-sdk",
     "version": "26.0.0.105",
     "snapshotFile": "upstream/arkui-sdk.d.ts",
-    "snapshotSha256": "4563b5566747a03599e29cf7ba2a3765332e885ae38f09503e8f97489f139613"
+    "snapshotSha256": "602f8eebdaba379d93f1d0975d126d65287ca822f787ba45b9f9fa69b7d137b8"
   },
   "enums": {
     "BarPosition": {
@@ -277,6 +277,20 @@
         { "key": "step", "wireType": "double", "upstreamTarget": "option:SliderOptions.step", "required": false, "defaultSwift": "1.0" },
         { "key": "enabled", "wireType": "bool", "upstreamTarget": "method:enabled", "required": false, "defaultSwift": "true" },
         { "key": "onChange", "wireType": "handlerDouble", "upstreamTarget": "method:onChange", "required": true, "controlledProp": "value" }
+      ]
+    },
+    {
+      "key": "textArea",
+      "swiftName": "TextArea",
+      "upstreamInterface": "TextAreaInterface",
+      "upstreamAttribute": "TextAreaAttribute",
+      "props": [
+        { "key": "text", "wireType": "string", "upstreamTarget": "option:TextAreaOptions.text", "required": true, "controlled": true },
+        { "key": "placeholder", "wireType": "string", "upstreamTarget": "option:TextAreaOptions.placeholder", "required": false },
+        { "key": "enabled", "wireType": "bool", "upstreamTarget": "method:enabled", "required": false, "defaultSwift": "true" },
+        { "key": "maxLines", "wireType": "int", "upstreamTarget": "method:maxLines", "required": false },
+        { "key": "onFocusChange", "wireType": "handlerBool", "synthetic": true, "required": false },
+        { "key": "onChange", "wireType": "handlerString", "upstreamTarget": "method:onChange", "required": true, "controlledProp": "text" }
       ]
     },
     {
@@ -590,6 +604,18 @@
       ]
     },
     {
+      "key": "flex",
+      "swiftName": "Flex",
+      "upstreamInterface": "FlexInterface",
+      "upstreamAttribute": "FlexAttribute",
+      "hasChildren": true,
+      "props": [
+        { "key": "wrap", "wireType": "bool", "upstreamTarget": "option:FlexOptions.wrap", "required": false, "defaultSwift": "false" },
+        { "key": "mainSpace", "wireType": "double", "upstreamTarget": "option:FlexOptions.space", "required": false },
+        { "key": "crossSpace", "wireType": "double", "upstreamTarget": "option:FlexOptions.space", "required": false }
+      ]
+    },
+    {
       "key": "row",
       "swiftName": "Row",
       "upstreamInterface": "RowInterface",
@@ -691,6 +717,20 @@
       "upstreamMethod": "opacity",
       "args": [
         { "name": "value", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "width",
+      "upstreamMethod": "width",
+      "args": [
+        { "name": "width", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "aspectRatio",
+      "upstreamMethod": "aspectRatio",
+      "args": [
+        { "name": "ratio", "wireType": "double" }
       ]
     },
     {

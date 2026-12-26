@@ -45,7 +45,11 @@ import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.TextField
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -952,6 +956,12 @@ private fun foldComposeModifiers(
                 val vertical = op.args.getOrNull(1)?.d ?: 0.0
                 mod.padding(horizontal = horizontal.dp, vertical = vertical.dp)
             }
+            ComposeModifierID.WIDTH -> mod.width((op.args.firstOrNull()?.d ?: 0.0).coerceAtLeast(0.0).dp)
+            ComposeModifierID.HEIGHT -> mod.height((op.args.firstOrNull()?.d ?: 0.0).coerceAtLeast(0.0).dp)
+            ComposeModifierID.ASPECT_RATIO -> {
+                val ratio = (op.args.firstOrNull()?.d ?: 0.0).toFloat()
+                if (ratio.isFinite() && ratio > 0f) mod.aspectRatio(ratio) else mod
+            }
             ComposeModifierID.FILL_MAX_WIDTH -> {
                 val fraction = (op.args.getOrNull(0)?.d ?: 1.0).toFloat()
                 mod.fillMaxWidth(fraction)
@@ -1035,6 +1045,128 @@ fun ComposeRoot(
             )
         }
     }
+}
+
+@Composable
+private fun RenderTextField(
+    node: WireNode,
+    store: ComposeWireStore,
+    onEventJson: (String) -> Unit,
+    modifier: Modifier,
+) {
+    val effectiveText = store.effectiveString(node, ComposePropID.VALUE, "")
+    val labelText = node.optionalStringProp(ComposePropID.LABEL)
+    val placeholderText = node.optionalStringProp(ComposePropID.PLACEHOLDER)
+    val supportingText = node.optionalStringProp(ComposePropID.SUPPORTING_TEXT)
+    val errorText = node.optionalStringProp(ComposePropID.ERROR_TEXT)
+    val isError = node.boolProp(ComposePropID.IS_ERROR, false) || !errorText.isNullOrEmpty()
+    val displayedSupportingText = if (!errorText.isNullOrEmpty()) errorText else supportingText
+    val enabled = node.boolProp(ComposePropID.ENABLED, true)
+    val changeToken = node.handlerProp(ComposePropID.ON_VALUE_CHANGE) ?: 0L
+
+    // An explicit reset can terminate composition without changing text.
+    val overrideRev = store.overrideRevision(node, ComposePropID.VALUE)
+    var appliedRev by remember(node.nodeId) { mutableLongStateOf(overrideRev) }
+    var textFieldValue by remember(node.nodeId) {
+        mutableStateOf(TextFieldValue(text = effectiveText, selection = TextRange(effectiveText.length)))
+    }
+    if (appliedRev != overrideRev ||
+        (textFieldValue.text != effectiveText && textFieldValue.composition == null)
+    ) {
+        appliedRev = overrideRev
+        val prior = textFieldValue
+        textFieldValue = TextFieldValue(
+            text = effectiveText,
+            selection = TextRange(
+                remapOffset(prior.text, effectiveText, prior.selection.start),
+                remapOffset(prior.text, effectiveText, prior.selection.end),
+            ),
+        )
+    }
+
+    val change: (TextFieldValue) -> Unit = edit@{ nextValue ->
+        val prior = textFieldValue
+        textFieldValue = nextValue
+        // Selection-only motion stays local. The final IME commit may
+        // carry the same text as its last preview and still needs an ack.
+        if (prior.text == nextValue.text &&
+            (prior.composition == null) == (nextValue.composition == null)
+        ) return@edit
+        store.dispatchControlledString(
+            nodeId = node.nodeId,
+            propId = ComposePropID.VALUE,
+            handlerToken = changeToken,
+            newValue = nextValue.text,
+            isComposing = nextValue.composition != null,
+            onEventJson = onEventJson,
+        )
+    }
+    if (node.kindId == ComposeKindID.TEXT_FIELD) {
+        val minLines = (node.intProp(ComposePropID.MIN_LINES) ?: 1).coerceAtLeast(1)
+        val maxLines = (node.intProp(ComposePropID.MAX_LINES) ?: Int.MAX_VALUE).coerceAtLeast(minLines)
+        val focusToken = node.handlerProp(ComposePropID.ON_FOCUS_CHANGE) ?: 0L
+        var focused by remember(node.nodeId) { mutableStateOf(false) }
+        TextField(
+            value = textFieldValue,
+            onValueChange = change,
+            modifier = modifier.onFocusChanged { state ->
+                if (focused != state.isFocused) {
+                    focused = state.isFocused
+                    store.dispatchAction(node.nodeId, ComposePropID.ON_FOCUS_CHANGE, focusToken,
+                        WireValue.boolVal(focused), onEventJson)
+                }
+            },
+            enabled = enabled,
+            label = labelText?.let { { Text(it) } },
+            placeholder = placeholderText?.let { { Text(it) } },
+            supportingText = displayedSupportingText?.let { { Text(it) } },
+            isError = isError,
+            minLines = minLines,
+            maxLines = maxLines,
+        )
+        return
+    }
+
+    val isSecure = node.boolProp(ComposePropID.IS_SECURE, false)
+    val singleLine = node.boolProp(ComposePropID.SINGLE_LINE, true)
+    val imeActionCode = node.enumProp(ComposePropID.IME_ACTION) ?: 0
+    val submitToken = node.handlerProp(ComposePropID.ON_SUBMIT) ?: 0L
+    val focus = LocalFocusManager.current
+    val triggerSubmit: () -> Unit = {
+        if (submitToken != 0L) {
+            store.dispatchAction(
+                nodeId = node.nodeId,
+                propId = ComposePropID.ON_SUBMIT,
+                handlerToken = submitToken,
+                value = WireValue.stringVal(textFieldValue.text),
+                onEventJson = onEventJson,
+            )
+        }
+    }
+
+    OutlinedTextField(
+        value = textFieldValue,
+        onValueChange = change,
+        modifier = modifier,
+        enabled = enabled,
+        label = labelText?.let { { Text(it) } },
+        placeholder = placeholderText?.let { { Text(it) } },
+        supportingText = displayedSupportingText?.let { { Text(it) } },
+        isError = isError,
+        visualTransformation = if (isSecure) {
+            PasswordVisualTransformation()
+        } else {
+            VisualTransformation.None
+        },
+        keyboardOptions = KeyboardOptions(imeAction = mapImeAction(imeActionCode)),
+        keyboardActions = KeyboardActions(
+            onDone = { focus.clearFocus(); triggerSubmit() },
+            onNext = { defaultKeyboardAction(ImeAction.Next); triggerSubmit() },
+            onSearch = { focus.clearFocus(); triggerSubmit() },
+            onSend = { focus.clearFocus(); triggerSubmit() },
+        ),
+        singleLine = singleLine,
+    )
 }
 
 @Composable
@@ -1524,94 +1656,8 @@ private fun RenderComposeNode(
             )
         }
 
-        ComposeKindID.OUTLINED_TEXT_FIELD -> {
-            val effectiveText = store.effectiveString(node, ComposePropID.VALUE, "")
-            val labelText = node.optionalStringProp(ComposePropID.LABEL)
-            val placeholderText = node.optionalStringProp(ComposePropID.PLACEHOLDER)
-            val supportingText = node.optionalStringProp(ComposePropID.SUPPORTING_TEXT)
-            val errorText = node.optionalStringProp(ComposePropID.ERROR_TEXT)
-            val isError = node.boolProp(ComposePropID.IS_ERROR, false) || !errorText.isNullOrEmpty()
-            val displayedSupportingText = if (!errorText.isNullOrEmpty()) errorText else supportingText
-            val isSecure = node.boolProp(ComposePropID.IS_SECURE, false)
-            val enabled = node.boolProp(ComposePropID.ENABLED, true)
-            val singleLine = node.boolProp(ComposePropID.SINGLE_LINE, true)
-            val imeActionCode = node.enumProp(ComposePropID.IME_ACTION) ?: 0
-            val submitToken = node.handlerProp(ComposePropID.ON_SUBMIT) ?: 0L
-            val changeToken = node.handlerProp(ComposePropID.ON_VALUE_CHANGE) ?: 0L
-
-            // An explicit reset can terminate composition without changing text.
-            val overrideRev = store.overrideRevision(node, ComposePropID.VALUE)
-            var appliedRev by remember(node.nodeId) { mutableLongStateOf(overrideRev) }
-            var textFieldValue by remember(node.nodeId) {
-                mutableStateOf(TextFieldValue(text = effectiveText, selection = TextRange(effectiveText.length)))
-            }
-            if (appliedRev != overrideRev ||
-                (textFieldValue.text != effectiveText && textFieldValue.composition == null)
-            ) {
-                appliedRev = overrideRev
-                val prior = textFieldValue
-                textFieldValue = TextFieldValue(
-                    text = effectiveText,
-                    selection = TextRange(
-                        remapOffset(prior.text, effectiveText, prior.selection.start),
-                        remapOffset(prior.text, effectiveText, prior.selection.end),
-                    ),
-                )
-            }
-
-            val focus = LocalFocusManager.current
-            val triggerSubmit: () -> Unit = {
-                if (submitToken != 0L) {
-                    store.dispatchAction(
-                        nodeId = node.nodeId,
-                        propId = ComposePropID.ON_SUBMIT,
-                        handlerToken = submitToken,
-                        value = WireValue.stringVal(textFieldValue.text),
-                        onEventJson = onEventJson,
-                    )
-                }
-            }
-
-            OutlinedTextField(
-                value = textFieldValue,
-                onValueChange = { nextValue ->
-                    val prior = textFieldValue
-                    textFieldValue = nextValue
-                    // Selection-only motion stays local. The final IME commit may
-                    // carry the same text as its last preview and still needs an ack.
-                    if (prior.text == nextValue.text &&
-                        (prior.composition == null) == (nextValue.composition == null)
-                    ) return@OutlinedTextField
-                    store.dispatchControlledString(
-                        nodeId = node.nodeId,
-                        propId = ComposePropID.VALUE,
-                        handlerToken = changeToken,
-                        newValue = nextValue.text,
-                        isComposing = nextValue.composition != null,
-                        onEventJson = onEventJson,
-                    )
-                },
-                modifier = modifier,
-                enabled = enabled,
-                label = labelText?.let { { Text(it) } },
-                placeholder = placeholderText?.let { { Text(it) } },
-                supportingText = displayedSupportingText?.let { { Text(it) } },
-                isError = isError,
-                visualTransformation = if (isSecure) {
-                    PasswordVisualTransformation()
-                } else {
-                    VisualTransformation.None
-                },
-                keyboardOptions = KeyboardOptions(imeAction = mapImeAction(imeActionCode)),
-                keyboardActions = KeyboardActions(
-                    onDone = { focus.clearFocus(); triggerSubmit() },
-                    onNext = { defaultKeyboardAction(ImeAction.Next); triggerSubmit() },
-                    onSearch = { focus.clearFocus(); triggerSubmit() },
-                    onSend = { focus.clearFocus(); triggerSubmit() },
-                ),
-                singleLine = singleLine,
-            )
-        }
+        ComposeKindID.OUTLINED_TEXT_FIELD -> RenderTextField(node, store, onEventJson, modifier)
+        ComposeKindID.TEXT_FIELD -> RenderTextField(node, store, onEventJson, modifier)
 
         ComposeKindID.SEARCH_BAR -> {
             val queryText = store.effectiveString(node, ComposePropID.QUERY, "")
@@ -2318,6 +2364,19 @@ private fun RenderComposeNode(
             ) {
                 for (child in node.children) {
                     RenderComposeNode(child, store, onEventJson, onThemeModeChange, columnScope = this)
+                }
+            }
+        }
+
+        ComposeKindID.FLOW_ROW -> {
+            FlowRow(
+                modifier = modifier,
+                horizontalArrangement = Arrangement.spacedBy((node.doubleProp(ComposePropID.HORIZONTAL_SPACING) ?: 0.0).dp),
+                verticalArrangement = Arrangement.spacedBy((node.doubleProp(ComposePropID.VERTICAL_SPACING) ?: 0.0).dp),
+                maxItemsInEachRow = (node.intProp(ComposePropID.MAX_ITEMS_IN_EACH_ROW) ?: Int.MAX_VALUE).coerceAtLeast(1),
+            ) {
+                for (child in node.children) {
+                    RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
                 }
             }
         }

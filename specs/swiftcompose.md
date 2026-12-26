@@ -16,6 +16,8 @@ func makeComposeSession() -> ComposeSession {
 
 原生组件采用 `Button`、`Text`、`Column` 等名称。发生同名冲突时使用 `SwiftCompose.Button`。同一棵树只能使用本框架的元素和修饰符。
 
+用 `TextField(value:minLines:maxLines:onFocusChange:onValueChange:)` 渲染 Material 3 多行填充输入框。回车保留换行，`minLines` 至少为 1，`maxLines` 至少为最小行数。用 `FlowRow` 按可用宽度和 `maxItemsInEachRow` 排列子项，分别设置水平和垂直间距。尺寸修饰符 `width`、`height` 使用 dp，`aspectRatio` 接受正的宽高比。
+
 ## 目录与构建
 
 - [Runtime](../Sources/SwiftCompose/Runtime) 提供 Swift 入口、元素和会话。[Generated](../Sources/SwiftCompose/Generated) 由 [生成器](../Tools/UICodegen/compose) 管理。这两个目录可以在没有移动 SDK 的主机上编译。

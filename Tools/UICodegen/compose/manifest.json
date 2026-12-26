@@ -5,7 +5,7 @@
     "name": "androidx-compose-material3",
     "version": "1.4.0",
     "snapshotFile": "upstream/compose-material3.api.txt",
-    "snapshotSha256": "e08235deacc64c237a3f7007640c7840d45d5285b40b639b5e2131eb1570964e"
+    "snapshotSha256": "3415789ad78bcd11535e754b38697eed8714cf5cbd2e6ba1165819734415cd37"
   },
   "enums": {
     "ButtonVariant": {
@@ -264,6 +264,24 @@
       ]
     },
     {
+      "key": "textField",
+      "swiftName": "TextField",
+      "upstreamSymbol": "TextField",
+      "props": [
+        { "key": "value", "wireType": "string", "upstreamParam": "value", "required": true, "controlled": true },
+        { "key": "label", "wireType": "string", "upstreamParam": "label", "required": false },
+        { "key": "placeholder", "wireType": "string", "upstreamParam": "placeholder", "required": false },
+        { "key": "supportingText", "wireType": "string", "upstreamParam": "supportingText", "required": false },
+        { "key": "errorText", "wireType": "string", "synthetic": true, "required": false },
+        { "key": "isError", "wireType": "bool", "upstreamParam": "isError", "required": false, "defaultSwift": "false" },
+        { "key": "enabled", "wireType": "bool", "upstreamParam": "enabled", "required": false, "defaultSwift": "true" },
+        { "key": "minLines", "wireType": "int", "upstreamParam": "minLines", "required": false, "defaultSwift": "1" },
+        { "key": "maxLines", "wireType": "int", "upstreamParam": "maxLines", "required": false },
+        { "key": "onFocusChange", "wireType": "handlerBool", "synthetic": true, "required": false },
+        { "key": "onValueChange", "wireType": "handlerString", "upstreamParam": "onValueChange", "required": true, "controlledProp": "value" }
+      ]
+    },
+    {
       "key": "searchBar",
       "swiftName": "SearchBar",
       "upstreamSymbol": "SearchBar",
@@ -512,6 +530,17 @@
       ]
     },
     {
+      "key": "flowRow",
+      "swiftName": "FlowRow",
+      "upstreamSymbol": "FlowRow",
+      "hasChildren": true,
+      "props": [
+        { "key": "horizontalSpacing", "wireType": "double", "upstreamParam": "horizontalArrangement", "required": false },
+        { "key": "verticalSpacing", "wireType": "double", "upstreamParam": "verticalArrangement", "required": false },
+        { "key": "maxItemsInEachRow", "wireType": "int", "upstreamParam": "maxItemsInEachRow", "required": false }
+      ]
+    },
+    {
       "key": "row",
       "swiftName": "Row",
       "upstreamSymbol": "Row",
@@ -620,6 +649,30 @@
       "upstreamParams": ["alpha"],
       "args": [
         { "name": "alpha", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "width",
+      "upstreamMethod": "width",
+      "upstreamParams": ["width"],
+      "args": [
+        { "name": "width", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "height",
+      "upstreamMethod": "height",
+      "upstreamParams": ["height"],
+      "args": [
+        { "name": "height", "wireType": "double" }
+      ]
+    },
+    {
+      "key": "aspectRatio",
+      "upstreamMethod": "aspectRatio",
+      "upstreamParams": ["ratio"],
+      "args": [
+        { "name": "ratio", "wireType": "double" }
       ]
     },
     {

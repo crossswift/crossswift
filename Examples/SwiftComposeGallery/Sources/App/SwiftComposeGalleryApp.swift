@@ -284,7 +284,7 @@ public struct SwiftComposeGalleryRoot: ComposeElement {
         ListItem(
           headlineContent: { Text("\(state.preset.title) · \(state.isDark ? "Dark" : "Light") Mode", fontWeight: .medium) },
           supportingContent: {
-            Text("29 Material 3 tonal roles · \(state.totalCatalogComponents)/37 components live")
+            Text("29 Material 3 tonal roles · \(state.totalCatalogComponents) components live")
           },
           leadingContent: {
             VectorIcon(

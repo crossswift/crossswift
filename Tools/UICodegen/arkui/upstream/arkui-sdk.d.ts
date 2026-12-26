@@ -2,6 +2,8 @@
 // Source host: mac-mbp (/Applications/DevEco-Studio.app/Contents/sdk/default/openharmony/ets)
 // SDK package: oh-uni-package.json apiVersion=26 platformVersion=26.0.0 version=26.0.0.105 releaseType=Release
 // Pinned file SHA-256:
+//   text_area.d.ts:                       a0f6ef26a0fd23933df202535ae392af305cff5cadfc36285101e0525abebbb4
+//   flex.d.ts:                            bbe78ba993bd275441b71d651dfc1534b38523789e0e8fa6364fabafc4b0d8cf
 //   navigation.d.ts:                      de92a1e637e3e73eab032de9b4ccabf9c91ee1249fd78c50ce5a5ae24a3433e0
 //   tabs.d.ts:                            9eb145220f1d761035dae0fda491739998c75a8c884afe70af6f884865d957b6
 //   tab_content.d.ts:                     f528a91e29d419abd14466c223e6f45b94749954888db0f1c78f2b22fa025d5d
@@ -97,6 +99,7 @@ declare interface SheetOptions {
 declare class CommonMethod<T> {
   padding(value: Padding | Length | LocalizedPadding): T;
   width(value: Length): T;
+  aspectRatio(value: number): T;
   height(value: Length): T;
   backgroundColor(value: ResourceColor): T;
   borderRadius(value: Length | BorderRadiuses | LocalizedBorderRadiuses): T;
@@ -550,6 +553,29 @@ declare enum EnterKeyType {
   Send = 4,
   Next = 5,
   Done = 6
+}
+
+declare interface FlexOptions {
+  wrap?: FlexWrap;
+  space?: FlexSpaceOptions;
+}
+interface FlexInterface {
+  (value?: FlexOptions): FlexAttribute;
+}
+declare class FlexAttribute extends CommonMethod<FlexAttribute> {
+}
+
+declare interface TextAreaOptions {
+  text?: ResourceStr;
+  placeholder?: ResourceStr;
+  controller?: TextAreaController;
+}
+interface TextAreaInterface {
+  (value?: TextAreaOptions): TextAreaAttribute;
+}
+declare class TextAreaAttribute extends CommonMethod<TextAreaAttribute> {
+  maxLines(value: number): TextAreaAttribute;
+  onChange(callback: EditableTextOnChangeCallback): TextAreaAttribute;
 }
 
 declare interface TextInputOptions {

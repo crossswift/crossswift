@@ -87,7 +87,7 @@ enum AdaptivePage {
           ) {
             adaptiveTile(
               icon: PhosphorIcons.grid,
-              title: "37 APIs",
+              title: "\(SwiftArkUIGalleryState.totalComponentCount) APIs",
               detail: "Full Parity",
               accent: palette.brand,
               soft: palette.brandSoft,

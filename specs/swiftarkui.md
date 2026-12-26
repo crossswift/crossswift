@@ -16,6 +16,8 @@ func makeArkUISession() -> ArkUISession {
 
 原生组件采用 `Button`、`Text`、`Column` 等名称。发生同名冲突时使用 `SwiftArkUI.Button`。同一棵树只能使用本框架的元素和修饰符。
 
+用 `TextArea` 编辑多行文本。可设置 `maxLines`，`onFocusChange` 接收获得和失去焦点的事件，`onChange` 回传包含换行符的文本。用 `Flex(wrap: true, mainSpace: 8, crossSpace: 6)` 按空间换行。尺寸修饰符 `width`、`height` 使用 vp，`aspectRatio` 接受正的宽高比。
+
 ## 目录与构建
 
 - [Runtime](../Sources/SwiftArkUI/Runtime) 提供 Swift 入口、元素和会话。[Generated](../Sources/SwiftArkUI/Generated) 由 [生成器](../Tools/UICodegen/arkui) 管理。这两个目录可以在没有移动 SDK 的主机上编译。

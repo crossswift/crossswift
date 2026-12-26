@@ -1,6 +1,6 @@
 import SwiftArkUI
 
-/// Tab 1 (`Catalog`): Full 37-component HarmonyOS Design directory with collapsing
+/// Tab 1 (`Catalog`): Full component HarmonyOS Design directory with collapsing
 /// `Navigation(titleMode: .free)`, `Search`, quick-jump `Chip`s, categorized
 /// sections, and pushed Component Detail pages featuring Live Stage + Interactive
 /// Inspector + Collapsible live SwiftArkUI API Usage code preview.
@@ -94,7 +94,7 @@ public enum CatalogPages {
                 maxLines: 1
               )
               Text(
-                "\(SwiftArkUIGalleryState.totalComponentCount)/37 SwiftArkUI APIs • \(state.selectedPreset.displayName)",
+                "\(SwiftArkUIGalleryState.totalComponentCount) SwiftArkUI APIs • \(state.selectedPreset.displayName)",
                 fontSize: 12,
                 fontWeight: .medium,
                 fontColor: palette.fontSecondary,
@@ -125,7 +125,7 @@ public enum CatalogPages {
         Column(space: 10, alignItems: .start) {
           Search(
             value: state.catalogSearchQuery,
-            placeholder: "Search 37 ArkUI components...",
+            placeholder: "Search \(SwiftArkUIGalleryState.totalComponentCount) ArkUI components...",
             onChange: { query in
               state.catalogSearchQuery = query
             },
@@ -199,7 +199,7 @@ public enum CatalogPages {
                 fontColor: palette.fontPrimary
               )
               Text(
-                "Clear your search query or category filter to browse all 37 SwiftArkUI APIs.",
+                "Clear your search query or category filter to browse all SwiftArkUI APIs.",
                 fontSize: 12,
                 fontColor: palette.fontSecondary
               )
@@ -585,12 +585,14 @@ public enum CatalogPages {
         options: ["Design", "Motion", "Tokens"],
         selectedIndex: \(state.stageSegmentIndex)
       ) { index in selected = index }
-      Chip(
-        label: "ArkUI",
-        activated: \(state.stageActiveChips.contains("ArkUI")),
-        enabled: \(enabledStr),
-        allowClose: true
-      ) { toggle("ArkUI") }\(loadingLine)
+      Flex(wrap: true, mainSpace: 8, crossSpace: 8) {
+        Chip(
+          label: "ArkUI",
+          activated: \(state.stageActiveChips.contains("ArkUI")),
+          enabled: \(enabledStr),
+          allowClose: true
+        ) { toggle("ArkUI") }
+      }\(loadingLine)
       """
     case "vector-icons":
       return """
@@ -639,7 +641,9 @@ public enum CatalogPages {
         supportingText: "Validated live on HarmonyOS",
         enabled: \(enabledStr),
         enterKeyType: .done
-      ) { text = $0 }\(loadingLine)
+      ) { text = $0 }
+      TextArea(text: notes, maxLines: 5,
+        onFocusChange: { editing = $0 }) { notes = $0 }\(loadingLine)
       """
     case "search-typography":
       return """
@@ -729,7 +733,7 @@ public enum CatalogPages {
     }
   }
 
-  // MARK: - Live Stage Renderers (All 37 Components)
+  // MARK: - Live Stage Renderers (All Components)
 
   @ArkUIBuilder
   private static func liveStageBody(
@@ -834,9 +838,9 @@ public enum CatalogPages {
         }
         .widthPercent(100)
 
-        Row(space: 8, alignItems: .center) {
+        Flex(wrap: true, mainSpace: 8, crossSpace: 8) {
           ArkUIGroup(
-            ["ArkUI", "Native", "Swift"].map { tag in
+            ["ArkUI", "Native", "Swift", "HarmonyOS", "Design"].map { tag in
               Chip(
                 label: tag,
                 activated: state.stageActiveChips.contains(tag),
@@ -1007,6 +1011,16 @@ public enum CatalogPages {
     case "text-input":
       let tooShort = SwiftArkUIGalleryState.trimSpaces(state.stageTextInput).count < 4
       Column(space: 10, alignItems: .start) {
+        TextArea(
+          text: state.stageNotes,
+          placeholder: "Release notes",
+          enabled: enabled,
+          maxLines: 5,
+          onFocusChange: { state.stageNotesFocused = $0 },
+          modifier: .empty.widthPercent(100).height(112)
+        ) { state.stageNotes = $0 }
+        Text("\(state.stageNotesFocused ? "Editing" : "Notes") · \(state.stageNotes.count) characters")
+
         TextInput(
           text: state.stageTextInput,
           placeholder: "Enter release label...",

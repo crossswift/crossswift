@@ -26,7 +26,7 @@ final class CatalogTests: XCTestCase {
     try exerciseSearch(makeComposeSession(), search: ComposeKindID.searchBar,
       value: ComposePropID.query, change: ComposePropID.onQueryChange,
       button: ComposeKindID.button, click: ComposePropID.onClick,
-      empty: "No matching components", reset: "Show All 37 Components")
+      empty: "No matching components", reset: "Show All Components")
   }
 
   func testArkUICatalog() throws {
@@ -48,6 +48,64 @@ final class CatalogTests: XCTestCase {
       rowClick: ArkUIModifierID.onClick, button: ArkUIKindID.button, click: ArkUIPropID.onClick,
       before: "Primary (3)", after: "Primary (4)",
       navigation: ArkUIKindID.navigation, back: ArkUIPropID.onBack)
+  }
+
+  func testComposeNotesAndFocus() throws {
+    try exerciseNotes(makeComposeSession(), row: ComposeKindID.card, title: "Text Fields & Search Bar",
+      click: ComposePropID.onClick, editor: ComposeKindID.textField, focus: ComposePropID.onFocusChange,
+      value: ComposePropID.value, change: ComposePropID.onValueChange)
+  }
+
+  func testArkUINotesAndFocus() throws {
+    try exerciseNotes(makeArkUISession(), row: ArkUIKindID.listItem, title: "TextInput & TextArea",
+      click: ArkUIModifierID.onClick, editor: ArkUIKindID.textArea, focus: ArkUIPropID.onFocusChange,
+      value: ArkUIPropID.text, change: ArkUIPropID.onChange)
+  }
+
+  private func exerciseNotes(
+    _ session: any SessionBinding, row: UInt16, title: String, click: UInt16,
+    editor: UInt16, focus: UInt16, value: UInt16, change: UInt16
+  ) throws {
+    let host = NativeHeadlessHost(hostSchema: session.schema)
+    try session.validateHandshake(hostSchema: session.schema)
+    func sync() throws {
+      try host.applyBatchJSON(session.encodeBatchJSON(session.render()))
+      XCTAssertTrue(host.root == session.currentRoot)
+    }
+    try sync()
+    let item = try XCTUnwrap(host.root?.descendants.first { $0.kindId == row && $0.contains(title) })
+    let token: UInt64
+    if case .handler(let modifier) = item.modifiers.first(where: { $0.modifierId == click })?.args.first {
+      token = modifier
+    } else {
+      token = try item.token(click)
+    }
+    XCTAssertTrue(session.dispatchEvent(NativeHostEvent(sessionEpoch: host.sessionEpoch,
+      nodeId: item.nodeId, propId: click, handlerToken: token)))
+    try sync()
+    func field() throws -> NativeNode {
+      try XCTUnwrap(host.root?.descendants.first { $0.kindId == editor })
+    }
+    let id = try field().nodeId
+    func setFocus(_ focused: Bool) throws {
+      let event = NativeHostEvent(sessionEpoch: host.sessionEpoch, nodeId: id,
+        propId: focus, handlerToken: try field().token(focus), value: .bool(focused))
+      XCTAssertTrue(session.dispatchEvent(event))
+      try sync()
+    }
+    try setFocus(true)
+    XCTAssertTrue(host.root?.contains("Editing · 0 characters") == true)
+    let notes = NativeValue.string("一\n📝")
+    for composing in [true, false] {
+      let edit = host.simulateUserEdit(nodeId: id, propId: value,
+        handlerToken: try field().token(change), newValue: notes, isComposing: composing)
+      XCTAssertTrue(session.dispatchEvent(edit))
+      try sync()
+      XCTAssertEqual(try field().nodeId, id)
+      XCTAssertEqual(try field().props.first(where: { $0.propId == value })?.value, notes)
+    }
+    try setFocus(false)
+    XCTAssertTrue(host.root?.contains("Notes · 3 characters") == true)
   }
 
   private func exerciseDetail(
