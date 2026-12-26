@@ -950,6 +950,9 @@ extension View {
       public let font: FontAttribute
       public let strikethroughStyle: StrikethroughStyleAttribute
       public let underlineStyle: UnderlineStyleAttribute
+      public let baselineOffset: BaselineOffsetAttribute
+      public let kern: KernAttribute
+      public let tracking: TrackingAttribute
       public let foundation: FoundationAttributes
 
       public enum ForegroundColorAttribute: AttributedStringKey {
@@ -975,6 +978,21 @@ extension View {
       public enum UnderlineStyleAttribute: AttributedStringKey {
         public typealias Value = _SwiftUILineStyle
         public static let name = "SwiftUI.UnderlineStyle"
+      }
+
+      public enum BaselineOffsetAttribute: AttributedStringKey {
+        public typealias Value = CGFloat
+        public static let name = "SwiftUI.BaselineOffset"
+      }
+
+      public enum KernAttribute: AttributedStringKey {
+        public typealias Value = CGFloat
+        public static let name = "SwiftUI.Kern"
+      }
+
+      public enum TrackingAttribute: AttributedStringKey {
+        public typealias Value = CGFloat
+        public static let name = "SwiftUI.Tracking"
       }
     }
 
