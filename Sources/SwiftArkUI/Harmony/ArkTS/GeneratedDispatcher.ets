@@ -4025,6 +4025,9 @@ struct ArkWireNodeHost {
           value: this.effectiveStringVal,
           placeholder: this.inputPlaceholder
         })
+          .fontColor(this.activeTheme.fontPrimary)
+          .placeholderColor(this.activeTheme.fontSecondary)
+          .caretStyle({ color: this.activeTheme.brand })
           .enabled(this.controlEnabled)
           .onFocus(() => { this.focused = true; })
           .onBlur(() => { this.focused = false; this.editGeneration++; })
