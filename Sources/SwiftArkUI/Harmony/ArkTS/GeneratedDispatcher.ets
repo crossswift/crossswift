@@ -1776,6 +1776,19 @@ function getSlotChildren(node: WireNode, slotId: number): WireNode[] {
   return [];
 }
 
+// ForEach retains the ListItemGroup builder by key. The header, spacing
+// and nested ForEach input are captured here, outside the reactive row hosts.
+function listChildKey(node: WireNode): string {
+  const key: string = node.nodeId.toString();
+  if (node.kindId !== KIND_LIST_ITEM_GROUP) return key;
+  const ids: string[] = [];
+  for (let i: number = 0; i < node.children.length; i++) {
+    ids.push(node.children[i].nodeId.toString());
+  }
+  return key + ':' + ids.join(',') + ':' + getDoubleProp(node, PROP_SPACE, 0).toString() +
+    ':' + getStringProp(node, PROP_HEADER, '');
+}
+
 function buildColumnsTemplate(columns: number): string {
   const count: number = columns > 0 ? Math.trunc(columns) : 1;
   let out: string = '';
@@ -4601,7 +4614,7 @@ struct ArkWireNodeHost {
                 .attributeModifier(makeModifier(listChild, this.store, this.onEventJson))
               }
             },
-            (listChild: WireNode): string => listChild.nodeId.toString()
+            (listChild: WireNode): string => listChildKey(listChild)
           )
         }
         .width('100%')

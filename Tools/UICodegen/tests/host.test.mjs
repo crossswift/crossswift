@@ -6,7 +6,7 @@ import { generateAll } from '../generate.mjs'
 // Run the generated store itself. Only the view layer needs the device SDK.
 const ets = generateAll().outputs.find(o => o.relPath.endsWith('GeneratedDispatcher.ets')).content
 const source = ets.slice(ets.indexOf('export const ARKUI_TOOLKIT_ID'), ets.indexOf('function buildColumnsTemplate'))
-const js = stripTypeScriptTypes(source + '\nexport { remapOffset }')
+const js = stripTypeScriptTypes(source + '\nexport { remapOffset, listChildKey }')
 const host = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
 
 function node(nodeId, kindId, props = [], children = []) {
@@ -95,4 +95,16 @@ test('IME previews survive routine formatting and older acks until commit', () =
   edit('stale', false)
   assert.equal(current(), '你！')
   assert.deepEqual(events.map(e => e.localEditSeq), [1, 2, 3])
+})
+
+test('filtering a list refreshes the group builder while row edits preserve it', () => {
+  const group = (header, ids, text = '') => node(1, host.KIND_LIST_ITEM_GROUP,
+    [{ propId: host.PROP_HEADER, value: host.WireValue.makeString(header) }],
+    ids.map(id => node(id, host.KIND_LIST_ITEM,
+      [{ propId: host.PROP_TITLE, value: host.WireValue.makeString(text) }])))
+  const key = host.listChildKey(group('Actions', [2, 3]))
+  assert.notEqual(host.listChildKey(group('Inputs & Pickers', [2, 3])), key)
+  assert.notEqual(host.listChildKey(group('Actions', [2])), key)
+  assert.notEqual(host.listChildKey(group('Actions', [3, 2])), key)
+  assert.equal(host.listChildKey(group('Actions', [2, 3], 'updated')), key)
 })
