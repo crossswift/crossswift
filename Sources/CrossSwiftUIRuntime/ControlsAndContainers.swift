@@ -770,6 +770,7 @@ public struct PickerStyle: Sendable {
   public static let segmented = PickerStyle(kind: .segmented)
   public static let inline = PickerStyle(kind: .inline)
   public static let radioGroup = PickerStyle(kind: .radioGroup)
+  public static let wheel = PickerStyle(kind: .inline)
 }
 
 private enum PickerStyleKey: EnvironmentKey {
@@ -2594,11 +2595,17 @@ public struct ToolbarItemPlacement: Equatable, Sendable {
   public static let principal = ToolbarItemPlacement()
   public static let navigation = ToolbarItemPlacement()
   public static let primaryAction = ToolbarItemPlacement()
+  public static let secondaryAction = ToolbarItemPlacement()
   public static let status = ToolbarItemPlacement()
   public static let confirmationAction = ToolbarItemPlacement()
   public static let cancellationAction = ToolbarItemPlacement()
   public static let destructiveAction = ToolbarItemPlacement()
   public static let keyboard = ToolbarItemPlacement()
+  public static let topBarLeading = ToolbarItemPlacement()
+  public static let topBarTrailing = ToolbarItemPlacement()
+  public static let bottomBar = ToolbarItemPlacement()
+  public static let navigationBarLeading = ToolbarItemPlacement()
+  public static let navigationBarTrailing = ToolbarItemPlacement()
 }
 
 public struct ToolbarRemoving: Equatable, Sendable {
@@ -2609,6 +2616,14 @@ public struct ToolbarTitleDisplayMode: Equatable, Sendable {
   public static let automatic = ToolbarTitleDisplayMode()
   public static let inline = ToolbarTitleDisplayMode()
   public static let large = ToolbarTitleDisplayMode()
+}
+
+public enum NavigationBarItem {
+  public enum TitleDisplayMode: Equatable, Hashable, Sendable {
+    case automatic
+    case inline
+    case large
+  }
 }
 
 @MainActor @preconcurrency
@@ -2699,9 +2714,20 @@ private struct _ToolbarHostView<Content: View, Toolbar: View>: View {
 }
 
 public struct SearchFieldPlacement: Equatable, Sendable {
+  public struct NavigationBarDrawerDisplayMode: Equatable, Hashable, Sendable {
+    public static let automatic = NavigationBarDrawerDisplayMode()
+    public static let always = NavigationBarDrawerDisplayMode()
+  }
+
   public static let automatic = SearchFieldPlacement()
   public static let sidebar = SearchFieldPlacement()
   public static let toolbar = SearchFieldPlacement()
+  public static let navigationBarDrawer = SearchFieldPlacement()
+  public static func navigationBarDrawer(
+    displayMode: NavigationBarDrawerDisplayMode
+  ) -> SearchFieldPlacement {
+    SearchFieldPlacement()
+  }
 }
 
 extension View {
@@ -2711,6 +2737,9 @@ extension View {
 
   public func toolbar(removing: ToolbarRemoving?) -> some View { self }
   public func toolbarTitleDisplayMode(_ mode: ToolbarTitleDisplayMode) -> some View { self }
+  public func navigationBarTitleDisplayMode(
+    _ displayMode: NavigationBarItem.TitleDisplayMode
+  ) -> some View { self }
   public func toolbarBackground(_ visibility: Visibility, for bars: Any...) -> some View { self }
 
   public func searchable(
@@ -3261,6 +3290,61 @@ private func _extractTabItems<C: View>(from content: C) -> [_TabItemDescriptor] 
   }
   walk(tree)
   return results
+}
+
+public struct Tab<Value: Hashable, Content: View, TabLabel: View>: View {
+  let value: Value?
+  let content: Content
+  let label: TabLabel
+
+  public init(
+    value: Value,
+    @ViewBuilder content: () -> Content,
+    @ViewBuilder label: () -> TabLabel
+  ) {
+    self.value = value
+    self.content = content()
+    self.label = label()
+  }
+
+  public init(
+    _ title: String,
+    systemImage: String,
+    value: Value,
+    @ViewBuilder content: () -> Content
+  ) where TabLabel == Label<Text, Image> {
+    self.value = value
+    self.content = content()
+    self.label = Label(title, systemImage: systemImage)
+  }
+
+  public init(
+    _ title: String,
+    systemImage: String,
+    @ViewBuilder content: () -> Content
+  ) where Value == Never, TabLabel == Label<Text, Image> {
+    self.value = nil
+    self.content = content()
+    self.label = Label(title, systemImage: systemImage)
+  }
+
+  public init(
+    @ViewBuilder content: () -> Content,
+    @ViewBuilder label: () -> TabLabel
+  ) where Value == Never {
+    self.value = nil
+    self.content = content()
+    self.label = label()
+  }
+
+  @ViewBuilder
+  public var body: some View {
+    if let value {
+      content.tabItem { label }.tag(value)
+    } else {
+      content.tabItem { label }
+    }
+  }
 }
 
 public struct TabView<SelectionValue: Hashable, Content: View>: View {

@@ -253,6 +253,14 @@ public struct AnyShapeStyle: ShapeStyle, @unchecked Sendable {
 
 extension Color: ShapeStyle {
   public func _resolvePrimaryColor(in env: EnvironmentValues) -> Color { self }
+
+  public var gradient: LinearGradient {
+    LinearGradient(
+      colors: [self.opacity(0.86), self],
+      startPoint: .top,
+      endPoint: .bottom
+    )
+  }
 }
 
 extension LinearGradient: ShapeStyle {

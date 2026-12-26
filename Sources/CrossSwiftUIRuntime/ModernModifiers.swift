@@ -1660,6 +1660,25 @@ public struct SubmitLabel: Equatable, Sendable {
   public static let `continue` = SubmitLabel()
 }
 
+public struct TextInputAutocapitalization: Equatable, Hashable, Sendable {
+  private let rawValue: Int
+  private init(rawValue: Int) { self.rawValue = rawValue }
+  public static let never = TextInputAutocapitalization(rawValue: 0)
+  public static let words = TextInputAutocapitalization(rawValue: 1)
+  public static let sentences = TextInputAutocapitalization(rawValue: 2)
+  public static let characters = TextInputAutocapitalization(rawValue: 3)
+}
+
+public struct ListSectionSpacing: Equatable, Hashable, Sendable {
+  public let value: CGFloat?
+  private init(value: CGFloat?) { self.value = value }
+  public static let `default` = ListSectionSpacing(value: nil)
+  public static let compact = ListSectionSpacing(value: 8)
+  public static func custom(_ spacing: CGFloat) -> ListSectionSpacing {
+    ListSectionSpacing(value: spacing)
+  }
+}
+
 public struct TapGesture: Gesture {
   public let count: Int
   public var changed: ((DragGesture.Value) -> Void)? { nil }
@@ -2036,6 +2055,11 @@ extension View {
   public func writingToolsBehavior(_ behavior: WritingToolsBehavior) -> some View { self }
   public func autocorrectionDisabled(_ disable: Bool = true) -> some View { self }
   public func submitLabel(_ submitLabel: SubmitLabel) -> some View { self }
+  public func textInputAutocapitalization(
+    _ autocapitalization: TextInputAutocapitalization?
+  ) -> some View { self }
+  public func listSectionSpacing(_ spacing: ListSectionSpacing) -> some View { self }
+  public func listSectionSpacing(_ spacing: CGFloat) -> some View { self }
 
   public func simultaneousGesture<T: Gesture>(_ gesture: T, isEnabled: Bool = true) -> some View {
     _attachGesture(gesture, isEnabled: isEnabled, priority: .simultaneous)
@@ -2431,5 +2455,26 @@ extension View {
           box.cancellable = nil
         }
     }
+  }
+#endif
+
+#if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP) || os(WASI) || CROSS_SWIFTUI_ESSENTIALS
+  public enum UIKeyboardType: Int, Sendable {
+    case `default` = 0
+    case asciiCapable = 1
+    case numbersAndPunctuation = 2
+    case URL = 3
+    case numberPad = 4
+    case phonePad = 5
+    case namePhonePad = 6
+    case emailAddress = 7
+    case decimalPad = 8
+    case twitter = 9
+    case webSearch = 10
+    case asciiCapableNumberPad = 11
+  }
+
+  extension View {
+    public func keyboardType(_ type: UIKeyboardType) -> some View { self }
   }
 #endif

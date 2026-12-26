@@ -938,18 +938,26 @@ class SwiftUIComposeHost(
             }
 
             "sheet" -> {
-                val sheetW = control.contentWidth.coerceAtLeast(280.0).dp
+                val maxSheetW = if (viewportWidthDp > 0.0) viewportWidthDp else control.contentWidth
+                val minSheetW = 280.0.coerceAtMost(maxSheetW)
+                val sheetW = control.contentWidth.coerceIn(minSheetW, maxSheetW).dp
                 val sheetH = control.contentHeight.coerceAtLeast(220.0).dp
-                RenderIosSheet(
-                    onDismiss = {
-                        if (handle != 0L) update(nativeDismissPresentation(handle))
-                    },
-                ) {
-                    RenderNodeList(
-                        nodes = control.children,
-                        metrics = metrics,
-                        modifier = Modifier.width(sheetW).height(sheetH),
-                    )
+                val sheetDark = control.dark
+                    ?: control.children.firstNotNullOfOrNull { it.dark }
+                    ?: LocalCrossSwiftDark.current
+                CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
+                    RenderIosSheet(
+                        dark = sheetDark,
+                        onDismiss = {
+                            if (handle != 0L) update(nativeDismissPresentation(handle))
+                        },
+                    ) {
+                        RenderNodeList(
+                            nodes = control.children,
+                            metrics = metrics,
+                            modifier = Modifier.width(sheetW).height(sheetH),
+                        )
+                    }
                 }
             }
 

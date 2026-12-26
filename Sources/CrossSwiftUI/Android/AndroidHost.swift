@@ -687,6 +687,7 @@ private final class AndroidBackend: RenderBackend {
       popoverIndices.insert(idx)
     }
 
+    let rootDark = root.props.colorSchemeOverride.map { $0 == .dark }
     var idx = 0
     while idx < root.children.count {
       let child = root.children[idx]
@@ -694,16 +695,17 @@ private final class AndroidBackend: RenderBackend {
       // 1. Popover presentation overlays (backdrop / chrome / content)
       if let popIdx = child.popupPresentationIndex, popoverIndices.contains(popIdx) {
         if child.popupPresentationRole == .content {
+          let meta = popups[popIdx]
           var popChildren: [String] = []
           collect(
             child,
             originX: child.frame.minX,
             originY: child.frame.minY,
             inheritedEnabled: true,
+            inheritedDark: meta.colorScheme == .dark,
             seenCounts: &seenCounts,
             orderOut: &popChildren
           )
-          let meta = popups[popIdx]
           emitNode(
             RenderNode(
               child,
@@ -740,6 +742,7 @@ private final class AndroidBackend: RenderBackend {
             originX: 0,
             originY: 0,
             inheritedEnabled: true,
+            inheritedDark: rootDark,
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
@@ -756,7 +759,7 @@ private final class AndroidBackend: RenderBackend {
               kindOverride: "confirmationDialog",
               titleOverride: dialog.title,
               subtitleOverride: dialog.message,
-              darkOverride: dialog.isDark,
+              darkOverride: dialog.isDark ?? rootDark,
               alertActionsOverride: dialog.actions
             ),
             seenCounts: &seenCounts,
@@ -772,6 +775,7 @@ private final class AndroidBackend: RenderBackend {
         originX: 0,
         originY: 0,
         inheritedEnabled: true,
+        inheritedDark: rootDark,
         seenCounts: &seenCounts,
         orderOut: &orderOut
       )
@@ -1176,6 +1180,7 @@ private final class AndroidBackend: RenderBackend {
     originX: Double,
     originY: Double,
     inheritedEnabled: Bool,
+    inheritedDark: Bool? = nil,
     seenCounts: inout [String: Int],
     orderOut: inout [String],
     hoist: ToolbarHoistContext? = nil,
@@ -1191,6 +1196,7 @@ private final class AndroidBackend: RenderBackend {
       resolvedStatusBarHidden = sbh
     }
     let effectiveEnabled = inheritedEnabled && element.props.enabled && (element.props.disabledOverride.map { !$0 } ?? true)
+    let effectiveDark = element.props.colorSchemeOverride.map { $0 == .dark } ?? inheritedDark
     let hasSize = !element.frame.size.isEmpty
 
     let emitOriginY: Double
@@ -1212,6 +1218,7 @@ private final class AndroidBackend: RenderBackend {
             originX: originX,
             originY: originY,
             inheritedEnabled: effectiveEnabled,
+            darkOverride: effectiveDark,
             contentWidth: h.actionsWidth,
             contentHeight: h.actionsHeight
           ),
@@ -1256,6 +1263,7 @@ private final class AndroidBackend: RenderBackend {
                   originX: bounds.minX,
                   originY: bounds.minY,
                   inheritedEnabled: effectiveEnabled,
+                  inheritedDark: effectiveDark,
                   seenCounts: &seenCounts,
                   orderOut: &actionKeys
                 )
@@ -1266,6 +1274,7 @@ private final class AndroidBackend: RenderBackend {
                 originX: bounds.minX,
                 originY: bounds.minY,
                 inheritedEnabled: effectiveEnabled,
+                inheritedDark: effectiveDark,
                 seenCounts: &seenCounts,
                 orderOut: &actionKeys
               )
@@ -1289,6 +1298,7 @@ private final class AndroidBackend: RenderBackend {
             originX: element.frame.minX,
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
             orderOut: &childKeys,
             hoist: childHoist,
@@ -1301,6 +1311,7 @@ private final class AndroidBackend: RenderBackend {
             originX: originX,
             originY: emitOriginY,
             inheritedEnabled: effectiveEnabled,
+            darkOverride: effectiveDark,
             contentWidth: element.frame.width,
             contentHeight: element.frame.height + emitHeightDelta,
             heightDelta: emitHeightDelta
@@ -1325,6 +1336,7 @@ private final class AndroidBackend: RenderBackend {
             ?? innerPlaceholder
           let resolvedDark = element.props.colorSchemeOverride.map { $0 == .dark }
             ?? innerField?.props.colorSchemeOverride.map { $0 == .dark }
+            ?? effectiveDark
           emitNode(
             RenderNode(
               element,
@@ -1346,14 +1358,14 @@ private final class AndroidBackend: RenderBackend {
       }
       if sem.kind == "alert" || sem.kind == "confirmationDialog" || hasSize {
         emitNode(
-          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, heightDelta: emitHeightDelta),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
         if sem.kind == "nativeSurface", hasSize, element.handlesPointerInput {
           let hitKind = element.action != nil ? "hitArea" : "dragArea"
           emitNode(
-            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, heightDelta: emitHeightDelta),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
@@ -1366,14 +1378,14 @@ private final class AndroidBackend: RenderBackend {
     case .text, .button, .image, .shape, .path, .textField, .gradient:
       if hasSize {
         emitNode(
-          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, heightDelta: emitHeightDelta),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
         if element.kind != .button && element.kind != .textField && element.handlesPointerInput {
           let hitKind = element.action != nil ? "hitArea" : "dragArea"
           emitNode(
-            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, heightDelta: emitHeightDelta),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
@@ -1393,6 +1405,7 @@ private final class AndroidBackend: RenderBackend {
               originX: element.frame.minX,
               originY: element.frame.minY,
               inheritedEnabled: effectiveEnabled,
+              inheritedDark: effectiveDark,
               seenCounts: &seenCounts,
               orderOut: &labelKeys
             )
@@ -1413,6 +1426,7 @@ private final class AndroidBackend: RenderBackend {
             inheritedEnabled: effectiveEnabled,
             kindOverride: "disclosureHeader",
             boolValueOverride: disclosure.expanded,
+            darkOverride: effectiveDark,
             heightDelta: emitHeightDelta
           ),
           childKeys: labelKeys,
@@ -1435,6 +1449,7 @@ private final class AndroidBackend: RenderBackend {
             originX: element.frame.minX,
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
             orderOut: &childKeys
           )
@@ -1446,6 +1461,7 @@ private final class AndroidBackend: RenderBackend {
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
             kindOverride: "hitArea",
+            darkOverride: effectiveDark,
             stripEffects: true
           ),
           seenCounts: &seenCounts,
@@ -1458,6 +1474,7 @@ private final class AndroidBackend: RenderBackend {
             originY: emitOriginY,
             inheritedEnabled: effectiveEnabled,
             kindOverride: "group",
+            darkOverride: effectiveDark,
             heightDelta: emitHeightDelta
           ),
           childKeys: childKeys,
@@ -1471,6 +1488,7 @@ private final class AndroidBackend: RenderBackend {
             originX: originX,
             originY: originY,
             inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
             orderOut: &orderOut,
             hoist: hoist,
@@ -1479,7 +1497,7 @@ private final class AndroidBackend: RenderBackend {
         }
         if hasSize {
           emitNode(
-            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea", heightDelta: emitHeightDelta),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "hitArea", darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
@@ -1498,13 +1516,14 @@ private final class AndroidBackend: RenderBackend {
           originX: element.frame.minX,
           originY: element.frame.minY,
           inheritedEnabled: effectiveEnabled,
+          inheritedDark: effectiveDark,
           seenCounts: &seenCounts,
           orderOut: &childKeys
         )
       }
       if element.props.background != nil || element.props.borderWidth > 0 {
         emitNode(
-          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "shape", heightDelta: emitHeightDelta),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "shape", darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
@@ -1516,6 +1535,7 @@ private final class AndroidBackend: RenderBackend {
           originY: emitOriginY,
           inheritedEnabled: effectiveEnabled,
           kindOverride: "scroll",
+          darkOverride: effectiveDark,
           contentWidth: maxRight,
           contentHeight: maxBottom,
           heightDelta: emitHeightDelta
@@ -1530,6 +1550,7 @@ private final class AndroidBackend: RenderBackend {
         let resolvedPlaceholder = searchField.props.placeholder.isEmpty ? nil : searchField.props.placeholder
         let resolvedDark = searchField.props.colorSchemeOverride.map { $0 == .dark }
           ?? element.props.colorSchemeOverride.map { $0 == .dark }
+          ?? effectiveDark
         emitNode(
           RenderNode(
             element,
@@ -1552,21 +1573,21 @@ private final class AndroidBackend: RenderBackend {
         let base = element.children[0]
         let layer = element.children[1]
         if element.props.layerBehind {
-          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [1] : [])
-          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
+          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [1] : [])
+          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
         } else {
-          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
-          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [1] : [])
+          collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
+          collect(layer, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [1] : [])
         }
       } else {
         for (idx, child) in element.children.enumerated() {
-          collect(child, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [idx] : [])
+          collect(child, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [idx] : [])
         }
       }
       if hasSize && element.handlesPointerInput {
         let hitKind = element.action != nil ? "hitArea" : "dragArea"
         emitNode(
-          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, heightDelta: emitHeightDelta),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
@@ -1588,6 +1609,7 @@ private final class AndroidBackend: RenderBackend {
               originY: element.frame.minY,
               inheritedEnabled: effectiveEnabled,
               kindOverride: "shape",
+              darkOverride: effectiveDark,
               stripEffects: true,
               heightDelta: emitHeightDelta
             ),
@@ -1601,6 +1623,7 @@ private final class AndroidBackend: RenderBackend {
             originX: element.frame.minX,
             originY: element.frame.minY,
             inheritedEnabled: effectiveEnabled,
+            inheritedDark: effectiveDark,
             seenCounts: &seenCounts,
             orderOut: &childKeys
           )
@@ -1612,6 +1635,7 @@ private final class AndroidBackend: RenderBackend {
             originY: emitOriginY,
             inheritedEnabled: effectiveEnabled,
             kindOverride: element.props.clipped ? "clip" : "group",
+            darkOverride: effectiveDark,
             heightDelta: emitHeightDelta
           ),
           childKeys: childKeys,
@@ -1621,26 +1645,26 @@ private final class AndroidBackend: RenderBackend {
       } else {
         if hasSize && (element.props.background != nil || element.props.borderWidth > 0) {
           emitNode(
-            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "shape", heightDelta: emitHeightDelta),
+            RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: "shape", darkOverride: effectiveDark, heightDelta: emitHeightDelta),
             seenCounts: &seenCounts,
             orderOut: &orderOut
           )
         }
         for (idx, child) in element.children.enumerated() {
-          collect(child, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [idx] : [])
+          collect(child, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [idx] : [])
         }
       }
       if hasSize && element.handlesPointerInput {
         let hitKind = element.action != nil ? "hitArea" : "dragArea"
         emitNode(
-          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, heightDelta: emitHeightDelta),
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled, kindOverride: hitKind, darkOverride: effectiveDark, heightDelta: emitHeightDelta),
           seenCounts: &seenCounts,
           orderOut: &orderOut
         )
       }
     case .presentation:
       if let base = element.children.first {
-        collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
+        collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
       }
     default:
       break

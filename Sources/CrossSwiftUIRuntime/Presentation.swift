@@ -79,7 +79,64 @@ public struct PresentationBackgroundInteraction {
   public static let disabled = Self(enabled: false)
   public static let automatic = Self.disabled
 }
+
+public struct PresentationDetent: Hashable, Sendable {
+  private enum Kind: Hashable, Sendable {
+    case medium
+    case large
+    case fraction(Double)
+    case height(Double)
+  }
+  private let kind: Kind
+  private init(kind: Kind) { self.kind = kind }
+
+  public static let medium = PresentationDetent(kind: .medium)
+  public static let large = PresentationDetent(kind: .large)
+  public static func fraction(_ fraction: CGFloat) -> PresentationDetent {
+    PresentationDetent(kind: .fraction(Double(fraction)))
+  }
+  public static func height(_ height: CGFloat) -> PresentationDetent {
+    PresentationDetent(kind: .height(Double(height)))
+  }
+}
+
+public struct PresentationAdaptation: Equatable, Hashable, Sendable {
+  private let rawValue: Int
+  private init(rawValue: Int) { self.rawValue = rawValue }
+  public static let automatic = PresentationAdaptation(rawValue: 0)
+  public static let none = PresentationAdaptation(rawValue: 1)
+  public static let popover = PresentationAdaptation(rawValue: 2)
+  public static let sheet = PresentationAdaptation(rawValue: 3)
+  public static let fullScreenCover = PresentationAdaptation(rawValue: 4)
+}
+
 extension View {
+  public func presentationDetents(_ detents: Set<PresentationDetent>) -> some View {
+    self
+  }
+
+  public func presentationDetents(
+    _ detents: Set<PresentationDetent>,
+    selection: Binding<PresentationDetent>
+  ) -> some View {
+    self
+  }
+
+  public func presentationDragIndicator(_ visibility: Visibility) -> some View {
+    self
+  }
+
+  public func presentationCompactAdaptation(_ adaptation: PresentationAdaptation) -> some View {
+    self
+  }
+
+  public func presentationCompactAdaptation(
+    horizontal: PresentationAdaptation,
+    vertical: PresentationAdaptation
+  ) -> some View {
+    self
+  }
+
   public func presentationBackgroundInteraction(_ interaction: PresentationBackgroundInteraction)
     -> some View
   {

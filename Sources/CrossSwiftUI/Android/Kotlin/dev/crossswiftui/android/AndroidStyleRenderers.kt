@@ -1485,10 +1485,10 @@ internal fun RenderIosMenu(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RenderIosSheet(
+    dark: Boolean = LocalCrossSwiftDark.current,
     onDismiss: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val dark = LocalCrossSwiftDark.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp)
     val containerColor = if (dark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)

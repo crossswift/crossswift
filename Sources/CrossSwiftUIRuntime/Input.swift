@@ -127,6 +127,38 @@ public struct DragGesture: Gesture {
     return g
   }
 }
+
+public struct MagnifyGesture: Gesture {
+  public struct Value: Equatable, Sendable {
+    public let time: Date
+    public let magnification: CGFloat
+    public let velocity: CGFloat
+    public let startAnchor: UnitPoint
+    public let startLocation: CGPoint
+  }
+
+  public let minimumScaleDelta: CGFloat
+  public var changed: ((DragGesture.Value) -> Void)? { nil }
+  public var ended: ((DragGesture.Value) -> Void)? { nil }
+  private var onChangedHandler: ((Value) -> Void)?
+  private var onEndedHandler: ((Value) -> Void)?
+
+  public init(minimumScaleDelta: CGFloat = 0.01) {
+    self.minimumScaleDelta = minimumScaleDelta
+  }
+
+  public func onChanged(_ action: @escaping (Value) -> Void) -> Self {
+    var copy = self
+    copy.onChangedHandler = action
+    return copy
+  }
+
+  public func onEnded(_ action: @escaping (Value) -> Void) -> Self {
+    var copy = self
+    copy.onEndedHandler = action
+    return copy
+  }
+}
 public struct TextField: View, _PrimitiveView {
   public typealias Body = Never
   let title: String

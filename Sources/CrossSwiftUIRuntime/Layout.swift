@@ -2273,12 +2273,21 @@ public struct LayoutEngine {
           }
           return nil
         }
-        let proposedW: CGFloat = CGFloat(panel.props.frameWidth ?? panel.props.idealWidth ?? 640)
+        let explicitW = panel.props.frameWidth ?? panel.props.idealWidth
+        let availW = rect.width > 0 ? rect.width : (pass?.viewportSize.width ?? 0)
+        let isMobileSheet = panel.props.semanticControl?.kind == "sheet" && availW > 0 && availW <= 560
+        let defaultW = isMobileSheet
+          ? availW
+          : (availW > 0 ? min(640.0, max(240.0, availW - 24.0)) : 640.0)
+        let proposedW: CGFloat = CGFloat(explicitW ?? defaultW)
         let explicitH = panel.props.frameHeight ?? panel.props.idealHeight
         let proposedH: CGFloat? =
           explicitH.map { CGFloat($0) }
           ?? unboundedScrollContentHeight(panel, width: proposedW).map { CGFloat(min(520, max(10, $0))) }
         var size = measure(panel, ProposedViewSize(width: proposedW, height: proposedH))
+        if explicitW == nil && availW > 0 && size.width > Double(proposedW) {
+          size.width = Double(proposedW)
+        }
         if explicitH == nil && size.height > 520 {
           size.height = 520
         }

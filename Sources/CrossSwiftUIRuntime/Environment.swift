@@ -18,6 +18,23 @@ private struct _SymbolRenderingModeKey: EnvironmentKey {
   static let defaultValue: SymbolRenderingMode? = nil
 }
 
+public enum UserInterfaceSizeClass: Hashable, Sendable {
+  case compact
+  case regular
+}
+
+private struct _HorizontalSizeClassKey: EnvironmentKey {
+  #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    static let defaultValue: UserInterfaceSizeClass? = .compact
+  #else
+    static let defaultValue: UserInterfaceSizeClass? = .regular
+  #endif
+}
+
+private struct _VerticalSizeClassKey: EnvironmentKey {
+  static let defaultValue: UserInterfaceSizeClass? = .regular
+}
+
 extension EnvironmentValues {
   public var scenePhase: ScenePhase {
     get { self[_ScenePhaseKey.self] }
@@ -27,6 +44,16 @@ extension EnvironmentValues {
   public var symbolRenderingMode: SymbolRenderingMode? {
     get { self[_SymbolRenderingModeKey.self] }
     set { self[_SymbolRenderingModeKey.self] = newValue }
+  }
+
+  public var horizontalSizeClass: UserInterfaceSizeClass? {
+    get { self[_HorizontalSizeClassKey.self] }
+    set { self[_HorizontalSizeClassKey.self] = newValue }
+  }
+
+  public var verticalSizeClass: UserInterfaceSizeClass? {
+    get { self[_VerticalSizeClassKey.self] }
+    set { self[_VerticalSizeClassKey.self] = newValue }
   }
 }
 
