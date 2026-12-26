@@ -1,0 +1,49 @@
+import { createFileRoute, notFound, redirect } from '@tanstack/react-router'
+import {
+  docsHead,
+  loadDocsPage,
+  normalizeDocsSlug,
+  prefersMarkdown,
+  serveDocMarkdown,
+} from '@/lib/docs'
+import { isLocale, type Locale } from '@/lib/i18n'
+import { DocsPage } from './docs/_components/docs-page'
+
+export const Route = createFileRoute('/$locale_/docs/$')({
+  server: {
+    handlers: {
+      GET: ({ request, params, next }) => {
+        const splat = params._splat ?? ''
+        if (
+          isLocale(params.locale) &&
+          (/\.md$/i.test(splat) || prefersMarkdown(request))
+        ) {
+          return serveDocMarkdown(params.locale, splat)
+        }
+        return next()
+      },
+    },
+  },
+  beforeLoad: ({ params }) => {
+    if (params.locale === 'en') {
+      throw redirect({ href: `/docs/${normalizeDocsSlug(params._splat)}` })
+    }
+    if (!isLocale(params.locale)) throw notFound()
+  },
+  loader: ({ params }) =>
+    loadDocsPage(
+      isLocale(params.locale) ? params.locale : 'en',
+      normalizeDocsSlug(params._splat),
+    ),
+  head: ({ params, loaderData }) => {
+    const locale = isLocale(params.locale) ? params.locale : 'en'
+    return docsHead(locale, normalizeDocsSlug(params._splat), loaderData)
+  },
+  component: LocalizedDocsDetailPage,
+})
+
+function LocalizedDocsDetailPage() {
+  const { locale } = Route.useParams()
+  const page = Route.useLoaderData()
+  return <DocsPage locale={locale as Locale} page={page} />
+}
