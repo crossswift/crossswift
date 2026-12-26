@@ -23,7 +23,7 @@ skills/
 ## 安装方式
 
 ```bash
-npx skills add libnativeapi/crossswift
+npx skills add crossswift/crossswift
 ```
 
 添加 `-g` 可安装至全局环境，而非仅限当前项目。

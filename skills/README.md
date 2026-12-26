@@ -23,7 +23,7 @@ skills/
 ## Installing
 
 ```bash
-npx skills add libnativeapi/crossswift
+npx skills add crossswift/crossswift
 ```
 
 Add `-g` to install globally instead of into the current project.

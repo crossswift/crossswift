@@ -481,7 +481,7 @@ struct RichTextAndLinksGalleryView: View {
     swiftLink.link = URL(string: "https://www.swift.org")
     var middle = AttributedString(" and the ")
     var repoLink = AttributedString("CrossSwiftUI GitHub")
-    repoLink.link = URL(string: "https://github.com/libnativeapi/crossswift")
+    repoLink.link = URL(string: "https://github.com/crossswift/crossswift")
     var suffix = AttributedString(" documentation.")
     prefix.append(swiftLink)
     prefix.append(middle)

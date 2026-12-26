@@ -487,7 +487,7 @@ struct MenusAndLinksGalleryView: View {
 
       GallerySection("Link", subtitle: "Clickable hyperlinks using URL destinations.") {
         HStack(spacing: 20) {
-          Link("CrossSwiftUI Repository", destination: URL(string: "https://github.com/libnativeapi/crossswift")!)
+          Link("CrossSwiftUI Repository", destination: URL(string: "https://github.com/crossswift/crossswift")!)
           Link(destination: URL(string: "https://www.swift.org")!) {
             Label("Swift.org", systemImage: "globe")
           }
