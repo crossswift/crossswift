@@ -170,8 +170,11 @@ jobs:
 
       - name: Install Android NDK r30
         run: |
-          sdkmanager "ndk;30.0.16248370"
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
+          ndk_version=30.0.16248370
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;$ndk_version"
+          test -f "$ANDROID_HOME/ndk/$ndk_version/source.properties"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+
       - name: Install Swift SDK for Android
         run: |
           swift sdk install \
