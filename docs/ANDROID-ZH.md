@@ -1,43 +1,46 @@
 # Android 后端
 
-**非官方实现；与 Apple 无关。**
-
 [English](./ANDROID.md) | 简体中文
 
-SwiftUI 视图与应用源码可直接针对 CrossSwift 的 `SwiftUI` 门面模块（`CrossSwiftUIRuntime` + `CrossSwiftUI`）交叉编译为 Android 原生库。`CrossSwiftUIRuntime` 在 Swift 侧负责视图求值、`@State` / `@Observable` 状态追踪、布局计算与 `NodeID` 身份维护；`CrossSwiftUI`（`Sources/CrossSwiftUI/Android`，`AndroidHost` + `CSwiftUIAndroid`）则通过 JNI 将布局快照与用户交互桥接至 Jetpack Compose（`SwiftUIComposeHost` 与 `SwiftUIRenderers`）。
+已有 SwiftUI 工程可以直接构建 APK。要在现有 Android 应用里嵌入 SwiftUI，也可以把 Swift 代码编译成动态库，交给 Kotlin 加载。
 
-```text
-SwiftUI 视图 → CrossSwiftUIRuntime → CrossSwiftUI (AndroidHost) → JNI → SwiftUIComposeHost (Compose)
-                     ↑                                                        │
-                     └───────── 点击、文本输入、选择、滚动与返回键 ──────────────┘
-```
-
-Swift 6.4.2 需要 Android NDK r30 或更高版本。
+先按 [Android 构建指南](BUILDING-ZH.md#android)准备工具链。Swift 6.4.2 需要 Android NDK r30 或更高版本。
 
 ## 包依赖图与构建方式
 
-由于 SwiftPM 在构建宿主机上求值 `Package.swift`，Android 构建通过 `CROSS_SWIFTUI_ANDROID=1` 选择独立的 SwiftPM 依赖图（仅构建 `CrossSwiftUIRuntime`、`CrossSwiftUIRuntimeMacros`、`CSwiftUIAndroid`、`CrossSwiftUI` 与 `SwiftUI`，不解析桌面端 `NativeAPI` 或 WebAssembly 依赖），并配合 [官方 Swift SDK for Android][swift-sdk] 交叉编译。
+### 从 Xcode 工程生成 APK
 
-支持以下两种构建工作流：
+在 CrossSwift 仓库根目录执行以下命令。换成自己的工程时，修改 `-project` 和 `-scheme`。
 
-1. **通过 `CrossXcodeBuild`（`crossxcodebuild`）直接构建未修改的 `.xcodeproj`**：
-   `AndroidBuilder` 会自动为 `arm64-v8a`（及可选 `x86_64`）交叉编译应用 Target，裁剪原生 `.so` 符号，打包 `libc++_shared.so` 与编译后的 `.xcassets` / `.xcstrings` 资源，生成接入 `_crossSwiftAndroidCreate` 的 Jetpack Compose `MainActivity.kt`，并调用 Gradle 产出 `<ProductName>.apk`：
-   ```bash
-   swift run crossxcodebuild \
-     -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
-     -scheme MobileUIGallery \
-     -configuration Release \
-     -destination generic/platform=Android \
-     -derivedDataPath build clean build
-   ```
-2. **独立 Gradle 工程集成**：
-   使用 `CROSS_SWIFTUI_ANDROID=1`、`CrossSwiftUI` 与 `CSwiftUIAndroid` 编译动态库，并在自定义 Kotlin `Activity` 中通过 `SwiftUIComposeHost` 嵌入 `AndroidHost`。
+```bash
+swift run crossxcodebuild \
+  -project Examples/MobileUIGallery/MobileUIGallery.xcodeproj \
+  -scheme MobileUIGallery \
+  -configuration Release \
+  -destination generic/platform=Android \
+  -derivedDataPath build clean build
+```
+
+`AndroidBuilder` 默认编译 `arm64-v8a`，打包动态库和资源，生成 `MainActivity.kt`，再调用 Gradle 输出 `<ProductName>.apk`。
+
+需要同时支持模拟器时，可加 `ANDROID_ABIS=arm64-v8a,x86_64`。API 级别和 SDK 路径见[构建选项](../skills/xcodebuild/references/platforms.md)。
+
+### 接入现有 Gradle 工程
+
+1. 设置 `CROSS_SWIFTUI_ANDROID=1`，让 SwiftPM 跳过桌面和 Web 依赖。
+2. 使用[官方 Swift SDK for Android][swift-sdk]，将依赖 `CrossSwiftUI` 和 `CSwiftUIAndroid` 的应用编译为动态库。
+3. 在 Kotlin `Activity` 中用 `SwiftUIComposeHost` 挂载 `AndroidHost`。在 `onDestroy` 中关闭宿主，释放 Swift 渲染器。
 
 ## Android UI 框架
 
-`import SwiftUI` 使用 iOS 27 的布局与交互基准。[SwiftCompose](../specs/swiftcompose.md) 直接使用 Jetpack Compose Material 3。在应用的 `Entry.Android.swift` 中导入 `SwiftCompose` 并提供 `makeComposeSession() -> ComposeSession`。CrossXcodeBuild 根据当前目标的源文件生成 JNI 入口和 Gradle 工程。
+| 目标 | 导入 | 布局与外观 |
+| --- | --- | --- |
+| 复用 SwiftUI 界面 | `import SwiftUI` | Swift 计算布局，交互参照 iOS 27 |
+| 使用 Android 原生组件 | `import SwiftCompose` | Jetpack Compose 负责布局，使用 Material 3 |
 
-构建 [SwiftComposeGallery](../Examples/SwiftComposeGallery)：
+选择 [SwiftCompose](../specs/swiftcompose.md) 时，在 `Entry.Android.swift` 中定义 `makeComposeSession() -> ComposeSession`。构建工具会生成 JNI 入口和 Gradle 工程。
+
+用 [SwiftComposeGallery](../Examples/SwiftComposeGallery) 验证配置：
 
 ```sh
 swift run crossxcodebuild \
@@ -48,11 +51,16 @@ swift run crossxcodebuild \
 
 ## 支持能力与宿主集成
 
-- **排版测量与布局**：Compose 侧通过 `TextMeasurer` 按当前屏幕密度测量真实字体尺寸并回传给 `CrossSwiftUIRuntime`，确保 Swift 布局框与 Compose 文本渲染一致；自定义 Compose `Layout` 按像素坐标放置子节点并以 `NodeID` 作为键值复用组合项。
-- **控件与容器**：支持 `Text`、`Button`（`plain`、`bordered`、`borderedProminent` 及自定义 `ButtonStyle` 点击热区）、`TextField`、`SecureField`、多行 `TextEditor`、键盘提交（`onSubmit`）、`Toggle`、`Slider`、`Stepper`、`Picker`、`Menu`、`ProgressView`、`List`、`Form`、`Section`、`ScrollView`（纵向/横向及 `ScrollViewProxy.scrollTo`）、`NavigationStack` / `NavigationPath`、`NavigationLink`、`TabView`、`DisclosureGroup`、`Gauge`、`DatePicker`、`ColorPicker`、`AsyncImage`、`Table`、`.sheet`、`.confirmationDialog` 与 `.alert`。
-- **图形、动画与资源**：支持几何形状、圆角、边框、`graphicsLayer` 旋转/缩放变换、投影阴影、自定义矢量裁剪路径、`.blur`、线性/径向/角度渐变、打包在 `Resources/` 中的位图，以及多层矢量路径（SF Symbols、`.xcassets` 图像集与 PDF/SVG 矢量图）。
-- **异步更新、动画与宿主集成**：`CSwiftUIAndroid` 提供线程安全的 `JavaVM` 桥接（`scheduleAsyncRender` 与 `openURL`），使 `.task`、`Timer`、`AsyncImage` 与 `@Observable` 变更能够自动向 Android 主线程 `Looper` 推送最新快照，并由 `Choreographer` 帧循环驱动 `CrossSwiftUIRuntime` 动画。系统深浅色模式（`isSystemInDarkTheme`）实时同步至 `EnvironmentValues.colorScheme`，`OpenURLAction` 拉起系统 `ACTION_VIEW` Intent，`AndroidHost` 在 `Activity.onDestroy`（`AutoCloseable`）时释放底层 Swift `Renderer`。`@State` 状态在当前挂载宿主实例生命周期内跨 Compose 重组保持。
+以点击 SwiftUI 按钮为例，一次更新经过三步。
 
-完整的 Android 构建设置（`ANDROID_ABIS`、`ANDROID_API_LEVEL`、`SWIFT_ANDROID_SDK`）请参见 [`skills/xcodebuild/references/platforms.md`](../skills/xcodebuild/references/platforms.md)，运行时行为边界请参见 [DIVERGENCES-ZH.md](DIVERGENCES-ZH.md)。
+1. **接收事件。** Compose 通过 JNI 把点击交给 Swift。文本输入、滚动和返回键也走这条路径。
+2. **计算界面。** `CrossSwiftUIRuntime` 读取状态并计算布局。Compose 用 `TextMeasurer` 测量文字，把结果传回 Swift。
+3. **更新控件。** `AndroidHost` 将布局快照送到 Android 主线程。Compose 按 `NodeID` 复用控件。同一宿主内的重组会保留 `@State`。
+
+`.task`、`Timer` 和 `AsyncImage` 等异步更新由 `CSwiftUIAndroid` 通知主线程。动画由 `Choreographer` 驱动。系统主题同步到 `colorScheme`，`openURL` 使用 `ACTION_VIEW`。
+
+控件支持范围见 [API 兼容性表](COMPAT-ZH.md)，渲染限制见[已知差异](DIVERGENCES-ZH.md)。
+
+CrossSwift 是独立项目，与 Apple 无关。
 
 [swift-sdk]: https://www.swift.org/documentation/articles/swift-sdk-for-android-getting-started.html

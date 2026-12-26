@@ -1,168 +1,94 @@
 # Known divergences from Apple SwiftUI
 
-**Unofficial; not affiliated with Apple.** See [COMPAT.md](COMPAT.md) for API status.
-
 English | [简体中文](./DIVERGENCES-ZH.md)
+
+Check [API coverage](COMPAT.md) first. Even when an app compiles, window behavior, text layout, and state lifetimes can vary by platform.
 
 ## Platforms and controls
 
-On Windows and Linux, `CrossSwiftUI` renders through the unified pure-Swift
-`NativeAPIViewBackend` over `NativeAPI`, backed by `NativeRenderer(usesEngineLayout: true)`,
-`NativeTreeSession`, `NativeAPILeafMeasurer`, and `AnchoredPopupBridge`. All
-desktop widgets (`Label` with `TextRun` rich text, `Button`, `TextField`,
-`ImageView`, `Toggle`, `Checkbox`, `Slider`, `Picker`, `ProgressBar`,
-`ScrollView`, `VirtualList` `O(viewport)` slot recycling, and `CanvasView`
-paths/gradients) are created and batch-positioned (`View.setFrames`) through
-`NativeAPI`'s platform backends (Win32/WinUI 3 on Windows; GTK 4 on Linux) with
-no separate C++ desktop host binaries. Borderless windows, floating AppKit
-panels (`CrossAppKit.NSPanel`), and anchored popups host `NativeAPIViewBackend`
-directly, and window chrome follows light and dark appearances on both Windows
-and Linux.
+**Windows and Linux require programmatic UIKit.** Rewrite storyboard and XIB screens in code. Core Animation GPU compositing, multi-touch physics, and UIKit Dynamics are unavailable.
 
-On macOS, applications compile directly against Apple's native `SwiftUI` and
-`AppKit` SDKs; `CrossSwiftUIRuntime`, `CrossAppKit`, `CrossUIKit`, and
-`CrossXcodeBuild` build on macOS for unit testing and cross-platform
-`.xcodeproj` compilation.
+| Platform | UI backend | What to check |
+| --- | --- | --- |
+| macOS | Apple SwiftUI and AppKit | Test again on each target platform. |
+| Windows | NativeAPI and WinUI 3 | Fonts, shortcuts, and popups near screen edges |
+| Linux | NativeAPI and GTK 4 | Fonts, keyboard layouts, and popups near window edges |
 
-On Windows and Linux, `CrossUIKit` (`import UIKit`) maps `UIWindowScene` and
-`UIWindow` to desktop `NativeAPI.Window` instances, runs an iterative anchor
-solver for programmatic `NSLayoutConstraint` and `UIStackView` hierarchies, and
-backs `UILabel`, `UIButton`, `UITextField`, and `UITextView` with native
-controls while sharing `CrossAppKit`'s offscreen `UIGraphicsImageRenderer`
-pipeline. Storyboards/XIBs (`.storyboard` / `.xib`), Core Animation GPU layer
-compositing, multi-touch physics, and UIKit Dynamics are not implemented.
+On desktop, `UIWindowScene` and `UIWindow` map to native windows. `CrossUIKit` handles `NSLayoutConstraint` and `UIStackView` layout. See the [desktop backend](ARCHITECTURE.md#desktop-backend-windows-and-linux-via-nativeapi).
 
 ## Browser and mobile hosts
 
-`CrossSwiftUI`'s Web backend (`Sources/CrossSwiftUI/Web`) mounts `WindowGroup` inside `#swiftui-root` in the page. Its title
-sets `document.title`, the host element's dimensions drive layout, `colorScheme`
-tracks `prefers-color-scheme` live, `openURL` opens browser tabs, and
-`ScrollViewProxy.scrollTo` synchronizes DOM scroll offsets. HTML controls
-provide editing, focus, and activation; text metrics and scrollbars follow the
-browser. When staged by `CrossXcodeBuild`, `.xcassets` images, `.xcstrings`
-catalogs, and embedded SF Symbols/multi-layer SVG/PDF vectors are loaded via
-`web-manifest.json` (`window.__crossSwiftUIResources`). `CrossAppKit` and
-`MenuBarExtra` are desktop-only modules and are not available on WebAssembly,
-Android, or HarmonyOS.
+**`CrossAppKit` and `MenuBarExtra` are unavailable on WebAssembly, Android, and HarmonyOS.**
 
-`CrossSwiftUI`'s Android and HarmonyOS backends (`Sources/CrossSwiftUI/Android` and
-`Sources/CrossSwiftUI/Harmony`) map semantic controls (`Toggle`, `Slider`,
-`Stepper`, `Picker`, `Menu`, `ProgressView`, `List`, `NavigationStack`,
-`TabView`, `.sheet`, `.alert`) to native Jetpack Compose / ArkUI components or
-iOS Liquid Glass renderers while `CrossSwiftUIRuntime` evaluates state and layout in
-Swift, pushing asynchronous Swift updates and animation ticks back to the mobile
-UI loop. See [ANDROID.md](ANDROID.md).
+### Browser
+
+- `WindowGroup` mounts in `#swiftui-root` by default. The container sets the layout size and the window title sets `document.title`. [Embed the app](BUILDING.md#embed-an-app) to choose a container and keep the page title.
+- HTML controls follow browser text metrics and scrollbar settings. `openURL` opens a tab. The color scheme follows `prefers-color-scheme`.
+- Deploy the full product directory. `web-manifest.json` references images, vectors, and localized strings.
+
+### Android and HarmonyOS
+
+With `import SwiftUI`, Swift computes state and layout. The platform UI thread renders updates and animations through Compose or ArkUI. Some controls mimic iOS. For native styles, see [Android UI frameworks](ANDROID.md#android-ui-frameworks) and [SwiftArkUI](../Sources/SwiftArkUI/README.md).
 
 ## Drawing, assets and text
 
-On Windows, DirectWrite measures and renders text in logical points with full
-numeric font weights (100–900), system font fallback, and color-font/emoji
-support. System sans, serif, and monospaced faces map to
-Segoe UI, Georgia, and Consolas. Wrapping, newlines, line spacing, and head/tail
-ellipsis are supported. Linux uses system font families with Pango weight
-selection, tracking, and underline. Concatenated `Text` and `AttributedString`
-runs retain font, foreground color, link, underline, and strikethrough metadata
-without forming a full bidirectional paragraph engine.
+### Why does text wrap differently?
 
-`Image` supports the embedded `SFSymbolCatalog` (`Image(systemName:)`),
-`.xcassets` imagesets and PDF vector assets, raster files, and bundled SVG
-paths (including elliptical arcs, per-path fill/stroke styles, and template vs.
-original `renderingMode`). Arbitrary SVG `<text>`, `<filter>`, and embedded
-bitmap elements are not parsed. `LinearGradient`, `RadialGradient`, and
-`AngularGradient` support explicit stops and render true linear, radial, and
-angular/conic gradients across desktop, Web, Android, and HarmonyOS. `Canvas`
-supports vector fills/strokes (`StrokeStyle`), affine transforms (`translateBy`,
-`scaleBy`, `rotate`, `concatenate`), `opacity`, gradient shadings, `draw(Text)`,
-`draw(Image)`, `drawLayer`, and clipping. `Path.trimmedPath(from:to:)` supports
-both circular arcs and general multi-segment line/cubic Bezier paths.
+Windows uses DirectWrite and Linux uses Pango. Font fallback and glyph widths vary even at the same point size. Check wrapping, truncation, and baseline alignment on each target, especially in rows mixing native controls.
 
-Rounded corners use circular arcs for both `.circular` and `.continuous` styles.
-Desktop shadows blur a rounded-rectangle or circular silhouette mask with three
-box filters approximating a Gaussian, and `.mask` applies view alpha masks on
-desktop. Windows and Linux composite offscreen layers for subtree `.opacity`,
-`.compositingGroup()`, 3-pass box `.blur`, `.brightness`, and `.contrast` pixel
-filters; Web uses CSS `filter`, and Android/HarmonyOS forward `.blur`. Arbitrary
-clip paths constrain vector drawing, whereas native controls use rectangular
-viewport clipping.
+`Text` and `AttributedString` preserve per-run fonts, colors, links, and decorations. Mixed right-to-left and left-to-right paragraphs have limited support.
+
+### Which effects differ?
+
+| Feature | Behavior |
+| --- | --- |
+| SVG | Paths, fills, and strokes work. Arbitrary `<text>`, `<filter>`, and embedded bitmaps are unsupported. |
+| Corners | `.continuous` and `.circular` both use circular arcs. |
+| Clipping | Vector drawing accepts custom paths. Native controls clip to rectangular viewports. |
+| Shadows and blur | Desktop uses three box filters to approximate Gaussian blur. Web uses CSS. Mobile forwards `.blur` to the platform. |
+| Color | `.saturation` and `.grayscale` affect explicit colors before compositing. |
 
 ## Layout, state and events
 
-Layout uses proposals, nested frames/padding/layers, stack flexibility,
-`Spacer.minLength`, `.layoutPriority(_:)`, `Grid`, scroll content extents, and
-custom `Layout` callbacks (with axis-flexibility probing). Inside a
-`ScrollView`, `LazyVStack`, `LazyHStack`, `LazyVGrid`, and `LazyHGrid`
-virtualize `ForEach` collections exceeding 72 items using cached item-extent
-estimates; smaller collections evaluate eagerly to preserve fast pixel-copy
-scroll translation. Exact text-baseline alignment across mixed native controls
-remains incomplete.
+### Scrolling and layout
 
-`.hidden()` hides visuals and hit testing while preserving layout space, and
-inner `.disabled(false)` can re-enable content. Dragging, timed
-`LongPressGesture` (with duration and maximum-distance cancellation), hovering,
-and `.highPriorityGesture` / `.simultaneousGesture` arbitration are handled in
-the runtime; controls bubble key/focus callbacks to ancestors. On Windows,
-`CrossAppKit` and `NSHostingView` use dead-key-safe `ToUnicodeEx` (`0x0004`) and
-`MapVirtualKeyExW` for active keyboard layout translation and AppKit
-key-equivalent matching; full keyboard layout-to-character mapping on Linux
-remains incomplete.
+- `ViewThatFits` evaluates every candidate before choosing one. Keep each `body` inexpensive.
+- `ScrollViewReader` jumps to the requested ID without animation.
+- Inside `ScrollView`, lazy stacks and grids can evaluate `ForEach` items near the viewport. The threshold varies by container and backend. Native lists can recycle rows directly. Benchmark Release builds.
 
-`StateRegistry` is process-wide, while `@State`, `@SceneStorage`, and
-`.onAppear` / `.onDisappear` / `.task` lifecycles are isolated per `Renderer`
-root (allowing independent windows, `MenuBarExtra` popovers/menus, and
-`NSHostingView` instances). `@AppStorage` persists through `UserDefaults`, and
-`@FocusedValue` / `@FocusedObject` propagate active-view values to commands and
-siblings. `@Observable` (`@Bindable`) and `ObservableObject` models invalidate
-all observing renderers. Reflection installs directly stored wrappers rather
-than Apple SwiftUI's complete nested `DynamicProperty` graph. Measurement and
-placement caches reuse unchanged subtrees, and WinUI 3 (`ItemsRepeater`) / GTK 4
-(`GtkListView`) recycle virtualized rows natively. Use `Release` builds when
-benchmarking interactive frame rates.
+### Who owns state?
 
-Presentations (`.popover`, `.sheet`, `.confirmationDialog`, `.alert`,
-`.contextMenu`, and `Menu` dropdowns) hoist above scroll clipping on desktop and
-web and dismiss on outside click or Escape. On Windows, anchored popups
-(`.popover`, `Menu` dropdowns, and `.contextMenu`) are hosted in borderless
-transparent owned top-level Win32 tool windows so they can extend beyond compact
-host window bounds, clamp and flip against monitor work areas, and support
-nested popup stacks, while modal presentations (`.sheet`, `.alert`, and
-`.confirmationDialog`) stay in-window. On Linux and web, presentations render
-inside the host window surface (except `MenuBarExtra` status items/popovers,
-declarative `Window`/`Settings` scenes, and explicit `CrossAppKit` `NSWindow` /
-`NSPanel` instances).
+| Scenario | Behavior |
+| --- | --- |
+| Same view in two windows | Each renderer root owns its `@State` and `@SceneStorage`. |
+| Shared model | Changes to `@Observable` or `ObservableObject` refresh all observing renderers. |
+| Preferences across launches | `@AppStorage` writes to `UserDefaults`. |
+| Custom wrappers | Reflection installs directly stored wrappers. Nested `DynamicProperty` tracking is incomplete. |
+
+### Input and popups
+
+`.hidden()` preserves layout space and disables drawing and hit testing. A child can override a disabled parent with `.disabled(false)`. Linux keyboard layout mapping is incomplete.
+
+Desktop and web popups appear above scroll clipping. Click outside or press Escape to dismiss them.
+
+- **Windows** · `.popover`, `Menu`, and `.contextMenu` can cross window bounds and flip at screen edges. `.sheet`, `.alert`, and `.confirmationDialog` stay inside the window.
+- **Linux and web** · Presentations stay inside the host window. Separate windows and panels have their own bounds.
 
 ## Lifecycle, scenes and compatibility shims
 
-Appearance, change, and disappearance callbacks commit after mounting; `.task`
-cancels on disappearance or `id` change. `NativeAPI`'s Swift binding pumps
-Swift's main `DispatchQueue` alongside the Win32, GTK, and HarmonyOS UI loops.
+### Views and windows
 
-The runtime and desktop backends interpolate rotation, scale, opacity, offset,
-colors (`background`, `foreground`, `borderColor`), insertion/removal
-`.transition` animations, and animated layout sizing (frames, padding, and stack
-spacing) across `withAnimation` and `.animation(_:value:)` using cubic-bezier
-timing curves.
+- Appearance, change, and disappearance callbacks run after rendering. `.task` cancels when the view disappears or its task ID changes.
+- `TimelineView` supports only `.animation`. An async task schedules updates between 1/240 second and one day, independently of display refresh.
+- Desktop supports `WindowGroup`, `Window`, `Settings`, main menus, and menu-bar apps. `DocumentGroup` and scene restoration across launches are unavailable.
 
-`CrossSwiftUI`'s scene runner supports declarative `WindowGroup` (including
-ID/value windows), `Window`, `Settings`, `OpenWindowAction` /
-`DismissWindowAction`, `.commands` (`CommandMenu` / `CommandGroup` wired to the
-native main menu), and `MenuBarExtra` (`.menu` and `.window` popover panels),
-plus accessory/menu-bar-only apps backed by `CrossAppKit.NSApplication`.
-`DocumentGroup` and persistent scene-restoration archives are not implemented.
-Windows executables reserve 16 MiB of stack (and WASI debug builds reserve
-16 MiB) for deeply nested declarative view trees.
+### System services
 
-`ViewThatFits` evaluates candidates eagerly and clips unselected branches.
-`TimelineView` uses a cancellable task rather than a display link and supports
-the `.animation` schedule (bounded between 1/240s and 86,400s).
-`ScrollViewReader` jumps to explicit IDs without scroll animation.
-`.saturation` / `.grayscale` transform explicit colors rather than
-post-composited pixels, while `.blur`, `.brightness`, and `.contrast` operate on
-offscreen composited pixels (desktop) or CSS/platform filters. `Security`
-Keychain APIs persist to Win32 Credential Manager on Windows and a user-only
-(`0600`) XDG keystore on Linux; `ServiceManagement` manages HKCU `Run` entries
-on Windows and XDG `~/.config/autostart` desktop files on Linux. `JavaScriptCore`
-runs QuickJS-ng on Windows and Linux with `JSVirtualMachine`, `JSContext`,
-`JSValue`, Promise microtask draining, and Swift/JS value & closure bridging
-(without Apple Objective-C `JSExport` runtime reflection). `QuickLookThumbnailing`
-generates file and icon thumbnails via STA-safe `IShellItemImageFactory` on
-Windows.
+| API | Platform behavior |
+| --- | --- |
+| Keychain | Windows uses Credential Manager. Linux uses an XDG file with `0600` permissions. |
+| `ServiceManagement` | Windows manages the current user's `Run` registry entries. Linux uses `~/.config/autostart`. |
+| `JavaScriptCore` | QuickJS-ng bridges Swift and JS on Windows and Linux without Objective-C `JSExport` reflection. |
+| `QuickLookThumbnailing` | Windows generates file and icon thumbnails via `IShellItemImageFactory`. |
+
+CrossSwift is an independent project unaffiliated with Apple.

@@ -4,14 +4,13 @@
 
 [Windows](#windows) · [Linux](#linux) · [WebAssembly](#webassembly) · [Android](#android) · [HarmonyOS](#harmonyos) · [测试](#测试)
 
-以下命令都在 CrossSwift 仓库根目录执行。示例使用 [XcodeDemo](../Examples/XcodeDemo/XcodeDemo.xcodeproj)，
-这个 macOS 工程也可以用 Apple 的 `xcodebuild` 构建。请先按目标平台准备好环境，首次构建需要联网下载依赖。
+在 CrossSwift 仓库根目录执行命令。首次构建需要联网。想直接运行 [XcodeDemo](../Examples/XcodeDemo/XcodeDemo.xcodeproj)，请跳到目标平台。
 
 ## 构建自己的 Xcode 工程
 
-将下方路径换成你的 `.xcodeproj`，或使用 `-workspace path/to/App.xcworkspace` 指定工作区。
-先用 `-list` 查看可用的方案，再将目标平台构建命令中的 `XcodeDemo` 换成对应的方案名。
-用 `-showBuildSettings` 可以确认目标平台和产物路径。
+1. 将 `-project` 后的路径换成你的 `.xcodeproj`。工作区用 `-workspace path/to/App.xcworkspace`。
+2. 用 `-list` 查找方案名，把 `-scheme` 后的 `XcodeDemo` 换成该名称。
+3. 用 `-showBuildSettings` 核对平台和输出目录。
 
 ```bash
 swift run crossxcodebuild -list -json -project Examples/XcodeDemo/XcodeDemo.xcodeproj
@@ -20,34 +19,41 @@ swift run crossxcodebuild -showBuildSettings -json \
   -configuration Release -destination generic/platform=Wasm -derivedDataPath build
 ```
 
-`crossxcodebuild` 兼容部分 `xcodebuild` 命令。它会读取 `project.pbxproj`、`.xcconfig`、
-`Package.resolved` 和 `Info.plist`，适配 SwiftPM 依赖，编译资源目录（`.xcassets`）和
-本地化目录（`.xcstrings`）。请对照 [API 兼容性表](COMPAT-ZH.md)和[平台差异](DIVERGENCES-ZH.md)检查项目用到的功能。
+`crossxcodebuild` 支持部分 `xcodebuild` 命令。迁移前请核对 [API 兼容性](COMPAT-ZH.md)和[平台差异](DIVERGENCES-ZH.md)。
 
-- 默认执行 `build`。在命令末尾加上 `clean build` 可清理后重建，加上 `KEY=VALUE` 可覆盖构建设置。
-- 使用 `-derivedDataPath build` 时，产物默认位于 `build/Build/Products/<配置名>/<产物名>/`，工程可自行指定输出目录。
-- 如果已将 `crossxcodebuild` 加入 `PATH`，可省略 `swift run`。在仓库外执行时，用 `--crossswift-path` 指定 CrossSwift 仓库路径。
+| 需求 | 做法 |
+| --- | --- |
+| 清理后重建 | 在命令末尾加 `clean build`，默认只执行 `build` |
+| 覆盖构建设置 | 追加 `KEY=VALUE` |
+| 找到产物 | 指定 `-derivedDataPath build` 后，默认输出到 `build/Build/Products/<配置名>/<产物名>/` |
+| 在仓库外构建 | 将 `crossxcodebuild` 加入 `PATH`，省略 `swift run`，用 `--crossswift-path` 指定仓库路径 |
 
 ## NativeAPI
 
-构建 Windows、Linux 和 HarmonyOS 版本需要 [nativeapi](https://github.com/libnativeapi/nativeapi) 的 Swift 绑定。
-首次使用时，可以将它克隆到 CrossSwift 的同级目录。
+Windows、Linux 和 HarmonyOS 需要 [NativeAPI](https://github.com/libnativeapi/nativeapi) 的 Swift 绑定。首次使用时，将仓库克隆到 CrossSwift 的同级目录。
 
 ```bash
 git clone https://github.com/libnativeapi/nativeapi.git ../nativeapi
 git -C ../nativeapi submodule update --init core
 ```
 
-如果已有本地仓库，请先初始化它的 `core` 子模块，再将 `NATIVEAPI_SWIFT_PATH` 设为其中
-`bindings/swift` 目录的绝对路径。也可以用 CLI 参数 `--nativeapi-path` 指定。
-已通过测试的版本见 [CI 配置](../.github/workflows/ci.yml)中的 `NATIVEAPI_REF`。
-桌面端由 SwiftPM 直接编译原生源码。
+已有仓库只需初始化 `core` 子模块。若仓库不在同级目录，用 `NATIVEAPI_SWIFT_PATH` 或 `--nativeapi-path` 指定 `bindings/swift` 的绝对路径。已验证的版本见 [CI 配置](../.github/workflows/ci.yml)中的 `NATIVEAPI_REF`。
+
+## Windows 和 Linux 上的 Foundation
+
+有包依赖的应用默认使用完整 Foundation。要启用 FoundationEssentials，在应用目标上设置 `CROSS_SWIFTUI_DESKTOP_FOUNDATION = essentials`，确保 CLI 和包都支持此模式。环境变量 `CROSS_SWIFTUI_FOUNDATION=full` 可切回完整版。
+
+- **依赖**　确认各个包能脱离 AppKit 和 FoundationNetworking 运行。精简模式使用独立的 SwiftPM 构建目录，并定义 `CROSS_SWIFTUI_ESSENTIALS`。
+- **日期**　Linux 需安装 ICU 才能显示本地化的月份和星期名。缺少 ICU 时只提供有限的公历格式。
+- **偏好设置**　`UserDefaults` 依次按套件名、包标识符、可执行文件名确定存储域。属性列表放在 Windows 本地应用数据目录或 Linux 的 `XDG_CONFIG_HOME`（默认 `~/.config`）。只有文件不存在时才读旧版 JSON，读不出的属性列表会原样保留。
+
+在 Linux 上运行 `bash Tests/DesktopEssentials/check-linux.sh` 可对比两种模式。
 
 ## Windows
 
-安装 Swift 6.4.2 或更高版本、含 C++ 工具的 Visual Studio Build Tools 和 Windows SDK。
-准备好 [NativeAPI](#nativeapi) 后，在 PowerShell 中执行以下命令。
-如果 Git 将符号链接检出成了文本文件，准备脚本会修复这些链接。使用自定义路径时请调整第一行。
+**准备**　Swift 6.4.2 或更高版本、含 C++ 工具的 Visual Studio Build Tools、Windows SDK 和 [NativeAPI](#nativeapi)。
+
+在 PowerShell 中运行测试。若使用自定义路径，请修改第一行。准备脚本会修复 Git 检出成文本的符号链接。
 
 ```powershell
 $env:NATIVEAPI_SWIFT_PATH = (Resolve-Path ../nativeapi/bindings/swift).Path
@@ -57,6 +63,8 @@ swift test --build-system native
 swift run --build-system native Counter --smoke
 ```
 
+测试通过后，构建 Release 版本。
+
 ```powershell
 swift run --build-system native crossxcodebuild `
   -project Examples/XcodeDemo/XcodeDemo.xcodeproj `
@@ -64,19 +72,23 @@ swift run --build-system native crossxcodebuild `
   -derivedDataPath build
 ```
 
-产物包括 `XcodeDemo.exe`、运行时 DLL、`Resources/` 和应用图标。
-如果 MSVC 标准库提示随工具链提供的 Clang 版本过低，请参考 [Windows CI 的编译参数](../.github/workflows/ci.yml)。
+**产物**　`XcodeDemo.exe`、运行时 DLL、`Resources/` 和应用图标。
+
+**排错**　如果 MSVC 标准库提示随工具链提供的 Clang 版本过低，请参考 [Windows CI 的编译参数](../.github/workflows/ci.yml)。
 Swift 6.3.1 存在已知的 [Foundation 链接问题](https://github.com/swiftlang/swift/issues/88132)。
 
 ## Linux
 
-安装 Swift 6.0 或更高版本并准备好 [NativeAPI](#nativeapi)。
-以下命令适用于 Ubuntu。安装 GTK 4 开发包后，请在桌面会话中运行窗口启动测试。
+**准备**　Swift 6.0 或更高版本和 [NativeAPI](#nativeapi)。以下以 Ubuntu 为例。
+
+安装依赖后，在桌面会话中测试窗口。无桌面环境时，参考 [CI 配置](../.github/workflows/ci.yml)中的 Xvfb 命令。
 
 ```bash
 sudo apt-get install build-essential pkg-config libgtk-4-dev libsqlite3-dev libx11-dev libxi-dev
 swift run Counter --smoke
 ```
+
+构建 Release 版本。
 
 ```bash
 swift run crossxcodebuild \
@@ -85,13 +97,15 @@ swift run crossxcodebuild \
   -derivedDataPath build
 ```
 
-产物包括 `XcodeDemo` 可执行文件、`lib/` 下的共享库、`Resources/`、`.desktop` 启动器和 `hicolor` 图标。
-无桌面环境时请参考 [CI 配置](../.github/workflows/ci.yml)中的 Xvfb 命令。
+**产物**　`XcodeDemo` 可执行文件、`lib/` 下的共享库、`Resources/`、`.desktop` 启动器和 `hicolor` 图标。
 
 ## WebAssembly
 
-在 macOS 或 Linux 上使用 Swift.org 发布的 Swift 6.4.2 工具链，并安装 Node.js 和 npm。
-首次使用时安装配套的 SDK，确认列表中有 `swift-6.4.2-RELEASE_wasm`。
+**准备**　macOS 或 Linux、Swift.org 的 Swift 6.4.2、Node.js 和 npm。
+
+### 安装 SDK
+
+安装后用 `swift sdk list` 确认存在 `swift-6.4.2-RELEASE_wasm`。
 
 ```bash
 swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
@@ -99,11 +113,13 @@ swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-
 swift sdk list
 ```
 
-按照 [README 快速开始](../README-ZH.md#在浏览器中试跑-xcodedemo)启动开发服务器。
-如果 8000 端口已被占用，可在命令末尾加上 `--port 8080`。
-如果安装了多个工具链，可将 `SWIFT_TOOLCHAIN_BIN` 设为对应版本的 Swift.org `swift` 可执行文件所在的目录。
+### 本地开发
 
-要构建发布版，请执行以下命令并打开 [127.0.0.1:8000](http://127.0.0.1:8000)。只有本地 HTTP 服务需要 Python 3。
+按[快速开始](../README-ZH.md#在浏览器中试跑-xcodedemo)启动开发服务器。端口冲突时加 `--port 8080`。装有多个工具链时，用 `SWIFT_TOOLCHAIN_BIN` 指定 Swift.org 的 `swift` 所在目录。
+
+### 发布静态站点
+
+运行以下命令，打开 [127.0.0.1:8000](http://127.0.0.1:8000) 预览。只有本地预览需要 Python 3。
 
 ```bash
 swift run crossxcodebuild \
@@ -138,10 +154,9 @@ swift run crossxcodebuild \
 
 ### 嵌入网页
 
-部署整个产物目录，保留 `crossswift.js`、`app/node_modules` 和 `Resources`。
-将应用直接挂载到页面中的空容器。每个文档同时运行一个 Swift 应用，主窗口和子窗口
-共享同一个 Wasm 实例，都在容器内活动。启动时容器的宽度和高度都应大于零。
-保留 import map，并将导入路径指向部署目录。
+保留 `crossswift.js`、`app/node_modules` 和 `Resources`，让 import map 指向部署目录。启动前先初始化其他依赖，确保空容器宽高大于零。
+
+每个页面运行一个 Swift 应用。所有窗口在容器内共享同一个 Wasm 实例。
 
 ```html
 <div id="app" style="position:relative;height:480px;overflow:hidden"></div>
@@ -155,32 +170,34 @@ swift run crossxcodebuild \
 </script>
 ```
 
-`embedded: true` 会保留宿主网页的标题。移除容器前调用 `app.unmount()` 释放窗口和监听器。
-资源路径以 `crossswift.js` 为基准。启动模块会自动识别 NativeAPI 窗口导入。
-可以通过 `module` 传入自定义 Wasm 地址（包括 `.wasm.gz`）或已编译的
-`WebAssembly.Module`。`windowMode` 默认为 `"auto"`，指定 `"desktop"` 或
-`"single"` 时会校验构建是否匹配。如有其他运行时依赖，请在 `startApp` 前初始化。
+`embedded: true` 保留网页标题。移除容器前调用 `app.unmount()` 释放窗口和监听器。
 
-设置 `windowMode: "desktop"` 可让第一个窗口也浮动，并让窗口外的点击传给宿主页面。
-使用 `initialWindow` 指定启动场景，调用 `app.openWindow(id)` 打开或激活命名窗口。
-关闭最后一个窗口时会触发 `onEmpty`，宿主可在该回调中卸载应用。
+| 选项 | 用途 |
+| --- | --- |
+| `module` | 传入 Wasm 地址（含 `.wasm.gz`）或 `WebAssembly.Module`。资源路径相对 `crossswift.js` 解析 |
+| `windowMode` | 默认 `"auto"`。指定 `"desktop"` 或 `"single"` 会校验构建是否匹配 |
+| `initialWindow` | 指定启动场景。之后用 `app.openWindow(id)` 打开或激活窗口 |
+| `onEmpty` | 最后一个窗口关闭时触发，可在回调里卸载应用 |
 
-在 `Window` 或 `WindowGroup` 上使用 `.windowStyle(.hiddenTitleBar)`，即可用应用的工具栏替代系统标题栏。
-拖动顶部空白区域可以移动窗口，双击可最大化或还原，右键可打开窗口操作菜单。
-按钮、输入框和链接保留原有交互。
+`"desktop"` 模式下，首个窗口也可浮动，窗口外的点击交给网页处理。用 `.windowStyle(.hiddenTitleBar)` 隐藏标题栏后，拖动顶部空白区域可移动窗口，双击可最大化或还原，右键可打开窗口菜单。
+
+**重复启动**　从 `crossswift.js` 导入 `prepareApp`，保存 `const prepared = await prepareApp({ module, windowMode, signal })`。每次先卸载旧实例，再调用 `await prepared.mount({ root, embedded: true, initialWindow, signal })`，即可复用编译后的模块和清单。每次挂载都会创建新的 WASI 状态和窗口。构建或资源变化后需重新准备。
+
+**压缩**　`.wasm.gz` 可直接使用。`.wasm.zst` 需按原始字节提供，并随应用分发 `app/fzstd.mjs` 和许可证。
 
 安装 Playwright 和 Chrome 后，用 `node Tests/WebBackend/embed.cjs <WindowScenes产物目录>`
 验证自定义挂载和多窗口。
 
 ## Android
 
-在 macOS 或 Linux 上安装 Swift.org 发布的 Swift 6.4.2、JDK 17、Android SDK 和 NDK，
-以及配套的 Swift SDK for Android。自定义安装路径时请设置 `ANDROID_HOME` 和 `ANDROID_NDK_HOME`。
+**准备**　macOS 或 Linux、Swift.org 的 Swift 6.4.2、JDK 17、Android SDK 和 NDK r30 或更高版本。非默认路径需设置 `ANDROID_HOME` 和 `ANDROID_NDK_HOME`。
 
 ```bash
 swift sdk install https://download.swift.org/swift-6.4.2-release/android-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_android.artifactbundle.tar.gz \
   --checksum 4d6ad63ea74becd58e123ff58b1b48c3be5ec0db0dff0ea5abe37ac007dd3233
 ```
+
+构建 Release 版本。
 
 ```bash
 swift run crossxcodebuild \
@@ -190,13 +207,14 @@ swift run crossxcodebuild \
   -derivedDataPath build
 ```
 
-输出目录中应有 Gradle 工程和 `XcodeDemo.apk`。如果只生成了工程，请检查 `PATH` 中是否有 `java`，
-并确认构建工具能找到 Android SDK。加上 `ANDROID_ABIS=arm64-v8a,x86_64` 可同时构建两种架构。
-Material 3 和 iOS Liquid Glass 风格的配置见 [Android 指南](ANDROID-ZH.md)。
+**产物**　Gradle 工程和 `XcodeDemo.apk`。只生成工程时，检查 `PATH` 中的 `java` 和 Android SDK 路径。
+
+同时构建两种架构可加 `ANDROID_ABIS=arm64-v8a,x86_64`。界面框架选择见 [Android 指南](ANDROID-ZH.md)。
 
 ## HarmonyOS
 
-在 macOS 或 Linux 上准备好 [NativeAPI](#nativeapi) 和 Swift.org 发布的 Swift 6.4.2。
+**准备**　macOS 或 Linux、[NativeAPI](#nativeapi) 和 Swift.org 的 Swift 6.4.2。
+
 按照 [HarmonyOS CI 任务](../.github/workflows/ci.yml)中的步骤下载并解压 ARM64 Swift Static Linux SDK。
 将 `SWIFT_STATIC_LINUX_SDK` 设为解压后的 `.artifactbundle` 目录。
 
@@ -208,7 +226,7 @@ swift run crossxcodebuild \
   -derivedDataPath build
 ```
 
-`runtime/` 中包含 Swift 目标文件和静态库，`AppScope/` 和 `entry/` 中是 ArkUI Stage 模型工程。
+**产物**　`runtime/` 中包含 Swift 目标文件和静态库，`AppScope/` 和 `entry/` 中是 ArkUI Stage 模型工程。
 检测到 DevEco Studio 后，构建工具会调用 `ohpm` 和 `hvigorw` 生成未签名的 `XcodeDemo.hap`。
 如果安装目录不是 `/Applications/DevEco-Studio.app/Contents`，请设置 `DEVECO_STUDIO_HOME`。
 

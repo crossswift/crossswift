@@ -2,13 +2,24 @@
 
 English | [简体中文](./README-ZH.md)
 
-Agent skills for [CrossSwift](../README.md) (`crossswift`) — teaching coding agents how to inspect and build unmodified Apple projects with CrossSwift's cross-platform `xcodebuild` CLI (`CrossXcodeBuild` / `CrossXcodeBuildCLI`).
+Use the [`xcodebuild` skill](xcodebuild/) to inspect or build an existing `.xcodeproj` or `.xcworkspace` with [CrossSwift](../README.md).
+
+## Installing
+
+```bash
+npx skills add crossswift/crossswift
+```
+
+Add `-g` for a global install. The default is the current project.
 
 ## Skills
 
-| Skill | Covers | Typical requests |
-| --- | --- | --- |
-| [`xcodebuild`](xcodebuild/) | Inspecting and building unmodified `.xcodeproj` / `.xcworkspace` apps for Windows, Linux, WebAssembly, HarmonyOS, and Android | "build this Xcode project for Windows/Linux/Wasm/HarmonyOS/Android", "inspect schemes or build settings with CrossSwift xcodebuild" |
+Try these prompts.
+
+- “List the workspace schemes and show the Release build settings.”
+- “Build this project as an Android APK with CrossSwift.”
+
+Other targets include Windows, Linux, WebAssembly, and HarmonyOS.
 
 ## Layout
 
@@ -20,14 +31,6 @@ skills/
         └── platforms.md
 ```
 
-## Installing
-
-```bash
-npx skills add crossswift/crossswift
-```
-
-Add `-g` to install globally instead of into the current project.
-
 ## Source of truth
 
-Content is distilled from [`Sources/CrossXcodeBuild/`](../Sources/CrossXcodeBuild/) and [`Sources/CrossXcodeBuildCLI/`](../Sources/CrossXcodeBuildCLI/). When this skill and the CLI disagree, trust `swift run crossxcodebuild --help` and update the skill.
+Check flags with `swift run crossxcodebuild --help`. See the [builder](../Sources/CrossXcodeBuild/) and [CLI](../Sources/CrossXcodeBuildCLI/) for implementation details.

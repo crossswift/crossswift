@@ -1,51 +1,75 @@
 # 架构设计
 
-**非官方实现；与 Apple 无关。**
-
 [English](./ARCHITECTURE.md) | 简体中文
 
-CrossSwift（`crossswift`，SwiftPM 清单名 `CrossSwiftUI`）将平台无关的声明式 UI 引擎、各平台渲染后端、AppKit 与 Apple 框架兼容垫片，以及 `.xcodeproj` 构建工具链分层解耦。
+`crossxcodebuild` 将 Xcode 工程编译成目标平台的应用。应用运行时，Swift 计算界面变化，平台后端更新控件。
+
+例如，点击计数器的「+」后，按钮回调修改 `@State`。运行时重新计算读取了计数的视图，找到原来的文本节点，再通知后端更新数字。
 
 ## 模块与边界
 
-- `CrossSwiftUIRuntime` + `CrossSwiftUIRuntimeMacros`：平台无关的视图值类型、结果构建器、作用域化 `EnvironmentValues`、`@State` / `@AppStorage` / `@SceneStorage` / `@Binding` / `@FocusState` / `@FocusedValue` / `@FocusedObject`、`@Observable`（`@Bindable`）与 `ObservableObject`、编译器插件宏（基于 Swift JSON 插件线协议实现 `@Entry` 与 `#Preview`，不依赖 `swift-syntax`）、元素树、布局引擎（含 `Spacer.minLength`、`.layoutPriority`、保留空间的 `.hidden()` 及 `LazyVStack`/`LazyHStack`/`LazyVGrid`/`LazyHGrid` 视口虚拟化）、同级节点 diff、扩展控件（`DisclosureGroup`、`Gauge`、`DatePicker`、`ColorPicker`、`AsyncImage`、`Table`、`ShareLink`、`.fileImporter`/`.fileExporter`、`.redacted`、`.refreshable`、`.swipeActions`）、导航（`NavigationPath` + `.navigationDestination`）、弹窗层、SVG/PDF 矢量解析、内置 `SFSymbolCatalog`、`.xcstrings` 本地化（`XCStringsCatalog`）、多段 `Path.trimmedPath`、富 `Canvas`、线性/径向/角度渐变、定时 `LongPressGesture` + 手势优先级仲裁、颜色/转场/布局动画、保留式原生控件协调引擎（`NativeEngine`：`NativeRenderer` 与 `NativeTreeSession`）以及跨后端共享的纯 Swift 原语（`BackendSupport`：`Color.argb`、`flattenScenes`、`Element` 绘制序与无障碍标签、`Path.svgPathData`、`BundleResourceLoader`）。不导入任何 `NativeAPI`、AppKit、浏览器或 Android API。
-- `CrossSwiftUI`：面向 **Windows 与 Linux** 的桌面端（`NativeAPI`）集成模块——包含基于 `NativeAPI` 的纯 Swift 统一桌面后端 `NativeAPIViewBackend`（以 `NativeRenderer(usesEngineLayout: true)`、`NativeAPILeafMeasurer` 与 `AnchoredPopupBridge` 直接驱动原生视图，不再维护独立 C++ 桌面宿主）、多场景 `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`（`.menu` 与 `.window`）/ `Scene.commands` 运行器（`runApp`）、原生窗口深浅色边框同步，以及 `CrossAppKit` 与 `CrossUIKit` 桥接托管（`NSHostingView`、`NSHostingController`、`NSViewRepresentable`、`NSApplicationDelegateAdaptor`、`_UIHostingView`、`UIHostingController`、`UIHostingConfiguration`、`UIViewRepresentable`、`UIViewControllerRepresentable`、`UIApplicationDelegateAdaptor`，外加 `Color`/`Font`/`Image`/`EdgeInsets` 与 `NSColor`/`UIColor`、`NSFont`/`UIFont`、`NSImage`/`UIImage`、`UIEdgeInsets`/`NSDirectionalEdgeInsets` 互转及 `CombineBridge` 的 `Published`/`ObservableObjectPublisher` 桥接）。
-- `CrossAppKit` + `AppKit`：基于 `NativeAPI`（Windows 下辅以直接 Swift `WinSDK` 调用，零 C++ 胶水目标）实现的跨平台 AppKit 视图、控件、窗口/面板、菜单、状态栏图标、TextKit 1/2、剪贴板、工作区（Linux 下支持 `/proc` 与 `xdg-open`，Windows 下基于 `WinSDK`）、色彩/外观、字体、图像（含纯 Swift PNG 编解码与二维离屏软件光栅化）、跨套件基础原语（`CrossPrimitives`：弱引用盒、线程键、字体度量缓存、PNG/图像头尺寸解析、文件对话框扩展名归一化）以及 Carbon 全局热键。`CrossAppKit` 可在 macOS 上独立编译运行单元测试；`AppKit` 则是 Windows 与 Linux 下的 `import AppKit` 门面模块。
-- `CrossUIKit` + `UIKit`：跨平台 UIKit 应用与场景生命周期（`UIApplication`、`UIApplicationDelegate.main()`、`UIWindowScene`、`UIWindow`）、左上角原点 `UIView` 层级与迭代式 Auto Layout 锚点求解器及 `UIStackView`、`UIControl` + `UIAction` + `UIMenu`、原生后备控件（`UILabel`、`UIButton`、`UITextField`、`UITextView`、`UIScrollView`）、`UITableView` & `UICollectionView` 与 Diffable 数据源、视图控制器容器（`UIViewController`、`UINavigationController`、`UITabBarController`、`UIAlertController`）、`UITraitCollection`、动态 `UIColor`、`UIFont` 与 `UIFontMetrics`、复用 `CrossAppKit` 离屏绘制管线的 `UIImage` + `UIGraphicsImageRenderer` + `UIBezierPath`、`UIPasteboard`、`UIScreen` 与 `UIDevice`。`CrossUIKit` 可在 macOS 上独立编译运行单元测试；`UIKit` 则是 Windows 与 Linux 下的 `import UIKit` 门面模块。
-- `CrossFoundation` 与框架垫片：补齐 Windows/Linux 下 `swift-corelibs-foundation` 缺失的 Apple `Foundation` API，并在 `Sources/AppleShims/` 下集中提供 49 个系统/框架垫片模块（45 个 Swift 框架垫片加 `CDarwinShims`、`Carbon`、`IOKit`、`SQLite3` 4 个 C 目标，涵盖 `CoreGraphics`、完整 `Combine` 发布者/操作符/调度器、`CryptoKit`、`UniformTypeIdentifiers`、`OSLog`、`os`、`QuartzCore`、基于 Win32 Credential Manager / Linux 0600 XDG 存储的 `Security` Keychain 与支持 Windows / Linux XDG 的 `ServiceManagement` 开机自启）。
-- `CrossSwiftUI/Web`（`Sources/CrossSwiftUI/Web/`）：在 `CROSS_SWIFTUI_WEB=1` 下编入统一 `CrossSwiftUI` 模块，提供基于 `JavaScriptKit` 的 WebAssembly（`os(WASI)`）`WindowGroup` 宿主、DOM/SVG/CSS 渲染器（含深浅色实时同步、`openURL`、`scrollTo` DOM 同步、CSS 滤镜、圆锥/径向/线性渐变与多层 SVG/PDF 矢量渲染），以及 Web 端 `.xcassets` / `.xcstrings` / SF Symbols 加载器。
-- [SwiftCompose](../specs/swiftcompose.md) 和 [SwiftArkUI](../specs/swiftarkui.md) 使用各自平台的原生组件，共享 [CrossUIBridge](../specs/ui-bridge.md) 的节点、会话和事件编码。CrossSwiftUI 在移动端以 iOS 27 为基准，在桌面端以 macOS 27 为基准。
-- `CrossSwiftUI/Android`（`Sources/CrossSwiftUI/Android/`）+ `CSwiftUIAndroid`：在 `CROSS_SWIFTUI_ANDROID=1` 下编入统一 `CrossSwiftUI` 模块，提供 Android 线程安全 `JavaVM` 异步桥接（`AndroidHost`）、`Choreographer` 动画循环、深浅色与 `openURL` 同步，以及 Jetpack Compose 宿主（`SwiftUIComposeHost`、`SwiftUIRenderers`），以 iOS 27 为视觉与交互基准。详见 [ANDROID-ZH.md](ANDROID-ZH.md)。
-- `CrossSwiftUI/Harmony`（`Sources/CrossSwiftUI/Harmony/`）：在 `CROSS_SWIFTUI_HARMONY=1` 下编入统一 `CrossSwiftUI` 模块，提供正式 HarmonyOS 运行时后端（`HarmonyBackend`）与参数化 ArkTS 宿主（`CrossSwiftUIHost.ets`），支持异步刷新推送、60 Hz 动画驱动、深浅色同步、`rawfile/Resources` 解包与 iOS 27 风格渲染。
-- `Facades`（`Sources/Facades/`）：非 Apple 平台面向用户的 `import SwiftUI`、`import AppKit`、`import UIKit` 与 `import Cocoa` 门面模块。其中 `SwiftUI` 在所有非 Apple 平台上统一重导出 `Foundation`、`CrossSwiftUIRuntime` 与 `CrossSwiftUI`（Windows/Linux 下同时重导出 `CrossAppKit`、`CrossUIKit`、`CrossFoundation` 与 `CoreGraphics`）。
-- `CrossXcodeBuild` + `CrossXcodeBuildCLI`：纯 Swift 实现的 `.xcodeproj` / `.xcworkspace` 解析器（`ScalarTextScanner`、`OpenStepPlistParser`、`XCProjParser`）、CrossSwift 模块与垫片单一权威目录（`CrossSwiftCatalog`）、Apple 框架与 SwiftPM 依赖适配器、`.xcassets` / `.xcstrings` / `.icon` / `.ico` 编译器、Windows 安全目录遍历与工具链发现（`DirectoryWalker`、`ToolchainDiscovery`），以及面向 Windows、Linux、WebAssembly、HarmonyOS（`HarmonyBuilder`）与 Android（`AndroidBuilder`）的 `crossxcodebuild` 命令行驱动器。
+| 阶段 | 模块职责 |
+| --- | --- |
+| 构建 | [CrossXcodeBuild](../Sources/CrossXcodeBuild) 读取工程或工作区，解析依赖、编译资源并选择平台宿主 |
+| 导入 | [Facades](../Sources/Facades) 让非 Apple 平台也能用 `import SwiftUI`。桌面端还提供 AppKit、UIKit 和 Cocoa 入口 |
+| 计算 | [CrossSwiftUIRuntime](../Sources/CrossSwiftUIRuntime) 管理状态和元素树，计算布局，不依赖平台 UI 框架 |
+| 显示 | [CrossSwiftUI](../Sources/CrossSwiftUI) 连接窗口、事件循环和平台控件 |
 
-在 macOS 上，`swift build` / `swift test` 会构建 `CrossSwiftUIRuntime`、`CrossAppKit`、`CrossUIKit`、`CrossXcodeBuild`（`crossxcodebuild`）及其测试套件，并基于 Apple 原生 SwiftUI 编译 `Counter`（CI 以 `-warnings-as-errors` 强制零告警）。Windows、Linux、WebAssembly、HarmonyOS 与 Android 构建则消费 CrossSwift 提供的 `SwiftUI`（及桌面端的 `AppKit`/`UIKit`）门面。
+macOS 和 iOS 应用继续使用 Apple SDK。macOS 也能运行构建工具和运行时测试。
+
+### 各平台如何显示界面
+
+- **Windows 和 Linux** 共用 [桌面后端](../Sources/CrossSwiftUI/Desktop)。`NativeAPI` 分别调用 WinUI 3 和 GTK 4。
+- **浏览器** 通过 [Web 后端](../Sources/CrossSwiftUI/Web) 和 JavaScriptKit 操作 DOM、SVG 和 CSS。
+- **Android** 通过 [JNI 桥接](ANDROID-ZH.md) 将布局交给 Jetpack Compose。
+- **HarmonyOS** 通过 [Harmony 后端](../Sources/CrossSwiftUI/Harmony) 将布局交给 ArkTS 宿主。
+
+如果要直接使用平台组件，可选 [SwiftCompose](../specs/swiftcompose.md) 或 [SwiftArkUI](../specs/swiftarkui.md)。两者共用 [CrossUIBridge](../specs/ui-bridge.md) 管理节点、会话和事件，由平台负责布局。
+
+### 兼容层负责什么
+
+`CrossAppKit` 和 `CrossUIKit` 将窗口、视图和控件接到桌面系统。`CrossFoundation` 和 [AppleShims](../Sources/AppleShims) 补充非 Apple 平台缺少的接口。具体支持范围见 [API 兼容性表](COMPAT-ZH.md)。
 
 ## 渲染通道（Render Pass）
 
-1. 启动状态收集：在求值每个视图 `body` 前，按结构路径、具体视图类型与属性序号注入存储型属性包装器。
-2. 在作用域化 `EnvironmentValues` 下求值 `body` 与修饰符，同时追踪 `@State` 与 `@Observable` 读取。局部状态写入仅使读取该状态的节点及其祖先失效，未受影响的分支直接复用既有元素树、状态与生命周期注册；`ObservableObject` 与未追踪几何状态写入则采取保守失效策略。
-3. 归一化片段节点（保留显式 ID 与 `tag`），保留视图层级的双槽结构，并向下解析继承的前景色、`colorScheme`、禁用态、可见性与透明度。
-4. 计算布局、求值几何读取子节点、提升弹窗展示层（Presentation）、裁剪过期状态并分配同级 diff 键。绘制后端注入原生文本测量器；无头引擎测试则使用确定性度量。
-5. 与已挂载的元素树执行 diff，为匹配的元素保留稳定的 `NodeID`。diff 键作用域限定在同级子节点列表内；当同级顺序未变时走线性快路径，无需构建键字典或扫描移动列表。
-6. 发布更新后的元素树与回调表，发送增量后端指令，最后调用 `didRender(root)`。渲染重入守卫会合并同一通道期间触发的状态写入；Windows 桥接层则会合并同一消息循环轮次内的延迟原生通知。
+一次更新分六步。要跟踪实现，可以从 [Renderer.swift](../Sources/CrossSwiftUIRuntime/Renderer.swift) 开始。
 
-后端指令集包含 `create`、`insert`、`remove`、`move`、`setProps` 与 `setFrame`。移除节点会递归释放其子树。交互动作通过保留的 `NodeID` 查找最新闭包，原生回调永远不会持有旧 `body` 闭包。重入写入最多合并为八轮后续渲染通道。
+1. **恢复状态。** 根据视图路径、类型和属性顺序找到之前保存的值。
+2. **计算视图。** 执行 `body` 和修饰符，记录对状态的读取。未受影响的分支可以复用。
+3. **整理节点。** 保留显式 ID 和 `tag`，向下传递颜色、透明度和交互状态。
+4. **计算布局。** 测量内容、确定位置，把弹层移到滚动裁剪区域上方。
+5. **比较新旧树。** 在同一父节点下匹配子节点。匹配成功的节点沿用 `NodeID`。
+6. **提交变化。** 更新回调表，通知后端增删、移动节点或修改属性和位置，最后调用 `didRender(root)`。
+
+控件用 `NodeID` 查找最新回调，因此复用控件不会调用旧的 `body` 闭包。渲染期间发生的状态写入会合并到后续更新。
 
 ## 桌面端后端（基于 NativeAPI 的 Windows 与 Linux 统一后端）
 
-`CrossSwiftUI` 中的 `NativeAPIViewBackend`（`Sources/CrossSwiftUI/Desktop/NativeAPIViewBackend.swift`）是 Windows 与 Linux 上唯一的 SwiftUI 渲染后端，完全以纯 Swift 直接驱动 `NativeAPI` 视图，不再维护独立 C++ 桌面宿主 DLL/SO，并与 `NativeRenderer(usesEngineLayout: true)` 及 `NativeTreeSession` 协同工作：
+[NativeAPIViewBackend](../Sources/CrossSwiftUI/Desktop/NativeAPIViewBackend.swift) 用 Swift 直接驱动原生视图。Windows 和 Linux 无需额外的 C++ 宿主。
 
-- **统一布局引擎与批量摆放**：`LayoutEngine` 通过 `NativeAPILeafMeasurer`（底层调用 `NativeAPI.View.measureText` 与控件 `intrinsicSize`，配合有界 `TwoGenerationCache`）完成提案与测量，再经 `NativeAPI.View.setFrames([ViewFrameUpdate])` 单次批量提交全部绝对坐标。
-- **原生视图与控件数据面**：将 `NativeNodeKind` 直接映射至 `NativeAPI` 的 `View`、`Label`（含 `TextRun` 富文本分段）、`Button`、`TextField`、`ImageView`、`Toggle`、`Checkbox`、`Slider`、`Picker`、`ProgressBar`、`ScrollView`（显式 `setContentSize` 与惰性 `setScrolledHandler`）、`VirtualList`（经 `setBindSlotHandler`/`setRecycleSlotHandler`/`setTeardownSlotHandler` 实现 `O(viewport)` pull-based 槽位复用）以及 `CanvasView`（矢量路径与线性/径向/角度渐变）。
-- **根坐标原始输入与锚定弹层**：仅在根宿主视图及活跃弹层内容视图上按需订阅根内容区逻辑坐标的指针/键盘事件；锚定弹层通过 `AnchoredPopupBridge` 调用 `NativeAPI.Window.clientToScreen`、`PositioningStrategy.computeAnchoredPopupLayout` 与 `Window.setLightDismiss(true)`。
-- **应用初始化与离屏辅助**：`NativeAPIViewBackend.prepareApplication()` 与 `NativeAPIViewBackend.setApplicationIdentifier(_:)` 通过 `WinSDK` 负责 DPI 感知与 Windows AppUserModelID 初始化；托盘图标与 `UIGraphicsImageRenderer` 使用的离屏 PNG 栅格化由 `CrossAppKit` 中的纯 Swift 软件光栅化器在 Windows 与 Linux 上统一提供。平台限制详见 [DIVERGENCES-ZH.md](DIVERGENCES-ZH.md)。
+| 排查方向 | 关键实现 |
+| --- | --- |
+| 尺寸 | `NativeAPILeafMeasurer` 读取原生文本尺寸和控件的固有尺寸 |
+| 位置 | `LayoutEngine` 计算坐标，`View.setFrames` 一次提交整批位置 |
+| 滚动 | `VirtualList` 按可见范围绑定和回收行。用 Release 构建测量 |
+| 弹层 | `AnchoredPopupBridge` 将窗口坐标换算成屏幕坐标，再选择弹出方向 |
+
+窗口边界、键盘和弹层行为见[已知差异](DIVERGENCES-ZH.md)。
 
 ## 状态、布局与测试
 
-`StateRegistry` 为进程级注册表，但 `@State` 的保留期及 `.onAppear` / `.onDisappear` / `.task` 生命周期均按每个 `Renderer` 根节点严格隔离，使多窗口、`MenuBarExtra` 宿主与 `NSHostingView` 实例在共享 `@Observable` 和 `ObservableObject` 模型的同时，各自保有独立局部状态与生命周期。`Binding` 为读写闭包对，焦点绑定包装局部状态；环境值围绕子树压栈与恢复；`.id` 与 `ForEach` 数据标识符同时限定 diff 身份与存储状态作用域。运行时通过父节点与子键驻留（intern）路径，使状态查找开销与视图树深度无关。重新求值会保留同一视图仍在读取的状态订阅。`@Published` 与 `@Observable` 写入会使所有观察该对象的渲染器失效；`StateObject` 延迟初始化。单次交互动作或单批原生通知内的多次写入合并发布。`ScrollView` 仅内部偏移变化时直接复用已挂载子树。
+### 两个窗口会共享状态吗？
 
-堆栈布局在主轴累加尺寸、在交叉轴取最大尺寸；内边距增加四周边距；Frame 约束并按对齐放置子节点；背景/叠加图层仅以主视图参与测量；弹性 Frame 与 `Spacer` 瓜分剩余提案空间。自定义 `Layout` 实现会探测主交叉轴弹性，而非硬编码水平拉伸。测量结果按提案与尺寸输入缓存，自动换行文本在测量与排布阶段共享同一缓存。重建的 `GeometryReader` 在尺寸输入不变时保留布局身份；排布快照仅将几何复制至新树而不覆盖最新回调或视觉属性。求值修订号与继承属性均未变化的已挂载子树直接复用：平移时整体偏移矩形，缩放时重新流式排布。文本、字体、约束、对齐、滚动偏移或子节点身份变化会使对应缓存失效；不透明的自定义布局/对齐引导闭包走保守路径。过期布局缓存每八轮通道回收一次，切换文本测量器时立即清空。
+每个渲染根节点独立保存 `@State`、`@SceneStorage` 和视图生命周期。两个窗口可以观察同一个模型，模型变化时两边都会刷新。`.id` 和 `ForEach` 的数据 ID 决定局部状态能否复用。
 
-测试套件覆盖运行时布局、diff、`NativeRenderer` / `NativeTreeSession`、多窗口状态隔离、环境作用域、`@Observable` 追踪、控件与容器、`CrossAppKit` 与 `CrossUIKit` 垫片、`CrossXcodeBuild` 工程解析与包适配、机器强制的架构治理不变量（`ArchitectureGovernanceTests`：目录与清单锁步、模块导入边界、中英文文档一致性、Windows 安全目录与环境变量规范，以及 `swift-corelibs-xctest` `@MainActor` 测试约束）、`CrossSwiftUITests`（Windows 与 Linux 统一桌面端 `NativeAPIViewBackend`）、非 macOS 框架垫片（`CrossShimsTests`），以及 [`COMPAT.md`](COMPAT.md) 符号一致性测试（`COMPATTests`）。`Counter --smoke` 会打开真实原生窗口并在 3 秒后退出以验证原生事件循环。
+### 什么时候需要重新布局？
+
+文本、字体、约束、对齐方式或子节点身份变化时，运行时会重新测量受影响的部分。只滚动内容时可以复用已有子树。背景和叠加层不决定主视图的尺寸。
+
+### 如何验证？
+
+- 运行时测试使用固定的文本度量，无需打开窗口。
+- `ArchitectureGovernanceTests` 检查模块边界和中英文文档一致性。`COMPATTests` 核对[英文兼容性表](COMPAT.md)中的符号。
+- 在 Windows 或 Linux 上运行 [`Counter --smoke`](BUILDING-ZH.md#测试)，验证原生窗口和事件循环。窗口会在三秒后关闭。
+
+CrossSwift 是独立项目，与 Apple 无关。

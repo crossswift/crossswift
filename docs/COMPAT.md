@@ -1,27 +1,18 @@
 # Compatibility
 
-**Unofficial; not affiliated with Apple.**
-
 English | [简体中文](./COMPAT-ZH.md)
 
-`supported` describes the API shape within CrossSwift's implemented subset;
-`partial` indicates behavioral or platform-specific limits. Neither implies full
-Apple SwiftUI parity. Every `supported` and `partial` row is verified against
-`Sources/` by `COMPATTests`. See [DIVERGENCES.md](DIVERGENCES.md) for rendering,
-layout, and state details.
+Find a symbol, then check its status and limits.
 
-Windows and Linux use `CrossSwiftUIRuntime` with `CrossSwiftUI` (pure-native WinUI 3
-on Windows and GTK 4 on Linux), `CrossAppKit` (`import AppKit`),
-and `CrossFoundation` / Apple framework shims. WebAssembly, Android (see
-[ANDROID.md](ANDROID.md)), and HarmonyOS (with `CrossXcodeBuild`'s ArkUI
-Stage-model host) compile their platform backends from `Sources/CrossSwiftUI/`
-(`Web/`, `Android/`, `Harmony/`) into the same `CrossSwiftUI` module. macOS
-applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
-`CrossAppKit`, and `CrossXcodeBuild` run their test suites on macOS.
+- `supported` covers the API described in the row.
+- `partial` means some behavior is missing or varies by platform.
+- `missing` means the API is unavailable.
+
+`COMPATTests` checks implemented symbols against the source. For runtime behavior, see [known differences](DIVERGENCES.md) and the [Android backend](ANDROID.md).
 
 ## Core SwiftUI views, state & modifiers
 
-| symbol | status | behavior |
+| Symbol | Status | Behavior and limits |
 |---|---|---|
 | `View` | supported | value views with a `Body` |
 | `View.body` | supported | recursively evaluated to primitives |
@@ -29,82 +20,107 @@ applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 | `EmptyView` | supported | no content |
 | `AnyView` | supported | type erasure |
 | `Group` | supported | transparent grouping |
-| `ViewModifier` | partial | scoped environment and stored state; smaller than SwiftUI's full `DynamicProperty` system |
+| `ViewModifier` | partial | scoped environment and state with limited nested `DynamicProperty` support |
 | `VStack(alignment:spacing:)` | supported | vertical stack |
 | `HStack(alignment:spacing:)` | supported | horizontal stack |
 | `Spacer` | supported | consumes leftover main-axis space while enforcing `minLength` |
-| `Text` | partial | native measurement, wrapping, ellipsis, `.xcstrings` localization, and concatenated / `AttributedString` styled runs |
+| `Text` | partial | native metrics, wrapping, ellipsis, `.xcstrings`, and styled runs |
 | `Button(_:action:)` | supported | native button handle and activation |
-| `Button(action:label:)` | partial | custom labels through `ButtonStyle` (`plain`, `bordered`, `borderedProminent`, `borderless`, `link`); unstyled labels flatten to a native text title |
-| `ButtonStyle` | partial | custom visuals, native activation, `isPressed` |
+| `Button(action:label:)` | partial | custom labels with `ButtonStyle`. Unstyled labels become plain text |
+| `ButtonStyle` | partial | `plain`, `bordered`, `borderedProminent`, `borderless`, `link`, custom visuals, native activation, and `isPressed` |
 | `Color` | partial | RGB/opacity, dynamic light/dark closures, `.xcassets` colorsets, `Color(nsColor:)`, and semantic colors |
-| `Font` | partial | native family, text styles, size, and numeric weights (100–900 via DirectWrite on Windows and Pango on Linux) |
+| `Font` | partial | families, text styles, sizes, and weights 100–900 via DirectWrite or Pango |
 | `Rectangle` | partial | fill/strokeBorder |
-| `RoundedRectangle` | partial | circular corners; continuous currently uses circular arc geometry |
+| `RoundedRectangle` | partial | circular arcs for both corner styles |
 | `Shape` | partial | custom `Path`, `Circle`, `Ellipse`, `Capsule`, `UnevenRoundedRectangle`, `AnyShape`, and general multi-segment `trim` |
-| `ShapeStyle` | partial | `Color`, `HierarchicalShapeStyle` (`.primary`/`.secondary`/…), `Material`, `Glass`, linear/radial/angular gradients, `AnyShapeStyle` |
+| `ShapeStyle` | partial | colors, hierarchical styles, `Material`, `Glass`, gradients, and `AnyShapeStyle` |
 | `Edge` | supported | individual edges and `Edge.Set` for padding |
 | `Alignment` | partial | frame and layer alignment |
-| `@State` | partial | structural path, concrete view type, and property position; isolated per renderer root |
-| `@AppStorage` | partial | `UserDefaults`-backed persistent state for primitive, `URL`, `Data`, and `RawRepresentable` types |
+
+### State and environment
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `@State` | partial | per root, keyed by view path, type, and property position |
+| `@AppStorage` | partial | `UserDefaults` for primitives, `URL`, `Data`, and `RawRepresentable` |
 | `@SceneStorage` | partial | per-renderer-root scoped scene storage |
 | `@Binding` | supported | get/set pair and constant bindings |
-| `@Bindable`, `@Observable` | supported | Swift `Observation` read tracking and two-way property bindings across renderers |
+| `@Bindable`, `@Observable` | supported | two-way bindings and `Observation` tracking across renderers |
 | `@Environment` | partial | scoped values and `@Observable` objects retained by callbacks |
-| `@FocusedValue`, `@FocusedObject` | partial | scoped focused-value and focused-object publication and lookup |
+| `@FocusedValue`, `@FocusedObject` | partial | publish and read values and objects in the focused scope |
 | `EnvironmentKey` | supported | custom keys with default values |
 | `@Entry` | supported | macro generating `EnvironmentKey` and `EnvironmentValues` accessors |
 | `EnvironmentValues` | partial | custom values, `font`, `colorScheme`, `locale`, `openURL`, `openWindow`, `dismissWindow`, `dismiss`, `refresh`, and `accessibilityReduceMotion` |
-| `@FocusState` | partial | `Bool` and optional-value bindings; native button/editor focus |
+| `@FocusState` | partial | native button and editor focus with `Bool` or optional bindings |
+
+### Layout and appearance modifiers
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
 | `.padding(_:)` | supported | uniform, `EdgeInsets`, and `Edge.Set` overloads |
-| `.frame(width:height:alignment:)` | partial | ordered wrapper; alignment, min/max, and infinity |
-| `.layoutPriority` | supported | priority-tiered main-axis allocation and compression in `HStack` and `VStack` |
+| `.frame(width:height:alignment:)` | partial | ordered frames with alignment, min/max, and infinity |
+| `.layoutPriority` | supported | stack expansion and compression by priority |
 | `.background(_:)` | partial | colors, `ShapeStyle`s, materials, and view builder layers |
 | `.overlay` | partial | view layers and shapes aligned without affecting base size |
 | `.foregroundColor(_:)` | partial | inherited `Text` and template vector color |
 | `.foregroundStyle` | partial | `Color`, hierarchical styles, and `ShapeStyle`s |
 | `.font` | partial | `Text`, controls, and styled button labels |
-| `.lineLimit` | partial | wrapping and head/tail ellipsis; limited rich-text wrapping |
+| `.lineLimit` | partial | head/tail ellipsis and wrapping, with limited rich-text support |
 | `.lineSpacing` | partial | spacing between lines |
-| `.opacity` | partial | offscreen layer group compositing on Windows and Linux (plus `.compositingGroup`) |
-| `.clipShape` | partial | vector drawing clip and rectangular native control viewport clipping |
+| `.opacity` | partial | offscreen group compositing on Windows and Linux, including `.compositingGroup` |
+| `.clipShape` | partial | path clipping for vectors, rectangular clipping for native controls |
 | `.mask` | partial | alpha view masking on desktop |
-| `.contentShape` | partial | rounded native button hit region on Windows; rectangular/shape hit testing |
-| `.shadow` | partial | Gaussian-approximated rounded-rectangle/circular silhouette mask on desktop |
-| `.animation` | partial | opacity, rotation, scale, offset, color, and layout sizing interpolation with cubic-bezier curves |
+| `.contentShape` | partial | shape hit testing and rounded Windows button hit areas |
+| `.shadow` | partial | desktop blur for rounded rectangles and circles |
+| `.animation` | partial | cubic Bézier timing for opacity, rotation, scale, offset, color, and size |
+
+### Interaction and identity
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
 | `.hidden()` | supported | hides visuals and hit testing while preserving layout space |
-| `.disabled(_:)` | partial | inherited by descendants; inner `false` can re-enable |
+| `.disabled(_:)` | partial | inherited unless a child sets `false` |
 | `.onTapGesture(perform:)` | partial | button actions and hit-tested host content |
 | `.onHover` | partial | control/host hover and ancestor delivery |
-| `.focused` | partial | `Bool` and optional-value bindings; no focus scopes |
+| `.focused` | partial | `Bool` and optional bindings without focus scopes |
 | `.help` | partial | native button tooltips |
 | `.id(_:)` | partial | diff identity and explicit state scope |
-| `App` | supported | entry point supplied by `CrossSwiftUI` across desktop, Wasm, Android, and HarmonyOS |
-| `Scene` | partial | `@SceneBuilder` composition of `WindowGroup`, `Window`, `Settings`, `MenuBarExtra`, and `.commands` (`CommandMenu` / `CommandGroup`) |
-| `WindowGroup`, `Window`, `Settings` | partial | desktop and hosted Web multi-window scenes with `defaultSize`, `OpenWindowAction` and `DismissWindowAction`. Native main-menu `.commands` are desktop-only |
-| `MenuBarExtra` | partial | tray/status-bar item backed by `CrossAppKit.NSStatusItem` (`NativeAPI.TrayIcon`) supporting `.menu` and `.window` popover panels on desktop |
+
+### Apps and windows
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `App` | supported | `CrossSwiftUI` entry point on non-Apple targets |
+| `Scene` | partial | `@SceneBuilder` for windows, settings, `MenuBarExtra`, and menu commands |
+| `WindowGroup`, `Window`, `Settings` | partial | desktop and hosted web support `defaultSize`, `OpenWindowAction`, and `DismissWindowAction`. Main menus require desktop |
+| `MenuBarExtra` | partial | desktop tray item with `.menu` and `.window` panels via `NSStatusItem` |
 | `@main` | supported | `App.main()` runner |
 | `Preview` (`#Preview`) | supported | freestanding preview macro accepted across non-Apple builds |
-| `SwiftUI` module | supported | user-facing facade on Windows, Linux, WebAssembly, HarmonyOS, and Android |
+| `SwiftUI` module | supported | facade for non-Apple targets |
 
 ## Controls, containers, navigation & graphics
 
-| symbol | status | behavior |
+| Symbol | Status | Behavior and limits |
 |---|---|---|
 | `ZStack` | supported | ordered layers with alignment and `zIndex` |
 | `Divider` | supported | axis-aware separator line and menu separator |
 | `Label` | partial | title + icon with `LabelStyle` (`titleAndIcon`, `iconOnly`, `titleOnly`) |
 | `LabeledContent` | supported | aligned label and value row |
-| `Toggle` | partial | `switch`, `checkbox`, and `button` styles; native Material 3 / iOS controls on Android & HarmonyOS |
-| `Slider` | partial | continuous or stepped value dragging; native slider on mobile hosts |
+| `Toggle` | partial | `switch`, `checkbox`, and `button` styles with native mobile controls |
+| `Slider` | partial | continuous or stepped values with native mobile sliders |
 | `Stepper` | partial | increment/decrement buttons or value binding |
 | `Picker` | partial | `segmented`, `menu`, `inline`, and `radioGroup` styles |
-| `Menu` | partial | anchored dropdown popup (`_menuPopover`) in owned native popup windows on Windows and root-layer overlays on Linux/web; iOS 27-style menu on mobile |
+| `Menu` | partial | native popup on Windows, overlay on Linux/web, iOS 27 style on mobile |
 | `ProgressView` | partial | determinate linear bar and indeterminate spinner |
 | `ControlGroup` | partial | grouped horizontal control container |
+
+### Forms, lists and navigation
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
 | `Form`, `Section` | partial | grouped and columns form layouts with headers and footers |
 | `List` | partial | scrollable selectable rows (`plain`, `inset`, `insetGrouped`, `sidebar`) |
-| `NavigationStack`, `NavigationLink`, `NavigationPath` | partial | value/path push stacks with `.navigationDestination(for:)`; Jetpack Navigation Compose `NavHost` on Android and ArkUI `Navigation` on HarmonyOS |
+| `NavigationStack`, `NavigationLink`, `NavigationPath` | partial | value and path navigation with `.navigationDestination(for:)`, Android `NavHost`, and ArkUI `Navigation` |
 | `NavigationSplitView` | partial | two- and three-column split layouts with sidebar visibility toggle |
 | `TabView` | partial | tabbed container with selection binding and tab item labels/icons |
 | `DisclosureGroup` | supported | collapsible container with bound or internal expansion state |
@@ -119,81 +135,113 @@ applications compile against Apple's native SDKs, while `CrossSwiftUIRuntime`,
 | `.navigationTitle`, `.toolbar` | partial | navigation bar header and `ToolbarItem` / `ToolbarItemGroup` |
 | `.searchable` | partial | bound search bar filtering |
 | `ContentUnavailableView` | supported | centered icon, title, description, and actions placeholder |
-| `Link` | partial | invokes scoped `OpenURLAction` (wired to OS browser on desktop, Android Intent, and `window.open` on Web) |
-| `ForEach` | partial | stable data-ID state scopes; virtualized inside lazy stacks and grids when `count > 72` |
-| `ScrollView` | partial | vertical/horizontal wheel & touch scrolling, viewport clipping, and scroll geometry |
-| `LazyVStack`, `LazyHStack` | partial | viewport-windowed `ForEach` virtualization for large lists (`> 72` items) |
+| `Link` | partial | scoped `OpenURLAction` via desktop browser, Android intent, or `window.open` |
+
+### Scrolling and layout
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `ForEach` | partial | state by data ID and viewport loading in lazy containers |
+| `ScrollView` | partial | wheel and touch scrolling on both axes, viewport clipping, and scroll geometry |
+| `LazyVStack`, `LazyHStack` | partial | viewport-based `ForEach` loading for large lists |
 | `Grid` | partial | shared columns across `GridRow` children |
-| `LazyVGrid`, `LazyHGrid` | partial | flexible/fixed/adaptive tracks with viewport-windowed virtualization (`> 72` items) |
+| `LazyVGrid`, `LazyHGrid` | partial | fixed, flexible, and adaptive tracks with viewport loading |
 | `GeometryReader` | partial | proposal-driven children, local/global/named frames |
 | `Layout` | partial | `sizeThatFits`/`placeSubviews`, axis-flexibility probing, and `AnyLayout` |
-| `Path` | partial | move, line, quad/cubic curves, arcs, rounded rects, closures, and general multi-segment `trimmedPath(from:to:)` |
-| `Canvas` | partial | vector fills/strokes (`StrokeStyle`), affine transforms (`translateBy`/`scaleBy`/`rotate`/`concatenate`), opacity, gradient shadings, `draw(Text)`, `draw(Image)`, `drawLayer`, and clipping |
-| `LinearGradient`, `RadialGradient`, `AngularGradient` | supported | explicit color stops and true linear, radial, and angular/conic rendering across desktop, Web, Android, and HarmonyOS |
-| `Image` | partial | embedded `SFSymbolCatalog` (`systemName:`), `.xcassets` imagesets & PDF vectors, SVG paths (preserving per-path fill/stroke and `renderingMode`), and raster files |
-| `TextField` | partial | native editor with binding, selection, IME, and transparent backdrop compositing on Windows |
+
+### Drawing and images
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `Path` | partial | lines, curves, arcs, rounded rectangles, closed paths, and multi-segment `trimmedPath(from:to:)` |
+| `Canvas` | partial | fills, `StrokeStyle`, affine transforms, opacity, gradients, text, images, `drawLayer`, and clipping |
+| `LinearGradient`, `RadialGradient`, `AngularGradient` | supported | explicit stops and linear, radial, and conic gradients on all targets |
+| `Image` | partial | bundled symbols, asset catalogs, PDF, bitmaps, and SVG paths with fill, stroke, and `renderingMode` |
+
+### Text input, data and lifecycle
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `TextField` | partial | native editing, binding, selection, IME, and transparent Windows backgrounds |
 | `SecureField` | partial | native password editor |
 | `TextEditor` | partial | multiline native text editor |
-| `ObservableObject` | partial | shared-model invalidation across renderers with `Combine` `objectWillChange` / `@Published` `$prop` publishers |
+| `ObservableObject` | partial | cross-renderer updates via `objectWillChange` and `@Published` |
 | `StateObject` | partial | lazy retained object, scoped by mounted identity |
 | `ObservedObject` | partial | object and writable-key-path bindings |
 | `EnvironmentObject` | partial | scoped object lookup |
 | `.onAppear`, `.onDisappear` | partial | post-mount and removal lifecycle callbacks |
 | `.onChange` | partial | `Equatable` value comparison after rendering |
 | `.task` | partial | cancellable main-actor task, restarted by `id` |
-| `.gesture`, `.highPriorityGesture`, `.simultaneousGesture` | partial | `DragGesture`, `TapGesture`, `SpatialTapGesture`, timed `LongPressGesture`, and priority/simultaneous arbitration |
-| `.onKeyPress` | partial | native key routing and ancestor handlers; dead-key-safe `ToUnicodeEx` / `MapVirtualKeyExW` layout mapping on Windows, basic mapping on Linux |
-| `.keyboardShortcut` | partial | scoped key actions; Command shortcuts also accept Control on Windows/Linux |
-| `.popover` | partial | owned native popup windows on Windows (clamped/flipped to monitor work area) and root-layer presentation on Linux/web, with beak chrome, 4-edge flipping, outside/Escape dismissal, and `presentationBackgroundInteraction` |
-| `.sheet` | partial | modal card presentation on desktop/web; bottom sheet on mobile hosts |
+
+### Gestures, presentations and animation
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `.gesture`, `.highPriorityGesture`, `.simultaneousGesture` | partial | drag, tap, spatial tap, timed long press, priority, and simultaneous recognition |
+| `.onKeyPress` | partial | ancestor routing, dead-key handling on Windows, basic layout mapping on Linux |
+| `.keyboardShortcut` | partial | scoped shortcuts. Control also triggers Command shortcuts on Windows and Linux |
+| `.popover` | partial | native popup on Windows, overlay on Linux/web. Supports edge flipping, outside click, Escape, and `presentationBackgroundInteraction` |
+| `.sheet` | partial | modal card on desktop/web and bottom sheet on mobile |
 | `.confirmationDialog` | partial | modal action sheet with destructive/cancel roles |
-| `.contextMenu` | partial | secondary-click menu in owned native popup windows on Windows and root-layer overlay on Linux/web, dismissed on selection |
-| `withAnimation` | partial | marks synchronous state updates for property, color, transition, and layout interpolation |
+| `.contextMenu` | partial | secondary click opens a Windows popup or Linux/web overlay. Selection dismisses it |
+| `withAnimation` | partial | animates synchronous changes to properties, colors, transitions, and layout |
 | `.transition` | partial | animated insertion and removal transitions (`.opacity`, `.scale`, `.slide`, `.move`, `.push`, `.offset`, `.combined`, `.asymmetric`) |
-| `.accessibilityLabel`, `.accessibilityValue` | partial | native control names, descriptions, and roles (Windows `BUTTON`/`EDIT` + Linux ATK); decorative nodes retain metadata without a full custom accessibility tree |
+| `.accessibilityLabel`, `.accessibilityValue` | partial | names, descriptions, and roles on native controls. Decorative views retain only metadata |
 | `.border` | supported | shape overlay |
 | `.cornerRadius` | partial | circular clipping geometry |
 
 ## Additional portable, AppKit & UIKit hosting APIs
 
-| symbol | status | note |
+| Symbol | Status | Behavior and limits |
 |---|---|---|
-| `ViewThatFits` | partial | first ideal-sized candidate fitting requested axes, last-child fallback; alternatives evaluated eagerly |
-| `TimelineView(.animation(...))` | partial | cancellable date updates, configurable interval and pause; no display-link synchronization |
-| `ScrollViewReader`, `ScrollViewProxy.scrollTo` | partial | explicit IDs, anchors, axis clamping, DOM/Compose scroll sync, and repeat requests |
+| `ViewThatFits` | partial | evaluates all candidates, picks the first fit or the last child |
+| `TimelineView(.animation(...))` | partial | pausable task with configurable interval, independent of display refresh |
+| `ScrollViewReader`, `ScrollViewProxy.scrollTo` | partial | IDs, anchors, axis limits, DOM/Compose sync, and repeat requests |
 | `transformPreference`, `overlayPreferenceValue` | partial | child reduction, ordered transforms, and `Equatable` overlay updates |
-| `LocalizedStringKey`, `LocalizedStringResource` | partial | `.xcstrings` string catalog lookup and format interpolation via `XCStringsCatalog` |
-| `OpenURLAction`, `Text(AttributedString)` | partial | links invoke scoped `openURL`; SwiftUI font, foreground color, link, underline, and strikethrough attributes |
+| `LocalizedStringKey`, `LocalizedStringResource` | partial | `.xcstrings` lookup and interpolation via `XCStringsCatalog` |
+| `OpenURLAction`, `Text(AttributedString)` | partial | scoped `openURL`, fonts, colors, links, underlines, and strikethroughs |
 | `Text.kerning` | partial | tracking metadata retained on plain and concatenated runs |
 | `ButtonRole` | partial | cancel shortcut and destructive styling |
-| `alert(_:isPresented:actions:message:)` | partial | centered modal panel on desktop/web; iOS 27-style alert dialog on mobile |
-| `saturation`, `grayscale` | partial | transforms explicit foreground/background/border colors rather than post-composited pixels |
-| `blur`, `brightness`, `contrast` | partial | real offscreen 3-pass box blur and brightness/contrast pixel filters on Windows and Linux; CSS `filter` on Web; Compose/ArkUI `.blur` on Android and HarmonyOS |
+| `alert(_:isPresented:actions:message:)` | partial | centered panel on desktop/web, iOS 27 style on mobile |
+| `saturation`, `grayscale` | partial | adjusts explicit foreground, background, and border colors before compositing |
+| `blur`, `brightness`, `contrast` | partial | three-pass box blur and pixel filters on desktop, CSS on web, platform blur on mobile |
 | `LongPressGesture` | supported | timed duration and maximum-distance cancellation recognizer |
 | `background(_:in:)` | supported | fills the supplied shape behind the content |
 | `FocusState.Binding.wrappedValue` | supported | reads and writes the retained focus value |
-| `textSelection`, `accessibilityIdentifier` | partial | metadata retained; drawn text has no platform selection bridge yet |
-| `NSHostingView`, `NSHostingController` | partial | embeds a `CrossSwiftUIRuntime` `Renderer` inside `CrossAppKit` windows, panels, and split views (`CrossSwiftUI`) |
-| `NSViewRepresentable` | partial | mounts and updates `CrossAppKit.NSView` instances inside SwiftUI layouts (`CrossSwiftUI`) |
-| `NSApplicationDelegateAdaptor` | supported | installs a `CrossAppKit.NSApplicationDelegate` from `App` on Windows and Linux (`CrossSwiftUI`) |
-| `UIKit` | partial | cross-platform UIKit facade on Windows and Linux (`CrossUIKit` + `UIKit`) |
+| `textSelection`, `accessibilityIdentifier` | partial | metadata only. Drawn text lacks native selection |
+
+### AppKit and UIKit interoperability
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `NSHostingView`, `NSHostingController` | partial | embeds SwiftUI in AppKit windows, panels, and split views |
+| `NSViewRepresentable` | partial | mounts and updates AppKit views inside SwiftUI |
+| `NSApplicationDelegateAdaptor` | supported | installs an AppKit delegate from `App` on Windows and Linux |
+| `UIKit` | partial | `CrossUIKit` facade on Windows and Linux |
 | `QuartzCore` | partial | `CALayer`, `CAShapeLayer`, `CAGradientLayer`, `CATextLayer`, `CAAnimation`, `CATransaction`, `CADisplayLink` shim |
-| `UIHostingController`, `_UIHostingView`, `UIHostingConfiguration` | partial | embeds a `CrossSwiftUIRuntime` `Renderer` inside `CrossUIKit` windows, views, and cell content configurations (`CrossSwiftUI`) |
-| `UIViewRepresentable`, `UIViewControllerRepresentable` | partial | mounts and updates `CrossUIKit.UIView` and `UIViewController` subtrees inside SwiftUI layouts (`CrossSwiftUI`) |
-| `UIApplicationDelegateAdaptor` | supported | installs a `CrossUIKit.UIApplicationDelegate` from `App` on Windows and Linux (`CrossSwiftUI`) |
-| `UIApplication`, `UIWindowScene`, `UIWindow` | partial | `@main` `UIApplicationDelegate`, scene session connection, `NativeAPI.Window` hosting, and `--smoke` support |
-| `UIView`, `UIStackView`, `NSLayoutConstraint` | partial | top-left coordinate hierarchy, `autoresizingMask`, `UIStackView`, and iterative Auto Layout anchor solver |
-| `UIViewController`, `UINavigationController`, `UITabBarController`, `UIAlertController` | partial | lifecycle hooks, navigation/tab stacks, diffable `UITableView`/`UICollectionView` data sources, and native modal alerts |
-| `UITraitCollection`, `UIColor`, `UIFont`, `UIFontMetrics` | supported | dynamic light/dark trait providers, `.xcassets` `.colorset` lookup, iOS semantic palette, and Dynamic Type scaling |
-| `UIImage`, `UIGraphicsImageRenderer`, `UIBezierPath` | partial | SF Symbols, `.imageset` lookup, tinting, and offscreen vector/text PNG rendering |
-| `UIPasteboard`, `UIScreen`, `UIDevice` | partial | host clipboard read/write, `NativeAPI.DisplayManager` screen metrics, and system telemetry |
-| `JSContext`, `JSValue`, `JSVirtualMachine` | partial | QuickJS-ng backed `JavaScriptCore` engine on Windows/Linux with script evaluation, `sourceURL`, exceptions, Promise microtask draining, and Swift/JS value & closure bridging |
-| `QLThumbnailGenerator` | partial | STA-safe Win32 `IShellItemImageFactory` file/icon thumbnail generation on Windows (`QuickLookThumbnailing`) |
+| `UIHostingController`, `_UIHostingView`, `UIHostingConfiguration` | partial | embeds SwiftUI in UIKit windows, views, and cells |
+| `UIViewRepresentable`, `UIViewControllerRepresentable` | partial | mounts and updates UIKit views and controllers inside SwiftUI |
+| `UIApplicationDelegateAdaptor` | supported | installs a UIKit delegate from `App` on Windows and Linux |
+| `UIApplication`, `UIWindowScene`, `UIWindow` | partial | `@main` delegate, scene sessions, native windows, and `--smoke` |
+| `UIView`, `UIStackView`, `NSLayoutConstraint` | partial | top-left coordinates, `autoresizingMask`, stacks, and iterative anchor solving |
+| `UIViewController`, `UINavigationController`, `UITabBarController`, `UIAlertController` | partial | lifecycle hooks, navigation, tabs, diffable table and collection data, and native alerts |
+| `UITraitCollection`, `UIColor`, `UIFont`, `UIFontMetrics` | supported | light/dark traits, asset colors, iOS semantic colors, and Dynamic Type |
+| `UIImage`, `UIGraphicsImageRenderer`, `UIBezierPath` | partial | SF Symbols, asset lookup, tinting, and offscreen PNG rendering |
+| `UIPasteboard`, `UIScreen`, `UIDevice` | partial | clipboard access, display metrics, and device information |
+
+### System services
+
+| Symbol | Status | Behavior and limits |
+|---|---|---|
+| `JSContext`, `JSValue`, `JSVirtualMachine` | partial | QuickJS-ng on desktop with `sourceURL`, exceptions, Promise microtasks, and Swift/JS value and closure bridging |
+| `QLThumbnailGenerator` | partial | Windows file and icon thumbnails via `IShellItemImageFactory` |
 
 ## Not implemented
 
-| symbol | status | note |
+| Symbol | Status | Behavior and limits |
 |---|---|---|
 | `DocumentGroup` | missing | document-based multi-window lifecycle and undo/file-wrapper management |
-| Full decorative accessibility tree | missing | complete UI Automation / AT-SPI provider for custom non-control drawn shapes and focus scopes |
+| Full decorative accessibility tree | missing | custom UI Automation and AT-SPI providers for drawn shapes and focus scopes |
 | GPU shader effects (`.colorEffect` / `.distortionEffect`) | missing | Metal shader modifiers on non-Apple backends |
+
+CrossSwift is an independent project unaffiliated with Apple.

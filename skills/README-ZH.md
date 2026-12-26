@@ -2,13 +2,24 @@
 
 [English](./README.md) | 简体中文
 
-面向 [CrossSwift](../README-ZH.md)（`crossswift`）的编码智能体技能包——指导编码智能体使用 CrossSwift 的跨平台 `xcodebuild` 命令行工具（`CrossXcodeBuild` / `CrossXcodeBuildCLI`）检查并构建未修改的 Apple 工程。
+用 [`xcodebuild`](xcodebuild/) 技能让编程助手检查或构建现有 Xcode 工程。支持 `.xcodeproj` 和 `.xcworkspace`，无需先改工程文件。
+
+## 安装方式
+
+```bash
+npx skills add crossswift/crossswift
+```
+
+默认安装到当前项目。加 `-g` 可全局安装。
 
 ## 技能列表
 
-| 技能 | 覆盖范围 | 典型请求示例 |
-| --- | --- | --- |
-| [`xcodebuild`](xcodebuild/) | 检查并将未修改的 `.xcodeproj` / `.xcworkspace` 应用编译至 Windows、Linux、WebAssembly、HarmonyOS 与 Android | “把这个 Xcode 工程编译成 Windows/Linux/Wasm/HarmonyOS/Android 版本”、“用 CrossSwift xcodebuild 查看 schemes 或构建设置” |
+安装后可以直接提出请求。
+
+- “列出这个工作区里的 scheme，显示 Release 构建设置。”
+- “用 CrossSwift 把这个工程打包成 Android APK。”
+
+其他目标包括 Windows、Linux、WebAssembly 和 HarmonyOS。
 
 ## 目录结构
 
@@ -20,14 +31,6 @@ skills/
         └── platforms.md
 ```
 
-## 安装方式
-
-```bash
-npx skills add crossswift/crossswift
-```
-
-添加 `-g` 可安装至全局环境，而非仅限当前项目。
-
 ## 权威来源
 
-技能文档提炼自 [`Sources/CrossXcodeBuild/`](../Sources/CrossXcodeBuild/) 与 [`Sources/CrossXcodeBuildCLI/`](../Sources/CrossXcodeBuildCLI/)。若技能说明与命令行工具实际行为不一致，请以 `swift run crossxcodebuild --help` 为准并同步更新技能文档。
+用 `swift run crossxcodebuild --help` 核对参数。实现见 [构建工具](../Sources/CrossXcodeBuild/)和 [CLI 入口](../Sources/CrossXcodeBuildCLI/)。

@@ -1,220 +1,75 @@
 # Architecture
 
-**Unofficial; not affiliated with Apple.**
-
 English | [简体中文](./ARCHITECTURE-ZH.md)
 
-CrossSwift (`crossswift`, SwiftPM manifest `CrossSwiftUI`) separates the
-platform-independent declarative UI engine from platform backends, AppKit and
-Apple-framework compatibility shims, and the `.xcodeproj` build toolchain.
+`crossxcodebuild` builds an Xcode project for the target platform. At runtime, Swift computes UI changes and the platform backend updates the controls.
+
+Take a counter. Tapping **+** changes `@State`. The runtime reevaluates the views that read the count, finds the existing text node, and tells the backend to update its value.
 
 ## Modules and boundaries
 
-- `CrossSwiftUIRuntime` + `CrossSwiftUIRuntimeMacros`: platform-independent view values,
-  result builders, scoped `EnvironmentValues`, `@State` / `@AppStorage` /
-  `@SceneStorage` / `@Binding` / `@FocusState` / `@FocusedValue` /
-  `@FocusedObject`, `@Observable` (`@Bindable`) and `ObservableObject`, compiler
-  macros (`@Entry` and `#Preview` over Swift's JSON plugin wire protocol without
-  `swift-syntax`), element tree, layout engine (with `Spacer.minLength`,
-  `.layoutPriority`, layout-preserving `.hidden()`, and viewport virtualization
-  for `LazyVStack`/`LazyHStack`/`LazyVGrid`/`LazyHGrid`), sibling diff,
-  controls (`DisclosureGroup`, `Gauge`, `DatePicker`, `ColorPicker`,
-  `AsyncImage`, `Table`, `ShareLink`, `.fileImporter`/`.fileExporter`,
-  `.redacted`, `.refreshable`, `.swipeActions`), navigation (`NavigationPath` +
-  `.navigationDestination`), presentations, SVG/PDF vector parsing, embedded
-  `SFSymbolCatalog`, `.xcstrings` localization (`XCStringsCatalog`), multi-segment
-  `Path.trimmedPath`, rich `Canvas`, true linear/radial/angular gradients,
-  timed `LongPressGesture` + gesture arbitration, color/transition/layout
-  animations, retained native-control reconciliation (`NativeEngine`:
-  `NativeRenderer` and `NativeTreeSession`), and shared pure-Swift backend
-  primitives (`BackendSupport`: `Color.argb`, `flattenScenes`, `Element` paint
-  order & accessibility labels, `Path.svgPathData`,
-  `BundleResourceLoader`). Imports no `NativeAPI`, AppKit, browser, or Android
-  APIs.
-- `CrossSwiftUI`: desktop (`NativeAPI`) integration for **Windows and Linux** —
-  the unified pure-Swift `NativeAPIViewBackend` (sole desktop backend over
-  `NativeRenderer(usesEngineLayout: true)`, `NativeAPILeafMeasurer`, and
-  `AnchoredPopupBridge` with zero separate C++ desktop hosts),
-  the multi-scene `App` / `WindowGroup` / `Window` / `Settings` / `MenuBarExtra`
-  (`.menu` and `.window`) / `Scene.commands` runner (`runApp`), native window
-  dark/light chrome synchronization, and `CrossAppKit` + `CrossUIKit` hosting
-  (`NSHostingView`, `NSHostingController`, `NSViewRepresentable`,
-  `NSApplicationDelegateAdaptor`, `_UIHostingView`, `UIHostingController`,
-  `UIHostingConfiguration`, `UIViewRepresentable`,
-  `UIViewControllerRepresentable`, `UIApplicationDelegateAdaptor`, plus
-  `Color`/`Font`/`Image`/`EdgeInsets` ↔ `NSColor`/`UIColor`, `NSFont`/`UIFont`,
-  `NSImage`/`UIImage`, `UIEdgeInsets`/`NSDirectionalEdgeInsets` conversions and
-  `CombineBridge` `Published`/`ObservableObjectPublisher` bridging).
-- `CrossAppKit` + `AppKit`: cross-platform AppKit views,
-  controls, windows/panels, menus, status items, TextKit 1/2, pasteboard,
-  workspace (`/proc` and `xdg-open` on Linux, direct Swift `WinSDK` on Windows),
-  colors/appearances, fonts, images (including a pure-Swift PNG codec and 2D
-  offscreen software rasterizer), shared cross-kit primitives
-  (`CrossPrimitives`: weak boxes, thread keys, font metrics cache, PNG/image
-  header parsing, file-dialog extension normalization), and Carbon global
-  hotkeys over `NativeAPI`. `CrossAppKit`
-  compiles standalone on macOS for unit tests; `AppKit` is the `import AppKit`
-  facade on Windows and Linux.
-- `CrossUIKit` + `UIKit`: cross-platform UIKit application & scene lifecycle
-  (`UIApplication`, `UIApplicationDelegate.main()`, `UIWindowScene`, `UIWindow`),
-  top-left coordinate `UIView` hierarchy with iterative Auto Layout anchor
-  solving and `UIStackView`, `UIControl` + `UIAction` + `UIMenu`, native-backed
-  controls (`UILabel`, `UIButton`, `UITextField`, `UITextView`, `UIScrollView`),
-  `UITableView` & `UICollectionView` with diffable data sources, view controller
-  containers (`UIViewController`, `UINavigationController`,
-  `UITabBarController`, `UIAlertController`), `UITraitCollection`, dynamic
-  `UIColor`, `UIFont` & `UIFontMetrics`, `UIImage` + `UIGraphicsImageRenderer` +
-  `UIBezierPath` sharing `CrossAppKit`'s offscreen drawing pipeline,
-  `UIPasteboard`, `UIScreen`, and `UIDevice`. `CrossUIKit` compiles standalone
-  on macOS for unit tests; `UIKit` is the `import UIKit` facade on Windows and
-  Linux.
-- `CrossFoundation` + framework shims: Apple `Foundation` extensions missing
-  from `swift-corelibs-foundation` on Windows/Linux and 49 system/framework shim
-  modules under `Sources/AppleShims/` (45 Swift framework shims plus 4 C targets:
-  `CDarwinShims`, `Carbon`, `IOKit`, `SQLite3`; including `CoreGraphics`, full
-  `Combine` publishers/operators/schedulers, `CryptoKit`,
-  `UniformTypeIdentifiers`, `OSLog`, `os`, `QuartzCore`, real `Security`
-  Keychain persistence via Win32 Credential Manager / Linux 0600 XDG keystore,
-  and `ServiceManagement` login items on Windows and Linux XDG).
-- `CrossSwiftUI/Web` (`Sources/CrossSwiftUI/Web/`): WebAssembly (`os(WASI)`)
-  `WindowGroup` hosting, DOM/SVG/CSS renderer (including live dark-mode sync,
-  `openURL`, `scrollTo` DOM sync, CSS filters, conic/radial/linear gradients,
-  and multi-layer SVG/PDF vectors), and web `.xcassets` / `.xcstrings` / SF
-  Symbol loader via `JavaScriptKit`, compiled into the unified `CrossSwiftUI`
-  module when `CROSS_SWIFTUI_WEB=1`.
-- [SwiftCompose](../specs/swiftcompose.md) and [SwiftArkUI](../specs/swiftarkui.md) use their respective native components. They share [CrossUIBridge](../specs/ui-bridge.md) for node identity, sessions and event encoding. CrossSwiftUI targets iOS 27 on mobile and macOS 27 on desktop.
-- `CrossSwiftUI/Android` (`Sources/CrossSwiftUI/Android/`) + `CSwiftUIAndroid`:
-  Android thread-safe `JavaVM` async bridge (`AndroidHost`), `Choreographer`
-  animation loop, dark-mode & `openURL` sync, and Jetpack Compose host
-  (`SwiftUIComposeHost`, `SwiftUIRenderers`) targeting iOS 27,
-  compiled into the unified `CrossSwiftUI` module when
-  `CROSS_SWIFTUI_ANDROID=1`. See [ANDROID.md](ANDROID.md).
-- `CrossSwiftUI/Harmony` (`Sources/CrossSwiftUI/Harmony/`): formal HarmonyOS
-  runtime backend (`HarmonyBackend`) and parameterized ArkTS host
-  (`CrossSwiftUIHost.ets`) with async render push, 60 Hz animation ticks,
-  dark-mode sync, `rawfile/Resources` extraction, and iOS 27 rendering, compiled into the unified `CrossSwiftUI`
-  module when `CROSS_SWIFTUI_HARMONY=1`.
-- `Facades` (`Sources/Facades/`): user-facing `import SwiftUI`, `import AppKit`,
-  `import UIKit`, and `import Cocoa` facade modules on non-Apple targets.
-  `SwiftUI` uniformly re-exports `Foundation`, `CrossSwiftUIRuntime`, and
-  `CrossSwiftUI` across all non-Apple platforms (plus `CrossAppKit`,
-  `CrossUIKit`, `CrossFoundation`, and `CoreGraphics` on Windows/Linux).
-- `CrossXcodeBuild` + `CrossXcodeBuildCLI`: pure-Swift `.xcodeproj` /
-  `.xcworkspace` parser (`ScalarTextScanner`, `OpenStepPlistParser`,
-  `XCProjParser`), canonical CrossSwift module & shim catalog
-  (`CrossSwiftCatalog`), Apple-framework & SwiftPM dependency adapter,
-  `.xcassets` / `.xcstrings` / `.icon` / `.ico` compilers, Windows-safe
-  `DirectoryWalker` & `ToolchainDiscovery`, and the `crossxcodebuild` CLI driver
-  for Windows, Linux, WebAssembly, HarmonyOS (`HarmonyBuilder`), and Android
-  (`AndroidBuilder`).
+| Stage | Responsibility |
+| --- | --- |
+| Build | [CrossXcodeBuild](../Sources/CrossXcodeBuild) reads projects and workspaces, resolves dependencies, compiles resources, and selects a host. |
+| Import | [Facades](../Sources/Facades) provides `import SwiftUI` on non-Apple platforms and AppKit, UIKit, and Cocoa on desktop. |
+| Evaluate | [CrossSwiftUIRuntime](../Sources/CrossSwiftUIRuntime) manages state, the element tree, and layout independently of platform UI frameworks. |
+| Display | [CrossSwiftUI](../Sources/CrossSwiftUI) connects windows, event loops, and controls. |
 
-On macOS, `swift build` / `swift test` builds `CrossSwiftUIRuntime`, `CrossAppKit`,
-`CrossUIKit`, `CrossXcodeBuild` (`crossxcodebuild`), their test suites, and `Counter`
-compiled against Apple's native SwiftUI (enforced with `-warnings-as-errors` in
-CI). Windows, Linux, WebAssembly, HarmonyOS, and Android builds consume
-CrossSwift's `SwiftUI` (and `AppKit`/`UIKit` on desktop) facades.
+macOS and iOS apps use Apple's SDKs. macOS also runs the build tools and runtime tests.
+
+### Platform backends
+
+- **Windows and Linux** share a [desktop backend](../Sources/CrossSwiftUI/Desktop). NativeAPI calls WinUI 3 on Windows and GTK 4 on Linux.
+- **WebAssembly** uses [JavaScriptKit](../Sources/CrossSwiftUI/Web) to update the DOM, SVG, and CSS.
+- **Android** sends layout snapshots to Jetpack Compose over [JNI](ANDROID.md).
+- **HarmonyOS** sends them to an [ArkTS host](../Sources/CrossSwiftUI/Harmony).
+
+For native mobile layouts, use [SwiftCompose](../Sources/SwiftCompose/README.md) or [SwiftArkUI](../Sources/SwiftArkUI/README.md). The platform measures and places controls. Both use [CrossUIBridge](../specs/ui-bridge.md) for node identity, sessions, and events.
+
+### Compatibility layers
+
+`CrossAppKit` and `CrossUIKit` connect views and windows to the desktop. `CrossFoundation` and [AppleShims](../Sources/AppleShims) supply missing framework APIs. Check [API coverage](COMPAT.md) for limits.
 
 ## Render pass
 
-1. Begin state collection. Install stored wrappers by structural path, concrete
-   view type, and property position before evaluating each body.
-2. Track `@State` and `@Observable` reads while evaluating bodies and modifiers
-   under scoped `EnvironmentValues`. A local write invalidates its readers and
-   ancestors; unaffected branches retain their element trees, state, and
-   lifecycle entries. `ObservableObject` and untracked geometry-state writes
-   invalidate conservatively.
-3. Normalize fragments (preserving explicit IDs and tags), retain both slots of
-   view layers, and resolve inherited foreground, color scheme, disabled,
-   visibility, and alpha values.
-4. Compute layout, evaluate geometry children, hoist presentations, prune state,
-   and assign sibling diff keys. The drawing backends supply native text
-   measurers; deterministic metrics serve headless engine tests.
-5. Diff against the mounted tree, retaining `NodeID`s for matched elements.
-   Keys are local to sibling lists; an unchanged sibling order uses a linear
-   path without key dictionaries or move-list scans.
-6. Publish the updated tree and callbacks, send backend commands, then call
-   `didRender(root)`. Rendering guards coalesce writes made during a pass;
-   the Windows bridge batches deferred native notifications from a message turn.
+Follow one update through [Renderer.swift](../Sources/CrossSwiftUIRuntime/Renderer.swift).
 
-Commands are `create`, `insert`, `remove`, `move`, `setProps`, and `setFrame`.
-Removing a node disposes its subtree. Actions are looked up by retained
-`NodeID`, so a native callback never invokes a stale body closure. Reentrant
-writes are coalesced into at most eight follow-up render passes.
+1. **Restore state** by view path, type, and property position.
+2. **Evaluate views.** Run `body` and modifiers, track state reads, and reuse unaffected branches.
+3. **Prepare nodes.** Preserve IDs and tags. Pass colors, opacity, and interaction settings down the tree.
+4. **Lay out content.** Measure and place views. Move presentations above scroll clipping.
+5. **Compare trees.** Match children under each parent. Reuse the `NodeID` of each match.
+6. **Apply changes.** Refresh callbacks, send insertions, removals, moves, and property updates to the backend, then call `didRender(root)`.
+
+Reused controls look up the latest callback by `NodeID`. Writes during rendering trigger a later update.
 
 ## Desktop backend (Windows and Linux via NativeAPI)
 
-`NativeAPIViewBackend` (in `Sources/CrossSwiftUI/Desktop/NativeAPIViewBackend.swift`)
-is the sole SwiftUI rendering backend on both Windows and Linux. It drives
-`NativeAPI` views directly from Swift with no separate C++ host DLL/SO, paired
-with `NativeRenderer(usesEngineLayout: true)` and `NativeTreeSession`:
+[NativeAPIViewBackend](../Sources/CrossSwiftUI/Desktop/NativeAPIViewBackend.swift) drives native controls from Swift without a separate C++ host.
 
-- **Single shared layout engine + batch placement**: `LayoutEngine` computes
-  proposals and frames using `NativeAPILeafMeasurer` (backed by
-  `NativeAPI.View.measureText` and native control `intrinsicSize` with a bounded
-  `TwoGenerationCache`), then commits absolute frames in a single batch via
-  `NativeAPI.View.setFrames([ViewFrameUpdate])`.
-- **Native view & control data plane**: maps `NativeNodeKind` directly to
-  `NativeAPI` `View`, `Label` (including rich `TextRun` arrays), `Button`,
-  `TextField`, `ImageView`, `Toggle`, `Checkbox`, `Slider`, `Picker`,
-  `ProgressBar`, `ScrollView` (explicit `setContentSize` + lazy
-  `setScrolledHandler`), `VirtualList` (pull-based `O(viewport)` slot recycling
-  via `setBindSlotHandler`/`setRecycleSlotHandler`/`setTeardownSlotHandler`),
-  and `CanvasView` (vector paths and linear/radial/angular gradients).
-- **Root-relative input & anchored popups**: raw pointer and keyboard events are
-  subscribed lazily on the root host view (and active popup content views) in
-  root-content-relative logical coordinates; anchored popups use
-  `AnchoredPopupBridge` (`NativeAPI.Window.clientToScreen`,
-  `PositioningStrategy.computeAnchoredPopupLayout`, and
-  `Window.setLightDismiss(true)`).
-- **App initialization & offscreen helpers**: `NativeAPIViewBackend.prepareApplication()`
-  and `NativeAPIViewBackend.setApplicationIdentifier(_:)` configure DPI awareness
-  and Windows AppUserModelID via `WinSDK`; offscreen `NSImage`/`UIImage` PNG
-  rasterization for tray icons and `UIGraphicsImageRenderer` runs in `CrossAppKit`'s
-  pure-Swift software rasterizer on both Windows and Linux.
-  See [DIVERGENCES.md](DIVERGENCES.md) for platform limits.
+| Investigating | Where to look |
+| --- | --- |
+| Size | `NativeAPILeafMeasurer` reads native text metrics and intrinsic control sizes. |
+| Position | `LayoutEngine` computes frames. `View.setFrames` applies them in batches. |
+| Scrolling | `VirtualList` recycles rows as the viewport moves. Benchmark Release builds. |
+| Popups | `AnchoredPopupBridge` converts window coordinates to screen coordinates and chooses an edge. |
+
+See [known differences](DIVERGENCES.md) for window bounds, keyboard input, and popup behavior.
 
 ## State, layout and testing
 
-`StateRegistry` is process-wide, with state retention and lifecycle ownership
-isolated per `Renderer` root so multiple windows, `MenuBarExtra` hosts, and
-`NSHostingView` instances maintain independent `@State` and `.onAppear` /
-`.onDisappear` / `.task` lifecycles while sharing `@Observable` and
-`ObservableObject` models. Bindings are get/set closures; focus bindings wrap
-state. Environment values are saved and restored around subtrees. `.id` and
-`ForEach` identifiers scope both diff identity and stored state. The runtime
-interns paths by parent and child key, keeping state lookups independent of view
-depth. Reevaluation retains subscriptions to state values the same view still
-reads. Published and `@Observable` writes invalidate observing renderers;
-`StateObject` initialization is lazy. Writes from one action or native
-notification batch are published together. `ScrollView` retains its stored
-content when only its internal offset changes. Lifecycle callbacks commit after
-mounting, and native run-loop timers service tasks plus property and layout
-animations.
+### Do windows share state?
 
-Stack measurement sums main-axis sizes and takes the largest cross-axis size.
-Padding adds insets; frames constrain and alignment-place a child; layers
-measure the base view only. Flexible frames and spacers consume remaining
-proposed space. Custom `Layout` implementations are probed for axis flexibility
-rather than assumed to expand horizontally. Measurements are cached by proposal
-and sizing inputs. Wrapped text and its measured size share a cache across
-measurement and placement. Rebuilt `GeometryReader` content keeps layout
-identities when its sizing inputs match. Placement snapshots copy geometry into
-the new tree without replacing callbacks or visual properties. Unchanged
-evaluation revisions reuse mounted subtrees when inherited properties also
-match: moving them translates their frames, and resizing reflows them. Changed
-text, fonts, constraints, alignment, scroll offsets, and child identities
-invalidate the relevant caches. Opaque custom layout/guide closures take the
-conservative path. Obsolete layout cache entries are reclaimed every eight
-passes; changing the text measurer or fallback metrics clears them immediately.
+Each renderer root owns its `@State`, `@SceneStorage`, and view lifecycle. Two windows observing the same model both refresh when it changes. Explicit `.id` values and `ForEach` data IDs determine which local state survives an update.
 
-The test suites cover runtime layout, diffing, `NativeRenderer` / `NativeTreeSession`,
-multi-window state isolation, environment scope, observation, controls/containers,
-`CrossAppKit` & `CrossUIKit` shims, `CrossXcodeBuild` project parsing/adaptation,
-machine-enforced architectural invariants (`ArchitectureGovernanceTests`:
-catalog/manifest lockstep, import boundaries, bilingual doc parity, Windows-safe
-directory/environment rules, and `swift-corelibs-xctest` `@MainActor` test
-discipline), `CrossSwiftUITests` (unified desktop `NativeAPIViewBackend`),
-non-macOS framework shims (`CrossShimsTests`), and
-[`COMPAT.md`](COMPAT.md) symbol verification (`COMPATTests`). `Counter --smoke`
-opens a real window and exits after three seconds to exercise the native
-application loop.
+### When does layout change?
+
+Changes to text, fonts, constraints, alignment, or child identity trigger remeasurement. Scrolling alone can reuse a subtree. Backgrounds and overlays leave the base view's size unchanged.
+
+### How do I test a change?
+
+- Runtime tests use fixed text metrics and run without a window.
+- `ArchitectureGovernanceTests` checks module boundaries and bilingual API status. `COMPATTests` checks [documented symbols](COMPAT.md) against the source.
+- Run [`Counter --smoke`](BUILDING.md#tests) on Windows or Linux to test the native window and event loop. The window closes after three seconds.
+
+CrossSwift is an independent project unaffiliated with Apple.

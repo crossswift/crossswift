@@ -1,16 +1,12 @@
 # SwiftArkUI
 
-Build HarmonyOS screens in Swift with native ArkUI components. Swift owns the
-screen state and event handlers. The HarmonyOS host uses ArkTS to render the
-controls and lets ArkUI handle layout, gestures, animations and accessibility.
+Build ArkUI screens in Swift. Swift handles state and events. HarmonyOS handles layout, gestures, animation, and accessibility.
 
 [Gallery](../../Examples/SwiftArkUIGallery/) · [HarmonyOS setup](../../docs/BUILDING.md#harmonyos) · [中文设计说明](../../specs/swiftarkui.md)
 
 ## Start with a counter
 
-Add this file to the app target. In a project with multiple platform entries,
-name it `Entry.Harmony.swift`. CrossXcodeBuild selects the HarmonyOS entry and
-connects the host to `makeArkUISession()`.
+In a multiplatform app target, save this as `Entry.Harmony.swift`.
 
 ```swift
 import SwiftArkUI
@@ -26,17 +22,13 @@ func makeArkUISession() -> ArkUISession {
 }
 ```
 
-The factory creates a counter for each mount. After a tap, the host dispatches
-the event and renders the session again. Keep state outside the render closure
-so the count survives that render. Return one root element, such as `Column`.
+Keep `count` outside the render closure so taps update the same counter. Each mount gets its own state. Return one root element.
 
-For a larger screen, see how the [Gallery root](../../Examples/SwiftArkUIGallery/Sources/App/SwiftArkUIGalleryApp.swift)
-combines `Tabs`, `Navigation` and sheets with a shared model.
+The [Gallery root](../../Examples/SwiftArkUIGallery/Sources/App/SwiftArkUIGalleryApp.swift) shows how to share state across `Tabs`, `Navigation`, and sheets.
 
 ## Build the HarmonyOS Gallery
 
-Follow [HarmonyOS setup](../../docs/BUILDING.md#harmonyos) for the Swift
-toolchain, static SDK and DevEco Studio. Run from the CrossSwift repository root.
+After setup, run from the repository root.
 
 ```sh
 swift run crossxcodebuild \
@@ -46,34 +38,27 @@ swift run crossxcodebuild \
   -derivedDataPath build/arkui build
 ```
 
-Find the Stage project and Swift runtime under
-`build/arkui/Build/Products/Debug/SwiftArkUIGallery/`. With DevEco Studio
-available, the build also assembles `SwiftArkUIGallery.hap`. See the
-[device checks](../../Examples/SwiftArkUIGallery/README.md#interaction-checks)
-for navigation, text input and lifecycle tests.
+**Output** · Find the Stage project and Swift runtime in `build/arkui/Build/Products/Debug/SwiftArkUIGallery/`. DevEco Studio also builds `SwiftArkUIGallery.hap`.
+
+Run the [device checks](../../Examples/SwiftArkUIGallery/README.md#interaction-checks) for navigation, input, and lifecycle events.
 
 ## Work with native controls
 
-- Use `ArkUIElement`, `@ArkUIBuilder` and `ArkUIModifier` for reusable
-  components. Width, height and spacing use vp.
-- Use `List(scrollKey: "catalog")` with a stable, session-unique key to restore
-  the list offset after returning from a detail page.
-- Use `DatePicker` inline or pass a nonempty `dialogLabel` to open the system
-  date dialog. Swift uses seconds at UTC midnight. The host maps the year,
-  month and day to the local picker and sends changes back on confirmation.
+- **Layout.** Combine `ArkUIElement`, `@ArkUIBuilder`, and `ArkUIModifier`. Sizes and spacing use vp.
+- **Scrolling.** Use a stable, session-unique key like `List(scrollKey: "catalog")` to restore the offset on return.
+- **Dates.** `DatePicker` appears inline unless you set a nonempty `dialogLabel`. Dates use seconds at midnight UTC. Cancel preserves the value.
 
 ## Test and extend
 
-The [Swift runtime](Runtime/) and [generated API](Generated/Components.swift)
-can be tested without the HarmonyOS SDK. The [HarmonyOS host](Harmony/)
-contains the Swift entry, N-API bindings and ArkTS renderer.
+Test the [runtime](Runtime/) and [generated API](Generated/Components.swift) without the HarmonyOS SDK.
 
 ```sh
 swift test --filter 'SwiftArkUITests|NativeGalleryTests'
 node Tools/UICodegen/generate.mjs --check
 ```
 
-For a new binding, update the [ArkUI manifest and templates](../../Tools/UICodegen/arkui/),
-then run `node Tools/UICodegen/generate.mjs` and `node --test Tools/UICodegen/tests/*.test.mjs`.
-Commit the generated Swift and ArkTS files together so both sides use the same
-[bridge schema](../../specs/ui-bridge.md).
+To add a binding to the [N-API host](Harmony/), edit the [manifest and templates](../../Tools/UICodegen/arkui/).
+
+1. Run `node Tools/UICodegen/generate.mjs`.
+2. Run `node --test Tools/UICodegen/tests/*.test.mjs`.
+3. Commit both Swift and ArkTS outputs to keep the [bridge schema](../../specs/ui-bridge.md) in sync.
