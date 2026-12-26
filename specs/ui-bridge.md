@@ -10,8 +10,17 @@
 node Tools/UICodegen/generate.mjs
 node Tools/UICodegen/generate.mjs --check
 node --test Tools/UICodegen/tests/*.test.mjs
-swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|CrossXcodeBuildTests'
+swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|NativeGalleryTests|CrossXcodeBuildTests'
 ```
+
+[覆盖检查](../Tools/UICodegen/tests/coverage.test.mjs) 以仓库内的声明快照和清单为边界，逐项核对 Swift 发射代码与宿主分支。矢量图标的 Swift 绑定在各框架的 Runtime 目录。
+
+| 框架 | 组件 | 有序修饰符 | 属性 ID | 插槽 ID |
+| --- | ---: | ---: | ---: | ---: |
+| SwiftCompose | 37 | 10 | 110 | 12 |
+| SwiftArkUI | 37 | 10 | 112 | 6 |
+
+计数按框架内去重的 ID 统计。静态检查验证映射存在，不能推断整个上游 SDK 的覆盖率或全部交互行为。[原生 Gallery 测试](../Tests/NativeGalleryTests/CatalogTests.swift) 使用真实入口和无界面宿主，经过 JSON 批次回放，检查输入、清空、列表详情、点击、返回和会话重建。视觉、输入法与平台生命周期仍需用 CrossXcodeBuild 构建后在设备上复核。
 
 ## 1. `SwiftCompose` 与 `SwiftArkUI`：白名单驱动的双端成对生成器契约
 
@@ -86,6 +95,8 @@ swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|CrossX
 - **批次应用事务原子性**：宿主应用任意 `delta` 或 `full` 批次必须满足原子提交语义；若解码失败或状态不一致，宿主严禁遗留半更新节点树，须回滚或失效本地基线，对可恢复的代次/基线失步请求 `full` 全量重同步，对不可恢复的编解码/模式故障中止会话并上报结构化致命错误。
 - 后台异步任务对状态的写入必须切回主调度上下文合批提交，禁止多线程并发改写同一根渲染器的状态表或绕过批次顺序直接驱动宿主视图。
 
+宿主销毁时调用 `close()`，清除模型闭包、处理器和受控值，终止钩子只运行一次。同一会话的重新同步通过 `beginNewSessionEpoch()` 递增代次，宿主拒绝旧代次的完整快照。新挂载创建独立会话。仅含确认的增量批次沿用原树，Kotlin 和 ArkTS 宿主只复制通往变更节点的分支及对应插槽。
+
 ### 2.2 受控值回写、输入法卫生与呈现态竞态消解
 
 针对同时受 Swift 状态控制与用户高频原生交互驱动的组件，双端必须遵守以下闭环契约：
@@ -95,8 +106,8 @@ swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|CrossX
    - 本地编辑序号 `localEditSeq` 与确认序号 `ackEditSeq` 严格按三元组 **`(sessionEpoch, nodeId, propId)`** 独立维护，既避免多受控属性控件（如区间滑块的起止值）相互误杀确认序号，又避免宿主重建（`sessionEpoch` 递增）后旧代次序号污染新会话。
    - 用户在原生控件触发输入时，宿主递增对应 `(sessionEpoch, nodeId, propId)` 的 `localEditSeq` 并上报 `(sessionEpoch, nodeId, propId, eventKind, newValue, localEditSeq, isComposing)`。
    - Swift 侧处理事件后下发属性更新时附带 `ackEditSeq` 与单调递增的强覆写状态修订号 `stateRev`；宿主按同一 `(sessionEpoch, nodeId, propId)` 记录已应用的 `lastAppliedOverrideRev`：
-     - 当 `ackEditSeq < currentLocalEditSeq` 且属于正常回声同步（`forceOverride = false`）时，宿主**忽略该过期回写**，防止覆盖用户持续键入的字符或导致光标回弹；
-     - 当 Swift 侧因业务格式化、截断、校验或显式清空主动改写值时，递增 `stateRev` 并下发 `forceOverride = true`；宿主**仅在 `stateRev > lastAppliedOverrideRev` 时**执行强制同步并更新 `lastAppliedOverrideRev = stateRev`，防止 `≥ 70%` 触发的 `full` 全量快照重同步或无关兄弟变更重复重放历史强覆写而抹掉用户新输入；
+     - Swift 拒绝重复和倒序的非零编辑序号。当 `ackEditSeq < currentLocalEditSeq` 时，即使是格式化覆写，宿主**忽略该过期回写**，防止覆盖用户持续键入的字符或导致光标回弹；
+     - 当 Swift 侧因业务格式化、截断、校验或显式清空主动改写值时，递增 `stateRev` 并下发 `forceOverride = true`；宿主**仅在 `ackEditSeq >= currentLocalEditSeq` 且 `stateRev > lastAppliedOverrideRev` 时**执行强制同步并更新 `lastAppliedOverrideRev = stateRev`，防止 `≥ 70%` 触发的 `full` 全量快照重同步或无关兄弟变更重复重放历史强覆写而抹掉用户新输入；
    - 宿主在响应 Swift 下发批次编程式写入原生控件值时，必须抑制自身的 `onChange` 反向事件上报，从根源阻断 `Swift → Host → onChange → Swift` 回声死循环。
 2. **输入法组合态保护（IME Composition Hygiene）**：
    - 文本变更上行事件必须携带 `isComposing` 标记，指示原生编辑器当前是否处于未上屏组合输入态（composing region active）。

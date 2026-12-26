@@ -398,6 +398,10 @@ final class CrossUIBridgeTests: XCTestCase {
     try host.applyBatch(resync)
     XCTAssertEqual(host.sessionEpoch, 2)
 
+    XCTAssertThrowsError(try host.applyBatch(first))
+    XCTAssertEqual(host.sessionEpoch, 2)
+    XCTAssertEqual(host.root, resync.root)
+
     // Old epoch 1 event is rejected even after remount; new epoch 2 token works.
     XCTAssertFalse(
       session.dispatchEvent(
@@ -419,6 +423,68 @@ final class CrossUIBridgeTests: XCTestCase {
       )
     )
     XCTAssertEqual(clicks, 2)
+  }
+
+  func testCloseReleasesMountAndRunsHooksOnce() throws {
+    final class Model { var edits = 0 }
+    var model: Model? = Model()
+    let retainedModel = { [weak model] in model }
+    let session = BridgeSession(schema: testSchema) { [model] builder in
+      builder.emitNode(kindId: 1, buildProps: { id, b in
+        let token = b.registerHandler(nodeId: id, propId: 2) { _ in model?.edits += 1 }
+        return [NativeProp(propId: 2, value: .handler(token))]
+      })
+    }
+    var errors: [BridgeError] = []
+    session.onTerminate { errors.append($0) }
+    let root = try XCTUnwrap(session.render().root)
+    guard case .handler(let token) = root.props[0].value else { return XCTFail() }
+    model = nil
+    XCTAssertNotNil(retainedModel())
+    session.close()
+    session.close()
+    XCTAssertNil(retainedModel())
+    XCTAssertEqual(errors, [.sessionTerminated])
+    XCTAssertFalse(session.dispatchEvent(NativeHostEvent(
+      sessionEpoch: 1, nodeId: root.nodeId, propId: 2, handlerToken: token)))
+    XCTAssertEqual(session.render(forceFull: true).mode, "noop")
+    XCTAssertNil(session.currentRoot)
+  }
+
+  func testLateFormattingDoesNotOverwriteNewerInputAndRemovalDropsLocalValue() throws {
+    var mounted = true
+    var value = ""
+    var updates = 0
+    let session = BridgeSession(schema: testSchema) { builder in
+      builder.emitNode(kindId: 1, buildProps: { id, b in
+        guard mounted else { return [] }
+        let token = b.registerHandler(nodeId: id, propId: 2) { event in
+          updates += 1
+          if case .string(let text) = event.value { value = text.uppercased() }
+        }
+        return [NativeProp(propId: 1, value: .string(value)), NativeProp(propId: 2, value: .handler(token))]
+      })
+    }
+    let host = NativeHeadlessHost(hostSchema: testSchema)
+    try host.applyBatch(session.render())
+    let root = try XCTUnwrap(host.root)
+    guard case .handler(let token) = root.props[1].value else { return XCTFail() }
+    let edit = host.simulateUserEdit(nodeId: root.nodeId, propId: 1, handlerToken: token, newValue: .string("a"))
+    XCTAssertTrue(session.dispatchEvent(edit))
+    XCTAssertFalse(session.dispatchEvent(edit))
+    XCTAssertEqual(updates, 1)
+    let delayed = session.render()
+    XCTAssertEqual(delayed.ackEdits.first?.forceOverride, true)
+    _ = host.simulateUserEdit(nodeId: root.nodeId, propId: 1, handlerToken: token,
+      newValue: .string("ab"), isComposing: true)
+    try host.applyBatch(delayed)
+    XCTAssertEqual(host.displayedValue(nodeId: root.nodeId, propId: 1), .string("ab"))
+    mounted = false
+    try host.applyBatch(session.render())
+    XCTAssertNil(host.displayedValue(nodeId: root.nodeId, propId: 1))
+    mounted = true
+    try host.applyBatch(session.render())
+    XCTAssertEqual(host.displayedValue(nodeId: root.nodeId, propId: 1), .string("A"))
   }
 
   // MARK: - Controlled Write-Back, ackEditSeq, stateRev Idempotency & IME Composing

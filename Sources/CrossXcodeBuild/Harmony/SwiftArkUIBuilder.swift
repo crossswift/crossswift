@@ -770,7 +770,13 @@ public enum SwiftArkUIBuilder {
       @State private pageContentColor: string = '#FF182431';
       private lastBarKey: string = '';
 
+      private mounted: boolean = false;
+
       aboutToAppear(): void {
+        if (this.mounted) return;
+        this.store.resetForMount();
+        this.mountError = '';
+        this.lastBarKey = '';
         const hostSchemaJson: string = getArkUIHostSchemaJson();
         const swiftSchemaJson: string = nativeArkUI.getSwiftSchemaJson();
         if (!this.store.validateHandshake(swiftSchemaJson)) {
@@ -780,16 +786,20 @@ public enum SwiftArkUIBuilder {
           return;
         }
 
+        this.mounted = true;
         const err: string = nativeArkUI.mount(hostSchemaJson, (batchJson: string) => {
-          this.applyIncomingBatch(batchJson);
+          if (this.mounted) this.applyIncomingBatch(batchJson);
         });
         if (err.length > 0) {
+          this.mounted = false;
           this.mountError = err;
           hilog.error(0x0000, '\(escapedTag)', 'Mount error: %{public}s', err);
         }
       }
 
       aboutToDisappear(): void {
+        if (!this.mounted) return;
+        this.mounted = false;
         nativeArkUI.unmount();
       }
 
@@ -847,6 +857,7 @@ public enum SwiftArkUIBuilder {
       }
 
       private handleEvent(eventJson: string): void {
+        if (!this.mounted || this.store.terminated) return;
         const status: number = nativeArkUI.dispatchEvent(eventJson);
         if (status < 0) {
           hilog.warn(0x0000, '\(escapedTag)', 'Event dispatch failed (status=%{public}d)', status);

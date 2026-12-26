@@ -92,9 +92,11 @@ public enum SwiftArkUIHarmonyHost {
   }
 
   fileprivate static func unmount() {
+    let previous = session
     session = nil
     callbackContext = nil
     onBatch = nil
+    previous?.close()
   }
 }
 

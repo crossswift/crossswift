@@ -596,6 +596,17 @@ targets.append(
 for module in ["CrossUIBridge", "SwiftCompose", "SwiftArkUI"] {
   targets.append(.testTarget(name: "\(module)Tests", dependencies: [.byName(name: module)]))
 }
+// Exercise the actual catalog factories without importing either mobile SDK.
+for framework in ["SwiftCompose", "SwiftArkUI"] {
+  targets.append(.target(
+    name: "\(framework)Gallery", dependencies: [.byName(name: framework)],
+    path: "Examples/\(framework)Gallery/Sources"))
+}
+targets.append(.testTarget(
+  name: "NativeGalleryTests",
+  dependencies: ["SwiftComposeGallery", "SwiftArkUIGallery", "SwiftCompose", "SwiftArkUI"]
+))
+
 let package = Package(
   name: "CrossSwiftUI",
   platforms: [.macOS(.v14)],

@@ -985,6 +985,12 @@ export function decodeWireBatchJson(json: string): WireBatch {
   return new StrictWireJsonParser(json).parseBatch();
 }
 
+// Wire dates are UTC calendar days. ArkUI reads local year/month/day fields.
+function localCalendarDay(epochSeconds: number): Date {
+  const date: Date = new Date(epochSeconds * 1000);
+  return new Date(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+}
+
 export class ArkUIWireStore {
   root: WireNode | null = null;
   sessionEpoch: number = 0;
@@ -996,6 +1002,16 @@ export class ArkUIWireStore {
 
   private controlledKey(epoch: number, nodeId: number, propId: number): string {
     return epoch.toString() + ':' + nodeId.toString() + ':' + propId.toString();
+  }
+
+  resetForMount(): void {
+    this.root = null;
+    this.sessionEpoch = 0;
+    this.terminated = false;
+    this.terminationError = '';
+    this.controlledStates.clear();
+    this.suppressingOnChange = false;
+    this.revision += 1;
   }
 
   validateHandshake(swiftSchemaJson: string): boolean {
@@ -1048,6 +1064,7 @@ export class ArkUIWireStore {
       return this.root !== null && batch.sessionEpoch === this.sessionEpoch;
     }
     if (batch.mode === 'full') {
+      if (batch.sessionEpoch < this.sessionEpoch) return false;
       if (batch.root === null) {
         this.abort('Full commit batch missing root node');
         return false;
@@ -1069,7 +1086,7 @@ export class ArkUIWireStore {
       for (let i: number = 0; i < batch.patches.length; i++) {
         patchMap.set(batch.patches[i].nodeId, batch.patches[i]);
       }
-      const updated: WireNode = this.applyPatches(this.root, patchMap);
+      const updated: WireNode = patchMap.size === 0 ? this.root : this.applyPatches(this.root, patchMap);
       this.root = updated;
       this.applyControlledAcks(updated, batch.ackEdits);
       this.revision += 1;
@@ -1324,12 +1341,13 @@ export class ArkUIWireStore {
       }
       const incoming: WireValue | null = findPropValue(node, propId);
       if (incoming === null) {
+        keysToDelete.push(key);
         return;
       }
       const ack: WireControlledAck | undefined = ackMap.get(key);
       if (ack !== undefined) {
         if (ack.forceOverride) {
-          if (ack.stateRev > state.lastAppliedOverrideRev) {
+          if (ack.ackEditSeq >= state.localEditSeq && ack.stateRev > state.lastAppliedOverrideRev) {
             state.lastAppliedOverrideRev = ack.stateRev;
             state.isComposing = false;
             state.localValue = incoming;
@@ -1359,27 +1377,40 @@ export class ArkUIWireStore {
       replaced.children = patch.children;
       return replaced;
     }
+    let slots: WireSlot[] = node.slots;
+    for (let i: number = 0; i < node.slots.length; i++) {
+      const slot: WireSlot = node.slots[i];
+      const children: WireNode[] = this.patchChildren(slot.children, patchMap);
+      if (children !== slot.children) {
+        if (slots === node.slots) slots = node.slots.slice();
+        const updated: WireSlot = new WireSlot();
+        updated.slotId = slot.slotId;
+        updated.children = children;
+        slots[i] = updated;
+      }
+    }
+    const children: WireNode[] = this.patchChildren(node.children, patchMap);
+    if (slots === node.slots && children === node.children) return node;
     const next: WireNode = new WireNode();
     next.nodeId = node.nodeId;
     next.kindId = node.kindId;
     next.props = node.props;
     next.modifiers = node.modifiers;
-    next.slots = [];
-    for (let i: number = 0; i < node.slots.length; i++) {
-      const s: WireSlot = node.slots[i];
-      const ns: WireSlot = new WireSlot();
-      ns.slotId = s.slotId;
-      ns.children = [];
-      for (let j: number = 0; j < s.children.length; j++) {
-        ns.children.push(this.applyPatches(s.children[j], patchMap));
-      }
-      next.slots.push(ns);
-    }
-    next.children = [];
-    for (let i: number = 0; i < node.children.length; i++) {
-      next.children.push(this.applyPatches(node.children[i], patchMap));
-    }
+    next.slots = slots;
+    next.children = children;
     return next;
+  }
+
+  private patchChildren(nodes: WireNode[], patches: Map<number, WireNodePatch>): WireNode[] {
+    let result: WireNode[] = nodes;
+    for (let i: number = 0; i < nodes.length; i++) {
+      const child: WireNode = this.applyPatches(nodes[i], patches);
+      if (child !== nodes[i]) {
+        if (result === nodes) result = nodes.slice();
+        result[i] = child;
+      }
+    }
+    return result;
   }
 
   private findNodeIn(node: WireNode, nodeId: number): WireNode | null {
@@ -2290,7 +2321,6 @@ struct ArkWireSegmentButtonHost {
     this.optionLabels = labels;
     if (labels.length >= 2) {
       const nextKey: string = labels.join('\\u001f') +
-        '|' + this.activeTheme.revision.toString() +
         '|' + (this.activeTheme.darkMode ? '1' : '0') +
         '|' + this.activeTheme.fontSecondary +
         '|' + this.activeTheme.fontPrimary +
@@ -3038,6 +3068,7 @@ struct ArkWireNodeHost {
   @State private vectorData: WireVector | null = null;
   @State private vectorLayers: WireVectorLayer[] = [];
   @State private vectorSize: number = 24;
+  @State private vectorDescription: string = '';
   @State private stackAlign: number = 0;
   @State private blankMin: number = 0;
   @State private hasBlankMin: boolean = false;
@@ -3172,6 +3203,7 @@ struct ArkWireNodeHost {
         break;
       }
       case KIND_DATE_PICKER:
+        this.controlEnabled = getBoolProp(found, PROP_ENABLED, true);
         this.dateEpochSeconds = getDoubleProp(found, PROP_EPOCH_SECONDS, 0);
         break;
       case KIND_STACK:
@@ -3260,6 +3292,7 @@ struct ArkWireNodeHost {
         this.vectorData = vec;
         this.vectorLayers = vec !== null ? vec.layers : [];
         this.vectorSize = getDoubleProp(found, PROP_SIZE, 24);
+        this.vectorDescription = getStringProp(found, PROP_CONTENT_DESCRIPTION, '');
         break;
       }
       default:
@@ -3724,8 +3757,9 @@ struct ArkWireNodeHost {
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_DATE_PICKER) {
         DatePicker({
-          selected: this.dateEpochSeconds > 0 ? new Date(this.dateEpochSeconds * 1000) : new Date()
+          selected: localCalendarDay(this.dateEpochSeconds)
         })
+          .enabled(this.controlEnabled)
           .disappearTextStyle({
             color: this.activeTheme.fontTertiary,
             font: { size: 14, weight: FontWeight.Regular }
@@ -3740,12 +3774,13 @@ struct ArkWireNodeHost {
           })
           .backgroundColor(this.activeTheme.compBackgroundPrimary)
           .onDateChange((date: Date) => {
-            if (this.node !== null) {
+            const day: number = Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()) / 1000;
+            if (this.node !== null && this.controlEnabled && day !== Math.floor(this.dateEpochSeconds / 86400) * 86400) {
               this.store.dispatchActionWithValue(
                 this.targetNodeId,
                 PROP_ON_DATE_SELECTED,
                 getHandlerProp(this.node as WireNode, PROP_ON_DATE_SELECTED),
-                WireValue.makeDouble(date.getTime() / 1000),
+                WireValue.makeDouble(day),
                 this.onEventJson
               );
             }
@@ -4437,6 +4472,7 @@ struct ArkWireNodeHost {
           }
           .width(this.vectorSize)
           .height(this.vectorSize)
+          .accessibilityText(this.vectorDescription)
           .scale({ x: (this.isRTL && (this.vectorData as WireVector).autoMirrorInRTL) ? -1 : 1, y: 1 })
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
         }

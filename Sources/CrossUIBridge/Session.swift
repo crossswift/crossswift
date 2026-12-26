@@ -32,7 +32,7 @@ public final class BridgeSession {
   public private(set) var didHitReentrantPassLimit: Bool = false
   public private(set) var currentRoot: NativeNode? = nil
 
-  private let rootBuilder: (NativeTreeBuilder) -> NativeNode
+  private var rootBuilder: ((NativeTreeBuilder) -> NativeNode)?
   private var needsReevaluation: Bool = false
   private var nextHandlerToken: UInt64 = 1
   private var activeHandlersBySlot: [HandlerSlotKey: UInt64] = [:]
@@ -76,15 +76,24 @@ public final class BridgeSession {
     handshakeCompleted = true
   }
 
+  /// Ends this mount permanently. Release model captures even if a client
+  /// retains the session after its host has gone away.
+  public func close() {
+    guard !terminated else { return }
+    abortSession(with: .sessionTerminated)
+  }
+
   /// Signals that reactive state changed during evaluation so `render()` runs
   /// another pass, up to `maxReentrantPasses` (8).
   public func markDirty() {
+    guard !terminated else { return }
     needsReevaluation = true
   }
 
   /// Requests an explicit external override for a controlled property (e.g.,
   /// clear button or form reset). Allowed even when `isComposing == true`.
   public func requestForceOverride(nodeId: UInt64, propId: UInt16) {
+    guard !terminated else { return }
     let key = ControlledKey(sessionEpoch: sessionEpoch, nodeId: nodeId, propId: propId)
     var state = controlledStates[key] ?? ControlledPropState()
     state.pendingExplicitForceOverride = true
@@ -103,21 +112,23 @@ public final class BridgeSession {
     controlledStates.removeAll()
   }
 
+  private func stoppedBatch() -> NativeCommitBatch {
+    lastRenderPassCount = 0
+    didHitReentrantPassLimit = false
+    return NativeCommitBatch(
+      schema: schema,
+      sessionEpoch: sessionEpoch,
+      mode: NativeCommitMode.noop.rawValue,
+      root: nil,
+      patches: [],
+      ackEdits: []
+    )
+  }
+
   /// Evaluates the root builder (coalescing up to 8 re-entrant passes) and
   /// produces a `"noop"`, `"delta"`, or `"full"` commit batch.
   public func render(forceFull: Bool = false) -> NativeCommitBatch {
-    if terminated {
-      lastRenderPassCount = 0
-      didHitReentrantPassLimit = false
-      return NativeCommitBatch(
-        schema: schema,
-        sessionEpoch: sessionEpoch,
-        mode: NativeCommitMode.noop.rawValue,
-        root: nil,
-        patches: [],
-        ackEdits: []
-      )
-    }
+    guard !terminated, let rootBuilder else { return stoppedBatch() }
 
     var passes = 0
     var builtRoot: NativeNode!
@@ -131,6 +142,7 @@ public final class BridgeSession {
         nextHandlerToken: nextHandlerToken
       )
       builtRoot = rootBuilder(builder)
+      if terminated { return stoppedBatch() }
       finalBuilder = builder
       // Keep token allocation monotonic across passes within a render.
       nextHandlerToken = builder.allocatedNextHandlerToken
@@ -244,7 +256,7 @@ public final class BridgeSession {
         propId: event.propId
       )
       var state = controlledStates[key] ?? ControlledPropState()
-      if event.localEditSeq >= state.lastLocalEditSeq {
+      if event.localEditSeq > state.lastLocalEditSeq {
         state.lastLocalEditSeq = event.localEditSeq
         state.isComposing = event.isComposing
         state.pendingAckSeq = event.localEditSeq
@@ -272,6 +284,7 @@ public final class BridgeSession {
   private func abortSession(with error: BridgeError) {
     terminated = true
     terminationError = error
+    rootBuilder = nil
     currentRoot = nil
     activeHandlersBySlot.removeAll()
     activeHandlersByToken.removeAll()
@@ -303,7 +316,10 @@ public final class BridgeSession {
         continue
       }
       guard var state = controlledStates[key] else { continue }
-      let renderedValue = node.props.first(where: { $0.propId == key.propId })?.value
+      guard let renderedValue = node.props.first(where: { $0.propId == key.propId })?.value else {
+        prunedKeys.append(key)
+        continue
+      }
 
       if state.pendingExplicitForceOverride {
         state.stateRev &+= 1
@@ -328,7 +344,7 @@ public final class BridgeSession {
         state.pendingAckSeq = nil
         state.pendingIncomingValue = nil
 
-        let valueDiverged = renderedValue != nil && incoming != nil && renderedValue != incoming
+        let valueDiverged = incoming != nil && renderedValue != incoming
         let forceOverride: Bool
         if valueDiverged && !state.isComposing {
           state.stateRev &+= 1
@@ -351,7 +367,6 @@ public final class BridgeSession {
           )
         )
       } else if state.lastLocalEditSeq > 0,
-        renderedValue != nil,
         state.lastCommittedValue != nil,
         renderedValue != state.lastCommittedValue
       {
@@ -455,7 +470,6 @@ public final class BridgeSession {
     new: NativeNode,
     into patches: inout [NativeNodePatch]
   ) {
-    if old == new { return }
     if !shallowEquals(old, new) {
       // Node's own props, modifiers, slot layout, or direct child identity changed:
       // emit a single patch for this node carrying its updated slots/children.

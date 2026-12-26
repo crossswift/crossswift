@@ -311,6 +311,7 @@
       "upstreamSymbol": "DatePicker",
       "props": [
         { "key": "epochSeconds", "wireType": "double", "synthetic": true, "required": true },
+        { "key": "enabled", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "true" },
         { "key": "onDateSelected", "wireType": "handlerDouble", "synthetic": true, "required": true }
       ]
     },

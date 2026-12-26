@@ -65,6 +65,7 @@ import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePicker
+import androidx.compose.material3.SelectableDates
 import androidx.compose.material3.DividerDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -319,12 +320,12 @@ private data class ControlledKey(
     val propId: Int,
 )
 
-private data class ControlledState(
-    var localValue: WireValue,
-    var localEditSeq: Long = 0L,
-    var lastAppliedOverrideRev: Long = 0L,
-    var isComposing: Boolean = false,
-)
+private class ControlledState(localValue: WireValue) {
+    var localValue by mutableStateOf(localValue)
+    var localEditSeq = 0L
+    var lastAppliedOverrideRev by mutableLongStateOf(0L)
+    var isComposing = false
+}
 
 object ComposeWireDecoder {
     fun decodeSchema(json: String): WireSchema {
@@ -491,7 +492,7 @@ class ComposeWireStore {
     var revision: Long by mutableLongStateOf(0L)
         private set
 
-    private val controlledStates = HashMap<ControlledKey, ControlledState>()
+    private val controlledStates = androidx.compose.runtime.mutableStateMapOf<ControlledKey, ControlledState>()
     private var suppressingOnChange: Boolean = false
 
     fun validateHandshake(swiftSchemaJson: String): Boolean {
@@ -541,6 +542,7 @@ class ComposeWireStore {
                 return true
             }
             "full" -> {
+                if (batch.sessionEpoch < sessionEpoch) return false
                 val nextRoot = batch.root ?: run {
                     abort("Full commit batch missing root node")
                     return false
@@ -561,7 +563,7 @@ class ComposeWireStore {
                 for (patch in batch.patches) {
                     patchMap[patch.nodeId] = patch
                 }
-                val updated = applyPatches(current, patchMap)
+                val updated = if (patchMap.isEmpty()) current else applyPatches(current, patchMap)
                 root = updated
                 applyControlledAcks(updated, batch.ackEdits)
                 revision += 1L
@@ -591,6 +593,9 @@ class ComposeWireStore {
         }
         return node.doubleProp(propId) ?: defaultValue
     }
+
+    fun overrideRevision(node: WireNode, propId: Int): Long =
+        controlledStates[ControlledKey(sessionEpoch, node.nodeId, propId)]?.lastAppliedOverrideRev ?: 0L
 
     fun effectiveString(node: WireNode, propId: Int, defaultValue: String = ""): String {
         val key = ControlledKey(sessionEpoch, node.nodeId, propId)
@@ -769,11 +774,15 @@ class ComposeWireStore {
                     iterator.remove()
                     continue
                 }
-                val incoming = node.props.firstOrNull { it.propId == key.propId }?.value ?: continue
+                val incoming = node.props.firstOrNull { it.propId == key.propId }?.value
+                if (incoming == null) {
+                    iterator.remove()
+                    continue
+                }
                 val ack = ackMap[key]
                 if (ack != null) {
                     if (ack.forceOverride) {
-                        if (ack.stateRev > state.lastAppliedOverrideRev) {
+                        if (ack.ackEditSeq >= state.localEditSeq && ack.stateRev > state.lastAppliedOverrideRev) {
                             state.lastAppliedOverrideRev = ack.stateRev
                             state.isComposing = false
                             state.localValue = incoming
@@ -802,14 +811,26 @@ class ComposeWireStore {
                 children = patch.children,
             )
         }
-        val updatedSlots = node.slots.map { slot ->
-            WireSlot(
-                slotId = slot.slotId,
-                children = slot.children.map { applyPatches(it, patchMap) },
-            )
+        val slots = mapChanged(node.slots) { slot ->
+            val children = mapChanged(slot.children) { applyPatches(it, patchMap) }
+            if (children === slot.children) slot else slot.copy(children = children)
         }
-        val updatedChildren = node.children.map { applyPatches(it, patchMap) }
-        return node.copy(slots = updatedSlots, children = updatedChildren)
+        val children = mapChanged(node.children) { applyPatches(it, patchMap) }
+        if (slots === node.slots && children === node.children) return node
+        return node.copy(slots = slots, children = children)
+    }
+
+    // Keep stable branches by identity. Allocate only along paths to patches.
+    private inline fun <T : Any> mapChanged(items: List<T>, transform: (T) -> T): List<T> {
+        var result: MutableList<T>? = null
+        for (index in items.indices) {
+            val next = transform(items[index])
+            if (next !== items[index]) {
+                val copy = result ?: items.toMutableList().also { result = it }
+                copy[index] = next
+            }
+        }
+        return result ?: items
     }
 
     private fun findNode(node: WireNode, nodeId: Long): WireNode? {
@@ -970,12 +991,14 @@ fun ComposeRoot(
     }
     val root = store.root
     if (root != null && currentRevision >= 0L) {
-        RenderComposeNode(
-            node = root,
-            store = store,
-            onEventJson = onEventJson,
-            onThemeModeChange = onThemeModeChange,
-        )
+        key(store.sessionEpoch) {
+            RenderComposeNode(
+                node = root,
+                store = store,
+                onEventJson = onEventJson,
+                onThemeModeChange = onThemeModeChange,
+            )
+        }
     }
 }
 
@@ -1478,10 +1501,16 @@ private fun RenderComposeNode(
             val submitToken = node.handlerProp(ComposePropID.ON_SUBMIT) ?: 0L
             val changeToken = node.handlerProp(ComposePropID.ON_VALUE_CHANGE) ?: 0L
 
+            // An explicit reset can terminate composition without changing text.
+            val overrideRev = store.overrideRevision(node, ComposePropID.VALUE)
+            var appliedRev by remember(node.nodeId) { mutableLongStateOf(overrideRev) }
             var textFieldValue by remember(node.nodeId) {
                 mutableStateOf(TextFieldValue(text = effectiveText, selection = TextRange(effectiveText.length)))
             }
-            if (textFieldValue.text != effectiveText && textFieldValue.composition == null) {
+            if (appliedRev != overrideRev ||
+                (textFieldValue.text != effectiveText && textFieldValue.composition == null)
+            ) {
+                appliedRev = overrideRev
                 val clampedStart = textFieldValue.selection.start.coerceIn(0, effectiveText.length)
                 val clampedEnd = textFieldValue.selection.end.coerceIn(0, effectiveText.length)
                 textFieldValue = TextFieldValue(
@@ -1649,14 +1678,27 @@ private fun RenderComposeNode(
 
         ComposeKindID.DATE_PICKER -> {
             val epochSeconds = node.doubleProp(ComposePropID.EPOCH_SECONDS) ?: 0.0
-            val initialMillis = if (epochSeconds > 0.0) (epochSeconds * 1000.0).toLong() else null
+            val initialMillis = Math.floorDiv(epochSeconds.toLong(), 86400L) * 86400000L
+            val enabled = node.boolProp(ComposePropID.ENABLED, true)
             val selectToken = node.handlerProp(ComposePropID.ON_DATE_SELECTED) ?: 0L
-            val pickerState = rememberDatePickerState(initialSelectedDateMillis = initialMillis)
-            var lastReportedMillis by remember(node.nodeId) { mutableStateOf(initialMillis) }
+            val pickerState = key(node.nodeId, enabled) {
+                rememberDatePickerState(
+                    initialSelectedDateMillis = initialMillis,
+                    selectableDates = object : SelectableDates {
+                        override fun isSelectableDate(utcTimeMillis: Long) = enabled
+                        override fun isSelectableYear(year: Int) = enabled
+                    },
+                )
+            }
+            LaunchedEffect(initialMillis, pickerState) {
+                if (pickerState.selectedDateMillis != initialMillis) {
+                    pickerState.selectedDateMillis = initialMillis
+                    pickerState.displayedMonthMillis = initialMillis
+                }
+            }
             LaunchedEffect(pickerState.selectedDateMillis) {
                 val selected = pickerState.selectedDateMillis
-                if (selected != null && selected != lastReportedMillis) {
-                    lastReportedMillis = selected
+                if (enabled && selected != null && selected != initialMillis) {
                     store.dispatchAction(
                         nodeId = node.nodeId,
                         propId = ComposePropID.ON_DATE_SELECTED,

@@ -166,5 +166,6 @@ public func swiftComposeNativeDestroy(
   _ = env
   _ = clazz
   guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return }
+  ref.takeUnretainedValue().session.close()
   ref.release()
 }

@@ -61,6 +61,9 @@ public final class NativeHeadlessHost {
         throw BridgeError.invalidWirePayload("Full batch missing root node")
       }
       let nextEpoch = batch.sessionEpoch
+      guard nextEpoch >= sessionEpoch else {
+        throw BridgeError.invalidSessionEpoch(expected: sessionEpoch, actual: nextEpoch)
+      }
       if nextEpoch != sessionEpoch {
         controlStates.removeAll()
       }
@@ -79,7 +82,7 @@ public final class NativeHeadlessHost {
         )
       }
       let patchMap = Dictionary(uniqueKeysWithValues: batch.patches.map { ($0.nodeId, $0) })
-      let updatedRoot = Self.applyPatches(node: currentRoot, patchMap: patchMap)
+      let updatedRoot = patchMap.isEmpty ? currentRoot : Self.applyPatches(node: currentRoot, patchMap: patchMap)
       root = updatedRoot
       applyControlledWriteBacks(root: updatedRoot, ackEdits: batch.ackEdits)
 
@@ -147,13 +150,14 @@ public final class NativeHeadlessHost {
       guard let node = Self.findNode(id: key.nodeId, in: root),
         let incomingProp = node.props.first(where: { $0.propId == key.propId })
       else {
+        controlStates.removeValue(forKey: key)
         continue
       }
 
       if let ack = ackMap[key] {
         if ack.forceOverride {
           // Idempotent strong override: apply ONLY when stateRev strictly advances.
-          if ack.stateRev > state.lastAppliedOverrideRev {
+          if ack.ackEditSeq >= state.localEditSeq && ack.stateRev > state.lastAppliedOverrideRev {
             state.lastAppliedOverrideRev = ack.stateRev
             state.isComposing = false
             writeProgrammatically(&state, value: incomingProp.value)

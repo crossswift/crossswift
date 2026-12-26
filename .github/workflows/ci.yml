@@ -93,7 +93,7 @@ jobs:
         run: node --test Tools/UICodegen/tests/*.test.mjs
 
       - name: Test UI bridge and native frameworks
-        run: swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests'
+        run: swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|NativeGalleryTests'
 
       - name: Test CrossXcodeBuildTests
         run: swift test --filter CrossXcodeBuildTests

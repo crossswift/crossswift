@@ -340,6 +340,7 @@
       "upstreamAttribute": "DatePickerAttribute",
       "props": [
         { "key": "epochSeconds", "wireType": "double", "upstreamTarget": "option:DatePickerOptions.selected", "required": true },
+        { "key": "enabled", "wireType": "bool", "upstreamTarget": "method:enabled", "required": false, "defaultSwift": "true" },
         { "key": "onDateSelected", "wireType": "handlerDouble", "upstreamTarget": "method:onDateChange", "required": true }
       ]
     },

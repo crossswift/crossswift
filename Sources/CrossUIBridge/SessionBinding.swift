@@ -13,6 +13,8 @@ public extension SessionBinding {
     try core.validateHandshake(hostSchema: hostSchema)
   }
 
+  func close() { core.close() }
+
   func markDirty() {
     core.markDirty()
   }

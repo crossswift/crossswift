@@ -22,6 +22,10 @@ func makeComposeSession() -> ComposeSession {
 - [Android](../Sources/SwiftCompose/Android) 提供独立宿主、JNI 桥接和 Kotlin 分发器。宿主由 CrossXcodeBuild 构建时单独编译。
 - [SwiftComposeBuilder](../Sources/CrossXcodeBuild/Android/SwiftComposeBuilder.swift) 按应用依赖生成 Gradle 工程和平台入口，调用上面的工厂。构建器不得识别应用的模型或示例名称。
 
+## 日期与输入
+
+`DatePicker(epochSeconds:enabled:)` 使用 UTC 日历日表示日期。默认可编辑，禁用后不提交日期事件。跨时区转换使用年月日字段。编辑事件使用严格递增的序号，受控值和生命周期遵循 [共享协议](ui-bridge.md)。
+
 ## 验证
 
-运行 `swift test --filter SwiftComposeTests`，再按 [Gallery 说明](../Examples/SwiftComposeGallery/README.md) 构建 Android 应用。在设备上检查目录、详情、返回、输入、弹层、主题和重复挂载。协议和生成检查见 [UI Bridge](ui-bridge.md)。
+运行 `swift test --filter 'SwiftComposeTests|NativeGalleryTests'`，再按 [Gallery 说明](../Examples/SwiftComposeGallery/README.md) 构建 Android 应用。在设备上检查目录、详情、返回、输入、弹层、主题和重复挂载。协议和生成检查见 [UI Bridge](ui-bridge.md)。

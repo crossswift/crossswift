@@ -995,7 +995,7 @@ public enum CatalogPages {
         }
         .widthPercent(100)
 
-        DatePicker(epochSeconds: state.stageDateEpoch) { epoch in
+        DatePicker(epochSeconds: state.stageDateEpoch, enabled: enabled) { epoch in
           state.stageDateEpoch = epoch
           state.stageLastEvent = "Date: \(SwiftArkUIGalleryState.formatISODate(epochSeconds: epoch))"
         }

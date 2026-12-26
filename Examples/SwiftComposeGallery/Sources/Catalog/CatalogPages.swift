@@ -618,6 +618,7 @@ extension SwiftComposeGalleryRoot {
         if state.stageDatePickerExpanded {
           DatePicker(
             epochSeconds: state.stageDateEpochSeconds,
+            enabled: enabled,
             modifier: .empty.fillMaxWidth()
           ) { newEpoch in
             state.stageDateEpochSeconds = newEpoch
