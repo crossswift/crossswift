@@ -401,6 +401,9 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
     let activeBg: Color = configuration.role == .destructive
       ? Color(red: 0.86, green: 0.22, blue: 0.20)
       : tint
+    let fillOpacity = env.buttonToggleSelection == false
+      ? (isPressed ? 0.28 : 0.16)
+      : (isPressed ? 0.80 : 1.0)
     return configuration.label
       .font(metrics?.font ?? labelFont)
       .foregroundStyle(
@@ -414,7 +417,7 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
       .background(
         env.inactiveDesktopControls || (metrics != nil && !isEnabled)
           ? DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
-          : isEnabled ? activeBg.opacity(env.buttonToggleSelection == false ? 0.16 : (isPressed ? 0.80 : 1.0))
+          : isEnabled ? activeBg.opacity(fillOpacity)
           : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
         in: RoundedRectangle(cornerRadius: metrics?.radius ?? cornerRadius, style: .continuous)
       )

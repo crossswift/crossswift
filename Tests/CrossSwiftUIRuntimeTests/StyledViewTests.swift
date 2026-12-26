@@ -163,6 +163,26 @@ final class StyledViewTests: XCTestCase {
       nodes(renderer.tree!).contains { $0.kind == .shape && $0.props.background == .red })
   }
 
+  func testProminentTogglePressUsesSelectionTintAndRestoresOnCancel() throws {
+    for selected in [false, true] {
+      let renderer = render(
+        Button("Active") { XCTFail("A press alone must not toggle the button") }
+          .buttonStyle(.borderedProminent)
+          .environment(\.buttonToggleSelection, selected)
+          .tint(.red))
+      let button = try XCTUnwrap(nodes(renderer.tree!).first { $0.kind == .styledButton })
+      func fill() throws -> Color {
+        try XCTUnwrap(nodes(renderer.tree!).first { $0.kind == .shape }?.props.background)
+      }
+      let idle = try fill()
+      XCTAssertEqual(idle, Color.red.opacity(selected ? 1 : 0.16))
+      renderer.interact(button.id, .pressed(true))
+      XCTAssertEqual(try fill(), Color.red.opacity(selected ? 0.80 : 0.28))
+      renderer.interact(button.id, .pressed(false))
+      XCTAssertEqual(try fill(), idle)
+    }
+  }
+
   func testFrameDoesNotCollapseModifierOrderOrGrowForOverlay() {
     let renderer = render(
       VStack {

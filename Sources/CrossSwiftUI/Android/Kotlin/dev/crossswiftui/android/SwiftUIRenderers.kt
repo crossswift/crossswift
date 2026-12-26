@@ -685,11 +685,18 @@ internal fun RenderButton(
         else -> (if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight) to accent
     }
     val effectiveBg = when {
+        enabled && pressed && isFilled -> bgColor.copy(alpha = bgColor.alpha * 0.80f)
+        enabled && pressed && isTinted -> accent.copy(alpha = 0.28f)
+        enabled && pressed && !isBorderless -> bgColor.copy(alpha = if (dark) 0.36f else 0.24f)
         enabled || isBorderless -> bgColor
         dark -> SwiftUIPalette.FillTertiaryDark
         else -> SwiftUIPalette.FillTertiaryLight
     }
-    val effectiveFg = if (enabled) fgColor else if (dark) Color(0x66EBEBF5) else Color(0x553C3C43)
+    val effectiveFg = when {
+        !enabled -> if (dark) Color(0x66EBEBF5) else Color(0x553C3C43)
+        pressed && isBorderless -> fgColor.copy(alpha = fgColor.alpha * 0.65f)
+        else -> fgColor
+    }
 
     Box(
         modifier = modifier

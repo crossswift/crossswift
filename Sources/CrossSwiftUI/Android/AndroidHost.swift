@@ -364,7 +364,7 @@ private struct RenderNode: Equatable, Encodable {
     }
 
     kind = resolvedKind
-    button = resolvedKind == "button"
+    button = resolvedKind == "button" || (resolvedKind == "hitArea" && element.kind == .styledButton)
     text = textOverride ?? (props.renderedText ?? props.text)
     if let placeholderOverride {
       placeholder = placeholderOverride
@@ -2143,6 +2143,16 @@ public func androidTap(
   guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
   return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.performTap(NodeID(rawValue: Int(id)))
+  }
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativePress")
+public func androidPress(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ pressed: jboolean
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
+    $0.interact(NodeID(rawValue: Int(id)), .pressed(pressed != 0))
   }
 }
 

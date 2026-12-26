@@ -50,7 +50,9 @@ import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LocalRippleConfiguration
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -157,11 +159,11 @@ private val LocalParentOpacity = staticCompositionLocalOf { 1f }
 
 // Composed hit areas and list rows use a uniform highlight. Controls with
 // custom press animations opt out of indications at their clickable modifier.
-private data object SwiftUIPressIndication : IndicationNodeFactory {
+private data class SwiftUIPressIndication(val highlight: Boolean) : IndicationNodeFactory {
     override fun create(interactionSource: InteractionSource): DelegatableNode =
-        PressNode(interactionSource)
+        PressNode(interactionSource, highlight)
 
-    private class PressNode(val source: InteractionSource) : Modifier.Node(), DrawModifierNode {
+    private class PressNode(val source: InteractionSource, val highlight: Boolean) : Modifier.Node(), DrawModifierNode {
         private var pressed = false
         private var focused = false
 
@@ -190,8 +192,8 @@ private data object SwiftUIPressIndication : IndicationNodeFactory {
 
         override fun ContentDrawScope.draw() {
             drawContent()
-            val radius = CornerRadius(if (size.height <= 44.dp.toPx()) size.minDimension / 2 else 10.dp.toPx())
-            if (pressed) drawRoundRect(Color(0x28787880), cornerRadius = radius)
+            val radius = CornerRadius(if (size.height <= 44.dp.roundToPx()) size.minDimension / 2 else 10.dp.toPx())
+            if (highlight && pressed) drawRoundRect(Color(0x28787880), cornerRadius = radius)
             if (focused) drawRoundRect(Color(0xFF007AFF), cornerRadius = radius, style = Stroke(2.dp.toPx()))
         }
     }
@@ -650,7 +652,7 @@ class SwiftUIComposeHost(
         Box(modifier = modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }) {
             CompositionLocalProvider(
                 LocalCrossSwiftDark provides effectiveDark,
-                LocalIndication provides SwiftUIPressIndication,
+                LocalIndication provides SwiftUIPressIndication(highlight = true),
                 LocalRippleConfiguration provides null,
             ) {
                 RenderNodeList(
@@ -1417,7 +1419,26 @@ class SwiftUIComposeHost(
                 // Disabled controls must not keep a clickable node in the
                 // Compose tree: hidden `.allowsHitTesting(false)` overlays were
                 // still intercepting taps meant for the page beneath them.
-                val modifier = if (control.enabled) {
+                val modifier = if (control.enabled && control.button) {
+                    // Swift ButtonStyle owns the fill, shape and opacity of its pressed face.
+                    // Keep only the keyboard focus ring on the transparent hit target.
+                    val source = remember(control.id) { MutableInteractionSource() }
+                    val pressed by source.collectIsPressedAsState()
+                    if (pressed) {
+                        DisposableEffect(control.id) {
+                            if (handle != 0L) update(nativePress(handle, control.id, true))
+                            onDispose {
+                                if (handle != 0L) update(nativePress(handle, control.id, false))
+                            }
+                        }
+                    }
+                    baseModifier.fillMaxSize().clickable(
+                        interactionSource = source,
+                        indication = SwiftUIPressIndication(highlight = false),
+                    ) {
+                        if (handle != 0L) update(nativeTap(handle, control.id))
+                    }
+                } else if (control.enabled) {
                     baseModifier.fillMaxSize().clickable {
                         if (handle != 0L) update(nativeTap(handle, control.id))
                     }
@@ -2562,6 +2583,7 @@ class SwiftUIComposeHost(
     private external fun nativeResize(
         handle: Long, width: Double, height: Double, invalidateMeasurements: Boolean,
     ): String?
+    private external fun nativePress(handle: Long, id: Long, pressed: Boolean): String?
     private external fun nativeTap(handle: Long, id: Long): String?
     private external fun nativeTextInput(handle: Long, id: Long, text: String): String?
     private external fun nativeBoolInput(handle: Long, id: Long, value: Boolean): String?
