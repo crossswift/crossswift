@@ -10,7 +10,7 @@ extern "C" {
 
 // Weak hidden symbols for Swift's musl static runtime archives when linked
 // into an OpenHarmony NDK shared library.
-static char g_swift_arkui_process_name[] = "swiftarkui.mvp";
+static char g_swift_arkui_process_name[] = "swiftarkui";
 __attribute__((weak, visibility("hidden"))) char* program_invocation_short_name =
     g_swift_arkui_process_name;
 
@@ -220,18 +220,18 @@ napi_value InitModule(napi_env env, napi_value exports) {
   return exports;
 }
 
-napi_module g_swiftArkUIMVPModule = {
+napi_module g_swiftArkUIModule = {
     1,
     0,
     nullptr,
     InitModule,
-    "swiftarkuimvp",
+    "swiftarkui",
     nullptr,
     {0},
 };
 
 }  // namespace
 
-extern "C" __attribute__((constructor)) void RegisterSwiftArkUIMVPModule(void) {
-  napi_module_register(&g_swiftArkUIMVPModule);
+extern "C" __attribute__((constructor)) void RegisterSwiftArkUIModule(void) {
+  napi_module_register(&g_swiftArkUIModule);
 }

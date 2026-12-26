@@ -64,6 +64,80 @@ jobs:
           path: crossswift/.build/performance.json
           if-no-files-found: warn
 
+  native-toolkits:
+    name: native toolkits (codegen, Swift DSLs, Compose Kotlin)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-native-toolkits-${{ runner.os }}-${{ hashFiles('Examples/Galleries/SwiftCompose/AndroidApp/app/build.gradle.kts', 'Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: |
+            gradle-native-toolkits-${{ runner.os }}-
+
+      - name: Install Swift 6.4.2
+        run: |
+          swift_tarball="swift-6.4.2-RELEASE-ubuntu24.04.tar.gz"
+          curl --fail --location --retry 3 --output "/tmp/${swift_tarball}" \
+            "https://download.swift.org/swift-6.4.2-release/ubuntu2404/swift-6.4.2-RELEASE/${swift_tarball}"
+          sudo mkdir -p /opt/swift
+          sudo tar -xzf "/tmp/${swift_tarball}" -C /opt/swift --strip-components=1
+          rm -f "/tmp/${swift_tarball}"
+          echo "/opt/swift/usr/bin" >> "$GITHUB_PATH"
+          /opt/swift/usr/bin/swift --version
+
+      - name: Check ToolkitCodegen drift
+        run: node Tools/ToolkitCodegen/generate.mjs --check
+
+      - name: Test ToolkitCodegen
+        run: node --test Tools/ToolkitCodegen/codegen.test.mjs
+
+      - name: Test NativeToolkitsTests
+        run: swift test --filter NativeToolkitsTests
+
+      - name: Test CrossXcodeBuildTests
+        run: swift test --filter CrossXcodeBuildTests
+
+      - name: Compile SwiftCompose Android Kotlin (zero warnings)
+        run: |
+          sdk_dir="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          if [[ -z "$sdk_dir" || ! -d "$sdk_dir" ]]; then
+            echo "Android SDK not available on runner; skipping Kotlin compile check."
+            exit 0
+          fi
+          diff -u \
+            Sources/SwiftComposeAndroid/Kotlin/dev/crossswiftui/compose/GeneratedComposeDispatcher.kt \
+            Examples/Galleries/SwiftCompose/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/GeneratedComposeDispatcher.kt
+          diff -u \
+            Sources/SwiftComposeAndroid/Kotlin/dev/crossswiftui/compose/SwiftComposeBridge.kt \
+            Examples/Galleries/SwiftCompose/AndroidApp/app/src/main/kotlin/dev/crossswiftui/compose/SwiftComposeBridge.kt
+          stage_dir="$(mktemp -d)"
+          trap 'rm -rf "$stage_dir"' EXIT
+          cp -R Examples/Galleries/SwiftCompose/AndroidApp/. "$stage_dir/"
+          mkdir -p "$stage_dir/gradle/wrapper"
+          cp Sources/CrossSwiftUI/Android/GradleWrapper/gradlew "$stage_dir/"
+          cp Sources/CrossSwiftUI/Android/GradleWrapper/gradlew.bat "$stage_dir/"
+          cp Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.jar \
+            Sources/CrossSwiftUI/Android/GradleWrapper/gradle/wrapper/gradle-wrapper.properties \
+            "$stage_dir/gradle/wrapper/"
+          chmod +x "$stage_dir/gradlew"
+          printf 'sdk.dir=%s\n' "$sdk_dir" > "$stage_dir/local.properties"
+          (cd "$stage_dir" && ./gradlew :app:compileDebugKotlin --no-daemon)
+
   web:
     name: build browser bundle (WebAssembly)
     runs-on: ubuntu-latest

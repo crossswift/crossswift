@@ -1,9 +1,9 @@
 cmake_minimum_required(VERSION 3.16)
-project(swiftarkuimvp LANGUAGES C CXX)
+project(swiftarkui LANGUAGES C CXX)
 
 set(SWIFT_INPUTS "${CMAKE_CURRENT_SOURCE_DIR}/../../../../runtime")
 
-add_library(swiftarkuimvp SHARED
+add_library(swiftarkui SHARED
   SwiftArkUINapiShim.cpp
   "${SWIFT_INPUTS}/CrossNativeToolkitCore.o"
   "${SWIFT_INPUTS}/SwiftArkUI.o"
@@ -12,14 +12,14 @@ add_library(swiftarkuimvp SHARED
   "${SWIFT_INPUTS}/swiftrt.o"
 )
 
-target_compile_features(swiftarkuimvp PRIVATE cxx_std_17)
-target_link_options(swiftarkuimvp PRIVATE
+target_compile_features(swiftarkui PRIVATE cxx_std_17)
+target_link_options(swiftarkui PRIVATE
   -Wl,--no-undefined
   -Wl,--exclude-libs,ALL
   -Wl,--gc-sections
 )
 
-target_link_libraries(swiftarkuimvp PRIVATE
+target_link_libraries(swiftarkui PRIVATE
   -Wl,--start-group
   "${SWIFT_INPUTS}/libswiftCore.a"
   "${SWIFT_INPUTS}/libswift_Concurrency.a"

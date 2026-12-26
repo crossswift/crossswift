@@ -1,7 +1,7 @@
 import { common } from '@kit.AbilityKit';
 import { window } from '@kit.ArkUI';
 import { hilog } from '@kit.PerformanceAnalysisKit';
-import nativeArkUI from 'libswiftarkuimvp.so';
+import nativeArkUI from 'libswiftarkui.so';
 import {
   ArkUIToolkitRoot,
   ArkUIWireStore,

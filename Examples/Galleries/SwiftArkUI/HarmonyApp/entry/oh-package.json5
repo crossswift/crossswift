@@ -2,6 +2,6 @@
   "name": "entry",
   "version": "1.0.0",
   "dependencies": {
-    "libswiftarkuimvp.so": "file:./src/main/cpp/types/libswiftarkuimvp"
+    "libswiftarkui.so": "file:./src/main/cpp/types/libswiftarkui"
   }
 }
