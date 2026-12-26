@@ -1,6 +1,7 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "crossswift-website",
+  "routes": [{ "pattern": "crossswift.dev", "custom_domain": true }],
   "main": "@tanstack/react-start/server-entry",
   "compatibility_date": "2026-07-10",
   "compatibility_flags": ["nodejs_compat"],

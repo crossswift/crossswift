@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#F44D29">
+  <title>CrossSwift — Brand Identity</title>
+  <style>
+    :root {
+      color-scheme: light;
+      --ink: #201e1c;
+      --text: #625e59;
+      --quiet: #79736e;
+      --paper: #faf9f6;
+      --card: #fffefa;
+      --line: #e5e1db;
+      --accent: #e44621;
+      --grid: #a08c77;
+      --fire: #F44D29;
+      --mono: "SFMono-Regular", "Menlo", monospace;
+    }
+
+    :root.dark {
+      color-scheme: dark;
+      --ink: #faf8f2;
+      --text: #c9c3bd;
+      --quiet: #a9a09a;
+      --paper: #171615;
+      --card: #211f1d;
+      --line: #383632;
+      --accent: #ff8250;
+      --grid: #bea48f;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background: var(--paper);
+      font: 1rem/1.6 system-ui, -apple-system, "PingFang SC", sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    h1, h2, p, figure { margin: 0; }
+    a { color: inherit; text-decoration: none; }
+    .hidden { position: fixed; opacity: 0; pointer-events: none; }
+    button { cursor: pointer; color: inherit; border: 0; padding: 0; font: inherit; background: none; }
+    svg { display: block; }
+    :focus-visible {
+      outline: 3px solid #4284dc;
+      outline-offset: 4px;
+    }
+    .shell { width: min(1180px, 88%); margin-inline: auto; }
+    header, nav, .brand, .actions, .action, .sample, footer, .section-title {
+      display: flex;
+      align-items: center;
+    }
+    header, footer, .section-title { justify-content: space-between; }
+    header { min-height: 86px; border-bottom: 1px solid var(--line); }
+    .brand {
+      gap: .31em;
+      font: 800 1.59rem/1 system-ui, sans-serif;
+      letter-spacing: -.063em;
+    }
+    .brand svg { width: 1.38em; height: 1.38em; }
+    .brand span { padding-bottom: .08em; }
+    nav { gap: 36px; font-size: .88rem; font-weight: 520; color: var(--text); }
+    nav a:hover, #theme:hover { color: var(--accent); }
+    #theme {
+      display: grid;
+      place-items: center;
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      color: var(--ink);
+      border: 1px solid var(--line);
+    }
+    .dark .moon, :root:not(.dark) .sun { display: none; }
+
+    .hero {
+      display: grid;
+      grid-template-columns: 44% 56%;
+      align-items: center;
+      padding: clamp(28px, 3vw, 52px) 0;
+    }
+    .eyebrow, .meta, .index {
+      font: 500 .73rem/1.5 var(--mono);
+      letter-spacing: .115em;
+      text-transform: uppercase;
+    }
+    .eyebrow { display: flex; align-items: center; gap: 13px; color: var(--accent); }
+    .eyebrow::before { content: ""; width: 34px; height: 2px; background: var(--fire); }
+    h1 {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: .23em;
+      margin: 26px 0 22px;
+      font-size: clamp(3.6rem, 1rem + 5vw, 5.4rem);
+      line-height: 1.12;
+      letter-spacing: -.06em;
+      font-weight: 730;
+    }
+    h1 i {
+      font: italic .93em/1 Georgia, "Times New Roman", serif;
+      letter-spacing: -.047em;
+      color: var(--accent);
+      padding-right: .12em;
+    }
+    .description {
+      max-width: min(25em, 94%);
+      color: var(--text);
+      font-size: clamp(1rem, .8rem + .38vw, 1.125rem);
+      line-height: 1.9;
+      text-wrap: balance;
+    }
+    .actions { gap: 12px; margin-top: 36px; flex-wrap: wrap; }
+    .action {
+      justify-content: center;
+      gap: 10px;
+      padding: 0 22px;
+      height: 48px;
+      border-radius: 11px;
+      font-size: .92rem;
+      font-weight: 590;
+      border: 1px solid var(--line);
+      background: var(--card);
+    }
+    .action.primary { color: var(--paper); background: var(--ink); border-color: var(--ink); }
+    .action:hover { transform: translateY(-2px); box-shadow: 0 5px 14px #33110010; }
+    .action svg, #theme svg, .guides svg {
+      width: 19px;
+      height: 19px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.7;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .drawing {
+      position: relative;
+      isolation: isolate;
+      display: grid;
+      place-items: center;
+      aspect-ratio: 1.31;
+    }
+    .art { width: 100%; grid-area: 1/1; }
+    .grid { color: var(--grid); }
+    .graph { opacity: .33; }
+    .lines { stroke: currentColor; fill: none; stroke-width: .26; opacity: .56; }
+    .points { fill: var(--paper); stroke: var(--accent); stroke-width: .45; }
+    .guides {
+      position: absolute;
+      bottom: 0;
+      right: 0;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 10px 4px 10px 10px;
+      color: var(--text);
+      font-size: .78rem;
+    }
+    .guides svg { width: 16px; height: 16px; }
+    .guides[aria-pressed="true"] svg { color: var(--accent); }
+    .drawing.plain .grid { display: none; }
+
+    .surfaces, .palette {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 18px;
+    }
+    .section { margin-top: 18px; border-top: 1px solid var(--line); padding-top: 34px; }
+    .section-title { margin-bottom: 26px; gap: 16px; }
+    h2 { font-size: clamp(1.5rem, 1rem + 1.1vw, 2rem); letter-spacing: -.035em; }
+    .meta, .index { color: var(--quiet); }
+    .surface {
+      position: relative;
+      border-radius: 18px;
+      display: grid;
+      place-items: center;
+      aspect-ratio: 1.28;
+    }
+    .surface .brand { font-size: clamp(1.6rem, 2.9vw, 2.75rem); }
+    .surface > svg { width: 38%; }
+    .surface figcaption { position: absolute; left: 22px; bottom: 16px; font-size: .8rem; }
+    .light { color: #201e1c; background: white; border: 1px solid #ebe8e3; }
+    .black { color: #fff; background: #201e1c; }
+    .app { background: #f4e8de; color: #56483e; }
+    .app-icon {
+      width: 48%;
+      aspect-ratio: 1;
+      display: grid;
+      place-items: center;
+      background: var(--fire);
+      border-radius: 23%;
+      box-shadow: 0 10px 18px -12px #bb37054a;
+    }
+    .app-icon svg { width: 77%; }
+    .app button {
+      position: absolute;
+      right: 12px;
+      bottom: 8px;
+      padding: 10px;
+      border-radius: 50%;
+    }
+    .app button:hover { background: #ffffff94; }
+    .app button svg { display: block; width: 18px; height: 18px; }
+    .sample {
+      margin-top: 18px;
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 18px;
+      gap: 28px;
+      justify-content: space-evenly;
+      padding: 36px 22px;
+      flex-wrap: wrap;
+    }
+    .sample figure { display: grid; justify-items: center; gap: 24px; }
+    .size { height: 128px; display: grid; place-items: center; }
+    .swatch { border-radius: 16px; text-align: left; }
+    .swatch::before {
+      content: "";
+      display: block;
+      background: var(--color);
+      height: 115px;
+      border-radius: 16px;
+      margin-bottom: 14px;
+      box-shadow: inset 0 0 0 1px #83817c30;
+    }
+    .swatch:hover::before { box-shadow: 0 5px 16px #431a0b20; }
+    .swatch span { display: flex; align-items: center; gap: 8px; font: .95rem var(--mono); }
+    .swatch svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 1.6; }
+    footer {
+      margin-top: 84px;
+      padding: 28px 0 36px;
+      border-top: 1px solid var(--line);
+      flex-wrap: wrap;
+      gap: 16px;
+    }
+    #status {
+      position: fixed;
+      bottom: 28px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 10px 18px;
+      background: var(--ink);
+      color: var(--paper);
+      border-radius: 12px;
+      font-size: .9rem;
+      width: max-content;
+      max-width: 90%;
+    }
+    #status:empty { display: none; }
+
+    @media (max-width: 980px) {
+      .shell { width: 91%; }
+      .hero { grid-template-columns: 48% 52%; padding-block: 50px; }
+      .surfaces, .palette { gap: 12px; }
+      .sample { gap: 16px; }
+    }
+    @media (max-width: 760px) {
+      .shell { width: min(91%, 560px); }
+      header { min-height: 68px; }
+      nav { gap: 18px; font-size: .8rem; }
+      .brand { font-size: 1.3rem; }
+      .hero { grid-template-columns: 1fr; padding: 16px 0 28px; }
+      .drawing { grid-row: 1; width: min(100%, 435px); margin: auto; }
+      .copy { text-align: center; margin-top: 8px; }
+      .eyebrow { display: none; }
+      h1 { justify-content: center; margin: 10px 0 14px; font-size: 3rem; }
+      .description { margin-inline: auto; font-size: .94rem; line-height: 1.75; }
+      .actions { justify-content: center; margin-top: 22px; }
+      .action { padding-inline: 16px; height: 44px; }
+      .section, footer { margin-top: 50px; }
+      .section { padding-top: 24px; }
+      .surfaces { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .surface:first-child { grid-column: 1/-1; aspect-ratio: 2.1; }
+      .surface { aspect-ratio: 1; }
+      .surface .brand { font-size: 2.15rem; }
+      .surface figcaption { left: 14px; bottom: 10px; font-size: .72rem; }
+      .sample { display: grid; grid-template-columns: repeat(3, 1fr); gap: 24px 4px; padding: 24px 8px; }
+      .sample figure:first-child { grid-column: 1/-1; }
+      .sample figure { gap: 8px; }
+      .sample figure:nth-child(n+2) .size { height: 72px; }
+      .sample figure:nth-child(n+5) .size { height: 32px; }
+      .swatch::before { height: 75px; }
+      .swatch span { font-size: .8rem; gap: 4px; }
+      .meta, .index { font-size: .63rem; }
+    }
+    @media (max-width: 500px) {
+      nav a:first-child { display: none; }
+      .surfaces, .palette { gap: 8px; }
+    }
+    @media (max-width: 389px) {
+      nav a { display: none; }
+      .swatch svg { display: none; }
+      .action { padding: 0 12px; }
+      .sample { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .sample figure:nth-child(4) .size { height: 40px; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      .action:hover { transform: none; }
+    }
+  </style>
+</head>
+<body>
+  <!-- All previews and exports share these paths, in a 128 × 128 coordinate system. -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <!-- The second blade is a half-turn of the first around (64,64). -->
+      <g id="mark">
+        <path d="M6 85 L38 33 Q48 16 68 16 H122 L100 44 H70 Z"/>
+        <path d="M122 43 L90 95 Q80 112 60 112 H6 L28 84 H58 Z"/>
+      </g>
+      <pattern id="squares" width="16" height="16" patternUnits="userSpaceOnUse">
+        <path d="M0 16V0H16" fill="none" stroke="var(--grid)" stroke-width=".42"/>
+      </pattern>
+      <radialGradient id="fade">
+        <stop offset=".46" stop-color="white" stop-opacity=".86"/>
+        <stop offset="1" stop-color="white" stop-opacity="0"/>
+      </radialGradient>
+      <mask id="graph" x="-48" y="-20" width="224" height="168" maskUnits="userSpaceOnUse">
+        <rect x="-48" y="-20" width="224" height="168" fill="url(#fade)"/>
+      </mask>
+      <g id="frame" class="lines">
+        <path d="M-14 16H142 M-14 112H142 M6 0V128 M122 0V128 M64 -12V140 M-16 64H144"/>
+      </g>
+      <g id="blade">
+        <path class="lines" d="M-13 44H140 M6 85L70 44 M38 33L48 16H68" stroke-dasharray="1.6 1.4"/>
+        <g class="points">
+          <circle cx="6" cy="85" r="1.2"/><circle cx="70" cy="44" r="1.2"/>
+          <circle cx="100" cy="44" r="1.2"/><circle cx="122" cy="16" r="1.2"/>
+        </g>
+      </g>
+      <g id="construction">
+        <use href="#frame"/><use href="#blade"/><use href="#blade" transform="rotate(180 64 64)"/>
+      </g>
+      <g id="copy-icon">
+        <rect x="8" y="8" width="13" height="13" rx="2.5"/>
+        <path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/>
+      </g>
+    </defs>
+  </svg>
+
+  <header class="shell" id="concepts">
+    <a class="brand" href="#concepts" aria-label="CrossSwift">
+      <svg viewBox="0 0 128 128" aria-hidden="true"><use href="#mark" fill="var(--fire)"/></svg>
+      <span>crossswift</span>
+    </a>
+    <nav aria-label="品牌设计">
+      <a href="#concepts">品牌标志</a>
+      <a href="#preview">应用预览</a>
+      <a href="#palette">品牌色</a>
+      <button id="theme" aria-label="深色模式" aria-pressed="false">
+        <svg class="moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 13A9 9 0 0 1 11 3a9 9 0 1 0 10 10Z"/></svg>
+        <svg class="sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>
+      </button>
+    </nav>
+  </header>
+
+  <main class="shell">
+    <section class="hero" aria-labelledby="title">
+      <div class="copy">
+        <div class="eyebrow">CrossSwift · Brand Identity</div>
+        <h1 id="title">轻翼 <i lang="en">Light</i></h1>
+        <p class="description">两片相同的翼旋转对称，沿对角线勾出前倾的 S。同一份 Swift 代码，飞向不同平台。</p>
+        <div class="actions">
+          <button class="action primary" id="downloadSvg">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+            下载 SVG
+          </button>
+          <button class="action" id="copySvg">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#copy-icon"/></svg>
+            复制 SVG
+          </button>
+        </div>
+      </div>
+      <div class="drawing plain">
+        <svg class="art" viewBox="-46 -20 220 168" role="img" aria-labelledby="title">
+          <g class="grid">
+            <rect x="-46" y="-20" width="220" height="168" class="graph" fill="url(#squares)" mask="url(#graph)"/>
+          </g>
+          <use href="#mark" fill="var(--fire)"/>
+          <use class="grid" href="#construction"/>
+        </svg>
+        <button class="guides" aria-pressed="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="M9 3v18m6-18v18M3 9h18M3 15h18"/></svg>
+          构造线
+        </button>
+      </div>
+    </section>
+
+    <section id="preview" class="section">
+      <div class="section-title">
+        <h2>应用预览</h2>
+        <span class="meta">Applications</span>
+      </div>
+      <div class="surfaces">
+        <figure class="surface light">
+          <div class="brand">
+            <svg viewBox="0 0 128 128" aria-hidden="true"><use href="#mark" fill="var(--fire)"/></svg>
+            <span>crossswift</span>
+          </div>
+          <figcaption>横向组合</figcaption>
+        </figure>
+        <figure class="surface black">
+          <svg viewBox="0 0 128 128" aria-hidden="true"><use href="#mark" fill="var(--fire)"/></svg>
+          <figcaption>深色背景</figcaption>
+        </figure>
+        <figure class="surface app">
+          <div class="app-icon">
+            <svg viewBox="0 0 128 128" aria-hidden="true"><use href="#mark" fill="white"/></svg>
+          </div>
+          <figcaption>应用图标</figcaption>
+          <button id="downloadApp" aria-label="下载应用图标 SVG" title="下载应用图标 SVG">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 3v12m-5-5 5 5 5-5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/>
+            </svg>
+          </button>
+        </figure>
+      </div>
+      <div class="sample" aria-label="图标原尺寸预览"></div>
+    </section>
+
+    <section id="palette" class="section">
+      <div class="section-title">
+        <h2>品牌色</h2>
+        <span class="meta">Color palette</span>
+      </div>
+      <div class="palette"></div>
+    </section>
+  </main>
+  <footer class="shell">
+    <span class="meta">CrossSwift Brand Identity</span>
+    <a href="#concepts">返回顶部 ↑</a>
+  </footer>
+  <div id="status" role="status"></div>
+
+  <script>
+    const $ = selector => document.querySelector(selector);
+    const sizes = [128, 64, 48, 40, 32, 24, 16];
+    $('.sample').innerHTML = sizes.map(size => `
+      <figure>
+        <div class="size"><svg width="${size}" height="${size}" viewBox="0 0 128 128" aria-hidden="true">
+          <use href="#mark" fill="var(--fire)"/></svg></div>
+        <figcaption class="index">${size} px</figcaption>
+      </figure>`).join('');
+
+    const style = getComputedStyle(document.documentElement);
+    const colors = ['--fire', '--ink', '--paper'].map(name => style.getPropertyValue(name).trim().toUpperCase());
+    $('.palette').innerHTML = colors.map(color => `
+      <button class="swatch" style="--color: ${color}" aria-label="复制色值 ${color}">
+        <span>${color} <svg viewBox="0 0 24 24" aria-hidden="true"><use href="#copy-icon"/></svg></span>
+      </button>`).join('');
+    document.querySelectorAll('.swatch').forEach((button, i) => {
+      button.onclick = () => copy(colors[i], colors[i]);
+    });
+
+    $('#theme').onclick = () => {
+      const dark = document.documentElement.classList.toggle('dark');
+      $('#theme').setAttribute('aria-pressed', String(dark));
+    };
+    $('.guides').onclick = () => {
+      const plain = $('.drawing').classList.toggle('plain');
+      $('.guides').setAttribute('aria-pressed', String(!plain));
+    };
+
+    function source(app = false) {
+      const fill = colors[0];
+      const content = app
+        ? `<rect width="128" height="128" rx="29.44" fill="${fill}"/>
+  <g transform="translate(14.72 14.72) scale(.77)" fill="white">`
+        : `<g fill="${fill}">`;
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="CrossSwift">
+  ${content}${$('#mark').innerHTML}</g>
+</svg>`;
+    }
+    let timer;
+    function notify(message) {
+      $('#status').textContent = message;
+      clearTimeout(timer);
+      timer = setTimeout(() => $('#status').textContent = '', 2200);
+    }
+    async function copy(value, label) {
+      try {
+        await navigator.clipboard.writeText(value);
+      } catch {
+        const area = document.createElement('textarea');
+        area.className = 'hidden';
+        area.value = value;
+        const previous = document.activeElement;
+        document.body.append(area);
+        area.select();
+        const copied = document.execCommand('copy');
+        area.remove();
+        previous.focus({ preventScroll: true });
+        if (!copied) return notify('复制失败，请检查剪贴板权限');
+      }
+      notify(label + ' 已复制');
+    }
+    $('#copySvg').onclick = () => copy(source(), 'SVG');
+    function download(app) {
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([source(app)], { type: 'image/svg+xml' }));
+      link.download = app ? 'crossswift-app.svg' : 'crossswift.svg';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+    }
+    $('#downloadSvg').onclick = () => download(false);
+    $('#downloadApp').onclick = () => download(true);
+  </script>
+</body>
+</html>

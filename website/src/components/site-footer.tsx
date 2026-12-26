@@ -9,6 +9,7 @@ import {
   type Locale,
 } from '@/lib/i18n'
 import { GITHUB_REPO_URL } from '@/lib/seo'
+import { BrandIcon } from './brand-icon'
 import { Container } from './container'
 
 const socialLinks = [
@@ -93,22 +94,7 @@ export function SiteFooter({ locale }: { locale: Locale }) {
       <Container className="pt-16 pb-8">
         <div className="mb-12 grid grid-cols-1 gap-8 text-center sm:grid-cols-2 sm:text-left lg:grid-cols-[2fr_1fr_1fr_1fr] lg:gap-10">
           <div className="grid grid-cols-[auto_1fr] items-center gap-5 sm:col-span-2 lg:col-span-1">
-            <svg
-              viewBox="0 0 128 128"
-              className="h-16 w-16 md:h-20 md:w-20"
-              aria-hidden="true"
-            >
-              <g
-                fill="none"
-                stroke="#F05138"
-                strokeWidth="1.5"
-                strokeDasharray="4 3"
-              >
-                <path d="M16,108 L86,20 L112,20 L42,108 Z" />
-                <path d="M16,20 L42,20 L58.89,41.23 L45.89,57.57 Z" />
-                <path d="M69.11,86.77 L82.11,70.43 L112,108 L86,108 Z" />
-              </g>
-            </svg>
+            <BrandIcon className="h-16 w-16 md:h-20 md:w-20" />
             <div>
               <p className="text-sm leading-6 text-muted-foreground">
                 {copy.footer.tagline}
