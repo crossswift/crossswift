@@ -377,7 +377,9 @@ public final class HarmonyBackend: RenderBackend {
     var items: [SnapshotTreeItem<Int, Node>] = []
     let rootID = collectSnapshot(root, into: &items)
 
-    let isDark = environment.colorScheme == .dark
+    // Presentation extraction can wrap the base content in a synthetic stack.
+    let base = root.hasActivePresentation ? root.children.first ?? root : root
+    let isDark = (base.props.colorSchemeOverride ?? environment.colorScheme) == .dark
     let cfg = MainActor.assumeIsolated { HarmonyHost.surfaceConfig(for: surfaceId) }
     var windowTransparent = false
     var windowBleed: Double? = nil
@@ -534,6 +536,8 @@ public final class HarmonyBackend: RenderBackend {
     var multiline: Bool
     var keyboardType: String?
     var autocapitalization: String?
+    var submitLabel: String?
+    var boundFocus: Bool?
     var plainTextField: Bool?
     var dark: Bool?
     var magnifiable: Bool?
@@ -593,7 +597,7 @@ public final class HarmonyBackend: RenderBackend {
 
     private enum CodingKeys: String, CodingKey {
       case id, kind, x, y, width, height, text, label, placeholder
-      case secure, multiline, keyboardType, autocapitalization, plainTextField, dark, magnifiable
+      case secure, multiline, keyboardType, autocapitalization, submitLabel, boundFocus, plainTextField, dark, magnifiable
       case image, imageTemplate
       case fontSize, fontWeight, fontFamily, textAlignment, lineSpacing, tracking, underline, lineLimit
       case path, clipPath, rotation, scaleX, scaleY, dash
@@ -623,6 +627,8 @@ public final class HarmonyBackend: RenderBackend {
       if multiline { try c.encode(true, forKey: .multiline) }
       try c.encodeIfPresent(keyboardType, forKey: .keyboardType)
       try c.encodeIfPresent(autocapitalization, forKey: .autocapitalization)
+      try c.encodeIfPresent(submitLabel, forKey: .submitLabel)
+      try c.encodeIfPresent(boundFocus, forKey: .boundFocus)
       try c.encodeIfPresent(plainTextField, forKey: .plainTextField)
       try c.encodeIfPresent(dark, forKey: .dark)
       try c.encodeIfPresent(magnifiable, forKey: .magnifiable)
@@ -881,6 +887,8 @@ public final class HarmonyBackend: RenderBackend {
       multiline: props.multiline,
       keyboardType: props.keyboardType,
       autocapitalization: props.autocapitalization,
+      submitLabel: props.submitLabel,
+      boundFocus: element.boundFocus,
       plainTextField: props.plainTextField ? true : nil,
       dark: props.colorSchemeOverride.map { $0 == .dark },
       magnifiable: element.hasMagnifyGesture ? true : nil,

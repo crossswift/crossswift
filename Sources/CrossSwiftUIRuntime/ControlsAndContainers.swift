@@ -401,8 +401,8 @@ public struct SwitchToggleStyle: ToggleStyle {
   private func standardSwitch(_ configuration: Configuration) -> some View {
     @Environment(\.labelsHidden) var labelsHidden
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    let trackWidth: CGFloat = 64
-    let trackHeight: CGFloat = 34
+    let trackWidth: CGFloat = 62
+    let trackHeight: CGFloat = 28
     let thumbSize: CGFloat = 24
     #else
     let trackWidth: CGFloat = 34
@@ -1268,7 +1268,8 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
       }
     }
 
-    if labelsHidden || style.kind == .wheel {
+    let mobileSegmented = style.kind == .segmented && !EnvironmentValues.current.drawsDesktopControls
+    if labelsHidden || style.kind == .wheel || mobileSegmented {
       control
     } else if EnvironmentValues.current.drawsDesktopControls && style.kind != .menu {
       let radio = style.kind == .inline || style.kind == .radioGroup
@@ -2104,7 +2105,7 @@ private struct GroupedSectionRows<Content: View>: View, _PrimitiveView {
     }._resolvePrimaryColor(in: EnvironmentValues.current)
     var interspersed: [Element] = []
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    let rowInsets = EdgeInsets(top: 12, leading: 16, bottom: 12, trailing: 16)
+    let rowInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
     #else
     let rowInsets = EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
     #endif
@@ -2118,7 +2119,7 @@ private struct GroupedSectionRows<Content: View>: View, _PrimitiveView {
         let sepLine = Element(kind: .shape, props: sp)
         #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
         var sepWrap = NodeProps()
-        sepWrap.padding = EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 0)
+        sepWrap.padding = EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20)
         sepWrap.fillWidth = true
         interspersed.append(Element(kind: .padding, props: sepWrap, children: [sepLine]))
         #else
@@ -2167,9 +2168,10 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
         VStack(alignment: .leading, spacing: 8) {
           if Parent.self != EmptyView.self {
             header
-              .font(.system(size: 14, weight: .semibold))
+              .font(.body.weight(.medium))
               .foregroundStyle(.secondary)
-              .padding(.horizontal, 16)
+              .padding(.horizontal, 20)
+              .padding(.top, 8)
           }
           GroupedSectionRows(content: content)
             .background(
@@ -2856,6 +2858,7 @@ final class _NavigationChromeCollector {
   var titleDisplayMode: NavigationBarItem.TitleDisplayMode? = nil
   var toolbarSlots = _CollectedToolbarSlots()
   var toolbarSearchView: AnyView? = nil
+  var keepsSearchDrawerVisible = false
 }
 
 private enum _ActiveToolbarSlotExtractorKey: EnvironmentKey {
@@ -3140,7 +3143,7 @@ private struct _ToolbarHostView<Content: View, Toolbar: View>: View, _PrimitiveV
     let desktop = EnvironmentValues.current.drawsDesktopControls
     let hasTop = slots.hasTopBarItems
     let hasBottom = slots.hasBottomBarItems
-    let hasKeyboard = slots.hasKeyboardItems
+    let hasKeyboard = slots.hasKeyboardItems && (desktop || EnvironmentValues.current.hasFocusedEditor)
     let wrapped = VStack(spacing: 0) {
       if hasTop {
         ZStack {
@@ -3263,6 +3266,7 @@ private struct _SearchableControlView: View {
     }()
     let isCompactToolbar = effectivePlacement == .toolbar
     let isSidebar = effectivePlacement == .sidebar
+    let isMobileDrawer = !env.drawsDesktopControls && !isCompactToolbar && !isSidebar
     let isActive = isPresented?.wrappedValue ?? !text.wrappedValue.isEmpty
     let isCollapsedToolbarButton =
       isCompactToolbar && isPresented != nil && !isActive && text.wrappedValue.isEmpty
@@ -3332,15 +3336,15 @@ private struct _SearchableControlView: View {
             .foregroundStyle(Color.accentColor)
           }
         }
-        .padding(.horizontal, isCompactToolbar ? 10 : 10)
+        .padding(.horizontal, isMobileDrawer ? 14 : 10)
         .padding(.vertical, isCompactToolbar ? 4 : 6)
-        .frame(minHeight: isCompactToolbar ? 30 : 34)
+        .frame(minHeight: isCompactToolbar ? 30 : (isMobileDrawer ? 44 : 34))
         .background(
           Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) },
-          in: RoundedRectangle(cornerRadius: isCompactToolbar ? 15 : 10)
+          in: RoundedRectangle(cornerRadius: isCompactToolbar ? 15 : (isMobileDrawer ? 22 : 10))
         )
         .overlay {
-          RoundedRectangle(cornerRadius: isCompactToolbar ? 15 : 10)
+          RoundedRectangle(cornerRadius: isCompactToolbar ? 15 : (isMobileDrawer ? 22 : 10))
             .strokeBorder(
               Color { s in s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.08) },
               lineWidth: 1
@@ -3373,7 +3377,8 @@ private struct _SearchableControlView: View {
           ? EdgeInsets(top: 0, leading: 4, bottom: 0, trailing: 4)
           : (isSidebar
             ? EdgeInsets(top: 6, leading: 8, bottom: 6, trailing: 8)
-            : EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
+            : (isMobileDrawer ? EdgeInsets(top: 4, leading: 16, bottom: 2, trailing: 16)
+              : EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12)))
       )
     }
   }
@@ -3399,6 +3404,9 @@ private struct _SearchableModifierView<Content: View>: View, _PrimitiveView {
       }
       return placement
     }()
+    if case .navigationBarDrawer(let mode) = resolvedPlacement.kind, mode == .always {
+      env._navigationChromeCollector?.keepsSearchDrawerVisible = true
+    }
     let searchControl = _SearchableControlView(
       text: text,
       isPresented: isPresented,
@@ -4065,7 +4073,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-      if !tabs.isEmpty {
+      if !tabs.isEmpty && !EnvironmentValues.current.hasFocusedEditor {
         let iconVectors: [VectorImage?] =
           tabs.contains(where: { $0.iconVector != nil }) ? tabs.map(\.iconVector) : []
         SemanticControlWrapper(

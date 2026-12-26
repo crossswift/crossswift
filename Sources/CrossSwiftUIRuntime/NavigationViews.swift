@@ -1033,7 +1033,27 @@ public struct NavigationStack<Data, Root: View>: View {
   }
 }
 
+// Pressing a toolbar button can redraw just the toolbar. When the graph
+// retains the page, its title, search and toolbar modifiers do not run again.
+private final class _NavigationChromeCache {
+  var pageID = 0
+  var revision = 0
+  var chrome: _NavigationChromeCollector?
+
+  func resolve(_ collected: _NavigationChromeCollector, for page: Element) -> _NavigationChromeCollector {
+    if page.evaluationID != 0, page.evaluationID == pageID,
+      page.evaluationRevision == revision, let chrome {
+      return chrome
+    }
+    pageID = page.evaluationID
+    revision = page.evaluationRevision
+    chrome = collected
+    return collected
+  }
+}
+
 private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveView {
+  @State var chromeCache = _NavigationChromeCache()
   typealias Body = Never
   let totalDepth: Int
   let fallbackTitle: String
@@ -1045,11 +1065,12 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
   var body: Never { fatalError("_NavigationChromeLayoutView is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
-    let collector = _NavigationChromeCollector()
+    let collected = _NavigationChromeCollector()
     let savedCollector = EnvironmentValues.current._navigationChromeCollector
-    EnvironmentValues.current._navigationChromeCollector = collector
+    EnvironmentValues.current._navigationChromeCollector = collected
     let contentEl = _render(pageContent, path: path.appending(index: 1))
     EnvironmentValues.current._navigationChromeCollector = savedCollector
+    let collector = chromeCache.resolve(collected, for: contentEl)
 
     let env = EnvironmentValues.current
     let desktop = env.drawsDesktopControls
@@ -1064,7 +1085,8 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
         return "large"
       case .automatic:
         #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-          return (totalDepth == 0 && !activeTitle.isEmpty && slots.principal.isEmpty) ? "large" : "inline"
+          return (totalDepth == 0 && !activeTitle.isEmpty && slots.principal.isEmpty
+            && !collector.keepsSearchDrawerVisible && env.verticalSizeClass != .compact) ? "large" : "inline"
         #else
           return "inline"
         #endif
@@ -1232,7 +1254,7 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
       )
     }
 
-    if slots.hasKeyboardItems {
+    if slots.hasKeyboardItems && (env.drawsDesktopControls || env.hasFocusedEditor) {
       stackChildren.append(
         _render(
           _ToolbarKeyboardAccessoryView(items: slots.keyboard),

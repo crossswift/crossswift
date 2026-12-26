@@ -630,6 +630,29 @@ extension Font {
     case caption2
 
     var defaultMetrics: (size: CGFloat, weight: Weight) {
+      #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        metrics(mobile: true)
+      #else
+        metrics(mobile: false)
+      #endif
+    }
+
+    func metrics(mobile: Bool) -> (size: CGFloat, weight: Weight) {
+      if mobile {
+        switch self {
+        case .largeTitle: return (34, .regular)
+        case .title: return (28, .regular)
+        case .title2: return (22, .regular)
+        case .title3: return (20, .regular)
+        case .headline: return (17, .semibold)
+        case .body: return (17, .regular)
+        case .callout: return (16, .regular)
+        case .subheadline: return (15, .regular)
+        case .footnote: return (13, .regular)
+        case .caption: return (12, .regular)
+        case .caption2: return (11, .regular)
+        }
+      }
       switch self {
       case .largeTitle: return (26, .regular)
       case .title: return (22, .regular)

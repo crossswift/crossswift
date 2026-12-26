@@ -243,6 +243,7 @@ public struct NodeProps: Equatable {
   package var isLazyContainer = false
   public var placeholder = ""
   public var secure = false, multiline = false
+  public var submitLabel: String? = nil
   public var keyboardType: String? = nil
   public var autocapitalization: String? = nil
   package var plainTextField = false
@@ -376,6 +377,8 @@ public struct NodeProps: Equatable {
     rhs.statusBarHidden = nil
     lhs.isListSection = false
     rhs.isListSection = false
+    lhs.submitLabel = nil
+    rhs.submitLabel = nil
     lhs.keyboardType = nil
     rhs.keyboardType = nil
     lhs.autocapitalization = nil
@@ -1184,6 +1187,7 @@ public struct Element {
     self.action = action
   }
 
+  package var boundFocus: Bool? { focusAction == nil ? nil : props.focusRequested }
   public var needsNativeFocus: Bool { props.focusable || focusAction != nil }
 
   /// Effective silhouette corner radius for `.shadow(...)`, walking through

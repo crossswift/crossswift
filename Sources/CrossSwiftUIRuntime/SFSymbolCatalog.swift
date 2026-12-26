@@ -195,6 +195,8 @@ rectangle.3.group	M3 4h7v7H3ZM14 4h7v7h-7ZM3 14h18v6H3Z
 rectangle.dashed.badge.record	M5 3h3M10 3h4M16 3h3M3 6v3M3 11v4M21 6v3M5 21h3M10 21h4|M17 17a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z
 rectangle.portrait.and.arrow.right	M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4|M16 17l5-5-5-5|M21 12H9
 sidebar.left	M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z|M9 3v18
+slider.horizontal.below.square.and.square.filled	M2 3h8v9H2Z|M14 3h8v9h-8Z|M16 5h4v5h-4Z|M18 5v5|M2 18h4m6 0h10|M9 15a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z
+point.topleft.down.curvedto.point.bottomright.up	M5 8v1c0 7 14-1 14 6v1|M5 2a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z|M19 16a3 3 0 1 0 0 6 3 3 0 1 0 0-6Z
 slider.horizontal.3	M4 6h16M4 12h16M4 18h16|M8 4v4M16 10v4M10 16v4
 sparkles	M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9Z|M19 16l.9 2.1L22 19l-2.1.9L19 22l-.9-2.1L16 19l2.1-.9Z
 speaker.wave.2	M11 5 6 9H2v6h4l5 4V5Z|M15.54 8.46a5 5 0 0 1 0 7.07|M19.07 4.93a10 10 0 0 1 0 14.14

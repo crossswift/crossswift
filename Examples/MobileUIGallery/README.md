@@ -39,3 +39,38 @@ Optional environment variables allow deterministic simulator captures:
 - `GALLERY_FLOW_SUBPAGE` — `projects`, `release`, `subtask`, `form`, `form-error`, `list`, `list-loading`, `list-empty`, or `list-error`
 - `GALLERY_SCHEME` — `system`, `light`, or `dark`
 - `GALLERY_SHEET` — `1` to present the native `.sheet` inspector on launch
+
+## Compare phone captures
+
+Use the unscrolled Catalog tab with default density, an empty search, no
+presentation and the same appearance on all phones. Capture the iOS 27
+reference after installing the gallery on the simulator. For example, run
+these commands from the repository root with one booted simulator.
+
+```bash
+SIMCTL_CHILD_GALLERY_SCHEME=light xcrun simctl launch --terminate-running-process booted dev.crossswift.gallery.mobile
+# Wait for the Catalog tab to settle before capturing.
+xcrun simctl io booted screenshot ios27-light.png
+adb exec-out screencap -p > pixel-light.png
+hdc shell snapshot_display -f /data/local/tmp/catalog.jpeg
+hdc file recv /data/local/tmp/catalog.jpeg harmony-light.jpeg
+python3 scripts/gallery/compare_mobile.py ios27-light.png pixel-light.png harmony-light.jpeg --output light.png
+```
+
+Repeat with `GALLERY_SCHEME=dark` on iOS and Theme → Dark on both hosts.
+Return to Catalog before capturing. The comparison uses Pillow and NumPy,
+prints JSON per file, and exits nonzero on a mismatch. At a normalized width
+of 390, it checks the appearance, centered title, title distance to the first
+card (±12), section gap (±14), and overview and Actions heights (±20%).
+Anchoring to the first card accommodates different status bars. Review the
+board separately for glyphs, truncation and glass effects. Device captures
+stay local. CI exercises the detector with synthetic fixtures.
+
+Also check the following interactions on device.
+
+- Open Inspector, change detents, rotate to landscape, and rotate back.
+  Check status bar, cutout and home indicator clearance.
+- In Flows → Release Form, use Next to focus the email field. Dismiss the
+  keyboard, autofill, submit, then close the alert. The tab bar should return.
+- Check wheel and menu selection, drag and pinch cancellation, and switching
+  between System, Light and Dark without relaunching.

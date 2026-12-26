@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import XCTest
 
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
@@ -6,6 +7,11 @@ import XCTest
 #endif
 
 @testable import CrossSwiftUIRuntime
+
+@Observable
+private final class WindowAppearance {
+  var scheme: ColorScheme?
+}
 
 private final class DesktopFakeBackend: RenderBackend {
   var tapHandler: ((NodeID) -> Void)?
@@ -96,6 +102,141 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     let desktopTexts = allTextStrings(in: try XCTUnwrap(desktopRenderer.tree))
     XCTAssertTrue(desktopTexts.contains("SC:R/R"))
     XCTAssertTrue(desktopTexts.contains("SC:C/R"))
+  }
+
+  @MainActor
+  func testWindowGroupReevaluatesThemeAndRestoresSystemAppearance() async throws {
+    struct Probe: View {
+      @Environment(\.colorScheme) var scheme
+      var body: some View { Text(verbatim: scheme == .dark ? "Dark" : "Light") }
+    }
+    let appearance = WindowAppearance()
+    let group = WindowGroup { Probe().preferredColorScheme(appearance.scheme) }
+    let renderer = Renderer(backend: FakeBackend(), root: group._makeRootView(),
+      size: Size(width: 390, height: 844))
+    renderer.mount()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Light"))
+    appearance.scheme = .dark
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Dark"))
+    appearance.scheme = nil
+    renderer.renderIfNeeded()
+    XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Light"))
+  }
+
+  func testMobileAndDesktopTypeScalesAndChrome() throws {
+    let styles: [Font.TextStyle] = [.largeTitle, .title, .title2, .title3, .headline,
+      .body, .callout, .subheadline, .footnote, .caption, .caption2]
+    XCTAssertEqual(styles.map { $0.metrics(mobile: true).size },
+      [34, 28, 22, 20, 17, 17, 16, 15, 13, 12, 11])
+    XCTAssertEqual(styles.map { $0.metrics(mobile: false).size },
+      [26, 22, 17, 15, 13, 13, 12, 11, 10, 10, 10])
+    XCTAssertEqual(Font.body, Font.system(.body))
+    XCTAssertEqual(ControlSize.allCases.map { MobileButtonMetrics($0).height }, [20, 24, 34, 44, 52])
+    for name in ["slider.horizontal.below.square.and.square.filled",
+                 "point.topleft.down.curvedto.point.bottomright.up"] {
+      XCTAssertFalse(try XCTUnwrap(lookupBuiltinSFSymbol(name)).paths.isEmpty)
+    }
+  }
+
+  @MainActor
+  func testFormSubmitAdvancesFocusAndIgnoresLateBlur() async throws {
+    struct Editor: View {
+      @FocusState var selected: Int?
+      @State var name = ""
+      @State var email = ""
+      var body: some View {
+        Form {
+          Section {
+            TextField("Project", text: $name)
+              .padding(2)
+              .focused($selected, equals: 1)
+              .submitLabel(.next)
+              .onSubmit { selected = 2 }
+            TextField("Email", text: $email)
+              .focused($selected, equals: 2)
+              .onSubmit { selected = nil }
+          }
+        }
+        .submitLabel(.done)
+      }
+    }
+    let renderer = Renderer(backend: FakeBackend(), root: AnyView(Editor()),
+      size: Size(width: 390, height: 844))
+    renderer.mount()
+    func fields() throws -> [Element] {
+      renderer.renderIfNeeded()
+      return allNodes(try XCTUnwrap(renderer.tree)).filter { $0.kind == .textField }
+    }
+    let initial = try fields()
+    XCTAssertEqual(initial.map(\.props.submitLabel), ["next", "done"])
+    XCTAssertTrue(initial.allSatisfy { $0.props.plainTextField })
+    XCTAssertFalse(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Project"))
+    let first = try XCTUnwrap(initial.first).id
+    let second = try XCTUnwrap(initial.last).id
+    renderer.interact(first, .focus(true))
+    XCTAssertEqual(try fields().map(\.boundFocus), [true, false])
+    renderer.input(id: first, event: 6, value: 13)
+    renderer.interact(first, .focus(false))
+    XCTAssertEqual(try fields().map(\.boundFocus), [false, true])
+    renderer.input(id: second, event: 6, value: 13)
+    XCTAssertEqual(try fields().map(\.boundFocus), [false, false])
+  }
+
+  @MainActor
+  func testHostDismissesVisiblePopoverInsideInactiveSheetModifier() async throws {
+    struct Probe: View {
+      @State var open = true
+      var body: some View {
+        Text("Anchor").popover(isPresented: $open) {
+          Text("Info").presentationCompactAdaptation(.popover)
+        }
+        .sheet(isPresented: .constant(false)) { Text("Inactive") }
+      }
+    }
+    let renderer = Renderer(backend: FakeBackend(), root: AnyView(Probe()),
+      size: Size(width: 390, height: 844))
+    renderer.mount()
+    XCTAssertEqual(renderer.tree?.popupPresentations.count, 1)
+    renderer.dismissActivePresentation()
+    renderer.renderIfNeeded()
+    XCTAssertEqual(renderer.tree?.popupPresentations.count, 0)
+  }
+
+  @MainActor
+  func testSheetFollowsAvailableSpaceAndRestoresDetentAfterRotation() async throws {
+    struct Panel: View {
+      @State var open = true
+      var body: some View {
+        Text("Root").sheet(isPresented: $open) {
+          Text("Sheet").presentationDetents([.medium, .large])
+        }
+      }
+    }
+    let backend = DesktopFakeBackend()
+    backend.environment = EnvironmentValues()
+    backend.environment.safeAreaInsets = EdgeInsets(top: 54, leading: 0, bottom: 34, trailing: 0)
+    let renderer = Renderer(backend: backend, root: AnyView(Panel()),
+      size: Size(width: 390, height: 844))
+    renderer.mount()
+    func panel() throws -> Element {
+      renderer.renderIfNeeded()
+      return try XCTUnwrap(findSemantic("sheet", in: try XCTUnwrap(renderer.tree)))
+    }
+    XCTAssertEqual(try panel().frame.height, (844 - 54 - 34) / 2, accuracy: 1)
+    backend.environment.safeAreaInsets = EdgeInsets(top: 24, leading: 48, bottom: 20, trailing: 0)
+    renderer.resize(to: Size(width: 844, height: 390))
+    let landscape = try panel()
+    XCTAssertEqual(landscape.props.semanticControl?.styleName, "fullScreenCover")
+    XCTAssertEqual(landscape.frame.minX, 48, accuracy: 1)
+    XCTAssertEqual(landscape.frame.minY, 24, accuracy: 1)
+    XCTAssertEqual(landscape.frame.width, 844 - 48, accuracy: 1)
+    XCTAssertEqual(landscape.frame.maxY, 390 - 20, accuracy: 1)
+    XCTAssertFalse(landscape.props.semanticControl?.boolValue == true)
+    backend.environment.safeAreaInsets = .zero
+    renderer.resize(to: Size(width: 390, height: 844))
+    XCTAssertEqual(try panel().frame.height, 422, accuracy: 1)
+    XCTAssertEqual(try panel().props.semanticControl?.styleName, "sheet")
   }
 
   // MARK: - 2. UIKeyboardType / keyboardType & textInputAutocapitalization
@@ -325,6 +466,7 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
         NavigationStack {
           VStack {
             Text(verbatim: "Log:\(log)")
+            TextField("Edit", text: $log)
           }
           .navigationTitle("Editor")
           .navigationBarTitleDisplayMode(.inline)
@@ -336,7 +478,7 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
               Text("CustomCenter")
             }
             ToolbarItem(placement: .topBarTrailing) {
-              Button("Save") { log = "saved" }
+              Button("Save") { log = "saved" }.buttonStyle(.bordered)
             }
             ToolbarItem(placement: .bottomBar) {
               Button("Share") { log = "shared" }
@@ -358,6 +500,11 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
       size: Size(width: 390, height: 844)
     )
     renderer.mount()
+    let idle = try XCTUnwrap(renderer.tree)
+    XCTAssertNil(findSemantic("keyboardToolbar", in: idle))
+    let field = try XCTUnwrap(allNodes(idle).first { $0.kind == .textField })
+    renderer.interact(field.id, .focus(true))
+    renderer.renderIfNeeded()
     let tree = try XCTUnwrap(renderer.tree)
 
     let leadingSlot = try XCTUnwrap(findSemantic("navBarLeading", in: tree))
@@ -381,7 +528,17 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     XCTAssertGreaterThan(bottomBar.frame.minY, navBar.frame.maxY)
 
     // Verify actions fire live and mutate @State.
-    renderer.performTap(try XCTUnwrap(findButton(labeled: "Save", in: tree)).id)
+    let saveID = try XCTUnwrap(findButton(labeled: "Save", in: tree)).id
+    XCTAssertNotNil(findButton(labeled: "Save", in: tree)?.pressedAction)
+    // Hosts send press and release before delivering the click.
+    for pressed in [true, false] {
+      renderer.interact(saveID, .pressed(pressed))
+      renderer.renderIfNeeded()
+      let current = try XCTUnwrap(renderer.tree)
+      XCTAssertEqual(findButton(labeled: "Save", in: current)?.id, saveID)
+      XCTAssertNotNil(findSemantic("keyboardToolbar", in: current))
+    }
+    renderer.performTap(saveID)
     renderer.renderIfNeeded()
     XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Log:saved"))
 
@@ -392,6 +549,9 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     renderer.performTap(try XCTUnwrap(findButton(labeled: "DoneKB", in: try XCTUnwrap(renderer.tree))).id)
     renderer.renderIfNeeded()
     XCTAssertTrue(allTextStrings(in: try XCTUnwrap(renderer.tree)).contains("Log:kbDone"))
+    renderer.interact(field.id, .focus(false))
+    renderer.renderIfNeeded()
+    XCTAssertNil(findSemantic("keyboardToolbar", in: try XCTUnwrap(renderer.tree)))
   }
 
   // MARK: - 7. SearchFieldPlacement & searchable

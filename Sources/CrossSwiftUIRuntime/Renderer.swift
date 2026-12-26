@@ -582,6 +582,14 @@
   public func dismissActivePresentation() {
     transactionDepth += 1
     defer { finishTransaction() }
+    // The base tree can contain inactive presentation modifiers. A visible
+    // popup owns its dismissal even when an outer sheet is not presented.
+    if let tree, let index = tree.children.last?.popupPresentationIndex,
+      tree.popupPresentations.indices.contains(index),
+      let dismiss = tree.popupPresentations[index].dismiss {
+      dismiss()
+      return
+    }
     func findDismiss(_ node: Element?) -> (() -> Void)? {
       guard let node else { return nil }
       if let dismiss = node.dismissPresentation { return dismiss }
@@ -636,6 +644,11 @@
       }
     case .focus(let value):
       if value { focused = id } else if focused == id { focused = nil }
+      if node.kind == .textField && !backend.environment.drawsDesktopControls {
+        // The keyboard accessory and tab bar depend on host focus, even when
+        // the field does not declare a SwiftUI FocusState.
+        setNeedsRender()
+      }
       chain.forEach { $0.focusAction?(value) }
     case .pressed(let value): node.pressedAction?(value && node.props.enabled)
     }
@@ -1406,6 +1419,9 @@
   private func buildTree() -> Element {
     let savedEnvironment = EnvironmentValues.current
     var env = backend.environment
+    if !env.drawsDesktopControls, let focused {
+      env.hasFocusedEditor = find(focused, in: tree)?.kind == .textField
+    }
     env.applyViewportSize(contentSize)
     EnvironmentValues.current = env
     defer { EnvironmentValues.current = savedEnvironment }
@@ -1477,7 +1493,9 @@
     for (key, value) in layoutEngine.lastTimings { lastTimings["layout." + key] = value }
     start = Date.timeIntervalSinceReferenceDate
     let popupBounds = element.hasPresentation ? (backend as? PopupViewport)?.popupBounds : nil
-    element = resolvePresentations(element, in: contentSize, popupBounds: popupBounds)
+    element = resolvePresentations(
+      element, in: contentSize, safeAreaInsets: backend.environment.safeAreaInsets,
+      popupBounds: popupBounds)
     assignKeys(&element)
     StateRegistry.shared.end(root: rootPath)
     _ = resolvePreferences(element)

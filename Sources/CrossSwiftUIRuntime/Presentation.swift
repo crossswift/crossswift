@@ -222,8 +222,9 @@ func resolveCompactAdaptation(
   let compactV = env.verticalSizeClass == .compact
   guard compactH || compactV else { return nil }
   if compactH && compactV {
-    if let h = config.compactAdaptationHorizontal, h != .automatic { return h }
+    // Compact height wins when a phone rotates into landscape.
     if let v = config.compactAdaptationVertical, v != .automatic { return v }
+    if let h = config.compactAdaptationHorizontal, h != .automatic { return h }
     return .automatic
   }
   if compactH {
@@ -247,6 +248,7 @@ func buildConfiguredSheetElement(
     return (innerPanel, config, true)
   }
   let effectiveFullScreen = isFullScreen || compactAdaptation == .fullScreenCover
+    || (compactAdaptation == .automatic && probeEnv.verticalSizeClass == .compact)
 
   let sortedDetents: [PresentationDetent] =
     config.detents.map { PresentationDetent.sortDetents($0, referenceHeight: probeEnv.viewportHeight) } ?? []
@@ -283,7 +285,7 @@ func buildConfiguredSheetElement(
       Spacer()
       Capsule()
         .fill(scheme == .dark ? Color.white.opacity(0.32) : Color.black.opacity(0.24))
-        .frame(width: 36, height: 5)
+        .frame(width: 56, height: 5)
       Spacer()
     }
     .frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20)
@@ -660,8 +662,16 @@ package protocol PopupViewport {
   var popupBounds: Rect? { get }
 }
 
-func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = nil) -> Element {
-  let windowBounds = Rect(origin: .zero, size: size)
+func resolvePresentations(
+  _ root: Element, in size: Size, safeAreaInsets: EdgeInsets = .zero, popupBounds: Rect? = nil
+) -> Element {
+  // Layout already subtracts the safe area from panel sizes. Preserve its origin
+  // when hoisting panels into window coordinates, even for an asymmetric cutout.
+  let windowBounds = Rect(
+    x: safeAreaInsets.leading, y: safeAreaInsets.top,
+    width: max(0, size.width - safeAreaInsets.leading - safeAreaInsets.trailing),
+    height: max(0, size.height - safeAreaInsets.top - safeAreaInsets.bottom)
+  )
   var panels: [Element] = []
   var popupMetas: [PopupPresentationMetadata] = []
   var blocksBackground = false
@@ -715,7 +725,8 @@ func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = n
     let arrowWidth = 22.0
     let anchorGap = 2.0
     let bounds = isPopup ? popupBounds ?? windowBounds : windowBounds
-    let margin = isPopover ? 8.0 : 4.0
+    let isSheet = node.presentationCentered && panel.props.semanticControl?.kind == "sheet"
+    let margin = isSheet ? 0.0 : (isPopover ? 8.0 : 4.0)
     let left = bounds.minX + margin, right = bounds.maxX - margin
     let top = bounds.minY + margin, bottom = bounds.maxY - margin
 
@@ -764,21 +775,19 @@ func resolvePresentations(_ root: Element, in size: Size, popupBounds: Rect? = n
         x = (px + width > right && px - width >= left) ? (px - width) : px
         y = (py + height > bottom && py - height >= top) ? (py - height) : py
       } else if node.presentationCentered {
-        if panel.props.semanticControl?.kind == "sheet",
-          panel.props.semanticControl?.styleName == "fullScreenCover"
-        {
-          x = 0
-          y = 0
-        } else if panel.props.semanticControl?.kind == "sheet",
+        if isSheet, panel.props.semanticControl?.styleName == "fullScreenCover" {
+          x = bounds.minX
+          y = bounds.minY
+        } else if isSheet,
           panel.presentationConfig?.selectedDetent != nil,
           !EnvironmentValues.current.drawsDesktopControls,
-          size.width <= 560
+          bounds.width <= 560
         {
-          x = (size.width - width) / 2
-          y = max(0, size.height - height)
+          x = bounds.minX + (bounds.width - width) / 2
+          y = bounds.maxY - height
         } else {
-          x = (size.width - width) / 2
-          y = (size.height - height) / 2
+          x = bounds.minX + (bounds.width - width) / 2
+          y = bounds.minY + (bounds.height - height) / 2
         }
       } else {
         let align = node.presentationAlignment

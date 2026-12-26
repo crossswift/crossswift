@@ -787,7 +787,13 @@ public final class DeterministicLeafMeasurer: LeafMeasurer {
       return size
 
     case .toggle:
+      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+      // Match the track painted by both mobile hosts. The desktop fallback
+      // would clip the 36-point thumb before it reached the trailing edge.
+      var size = Size(width: 62 * scale, height: 28 * scale)
+      #else
       var size = Size(width: 34 * scale, height: 20 * scale)
+      #endif
       if !request.label.isEmpty {
         let labelSize = singleLineSize(request.label, font: request.font, tracking: 0)
         size.width += 8 + labelSize.width

@@ -1651,15 +1651,17 @@ public struct WritingToolsBehavior: Equatable, Sendable {
 }
 
 public struct SubmitLabel: Equatable, Sendable {
-  public static let done = SubmitLabel()
-  public static let go = SubmitLabel()
-  public static let send = SubmitLabel()
-  public static let join = SubmitLabel()
-  public static let route = SubmitLabel()
-  public static let search = SubmitLabel()
-  public static let `return` = SubmitLabel()
-  public static let next = SubmitLabel()
-  public static let `continue` = SubmitLabel()
+  let wireName: String
+  private init(_ name: String) { wireName = name }
+  public static let done = SubmitLabel("done")
+  public static let go = SubmitLabel("go")
+  public static let send = SubmitLabel("send")
+  public static let join = SubmitLabel("join")
+  public static let route = SubmitLabel("route")
+  public static let search = SubmitLabel("search")
+  public static let `return` = SubmitLabel("return")
+  public static let next = SubmitLabel("next")
+  public static let `continue` = SubmitLabel("continue")
 }
 
 public struct TextInputAutocapitalization: Equatable, Hashable, Sendable {
@@ -1691,6 +1693,10 @@ public struct ListSectionSpacing: Equatable, Hashable, Sendable {
   }
 }
 
+private enum _SubmitLabelKey: EnvironmentKey {
+  static let defaultValue: SubmitLabel? = nil
+}
+
 private enum _KeyboardTypeNameKey: EnvironmentKey {
   static let defaultValue: String? = nil
 }
@@ -1704,6 +1710,11 @@ private enum _ListSectionSpacingKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
+  var submitLabel: SubmitLabel? {
+    get { self[_SubmitLabelKey.self] }
+    set { self[_SubmitLabelKey.self] = newValue }
+  }
+
   package var keyboardTypeName: String? {
     get { self[_KeyboardTypeNameKey.self] }
     set { self[_KeyboardTypeNameKey.self] = newValue }
@@ -2092,7 +2103,9 @@ extension View {
 
   public func writingToolsBehavior(_ behavior: WritingToolsBehavior) -> some View { self }
   public func autocorrectionDisabled(_ disable: Bool = true) -> some View { self }
-  public func submitLabel(_ submitLabel: SubmitLabel) -> some View { self }
+  public func submitLabel(_ submitLabel: SubmitLabel) -> some View {
+    environment(\.submitLabel, submitLabel)
+  }
   public func textInputAutocapitalization(
     _ autocapitalization: TextInputAutocapitalization?
   ) -> some View {

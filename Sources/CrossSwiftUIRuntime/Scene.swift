@@ -224,16 +224,24 @@ public struct WindowGroup<Content: View>: Scene, WindowValueScene {
   }
 }
 
+// Evaluate the builder inside the view graph so reads of observable theme
+// and tint properties participate in updates after the window is mounted.
+private struct WindowGroupContent<Content: View>: View {
+  let build: () -> Content
+
+  var body: Content { build() }
+}
+
 extension WindowGroup: _WindowScene {
   public var _windowTitle: String { title }
   public var _windowID: String? { id }
 
   public func _makeRootView() -> AnyView {
-    AnyView(content())
+    AnyView(WindowGroupContent(build: content))
   }
 
   public func _makeRootView(for value: Any) -> AnyView? {
-    valueContent?(value) ?? AnyView(content())
+    valueContent?(value) ?? _makeRootView()
   }
 }
 

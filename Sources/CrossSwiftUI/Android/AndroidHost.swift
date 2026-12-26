@@ -53,6 +53,8 @@ private struct RenderNode: Equatable, Encodable {
   let multiline: Bool
   let keyboardType: String?
   let autocapitalization: String?
+  let submitLabel: String?
+  let boundFocus: Bool?
   let plainTextField: Bool
   /// The color scheme this node resolved, when it is a text field. Compose's
   /// renderers paint a field's placeholder and inset themselves and used to
@@ -124,7 +126,7 @@ private struct RenderNode: Equatable, Encodable {
   let alertActions: [EncodedAlertAction]?
 
   private enum CodingKeys: String, CodingKey {
-    case id, kind, button, text, placeholder, secure, multiline, keyboardType, autocapitalization
+    case id, kind, button, text, placeholder, secure, multiline, keyboardType, autocapitalization, submitLabel, boundFocus
     case plainTextField, imagePath, dark
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
@@ -153,6 +155,8 @@ private struct RenderNode: Equatable, Encodable {
     if multiline { try c.encode(true, forKey: .multiline) }
     try c.encodeIfPresent(keyboardType, forKey: .keyboardType)
     try c.encodeIfPresent(autocapitalization, forKey: .autocapitalization)
+    try c.encodeIfPresent(submitLabel, forKey: .submitLabel)
+    try c.encodeIfPresent(boundFocus, forKey: .boundFocus)
     if plainTextField { try c.encode(true, forKey: .plainTextField) }
     try c.encodeIfPresent(dark, forKey: .dark)
     try c.encodeIfPresent(imagePath, forKey: .imagePath)
@@ -375,6 +379,8 @@ private struct RenderNode: Equatable, Encodable {
     multiline = props.multiline
     keyboardType = props.keyboardType
     autocapitalization = props.autocapitalization
+    submitLabel = props.submitLabel
+    boundFocus = element.boundFocus
     plainTextField = props.plainTextField
     dark = darkOverride ?? props.colorSchemeOverride.map { $0 == .dark }
     imagePath = resolvedImagePath
@@ -2343,6 +2349,16 @@ public func androidSurfaceFrame(
   _ = host
   _ = handle
   return AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceRenderFrame() ?? -1
+}
+
+@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeFocus")
+public func androidFocus(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ focused: jboolean
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) {
+    $0.interact(NodeID(rawValue: Int(id)), .focus(focused != 0))
+  }
 }
 
 @MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSubmit")

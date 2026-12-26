@@ -46,7 +46,7 @@ public struct Font: Hashable, Sendable {
   public static func custom(_ name: String, fixedSize: CGFloat) -> Font {
     Font(size: fixedSize, family: name)
   }
-  public static let body = Font.system(size: 13)
+  public static let body = Font.system(.body)
 
   public struct Context: Hashable, Sendable {
     public init() {}

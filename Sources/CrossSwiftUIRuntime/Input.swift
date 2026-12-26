@@ -277,9 +277,16 @@ public struct TextField: View, _PrimitiveView {
     p.placeholder = title
     p.multiline = axis == .vertical
     p.secure = secure
+    p.submitLabel = env.submitLabel?.wireName
     p.keyboardType = env.keyboardTypeName
     p.autocapitalization = env.textInputAutocapitalization?.wireName
-    p.plainTextField = env.plainTextFieldStyle || env.drawsDesktopControls
+    // Compact forms use the placeholder as the field label. Wide and
+    // desktop forms keep the bounded editor alongside a separate label.
+    let compactRow = env.inGroupedForm && !env.drawsDesktopControls && env.horizontalSizeClass == .compact
+    p.plainTextField = env.drawsDesktopControls || (env.plainTextFieldStyle ?? compactRow)
+    if compactRow && p.plainTextField {
+      p.minHeight = 28
+    }
     p.font = env.font
     p.controlSize = env.controlSize
     p.fillWidth = true
@@ -292,10 +299,10 @@ public struct TextField: View, _PrimitiveView {
     p.colorSchemeOverride = env.colorScheme
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
-    if env.drawsDesktopControls && !env.plainTextFieldStyle {
+    if env.drawsDesktopControls && env.plainTextFieldStyle != true {
       e = _render(DesktopFieldBorder(editor: e), path: path)
     }
-    if env.inGroupedForm && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
+    if env.inGroupedForm && !compactRow && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
       var labelProps = NodeProps()
       labelProps.text = title
       labelProps.font = env.font
@@ -391,11 +398,11 @@ extension TextFieldStyle where Self == DefaultTextFieldStyle {
   public static var automatic: Self { Self() }
 }
 private struct PlainTextFieldStyleKey: EnvironmentKey {
-  static let defaultValue = false
+  static let defaultValue: Bool? = nil
 }
 
 extension EnvironmentValues {
-  var plainTextFieldStyle: Bool {
+  var plainTextFieldStyle: Bool? {
     get { self[PlainTextFieldStyleKey.self] }
     set { self[PlainTextFieldStyleKey.self] = newValue }
   }
@@ -405,7 +412,7 @@ extension Element {
   /// Focus requests and submit handlers belong to the native editor even
   /// when it is inside a decorative border or the labeled row of a Form.
   mutating func applyInputModifier(_ update: (inout Element) -> Void) {
-    if !EnvironmentValues.current.drawsDesktopControls || !updateEditor(update) {
+    if !updateEditor(update) {
       update(&self)
     }
   }
@@ -439,7 +446,7 @@ enum _GesturePriority {
 
 extension View {
   public func textFieldStyle<S: TextFieldStyle>(_ style: S) -> some View {
-    environment(\.plainTextFieldStyle, style is PlainTextFieldStyle)
+    environment(\.plainTextFieldStyle, style is DefaultTextFieldStyle ? nil : style is PlainTextFieldStyle)
   }
   public func onSubmit(_ action: @escaping () -> Void) -> some View {
     TransformView(content: self) { element in
@@ -619,7 +626,11 @@ extension View {
     TransformView(content: self) {
       guard let value else { return }
       $0.applyInputModifier { editor in
-        editor.focusAction = { binding.set($0 ? value : nil) }
+        editor.focusAction = { focused in
+          // The previous field can lose focus after the next field acquired it.
+          if focused { binding.set(value) }
+          else if binding.get() == value { binding.set(nil) }
+        }
         editor.props.focusRequested = binding.get() == value
       }
     }

@@ -1630,6 +1630,11 @@ class SwiftUIComposeHost(
                     multiline = control.multiline,
                     keyboardType = control.keyboardType,
                     autocapitalization = control.autocapitalization,
+                    submitLabel = control.submitLabel,
+                    boundFocus = control.boundFocus,
+                    onFocusChange = { focused ->
+                        if (handle != 0L) update(nativeFocus(handle, control.id, focused))
+                    },
                     plain = control.plainTextField,
                     enabled = control.enabled,
                     textColor = control.color,
@@ -2067,6 +2072,8 @@ class SwiftUIComposeHost(
         val multiline: Boolean,
         val keyboardType: String?,
         val autocapitalization: String?,
+        val submitLabel: String?,
+        val boundFocus: Boolean?,
         val plainTextField: Boolean,
         val dark: Boolean?,
         val imagePath: String?,
@@ -2140,6 +2147,8 @@ class SwiftUIComposeHost(
             secure = node.optBoolean("secure", false),
             multiline = node.optBoolean("multiline", false),
             keyboardType = if (node.has("keyboardType") && !node.isNull("keyboardType")) node.getString("keyboardType") else null,
+            submitLabel = if (node.isNull("submitLabel")) null else node.getString("submitLabel"),
+            boundFocus = if (node.isNull("boundFocus")) null else node.getBoolean("boundFocus"),
             autocapitalization = if (node.has("autocapitalization") && !node.isNull("autocapitalization")) node.getString("autocapitalization") else null,
             plainTextField = node.optBoolean("plainTextField", false),
             dark = if (node.has("dark") && !node.isNull("dark")) node.getBoolean("dark") else null,
@@ -2306,6 +2315,7 @@ class SwiftUIComposeHost(
     )
     private external fun nativeSurfaceDestroyed(handle: Long, token: Int)
     private external fun nativeSurfaceFrame(handle: Long, token: Int): Int
+    private external fun nativeFocus(handle: Long, id: Long, focused: Boolean): String?
     private external fun nativeSubmit(handle: Long, id: Long): String?
     private external fun nativeImageBytes(handle: Long, path: String): ByteArray?
     private external fun nativeDestroy(handle: Long)

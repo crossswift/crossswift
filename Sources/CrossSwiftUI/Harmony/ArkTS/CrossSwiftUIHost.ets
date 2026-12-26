@@ -278,6 +278,8 @@ interface GalleryNode {
   multiline?: boolean;
   keyboardType?: string;
   autocapitalization?: string;
+  submitLabel?: string;
+  boundFocus?: boolean;
   plainTextField?: boolean;
   dark?: boolean;
   magnifiable?: boolean;
@@ -357,6 +359,8 @@ interface RawGalleryNode {
   multiline?: boolean;
   keyboardType?: string;
   autocapitalization?: string;
+  submitLabel?: string;
+  boundFocus?: boolean;
   plainTextField?: boolean;
   dark?: boolean;
   magnifiable?: boolean;
@@ -459,6 +463,8 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     multiline: raw.multiline ?? false,
     keyboardType: raw.keyboardType,
     autocapitalization: raw.autocapitalization,
+    submitLabel: raw.submitLabel,
+    boundFocus: raw.boundFocus,
     plainTextField: raw.plainTextField,
     dark: raw.dark,
     magnifiable: raw.magnifiable ?? false,
@@ -740,7 +746,7 @@ class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
 
 @Component
 struct GalleryElement {
-  @ObjectLink model: GalleryModel;
+  @ObjectLink @Watch('syncEditorFocus') model: GalleryModel;
   @Prop parentX: number = 0;
   @Prop parentY: number = 0;
   @Prop parentOpacity: number = 1;
@@ -765,6 +771,34 @@ struct GalleryElement {
   private pinchLastTimeMs: number = 0;
   private pinchCenterX: number = 0;
   private pinchCenterY: number = 0;
+  private editorFocused: boolean = false;
+  private lastFocusRequest?: boolean;
+
+  private syncEditorFocus(): void {
+    const snap = this.model.snapshot;
+    if (snap.kind !== 'editor' || snap.boundFocus === this.lastFocusRequest) return;
+    this.lastFocusRequest = snap.boundFocus;
+    if (snap.boundFocus === undefined || snap.boundFocus === this.editorFocused) return;
+    const controller = this.getUIContext().getFocusController();
+    if (snap.boundFocus) controller.requestFocus('swift-editor-' + String(snap.id));
+    else controller.clearFocus();
+  }
+
+  private editorEnterKey(): EnterKeyType {
+    switch (this.model.snapshot.submitLabel) {
+      case 'next':
+      case 'continue': return EnterKeyType.Next;
+      case 'go':
+      case 'join':
+      case 'route': return EnterKeyType.Go;
+      case 'send': return EnterKeyType.Send;
+      case 'search': return EnterKeyType.Search;
+      case 'return': return EnterKeyType.NEW_LINE;
+      case 'done': return EnterKeyType.Done;
+      default: return this.model.snapshot.multiline ? EnterKeyType.NEW_LINE : EnterKeyType.Done;
+    }
+  }
+
   private sheetDragAccumY: number = 0;
   private hadClipShape: boolean = false;
   private hadShadow: boolean = false;
@@ -1114,7 +1148,7 @@ struct GalleryElement {
       if (this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) {
         Row() {
           Row()
-            .width(36)
+            .width(56)
             .height(5)
             .borderRadius(2.5)
             .backgroundColor(this.isAppDark() ? '#52ffffff' : '#3d000000')
@@ -1409,11 +1443,7 @@ struct GalleryElement {
   }
 
   private tabActiveFillHex(): string {
-    const accentNum = this.activeAccentNum();
-    if (accentNum !== undefined) {
-      return argbWithAlpha(accentNum, this.isAppDark() ? 0x30 : 0x1a);
-    }
-    return '#1f007aff';
+    return this.isAppDark() ? '#66000000' : '#13000000';
   }
 
   private tabVectorAt(idx: number): TabIconVector | undefined {
@@ -1449,7 +1479,7 @@ struct GalleryElement {
                       .fill('#00000000')
                       .stroke(idx === (this.model.snapshot.intValue ?? 0)
                         ? this.activeAccentHex()
-                        : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                        : (this.isAppDark() ? '#ffffffff' : '#ff000000'))
                       .strokeWidth(tabVectorLayerStrokeWidthVp(this.tabVectorAt(idx) as TabIconVector, layer, 22))
                       .strokeLineCap(LineCapStyle.Round)
                       .strokeLineJoin(LineJoinStyle.Round)
@@ -1462,7 +1492,7 @@ struct GalleryElement {
                       .height(22)
                       .fill(idx === (this.model.snapshot.intValue ?? 0)
                         ? this.activeAccentHex()
-                        : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                        : (this.isAppDark() ? '#ffffffff' : '#ff000000'))
                       .stroke('#00000000')
                       .antiAlias(true)
                       .hitTestBehavior(HitTestMode.None)
@@ -1479,7 +1509,7 @@ struct GalleryElement {
                 .fill(idx === (this.model.snapshot.intValue ?? 0) ? this.tabActiveFillHex() : '#00000000')
                 .stroke(idx === (this.model.snapshot.intValue ?? 0)
                   ? this.activeAccentHex()
-                  : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                  : (this.isAppDark() ? '#ffffffff' : '#ff000000'))
                 .strokeWidth(idx === (this.model.snapshot.intValue ?? 0) ? 2.0 : 1.7)
                 .strokeLineCap(LineCapStyle.Round)
                 .strokeLineJoin(LineJoinStyle.Round)
@@ -1491,7 +1521,7 @@ struct GalleryElement {
               .fontWeight(idx === (this.model.snapshot.intValue ?? 0) ? FontWeight.Medium : FontWeight.Normal)
               .fontColor(idx === (this.model.snapshot.intValue ?? 0)
                 ? this.activeAccentHex()
-                : (this.isAppDark() ? '#99ffffff' : '#80000000'))
+                : (this.isAppDark() ? '#ffffffff' : '#ff000000'))
               .maxLines(1)
               .textOverflow({ overflow: TextOverflow.Ellipsis })
           }
@@ -1501,13 +1531,14 @@ struct GalleryElement {
           .alignItems(HorizontalAlign.Center)
           .borderRadius(999)
           .backgroundColor(idx === (this.model.snapshot.intValue ?? 0) ? this.tabActiveFillHex() : '#00000000')
+          .animation({ duration: 180, curve: Curve.EaseOut })
           .onClick(() => this.emitEvent(this.model.snapshot.id, 12, String(idx)))
         }, (label: string, idx: number) => `${idx}_${label}`)
       }
       .width('100%')
-      .height(56)
+      .height(60)
       .padding(4)
-      .borderRadius(28)
+      .borderRadius(30)
       .backgroundColor(this.isAppDark() ? '#e61c1c20' : '#ecffffff')
       .border({ width: 0.8, color: this.isAppDark() ? '#28ffffff' : '#ccffffff' })
       .shadow({ radius: 14, color: '#26000000', offsetY: 4 })
@@ -1523,6 +1554,7 @@ struct GalleryElement {
     Button((this.model.snapshot.title ?? '') + ' ⌄', { type: ButtonType.Capsule })
       .width('100%')
       .height('100%')
+      .padding({ left: 4, right: 4 })
       .fontSize(14)
       .fontColor(this.activeAccentHex())
       .backgroundColor(this.isAppDark() ? '#3d767680' : '#1f767680')
@@ -1556,11 +1588,11 @@ struct GalleryElement {
         .margin(0)
         .backgroundColor(this.model.snapshot.styleName === 'toolbar'
           ? (this.isNodeDark() ? '#28ffffff' : '#16767680')
-          : (this.isNodeDark() ? '#1cffffff' : '#0f000000'))
+          : (this.isNodeDark() ? '#24ffffff' : '#88ffffff'))
         .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#f2ffffff' : '#ff182431'))
         .placeholderColor(this.isNodeDark() ? '#80ffffff' : '#73000000')
-        .placeholderFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 15, weight: FontWeight.Normal })
-        .textFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 15, weight: FontWeight.Normal })
+        .placeholderFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 17, weight: FontWeight.Normal })
+        .textFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 17, weight: FontWeight.Normal })
         .searchIcon({ size: 16, color: this.isNodeDark() ? '#99ffffff' : '#80000000' })
         .cancelButton({
           style: CancelButtonStyle.INPUT,
@@ -1911,6 +1943,7 @@ struct GalleryElement {
       if (this.model.snapshot.multiline) {
         TextArea({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
           .type(this.resolveTextAreaType())
+          .onSubmit(() => this.emitEvent(this.model.snapshot.id, 16, ''))
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
             : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : '#14767680')))
           .padding(this.model.snapshot.plainTextField ? 0
@@ -1928,8 +1961,11 @@ struct GalleryElement {
           .hoverEffect(this.model.snapshot.plainTextField ? HoverEffect.None : HoverEffect.Auto)
           .width('100%')
           .height('100%')
-          .onFocus(() => this.action(8))
-          .onBlur(() => this.action(9))
+          .id('swift-editor-' + String(this.model.snapshot.id))
+          .enterKeyType(this.editorEnterKey())
+          .onAppear(() => this.syncEditorFocus())
+          .onFocus(() => { this.editorFocused = true; this.action(8); })
+          .onBlur(() => { this.editorFocused = false; this.action(9); })
           .onChange((value: string) => {
             const normalized = this.applyAutocapitalization(this.model.snapshot.text, value);
             if (normalized !== this.model.snapshot.text) this.emitEvent(this.model.snapshot.id, 7, normalized);
@@ -1955,8 +1991,11 @@ struct GalleryElement {
           .width('100%')
           .height('100%')
           .onSubmit(() => this.emitEvent(this.model.snapshot.id, 16, ''))
-          .onFocus(() => this.action(8))
-          .onBlur(() => this.action(9))
+          .id('swift-editor-' + String(this.model.snapshot.id))
+          .enterKeyType(this.editorEnterKey())
+          .onAppear(() => this.syncEditorFocus())
+          .onFocus(() => { this.editorFocused = true; this.action(8); })
+          .onBlur(() => { this.editorFocused = false; this.action(9); })
           .onChange((value: string) => {
             const normalized = this.applyAutocapitalization(this.model.snapshot.text, value);
             if (normalized !== this.model.snapshot.text) this.emitEvent(this.model.snapshot.id, 7, normalized);

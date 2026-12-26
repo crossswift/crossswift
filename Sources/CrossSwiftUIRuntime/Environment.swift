@@ -187,6 +187,7 @@ public struct EnvironmentValues {
     get { self[TextCaseKey.self] }
     set { self[TextCaseKey.self] = newValue }
   }
+  var hasFocusedEditor = false
   public var safeAreaInsets: EdgeInsets = .zero
 
   /// Internal plumbing from `List(selection:)` to `ForEach` virtual rows; tracked
@@ -227,6 +228,7 @@ public struct EnvironmentValues {
       tint == other.tint,
       font == other.font,
       accessibilityReduceMotion == other.accessibilityReduceMotion,
+      hasFocusedEditor == other.hasFocusedEditor,
       safeAreaInsets == other.safeAreaInsets,
       objects.count == other.objects.count,
       values.count == other.values.count

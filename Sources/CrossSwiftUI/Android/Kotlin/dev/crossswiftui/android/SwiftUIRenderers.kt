@@ -21,6 +21,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -95,6 +98,10 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -768,25 +775,52 @@ internal fun RenderTextField(
     textStyle: TextStyle,
     modifier: Modifier,
     onValueChange: (String) -> Unit,
+    submitLabel: String?,
+    boundFocus: Boolean?,
+    onFocusChange: (Boolean) -> Unit,
     onSubmit: (() -> Unit)? = null,
 ) {
     val visualTransformation = if (secure && !multiline) PasswordVisualTransformation() else VisualTransformation.None
     val resolvedKbType = resolveComposeKeyboardType(keyboardType, secure && !multiline)
     val resolvedCap = resolveComposeCapitalization(autocapitalization, keyboardType, secure && !multiline)
+    val requester = remember { FocusRequester() }
+    val manager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(boundFocus, enabled) {
+        if (boundFocus == true && enabled && !focused) requester.requestFocus()
+        if (boundFocus == false && focused) manager.clearFocus()
+    }
+    val editorModifier = modifier.focusRequester(requester).onFocusChanged { state ->
+        if (focused != state.isFocused) {
+            focused = state.isFocused
+            onFocusChange(focused)
+        }
+    }
+    val action = when (submitLabel) {
+        "next", "continue" -> ImeAction.Next
+        "search" -> ImeAction.Search
+        "send" -> ImeAction.Send
+        "go", "join", "route" -> ImeAction.Go
+        "return" -> ImeAction.Default
+        "done" -> ImeAction.Done
+        else -> if (multiline) ImeAction.Default else ImeAction.Done
+    }
     val keyboardOptions = KeyboardOptions(
         capitalization = resolvedCap,
         keyboardType = resolvedKbType,
-        imeAction = if (multiline) ImeAction.Default else ImeAction.Done,
+        imeAction = action,
     )
     val keyboardController = LocalSoftwareKeyboardController.current
-    val keyboardActions = if (!multiline) {
-        KeyboardActions(onDone = {
-            keyboardController?.hide()
+    val keyboardActions = KeyboardActions(
+        onNext = {
             onSubmit?.invoke()
-        })
-    } else {
-        KeyboardActions.Default
-    }
+            if (boundFocus == null) defaultKeyboardAction(ImeAction.Next)
+        },
+        onDone = { keyboardController?.hide(); onSubmit?.invoke() },
+        onGo = { onSubmit?.invoke() },
+        onSend = { onSubmit?.invoke() },
+        onSearch = { onSubmit?.invoke() },
+    )
     if (plain) {
         RenderPlainTextField(
             dark = dark,
@@ -796,7 +830,7 @@ internal fun RenderTextField(
             enabled = enabled,
             textColor = textColor,
             textStyle = textStyle,
-            modifier = modifier,
+            modifier = editorModifier,
             visualTransformation = visualTransformation,
             keyboardOptions = keyboardOptions,
             keyboardActions = keyboardActions,
@@ -810,7 +844,7 @@ internal fun RenderTextField(
     val shape = RoundedCornerShape(14.dp)
 
     Box(
-        modifier = modifier
+        modifier = editorModifier
             .fillMaxSize()
             .clip(shape)
             .background(fillBg)
@@ -1155,8 +1189,8 @@ internal fun RenderTabBar(
     if (items.isEmpty()) return
     val dark = LocalCrossSwiftDark.current
     val accent = tint ?: SwiftUIPalette.SystemBlue
-    val pillBg = if (dark) Color(0x30FFFFFF) else accent.copy(alpha = 0.12f)
-    val inactiveFg = if (dark) Color(0xFF98989D) else Color(0xFF6E6E73)
+    val pillBg = if (dark) Color(0x66000000) else Color(0x13000000)
+    val inactiveFg = if (dark) Color.White else Color.Black
 
     Box(
         modifier = modifier
@@ -1178,7 +1212,12 @@ internal fun RenderTabBar(
         ) {
             items.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
-                val color = if (selected) accent else inactiveFg
+                val color by animateColorAsState(
+                    if (selected) accent else inactiveFg, tween(180), label = "tabInk",
+                )
+                val fill by animateColorAsState(
+                    if (selected) pillBg else Color.Transparent, tween(180), label = "tabSelection",
+                )
                 val iconName = itemIcons.getOrNull(idx) ?: ""
                 val iconVec = itemIconVectors.getOrNull(idx)
                 Column(
@@ -1186,7 +1225,7 @@ internal fun RenderTabBar(
                         .weight(1f)
                         .fillMaxHeight()
                         .clip(CircleShape)
-                        .background(if (selected) pillBg else Color.Transparent)
+                        .background(fill)
                         .then(
                             if (selected) {
                                 Modifier.border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape)
@@ -1200,7 +1239,7 @@ internal fun RenderTabBar(
                         icon = iconVec,
                         fallbackName = iconName,
                         color = color,
-                        size = 20.dp,
+                        size = 24.dp,
                     )
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -1542,7 +1581,7 @@ internal fun RenderMenu(
                 .background(bg)
                 .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape)
                 .clickable(enabled = enabled) { expanded = true }
-                .padding(horizontal = 12.dp),
+                .padding(horizontal = 4.dp),
             contentAlignment = Alignment.Center,
         ) {
             Text(
@@ -1718,7 +1757,9 @@ internal fun RenderFullScreenCover(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(containerColor),
+                .background(containerColor)
+                // This edge-to-edge dialog uses its own window coordinates.
+                .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
             content()
         }
@@ -1793,7 +1834,7 @@ internal fun RenderSheet(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(width = 36.dp, height = 5.dp)
+                            .size(width = 56.dp, height = 5.dp)
                             .clip(CircleShape)
                             .background(grabberColor),
                     )
@@ -1855,6 +1896,7 @@ internal fun RenderSearchBar(
     val fillBg = when {
         isToolbar -> if (dark) Color(0x2EFFFFFF) else Color(0x16767680)
         isSidebar -> if (dark) Color(0x22FFFFFF) else Color(0x12767680)
+        placement.startsWith("navigationBarDrawer") -> if (dark) Color(0x24FFFFFF) else Color(0x88FFFFFF)
         else -> if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
     }
     val textColor = if (dark) Color.White else Color.Black
@@ -1886,7 +1928,7 @@ internal fun RenderSearchBar(
                     Text(
                         text = placeholder?.takeIf { it.isNotEmpty() } ?: "Search",
                         color = placeholderColor,
-                        fontSize = if (isToolbar) 14.sp else 15.sp,
+                        fontSize = if (isToolbar) 14.sp else 17.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1901,7 +1943,7 @@ internal fun RenderSearchBar(
                     },
                     enabled = enabled,
                     singleLine = true,
-                    textStyle = TextStyle(fontSize = if (isToolbar) 14.sp else 15.sp, color = textColor),
+                    textStyle = TextStyle(fontSize = if (isToolbar) 14.sp else 17.sp, color = textColor),
                     cursorBrush = SolidColor(SwiftUIPalette.SystemBlue),
                     visualTransformation = VisualTransformation.None,
                     keyboardOptions = keyboardOptions,
@@ -2079,20 +2121,24 @@ internal fun RenderPopover(
     content: @Composable () -> Unit,
 ) {
     val dark = LocalCrossSwiftDark.current
-    Popup(
-        onDismissRequest = onDismiss,
-        properties = PopupProperties(focusable = true),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(width = contentWidth, height = contentHeight)
-                .liquidGlass(
-                    shape = RoundedCornerShape(16.dp),
-                    dark = dark,
-                    elevation = 16.dp,
-                ),
+    // Anchor the popup to the child placed by RenderNodeList at the resolved
+    // SwiftUI frame. Without a parent here Compose uses the whole window.
+    Box(Modifier.fillMaxSize()) {
+        Popup(
+            onDismissRequest = onDismiss,
+            properties = PopupProperties(focusable = true),
         ) {
-            content()
+            Box(
+                modifier = Modifier
+                    .size(width = contentWidth, height = contentHeight)
+                    .liquidGlass(
+                        shape = RoundedCornerShape(16.dp),
+                        dark = dark,
+                        elevation = 16.dp,
+                    ),
+            ) {
+                content()
+            }
         }
     }
 }
@@ -2292,7 +2338,7 @@ internal fun RenderDatePicker(
     val chipBg = if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
     val chipFg = if (dark) Color.White else Color.Black
     val chipIconColor = accent
-    val chipShape = RoundedCornerShape(8.dp)
+    val chipShape = CircleShape
 
     val isDualChip = showsDate && showsTime
     val chipPadH = if (isDualChip) 7.dp else 10.dp
@@ -2324,7 +2370,9 @@ internal fun RenderDatePicker(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    DrawCalendarIcon(color = chipIconColor.copy(alpha = if (enabled) 1f else 0.38f))
+                    if (isDualChip) {
+                        DrawCalendarIcon(color = chipIconColor.copy(alpha = if (enabled) 1f else 0.38f))
+                    }
                     Text(
                         text = formatDateLabel(safeEpoch, compact = isDualChip),
                         style = chipTextStyle,
