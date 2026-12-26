@@ -178,6 +178,18 @@ extension Button where Label == CrossSwiftUIRuntime.Label<Text, Image> {
 
 // MARK: - LabeledContent
 
+private struct _LabeledContentIconStyle: LabelStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    HStack(spacing: 10) {
+      configuration.icon
+        .font(.headline)
+        .foregroundStyle(.tint)
+        .frame(width: 26, height: 22)
+      configuration.title
+    }
+  }
+}
+
 public struct LabeledContent<Label: View, Content: View>: View {
   let label: Label
   let content: Content
@@ -220,10 +232,22 @@ public struct LabeledContent<Label: View, Content: View>: View {
     } else {
       HStack(alignment: .center, spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          if EnvironmentValues.current.customLabelStyle == nil {
+            label.labelStyle(_LabeledContentIconStyle())
+          } else {
+            label
+          }
+          #else
           label
+          #endif
         }
         Spacer(minLength: 12)
+        #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        content.foregroundStyle(.secondary)
+        #else
         content
+        #endif
       }
       .frame(maxWidth: .infinity)
     }
@@ -415,7 +439,7 @@ public struct SwitchToggleStyle: ToggleStyle {
         kind: "switch",
         boolValue: configuration.isOn,
         title: configuration.desktopTitle,
-        tint: tint
+        tint: tint ?? EnvironmentValues.current.explicitTint
       ),
       content: Button {
         withAnimation(.easeOut(duration: 0.14)) {
@@ -635,7 +659,14 @@ public struct ButtonToggleStyle: ToggleStyle {
   public init() {}
   public func makeBody(configuration: Configuration) -> some View {
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    if configuration.isOn {
+    if EnvironmentValues.current.inheritedButtonStyle != nil {
+      Button {
+        configuration.isOn.toggle()
+      } label: {
+        configuration.label
+      }
+      .environment(\.buttonToggleSelection, configuration.isOn)
+    } else if configuration.isOn {
       Button {
         configuration.isOn.toggle()
       } label: {
@@ -1418,6 +1449,10 @@ public struct Slider<Label: View, ValueLabel: View>: View {
       maxLabel
     }
 
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    // A mobile slider displays the endpoint labels, never an extra title column.
+    trackControl
+    #else
     if labelsHidden || Label.self == EmptyView.self {
       trackControl
     } else {
@@ -1427,6 +1462,7 @@ public struct Slider<Label: View, ValueLabel: View>: View {
         trackControl
       }
     }
+    #endif
   }
 }
 
@@ -1727,7 +1763,12 @@ public struct Menu<Label: View, Content: View>: View {
   }
 
   public var body: some View {
-    Button {
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    let styled = EnvironmentValues.current.inheritedButtonStyle != nil
+    #else
+    let styled = false
+    #endif
+    let trigger = Button {
       if let primaryAction {
         primaryAction()
       } else {
@@ -1736,14 +1777,21 @@ public struct Menu<Label: View, Content: View>: View {
     } label: {
       HStack(spacing: 4) {
         label
-        if indicatorVisibility != .hidden {
+        if !styled && indicatorVisibility != .hidden {
           Image(systemName: "chevron.down")
             .font(.system(size: 9, weight: .semibold))
             .foregroundStyle(.secondary)
         }
       }
     }
-    .buttonStyle(_MenuPickerButtonStyle(isExpanded: isExpanded, borderless: EnvironmentValues.current.menuStyle.kind == .borderlessButton))
+    Group {
+      if styled {
+        trigger
+      } else {
+        trigger.buttonStyle(_MenuPickerButtonStyle(
+          isExpanded: isExpanded, borderless: EnvironmentValues.current.menuStyle.kind == .borderlessButton))
+      }
+    }
     ._menuPopover(isPresented: $isExpanded, arrowEdge: .top) {
       VStack(alignment: .leading, spacing: 2) {
         content
@@ -2008,6 +2056,10 @@ public struct ControlGroup<Content: View>: View {
           .allowsHitTesting(false)
       }
     } else {
+      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+      VStack(spacing: 8) { content }
+        .buttonStyle(.borderless)
+      #else
       let desktop = EnvironmentValues.current.drawsDesktopControls
       _ControlGroupRow(content: content)
         .background(
@@ -2023,6 +2075,7 @@ public struct ControlGroup<Content: View>: View {
             )
             .allowsHitTesting(false)
         }
+      #endif
     }
   }
 }
@@ -3050,16 +3103,46 @@ struct _SecondaryOverflowMenuButton: View {
   }
 }
 
+struct NavigationBarButtonStyle: ButtonStyle {
+  var horizontalPadding: CGFloat = 14
+
+  func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    let tint = configuration.role == .destructive ? Color.red : env.tint
+    configuration.label
+      .font(.system(size: 15))
+      .lineLimit(1)
+      .foregroundStyle(tint)
+      .padding(.horizontal, horizontalPadding)
+      .frame(minWidth: 44, minHeight: 44)
+      .glassEffect(.regular, in: Capsule())
+      .opacity(!env.isEnabled ? 0.42 : configuration.isPressed ? 0.65 : 1)
+  }
+}
+
 struct _ToolbarSlotsRowView: View {
   let items: [AnyView]
   let slotKind: String
+  var backAction: (() -> Void)? = nil
 
   var body: some View {
     SemanticControlWrapper(
       semantic: SemanticControl(kind: slotKind),
       content: HStack(spacing: 8) {
+        if let backAction {
+          Button(action: backAction) {
+            Image(systemName: "chevron.backward")
+              .font(.system(size: 30, weight: .semibold))
+          }
+          .buttonStyle(NavigationBarButtonStyle(horizontalPadding: 0))
+          .accessibilityLabel("Back")
+        }
         ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          item.buttonStyle(NavigationBarButtonStyle())
+          #else
           item
+          #endif
         }
       }
     )
@@ -4034,6 +4117,50 @@ public struct Tab<Value: Hashable, Content: View, TabLabel: View>: View {
   }
 }
 
+// Mount only the selected page, but keep the other tabs' Swift state alive.
+// Removing a tab drops its state, and inactive pages still get onDisappear.
+struct MobileTabPage<Page: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let activeIndex: Int
+  let tags: [AnyHashable?]
+  let page: Page
+
+  var body: Never { fatalError("MobileTabPage is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    func pagePath(_ index: Int) -> ViewPath {
+      if let tag = tags[index] { return path.appending(id: tag) }
+      return path.appending(index: index)
+    }
+    for index in tags.indices where index != activeIndex {
+      StateRegistry.shared.retainSubtree(under: pagePath(index))
+    }
+    return _render(page, path: pagePath(activeIndex))
+  }
+}
+
+// Reserve space for the bar. The host extends the scroll surface under it.
+// Keep the same page identity when the keyboard hides the bar.
+struct MobileTabLayout<Page: View, Bar: View>: View {
+  let activeIndex: Int
+  let showsBar: Bool
+  let page: Page
+  @ViewBuilder let bar: () -> Bar
+
+  var body: some View {
+    VStack(spacing: showsBar ? 8 : 0) {
+      SemanticControlWrapper(
+        semantic: SemanticControl(kind: "tabContent", intValue: activeIndex),
+        content: page.frame(maxWidth: .infinity, maxHeight: .infinity)
+      )
+      if showsBar {
+        bar().frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
 public struct TabView<SelectionValue: Hashable, Content: View>: View {
   let selection: Binding<SelectionValue>?
   let content: Content
@@ -4063,17 +4190,14 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
     }()
 
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    VStack(spacing: 0) {
-      Group {
-        if !tabs.isEmpty {
-          tabs[activeIndex].content
-        } else {
-          content
-        }
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-      if !tabs.isEmpty && !EnvironmentValues.current.hasFocusedEditor {
+    if tabs.isEmpty {
+      content.frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      MobileTabLayout(
+        activeIndex: activeIndex, showsBar: !EnvironmentValues.current.hasFocusedEditor,
+        page: MobileTabPage(
+          activeIndex: activeIndex, tags: tabs.map(\.tag), page: tabs[activeIndex].content)
+      ) {
         let iconVectors: [VectorImage?] =
           tabs.contains(where: { $0.iconVector != nil }) ? tabs.map(\.iconVector) : []
         SemanticControlWrapper(
@@ -4111,7 +4235,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
               .buttonStyle(.plain)
             }
           }
-          .frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72)
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
           .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }),
           intAction: { idx in
             guard idx >= 0, idx < tabs.count else { return }
@@ -4126,7 +4250,6 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
         )
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
     #else
     ZStack(alignment: .top) {
       Group {

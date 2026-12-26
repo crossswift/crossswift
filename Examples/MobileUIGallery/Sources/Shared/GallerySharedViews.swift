@@ -1,12 +1,12 @@
 import SwiftUI
 
-struct GalleryIconBadge: View {
-    let systemName: String
+struct GalleryIconBadge<Icon: View>: View {
+    let icon: Icon
     let tint: Color
     var size: CGFloat = 30
 
     var body: some View {
-        Image(systemName: systemName)
+        icon
             .font(.system(size: size * 0.48, weight: .semibold))
             .foregroundStyle(.white)
             .frame(width: size, height: size)
@@ -14,6 +14,12 @@ struct GalleryIconBadge: View {
                 tint.gradient,
                 in: RoundedRectangle(cornerRadius: size * 0.27, style: .continuous)
             )
+    }
+}
+
+extension GalleryIconBadge where Icon == Image {
+    init(systemName: String, tint: Color, size: CGFloat = 30) {
+        self.init(icon: Image(systemName: systemName), tint: tint, size: size)
     }
 }
 

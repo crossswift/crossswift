@@ -437,7 +437,20 @@ extension View {
 extension View {
   public func popover<Panel: View>(
     isPresented: Binding<Bool>, attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds),
-    arrowEdge: Edge = .top, @ViewBuilder content: () -> Panel
+    @ViewBuilder content: () -> Panel
+  ) -> some View {
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    let preferredEdge = Edge.bottom
+    #else
+    let preferredEdge = Edge.top
+    #endif
+    return popover(isPresented: isPresented, attachmentAnchor: attachmentAnchor,
+      arrowEdge: preferredEdge, content: content)
+  }
+
+  public func popover<Panel: View>(
+    isPresented: Binding<Bool>, attachmentAnchor: PopoverAttachmentAnchor = .rect(.bounds),
+    arrowEdge: Edge, @ViewBuilder content: () -> Panel
   ) -> some View {
     let alignment: UnitPoint?
     if case .point(let unit) = attachmentAnchor {
@@ -662,8 +675,17 @@ package protocol PopupViewport {
   var popupBounds: Rect? { get }
 }
 
+private var usesMobilePresentationChrome: Bool {
+  #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+  true
+  #else
+  false
+  #endif
+}
+
 func resolvePresentations(
-  _ root: Element, in size: Size, safeAreaInsets: EdgeInsets = .zero, popupBounds: Rect? = nil
+  _ root: Element, in size: Size, safeAreaInsets: EdgeInsets = .zero, popupBounds: Rect? = nil,
+  mobileChrome: Bool = usesMobilePresentationChrome
 ) -> Element {
   // Layout already subtracts the safe area from panel sizes. Preserve its origin
   // when hoisting panels into window coordinates, even for an asymmetric cutout.
@@ -715,12 +737,21 @@ func resolvePresentations(
 
     let natural = LayoutEngine().measuredSize(of: panel)
     // The layout pass has already used the backend's text metrics.
+    let isActionPanel = mobileChrome && panel.props.semanticControl?.kind == "confirmationDialog"
+    if isActionPanel, let dialog = panel.props.semanticControl {
+      // Mobile hosts draw the actions as a vertical list and scroll long lists.
+      let rows = Double(dialog.alertActions.count)
+      let header: Double = (dialog.title.isEmpty ? 0 : 30) + (dialog.subtitle.isEmpty ? 0 : 44)
+      panel.frame.size = Size(
+        width: min(260, max(1, windowBounds.width - 24)),
+        height: min(32 + header + rows * 50, max(1, windowBounds.height - 24)))
+    }
     let width = panel.frame.width > 0 ? panel.frame.width : natural.width
     let height = panel.frame.height > 0 ? panel.frame.height : natural.height
     let anchor = node.frame
     let anchorMidX = anchor.minX + anchor.width * 0.5
     let anchorMidY = anchor.minY + anchor.height * 0.5
-    let cornerRadius = 12.0
+    let cornerRadius = mobileChrome ? min(28.0, height * 0.5) : 12.0
     let arrowHeight = 10.0
     let arrowWidth = 22.0
     let anchorGap = 2.0
@@ -775,7 +806,19 @@ func resolvePresentations(
         x = (px + width > right && px - width >= left) ? (px - width) : px
         y = (py + height > bottom && py - height >= top) ? (py - height) : py
       } else if node.presentationCentered {
-        if isSheet, panel.props.semanticControl?.styleName == "fullScreenCover" {
+        if isActionPanel {
+          x = anchorMidX - width / 2
+          let above = anchor.minY - height - 8
+          let below = anchor.maxY + 8
+          if above >= top {
+            y = above
+          } else if below + height <= bottom {
+            y = below
+          } else {
+            // A dialog attached to a page has no single button to point at.
+            y = anchorMidY - height - 8
+          }
+        } else if isSheet, panel.props.semanticControl?.styleName == "fullScreenCover" {
           x = bounds.minX
           y = bounds.minY
         } else if isSheet,
@@ -784,7 +827,7 @@ func resolvePresentations(
           bounds.width <= 560
         {
           x = bounds.minX + (bounds.width - width) / 2
-          y = bounds.maxY - height
+          y = bounds.maxY - height - (mobileChrome && height < bounds.height - 8 ? 8 : 0)
         } else {
           x = bounds.minX + (bounds.width - width) / 2
           y = bounds.minY + (bounds.height - height) / 2
@@ -905,7 +948,9 @@ func resolvePresentations(
     }
 
     var props = NodeProps()
-    if node.presentationCentered { props.background = .black.opacity(0.25) }
+    if node.presentationCentered && !isActionPanel {
+      props.background = .black.opacity(mobileChrome ? 0.18 : 0.25)
+    }
     let passThroughBackdrop =
       (parentPopupIndex != nil && style == .menuPopover)
       || (!node.presentationCentered && panel.props.presentationBackgroundEnabled)

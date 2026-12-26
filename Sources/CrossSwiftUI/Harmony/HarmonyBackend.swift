@@ -581,6 +581,7 @@ public final class HarmonyBackend: RenderBackend {
     var gradientColors: [UInt32]?
     var boolValue: Bool
     var doubleValue: Double
+    var dateOffsetSeconds: Int?
     var minValue: Double
     var maxValue: Double
     var stepValue: Double
@@ -591,7 +592,6 @@ public final class HarmonyBackend: RenderBackend {
     var title: String?
     var subtitle: String?
     var styleName: String?
-    var canGoBack: Bool
     var tint: UInt32?
     var alertActions: [AlertActionNode]?
 
@@ -607,8 +607,8 @@ public final class HarmonyBackend: RenderBackend {
       case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY
       case selected, enabled, hitTesting
       case gradientKind, gradientAngle, gradientColors
-      case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
-      case items, itemIcons, itemIconVectors, title, subtitle, styleName, canGoBack, tint, alertActions
+      case boolValue, doubleValue, dateOffsetSeconds, minValue, maxValue, stepValue, intValue
+      case items, itemIcons, itemIconVectors, title, subtitle, styleName, tint, alertActions
     }
 
     /// Compact encoding omits default/zero/false/empty values to minimize N-API JSON payloads.
@@ -674,6 +674,7 @@ public final class HarmonyBackend: RenderBackend {
       try c.encodeIfPresent(gradientColors, forKey: .gradientColors)
       if boolValue { try c.encode(true, forKey: .boolValue) }
       if doubleValue != 0 { try c.encode(doubleValue, forKey: .doubleValue) }
+      try c.encodeIfPresent(dateOffsetSeconds, forKey: .dateOffsetSeconds)
       if minValue != 0 { try c.encode(minValue, forKey: .minValue) }
       if maxValue != 1 { try c.encode(maxValue, forKey: .maxValue) }
       if stepValue != 0 { try c.encode(stepValue, forKey: .stepValue) }
@@ -684,7 +685,6 @@ public final class HarmonyBackend: RenderBackend {
       try c.encodeIfPresent(title, forKey: .title)
       try c.encodeIfPresent(subtitle, forKey: .subtitle)
       try c.encodeIfPresent(styleName, forKey: .styleName)
-      if canGoBack { try c.encode(true, forKey: .canGoBack) }
       try c.encodeIfPresent(tint, forKey: .tint)
       try c.encodeIfPresent(alertActions, forKey: .alertActions)
     }
@@ -725,7 +725,7 @@ public final class HarmonyBackend: RenderBackend {
 
     var navBarSlotElements: [Element]? = nil
     if let sem, sem.kind == "navStack" || sem.kind == "sheet" || sem.kind == "listItem"
-      || sem.kind == "bottomBar" || sem.kind == "keyboardToolbar"
+      || sem.kind == "bottomBar" || sem.kind == "keyboardToolbar" || sem.kind == "tabContent"
       || sem.kind == "navBarLeading" || sem.kind == "navBarPrincipal" || sem.kind == "navBarTrailing"
     {
       kind = sem.kind
@@ -925,6 +925,10 @@ public final class HarmonyBackend: RenderBackend {
       gradientColors: resolvedGradient,
       boolValue: sem?.boolValue ?? false,
       doubleValue: number(sem?.doubleValue ?? 0),
+      dateOffsetSeconds: sem.flatMap { control in
+        guard control.kind == "datePicker" else { return nil }
+        return Calendar.current.timeZone.secondsFromGMT(for: Date(timeIntervalSince1970: control.doubleValue))
+      },
       minValue: number(sem?.minValue ?? 0),
       maxValue: number(sem?.maxValue ?? 1),
       stepValue: number(sem?.stepValue ?? 0),
@@ -935,7 +939,6 @@ public final class HarmonyBackend: RenderBackend {
       title: sem.flatMap { $0.title.isEmpty ? nil : $0.title },
       subtitle: sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle },
       styleName: sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName },
-      canGoBack: sem?.canGoBack ?? false,
       tint: SnapshotBridgeHelpers.resolvedTint(sem?.tint),
       alertActions: sem.flatMap { s in
         s.alertActions.isEmpty

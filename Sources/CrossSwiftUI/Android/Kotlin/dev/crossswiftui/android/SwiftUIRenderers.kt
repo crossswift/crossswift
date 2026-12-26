@@ -32,7 +32,8 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -121,6 +122,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import kotlinx.coroutines.launch
@@ -248,7 +252,6 @@ private object SwiftUIPalette {
     val SystemBlue = Color(0xFF007AFF)
     val SystemGreen = Color(0xFF34C759)
     val SystemRed = Color(0xFFFF3B30)
-    val DisabledGray = Color(0xFF8E8E93)
     val FillTertiaryLight = Color(0x1F767680)
     val FillTertiaryDark = Color(0x3D767680)
     val TrackOffLight = Color(0x33787880)
@@ -384,24 +387,18 @@ internal fun RenderSlider(
         // beneath them. Render the disabled track without any gestures.
         val fraction = ((value - minValue) / span).coerceIn(0.0, 1.0).toFloat()
         val trackColor = if (dark) Color(0x40FFFFFF) else Color(0x22787880)
-        val thumbColor = SwiftUIPalette.DisabledGray.copy(alpha = 0.45f)
+        val progress = (tint ?: SwiftUIPalette.SystemBlue).copy(alpha = 0.35f)
         Canvas(modifier = modifier.fillMaxSize()) {
             val centerY = size.height / 2f
-            val inset = 18.dp.toPx()
-            val startX = inset.coerceAtMost(size.width / 2f)
-            val endX = (size.width - inset).coerceAtLeast(startX)
-            drawLine(
-                color = trackColor,
-                start = Offset(startX, centerY),
-                end = Offset(endX, centerY),
-                strokeWidth = 4.dp.toPx(),
-                cap = StrokeCap.Round,
-            )
-            drawCircle(
-                color = thumbColor,
-                radius = 9.dp.toPx(),
-                center = Offset(startX + (endX - startX) * fraction, centerY),
-            )
+            val thickness = 6.dp.toPx()
+            val inset = (thickness / 2f).coerceAtMost(size.width / 2f)
+            val start = Offset(inset, centerY)
+            val end = Offset(size.width - inset, centerY)
+            drawLine(trackColor, start, end, thickness, StrokeCap.Round)
+            if (fraction > 0f) {
+                drawLine(progress, start, Offset(inset + (end.x - inset) * fraction, centerY),
+                    thickness, StrokeCap.Round)
+            }
         }
         return
     }
@@ -470,7 +467,7 @@ internal fun RenderSlider(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val thumbW = 36.dp.toPx() * thumbExpand
-            val thumbH = 22.dp.toPx() * thumbExpand
+            val thumbH = 24.dp.toPx() * thumbExpand
             val halfThumbW = thumbW / 2f
             val trackHeight = 6.dp.toPx()
             val centerY = size.height / 2f
@@ -482,15 +479,15 @@ internal fun RenderSlider(
             // Inactive capsule track
             drawRoundRect(
                 color = inactiveColor,
-                topLeft = Offset(startX - 4.dp.toPx(), centerY - trackHeight / 2f),
-                size = Size(usableW + 8.dp.toPx(), trackHeight),
+                topLeft = Offset(0f, centerY - trackHeight / 2f),
+                size = Size(size.width, trackHeight),
                 cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
             )
             // Active capsule track
             drawRoundRect(
                 color = activeColor,
-                topLeft = Offset(startX - 4.dp.toPx(), centerY - trackHeight / 2f),
-                size = Size((thumbCenterX - startX + 4.dp.toPx()).coerceAtLeast(0f), trackHeight),
+                topLeft = Offset(0f, centerY - trackHeight / 2f),
+                size = Size(thumbCenterX.coerceIn(0f, size.width), trackHeight),
                 cornerRadius = CornerRadius(trackHeight / 2f, trackHeight / 2f),
             )
 
@@ -650,6 +647,7 @@ internal fun RenderButton(
     role: String,
     tint: Color?,
     textColorOverride: Color,
+    height: Float,
     enabled: Boolean,
     modifier: Modifier,
     onClick: () -> Unit,
@@ -676,12 +674,16 @@ internal fun RenderButton(
         isFilled -> accent to Color.White
         isTinted -> accent.copy(alpha = 0.16f) to accent
         isBorderless -> Color.Transparent to (
-            if (textColorOverride != Color.Unspecified && !isDestructive) textColorOverride else accent
+            if (styleName == "plain" && textColorOverride != Color.Unspecified && !isDestructive) textColorOverride else accent
         )
         else -> (if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight) to accent
     }
-    val effectiveBg = bgColor.copy(alpha = if (enabled) bgColor.alpha else bgColor.alpha * 0.45f)
-    val effectiveFg = fgColor.copy(alpha = if (enabled) 1f else 0.42f)
+    val effectiveBg = when {
+        enabled || isBorderless -> bgColor
+        dark -> SwiftUIPalette.FillTertiaryDark
+        else -> SwiftUIPalette.FillTertiaryLight
+    }
+    val effectiveFg = if (enabled) fgColor else if (dark) Color(0x66EBEBF5) else Color(0x553C3C43)
 
     Box(
         modifier = modifier
@@ -712,13 +714,17 @@ internal fun RenderButton(
                 indication = null,
                 onClick = onClick,
             )
-            .padding(horizontal = 4.dp),
+            .padding(horizontal = if (height <= 24f) 2.dp else 4.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = title,
             color = effectiveFg,
-            fontSize = 14.sp,
+            fontSize = when {
+                height <= 20f -> 11.sp
+                height <= 24f -> 12.sp
+                else -> 15.sp
+            },
             fontWeight = if (isFilled || isTinted) FontWeight.SemiBold else FontWeight.Medium,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -838,18 +844,16 @@ internal fun RenderTextField(
         )
         return
     }
-    val fillBg = if (dark) Color(0xFF2C2C2E) else Color(0x14767680)
     val resolvedTextColor = if (textColor != Color.Unspecified) textColor else if (dark) Color.White else Color.Black
     val placeholderColor = if (dark) Color(0x88EBEBF5) else Color(0x783C3C43)
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(6.dp)
 
     Box(
         modifier = editorModifier
             .fillMaxSize()
             .clip(shape)
-            .background(fillBg)
-            .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), shape)
-            .padding(horizontal = 14.dp, vertical = if (multiline) 10.dp else 0.dp),
+            .border(0.6.dp, if (dark) Color(0x3DFFFFFF) else Color(0x26000000), shape)
+            .padding(horizontal = 6.dp, vertical = if (multiline) 5.dp else 0.dp),
         contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
     ) {
         if (text.isEmpty() && !placeholder.isNullOrEmpty()) {
@@ -894,10 +898,11 @@ private fun CrossSwiftTextInput(
 ) {
     var value by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
     var lastDispatched by remember { mutableStateOf(text) }
+    // Compare the binding with the edit it was composed against. A newer IME
+    // edit may already have arrived by the time this effect is dispatched.
+    val dispatchedAtRender = lastDispatched
     LaunchedEffect(text) {
-        // Only apply genuine external mutations (e.g. Clear/Reset from Swift);
-        // ignore stale echoes of earlier keystrokes while newer input is local.
-        if (text != value.text && text != lastDispatched) {
+        if (lastDispatched == dispatchedAtRender && text != value.text && text != dispatchedAtRender) {
             value = TextFieldValue(text, TextRange(text.length))
             lastDispatched = text
         }
@@ -1047,28 +1052,38 @@ internal fun RenderCircularProgress(
 // MARK: - Navigation Bar (iOS 27 Floating Circular Liquid Glass Back Button + Large/Inline Modes)
 
 @Composable
+internal fun NavigationLargeTitle(title: String, modifier: Modifier) {
+    Box(
+        modifier = modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+        contentAlignment = Alignment.BottomStart,
+    ) {
+        Text(
+            text = title,
+            color = if (LocalCrossSwiftDark.current) Color.White else Color.Black,
+            fontSize = 34.sp,
+            fontWeight = FontWeight.Bold,
+            letterSpacing = (-0.4).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 internal fun RenderNavigationBar(
     title: String,
+    titleInset: Dp,
     titleDisplayMode: String = "inline",
-    canGoBack: Boolean,
     topSystemBarInset: Dp = 0.dp,
     startSystemBarInset: Dp = 0.dp,
     endSystemBarInset: Dp = 0.dp,
     modifier: Modifier,
-    onBack: () -> Unit,
     leadingContent: (@Composable () -> Unit)? = null,
     principalContent: (@Composable () -> Unit)? = null,
     actionsContent: (@Composable () -> Unit)? = null,
 ) {
     val dark = LocalCrossSwiftDark.current
     val fg = if (dark) Color.White else Color.Black
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val backScale by animateFloatAsState(
-        targetValue = if (pressed) 0.92f else 1f,
-        animationSpec = spring(dampingRatio = 0.7f, stiffness = 500f),
-        label = "ios27BackScale",
-    )
     val isLarge = titleDisplayMode == "large"
 
     Column(
@@ -1077,47 +1092,25 @@ internal fun RenderNavigationBar(
             .background(Color.Transparent)
             .padding(
                 top = topSystemBarInset,
-                start = startSystemBarInset + 16.dp,
-                end = endSystemBarInset + 16.dp,
+                start = startSystemBarInset,
+                end = endSystemBarInset,
             ),
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (isLarge) Modifier.height(44.dp) else Modifier.fillMaxHeight()),
+                .then(if (isLarge) Modifier.height(56.dp) else Modifier.fillMaxHeight())
+                .padding(horizontal = 16.dp),
         ) {
-            Row(
-                modifier = Modifier.align(Alignment.CenterStart),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                if (canGoBack) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .graphicsLayer {
-                                scaleX = backScale
-                                scaleY = backScale
-                            }
-                            .liquidGlass(shape = CircleShape, dark = dark, elevation = 6.dp)
-                            .clickable(
-                                interactionSource = interactionSource,
-                                indication = null,
-                                onClick = onBack,
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        DrawChevronBackIcon(color = fg)
-                    }
-                }
-                if (leadingContent != null) {
+            if (leadingContent != null) {
+                Box(modifier = Modifier.align(Alignment.CenterStart)) {
                     leadingContent()
                 }
             }
 
             if (principalContent != null) {
                 Box(
-                    modifier = Modifier.align(Alignment.Center),
+                    modifier = Modifier.align(Alignment.Center).padding(horizontal = titleInset),
                     contentAlignment = Alignment.Center,
                 ) {
                     principalContent()
@@ -1132,9 +1125,7 @@ internal fun RenderNavigationBar(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
                         .align(Alignment.Center)
-                        .padding(
-                            horizontal = if (canGoBack || leadingContent != null || actionsContent != null) 72.dp else 16.dp
-                        ),
+                        .padding(horizontal = titleInset),
                 )
             }
 
@@ -1150,23 +1141,7 @@ internal fun RenderNavigationBar(
         }
 
         if (isLarge && title.isNotEmpty()) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .padding(bottom = 6.dp),
-                contentAlignment = Alignment.BottomStart,
-            ) {
-                Text(
-                    text = title,
-                    color = fg,
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.4).sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            NavigationLargeTitle(title, Modifier.weight(1f))
         }
     }
 }
@@ -1241,11 +1216,12 @@ internal fun RenderTabBar(
                         color = color,
                         size = 24.dp,
                     )
-                    Spacer(Modifier.height(2.dp))
+                    Spacer(Modifier.height(1.dp))
                     Text(
                         text = label,
                         color = color,
-                        fontSize = 11.sp,
+                        // Do not inherit Material's body line height inside the 50dp pill.
+                        style = TextStyle(fontSize = 11.sp, lineHeight = 13.sp),
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -1278,6 +1254,8 @@ internal fun RenderAlert(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect { window?.setDimAmount(0.18f) }
         Box(
             modifier = Modifier
                 .widthIn(min = 276.dp, max = 316.dp)
@@ -1310,9 +1288,10 @@ internal fun RenderAlert(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        actions.forEachIndexed { idx, act ->
+                        // Reorder the visual pair only. Swift dispatches by the original index.
+                        actions.indices.sortedBy { actions[it].role != "cancel" }.forEach { idx ->
                             IosAlertPillButton(
-                                action = act,
+                                action = actions[idx],
                                 fill = btnFill,
                                 dark = dark,
                                 modifier = Modifier.weight(1f),
@@ -1359,8 +1338,7 @@ private fun IosAlertPillButton(
     val textColor = when {
         !action.enabled -> (if (dark) Color.White else Color.Black).copy(alpha = 0.35f)
         action.role == "destructive" -> SwiftUIPalette.SystemRed
-        action.role == "cancel" -> if (dark) Color.White else Color.Black
-        else -> if (dark) Color.White else Color.Black
+        else -> SwiftUIPalette.SystemBlue
     }
     Box(
         modifier = modifier
@@ -1385,7 +1363,7 @@ private fun IosAlertPillButton(
             text = action.title,
             color = textColor,
             fontSize = 16.sp,
-            fontWeight = if (action.role == "cancel") FontWeight.Medium else FontWeight.SemiBold,
+            fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
@@ -1394,15 +1372,6 @@ private fun IosAlertPillButton(
 }
 
 // MARK: - Crisp Built-In Glyphs
-
-@Composable
-private fun DrawChevronBackIcon(color: Color) {
-    Canvas(modifier = Modifier.size(11.dp, 18.dp)) {
-        val stroke = 2.2.dp.toPx()
-        drawLine(color, Offset(size.width * 0.76f, size.height * 0.14f), Offset(size.width * 0.22f, size.height * 0.5f), stroke, StrokeCap.Round)
-        drawLine(color, Offset(size.width * 0.22f, size.height * 0.5f), Offset(size.width * 0.76f, size.height * 0.86f), stroke, StrokeCap.Round)
-    }
-}
 
 @Composable
 private fun RenderVectorIconGlyph(
@@ -1555,7 +1524,7 @@ internal fun RenderCheckbox(
     }
 }
 
-// MARK: - Menu / Picker(.menu) (iOS 27 Capsule Button + Menu Popup)
+// MARK: - Menu / Picker(.menu) (iOS 27 Inline Selection + Menu Popup)
 
 @Composable
 internal fun RenderMenu(
@@ -1571,27 +1540,31 @@ internal fun RenderMenu(
     val displayTitle = items.getOrNull(selectedIndex) ?: title
     val dark = LocalCrossSwiftDark.current
     val accent = tint ?: SwiftUIPalette.SystemBlue
-    val bg = if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
+    val ink = if (enabled) accent else if (dark) Color(0x99EBEBF5) else Color(0x993C3C43)
 
-    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clip(CircleShape)
-                .background(bg)
-                .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape)
-                .clickable(enabled = enabled) { expanded = true }
-                .padding(horizontal = 4.dp),
-            contentAlignment = Alignment.Center,
+    Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
+        Row(
+            modifier = Modifier.fillMaxHeight().clickable(enabled = enabled) { expanded = true },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Text(
-                text = "$displayTitle ⌄",
-                color = accent.copy(alpha = if (enabled) 1f else 0.4f),
-                fontSize = 14.sp,
-                fontWeight = FontWeight.Medium,
+                text = displayTitle,
+                color = ink,
+                fontSize = 17.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
             )
+            Canvas(Modifier.size(10.dp, 16.dp)) {
+                val sw = 1.6.dp.toPx()
+                for (direction in listOf(-1f, 1f)) {
+                    val tip = Offset(center.x, center.y + direction * 6.dp.toPx())
+                    val y = center.y + direction * 2.dp.toPx()
+                    drawLine(ink, Offset(1.dp.toPx(), y), tip, sw, StrokeCap.Round)
+                    drawLine(ink, tip, Offset(size.width - 1.dp.toPx(), y), sw, StrokeCap.Round)
+                }
+            }
         }
 
         DropdownMenu(
@@ -1624,14 +1597,13 @@ internal fun RenderWheelPicker(
     items: List<String>,
     selectedIndex: Int,
     enabled: Boolean,
-    tint: Color?,
     modifier: Modifier,
     onSelect: (Int) -> Unit,
 ) {
     if (items.isEmpty()) return
     val dark = LocalCrossSwiftDark.current
     val safeSelected = selectedIndex.coerceIn(0, items.lastIndex)
-    val itemHeightDp = 36.dp
+    val itemHeightDp = 32.dp
     val listState = rememberLazyListState(initialFirstVisibleItemIndex = safeSelected)
     val scope = rememberCoroutineScope()
     var containerHeightDp by remember { mutableStateOf(180.dp) }
@@ -1660,7 +1632,7 @@ internal fun RenderWheelPicker(
         }
     }
 
-    val highlightColor = if (dark) Color(0x1EFFFFFF) else Color(0x12000000)
+    val highlightColor = if (dark) Color(0x1EFFFFFF) else Color(0x0E000000)
     val textColor = if (dark) Color.White else Color.Black
     val verticalPad = ((containerHeightDp - itemHeightDp) / 2).coerceAtLeast(0.dp)
 
@@ -1678,9 +1650,8 @@ internal fun RenderWheelPicker(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp)
                 .height(itemHeightDp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(CircleShape)
                 .background(highlightColor),
         )
 
@@ -1702,8 +1673,8 @@ internal fun RenderWheelPicker(
                     (idx - safeSelected).toFloat().coerceIn(-3f, 3f)
                 }
                 val absDist = abs(normalizedDistance)
-                val rowAlpha = (1f - absDist * 0.28f).coerceIn(0.22f, 1f) * (if (enabled) 1f else 0.45f)
-                val rowScale = (1f - absDist * 0.08f).coerceIn(0.82f, 1f)
+                val rowAlpha = (1f - absDist * 0.82f).coerceIn(0.06f, 1f)
+                val rowScale = (1f - absDist * 0.10f).coerceIn(0.82f, 1f)
                 val rotX = (-normalizedDistance * 16f).coerceIn(-48f, 48f)
 
                 Box(
@@ -1726,9 +1697,9 @@ internal fun RenderWheelPicker(
                 ) {
                     Text(
                         text = label,
-                        color = if (idx == safeSelected && tint != null) tint else textColor,
-                        fontSize = if (absDist < 0.5f) 19.sp else 16.sp,
-                        fontWeight = if (absDist < 0.5f) FontWeight.SemiBold else FontWeight.Normal,
+                        color = textColor,
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Normal,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -1769,6 +1740,7 @@ internal fun RenderFullScreenCover(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RenderSheet(
+    sheetWidth: Dp,
     dark: Boolean = LocalCrossSwiftDark.current,
     detentCount: Int,
     selectedDetentIndex: Int = -1,
@@ -1779,7 +1751,7 @@ internal fun RenderSheet(
     content: @Composable (Dp) -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val shape = RoundedCornerShape(topStart = 36.dp, topEnd = 36.dp)
+    val shape = RoundedCornerShape(36.dp)
     val containerColor = if (dark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
     val grabberColor = if (dark) Color(0x52FFFFFF) else Color(0x3D000000)
 
@@ -1795,6 +1767,9 @@ internal fun RenderSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
+        sheetMaxWidth = sheetWidth,
+        modifier = if (detentCount > 0) Modifier.padding(bottom = 8.dp) else Modifier,
+        scrimColor = Color.Black.copy(alpha = 0.18f),
         shape = shape,
         containerColor = containerColor,
         contentColor = if (dark) Color.White else Color.Black,
@@ -1834,7 +1809,7 @@ internal fun RenderSheet(
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(width = 56.dp, height = 5.dp)
+                            .size(width = 38.dp, height = 5.dp)
                             .clip(CircleShape)
                             .background(grabberColor),
                     )
@@ -1896,7 +1871,7 @@ internal fun RenderSearchBar(
     val fillBg = when {
         isToolbar -> if (dark) Color(0x2EFFFFFF) else Color(0x16767680)
         isSidebar -> if (dark) Color(0x22FFFFFF) else Color(0x12767680)
-        placement.startsWith("navigationBarDrawer") -> if (dark) Color(0x24FFFFFF) else Color(0x88FFFFFF)
+        placement.startsWith("navigationBarDrawer") -> if (dark) Color(0xEB252527) else Color(0xEBFAFAFC)
         else -> if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
     }
     val textColor = if (dark) Color.White else Color.Black
@@ -1981,130 +1956,48 @@ internal fun RenderSearchBar(
     }
 }
 
-// MARK: - Confirmation Dialog (iOS 27 Action Sheet)
+// MARK: - Confirmation dialog
 
 @Composable
 internal fun RenderConfirmationDialog(
     title: String,
     message: String,
     actions: List<AlertActionItem>,
+    width: Dp,
+    height: Dp,
     onAction: (Int) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val dark = LocalCrossSwiftDark.current
-    val surface = if (dark) SwiftUIPalette.AlertSurfaceDark else SwiftUIPalette.AlertSurfaceLight
-    val dividerColor = if (dark) Color(0x28FFFFFF) else Color(0x1E3C3C43)
-    val titleColor = if (dark) Color(0x99EBEBF5) else Color(0x993C3C43)
-    val nonCancelIndices = actions.indices.filter { actions[it].role != "cancel" }
-    val cancelIndices = actions.indices.filter { actions[it].role == "cancel" }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onDismiss,
-                )
-                .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 16.dp),
-            contentAlignment = Alignment.BottomCenter,
-        ) {
+    val fill = if (dark) SwiftUIPalette.AlertButtonDark else SwiftUIPalette.AlertButtonLight
+    // The Swift presentation pass has already positioned the panel relative
+    // to its attachment. Keep the popup anchored to this layout node.
+    Box(Modifier.fillMaxSize()) {
+        Popup(onDismissRequest = onDismiss, properties = PopupProperties(focusable = true)) {
             Column(
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier
+                    .size(width, height)
+                    .liquidGlass(
+                        shape = RoundedCornerShape(30.dp),
+                        dark = dark,
+                        elevation = 20.dp,
+                        fillOverride = if (dark) SwiftUIPalette.AlertSurfaceDark else SwiftUIPalette.AlertSurfaceLight,
+                    )
+                    .padding(16.dp)
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .liquidGlass(
-                            shape = RoundedCornerShape(22.dp),
-                            dark = dark,
-                            elevation = 18.dp,
-                            fillOverride = surface,
-                        ),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (title.isNotEmpty() || message.isNotEmpty()) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (title.isNotEmpty()) {
-                                Text(
-                                    text = title,
-                                    color = titleColor,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                            if (message.isNotEmpty()) {
-                                Text(
-                                    text = message,
-                                    color = titleColor,
-                                    fontSize = 12.sp,
-                                    textAlign = TextAlign.Center,
-                                )
-                            }
-                        }
-                        HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                    }
-                    nonCancelIndices.forEachIndexed { pos, idx ->
-                        val act = actions[idx]
-                        if (pos > 0) {
-                            HorizontalDivider(thickness = 0.5.dp, color = dividerColor)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .clickable(enabled = act.enabled) { onAction(idx) },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                text = act.title,
-                                color = when {
-                                    !act.enabled -> titleColor.copy(alpha = 0.45f)
-                                    act.role == "destructive" -> SwiftUIPalette.SystemRed
-                                    else -> SwiftUIPalette.SystemBlue
-                                },
-                                fontSize = 17.sp,
-                                fontWeight = FontWeight.Normal,
-                            )
-                        }
-                    }
+                if (title.isNotEmpty()) {
+                    Text(title, color = if (dark) Color.White else Color.Black, fontSize = 17.sp,
+                        textAlign = TextAlign.Center, fontWeight = FontWeight.Medium)
                 }
-
-                cancelIndices.forEach { idx ->
-                    val act = actions[idx]
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .liquidGlass(
-                                shape = RoundedCornerShape(22.dp),
-                                dark = dark,
-                                elevation = 16.dp,
-                                fillOverride = surface,
-                            )
-                            .clickable(enabled = act.enabled) { onAction(idx) },
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = act.title,
-                            color = SwiftUIPalette.SystemBlue,
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                if (message.isNotEmpty()) {
+                    Text(message, color = if (dark) Color.LightGray else Color.DarkGray, fontSize = 14.sp,
+                        textAlign = TextAlign.Center)
+                }
+                actions.forEachIndexed { idx, action ->
+                    IosAlertPillButton(action, fill, dark, Modifier.fillMaxWidth()) { onAction(idx) }
                 }
             }
         }
@@ -2132,9 +2025,10 @@ internal fun RenderPopover(
                 modifier = Modifier
                     .size(width = contentWidth, height = contentHeight)
                     .liquidGlass(
-                        shape = RoundedCornerShape(16.dp),
+                        shape = RoundedCornerShape(28.dp),
                         dark = dark,
                         elevation = 16.dp,
+                        fillOverride = if (dark) SwiftUIPalette.AlertSurfaceDark else SwiftUIPalette.AlertSurfaceLight,
                     ),
             ) {
                 content()
@@ -2224,18 +2118,7 @@ private fun mergeLocalTimeIntoEpochSeconds(hour: Int, minute: Int, baseEpochSeco
     return localCal.timeInMillis / 1000.0
 }
 
-private fun formatDateLabel(epochSeconds: Double, compact: Boolean = false): String {
-    val localCal = Calendar.getInstance()
-    localCal.timeInMillis = (epochSeconds * 1000.0).toLong()
-    if (compact) {
-        return String.format(
-            Locale.getDefault(),
-            "%04d-%02d-%02d",
-            localCal.get(Calendar.YEAR),
-            localCal.get(Calendar.MONTH) + 1,
-            localCal.get(Calendar.DAY_OF_MONTH),
-        )
-    }
+private fun formatDateLabel(epochSeconds: Double): String {
     val date = Date((epochSeconds * 1000.0).toLong())
     return DateFormat.getDateInstance(DateFormat.MEDIUM, Locale.getDefault()).format(date)
 }
@@ -2337,17 +2220,10 @@ internal fun RenderDatePicker(
     val dark = LocalCrossSwiftDark.current
     val chipBg = if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
     val chipFg = if (dark) Color.White else Color.Black
-    val chipIconColor = accent
     val chipShape = CircleShape
-
-    val isDualChip = showsDate && showsTime
-    val chipPadH = if (isDualChip) 7.dp else 10.dp
-    val chipGap = if (isDualChip) 4.dp else 6.dp
-    val chipTextStyle = if (isDualChip) {
-        MaterialTheme.typography.labelMedium
-    } else {
-        MaterialTheme.typography.labelLarge
-    }
+    val chipPadH = 9.dp
+    val chipGap = 4.dp
+    val chipTextStyle = MaterialTheme.typography.bodyLarge
 
     Row(
         modifier = modifier
@@ -2359,7 +2235,7 @@ internal fun RenderDatePicker(
         if (showsDate) {
             Surface(
                 shape = chipShape,
-                color = chipBg,
+                color = if (enabled) chipBg else Color.Transparent,
                 contentColor = chipFg,
                 modifier = Modifier
                     .clip(chipShape)
@@ -2370,13 +2246,10 @@ internal fun RenderDatePicker(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    if (isDualChip) {
-                        DrawCalendarIcon(color = chipIconColor.copy(alpha = if (enabled) 1f else 0.38f))
-                    }
                     Text(
-                        text = formatDateLabel(safeEpoch, compact = isDualChip),
+                        text = formatDateLabel(safeEpoch),
                         style = chipTextStyle,
-                        color = chipFg.copy(alpha = if (enabled) 1f else 0.38f),
+                        color = chipFg,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -2387,7 +2260,7 @@ internal fun RenderDatePicker(
         if (showsTime) {
             Surface(
                 shape = chipShape,
-                color = chipBg,
+                color = if (enabled) chipBg else Color.Transparent,
                 contentColor = chipFg,
                 modifier = Modifier
                     .clip(chipShape)
@@ -2398,11 +2271,10 @@ internal fun RenderDatePicker(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    DrawClockIcon(color = chipIconColor.copy(alpha = if (enabled) 1f else 0.38f))
                     Text(
                         text = formatTimeLabel(safeEpoch),
                         style = chipTextStyle,
-                        color = chipFg.copy(alpha = if (enabled) 1f else 0.38f),
+                        color = chipFg,
                         maxLines = 1,
                         softWrap = false,
                     )
@@ -2574,36 +2446,5 @@ private fun DrawChevronRightIcon(color: Color) {
             sw,
             StrokeCap.Round,
         )
-    }
-}
-
-@Composable
-private fun DrawCalendarIcon(color: Color) {
-    Canvas(modifier = Modifier.size(15.dp)) {
-        val sw = 1.5.dp.toPx()
-        val w = size.width
-        val h = size.height
-        drawRoundRect(
-            color = color,
-            topLeft = Offset(w * 0.12f, h * 0.22f),
-            size = Size(w * 0.76f, h * 0.66f),
-            cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx()),
-            style = Stroke(sw),
-        )
-        drawLine(color, Offset(w * 0.14f, h * 0.44f), Offset(w * 0.86f, h * 0.44f), sw)
-        drawLine(color, Offset(w * 0.32f, h * 0.10f), Offset(w * 0.32f, h * 0.28f), sw, StrokeCap.Round)
-        drawLine(color, Offset(w * 0.68f, h * 0.10f), Offset(w * 0.68f, h * 0.28f), sw, StrokeCap.Round)
-    }
-}
-
-@Composable
-private fun DrawClockIcon(color: Color) {
-    Canvas(modifier = Modifier.size(15.dp)) {
-        val sw = 1.5.dp.toPx()
-        val r = size.minDimension * 0.40f
-        val c = Offset(size.width * 0.5f, size.height * 0.5f)
-        drawCircle(color = color, radius = r, center = c, style = Stroke(sw))
-        drawLine(color, c, Offset(c.x, c.y - r * 0.55f), sw, StrokeCap.Round)
-        drawLine(color, c, Offset(c.x + r * 0.45f, c.y + r * 0.15f), sw, StrokeCap.Round)
     }
 }

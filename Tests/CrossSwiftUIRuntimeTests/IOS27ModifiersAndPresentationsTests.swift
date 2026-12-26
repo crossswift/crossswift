@@ -140,6 +140,25 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
   }
 
   @MainActor
+  func testSwitchResolvesExplicitStyleBeforeInheritedTint() async throws {
+    let view = VStack {
+      Toggle("Default", isOn: .constant(true))
+      Toggle("Blue", isOn: .constant(true)).tint(.blue)
+      Toggle("Inherited", isOn: .constant(true)).tint(.orange)
+      Toggle("Override", isOn: .constant(true))
+        .toggleStyle(SwitchToggleStyle(tint: .red))
+        .tint(.orange)
+    }
+    let renderer = Renderer(backend: FakeBackend(), root: AnyView(view),
+      size: Size(width: 390, height: 844))
+    renderer.mount()
+    let switches = allNodes(try XCTUnwrap(renderer.tree))
+      .compactMap { $0.props.semanticControl }
+      .filter { $0.kind == "switch" }
+    XCTAssertEqual(switches.map { $0.tint }, [nil, .blue, .orange, .red])
+  }
+
+  @MainActor
   func testFormSubmitAdvancesFocusAndIgnoresLateBlur() async throws {
     struct Editor: View {
       @FocusState var selected: Int?
@@ -402,6 +421,102 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
   }
 
   // MARK: - 5. navigationBarTitleDisplayMode & ToolbarTitleDisplayMode
+
+  func testMobileNavigationBarResolvesPageAndSizeClass() {
+    func mode(
+      _ preference: NavigationBarItem.TitleDisplayMode = .automatic,
+      depth: Int = 0, title: String = "Gallery",
+      principal: Bool = false, search: Bool = false, compact: Bool = false
+    ) -> String {
+      MobileNavigationBar.displayMode(
+        preference, depth: depth, title: title, hasPrincipal: principal,
+        pinnedSearch: search, compactHeight: compact)
+    }
+    XCTAssertEqual(mode(), "large")
+    XCTAssertEqual(mode(depth: 1), "inline")
+    XCTAssertEqual(mode(.large, depth: 2), "large")
+    XCTAssertEqual(mode(.inline), "inline")
+    XCTAssertEqual(mode(search: true), "inline")
+    XCTAssertEqual(mode(.large, compact: true), "inline")
+    XCTAssertEqual(mode(.large, principal: true), "inline")
+    XCTAssertEqual(mode(title: ""), "inline")
+  }
+
+  func testMobileNavigationTitleOnlyTracksPrimaryVerticalScroll() throws {
+    let scroll = Element(kind: .scroll, children: [Element(kind: .text)])
+    var page = Element(kind: .frame, children: [Element(kind: .layer, children: [scroll])])
+    XCTAssertTrue(MobileNavigationBar.attachTitle("Motion", to: &page))
+    let title = try XCTUnwrap(findSemantic("scroll", in: page)?.props.semanticControl)
+    XCTAssertEqual(title.title, "Motion")
+    XCTAssertEqual(title.styleName, "navigationTitle")
+    XCTAssertEqual(title.intValue, Int(MobileNavigationBar.titleHeight))
+    XCTAssertEqual(page.children[0].children[0].children.count, 1)
+    XCTAssertNil(scroll.props.semanticControl)
+
+    var carousel = scroll
+    carousel.props.scrollAxes = .horizontal
+    var row = Element(kind: .container(.vertical), children: [Element(kind: .text), scroll])
+    var nested = Element(kind: .frame, children: [scroll])
+    nested.props.semanticControl = SemanticControl(kind: "navStack")
+    XCTAssertFalse(MobileNavigationBar.attachTitle("Ignored", to: &carousel))
+    XCTAssertFalse(MobileNavigationBar.attachTitle("Ignored", to: &row))
+    XCTAssertFalse(MobileNavigationBar.attachTitle("Ignored", to: &nested))
+    XCTAssertNil(findSemantic("scroll", in: nested))
+  }
+
+  func testPinnedSearchDrawerLeavesTheTitleOnTheList() throws {
+    var field = Element(kind: .frame)
+    field.props.semanticControl = SemanticControl(kind: "searchField", styleName: "navigationBarDrawer.always")
+    let drawer = Element(kind: .padding, children: [field])
+    let list = Element(kind: .scroll, children: [Element(kind: .text)])
+    var page = Element(kind: .container(.vertical), children: [drawer, list])
+    XCTAssertFalse(MobileNavigationBar.attachTitle("Catalog", to: &page))
+    XCTAssertTrue(MobileNavigationBar.attachTitle("Catalog", to: &page, pinnedDrawer: true))
+    XCTAssertEqual(page.children[1].props.semanticControl?.title, "Catalog")
+    XCTAssertEqual(findSemantic("searchField", in: page)?.props.semanticControl, field.props.semanticControl)
+    var other = Element(kind: .container(.vertical), children: [Element(kind: .text), list])
+    XCTAssertFalse(MobileNavigationBar.attachTitle("Catalog", to: &other, pinnedDrawer: true))
+  }
+
+  @MainActor
+  func testNavigationBackButtonSharesToolbarHeightAndKeepsLeadingActions() async throws {
+    var pops = 0
+    var edits = 0
+    let slot = _ToolbarSlotsRowView(
+      items: [AnyView(Button("Edit") { edits += 1 }.buttonStyle(NavigationBarButtonStyle()))],
+      slotKind: "navBarLeading", backAction: { pops += 1 })
+    let renderer = Renderer(
+      backend: FakeBackend(), root: AnyView(slot), size: Size(width: 200, height: 56))
+    renderer.mount()
+    let row = try XCTUnwrap(findSemantic("navBarLeading", in: try XCTUnwrap(renderer.tree)))
+    let back = try XCTUnwrap(findButton(labeled: "Back", in: row))
+    let edit = try XCTUnwrap(findButton(labeled: "Edit", in: row))
+    XCTAssertEqual(back.frame.width, 44, accuracy: 0.5)
+    XCTAssertEqual(back.frame.height, 44, accuracy: 0.5)
+    XCTAssertEqual(edit.frame.height, back.frame.height, accuracy: 0.5)
+    XCTAssertGreaterThan(edit.frame.minX, back.frame.maxX)
+    renderer.performTap(back.id)
+    XCTAssertEqual(pops, 1)
+    XCTAssertEqual(edits, 0)
+    renderer.performTap(edit.id)
+    XCTAssertEqual(edits, 1)
+    XCTAssertEqual(pops, 1)
+  }
+
+  @MainActor
+  func testNavigationBarButtonKeepsItsActionAndTouchTarget() async throws {
+    var tapped = false
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(Button("Reset") { tapped = true }.buttonStyle(NavigationBarButtonStyle())),
+      size: Size(width: 390, height: 56))
+    renderer.mount()
+    let button = try XCTUnwrap(findButton(labeled: "Reset", in: try XCTUnwrap(renderer.tree)))
+    XCTAssertGreaterThanOrEqual(button.frame.height, 44)
+    XCTAssertGreaterThanOrEqual(button.frame.width, 44)
+    renderer.performTap(button.id)
+    XCTAssertTrue(tapped)
+  }
 
   @MainActor
   func testNavigationBarTitleDisplayModeControlsStyleAndHeight() async throws {
@@ -854,6 +969,44 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
   }
 
   @MainActor
+  func testAccessoryGaugeArcLeavesAnOpeningBelowTheValue() async throws {
+    let commands = AccessoryGaugeArc(fraction: 1).path(
+      in: CGRect(x: 0, y: 0, width: 50, height: 50)).commands
+    XCTAssertGreaterThan(commands.count, 3)
+    let end = try XCTUnwrap(commands.dropLast().last)
+    XCTAssertLessThan(commands[1], 25)
+    XCTAssertGreaterThan(end, 25)
+    XCTAssertEqual(commands[1] + end, 50, accuracy: 0.01)
+    XCTAssertGreaterThan(commands[2], 25)
+    XCTAssertEqual(commands[2], try XCTUnwrap(commands.last), accuracy: 0.01)
+  }
+
+  @MainActor
+  func testMobilePopoverUsesViewportWithoutOverridingExplicitSizeOrEdge() async throws {
+    for width: CGFloat? in [nil, 184] {
+      let view = Button("Open") {}
+        .frame(width: 64, height: 32)
+        .popover(isPresented: .constant(true), arrowEdge: .top) {
+          Text("Details")
+            .frame(maxWidth: .infinity)
+            .frame(width: width, height: 48)
+            .presentationCompactAdaptation(.none)
+        }
+      let renderer = Renderer(
+        backend: FakeBackend(), root: AnyView(view), size: Size(width: 390, height: 844))
+      renderer.mount()
+      let popup = try XCTUnwrap(renderer.tree?.popupPresentations.first)
+      XCTAssertEqual(popup.preferredEdge, .top)
+      if let width {
+        XCTAssertEqual(popup.contentSize.width, Double(width), accuracy: 1)
+      } else {
+        XCTAssertGreaterThan(popup.contentSize.width, 240)
+        XCTAssertLessThanOrEqual(popup.contentSize.width, 390)
+      }
+    }
+  }
+
+  @MainActor
   func testPresentationCompactAdaptationSingleAndDirectionalOverloads() async throws {
     // 1. Popover with .presentationCompactAdaptation(.sheet) adapts in compact width,
     //    stays popover in regular tablet width.
@@ -913,6 +1066,68 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
   }
 
   // MARK: - 10. Tab inside TabView
+
+  @MainActor
+  func testMobileTabsKeepSeparateStateWhenSwitchingBetweenIdenticalPages() async throws {
+    struct Page: View {
+      @State var count = 0
+      var body: some View {
+        Button("Count \(count)") { count += 1 }
+      }
+    }
+    struct Tabs: View {
+      @State var index = 0
+      var body: some View {
+        MobileTabLayout(
+          activeIndex: index, showsBar: true,
+          page: MobileTabPage(activeIndex: index, tags: ["first", "second"], page: Page())
+        ) {
+          Button("Switch") { index = 1 - index }
+        }
+      }
+    }
+    let renderer = Renderer(
+      backend: FakeBackend(), root: AnyView(Tabs()), size: Size(width: 390, height: 700))
+    renderer.mount()
+    func tap(_ title: String) throws {
+      let button = try XCTUnwrap(findButton(labeled: title, in: try XCTUnwrap(renderer.tree)), title)
+      renderer.performTap(button.id)
+      renderer.renderIfNeeded()
+    }
+    try tap("Count 0")
+    try tap("Switch")
+    try tap("Count 0")
+    try tap("Count 1")
+    try tap("Switch")
+    try tap("Count 1")
+  }
+
+  @MainActor
+  func testMobileTabViewportReservesTheBarOnlyWhenVisible() async throws {
+    for showsBar in [true, false] {
+      let layout = MobileTabLayout(
+        activeIndex: 2, showsBar: showsBar,
+        page: ScrollView { Text("Last row").frame(height: 1200) }
+      ) {
+        SemanticControlWrapper(semantic: SemanticControl(kind: "tabBar"), content: Color.clear)
+      }
+      let renderer = Renderer(
+        backend: FakeBackend(), root: AnyView(layout), size: Size(width: 390, height: 700))
+      renderer.mount()
+      let tree = try XCTUnwrap(renderer.tree)
+      let page = try XCTUnwrap(findSemantic("tabContent", in: tree))
+      XCTAssertEqual(page.props.semanticControl?.intValue, 2)
+      if showsBar {
+        let bar = try XCTUnwrap(findSemantic("tabBar", in: tree))
+        XCTAssertEqual(bar.frame.maxY, 700, accuracy: 0.5)
+        XCTAssertEqual(bar.frame.height, 72, accuracy: 0.5)
+        XCTAssertEqual(bar.frame.minY - page.frame.maxY, 8, accuracy: 0.5)
+      } else {
+        XCTAssertNil(findSemantic("tabBar", in: tree))
+        XCTAssertEqual(page.frame.height, 700, accuracy: 0.5)
+      }
+    }
+  }
 
   @MainActor
   func testTabStructWorksInsideTabView() async throws {

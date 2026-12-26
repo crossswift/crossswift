@@ -409,6 +409,11 @@ extension Button: _PrimitiveView {
     if role == .destructive {
       props.foreground = Color.red._resolvePrimaryColor(in: EnvironmentValues.current)
     }
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    if props.foreground == nil {
+      props.foreground = EnvironmentValues.current.tint._resolvePrimaryColor(in: EnvironmentValues.current)
+    }
+    #endif
     props.text = resolvedTitle
     props.controlSize = EnvironmentValues.current.controlSize
     return Element(kind: .button, props: props, action: action)

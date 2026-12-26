@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		120902CFAD905AF717134617 /* MobileUIGalleryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D423C5B6FCACCA2B0504695 /* MobileUIGalleryApp.swift */; };
 		3E5883831CDFAE56D6BCD1D5 /* MotionLayoutTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8BE972930FADE5D9F45050A6 /* MotionLayoutTabView.swift */; };
+		517D38922AFC118BC8CCE4F7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 66B0299DD2355729776E667A /* Assets.xcassets */; };
 		549144735BEC9FEF219298BC /* FlowsModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC3E78BA90191C5CF9CE6B1E /* FlowsModels.swift */; };
 		62050C7B5FE75EA4036E509B /* ProjectNavigationFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 06ECD9E0B8588C782788A5A0 /* ProjectNavigationFlowView.swift */; };
 		624054DDEFD6F4C11F50E02D /* ComponentDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3628047A0E9FB7CE4F0D5370 /* ComponentDetailView.swift */; };
@@ -16,6 +17,7 @@
 		723CD3CCBCFC044D500BE533 /* ThemeTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 203FBF33167F7A08C844731D /* ThemeTabView.swift */; };
 		81C43BBB788ADBAD61F49AFF /* GalleryTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6388B31CA503003579E03E95 /* GalleryTheme.swift */; };
 		9428C2370A3A9C1EDF6889AE /* CatalogModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD0CC85E5F8BEBFB08369797 /* CatalogModels.swift */; };
+		956B1B4E98E0B86F2C1BC928 /* Framework7Icons-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = 9654B1A141333DD207053B1C /* Framework7Icons-LICENSE.txt */; };
 		9E1ADA3473F85E03077910D2 /* ValidatedFormFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BCDFE657BDAB1C433B42BDF3 /* ValidatedFormFlowView.swift */; };
 		A90F2023AA1F66C9CFE52BBA /* GallerySharedViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 887952154019AEB0FA5EE76A /* GallerySharedViews.swift */; };
 		E54892827C5D472A1B05CFE9 /* InteractiveListFlowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19C2360A2D3F3695EDBB2D5C /* InteractiveListFlowView.swift */; };
@@ -29,9 +31,11 @@
 		3628047A0E9FB7CE4F0D5370 /* ComponentDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ComponentDetailView.swift; sourceTree = "<group>"; };
 		6388B31CA503003579E03E95 /* GalleryTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryTheme.swift; sourceTree = "<group>"; };
 		65E76CCBCDE0E681EA80C7EC /* MobileUIGallery.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MobileUIGallery.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		66B0299DD2355729776E667A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		683334A8A631C561EE452008 /* FlowsTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowsTabView.swift; sourceTree = "<group>"; };
 		887952154019AEB0FA5EE76A /* GallerySharedViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GallerySharedViews.swift; sourceTree = "<group>"; };
 		8BE972930FADE5D9F45050A6 /* MotionLayoutTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MotionLayoutTabView.swift; sourceTree = "<group>"; };
+		9654B1A141333DD207053B1C /* Framework7Icons-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "Framework7Icons-LICENSE.txt"; sourceTree = "<group>"; };
 		9D423C5B6FCACCA2B0504695 /* MobileUIGalleryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MobileUIGalleryApp.swift; sourceTree = "<group>"; };
 		AC3E78BA90191C5CF9CE6B1E /* FlowsModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FlowsModels.swift; sourceTree = "<group>"; };
 		AD0CC85E5F8BEBFB08369797 /* CatalogModels.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogModels.swift; sourceTree = "<group>"; };
@@ -90,6 +94,8 @@
 		787EF78AEFCFF6D054DD424E /* Sources */ = {
 			isa = PBXGroup;
 			children = (
+				66B0299DD2355729776E667A /* Assets.xcassets */,
+				9654B1A141333DD207053B1C /* Framework7Icons-LICENSE.txt */,
 				2DDAF70A4B6F806E1CD1F740 /* App */,
 				31BA8EF323232EA3BA942B8B /* Catalog */,
 				25EC5580FF7A69416AE50D5A /* Flows */,
@@ -132,6 +138,7 @@
 			buildConfigurationList = DD80F09DCBB3A220523994D5 /* Build configuration list for PBXNativeTarget "MobileUIGallery" */;
 			buildPhases = (
 				D1CC9F2DB939A8F24BBC97A5 /* Sources */,
+				1FD7CC8ECDAA58276F18A44E /* Resources */,
 			);
 			buildRules = (
 			);
@@ -177,6 +184,18 @@
 		};
 /* End PBXProject section */
 
+/* Begin PBXResourcesBuildPhase section */
+		1FD7CC8ECDAA58276F18A44E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				517D38922AFC118BC8CCE4F7 /* Assets.xcassets in Resources */,
+				956B1B4E98E0B86F2C1BC928 /* Framework7Icons-LICENSE.txt in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
 /* Begin PBXSourcesBuildPhase section */
 		D1CC9F2DB939A8F24BBC97A5 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
@@ -204,7 +223,7 @@
 		91C9A515BE1B8D8196422E87 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
@@ -351,7 +370,7 @@
 		E5571F019023BE105E8A730C /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "";
 				CODE_SIGN_IDENTITY = "iPhone Developer";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;

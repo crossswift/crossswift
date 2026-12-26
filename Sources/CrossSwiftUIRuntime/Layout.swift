@@ -2274,7 +2274,10 @@ public struct LayoutEngine {
           return nil
         }
         let explicitW = panel.props.frameWidth ?? panel.props.idealWidth
-        let availW = rect.width > 0 ? rect.width : (pass?.viewportSize.width ?? 0)
+        // The button is an anchor, not the available width for its popover.
+        let viewportWidth = pass?.viewportSize.width ?? 0
+        let availW = e.presentationPopoverChrome && viewportWidth > 0 && !EnvironmentValues.current.drawsDesktopControls
+          ? viewportWidth : (rect.width > 0 ? rect.width : viewportWidth)
         let availH = rect.height > 0 ? rect.height : (pass?.viewportSize.height ?? 0)
         let isSheet = panel.props.semanticControl?.kind == "sheet"
         let isFullScreenSheet = isSheet && panel.props.semanticControl?.styleName == "fullScreenCover"
@@ -2284,7 +2287,11 @@ public struct LayoutEngine {
         if isFullScreenSheet && availW > 0 {
           defaultW = availW
         } else if isMobileSheet {
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          defaultW = activeDetent == nil ? availW : max(1, availW - 16)
+          #else
           defaultW = availW
+          #endif
         } else {
           defaultW = availW > 0 ? min(640.0, max(240.0, availW - 24.0)) : 640.0
         }

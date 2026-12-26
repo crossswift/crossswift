@@ -77,7 +77,11 @@ struct CatalogTabView: View {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 12) {
                     GalleryIconBadge(
-                        systemName: "swift",
+                        icon: Image("SwiftLogo")
+                            .renderingMode(.template)
+                            .resizable()
+                            .frame(width: 22, height: 22)
+                            .accessibilityLabel("Swift"),
                         tint: theme.tintColor,
                         size: 38
                     )

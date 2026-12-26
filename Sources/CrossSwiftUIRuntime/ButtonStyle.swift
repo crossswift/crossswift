@@ -94,7 +94,7 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
       styleName = nil
     }
 
-    if let styleName {
+    if let styleName, env.buttonToggleSelection == nil {
       // Built-in styles decorate a single label. Read its resolved title from
       // the mounted tree instead of evaluating the label at a second identity.
       let labelEl = EnvironmentValues.current.drawsDesktopControls
@@ -196,6 +196,17 @@ struct DesktopButtonMetrics {
   }
 }
 
+private enum ButtonToggleSelectionKey: EnvironmentKey {
+  static let defaultValue: Bool? = nil
+}
+
+extension EnvironmentValues {
+  var buttonToggleSelection: Bool? {
+    get { self[ButtonToggleSelectionKey.self] }
+    set { self[ButtonToggleSelectionKey.self] = newValue }
+  }
+}
+
 private enum ControlSizeKey: EnvironmentKey {
   static let defaultValue: ControlSize = .regular
 }
@@ -293,7 +304,9 @@ public struct BorderedButtonStyle: ButtonStyle {
       let radius = metrics?.radius ?? cornerRadius
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
       let ink = configuration.role == .destructive ? destructiveInk : EnvironmentValues.current.tint
-      let fill = ink.opacity(enabled ? (isPressed ? 0.28 : 0.16) : 0.06)
+      let fill = EnvironmentValues.current.buttonToggleSelection == false || !enabled
+        ? Color.secondary.opacity(isPressed ? 0.24 : 0.14)
+        : ink.opacity(isPressed ? 0.28 : 0.16)
       #else
       let isHovered = hovered
       let fill = desktop ? DesktopButtonMetrics.background(
@@ -337,7 +350,7 @@ public struct BorderedButtonStyle: ButtonStyle {
         }
         .onHover { hovered = $0 }
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      return AnyView(styled.foregroundStyle(ink))
+      return AnyView(styled.foregroundStyle(enabled ? ink : Color.secondary))
       #else
       if configuration.role == .destructive {
         return AnyView(styled.foregroundStyle(destructiveInk))
@@ -392,7 +405,7 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
       .font(metrics?.font ?? labelFont)
       .foregroundStyle(
         isEnabled
-          ? (env.inactiveDesktopControls ? Color.primary : Color.white)
+          ? (env.inactiveDesktopControls ? Color.primary : (env.buttonToggleSelection == false ? tint : Color.white))
           : Color { scheme in scheme == .dark ? (1, 1, 1, 0.42) : (0, 0, 0, 0.38) }
       )
       .padding(.horizontal, metrics?.horizontal ?? hPad)
@@ -401,7 +414,7 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
       .background(
         env.inactiveDesktopControls || (metrics != nil && !isEnabled)
           ? DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
-          : isEnabled ? activeBg.opacity(isPressed ? 0.80 : 1.0)
+          : isEnabled ? activeBg.opacity(env.buttonToggleSelection == false ? 0.16 : (isPressed ? 0.80 : 1.0))
           : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
         in: RoundedRectangle(cornerRadius: metrics?.radius ?? cornerRadius, style: .continuous)
       )
@@ -415,10 +428,8 @@ public struct BorderlessButtonStyle: ButtonStyle {
     let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.65 : 1.0)
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     return configuration.label
-      .font(.body.weight(.medium))
-      .padding(.horizontal, 16)
-      .padding(.vertical, 8)
-      .opacity(alpha)
+      .foregroundStyle(!isEnabled ? Color.primary : (configuration.role == .destructive ? Color.red : EnvironmentValues.current.tint))
+      .opacity(isEnabled ? alpha : 0.8)
     #else
     return configuration.label
       .opacity(alpha)

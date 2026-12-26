@@ -80,12 +80,20 @@ public struct DisclosureGroup<Label: View, Content: View>: View {
         }
       } label: {
         HStack(spacing: 6) {
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          label
+          Spacer()
+          Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 14, weight: .semibold))
+            .frame(width: 16, height: 16)
+          #else
           Image(systemName: expanded ? "chevron.down" : "chevron.right")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
             .frame(width: 14, height: 14)
           label
           Spacer()
+          #endif
         }
         .contentShape(Rectangle())
       }
@@ -95,7 +103,9 @@ public struct DisclosureGroup<Label: View, Content: View>: View {
         VStack(alignment: .leading, spacing: 4) {
           content()
         }
+        #if !os(Android) && (!CROSS_SWIFTUI_HARMONY || CROSS_SWIFTUI_HARMONY_DESKTOP)
         .padding(.leading, 18)
+        #endif
       }
     }
   }
@@ -138,6 +148,21 @@ extension EnvironmentValues {
 extension View {
   public func gaugeStyle(_ style: GaugeStyle) -> some View {
     environment(\.gaugeStyle, style)
+  }
+}
+
+// The bottom gap holds the label. A zero reading still has a marker.
+struct AccessoryGaugeArc: Shape {
+  let fraction: Double
+
+  nonisolated func path(in rect: CGRect) -> Path {
+    var path = Path()
+    path.addArc(
+      center: CGPoint(x: rect.midX, y: rect.midY),
+      radius: max(0, min(rect.width, rect.height) / 2 - 2.5),
+      startAngle: .degrees(140), endAngle: .degrees(140 + 260 * fraction),
+      clockwise: false)
+    return path
   }
 }
 
@@ -199,7 +224,32 @@ public struct Gauge<Label: View, CurrentValueLabel: View, BoundsLabel: View, Mar
   public var body: some View {
     let tint = EnvironmentValues.current.tint
     let isCircular = style.kind == .accessoryCircular || style.kind == .accessoryCircularCapacity
-    if isCircular {
+    let angle = (140 + 260 * fraction) * Double.pi / 180
+    if style.kind == .accessoryCircular && !EnvironmentValues.current.drawsDesktopControls {
+      ZStack {
+        AccessoryGaugeArc(fraction: 1)
+          .stroke(tint, style: StrokeStyle(lineWidth: 5, lineCap: .round))
+        Circle()
+          .fill(tint)
+          .frame(width: 9, height: 9)
+          .overlay { Circle().stroke(Color.white, lineWidth: 1.5) }
+          .offset(
+            x: 25.5 * cos(angle),
+            y: 25.5 * sin(angle))
+        if CurrentValueLabel.self != EmptyView.self {
+          currentValueLabel.font(.caption)
+        } else {
+          Text(verbatim: "\(Int((fraction * 100).rounded()))%").font(.caption)
+        }
+        if Label.self != EmptyView.self {
+          label.font(.caption.weight(.medium))
+            .lineLimit(1)
+            .frame(maxWidth: 36)
+            .offset(y: 20)
+        }
+      }
+      .frame(width: 56, height: 56)
+    } else if isCircular {
       VStack(spacing: 4) {
         ZStack {
           Circle()
@@ -528,6 +578,9 @@ public struct DatePicker<Label: View>: View {
             .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
           }
           .buttonStyle(.plain)
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          .frame(minWidth: displayedComponents.contains([.date, .hourAndMinute]) ? 190 : nil, minHeight: 34)
+          #endif
           .popover(isPresented: $isExpanded) {
             calendarGrid()
           },

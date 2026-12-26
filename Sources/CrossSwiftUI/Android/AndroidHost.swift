@@ -121,7 +121,6 @@ private struct RenderNode: Equatable, Encodable {
   let subtitle: String?
   let styleName: String?
   let tint: UInt32?
-  let canGoBack: Bool
   let isIndeterminate: Bool
   let alertActions: [EncodedAlertAction]?
 
@@ -140,7 +139,7 @@ private struct RenderNode: Equatable, Encodable {
     case gradientStartX, gradientStartY, gradientEndX, gradientEndY
     case boolValue, doubleValue, minValue, maxValue, stepValue, intValue
     case items, itemIcons, itemIconVectors, title, subtitle, styleName, tint
-    case canGoBack, isIndeterminate, alertActions
+    case isIndeterminate, alertActions
   }
 
   /// Compact encoding omits default/zero/false/empty values to shrink JNI JSON payloads.
@@ -218,7 +217,6 @@ private struct RenderNode: Equatable, Encodable {
     try c.encodeIfPresent(subtitle, forKey: .subtitle)
     try c.encodeIfPresent(styleName, forKey: .styleName)
     try c.encodeIfPresent(tint, forKey: .tint)
-    if canGoBack { try c.encode(true, forKey: .canGoBack) }
     if isIndeterminate { try c.encode(true, forKey: .isIndeterminate) }
     try c.encodeIfPresent(alertActions, forKey: .alertActions)
   }
@@ -484,7 +482,6 @@ private struct RenderNode: Equatable, Encodable {
     subtitle = subtitleOverride ?? sem.flatMap { $0.subtitle.isEmpty ? nil : $0.subtitle }
     styleName = sem.flatMap { $0.styleName.isEmpty ? nil : $0.styleName }
     tint = SnapshotBridgeHelpers.resolvedTint(sem?.tint)
-    canGoBack = sem?.canGoBack ?? false
     isIndeterminate = sem?.isIndeterminate ?? false
     alertActions = alertActionsOverride ?? sem.flatMap { s in
       s.alertActions.isEmpty
@@ -1203,6 +1200,9 @@ private final class AndroidBackend: RenderBackend {
     path: [Int] = []
   ) {
     guard element.props.visible else { return }
+    // An unselected ViewThatFits candidate has an empty clip. Its fixed-size
+    // descendants must not leak into the navigation bar at the origin.
+    if element.props.clipped && element.frame.size.isEmpty { return }
     if let h = hoist {
       if path == h.toolbarBarPath || (h.dividerPath != nil && path == h.dividerPath) {
         return
@@ -1226,7 +1226,8 @@ private final class AndroidBackend: RenderBackend {
     }
 
     // Semantic controls render with iOS 1:1 visual styling in Compose
-    if let sem = element.props.semanticControl {
+    // A scroll view may carry navigation title metadata. Keep its scroll children.
+    if let sem = element.props.semanticControl, sem.kind != "scroll" {
       if sem.kind == "navBar" {
         var slotKeys: [String] = []
         func collectNavSlots(_ node: Element) {
@@ -1308,7 +1309,7 @@ private final class AndroidBackend: RenderBackend {
         )
         return
       }
-      if sem.kind == "bottomBar" || sem.kind == "keyboardToolbar" {
+      if sem.kind == "bottomBar" || sem.kind == "keyboardToolbar" || sem.kind == "tabContent" {
         var childKeys: [String] = []
         for child in element.children {
           collect(

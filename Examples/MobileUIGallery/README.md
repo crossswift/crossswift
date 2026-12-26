@@ -18,6 +18,14 @@ Standalone, pure-SwiftUI iOS Human Interface Guidelines showcase built for iOS 1
 - `Sources/Flows/InteractiveListFlowView.swift` — Native `.refreshable`, leading/trailing `.swipeActions`, and `Loaded / Loading / Empty / Error` state machine with `ContentUnavailableView`.
 - `Sources/Motion/MotionLayoutTabView.swift` — Collapsing large header, sticky section headers, `ViewThatFits` adaptive bar, `LazyVGrid(.adaptive(minimum: 155))` responsive grid, `matchedGeometryEffect` spring card, and drag/pinch gesture canvas.
 
+## Icons
+
+The Catalog badge uses the same bundled [Swift logo](https://github.com/swiftlang/swift-org-website/blob/main/assets/images/icon-swift.svg) on iOS, Android, and HarmonyOS. The SVG in `Sources/Assets.xcassets/SwiftLogo.imageset` has the original transform baked into its path. Swift and the Swift logo are trademarks of Apple Inc.
+
+On iOS the other icons use native SF Symbols. CrossSwiftUI on Android and HarmonyOS uses matching [Framework7 Icons](https://github.com/framework7io/framework7-icons) paths first and keeps the built-in artwork when a variant has no equivalent. The app includes the [MIT notice](Sources/Framework7Icons-LICENSE.txt).
+
+To regenerate the mobile table, run `python3 scripts/gallery/framework7_icons.py /path/to/framework7-icons` from the repository root with the unpacked npm package at version 5.0.5. The script lists the selected names and aliases explicitly.
+
 ## Generate & Build
 
 ```bash

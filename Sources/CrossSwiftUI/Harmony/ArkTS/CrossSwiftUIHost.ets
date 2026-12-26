@@ -117,16 +117,6 @@ function datePickerEndDate(minSec: number | undefined, maxSec: number | undefine
   return new Date('2100-12-31T23:59:59');
 }
 
-function formatDateSummary(epochSec: number | undefined, mode: string): string {
-  const d = dateFromEpochSec(epochSec);
-  const pad = (n: number): string => String(n).padStart(2, '0');
-  const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-  const timeStr = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  if (mode === 'hourAndMinute') return timeStr;
-  if (mode === 'date') return dateStr;
-  return `${dateStr} ${timeStr}`;
-}
-
 function transformSvgPathToBoxPx(
   pathData: string,
   minX: number,
@@ -329,6 +319,7 @@ interface GalleryNode {
   gradientColors?: number[];
   boolValue?: boolean;
   doubleValue?: number;
+  dateOffsetSeconds?: number;
   minValue?: number;
   maxValue?: number;
   stepValue?: number;
@@ -339,7 +330,6 @@ interface GalleryNode {
   title?: string;
   subtitle?: string;
   styleName?: string;
-  canGoBack?: boolean;
   tint?: number;
   alertActions?: AlertActionNode[];
   children: GalleryNode[];
@@ -410,6 +400,7 @@ interface RawGalleryNode {
   gradientColors?: number[];
   boolValue?: boolean;
   doubleValue?: number;
+  dateOffsetSeconds?: number;
   minValue?: number;
   maxValue?: number;
   stepValue?: number;
@@ -420,7 +411,6 @@ interface RawGalleryNode {
   title?: string;
   subtitle?: string;
   styleName?: string;
-  canGoBack?: boolean;
   tint?: number;
   alertActions?: AlertActionNode[];
   children?: RawGalleryNode[];
@@ -514,6 +504,7 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     gradientColors: raw.gradientColors,
     boolValue: raw.boolValue ?? false,
     doubleValue: raw.doubleValue ?? 0,
+    dateOffsetSeconds: raw.dateOffsetSeconds,
     minValue: raw.minValue ?? 0,
     maxValue: raw.maxValue ?? 1,
     stepValue: raw.stepValue ?? 0,
@@ -524,7 +515,6 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     title: raw.title,
     subtitle: raw.subtitle,
     styleName: raw.styleName,
-    canGoBack: raw.canGoBack ?? false,
     tint: raw.tint,
     alertActions: raw.alertActions,
     children: rawChildren.map((child: RawGalleryNode) => hydrateGalleryNode(child))
@@ -543,6 +533,19 @@ class GalleryModel {
     } else {
       this.children = snapshot.children.map((child: GalleryNode) => new GalleryModel(child));
     }
+  }
+
+  // A presentation can remount the ArkUI view while retaining the Swift node.
+  private tabs?: Map<number, TabScrollPositions>;
+
+  positionsForTab(index: number): TabScrollPositions {
+    if (!this.tabs) this.tabs = new Map<number, TabScrollPositions>();
+    let positions = this.tabs.get(index);
+    if (!positions) {
+      positions = new TabScrollPositions();
+      this.tabs.set(index, positions);
+    }
+    return positions;
   }
 
   setChildrenIfChanged(next: GalleryModel[]): void {
@@ -744,6 +747,35 @@ class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
   }
 }
 
+// The host may reuse node IDs across tabs. Scope scroll positions to the tab
+// and keep per-frame offsets out of observable component state.
+class TabScrollPositions {
+  offsets: Map<number, number> = new Map<number, number>();
+}
+
+@Component
+struct TabPage {
+  @ObjectLink model: GalleryModel;
+  @Prop topSafeExt: number = 0;
+  @Provide({ allowOverride: 'tabScrollPositions' }) positions: TabScrollPositions = new TabScrollPositions();
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      ForEach(this.model.children, (child: GalleryModel) => {
+        GalleryElement({
+          model: child,
+          parentX: this.model.snapshot.x,
+          parentY: this.model.snapshot.y - this.topSafeExt,
+          parentOpacity: this.model.snapshot.opacity
+        })
+      }, (child: GalleryModel) => String(child.snapshot.id))
+    }
+    .width('100%')
+    .height('100%')
+    .clip(true)
+  }
+}
+
 @Component
 struct GalleryElement {
   @ObjectLink @Watch('syncEditorFocus') model: GalleryModel;
@@ -763,8 +795,21 @@ struct GalleryElement {
   @Consume('safeTop') safeTop: number;
   @Consume('safeBottom') safeBottom: number;
   @Consume('viewportHeight') viewportHeight: number;
+  @Consume('navigationTitleCollapsed') navigationTitleCollapsed: boolean;
 
+  @Consume('tabScrollPositions') tabPositions: TabScrollPositions | undefined;
   private scroller: Scroller = new Scroller();
+
+  private updateScrollPosition(): void {
+    if (!this.tabPositions && this.scrollingTitleHeight() === 0) return;
+    const offset = Math.max(0, this.scroller.currentOffset().yOffset);
+    this.tabPositions?.offsets.set(this.model.snapshot.id, offset);
+    if (this.scrollingTitleHeight() > 0) {
+      const collapsed = offset >= this.scrollingTitleHeight() * 0.75;
+      if (this.navigationTitleCollapsed !== collapsed) this.navigationTitleCollapsed = collapsed;
+    }
+  }
+
   private pinchActive: boolean = false;
   private pinchInitialSpan: number = 1;
   private pinchLastScale: number = 1;
@@ -935,7 +980,7 @@ struct GalleryElement {
 
   private safeTopExtension(): number {
     const k = this.model.snapshot.kind;
-    if (k === 'navStack' || k === 'navBar' || k === 'scroll') {
+    if (k === 'tabContent' || k === 'navStack' || k === 'navBar' || k === 'scroll') {
       return this.touchesSafeTop() ? this.safeTop : 0;
     }
     return 0;
@@ -1042,27 +1087,41 @@ struct GalleryElement {
     }, (child: GalleryModel) => String(child.snapshot.id))
   }
 
+  private titleInset(): number {
+    const leading = this.navSlots('navBarLeading');
+    const trailing = this.navSlots('navBarTrailing');
+    const left = leading.length > 0 ? leading[0].snapshot.width : 0;
+    const right = trailing.length > 0 ? trailing[0].snapshot.width : 0;
+    return 16 + (Math.max(left, right) > 0 ? Math.max(left, right) + 8 : 0);
+  }
+
+  private scrollingTitleHeight(): number {
+    return this.model.snapshot.styleName === 'navigationTitle' ? (this.model.snapshot.intValue ?? 0) : 0;
+  }
+
+  @Builder
+  private largeTitle(height: number) {
+    Row() {
+      Text(this.model.snapshot.title ?? '')
+        .fontSize(34)
+        .fontWeight(FontWeight.Bold)
+        .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .hitTestBehavior(HitTestMode.None)
+    }
+    .width('100%')
+    .height(height)
+    .alignItems(VerticalAlign.Bottom)
+    .padding({ left: 16, right: 16, bottom: 4 })
+  }
+
   @Builder
   private renderNavBar() {
     // iOS 27 Liquid Glass navigation bar: inline or large title + leading/principal/trailing toolbar slots
     Column() {
       Stack() {
         Row({ space: 8 }) {
-          if (this.model.snapshot.canGoBack) {
-            Button({ type: ButtonType.Circle }) {
-              Text('‹')
-                .fontSize(24)
-                .fontWeight(FontWeight.Medium)
-                .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
-                .offset({ y: -1 })
-            }
-            .width(40)
-            .height(40)
-            .backgroundColor(this.isAppDark() ? '#d82c2c2e' : '#e8ffffff')
-            .border({ width: 0.8, color: this.isAppDark() ? '#33ffffff' : '#ccffffff' })
-            .shadow({ radius: 10, color: '#22000000', offsetY: 3 })
-            .onClick(() => this.emitEvent(this.model.snapshot.id, 14, ''))
-          }
           this.renderNavSlot('navBarLeading')
           Blank()
           this.renderNavSlot('navBarTrailing')
@@ -1073,35 +1132,29 @@ struct GalleryElement {
         .padding({ left: 16, right: 16 })
 
         if (this.navSlots('navBarPrincipal').length > 0) {
-          this.renderNavSlot('navBarPrincipal')
-        } else if (this.model.snapshot.styleName !== 'large' && (this.model.snapshot.title ?? '').length > 0) {
+          Row() {
+            this.renderNavSlot('navBarPrincipal')
+          }
+          .constraintSize({ maxWidth: Math.max(0, this.model.snapshot.width - 2 * this.titleInset()) })
+          .clip(true)
+        } else if (this.model.snapshot.styleName !== 'large' &&
+          (this.model.snapshot.styleName !== 'collapsible' || this.navigationTitleCollapsed) &&
+          (this.model.snapshot.title ?? '').length > 0) {
           Text(this.model.snapshot.title ?? '')
             .fontSize(17)
             .fontWeight(FontWeight.Bold)
             .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
             .maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .padding({ left: 68, right: 68 })
+            .padding({ left: this.titleInset(), right: this.titleInset() })
             .hitTestBehavior(HitTestMode.None)
         }
       }
       .width('100%')
-      .height(this.model.snapshot.styleName === 'large' ? '44vp' : '100%')
+      .height(this.model.snapshot.styleName === 'large' ? '56vp' : '100%')
 
       if (this.model.snapshot.styleName === 'large' && (this.model.snapshot.title ?? '').length > 0) {
-        Row() {
-          Text(this.model.snapshot.title ?? '')
-            .fontSize(34)
-            .fontWeight(FontWeight.Bold)
-            .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
-            .maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
-            .hitTestBehavior(HitTestMode.None)
-        }
-        .width('100%')
-        .layoutWeight(1)
-        .alignItems(VerticalAlign.Bottom)
-        .padding({ left: 16, right: 16, bottom: 6 })
+        this.largeTitle(this.model.snapshot.height - 56)
       }
     }
     .width('100%')
@@ -1111,35 +1164,44 @@ struct GalleryElement {
 
   @Builder
   private renderWheelPicker() {
-    TextPicker({
-      range: this.model.snapshot.items ?? [],
-      selected: this.model.snapshot.intValue ?? 0
-    })
-      .canLoop(false)
-      .selectedTextStyle({
-        color: this.model.snapshot.tint !== undefined
-          ? this.activeAccentHex()
-          : (this.isAppDark() ? '#ffffffff' : '#ff000000'),
-        font: { size: 19, weight: FontWeight.Bold }
+    Stack() {
+      Row()
+        .width('100%')
+        .height(32)
+        .borderRadius(16)
+        .backgroundColor(this.isNodeDark() ? '#1effffff' : '#0e000000')
+        .hitTestBehavior(HitTestMode.None)
+      TextPicker({
+        range: this.model.snapshot.items ?? [],
+        selected: this.model.snapshot.intValue ?? 0
       })
-      .textStyle({
-        color: this.isAppDark() ? '#ccffffff' : '#ff3c3c43',
-        font: { size: 16, weight: FontWeight.Normal }
-      })
-      .disappearTextStyle({
-        color: this.isAppDark() ? '#55ffffff' : '#553c3c43',
-        font: { size: 14, weight: FontWeight.Normal }
-      })
-      .enabled(this.model.snapshot.enabled)
-      .opacity(this.model.snapshot.enabled ? 1 : 0.45)
-      .width('100%')
-      .height('100%')
-      .onChange((_value: string | string[], index: number | number[]) => {
-        const idx = Array.isArray(index) ? (index.length > 0 ? index[0] : 0) : index;
-        if (idx !== (this.model.snapshot.intValue ?? 0)) {
-          this.emitEvent(this.model.snapshot.id, 12, String(idx));
-        }
-      })
+        .canLoop(false)
+        .defaultPickerItemHeight(32)
+        .divider(null)
+        .selectedTextStyle({
+          color: this.isNodeDark() ? '#ffffffff' : '#ff000000',
+          font: { size: 21, weight: FontWeight.Normal }
+        })
+        .textStyle({
+          color: this.isNodeDark() ? '#38ffffff' : '#30000000',
+          font: { size: 18, weight: FontWeight.Normal }
+        })
+        .disappearTextStyle({
+          color: this.isNodeDark() ? '#14ffffff' : '#10000000',
+          font: { size: 16, weight: FontWeight.Normal }
+        })
+        .enabled(this.model.snapshot.enabled)
+        .width('100%')
+        .height('100%')
+        .onChange((_value: string | string[], index: number | number[]) => {
+          const idx = Array.isArray(index) ? (index.length > 0 ? index[0] : 0) : index;
+          if (idx !== (this.model.snapshot.intValue ?? 0)) {
+            this.emitEvent(this.model.snapshot.id, 12, String(idx));
+          }
+        })
+    }
+    .width('100%')
+    .height('100%')
   }
 
   @Builder
@@ -1148,7 +1210,7 @@ struct GalleryElement {
       if (this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) {
         Row() {
           Row()
-            .width(56)
+            .width(38)
             .height(5)
             .borderRadius(2.5)
             .backgroundColor(this.isAppDark() ? '#52ffffff' : '#3d000000')
@@ -1203,7 +1265,7 @@ struct GalleryElement {
     .height('100%')
     .borderRadius(this.model.snapshot.styleName === 'fullScreenCover'
       ? { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 }
-      : { topLeft: 32, topRight: 32, bottomLeft: 0, bottomRight: 0 })
+      : { topLeft: 36, topRight: 36, bottomLeft: 36, bottomRight: 36 })
     .backgroundColor(this.isAppDark() ? '#ff1c1c1e' : '#fff2f2f7')
     .shadow(this.model.snapshot.styleName === 'fullScreenCover'
       ? { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 }
@@ -1277,10 +1339,12 @@ struct GalleryElement {
         .width(`${Math.max(0, Math.min(100, (((this.model.snapshot.doubleValue ?? 0) - (this.model.snapshot.minValue ?? 0)) / Math.max(0.0001, (this.model.snapshot.maxValue ?? 1) - (this.model.snapshot.minValue ?? 0))) * 100))}%`)
         .height(6)
         .borderRadius(3)
-        .backgroundColor(this.model.snapshot.enabled ? this.color(this.model.snapshot.tint, '#ff007aff') : '#738e8e93')
+        .backgroundColor(this.color(this.model.snapshot.tint, '#ff007aff'))
+        .opacity(this.model.snapshot.enabled ? 1 : 0.35)
       Row()
         .width(36)
         .height(22)
+        .opacity(this.model.snapshot.enabled ? 1 : 0)
         .borderRadius(11)
         .backgroundColor('#ffffffff')
         .border({ width: 0.6, color: '#14000000' })
@@ -1551,13 +1615,26 @@ struct GalleryElement {
 
   @Builder
   private renderMenuPicker() {
-    Button((this.model.snapshot.title ?? '') + ' ⌄', { type: ButtonType.Capsule })
+    Row({ space: 4 }) {
+      Text(this.model.snapshot.title ?? '')
+        .fontSize(17)
+        .fontColor(this.model.snapshot.enabled ? this.activeAccentHex() : (this.isNodeDark() ? '#99ebebf5' : '#993c3c43'))
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .flexShrink(1)
+      Path()
+        .commands(scaleSvgPathToPx('M1 6 L5 2 L9 6 M1 10 L5 14 L9 10', this.pxScale))
+        .width(10)
+        .height(16)
+        .fill('#00000000')
+        .stroke(this.model.snapshot.enabled ? this.activeAccentHex() : (this.isNodeDark() ? '#99ebebf5' : '#993c3c43'))
+        .strokeWidth(1.6)
+        .strokeLineCap(LineCapStyle.Round)
+        .strokeLineJoin(LineJoinStyle.Round)
+    }
       .width('100%')
       .height('100%')
-      .padding({ left: 4, right: 4 })
-      .fontSize(14)
-      .fontColor(this.activeAccentHex())
-      .backgroundColor(this.isAppDark() ? '#3d767680' : '#1f767680')
+      .justifyContent(FlexAlign.End)
       .enabled(this.model.snapshot.enabled)
       .bindMenu((this.model.snapshot.items ?? []).map((label: string, idx: number): MenuElement => ({
         value: idx === (this.model.snapshot.intValue ?? 0) ? '✓ ' + label : label,
@@ -1628,15 +1705,37 @@ struct GalleryElement {
     .alignItems(VerticalAlign.Center)
   }
 
-  private openNativeDateOrTimeDialog(): void {
+  // Swift Foundation and ArkTS can run with different local time zones.
+  // Present the same wall time as Swift and undo the shift when committing.
+  private pickerDate(): Date {
     const snap = this.model.snapshot;
-    const mode = snap.subtitle ?? 'dateAndTime';
-    const current = dateFromEpochSec(snap.doubleValue);
+    const date = dateFromEpochSec(snap.doubleValue);
+    if (snap.dateOffsetSeconds !== undefined) {
+      date.setTime(date.getTime() + (snap.dateOffsetSeconds + date.getTimezoneOffset() * 60) * 1000);
+    }
+    return date;
+  }
+
+  private commitPickerDate(date: Date): void {
+    const snap = this.model.snapshot;
+    const shift = snap.dateOffsetSeconds === undefined ? 0 : snap.dateOffsetSeconds + date.getTimezoneOffset() * 60;
+    this.emitEvent(snap.id, 20, String(date.getTime() / 1000 - shift));
+  }
+
+  private pickerLabel(time: boolean): string {
+    const date = this.pickerDate();
+    if (time) return String(date.getHours()).padStart(2, '0') + ':' + String(date.getMinutes()).padStart(2, '0');
+    return date.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
+  }
+
+  private openNativeDateOrTimeDialog(time: boolean): void {
+    const snap = this.model.snapshot;
+    const current = this.pickerDate();
     const accent = this.activeAccentHex();
     const bgHex = this.isAppDark() ? '#ff242428' : '#ffffffff';
     const textHex = this.isAppDark() ? '#e6ffffff' : '#ff182431';
     const dimHex = this.isAppDark() ? '#66ffffff' : '#66182431';
-    if (mode === 'hourAndMinute') {
+    if (time) {
       this.getUIContext().showTimePickerDialog({
         selected: current,
         useMilitaryTime: true,
@@ -1649,7 +1748,7 @@ struct GalleryElement {
         onAccept: (res: TimePickerResult) => {
           const next = new Date(current.getTime());
           next.setHours(res.hour, res.minute, 0, 0);
-          this.emitEvent(snap.id, 20, String(next.getTime() / 1000));
+          this.commitPickerDate(next);
         }
       });
     } else {
@@ -1657,7 +1756,7 @@ struct GalleryElement {
         start: datePickerStartDate(snap.minValue, snap.maxValue),
         end: datePickerEndDate(snap.minValue, snap.maxValue),
         selected: current,
-        showTime: mode === 'dateAndTime',
+        showTime: false,
         useMilitaryTime: true,
         backgroundColor: bgHex,
         selectedTextStyle: { color: accent, font: { size: 20, weight: FontWeight.Bold } },
@@ -1666,7 +1765,8 @@ struct GalleryElement {
         acceptButtonStyle: { fontColor: accent },
         cancelButtonStyle: { fontColor: this.isAppDark() ? '#ccffffff' : '#99000000' },
         onDateAccept: (val: Date) => {
-          this.emitEvent(snap.id, 20, String(val.getTime() / 1000));
+          val.setHours(current.getHours(), current.getMinutes(), 0, 0);
+          this.commitPickerDate(val);
         }
       });
     }
@@ -1677,7 +1777,7 @@ struct GalleryElement {
     if (this.model.snapshot.styleName === 'graphical' || this.model.snapshot.styleName === 'wheel' ||
       this.model.snapshot.height >= 120) {
       if ((this.model.snapshot.subtitle ?? 'dateAndTime') === 'hourAndMinute') {
-        TimePicker({ selected: dateFromEpochSec(this.model.snapshot.doubleValue) })
+        TimePicker({ selected: this.pickerDate() })
           .useMilitaryTime(true)
           .selectedTextStyle({ color: this.activeAccentHex(), font: { size: 18, weight: FontWeight.Bold } })
           .textStyle({ color: this.isAppDark() ? '#ccffffff' : '#ff182431', font: { size: 15 } })
@@ -1686,15 +1786,15 @@ struct GalleryElement {
           .width('100%')
           .height('100%')
           .onChange((res: TimePickerResult) => {
-            const next = dateFromEpochSec(this.model.snapshot.doubleValue);
+            const next = this.pickerDate();
             next.setHours(res.hour, res.minute, 0, 0);
-            this.emitEvent(this.model.snapshot.id, 20, String(next.getTime() / 1000));
+            this.commitPickerDate(next);
           })
       } else {
         DatePicker({
           start: datePickerStartDate(this.model.snapshot.minValue, this.model.snapshot.maxValue),
           end: datePickerEndDate(this.model.snapshot.minValue, this.model.snapshot.maxValue),
-          selected: dateFromEpochSec(this.model.snapshot.doubleValue)
+          selected: this.pickerDate()
         })
           .selectedTextStyle({ color: this.activeAccentHex(), font: { size: 18, weight: FontWeight.Bold } })
           .textStyle({ color: this.isAppDark() ? '#ccffffff' : '#ff182431', font: { size: 15 } })
@@ -1703,37 +1803,76 @@ struct GalleryElement {
           .width('100%')
           .height('100%')
           .onDateChange((val: Date) => {
-            this.emitEvent(this.model.snapshot.id, 20, String(val.getTime() / 1000));
+            this.commitPickerDate(val);
           })
       }
     } else {
-      Button(formatDateSummary(this.model.snapshot.doubleValue, this.model.snapshot.subtitle ?? 'dateAndTime'),
-        { type: ButtonType.Capsule })
-        .width('100%')
-        .height('100%')
-        .fontSize(13)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.activeAccentHex())
-        .backgroundColor(this.activeAccentNum() !== undefined
-          ? argbWithAlpha(this.activeAccentNum() as number, this.isAppDark() ? 0x2e : 0x18)
-          : '#180a59f7')
-        .enabled(this.model.snapshot.enabled)
-        .opacity(this.model.snapshot.enabled ? 1 : 0.45)
-        .onClick(() => {
-          if (this.model.snapshot.enabled) {
-            this.openNativeDateOrTimeDialog();
-          }
-        })
+      Row({ space: 4 }) {
+        if (this.model.snapshot.subtitle !== 'hourAndMinute') {
+          this.pickerChip(false)
+        }
+        if (this.model.snapshot.subtitle !== 'date') {
+          this.pickerChip(true)
+        }
+      }
+      .width('100%')
+      .height('100%')
+      .justifyContent(FlexAlign.End)
     }
   }
 
   @Builder
+  private pickerChip(time: boolean) {
+    Button(this.pickerLabel(time), { type: ButtonType.Capsule })
+      .height(34)
+      .padding({ left: 9, right: 9 })
+      .fontSize(16)
+      .fontWeight(FontWeight.Normal)
+      .fontColor(this.isNodeDark() ? '#ffffffff' : '#ff000000')
+      .backgroundColor(!this.model.snapshot.enabled ? '#00000000' : (this.isNodeDark() ? '#3d767680' : '#1f767680'))
+      .stateEffect(this.model.snapshot.enabled)
+      .onClick(() => {
+        if (this.model.snapshot.enabled) this.openNativeDateOrTimeDialog(time);
+      })
+  }
+
+  private stackAlertActions(): boolean {
+    const actions = this.model.snapshot.alertActions ?? [];
+    return this.model.snapshot.kind === 'confirmationDialog' || actions.length > 2 ||
+      actions.some((action: AlertActionNode) => action.title.length > 14);
+  }
+
+  private alertIndices(): number[] {
+    const actions = this.model.snapshot.alertActions ?? [];
+    const indices = actions.map((action: AlertActionNode, index: number) => index);
+    if (!this.stackAlertActions() && actions.length === 2 && actions[1].role === 'cancel') {
+      indices.reverse();
+    }
+    return indices;
+  }
+
+  @Builder
+  private alertButton(act: AlertActionNode, index: number) {
+    Button(act.title, { type: ButtonType.Capsule })
+      .height(44)
+      .width(this.stackAlertActions() ? '100%' : undefined)
+      .layoutWeight(this.stackAlertActions() ? 0 : 1)
+      .fontSize(16)
+      .fontWeight(FontWeight.Medium)
+      .fontColor(act.role === 'destructive' ? '#ffff3b30' : '#ff007aff')
+      .backgroundColor(this.isAppDark() ? '#1fffffff' : '#14000000')
+      .enabled(act.enabled)
+      .onClick(() => this.emitEvent(this.model.snapshot.id, 12, String(index)))
+  }
+
+  @Builder
   private renderAlert() {
-    Column({ space: 12 }) {
+    Column({ space: this.stackAlertActions() ? 5 : 12 }) {
       if ((this.model.snapshot.title ?? '').length > 0) {
         Text(this.model.snapshot.title ?? '')
+          .textAlign(this.model.snapshot.kind === 'confirmationDialog' ? TextAlign.Center : TextAlign.Start)
           .fontSize(17)
-          .fontWeight(FontWeight.Bold)
+          .fontWeight(this.model.snapshot.kind === 'confirmationDialog' ? FontWeight.Medium : FontWeight.Bold)
           .fontColor(this.isAppDark() ? '#ffffffff' : '#ff000000')
           .width('100%')
       }
@@ -1743,25 +1882,29 @@ struct GalleryElement {
           .fontColor(this.isAppDark() ? '#ccebebf5' : '#b83c3c43')
           .width('100%')
       }
-      Row({ space: 10 }) {
-        ForEach(this.model.snapshot.alertActions ?? [], (act: AlertActionNode, idx: number) => {
-          Button(act.title, { type: ButtonType.Capsule })
-            .layoutWeight(1)
-            .height(42)
-            .fontSize(15)
-            .fontWeight(act.role === 'cancel' ? FontWeight.Medium : FontWeight.Bold)
-            .fontColor(act.role === 'destructive'
-              ? '#ffff3b30'
-              : (this.isAppDark() ? '#ffffffff' : '#ff000000'))
-            .backgroundColor(this.isAppDark() ? '#1fffffff' : '#14000000')
-            .enabled(act.enabled)
-            .onClick(() => this.emitEvent(this.model.snapshot.id, 12, String(idx)))
-        }, (act: AlertActionNode, idx: number) => `${idx}_${act.title}`)
+      if (this.stackAlertActions()) {
+        Scroll() {
+          Column({ space: 5 }) {
+            ForEach(this.model.snapshot.alertActions ?? [], (act: AlertActionNode, idx: number) => {
+              this.alertButton(act, idx)
+            }, (act: AlertActionNode, idx: number) => `${idx}_${act.title}`)
+          }
+          .width('100%')
+        }
+        .width('100%')
+        .layoutWeight(1)
+      } else {
+        Row({ space: 10 }) {
+          ForEach(this.alertIndices(), (idx: number) => {
+            this.alertButton(this.model.snapshot.alertActions![idx], idx)
+          }, (idx: number) => String(idx))
+        }
+        .width('100%')
       }
-      .width('100%')
     }
     .width('100%')
-    .padding(20)
+    .height(this.stackAlertActions() ? '100%' : undefined)
+    .padding(this.model.snapshot.kind === 'confirmationDialog' ? 16 : (this.stackAlertActions() ? 12 : 20))
     .borderRadius(28)
     .backgroundColor(this.isAppDark() ? '#f2242428' : '#f5f7f7fa')
     .border({ width: 0.8, color: this.isAppDark() ? '#33ffffff' : '#ccffffff' })
@@ -1800,6 +1943,10 @@ struct GalleryElement {
       this.renderBottomBar()
     } else if (this.model.snapshot.kind === 'sheet') {
       this.renderSheet()
+    } else if (this.model.snapshot.kind === 'tabContent') {
+      ForEach([this.model.snapshot.intValue ?? 0], (index: number) => {
+        TabPage({ model: this.model, topSafeExt: this.safeTopExtension(), positions: this.model.positionsForTab(index) })
+      }, (index: number) => String(index))
     } else if (this.model.snapshot.kind === 'tabBar') {
       this.renderTabBar()
     } else if (this.model.snapshot.kind === 'alert' || this.model.snapshot.kind === 'confirmationDialog') {
@@ -1945,11 +2092,11 @@ struct GalleryElement {
           .type(this.resolveTextAreaType())
           .onSubmit(() => this.emitEvent(this.model.snapshot.id, 16, ''))
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
-            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : '#14767680')))
+            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : Color.Transparent))
           .padding(this.model.snapshot.plainTextField ? 0
-            : (this.isDesktop ? { left: 8, right: 8, top: 6, bottom: 6 } : { left: 12, right: 12, top: 8, bottom: 8 }))
-          .borderRadius(this.model.snapshot.plainTextField ? 0 : (this.isDesktop ? 6 : 14))
-          .border(this.isDesktop && !this.model.snapshot.plainTextField
+            : (this.isDesktop ? { left: 8, right: 8, top: 6, bottom: 6 } : { left: 6, right: 6, top: 5, bottom: 5 }))
+          .borderRadius(this.model.snapshot.plainTextField ? 0 : 6)
+          .border(!this.model.snapshot.plainTextField
             ? { width: 1, color: this.isNodeDark() ? '#26ffffff' : '#24000000', radius: 6 }
             : { width: 0, color: '#00000000' })
           .fontSize(this.model.snapshot.fontSize + 'vp')
@@ -1973,12 +2120,13 @@ struct GalleryElement {
       } else {
         TextInput({ text: this.model.snapshot.text, placeholder: this.model.snapshot.placeholder })
           .type(this.resolveInputType())
+          .showPasswordIcon(this.isDesktop)
           .backgroundColor(this.model.snapshot.plainTextField ? Color.Transparent
-            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : (this.isNodeDark() ? '#14ffffff' : '#14767680')))
+            : (this.isDesktop ? (this.isNodeDark() ? '#14ffffff' : '#ffffffff') : Color.Transparent))
           .padding(this.model.snapshot.plainTextField ? 0
-            : (this.isDesktop ? { left: 8, right: 8, top: 0, bottom: 0 } : { left: 12, right: 12, top: 0, bottom: 0 }))
-          .borderRadius(this.model.snapshot.plainTextField ? 0 : (this.isDesktop ? 6 : 14))
-          .border(this.isDesktop && !this.model.snapshot.plainTextField
+            : (this.isDesktop ? { left: 8, right: 8, top: 0, bottom: 0 } : { left: 6, right: 6, top: 0, bottom: 0 }))
+          .borderRadius(this.model.snapshot.plainTextField ? 0 : 6)
+          .border(!this.model.snapshot.plainTextField
             ? { width: 1, color: this.isNodeDark() ? '#26ffffff' : '#24000000', radius: 6 }
             : { width: 0, color: '#00000000' })
           .fontSize(this.model.snapshot.fontSize + 'vp')
@@ -2004,24 +2152,30 @@ struct GalleryElement {
     } else if (this.model.snapshot.kind === 'scroll') {
       Scroll(this.scroller) {
         Stack({ alignContent: Alignment.TopStart }) {
+          // Keep the title inset in the stack geometry even when only the inline title is visible.
+          if (this.scrollingTitleHeight() > 0 && !this.navigationTitleCollapsed) {
+            this.largeTitle(this.scrollingTitleHeight())
+          }
           ForEach(this.model.children, (child: GalleryModel) => {
             GalleryElement({
               model: child,
               parentX: this.model.snapshot.x,
-              parentY: this.model.snapshot.y - this.safeTopExtension(),
+              parentY: this.model.snapshot.y - this.safeTopExtension() - this.scrollingTitleHeight(),
               parentOpacity: this.model.snapshot.opacity
             })
           }, (child: GalleryModel) => String(child.snapshot.id))
         }
         .width(this.model.children.length > 0 ? this.model.children[0].snapshot.width : this.model.snapshot.width)
         .height((this.model.children.length > 0 ? this.model.children[0].snapshot.height : this.model.snapshot.height)
-          + this.safeTopExtension() + this.safeBottomExtension())
+          + this.safeTopExtension() + this.safeBottomExtension() + this.scrollingTitleHeight())
       }
       .align(Alignment.TopStart)
       .width('100%')
       .height('100%')
       .scrollable(this.model.snapshot.scrollDirection === 'both' ? ScrollDirection.FREE :
         this.model.snapshot.scrollDirection === 'horizontal' ? ScrollDirection.Horizontal : ScrollDirection.Vertical)
+      .initialOffset({ xOffset: 0, yOffset: this.tabPositions?.offsets.get(this.model.snapshot.id) ?? 0 })
+      .onDidScroll(() => this.updateScrollPosition())
       .edgeEffect(EdgeEffect.Spring)
       .scrollBar(this.model.snapshot.scrollIndicators ? BarState.Auto : BarState.Off)
     } else if (this.model.snapshot.kind === 'button' && this.model.children.length === 0) {
@@ -2182,6 +2336,29 @@ struct GalleryElement {
   }
 }
 
+// Scope the inline title to a single retained destination, just like the scroller.
+@Component
+struct NavigationPage {
+  @ObjectLink model: GalleryModel;
+  @Prop parentX: number;
+  @Prop parentY: number;
+  @Prop parentOpacity: number;
+  @Provide({ allowOverride: 'navigationTitleCollapsed' }) navigationTitleCollapsed: boolean = false;
+
+  build() {
+    Stack({ alignContent: Alignment.TopStart }) {
+      GalleryElement({
+        model: this.model,
+        parentX: this.parentX,
+        parentY: this.parentY,
+        parentOpacity: this.parentOpacity
+      })
+    }
+    .width('100%')
+    .height('100%')
+  }
+}
+
 @Component
 struct NavStackHost {
   @ObjectLink @Watch('syncNavStack') model: GalleryModel;
@@ -2256,16 +2433,12 @@ struct NavStackHost {
   private buildDestination(name: string) {
     NavDestination() {
       if (this.pageCache.has(name)) {
-        Stack({ alignContent: Alignment.TopStart }) {
-          GalleryElement({
-            model: this.pageCache.get(name) as GalleryModel,
-            parentX: this.model.snapshot.x,
-            parentY: this.model.snapshot.y - this.topSafeExt,
-            parentOpacity: this.model.snapshot.opacity
-          })
-        }
-        .width('100%')
-        .height('100%')
+        NavigationPage({
+          model: this.pageCache.get(name) as GalleryModel,
+          parentX: this.model.snapshot.x,
+          parentY: this.model.snapshot.y - this.topSafeExt,
+          parentOpacity: this.model.snapshot.opacity
+        })
       }
     }
     .hideTitleBar(true)
@@ -2278,6 +2451,7 @@ struct NavStackHost {
         } else {
           nativeApp.surfaceEvent(this.surfaceId, this.model.snapshot.id, 14, '');
         }
+        return true;
       }
       return false;
     })
@@ -2286,16 +2460,12 @@ struct NavStackHost {
   build() {
     Navigation(this.pageInfos) {
       if (this.rootModel) {
-        Stack({ alignContent: Alignment.TopStart }) {
-          GalleryElement({
-            model: this.rootModel,
-            parentX: this.model.snapshot.x,
-            parentY: this.model.snapshot.y - this.topSafeExt,
-            parentOpacity: this.model.snapshot.opacity
-          })
-        }
-        .width('100%')
-        .height('100%')
+        NavigationPage({
+          model: this.rootModel,
+          parentX: this.model.snapshot.x,
+          parentY: this.model.snapshot.y - this.topSafeExt,
+          parentOpacity: this.model.snapshot.opacity
+        })
       }
     }
     .mode(NavigationMode.Stack)
@@ -2319,6 +2489,7 @@ struct Index {
   @State private contentHeight: number = 0;
   @Provide('isDesktop') isDesktop: boolean = {{IS_DESKTOP}};
   @Provide('surfaceId') surfaceId: number = 0;
+  @Provide('tabScrollPositions') tabScrollPositions: TabScrollPositions | undefined = undefined;
   @Provide('effectiveDark') effectiveDark: boolean = false;
   @Provide('themeDark') themeDark: boolean = false;
   @Provide('themeSurfaceBg') themeSurfaceBg: number = -1;
@@ -2329,6 +2500,7 @@ struct Index {
   @Provide('safeLeft') safeLeft: number = 0;
   @Provide('safeRight') safeRight: number = 0;
   @Provide('viewportHeight') viewportHeight: number = 0;
+  @Provide({ allowOverride: 'navigationTitleCollapsed' }) navigationTitleCollapsed: boolean = false;
   @StorageProp('crossSwiftIsDark') @Watch('onColorModeChange') isDark: boolean = false;
   @StorageProp('crossSwiftSafeTopPx') @Watch('onSafeAreaChange') safeTopPx: number = 0;
   @StorageProp('crossSwiftSafeBottomPx') @Watch('onSafeAreaChange') safeBottomPx: number = 0;

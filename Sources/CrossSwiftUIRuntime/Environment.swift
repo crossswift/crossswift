@@ -151,7 +151,12 @@ public struct EnvironmentValues {
   public var isEnabled: Bool
   public var layoutDirection: LayoutDirection = .leftToRight
   public var colorScheme: ColorScheme = .light
-  public var tint: Color = .blue
+  // Untinted switches use the system green. Explicit blue must remain distinguishable.
+  private(set) var explicitTint: Color?
+  public var tint: Color {
+    get { explicitTint ?? .blue }
+    set { explicitTint = newValue }
+  }
   public var locale: Locale {
     get { self[LocaleKey.self] }
     set { self[LocaleKey.self] = newValue }
@@ -225,7 +230,7 @@ public struct EnvironmentValues {
       isEnabled == other.isEnabled,
       layoutDirection == other.layoutDirection,
       colorScheme == other.colorScheme,
-      tint == other.tint,
+      explicitTint == other.explicitTint,
       font == other.font,
       accessibilityReduceMotion == other.accessibilityReduceMotion,
       hasFocusedEditor == other.hasFocusedEditor,

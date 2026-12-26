@@ -521,9 +521,13 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
               content: HStack(spacing: 10) {
                 if sidebarHidden { sidebarButton }
                 if isPushed {
+                  #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+                  _ToolbarSlotsRowView(items: [], slotKind: "navBarLeading", backAction: popDetail)
+                  #else
                   _MacOSBackButton {
                     popDetail()
                   }
+                  #endif
                 }
                 if let toolbar = envToolbar {
                   toolbar.view
@@ -1052,6 +1056,51 @@ private final class _NavigationChromeCache {
   }
 }
 
+// Only the page's primary vertical scroll view owns the large title. A carousel,
+// a nested stack or a list further down a form must not drive the top bar.
+enum MobileNavigationBar {
+  static let inlineHeight: CGFloat = 56
+  static let titleHeight: CGFloat = 48
+
+  static func displayMode(
+    _ mode: NavigationBarItem.TitleDisplayMode, depth: Int, title: String,
+    hasPrincipal: Bool, pinnedSearch: Bool, compactHeight: Bool
+  ) -> String {
+    guard !title.isEmpty, !hasPrincipal, !compactHeight else { return "inline" }
+    switch mode {
+    case .inline: return "inline"
+    case .large: return "large"
+    case .automatic: return depth == 0 && !pinnedSearch ? "large" : "inline"
+    }
+  }
+
+  private static func isSearchDrawer(_ element: Element) -> Bool {
+    if let control = element.props.semanticControl {
+      return control.kind == "searchField" && control.styleName == "navigationBarDrawer.always"
+    }
+    return element.children.count == 1 && isSearchDrawer(element.children[0])
+  }
+
+  static func attachTitle(_ title: String, to page: inout Element, pinnedDrawer: Bool = false) -> Bool {
+    guard page.props.semanticControl == nil, !page.children.isEmpty else { return false }
+    switch page.kind {
+    case .scroll:
+      guard page.props.scrollAxes == .vertical else { return false }
+      page.props.semanticControl = SemanticControl(
+        kind: "scroll", intValue: Int(titleHeight), title: title, styleName: "navigationTitle")
+    case .container(.vertical) where pinnedDrawer && page.children.count == 2:
+      guard isSearchDrawer(page.children[0]), attachTitle(title, to: &page.children[1]) else { return false }
+    case .frame, .padding, .layer, .fragment, .container(.vertical):
+      guard page.children.count == 1,
+        attachTitle(title, to: &page.children[0], pinnedDrawer: pinnedDrawer)
+      else { return false }
+    default: return false
+    }
+    page.markExternallyTransformedIfEvaluated()
+    return true
+  }
+}
+
 private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveView {
   @State var chromeCache = _NavigationChromeCache()
   typealias Body = Never
@@ -1068,30 +1117,38 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
     let collected = _NavigationChromeCollector()
     let savedCollector = EnvironmentValues.current._navigationChromeCollector
     EnvironmentValues.current._navigationChromeCollector = collected
-    let contentEl = _render(pageContent, path: path.appending(index: 1))
+    let renderedPage = _render(pageContent, path: path.appending(index: 1))
     EnvironmentValues.current._navigationChromeCollector = savedCollector
-    let collector = chromeCache.resolve(collected, for: contentEl)
+    let collector = chromeCache.resolve(collected, for: renderedPage)
 
     let env = EnvironmentValues.current
     let desktop = env.drawsDesktopControls
     let activeTitle = (collector.title?.isEmpty == false ? collector.title : nil) ?? fallbackTitle
     let explicitMode = collector.titleDisplayMode ?? .automatic
     let slots = collector.toolbarSlots
-    let resolvedDisplayMode: String = {
-      switch explicitMode {
-      case .inline:
-        return "inline"
-      case .large:
-        return "large"
-      case .automatic:
-        #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-          return (totalDepth == 0 && !activeTitle.isEmpty && slots.principal.isEmpty
-            && !collector.keepsSearchDrawerVisible && env.verticalSizeClass != .compact) ? "large" : "inline"
-        #else
-          return "inline"
-        #endif
-      }
-    }()
+    #if os(Android)
+    // Compose pins the drawer below the title while the title scrolls away.
+    let scrollsAboveDrawer = collector.keepsSearchDrawerVisible
+    #else
+    let scrollsAboveDrawer = false
+    #endif
+    #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    let requestedMode = MobileNavigationBar.displayMode(
+      explicitMode, depth: totalDepth, title: activeTitle,
+      hasPrincipal: !slots.principal.isEmpty, pinnedSearch: collector.keepsSearchDrawerVisible && !scrollsAboveDrawer,
+      compactHeight: env.verticalSizeClass == .compact)
+    #else
+    let requestedMode = explicitMode == .large ? "large" : "inline"
+    #endif
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    var contentEl = renderedPage
+    let scrollsTitle = requestedMode == "large"
+      && MobileNavigationBar.attachTitle(activeTitle, to: &contentEl, pinnedDrawer: scrollsAboveDrawer)
+    let resolvedDisplayMode = scrollsTitle ? "collapsible" : requestedMode
+    #else
+    let contentEl = renderedPage
+    let resolvedDisplayMode = requestedMode
+    #endif
     let isLargeTitle = resolvedDisplayMode == "large"
     let hasNavBar = !activeTitle.isEmpty || totalDepth > 0 || slots.hasTopBarItems || collector.toolbarSearchView != nil
 
@@ -1113,11 +1170,12 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
     if hasNavBar {
       let navBarView: AnyView
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      let barHeight: CGFloat = isLargeTitle ? 96 : 56
+      let barHeight = MobileNavigationBar.inlineHeight + (isLargeTitle ? MobileNavigationBar.titleHeight : 0)
       navBarView = AnyView(
         SemanticControlWrapper(
           semantic: SemanticControl(
             kind: "navBar",
+            intValue: scrollsTitle ? Int(MobileNavigationBar.titleHeight) : 0,
             title: activeTitle,
             subtitle: backTitle,
             styleName: resolvedDisplayMode,
@@ -1126,20 +1184,10 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
           content: VStack(alignment: .leading, spacing: 0) {
             ZStack {
               HStack(spacing: 8) {
-                if totalDepth > 0 {
-                  Button {
-                    popAction()
-                  } label: {
-                    HStack(spacing: 4) {
-                      Image(systemName: "chevron.left")
-                      Text(verbatim: backTitle)
-                    }
-                    .foregroundStyle(Color.accentColor)
-                  }
-                  .buttonStyle(.plain)
-                }
-                if !slots.leading.isEmpty {
-                  _ToolbarSlotsRowView(items: slots.leading, slotKind: "navBarLeading")
+                if totalDepth > 0 || !slots.leading.isEmpty {
+                  _ToolbarSlotsRowView(
+                    items: slots.leading, slotKind: "navBarLeading",
+                    backAction: totalDepth > 0 ? popAction : nil)
                 }
                 Spacer(minLength: 8)
                 if !trailingViews.isEmpty {
@@ -1155,7 +1203,7 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
               }
             }
             .padding(.horizontal, 16)
-            .frame(maxWidth: .infinity, minHeight: isLargeTitle ? 44 : 56, maxHeight: isLargeTitle ? 44 : 56)
+            .frame(maxWidth: .infinity, minHeight: MobileNavigationBar.inlineHeight, maxHeight: MobileNavigationBar.inlineHeight)
 
             if isLargeTitle && !activeTitle.isEmpty {
               Text(verbatim: activeTitle)
@@ -1163,7 +1211,7 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
                 .lineLimit(1)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
-                .frame(maxWidth: .infinity, minHeight: 52, maxHeight: 52, alignment: .bottomLeading)
+                .frame(maxWidth: .infinity, minHeight: MobileNavigationBar.titleHeight, maxHeight: MobileNavigationBar.titleHeight, alignment: .bottomLeading)
             }
           }
           .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)

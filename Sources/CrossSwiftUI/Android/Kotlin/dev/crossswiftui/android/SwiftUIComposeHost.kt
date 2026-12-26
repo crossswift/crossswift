@@ -24,7 +24,10 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
@@ -41,12 +44,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.InteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalRippleConfiguration
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.invalidateDraw
+import kotlinx.coroutines.launch
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateMapOf
@@ -54,6 +70,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
@@ -68,10 +86,17 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -121,6 +146,124 @@ import kotlin.math.roundToInt
 /// chrome follows it instead of the device setting, so a forced-dark editor
 /// keeps dark switches and sliders on a light device.
 internal val LocalCrossSwiftDark = staticCompositionLocalOf { false }
+private val LocalParentOpacity = staticCompositionLocalOf { 1f }
+
+// Composed hit areas and list rows use a uniform highlight. Controls with
+// custom press animations opt out of indications at their clickable modifier.
+private data object SwiftUIPressIndication : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource): DelegatableNode =
+        PressNode(interactionSource)
+
+    private class PressNode(val source: InteractionSource) : Modifier.Node(), DrawModifierNode {
+        private var pressed = false
+        private var focused = false
+
+        override fun onAttach() {
+            coroutineScope.launch {
+                val active = mutableSetOf<PressInteraction.Press>()
+                source.interactions.collect { event ->
+                    when (event) {
+                        is PressInteraction.Press -> active.add(event)
+                        is PressInteraction.Release -> active.remove(event.press)
+                        is PressInteraction.Cancel -> active.remove(event.press)
+                        is FocusInteraction.Focus -> focused = true
+                        is FocusInteraction.Unfocus -> focused = false
+                        else -> return@collect
+                    }
+                    pressed = active.isNotEmpty()
+                    invalidateDraw()
+                }
+            }
+        }
+
+        override fun onDetach() {
+            pressed = false
+            focused = false
+        }
+
+        override fun ContentDrawScope.draw() {
+            drawContent()
+            val radius = CornerRadius(if (size.height <= 44.dp.toPx()) size.minDimension / 2 else 10.dp.toPx())
+            if (pressed) drawRoundRect(Color(0x28787880), cornerRadius = radius)
+            if (focused) drawRoundRect(Color(0xFF007AFF), cornerRadius = radius, style = Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+// The large title and the inline title follow the same destination's scroll state.
+private val LocalNavigationScroll = staticCompositionLocalOf<ScrollState?> { null }
+
+@Composable
+private fun isNavigationTitleCollapsed(scroll: ScrollState?, height: Int, density: Float): Boolean {
+    val threshold = height * density * 0.75f
+    val collapsed by remember(scroll, threshold) {
+        derivedStateOf { scroll != null && scroll.value >= threshold }
+    }
+    return collapsed
+}
+
+// Record the page once. Only the narrow strips behind the bars need a blur.
+// The gradient also keeps controls legible when hardware blur is unavailable.
+private fun Modifier.scrollEdgeEffect(
+    top: Dp, drawer: Dp, bottom: Dp, title: Dp, scroll: ScrollState, surface: Color,
+): Modifier = drawWithCache {
+    val page = obtainGraphicsLayer()
+    val radius = 6.dp.toPx()
+    val feather = 24.dp.toPx()
+    val topExtent = if (top > 0.dp) top.toPx() + 8.dp.toPx() else 0f
+    val bottomExtent = if (bottom > 0.dp) bottom.toPx() + 6.dp.toPx() else 0f
+    val blur = BlurEffect(radius, radius, TileMode.Clamp)
+    val topLayer = obtainGraphicsLayer().apply { renderEffect = blur }
+    val bottomLayer = obtainGraphicsLayer().apply { renderEffect = blur }
+    onDrawWithContent {
+        val offset = scroll.value.toFloat()
+        val behindTop = topExtent > 0f && offset > 0f
+        val behindBottom = bottomExtent > 0f && scroll.canScrollForward
+        if (!behindTop && !behindBottom) {
+            drawContent()
+            return@onDrawWithContent
+        }
+        page.record { this@onDrawWithContent.drawContent() }
+        drawLayer(page)
+        fun drawEdge(atTop: Boolean, extent: Float, strength: Float) {
+            val strip = extent.coerceIn(1f, max(1f, size.height / 2))
+            val y = if (atTop) 0f else size.height - strip
+            val layer = if (atTop) topLayer else bottomLayer
+            val fade = min(feather, strip)
+            if (blur.isSupported()) {
+                // Fade the actual blurred pixels as well as the tint. A rectangular
+                // blur alone produces a hard cut through text near the scroll edge.
+                layer.record(size = IntSize(size.width.roundToInt(), strip.roundToInt().coerceAtLeast(1))) {
+                    drawRect(surface)
+                    translate(top = -y) { drawLayer(page) }
+                    val mask = if (atTop) {
+                        Brush.verticalGradient(listOf(Color.Black, Color.Transparent), startY = size.height - fade)
+                    } else {
+                        Brush.verticalGradient(listOf(Color.Transparent, Color.Black), endY = fade)
+                    }
+                    drawRect(mask, blendMode = BlendMode.DstIn)
+                }
+                layer.alpha = strength
+                translate(top = y) { drawLayer(layer) }
+            }
+            val stops = if (atTop) {
+                arrayOf(0f to surface, 0.75f to surface.copy(alpha = 0.84f), 1f to Color.Transparent)
+            } else {
+                arrayOf(0f to Color.Transparent, 0.58f to surface.copy(alpha = 0.72f), 1f to surface)
+            }
+            clipRect(top = y, bottom = y + strip) {
+                drawRect(Brush.verticalGradient(*stops, startY = y, endY = y + strip), alpha = strength)
+            }
+        }
+        if (behindTop) {
+            val pinned = ((offset - title.toPx()) / feather).coerceIn(0f, 1f)
+            drawEdge(true, topExtent - drawer.toPx() * (1f - pinned), (offset / feather).coerceAtMost(1f))
+        }
+        if (behindBottom) {
+            drawEdge(false, bottomExtent, ((scroll.maxValue - offset) / feather).coerceIn(0f, 1f))
+        }
+    }
+}
 
 /// Node path prefix for images whose bytes live in SwiftUI's ImageFrameStore.
 private const val MEM_IMAGE_PREFIX = "mem://"
@@ -309,6 +452,7 @@ class SwiftUIComposeHost(
         val left: Double = 0.0,
         val bottom: Double = 0.0,
         val right: Double = 0.0,
+        val drawer: Double = 0.0,
     ) {
         val isNonZero: Boolean get() = top > 0.0 || left > 0.0 || bottom > 0.0 || right > 0.0
     }
@@ -363,7 +507,7 @@ class SwiftUIComposeHost(
                 bottom = if (frame.scrollVertical && atBottom) bottomInset else 0.0,
                 right = if (frame.scrollHorizontal && atRight) rightInset else 0.0,
             )
-            "clip" -> if (frame.cornerRadius == 0.0) {
+            "tabContent", "clip" -> if (frame.cornerRadius == 0.0) {
                 EdgeBleed(
                     top = if (atTop) topInset else 0.0,
                     left = if (atLeft) leftInset else 0.0,
@@ -377,6 +521,7 @@ class SwiftUIComposeHost(
         }
     }
 
+    @OptIn(ExperimentalMaterial3Api::class)
     @Composable
     fun Content(modifier: Modifier = Modifier, bottomSystemBarInset: Dp = 0.dp) {
         hostContext = LocalContext.current
@@ -467,7 +612,11 @@ class SwiftUIComposeHost(
         val snapshot = controls
         val effectiveDark = themeDark ?: dark
         Box(modifier = modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }) {
-            CompositionLocalProvider(LocalCrossSwiftDark provides effectiveDark) {
+            CompositionLocalProvider(
+                LocalCrossSwiftDark provides effectiveDark,
+                LocalIndication provides SwiftUIPressIndication,
+                LocalRippleConfiguration provides null,
+            ) {
                 RenderNodeList(
                     nodes = snapshot,
                     metrics = metrics,
@@ -490,15 +639,48 @@ class SwiftUIComposeHost(
         childOffsetX: Double = 0.0,
         childOffsetY: Double = 0.0,
         allowSafeAreaBleed: Boolean = false,
+        containerHeight: Double = 0.0,
+        bottomOverlap: Double = 0.0,
     ) {
         val density = metrics.density
+        // Swift measures the unobstructed viewport. Extend only the primary scroll
+        // surface under the bars and reinsert those insets inside its scroll range.
+        val tabBar = if (allowSafeAreaBleed) nodes.firstOrNull { it.kind == "tabBar" } else null
+        val navBar = if (containerHeight > 0) nodes.firstOrNull { it.kind == "navBar" } else null
+        val drawer = if (navBar == null) null else nodes.firstOrNull {
+            it.kind == "searchField" && it.styleName == "navigationBarDrawer.always"
+        }
+        val pageScroll = if (drawer != null) LocalNavigationScroll.current else null
         val bleeds = nodes.map { frame ->
-            computeEdgeBleed(
+            val safe = computeEdgeBleed(
                 frame = frame,
                 screenOriginX = screenOriginX + childOffsetX,
                 screenOriginY = screenOriginY + childOffsetY,
                 allowSafeAreaBleed = allowSafeAreaBleed,
             )
+            val bottom = frame.y + frame.height
+            val reachesBottom = containerHeight > 0 && kotlin.math.abs(bottom - containerHeight) < 2.5
+            when {
+                frame.kind == "tabContent" && tabBar != null && bottom <= tabBar.y + 1 -> {
+                    val barBottom = tabBar.y + tabBar.height
+                    val inset = if (kotlin.math.abs(screenOriginY + childOffsetY + barBottom -
+                        (viewportHeightDp - safeBottomInsetDp.value)) <= 2.5) safeBottomInsetDp.value else 0f
+                    safe.copy(bottom = barBottom - bottom + inset)
+                }
+                frame.kind == "navStack" && reachesBottom -> safe.copy(bottom = max(safe.bottom, bottomOverlap))
+                frame.kind == "scroll" && frame.scrollVertical -> {
+                    val gap = if (navBar != null) frame.y - navBar.y - navBar.height else 0.0
+                    val belowDrawer = navBar != null && drawer != null && gap > 0 && drawer.y >= navBar.y + navBar.height - 1 &&
+                        drawer.y + drawer.height <= frame.y + 1
+                    val belowBar = navBar != null && (kotlin.math.abs(gap) < 2.5 || belowDrawer)
+                    safe.copy(
+                        top = if (belowBar) frame.y + childOffsetY else safe.top,
+                        bottom = if (reachesBottom) max(safe.bottom, bottomOverlap) else safe.bottom,
+                        drawer = if (belowDrawer) gap else 0.0,
+                    )
+                }
+                else -> safe
+            }
         }
         Layout(
             modifier = modifier,
@@ -539,9 +721,13 @@ class SwiftUIComposeHost(
                 placeables.forEachIndexed { index, child ->
                     val frame = nodes[index]
                     val bleed = bleeds[index]
+                    val drawerOffset = if (frame === drawer && navBar?.styleName == "collapsible") {
+                        ((navBar.intValue * scale).roundToInt() - (pageScroll?.value ?: 0)).coerceAtLeast(0)
+                    } else 0
                     child.place(
                         ((frame.x + childOffsetX - bleed.left) * scale).roundToInt(),
-                        ((frame.y + childOffsetY - bleed.top) * scale).roundToInt(),
+                        ((frame.y + childOffsetY - bleed.top) * scale).roundToInt() + drawerOffset,
+                        zIndex = if (frame === navBar || frame === drawer) 1f else 0f,
                     )
                 }
             }
@@ -665,7 +851,11 @@ class SwiftUIComposeHost(
         if (control.blurRadius > 0.1f) {
             baseModifier = baseModifier.blur(control.blurRadius.dp)
         }
-        baseModifier = baseModifier.alpha(control.opacity).semantics {
+        // Swift includes ancestor opacity in each snapshot. Compose already
+        // composites children through their parent's layer, so apply only the ratio.
+        val parentOpacity = LocalParentOpacity.current
+        val alpha = if (parentOpacity > 0f) (control.opacity / parentOpacity).coerceIn(0f, 1f) else 0f
+        baseModifier = baseModifier.alpha(alpha).semantics {
             if (control.accessibilityLabel.isNotEmpty()) contentDescription = control.accessibilityLabel
             if (control.accessibilityHidden) hideFromAccessibility()
         }
@@ -674,10 +864,12 @@ class SwiftUIComposeHost(
 
         CompositionLocalProvider(
             LocalCrossSwiftDark provides resolvedDark,
+            LocalParentOpacity provides control.opacity,
         ) {
         when (control.kind) {
             "scroll" -> {
-                val vScroll = rememberScrollState()
+                val hasTitle = control.styleName == "navigationTitle"
+                val vScroll = (if (hasTitle) LocalNavigationScroll.current else null) ?: rememberScrollState()
                 val hScroll = rememberScrollState()
                 val densityPx = metrics.density.density
                 LaunchedEffect(control.scrollOffsetY) {
@@ -701,26 +893,59 @@ class SwiftUIComposeHost(
                     scrollMod = scrollMod.background(control.background)
                 }
                 scrollMod = scrollMod.clipToBounds()
-                // A disabled scroll container (e.g. a hidden hit-testing overlay)
-                // must not keep scrollable pointer input above the live page.
-                if (control.enabled) {
-                    if (control.scrollVertical) {
-                        scrollMod = scrollMod.verticalScroll(vScroll)
-                    }
-                    if (control.scrollHorizontal) {
-                        scrollMod = scrollMod.horizontalScroll(hScroll)
-                    }
+                if (control.scrollVertical && (bleed.top > 0 || bleed.bottom > 0)) {
+                    scrollMod = scrollMod.scrollEdgeEffect(
+                        top = bleed.top.dp, drawer = bleed.drawer.dp, bottom = bleed.bottom.dp,
+                        title = if (hasTitle) control.intValue.dp else 0.dp, scroll = vScroll,
+                        surface = if (resolvedDark) Color.Black else Color(0xFFF2F2F7),
+                    )
+                }
+                // A sheet disables input on the underlying page. Keep the scroll
+                // layout mounted so its content and navigation title stay in sync.
+                if (control.scrollVertical) {
+                    scrollMod = scrollMod.verticalScroll(vScroll, enabled = control.enabled)
+                }
+                if (control.scrollHorizontal) {
+                    scrollMod = scrollMod.horizontalScroll(hScroll, enabled = control.enabled)
                 }
                 val contentW = (control.contentWidth.coerceAtLeast(control.width) + bleed.left + bleed.right).dp
-                val contentH = (control.contentHeight.coerceAtLeast(control.height) + bleed.top + bleed.bottom).dp
-                Box(modifier = scrollMod) {
+                val contentH = (control.contentHeight.coerceAtLeast(control.height) + bleed.bottom).dp
+                Column(modifier = scrollMod) {
+                    if (bleed.top > bleed.drawer) Spacer(Modifier.height((bleed.top - bleed.drawer).dp))
+                    if (hasTitle) {
+                        // Keep the scroll extent stable when the inline label takes over.
+                        val titleSpace = Modifier.height(control.intValue.dp)
+                        if (isNavigationTitleCollapsed(vScroll, control.intValue, densityPx)) {
+                            Spacer(titleSpace)
+                        } else {
+                            NavigationLargeTitle(control.title.orEmpty(), titleSpace)
+                        }
+                    }
+                    if (bleed.drawer > 0) Spacer(Modifier.height(bleed.drawer.dp))
                     RenderNodeList(
                         nodes = control.children,
                         metrics = metrics,
                         modifier = Modifier.width(contentW).height(contentH),
                         childOffsetX = bleed.left,
-                        childOffsetY = bleed.top,
                         allowSafeAreaBleed = false,
+                    )
+                }
+            }
+
+            "tabContent" -> {
+                val tabs = rememberSaveableStateHolder()
+                tabs.SaveableStateProvider(control.intValue) {
+                    RenderNodeList(
+                        nodes = control.children,
+                        metrics = metrics,
+                        modifier = baseModifier.fillMaxSize().clipToBounds(),
+                        screenOriginX = screenOriginX,
+                        screenOriginY = screenOriginY,
+                        childOffsetX = bleed.left,
+                        childOffsetY = bleed.top,
+                        containerHeight = control.height,
+                        bottomOverlap = bleed.bottom,
+                        allowSafeAreaBleed = allowSafeAreaBleed,
                     )
                 }
             }
@@ -815,7 +1040,9 @@ class SwiftUIComposeHost(
                 val navController = rememberNavController()
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val pageCache = remember { mutableStateMapOf<String, List<Control>>() }
-                val depthStack = remember { mutableListOf("0") }
+                // Save the Swift page keys with the NavController. Otherwise returning to a
+                // tab with a restored detail route pushes that same detail a second time.
+                val depthStack = rememberSaveable { arrayListOf("0") }
                 pageCache[pageKey] = control.children
 
                 // Sync native system Back / predictive back pops from NavHost back into SwiftUI NavigationStack.
@@ -860,9 +1087,9 @@ class SwiftUIComposeHost(
                         }
                     } else if (depth > depthStack.size - 1) {
                         depthStack.add(pageKey)
-                        navController.navigate("detail/$pageKey") {
-                            launchSingleTop = true
-                        }
+                        // All details share a route template. Single-top would replace
+                        // the preceding detail and make system Back skip a level.
+                        navController.navigate("detail/${Uri.encode(pageKey)}")
                     } else if (depth < depthStack.size - 1) {
                         while (depthStack.size - 1 > depth && depthStack.size > 1) {
                             depthStack.removeAt(depthStack.lastIndex)
@@ -870,48 +1097,38 @@ class SwiftUIComposeHost(
                         }
                     } else if (pageKey != currentKey) {
                         depthStack[depthStack.lastIndex] = pageKey
-                        navController.navigate("detail/$pageKey") {
-                            popUpTo("detail/$currentKey") { inclusive = true }
-                            launchSingleTop = true
+                        navController.navigate("detail/${Uri.encode(pageKey)}") {
+                            popUpTo("detail/{key}") { inclusive = true }
                         }
                     }
                 }
 
+                val renderPage: @Composable (String) -> Unit = { key ->
+                    CompositionLocalProvider(LocalNavigationScroll provides rememberScrollState()) {
+                        Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
+                            RenderNodeList(
+                                nodes = pageCache[key] ?: emptyList(),
+                                metrics = metrics,
+                                modifier = Modifier.fillMaxSize(),
+                                screenOriginX = screenOriginX,
+                                screenOriginY = screenOriginY,
+                                childOffsetX = bleed.left,
+                                childOffsetY = bleed.top,
+                                containerHeight = control.height,
+                                bottomOverlap = bleed.bottom,
+                                allowSafeAreaBleed = allowSafeAreaBleed,
+                            )
+                        }
+                    }
+                }
                 NavHost(
                     navController = navController,
                     startDestination = "home",
                     modifier = baseModifier.fillMaxSize().background(pageBg),
                 ) {
-                    composable("home") {
-                        val nodes = pageCache["0"] ?: emptyList()
-                        Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
-                            RenderNodeList(
-                                nodes = nodes,
-                                metrics = metrics,
-                                modifier = Modifier.fillMaxSize(),
-                                screenOriginX = screenOriginX,
-                                screenOriginY = screenOriginY,
-                                childOffsetX = bleed.left,
-                                childOffsetY = bleed.top,
-                                allowSafeAreaBleed = allowSafeAreaBleed,
-                            )
-                        }
-                    }
-                    composable("detail/{key}") { backStackEntry ->
-                        val key = backStackEntry.arguments?.getString("key") ?: "0"
-                        val nodes = pageCache[key] ?: emptyList()
-                        Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
-                            RenderNodeList(
-                                nodes = nodes,
-                                metrics = metrics,
-                                modifier = Modifier.fillMaxSize(),
-                                screenOriginX = screenOriginX,
-                                screenOriginY = screenOriginY,
-                                childOffsetX = bleed.left,
-                                childOffsetY = bleed.top,
-                                allowSafeAreaBleed = allowSafeAreaBleed,
-                            )
-                        }
+                    composable("home") { renderPage("0") }
+                    composable("detail/{key}") { entry ->
+                        renderPage(entry.arguments?.getString("key") ?: "0")
                     }
                 }
             }
@@ -965,6 +1182,7 @@ class SwiftUIComposeHost(
                     CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
                         RenderSheet(
                             dark = sheetDark,
+                            sheetWidth = sheetW,
                             detentCount = control.items.size,
                             selectedDetentIndex = control.intValue,
                             showsDragIndicator = control.boolValue,
@@ -1337,7 +1555,6 @@ class SwiftUIComposeHost(
                     items = control.items,
                     selectedIndex = control.intValue,
                     enabled = control.enabled,
-                    tint = control.tint,
                     modifier = baseModifier,
                     onSelect = { idx ->
                         if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
@@ -1399,6 +1616,8 @@ class SwiftUIComposeHost(
 
             "confirmationDialog" -> {
                 RenderConfirmationDialog(
+                    width = control.width.coerceAtLeast(1.0).dp,
+                    height = control.height.coerceAtLeast(1.0).dp,
                     title = control.title ?: "",
                     message = control.subtitle ?: "",
                     actions = control.alertActions,
@@ -1541,17 +1760,19 @@ class SwiftUIComposeHost(
                     else -> null
                 }
 
+                val hideInlineTitle = control.styleName == "collapsible" &&
+                    !isNavigationTitleCollapsed(LocalNavigationScroll.current, control.intValue, metrics.density.density)
+                val leadingWidth = leadingSlotNode?.width ?: 0.0
+                val trailingWidth = trailingSlotNode?.width ?: if (actionsSlot != null) control.contentWidth else 0.0
+                val titleInset = maxOf(leadingWidth, trailingWidth)
                 RenderNavigationBar(
-                    title = control.title ?: "",
+                    title = if (hideInlineTitle) "" else control.title.orEmpty(),
+                    titleInset = if (titleInset > 0.0) (titleInset + 8).dp else 0.dp,
                     titleDisplayMode = control.styleName ?: "inline",
-                    canGoBack = control.canGoBack,
                     topSystemBarInset = bleed.top.dp,
                     startSystemBarInset = bleed.left.dp,
                     endSystemBarInset = bleed.right.dp,
                     modifier = baseModifier,
-                    onBack = {
-                        if (handle != 0L) update(nativeBack(handle, control.id))
-                    },
                     leadingContent = leadingSlot,
                     principalContent = principalSlot,
                     actionsContent = actionsSlot,
@@ -1652,10 +1873,11 @@ class SwiftUIComposeHost(
             "semanticButton", "button" -> {
                 RenderButton(
                     title = control.title ?: control.text,
-                    styleName = control.styleName ?: "borderedProminent",
+                    styleName = control.styleName ?: "plain",
                     role = control.subtitle ?: "",
                     tint = control.tint,
                     textColorOverride = control.color,
+                    height = control.height.toFloat(),
                     enabled = control.enabled,
                     modifier = baseModifier,
                     onClick = {
@@ -2133,7 +2355,6 @@ class SwiftUIComposeHost(
         val subtitle: String?,
         val styleName: String?,
         val tint: Color?,
-        val canGoBack: Boolean,
         val isIndeterminate: Boolean,
         val alertActions: List<AlertActionItem>,
     ) {
@@ -2269,7 +2490,6 @@ class SwiftUIComposeHost(
             subtitle = if (node.has("subtitle") && !node.isNull("subtitle")) node.getString("subtitle") else null,
             styleName = if (node.has("styleName") && !node.isNull("styleName")) node.getString("styleName") else null,
             tint = if (node.has("tint") && !node.isNull("tint")) Color(node.getLong("tint").toInt()) else null,
-            canGoBack = node.optBoolean("canGoBack", false),
             isIndeterminate = node.optBoolean("isIndeterminate", false),
             alertActions = node.optJSONArray("alertActions")?.let { arr ->
                 List(arr.length()) { idx ->
