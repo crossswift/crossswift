@@ -445,11 +445,19 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
   func testMobileNavigationTitleOnlyTracksPrimaryVerticalScroll() throws {
     let scroll = Element(kind: .scroll, children: [Element(kind: .text)])
     var page = Element(kind: .frame, children: [Element(kind: .layer, children: [scroll])])
-    XCTAssertTrue(MobileNavigationBar.attachTitle("Motion", to: &page))
+    XCTAssertTrue(MobileNavigationBar.attachScroll("Motion", to: &page))
     let title = try XCTUnwrap(findSemantic("scroll", in: page)?.props.semanticControl)
     XCTAssertEqual(title.title, "Motion")
     XCTAssertEqual(title.styleName, "navigationTitle")
     XCTAssertEqual(title.intValue, Int(MobileNavigationBar.titleHeight))
+    XCTAssertEqual(title.doubleValue, MobileNavigationBar.inlineHeight)
+    var detail = scroll
+    XCTAssertTrue(MobileNavigationBar.attachScroll(nil, to: &detail))
+    let inline = try XCTUnwrap(detail.props.semanticControl)
+    XCTAssertEqual(inline.styleName, "navigationContent")
+    XCTAssertEqual(inline.doubleValue, MobileNavigationBar.inlineHeight)
+    XCTAssertEqual(inline.intValue, 0)
+    XCTAssertTrue(inline.title.isEmpty)
     XCTAssertEqual(page.children[0].children[0].children.count, 1)
     XCTAssertNil(scroll.props.semanticControl)
 
@@ -458,9 +466,9 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     var row = Element(kind: .container(.vertical), children: [Element(kind: .text), scroll])
     var nested = Element(kind: .frame, children: [scroll])
     nested.props.semanticControl = SemanticControl(kind: "navStack")
-    XCTAssertFalse(MobileNavigationBar.attachTitle("Ignored", to: &carousel))
-    XCTAssertFalse(MobileNavigationBar.attachTitle("Ignored", to: &row))
-    XCTAssertFalse(MobileNavigationBar.attachTitle("Ignored", to: &nested))
+    XCTAssertFalse(MobileNavigationBar.attachScroll("Ignored", to: &carousel))
+    XCTAssertFalse(MobileNavigationBar.attachScroll("Ignored", to: &row))
+    XCTAssertFalse(MobileNavigationBar.attachScroll("Ignored", to: &nested))
     XCTAssertNil(findSemantic("scroll", in: nested))
   }
 
@@ -470,12 +478,12 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     let drawer = Element(kind: .padding, children: [field])
     let list = Element(kind: .scroll, children: [Element(kind: .text)])
     var page = Element(kind: .container(.vertical), children: [drawer, list])
-    XCTAssertFalse(MobileNavigationBar.attachTitle("Catalog", to: &page))
-    XCTAssertTrue(MobileNavigationBar.attachTitle("Catalog", to: &page, pinnedDrawer: true))
+    XCTAssertFalse(MobileNavigationBar.attachScroll("Catalog", to: &page))
+    XCTAssertTrue(MobileNavigationBar.attachScroll("Catalog", to: &page, pinnedDrawer: true))
     XCTAssertEqual(page.children[1].props.semanticControl?.title, "Catalog")
     XCTAssertEqual(findSemantic("searchField", in: page)?.props.semanticControl, field.props.semanticControl)
     var other = Element(kind: .container(.vertical), children: [Element(kind: .text), list])
-    XCTAssertFalse(MobileNavigationBar.attachTitle("Catalog", to: &other, pinnedDrawer: true))
+    XCTAssertFalse(MobileNavigationBar.attachScroll("Catalog", to: &other, pinnedDrawer: true))
   }
 
   @MainActor
@@ -1117,6 +1125,7 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
       let tree = try XCTUnwrap(renderer.tree)
       let page = try XCTUnwrap(findSemantic("tabContent", in: tree))
       XCTAssertEqual(page.props.semanticControl?.intValue, 2)
+      XCTAssertEqual(page.props.semanticControl?.doubleValue, showsBar ? 80 : 0)
       if showsBar {
         let bar = try XCTUnwrap(findSemantic("tabBar", in: tree))
         XCTAssertEqual(bar.frame.maxY, 700, accuracy: 0.5)

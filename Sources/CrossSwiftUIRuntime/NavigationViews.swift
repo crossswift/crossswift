@@ -1081,18 +1081,20 @@ enum MobileNavigationBar {
     return element.children.count == 1 && isSearchDrawer(element.children[0])
   }
 
-  static func attachTitle(_ title: String, to page: inout Element, pinnedDrawer: Bool = false) -> Bool {
+  // Inline pages have the same scroll edges but do not reserve large-title space.
+  static func attachScroll(_ title: String?, to page: inout Element, pinnedDrawer: Bool = false) -> Bool {
     guard page.props.semanticControl == nil, !page.children.isEmpty else { return false }
     switch page.kind {
     case .scroll:
       guard page.props.scrollAxes == .vertical else { return false }
       page.props.semanticControl = SemanticControl(
-        kind: "scroll", intValue: Int(titleHeight), title: title, styleName: "navigationTitle")
+        kind: "scroll", doubleValue: inlineHeight, intValue: title == nil ? 0 : Int(titleHeight),
+        title: title ?? "", styleName: title == nil ? "navigationContent" : "navigationTitle")
     case .container(.vertical) where pinnedDrawer && page.children.count == 2:
-      guard isSearchDrawer(page.children[0]), attachTitle(title, to: &page.children[1]) else { return false }
+      guard isSearchDrawer(page.children[0]), attachScroll(title, to: &page.children[1]) else { return false }
     case .frame, .padding, .layer, .fragment, .container(.vertical):
       guard page.children.count == 1,
-        attachTitle(title, to: &page.children[0], pinnedDrawer: pinnedDrawer)
+        attachScroll(title, to: &page.children[0], pinnedDrawer: pinnedDrawer)
       else { return false }
     default: return false
     }
@@ -1126,8 +1128,9 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
     let activeTitle = (collector.title?.isEmpty == false ? collector.title : nil) ?? fallbackTitle
     let explicitMode = collector.titleDisplayMode ?? .automatic
     let slots = collector.toolbarSlots
-    #if os(Android)
-    // Compose pins the drawer below the title while the title scrolls away.
+    let hasNavBar = !activeTitle.isEmpty || totalDepth > 0 || slots.hasTopBarItems || collector.toolbarSearchView != nil
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    // The mobile hosts pin the drawer below the title while the title scrolls away.
     let scrollsAboveDrawer = collector.keepsSearchDrawerVisible
     #else
     let scrollsAboveDrawer = false
@@ -1143,14 +1146,18 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     var contentEl = renderedPage
     let scrollsTitle = requestedMode == "large"
-      && MobileNavigationBar.attachTitle(activeTitle, to: &contentEl, pinnedDrawer: scrollsAboveDrawer)
+      && MobileNavigationBar.attachScroll(activeTitle, to: &contentEl, pinnedDrawer: scrollsAboveDrawer)
+    #if CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP
+    if requestedMode == "inline" && hasNavBar {
+      _ = MobileNavigationBar.attachScroll(nil, to: &contentEl, pinnedDrawer: scrollsAboveDrawer)
+    }
+    #endif
     let resolvedDisplayMode = scrollsTitle ? "collapsible" : requestedMode
     #else
     let contentEl = renderedPage
     let resolvedDisplayMode = requestedMode
     #endif
     let isLargeTitle = resolvedDisplayMode == "large"
-    let hasNavBar = !activeTitle.isEmpty || totalDepth > 0 || slots.hasTopBarItems || collector.toolbarSearchView != nil
 
     var trailingViews: [AnyView] = []
     if let searchView = collector.toolbarSearchView {

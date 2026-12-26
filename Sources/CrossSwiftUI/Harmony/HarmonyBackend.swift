@@ -735,7 +735,7 @@ public final class HarmonyBackend: RenderBackend {
       includeChildren = false
       var slots: [Element] = []
       func findSlots(_ el: Element) {
-        guard el.props.visible else { return }
+        guard el.props.visible, !(el.props.clipped && el.frame.size.isEmpty) else { return }
         if let s = el.props.semanticControl,
           s.kind == "navBarLeading" || s.kind == "navBarPrincipal" || s.kind == "navBarTrailing"
         {
@@ -868,7 +868,7 @@ public final class HarmonyBackend: RenderBackend {
       }
     } else if includeChildren {
       childIDs.reserveCapacity(orderedChildren.count)
-      for child in orderedChildren where child.props.visible {
+      for child in orderedChildren where child.props.visible && !(child.props.clipped && child.frame.size.isEmpty) {
         if sem?.kind == "sheet",
           child.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator"
         {

@@ -4148,13 +4148,16 @@ struct MobileTabLayout<Page: View, Bar: View>: View {
   @ViewBuilder let bar: () -> Bar
 
   var body: some View {
-    VStack(spacing: showsBar ? 8 : 0) {
+    let spacing: CGFloat = showsBar ? 8 : 0
+    let barHeight: CGFloat = 72
+    VStack(spacing: spacing) {
       SemanticControlWrapper(
-        semantic: SemanticControl(kind: "tabContent", intValue: activeIndex),
+        semantic: SemanticControl(
+          kind: "tabContent", doubleValue: showsBar ? barHeight + spacing : 0, intValue: activeIndex),
         content: page.frame(maxWidth: .infinity, maxHeight: .infinity)
       )
       if showsBar {
-        bar().frame(maxWidth: .infinity, minHeight: 72, maxHeight: 72)
+        bar().frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)

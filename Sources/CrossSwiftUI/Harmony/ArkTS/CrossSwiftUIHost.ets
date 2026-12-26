@@ -750,13 +750,14 @@ class GalleryEffectModifier implements AttributeModifier<StackAttribute> {
 // The host may reuse node IDs across tabs. Scope scroll positions to the tab
 // and keep per-frame offsets out of observable component state.
 class TabScrollPositions {
-  offsets: Map<number, number> = new Map<number, number>();
+  offsets: Map<string, number> = new Map<string, number>();
 }
 
 @Component
 struct TabPage {
   @ObjectLink model: GalleryModel;
   @Prop topSafeExt: number = 0;
+  @Provide({ allowOverride: 'tabBarInset' }) tabBarInset: number = 0;
   @Provide({ allowOverride: 'tabScrollPositions' }) positions: TabScrollPositions = new TabScrollPositions();
 
   build() {
@@ -797,16 +798,111 @@ struct GalleryElement {
   @Consume('viewportHeight') viewportHeight: number;
   @Consume('navigationTitleCollapsed') navigationTitleCollapsed: boolean;
 
+  @Consume('tabBarInset') tabBarInset: number;
+  @Consume('navigationKey') navigationKey: string;
+  @Consume('navigationOrigin') navigationOrigin: number;
+  @Consume('drawerShift') drawerShift: number;
+  @State private topTravel: number = 0;
+  @State private edgeBottom: number = 0;
   @Consume('tabScrollPositions') tabPositions: TabScrollPositions | undefined;
   private scroller: Scroller = new Scroller();
 
+  private isNavigationScroll(): boolean {
+    const snap = this.model.snapshot;
+    return snap.kind === 'scroll' && (snap.styleName === 'navigationTitle' || snap.styleName === 'navigationContent');
+  }
+
+  private isPinnedDrawer(): boolean {
+    return this.model.snapshot.kind === 'searchField' && this.model.snapshot.styleName === 'navigationBarDrawer.always';
+  }
+
+  private chromeLayer(): number {
+    // Raise the drawer's padding wrapper too. The scroll view is its sibling.
+    let item = this.model;
+    while (item.snapshot.kind === 'group' && item.children.length === 1) item = item.children[0];
+    return item.snapshot.kind === 'navBar' ||
+      (item.snapshot.kind === 'searchField' && item.snapshot.styleName === 'navigationBarDrawer.always') ? 1 : 0;
+  }
+
+  private scrollKey(): string {
+    // Swift recreates the scroll node when a tab remounts. Its destination key is stable.
+    return this.isNavigationScroll() ? 'page:' + this.navigationKey : 'node:' + String(this.model.snapshot.id);
+  }
+
+  private savedOffset(): number {
+    return this.tabPositions?.offsets.get(this.scrollKey()) ?? 0;
+  }
+
   private updateScrollPosition(): void {
-    if (!this.tabPositions && this.scrollingTitleHeight() === 0) return;
+    if (!this.tabPositions && !this.isNavigationScroll()) return;
     const offset = Math.max(0, this.scroller.currentOffset().yOffset);
-    this.tabPositions?.offsets.set(this.model.snapshot.id, offset);
-    if (this.scrollingTitleHeight() > 0) {
-      const collapsed = offset >= this.scrollingTitleHeight() * 0.75;
-      if (this.navigationTitleCollapsed !== collapsed) this.navigationTitleCollapsed = collapsed;
+    this.tabPositions?.offsets.set(this.scrollKey(), offset);
+    if (!this.isNavigationScroll()) return;
+    const title = this.scrollingTitleHeight();
+    const collapsed = title > 0 && offset >= title * 0.75;
+    if (this.navigationTitleCollapsed !== collapsed) this.navigationTitleCollapsed = collapsed;
+    const shift = Math.max(0, title - offset);
+    if (this.drawerShift !== shift) this.drawerShift = shift;
+    const snap = this.model.snapshot;
+    const content = this.model.children[0]?.snapshot.height ?? snap.height;
+    this.topTravel = Math.min(offset, title + 24);
+    this.edgeBottom = Math.min(1, Math.max(0, content + title - snap.height - offset) / 24);
+  }
+
+  private topStrength(): number {
+    // Keep the large title legible until the inline title replaces it.
+    const scale = this.scrollingTitleHeight() > 0 && !this.navigationTitleCollapsed ? 0.4 : 1;
+    return scale * Math.min(1, this.topTravel / 24);
+  }
+
+  private titleOrigin(): number {
+    return Math.min(this.safeTopExtension(), (this.navigationOrigin === 0 ? this.safeTop : 0) + (this.model.snapshot.doubleValue ?? 0));
+  }
+
+  private topEdge(): number {
+    const bar = this.titleOrigin();
+    const drawer = this.safeTopExtension() - bar;
+    const pinned = Math.min(1, Math.max(0, this.topTravel - this.scrollingTitleHeight()) / 24);
+    return bar + drawer * pinned;
+  }
+
+  private edgeBlur(): LinearGradientBlurOptions {
+    const top = this.safeTopExtension();
+    const viewport = Math.max(1, top + this.model.snapshot.height + this.safeBottomExtension());
+    const start = Math.min(0.45, this.topEdge() / viewport);
+    const end = Math.max(0.55, 1 - this.safeBottomExtension() / viewport);
+    const fade = 24 / viewport;
+    return {
+      direction: GradientDirection.Bottom,
+      fractionStops: [[this.topStrength(), 0], [this.topStrength(), Math.max(0, start - fade)], [0, start],
+        [0, end], [this.edgeBottom, Math.min(1, end + fade)], [this.edgeBottom, 1]]
+    };
+  }
+
+  @Builder
+  private scrollEdges() {
+    if (this.topTravel > 0) {
+      Row()
+        .width('100%')
+        .height(this.topEdge() + 8)
+        .linearGradient({ direction: GradientDirection.Bottom,
+          colors: [[this.isAppDark() ? '#ff000000' : '#fff2f2f7', 0],
+            [this.isAppDark() ? '#e6000000' : '#e6f2f2f7', 0.82],
+            [this.isAppDark() ? '#00000000' : '#00f2f2f7', 1]] })
+        .opacity(this.topStrength())
+        .hitTestBehavior(HitTestMode.None)
+    }
+    if (this.edgeBottom > 0 && this.safeBottomExtension() > 0) {
+      Row()
+        .width('100%')
+        .height(this.safeBottomExtension() + 6)
+        .position({ x: 0, y: this.safeTopExtension() + this.model.snapshot.height - 6 })
+        .linearGradient({ direction: GradientDirection.Bottom,
+          colors: [[this.isAppDark() ? '#00000000' : '#00f2f2f7', 0],
+            [this.isAppDark() ? '#ce000000' : '#cef2f2f7', 0.58],
+            [this.isAppDark() ? '#ff000000' : '#fff2f2f7', 1]] })
+        .opacity(this.edgeBottom)
+        .hitTestBehavior(HitTestMode.None)
     }
   }
 
@@ -980,6 +1076,9 @@ struct GalleryElement {
 
   private safeTopExtension(): number {
     const k = this.model.snapshot.kind;
+    if (!this.isDesktop && this.isNavigationScroll()) {
+      return Math.max(0, this.model.snapshot.y - this.navigationOrigin);
+    }
     if (k === 'tabContent' || k === 'navStack' || k === 'navBar' || k === 'scroll') {
       return this.touchesSafeTop() ? this.safeTop : 0;
     }
@@ -988,6 +1087,13 @@ struct GalleryElement {
 
   private safeBottomExtension(): number {
     const k = this.model.snapshot.kind;
+    if (!this.isDesktop && (k === 'tabContent' || k === 'navStack' || this.isNavigationScroll())) {
+      const inset = k === 'tabContent' ? (this.model.snapshot.doubleValue ?? 0) : this.tabBarInset;
+      const bottom = this.model.snapshot.y + this.model.snapshot.height;
+      if (inset > 0 && Math.abs(this.viewportHeight - this.safeBottom - bottom - inset) < 2) {
+        return inset + this.safeBottom;
+      }
+    }
     if (k === 'tabBar' || k === 'bottomBar' || k === 'navStack' || k === 'scroll') {
       return this.touchesSafeBottom() ? this.safeBottom : 0;
     }
@@ -1665,6 +1771,7 @@ struct GalleryElement {
         .margin(0)
         .backgroundColor(this.model.snapshot.styleName === 'toolbar'
           ? (this.isNodeDark() ? '#28ffffff' : '#16767680')
+          : this.isPinnedDrawer() ? (this.isNodeDark() ? '#f5252527' : '#f5fafafc')
           : (this.isNodeDark() ? '#24ffffff' : '#88ffffff'))
         .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#f2ffffff' : '#ff182431'))
         .placeholderColor(this.isNodeDark() ? '#80ffffff' : '#73000000')
@@ -1945,7 +2052,8 @@ struct GalleryElement {
       this.renderSheet()
     } else if (this.model.snapshot.kind === 'tabContent') {
       ForEach([this.model.snapshot.intValue ?? 0], (index: number) => {
-        TabPage({ model: this.model, topSafeExt: this.safeTopExtension(), positions: this.model.positionsForTab(index) })
+        TabPage({ model: this.model, topSafeExt: this.safeTopExtension(),
+          tabBarInset: this.model.snapshot.doubleValue ?? 0, positions: this.model.positionsForTab(index) })
       }, (index: number) => String(index))
     } else if (this.model.snapshot.kind === 'tabBar') {
       this.renderTabBar()
@@ -2154,7 +2262,11 @@ struct GalleryElement {
         Stack({ alignContent: Alignment.TopStart }) {
           // Keep the title inset in the stack geometry even when only the inline title is visible.
           if (this.scrollingTitleHeight() > 0 && !this.navigationTitleCollapsed) {
-            this.largeTitle(this.scrollingTitleHeight())
+            Column() {
+              this.largeTitle(this.scrollingTitleHeight())
+            }
+            .width('100%')
+            .position({ x: 0, y: this.titleOrigin() })
           }
           ForEach(this.model.children, (child: GalleryModel) => {
             GalleryElement({
@@ -2174,7 +2286,9 @@ struct GalleryElement {
       .height('100%')
       .scrollable(this.model.snapshot.scrollDirection === 'both' ? ScrollDirection.FREE :
         this.model.snapshot.scrollDirection === 'horizontal' ? ScrollDirection.Horizontal : ScrollDirection.Vertical)
-      .initialOffset({ xOffset: 0, yOffset: this.tabPositions?.offsets.get(this.model.snapshot.id) ?? 0 })
+      .linearGradientBlur(this.isNavigationScroll() ? 12 : 0, this.edgeBlur())
+      .initialOffset({ xOffset: 0, yOffset: this.savedOffset() })
+      .onAreaChange(() => this.updateScrollPosition())
       .onDidScroll(() => this.updateScrollPosition())
       .edgeEffect(EdgeEffect.Spring)
       .scrollBar(this.model.snapshot.scrollIndicators ? BarState.Auto : BarState.Off)
@@ -2305,12 +2419,16 @@ struct GalleryElement {
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
       this.visual()
+      if (this.isNavigationScroll()) {
+        this.scrollEdges()
+      }
     }
+    .zIndex(this.chromeLayer())
     .width(this.model.snapshot.width)
     .height(this.model.snapshot.height + this.extraHeight + this.safeTopExtension() + this.safeBottomExtension())
     .position({
       x: this.model.snapshot.x - this.parentX,
-      y: this.model.snapshot.y - this.parentY - this.safeTopExtension() + this.yShift
+      y: this.model.snapshot.y - this.parentY - this.safeTopExtension() + this.yShift + (this.isPinnedDrawer() ? this.drawerShift : 0)
     })
     .backgroundColor(this.resolvedBackground())
     .border({
@@ -2339,10 +2457,12 @@ struct GalleryElement {
 // Scope the inline title to a single retained destination, just like the scroller.
 @Component
 struct NavigationPage {
+  @Provide({ allowOverride: 'navigationKey' }) navigationKey: string = '0';
   @ObjectLink model: GalleryModel;
   @Prop parentX: number;
-  @Prop parentY: number;
+  @Provide({ allowOverride: 'navigationOrigin' }) parentY: number = 0;
   @Prop parentOpacity: number;
+  @Provide({ allowOverride: 'drawerShift' }) drawerShift: number = 0;
   @Provide({ allowOverride: 'navigationTitleCollapsed' }) navigationTitleCollapsed: boolean = false;
 
   build() {
@@ -2434,6 +2554,7 @@ struct NavStackHost {
     NavDestination() {
       if (this.pageCache.has(name)) {
         NavigationPage({
+          navigationKey: name,
           model: this.pageCache.get(name) as GalleryModel,
           parentX: this.model.snapshot.x,
           parentY: this.model.snapshot.y - this.topSafeExt,
@@ -2489,6 +2610,9 @@ struct Index {
   @State private contentHeight: number = 0;
   @Provide('isDesktop') isDesktop: boolean = {{IS_DESKTOP}};
   @Provide('surfaceId') surfaceId: number = 0;
+  @Provide('tabBarInset') tabBarInset: number = 0;
+  @Provide('navigationKey') navigationKey: string = '';
+  @Provide('navigationOrigin') navigationOrigin: number = 0;
   @Provide('tabScrollPositions') tabScrollPositions: TabScrollPositions | undefined = undefined;
   @Provide('effectiveDark') effectiveDark: boolean = false;
   @Provide('themeDark') themeDark: boolean = false;
@@ -2500,6 +2624,7 @@ struct Index {
   @Provide('safeLeft') safeLeft: number = 0;
   @Provide('safeRight') safeRight: number = 0;
   @Provide('viewportHeight') viewportHeight: number = 0;
+  @Provide({ allowOverride: 'drawerShift' }) drawerShift: number = 0;
   @Provide({ allowOverride: 'navigationTitleCollapsed' }) navigationTitleCollapsed: boolean = false;
   @StorageProp('crossSwiftIsDark') @Watch('onColorModeChange') isDark: boolean = false;
   @StorageProp('crossSwiftSafeTopPx') @Watch('onSafeAreaChange') safeTopPx: number = 0;
