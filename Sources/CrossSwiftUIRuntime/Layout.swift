@@ -2300,7 +2300,17 @@ public struct LayoutEngine {
         let detentH: Double? =
           isFullScreenSheet
           ? (availH > 0 ? availH : nil)
-          : activeDetent.map { $0.resolvedHeight(in: availH) }
+          : activeDetent.map { active in
+            let height = active.resolvedHeight(in: availH)
+            guard let config = panel.presentationConfig, config.dragOffset != 0,
+              let detents = config.detents else { return height }
+            // A single drag moves to an adjacent detent. Relayout the whole sheet,
+            // including safeAreaInset and pinned actions, as the finger moves.
+            let heights = detents.map { $0.resolvedHeight(in: availH) }
+            let lower = heights.filter { $0 < height }.max() ?? min(80, height)
+            let upper = heights.filter { $0 > height }.min() ?? height
+            return max(lower, min(upper, height - config.dragOffset))
+          }
         let proposedH: CGFloat? =
           detentH.map { CGFloat($0) }
           ?? explicitH.map { CGFloat($0) }

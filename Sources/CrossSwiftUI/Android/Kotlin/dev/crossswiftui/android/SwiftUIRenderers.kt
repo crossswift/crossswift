@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -74,6 +75,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +98,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
@@ -1737,6 +1743,72 @@ internal fun RenderFullScreenCover(
     }
 }
 
+// Expand before the list scrolls. In the opposite direction the list consumes
+// the drag until it reaches its first row, then yields the remainder to the sheet.
+private class SheetDrag(
+    private val index: Int,
+    private val count: Int,
+    private val density: Float,
+    private val resize: (Float, Boolean) -> Unit,
+    private val select: (Int) -> Unit,
+    private val dismiss: () -> Unit,
+) : NestedScrollConnection {
+    var delta by mutableFloatStateOf(0f)
+        private set
+    private val canGrow get() = index >= 0 && index + 1 < count
+
+    fun move(pixels: Float) {
+        val next = delta + pixels / density
+        val value = if (canGrow) next else next.coerceAtLeast(0f)
+        if (value == delta) return
+        delta = value
+        if (count > 1) resize(value, false)
+    }
+
+    fun cancel() {
+        if (delta != 0f && count > 1) resize(0f, true)
+        delta = 0f
+    }
+
+    fun finish() {
+        when {
+            delta < -32f && canGrow -> select(index + 1)
+            delta > 32f && index > 0 -> select(index - 1)
+            delta > 80f -> dismiss()
+            else -> cancel()
+        }
+        delta = 0f
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        if (delta == 0f && !(available.y < 0 && canGrow)) return Offset.Zero
+        val previous = delta
+        move(available.y)
+        return Offset(0f, (delta - previous) * density)
+    }
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+        move(available.y)
+        return Offset(0f, available.y)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        if (delta == 0f) return Velocity.Zero
+        finish()
+        return Velocity(0f, available.y)
+    }
+}
+
+private fun Modifier.sheetDrag(drag: SheetDrag) = pointerInput(drag) {
+    detectVerticalDragGestures(
+        onDragEnd = drag::finish,
+        onDragCancel = drag::cancel,
+        onVerticalDrag = { _, amount -> drag.move(amount) },
+    )
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun RenderSheet(
@@ -1746,6 +1818,7 @@ internal fun RenderSheet(
     selectedDetentIndex: Int = -1,
     showsDragIndicator: Boolean = false,
     contentHeightDp: Double,
+    onResize: (Float, Boolean) -> Unit,
     onSelectDetent: (Int) -> Unit = {},
     onDismiss: () -> Unit,
     content: @Composable (Dp) -> Unit,
@@ -1756,11 +1829,17 @@ internal fun RenderSheet(
     val grabberColor = if (dark) Color(0x52FFFFFF) else Color(0x3D000000)
 
     val activeIdx = selectedDetentIndex
-    var dragDeltaDp by remember { mutableFloatStateOf(0f) }
-    val density = LocalDensity.current
+    val density = LocalDensity.current.density
+    val resize by rememberUpdatedState(onResize)
+    val select by rememberUpdatedState(onSelectDetent)
+    val dismiss by rememberUpdatedState(onDismiss)
+    val drag = remember(detentCount, activeIdx, density) {
+        SheetDrag(activeIdx, detentCount, density, { value, ended -> resize(value, ended) }, { select(it) }, { dismiss() })
+    }
+    val resizable = detentCount > 1 && activeIdx >= 0
     val animatedHeight by animateDpAsState(
-        targetValue = (contentHeightDp - dragDeltaDp).coerceAtLeast(0.0).dp,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+        targetValue = (contentHeightDp - (if (resizable) 0f else drag.delta)).coerceAtLeast(0.0).dp,
+        animationSpec = if (resizable && drag.delta != 0f) snap() else spring(dampingRatio = 0.82f, stiffness = 420f),
         label = "ios27SheetDetentHeight",
     )
 
@@ -1768,6 +1847,7 @@ internal fun RenderSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         sheetMaxWidth = sheetWidth,
+        sheetGesturesEnabled = !resizable,
         modifier = if (detentCount > 0) Modifier.padding(bottom = 8.dp) else Modifier,
         scrimColor = Color.Black.copy(alpha = 0.18f),
         shape = shape,
@@ -1779,24 +1859,7 @@ internal fun RenderSheet(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(20.dp)
-                        .pointerInput(detentCount, activeIdx) {
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    val dragged = dragDeltaDp.toDouble()
-                                    dragDeltaDp = 0f
-                                    when {
-                                        dragged < -32 && activeIdx >= 0 && activeIdx + 1 < detentCount ->
-                                            onSelectDetent(activeIdx + 1)
-                                        dragged > 32 && activeIdx > 0 -> onSelectDetent(activeIdx - 1)
-                                        dragged > 80 -> onDismiss()
-                                    }
-                                },
-                                onDragCancel = { dragDeltaDp = 0f },
-                                onVerticalDrag = { _, dragAmount ->
-                                    dragDeltaDp += with(density) { dragAmount.toDp().value }
-                                },
-                            )
-                        }
+                        .sheetDrag(drag)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -1822,7 +1885,8 @@ internal fun RenderSheet(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(animatedHeight),
+                .height(animatedHeight)
+                .then(if (resizable) Modifier.nestedScroll(drag).sheetDrag(drag) else Modifier),
             contentAlignment = Alignment.TopCenter,
         ) {
             content(animatedHeight)

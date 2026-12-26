@@ -1238,6 +1238,9 @@ class SwiftUIComposeHost(
                             selectedDetentIndex = control.intValue,
                             showsDragIndicator = control.boolValue,
                             contentHeightDp = control.contentHeight,
+                            onResize = { delta, ended ->
+                                if (handle != 0L) update(nativeDoubleInput(handle, control.id, delta.toDouble(), ended))
+                            },
                             onSelectDetent = { idx ->
                                 if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
                             },

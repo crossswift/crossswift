@@ -919,6 +919,19 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     XCTAssertEqual(sheet1.frame.height, 260, accuracy: 1.0)
     XCTAssertTrue(allNodes(sheet1).contains { $0.props.accessibilityIdentifier == "SwiftUI.SheetDragIndicator" })
 
+    func preview(_ offset: Double, ended: Bool = false) throws -> Element {
+      renderer.performDoubleInput(sheet1.id, value: offset, ended: ended)
+      renderer.renderIfNeeded()
+      return try XCTUnwrap(findSemantic("sheet", in: try XCTUnwrap(renderer.tree)))
+    }
+    let partial = try preview(-60)
+    XCTAssertEqual(partial.frame.height, 320, accuracy: 1)
+    XCTAssertEqual(partial.frame.maxY, sheet1.frame.maxY, accuracy: 1)
+    XCTAssertEqual(partial.props.semanticControl?.intValue, 0)
+    XCTAssertEqual(try preview(-600).frame.height, 400, accuracy: 1)
+    XCTAssertEqual(try preview(0, ended: true).frame.height, 260, accuracy: 1)
+    _ = try preview(-50)
+
     // Host detent snap (index 2 -> .large) updates Swift selection binding and resizes sheet!
     renderer.performIntInput(sheet1.id, value: 2)
     renderer.renderIfNeeded()

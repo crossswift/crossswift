@@ -163,6 +163,9 @@ package struct PresentationConfig {
   package var detents: Set<PresentationDetent>? = nil
   package var selectedDetent: PresentationDetent? = nil
   package var setSelectedDetent: ((PresentationDetent) -> Void)? = nil
+  // Transient displacement from the selected detent. Only a snap changes the binding.
+  var dragOffset: Double = 0
+  var setDragOffset: ((Double) -> Void)?
   package var dragIndicator: Visibility? = nil
   package var compactAdaptationHorizontal: PresentationAdaptation? = nil
   package var compactAdaptationVertical: PresentationAdaptation? = nil
@@ -184,7 +187,11 @@ package struct PresentationConfig {
   }
 
   package mutating func merge(_ other: PresentationConfig) {
-    if detents == nil, let d = other.detents { detents = d }
+    if detents == nil, let d = other.detents {
+      detents = d
+      dragOffset = other.dragOffset
+      setDragOffset = other.setDragOffset
+    }
     if selectedDetent == nil, let s = other.selectedDetent { selectedDetent = s }
     if setSelectedDetent == nil, let fn = other.setSelectedDetent { setSelectedDetent = fn }
     if dragIndicator == nil, let di = other.dragIndicator { dragIndicator = di }
@@ -344,7 +351,13 @@ func buildConfiguredSheetElement(
   var resolvedConfig = config
   resolvedConfig.selectedDetent = activeDetent
   sheetEl.presentationConfig = resolvedConfig
+  if !effectiveFullScreen, sortedDetents.count > 1, let preview = config.setDragOffset {
+    sheetEl.semanticDoubleAction = { value, ended in
+      preview(ended || !value.isFinite ? 0 : value)
+    }
+  }
   sheetEl.semanticIntAction = { idx in
+    config.setDragOffset?(0)
     nextDetentAfter(idx)
   }
   sheetEl.dismissPresentation = onDismiss
@@ -354,18 +367,25 @@ func buildConfiguredSheetElement(
 private struct PresentationDetentsView<Content: View>: View {
   let content: Content
   let detents: Set<PresentationDetent>
+  var selection: Binding<PresentationDetent>? = nil
   @State private var selectedDetent: PresentationDetent? = nil
+  @State private var dragOffset: Double = 0
 
   var body: some View {
     TransformView(content: content) { el in
       var cfg = el.presentationConfig ?? PresentationConfig()
       cfg.detents = detents
-      cfg.selectedDetent = selectedDetent
+      cfg.selectedDetent = selection?.wrappedValue ?? selectedDetent
       cfg.setSelectedDetent = { next in
-        if detents.contains(next) && selectedDetent != next {
+        guard detents.contains(next) else { return }
+        if let selection {
+          if selection.wrappedValue != next { selection.wrappedValue = next }
+        } else if selectedDetent != next {
           selectedDetent = next
         }
       }
+      cfg.dragOffset = dragOffset
+      cfg.setDragOffset = { if dragOffset != $0 { dragOffset = $0 } }
       el.presentationConfig = cfg
     }
   }
@@ -380,17 +400,7 @@ extension View {
     _ detents: Set<PresentationDetent>,
     selection: Binding<PresentationDetent>
   ) -> some View {
-    return TransformView(content: self) { el in
-      var cfg = el.presentationConfig ?? PresentationConfig()
-      cfg.detents = detents
-      cfg.selectedDetent = selection.wrappedValue
-      cfg.setSelectedDetent = { next in
-        if detents.contains(next) && selection.wrappedValue != next {
-          selection.wrappedValue = next
-        }
-      }
-      el.presentationConfig = cfg
-    }
+    PresentationDetentsView(content: self, detents: detents, selection: selection)
   }
 
   public func presentationDragIndicator(_ visibility: Visibility) -> some View {

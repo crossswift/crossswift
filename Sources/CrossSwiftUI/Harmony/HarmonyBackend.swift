@@ -573,6 +573,7 @@ public final class HarmonyBackend: RenderBackend {
     var scrollDirection: String
     var scrollOffsetX: Double
     var scrollOffsetY: Double
+    var scrollBottomInset: Double
     var selected: Bool
     var enabled: Bool
     var hitTesting: Bool
@@ -604,7 +605,7 @@ public final class HarmonyBackend: RenderBackend {
       case foreground, background, border, borderWidth, radius, opacity
       case blurRadius, backdropBlurRadius, grayscale
       case shadowColor, shadowRadius, shadowX, shadowY
-      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY
+      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY, scrollBottomInset
       case selected, enabled, hitTesting
       case gradientKind, gradientAngle, gradientColors
       case boolValue, doubleValue, dateOffsetSeconds, minValue, maxValue, stepValue, intValue
@@ -666,6 +667,7 @@ public final class HarmonyBackend: RenderBackend {
       if scrollDirection != "vertical" { try c.encode(scrollDirection, forKey: .scrollDirection) }
       if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
       if scrollOffsetY != 0 { try c.encode(scrollOffsetY, forKey: .scrollOffsetY) }
+      if scrollBottomInset != 0 { try c.encode(scrollBottomInset, forKey: .scrollBottomInset) }
       if selected { try c.encode(true, forKey: .selected) }
       if !enabled { try c.encode(false, forKey: .enabled) }
       if !hitTesting { try c.encode(false, forKey: .hitTesting) }
@@ -918,6 +920,7 @@ public final class HarmonyBackend: RenderBackend {
         ? (props.scrollAxes.contains(.vertical) ? "both" : "horizontal") : "vertical",
       scrollOffsetX: number(props.scrollOffset.x),
       scrollOffsetY: number(props.scrollOffset.y),
+      scrollBottomInset: number(props.scrollContentInsets.bottom),
       selected: AccessibilityTraits(rawValue: props.accessibilityTraits).contains(.isSelected),
       enabled: props.enabled, hitTesting: props.hitTesting,
       gradientKind: resolvedGradientKind,

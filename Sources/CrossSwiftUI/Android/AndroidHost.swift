@@ -1628,7 +1628,8 @@ private final class AndroidBackend: RenderBackend {
       var maxBottom = element.frame.height
       for child in element.children {
         maxRight = max(maxRight, child.frame.maxX - element.frame.minX)
-        maxBottom = max(maxBottom, child.frame.maxY - element.frame.minY)
+        // The bottom safeAreaInset overlays this viewport, outside the child frame.
+        maxBottom = max(maxBottom, child.frame.maxY - element.frame.minY + element.props.scrollContentInsets.bottom)
         collect(
           child,
           originX: element.frame.minX,

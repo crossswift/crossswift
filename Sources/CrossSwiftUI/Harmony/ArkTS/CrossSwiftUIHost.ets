@@ -311,6 +311,7 @@ interface GalleryNode {
   scrollDirection: string;
   scrollOffsetX?: number;
   scrollOffsetY?: number;
+  scrollBottomInset?: number;
   selected: boolean;
   enabled: boolean;
   hitTesting: boolean;
@@ -392,6 +393,7 @@ interface RawGalleryNode {
   scrollDirection?: string;
   scrollOffsetX?: number;
   scrollOffsetY?: number;
+  scrollBottomInset?: number;
   selected?: boolean;
   enabled?: boolean;
   hitTesting?: boolean;
@@ -496,6 +498,7 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     scrollDirection: raw.scrollDirection ?? 'vertical',
     scrollOffsetX: raw.scrollOffsetX ?? 0,
     scrollOffsetY: raw.scrollOffsetY ?? 0,
+    scrollBottomInset: raw.scrollBottomInset,
     selected: raw.selected ?? false,
     enabled: raw.enabled ?? true,
     hitTesting: raw.hitTesting ?? true,
@@ -777,6 +780,127 @@ struct TabPage {
   }
 }
 
+// Keep the scroll negotiation local to one sheet. The list owns upward drags at
+// the last detent and downward drags until it reaches its top.
+class SheetScrollGate {
+  enabled: boolean = false;
+  canGrow: boolean = false;
+  listDrag?: number;
+
+  consume(x: number, y: number, state: ScrollState, position: number): OffsetResult {
+    if (state !== ScrollState.Scroll) return { xOffset: x, yOffset: y };
+    const drag = this.listDrag ?? 0;
+    const scroll = drag !== 0 || (y > 0 && this.canGrow) ? 0 : Math.max(y, -Math.max(0, position));
+    this.listDrag = drag - (y - scroll);
+    return { xOffset: x, yOffset: scroll };
+  }
+}
+
+@Component
+struct SheetPanel {
+  @ObjectLink @Watch('syncDetents') model: GalleryModel;
+  @Prop dark: boolean;
+  @Provide({ allowOverride: 'sheetDrag' }) gate: SheetScrollGate = new SheetScrollGate();
+  private displacement: number = 0;
+  private usingHandle: boolean = false;
+  emitEvent: (id: number, event: number, text: string) => void = () => {};
+
+  aboutToAppear(): void {
+    this.syncDetents();
+  }
+
+  private syncDetents(): void {
+    const snap = this.model.snapshot;
+    const count = snap.items?.length ?? 0;
+    this.gate.enabled = snap.styleName !== 'fullScreenCover' && count > 1;
+    this.gate.canGrow = (snap.intValue ?? 0) + 1 < count;
+  }
+
+  private updateDrag(event: GestureEvent): void {
+    if (!this.gate.enabled && !this.usingHandle) return;
+    const dy = this.gate.listDrag ?? event.offsetY;
+    const displacement = this.gate.canGrow ? dy : Math.max(0, dy);
+    if (Math.abs(displacement - this.displacement) < 0.5) return;
+    this.displacement = displacement;
+    if (this.gate.enabled) this.emitEvent(this.model.snapshot.id, 11, String(displacement));
+  }
+
+  private finishDrag(cancelled: boolean): void {
+    const dy = this.displacement;
+    this.displacement = 0;
+    this.gate.listDrag = undefined;
+    this.usingHandle = false;
+    if (dy === 0) return;
+    const current = this.model.snapshot.intValue ?? 0;
+    if (!cancelled && dy < -32 && this.gate.canGrow) {
+      this.emitEvent(this.model.snapshot.id, 12, String(current + 1));
+    } else if (!cancelled && dy > 32 && current > 0) {
+      this.emitEvent(this.model.snapshot.id, 12, String(current - 1));
+    } else if (!cancelled && dy > 80) {
+      this.emitEvent(0, 17, '27');
+    } else {
+      this.emitEvent(this.model.snapshot.id, 20, '0');
+    }
+  }
+
+  build() {
+    Column() {
+      if (this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) {
+        Row() {
+          Row()
+            .width(38)
+            .height(5)
+            .borderRadius(2.5)
+            .backgroundColor(this.dark ? '#52ffffff' : '#3d000000')
+        }
+        .width('100%')
+        .height(20)
+        .onTouch((event: TouchEvent) => {
+          this.usingHandle = event.type === TouchType.Down || event.type === TouchType.Move;
+        })
+        .justifyContent(FlexAlign.Center)
+        .alignItems(VerticalAlign.Center)
+        .onClick(() => {
+          const detents = this.model.snapshot.items ?? [];
+          if (detents.length > 1) {
+            const cur = Math.max(0, this.model.snapshot.intValue ?? 0);
+            const next = (cur + 1) % detents.length;
+            this.emitEvent(this.model.snapshot.id, 12, String(next));
+          }
+        })
+      }
+      Stack({ alignContent: Alignment.TopStart }) {
+        ForEach(this.model.children, (child: GalleryModel) => {
+          GalleryElement({
+            model: child,
+            parentX: this.model.snapshot.x,
+            parentY: this.model.snapshot.y + ((this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) ? 20 : 0),
+            parentOpacity: this.model.snapshot.opacity
+          })
+        }, (child: GalleryModel) => String(child.snapshot.id))
+      }
+      .width('100%')
+      .layoutWeight(1)
+    }
+    .width('100%')
+    .height('100%')
+    .borderRadius(this.model.snapshot.styleName === 'fullScreenCover'
+      ? { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 }
+      : { topLeft: 36, topRight: 36, bottomLeft: 36, bottomRight: 36 })
+    .backgroundColor(this.dark ? '#ff1c1c1e' : '#fff2f2f7')
+    .shadow(this.model.snapshot.styleName === 'fullScreenCover'
+      ? { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 }
+      : { radius: 24, color: '#33000000', offsetX: 0, offsetY: -4 })
+    .clip(true)
+    .parallelGesture(
+      PanGesture({ direction: PanDirection.Vertical })
+        .onActionUpdate((event: GestureEvent) => this.updateDrag(event))
+        .onActionEnd(() => this.finishDrag(false))
+        .onActionCancel(() => this.finishDrag(true))
+    )
+  }
+}
+
 @Component
 struct GalleryElement {
   @ObjectLink @Watch('syncEditorFocus') model: GalleryModel;
@@ -833,6 +957,12 @@ struct GalleryElement {
     return this.tabPositions?.offsets.get(this.scrollKey()) ?? 0;
   }
 
+  private scrollContentHeight(): number {
+    const snap = this.model.snapshot;
+    const child = this.model.children[0]?.snapshot;
+    return child ? child.y - snap.y + child.height + (snap.scrollBottomInset ?? 0) : snap.height;
+  }
+
   private updateScrollPosition(): void {
     if (!this.tabPositions && !this.isNavigationScroll()) return;
     // Overscroll is temporary. Keep its signed displacement for the pinned drawer,
@@ -847,7 +977,7 @@ struct GalleryElement {
     const shift = Math.max(0, title - travel);
     if (this.drawerShift !== shift) this.drawerShift = shift;
     const snap = this.model.snapshot;
-    const content = this.model.children[0]?.snapshot.height ?? snap.height;
+    const content = this.scrollContentHeight();
     this.topTravel = Math.min(offset, title + 24);
     this.edgeBottom = Math.min(1, Math.max(0, content + title - snap.height - offset) / 24);
   }
@@ -943,7 +1073,7 @@ struct GalleryElement {
     }
   }
 
-  private sheetDragAccumY: number = 0;
+  @Consume('sheetDrag') sheetDrag: SheetScrollGate | undefined;
   private hadClipShape: boolean = false;
   private hadShadow: boolean = false;
   private hadRotate: boolean = false;
@@ -1311,75 +1441,6 @@ struct GalleryElement {
     }
     .width('100%')
     .height('100%')
-  }
-
-  @Builder
-  private renderSheet() {
-    Column() {
-      if (this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) {
-        Row() {
-          Row()
-            .width(38)
-            .height(5)
-            .borderRadius(2.5)
-            .backgroundColor(this.isAppDark() ? '#52ffffff' : '#3d000000')
-        }
-        .width('100%')
-        .height(20)
-        .justifyContent(FlexAlign.Center)
-        .alignItems(VerticalAlign.Center)
-        .onClick(() => {
-          const detents = this.model.snapshot.items ?? [];
-          if (detents.length > 1) {
-            const cur = Math.max(0, this.model.snapshot.intValue ?? 0);
-            const next = (cur + 1) % detents.length;
-            this.emitEvent(this.model.snapshot.id, 12, String(next));
-          }
-        })
-        .gesture(
-          PanGesture({ direction: PanDirection.Vertical })
-            .onActionStart(() => { this.sheetDragAccumY = 0; })
-            .onActionUpdate((event: GestureEvent) => { this.sheetDragAccumY = event.offsetY; })
-            .onActionEnd(() => {
-              const dy = this.sheetDragAccumY;
-              this.sheetDragAccumY = 0;
-              const detents = this.model.snapshot.items ?? [];
-              const cur = this.model.snapshot.intValue ?? 0;
-              if (dy < -32 && detents.length > 1 && cur + 1 < detents.length) {
-                this.emitEvent(this.model.snapshot.id, 12, String(cur + 1));
-              } else if (dy > 32) {
-                if (detents.length > 1 && cur > 0) {
-                  this.emitEvent(this.model.snapshot.id, 12, String(cur - 1));
-                } else if (dy > 80) {
-                  this.emitEvent(0, 17, '27');
-                }
-              }
-            })
-        )
-      }
-      Stack({ alignContent: Alignment.TopStart }) {
-        ForEach(this.model.children, (child: GalleryModel) => {
-          GalleryElement({
-            model: child,
-            parentX: this.model.snapshot.x,
-            parentY: this.model.snapshot.y + ((this.model.snapshot.styleName !== 'fullScreenCover' && (this.model.snapshot.boolValue ?? false)) ? 20 : 0),
-            parentOpacity: this.model.snapshot.opacity
-          })
-        }, (child: GalleryModel) => String(child.snapshot.id))
-      }
-      .width('100%')
-      .layoutWeight(1)
-    }
-    .width('100%')
-    .height('100%')
-    .borderRadius(this.model.snapshot.styleName === 'fullScreenCover'
-      ? { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 }
-      : { topLeft: 36, topRight: 36, bottomLeft: 36, bottomRight: 36 })
-    .backgroundColor(this.isAppDark() ? '#ff1c1c1e' : '#fff2f2f7')
-    .shadow(this.model.snapshot.styleName === 'fullScreenCover'
-      ? { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 }
-      : { radius: 24, color: '#33000000', offsetX: 0, offsetY: -4 })
-    .clip(true)
   }
 
   @Builder
@@ -2060,7 +2121,11 @@ struct GalleryElement {
     } else if (this.model.snapshot.kind === 'bottomBar') {
       this.renderBottomBar()
     } else if (this.model.snapshot.kind === 'sheet') {
-      this.renderSheet()
+      SheetPanel({
+        model: this.model,
+        dark: this.isAppDark(),
+        emitEvent: (id: number, event: number, text: string) => this.emitEvent(id, event, text)
+      })
     } else if (this.model.snapshot.kind === 'tabContent') {
       ForEach([this.model.snapshot.intValue ?? 0], (index: number) => {
         TabPage({ model: this.model, topSafeExt: this.safeTopExtension(),
@@ -2289,7 +2354,7 @@ struct GalleryElement {
           }, (child: GalleryModel) => String(child.snapshot.id))
         }
         .width(this.model.children.length > 0 ? this.model.children[0].snapshot.width : this.model.snapshot.width)
-        .height((this.model.children.length > 0 ? this.model.children[0].snapshot.height : this.model.snapshot.height)
+        .height(this.scrollContentHeight()
           + this.safeTopExtension() + this.safeBottomExtension() + this.scrollingTitleHeight())
       }
       .align(Alignment.TopStart)
@@ -2300,6 +2365,12 @@ struct GalleryElement {
       .linearGradientBlur(this.isNavigationScroll() ? 12 : 0, this.edgeBlur())
       .initialOffset({ xOffset: 0, yOffset: this.savedOffset() })
       .onAreaChange(() => this.updateScrollPosition())
+      .onWillScroll((x: number, y: number, state: ScrollState) => {
+        if (this.sheetDrag?.enabled && this.model.snapshot.scrollDirection !== 'horizontal') {
+          return this.sheetDrag.consume(x, y, state, this.scroller.currentOffset().yOffset);
+        }
+        return { xOffset: x, yOffset: y };
+      })
       .onDidScroll(() => this.updateScrollPosition())
       .edgeEffect(EdgeEffect.Spring)
       .scrollBar(this.model.snapshot.scrollIndicators ? BarState.Auto : BarState.Off)
@@ -2471,10 +2542,19 @@ struct NavigationPage {
   @Provide({ allowOverride: 'navigationKey' }) navigationKey: string = '0';
   @ObjectLink model: GalleryModel;
   @Prop parentX: number;
-  @Provide({ allowOverride: 'navigationOrigin' }) parentY: number = 0;
+  @Prop @Watch('syncOrigin') parentY: number;
+  @Provide({ allowOverride: 'navigationOrigin' }) navigationOrigin: number = 0;
   @Prop parentOpacity: number;
   @Provide({ allowOverride: 'drawerShift' }) drawerShift: number = 0;
   @Provide({ allowOverride: 'navigationTitleCollapsed' }) navigationTitleCollapsed: boolean = false;
+
+  aboutToAppear(): void {
+    this.syncOrigin();
+  }
+
+  private syncOrigin(): void {
+    this.navigationOrigin = this.parentY;
+  }
 
   build() {
     Stack({ alignContent: Alignment.TopStart }) {
@@ -2621,6 +2701,7 @@ struct Index {
   @State private contentHeight: number = 0;
   @Provide('isDesktop') isDesktop: boolean = {{IS_DESKTOP}};
   @Provide('surfaceId') surfaceId: number = 0;
+  @Provide('sheetDrag') sheetDrag: SheetScrollGate | undefined = undefined;
   @Provide('tabBarInset') tabBarInset: number = 0;
   @Provide('navigationKey') navigationKey: string = '';
   @Provide('navigationOrigin') navigationOrigin: number = 0;
