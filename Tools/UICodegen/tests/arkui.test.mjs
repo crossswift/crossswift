@@ -60,6 +60,9 @@ test('ArkTS generated dispatcher obeys strict nominal ArkTS hygiene', () => {
   assert.ok(codeOnly.includes('Refresh({ refreshing: this.refreshActive })'), 'ArkTS must emit Refresh container')
   assert.ok(codeOnly.includes('.swipeAction('), 'ArkTS must emit ListItem swipeAction')
   assert.ok(codeOnly.includes('getPromptAction().showToast('), 'ArkTS Navigation must wire showToast')
+  const input = codeOnly.slice(codeOnly.indexOf('this.nodeKind === KIND_TEXT_INPUT'), codeOnly.lastIndexOf('this.nodeKind === KIND_SEARCH'))
+  assert.match(input, /Text\(this.inputErrorText\)[\s\S]+Text\(this.inputSupportingText\)[\s\S]+TextInput\(\{/,
+    'Validation and supporting text must stay above the field while the keyboard tracks the caret')
   const search = codeOnly.slice(codeOnly.indexOf('Search({'), codeOnly.indexOf('Select(this.selectOptions)'))
   assert.ok(search.includes('.fontColor(this.activeTheme.fontPrimary)'))
   assert.ok(search.includes('.placeholderColor(this.activeTheme.fontSecondary)'))

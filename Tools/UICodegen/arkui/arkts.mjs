@@ -2711,6 +2711,14 @@ struct ArkWireNavigationHost {
     }
   }
 
+  // The keyboard can pan the list behind a stationary navigation title.
+  private titleOptions(): NavigationTitleOptions | undefined {
+    if (!this.activeTheme.isCustom) {
+      return undefined;
+    }
+    return { backgroundColor: this.activeTheme.backgroundPrimary };
+  }
+
   @Builder
   renderBackHeaderTitle() {
     Row({ space: 10 }) {
@@ -2771,7 +2779,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.renderBackHeaderTitle())
+        .title(this.renderBackHeaderTitle(), this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .menus(this.renderNavigationMenus())
@@ -2792,7 +2800,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.renderBackHeaderTitle())
+        .title(this.renderBackHeaderTitle(), this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .width('100%')
@@ -2812,7 +2820,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.navTitle)
+        .title(this.navTitle, this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .menus(this.renderNavigationMenus())
@@ -2833,7 +2841,7 @@ struct ArkWireNavigationHost {
             onEventJson: this.onEventJson
           })
         }
-        .title(this.navTitle)
+        .title(this.navTitle, this.titleOptions())
         .titleMode(mapTitleMode(this.navTitleMode))
         .hideBackButton(true)
         .width('100%')
@@ -3963,6 +3971,20 @@ struct ArkWireNodeHost {
           .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
       } else if (this.nodeKind === KIND_TEXT_INPUT) {
         Column({ space: 4 }) {
+          // Keyboard avoidance follows the caret, not the supporting text below it.
+          if (this.inputErrorText.length > 0) {
+            Text(this.inputErrorText)
+              .fontSize(12)
+              .fontColor(this.activeTheme.alert)
+              .padding({ left: 4 })
+              .width('100%')
+          } else if (this.inputSupportingText.length > 0) {
+            Text(this.inputSupportingText)
+              .fontSize(12)
+              .fontColor(this.activeTheme.fontSecondary)
+              .padding({ left: 4 })
+              .width('100%')
+          }
           TextInput({
             controller: this.inputController,
             text: this.effectiveStringVal,
@@ -3995,19 +4017,6 @@ struct ArkWireNodeHost {
               }
             })
             .width('100%')
-          if (this.inputErrorText.length > 0) {
-            Text(this.inputErrorText)
-              .fontSize(12)
-              .fontColor(this.activeTheme.alert)
-              .padding({ left: 4 })
-              .width('100%')
-          } else if (this.inputSupportingText.length > 0) {
-            Text(this.inputSupportingText)
-              .fontSize(12)
-              .fontColor(this.activeTheme.fontSecondary)
-              .padding({ left: 4 })
-              .width('100%')
-          }
         }
         .alignItems(HorizontalAlign.Start)
         .attributeModifier(makeModifier(this.node as WireNode, this.store, this.onEventJson))
