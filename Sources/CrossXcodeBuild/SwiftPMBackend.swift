@@ -356,8 +356,7 @@ public final class SwiftPMBackend {
         "-c", configuration.swiftPMFlag,
       ]
       if configuration == .release {
-        // ApplicationStager runs wasm-opt -Oz with --all-features so Binaryen 125+
-        // (which requires --enable-bulk-memory-opt) succeeds cleanly.
+        // ApplicationStager runs wasm-opt with the browser target features.
         jsPluginArgs.append("--no-optimize")
       }
       let jsArgs = prefixArgs + [

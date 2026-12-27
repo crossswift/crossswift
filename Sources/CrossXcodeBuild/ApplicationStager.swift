@@ -230,7 +230,15 @@ public final class ApplicationStager {
       "--converge",
       "--low-memory-unused",
       "--zero-filled-memory",
-      "--all-features",
+      // Restrict optimization to browser-supported features. With all features
+      // enabled, Binaryen 134 can introduce experimental exact heap types.
+      "--enable-bulk-memory",
+      "--enable-nontrapping-float-to-int",
+      "--enable-sign-ext",
+      "--enable-mutable-globals",
+      "--enable-reference-types",
+      "--enable-multivalue",
+      "--enable-simd",
       "--strip-debug",
       "--strip-producers",
       "--strip-dwarf",
