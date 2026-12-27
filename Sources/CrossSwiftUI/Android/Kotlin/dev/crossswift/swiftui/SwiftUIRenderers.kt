@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -79,6 +81,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -130,6 +133,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
@@ -262,8 +266,8 @@ private object SwiftUIPalette {
     val FillTertiaryDark = Color(0x3D767680)
     val TrackOffLight = Color(0x33787880)
     val TrackOffDark = Color(0x5C787880)
-    val GlassSurfaceLight = Color(0xC9FFFFFF)
-    val GlassSurfaceDark = Color(0xCC242427)
+    val GlassSurfaceLight = Color(0xA8FFFFFF)
+    val GlassSurfaceDark = Color(0xB0242427)
     val AlertSurfaceLight = Color(0xF5F7F7FA)
     val AlertSurfaceDark = Color(0xF2242428)
     val AlertButtonLight = Color(0x14000000)
@@ -271,19 +275,23 @@ private object SwiftUIPalette {
 
     fun specularRimBrush(dark: Boolean): Brush = Brush.verticalGradient(
         colors = if (dark) {
-            listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.08f))
+            listOf(Color.White.copy(alpha = 0.36f), Color.White.copy(alpha = 0.08f),
+                Color.White.copy(alpha = 0.18f))
         } else {
-            listOf(Color.White.copy(alpha = 0.92f), Color.White.copy(alpha = 0.24f))
+            listOf(Color.White.copy(alpha = 0.96f), Color.White.copy(alpha = 0.24f),
+                Color.White.copy(alpha = 0.64f))
         },
     )
 }
 
+@Composable
 private fun Modifier.liquidGlass(
     shape: Shape,
     dark: Boolean,
     elevation: Dp = 8.dp,
     fillOverride: Color? = null,
 ): Modifier {
+    val backdrop = LocalGlassBackdrop.current
     val fill = fillOverride ?: if (dark) SwiftUIPalette.GlassSurfaceDark else SwiftUIPalette.GlassSurfaceLight
     return this
         .shadow(
@@ -293,6 +301,7 @@ private fun Modifier.liquidGlass(
             spotColor = Color.Black.copy(alpha = if (dark) 0.55f else 0.16f),
         )
         .clip(shape)
+        .glassBackdrop(backdrop, 12.dp)
         .background(fill)
         .border(width = 0.85.dp, brush = SwiftUIPalette.specularRimBrush(dark), shape = shape)
 }
@@ -308,9 +317,13 @@ internal fun RenderSwitch(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val dark = LocalCrossSwiftDark.current
+    val activeColor = tint ?: SwiftUIPalette.SystemGreen
+    LocalGlassRenderer.current?.let {
+        it.Toggle(checked, enabled, activeColor, dark, modifier, onCheckedChange)
+        return
+    }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    val activeColor = tint ?: SwiftUIPalette.SystemGreen
     val inactiveColor = if (dark) SwiftUIPalette.TrackOffDark else SwiftUIPalette.TrackOffLight
     val trackColor by animateColorAsState(
         targetValue = if (checked) activeColor else inactiveColor,
@@ -386,6 +399,11 @@ internal fun RenderSlider(
     modifier: Modifier,
     onValueChange: (Double, Boolean) -> Unit,
 ) {
+    LocalGlassRenderer.current?.let {
+        it.Slider(value, minValue, maxValue, stepValue, enabled, tint ?: SwiftUIPalette.SystemBlue,
+            dark, modifier, onValueChange)
+        return
+    }
     val span = (maxValue - minValue).coerceAtLeast(1e-6)
     if (!enabled) {
         // Disabled sliders must not keep a pointer-input node: hidden overlays
@@ -539,9 +557,24 @@ internal fun RenderSegmentedControl(
 ) {
     if (items.isEmpty()) return
     val dark = LocalCrossSwiftDark.current
+    val textColor = if (dark) Color.White else Color.Black
+    val segmentLabel: @Composable (Int, Boolean) -> Unit = { index, selected ->
+        Text(
+            text = items[index],
+            color = textColor.copy(alpha = if (enabled) 1f else 0.4f),
+            fontSize = 14.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 8.dp),
+        )
+    }
+    LocalGlassRenderer.current?.let {
+        it.SegmentedControl(items.size, selectedIndex, enabled, dark, modifier, onSelect, segmentLabel)
+        return
+    }
     val trackBg = if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
     val thumbBg = if (dark) Color(0xFF636366) else Color.White
-    val textColor = if (dark) Color.White else Color.Black
     val dividerColor = if (dark) Color(0x33FFFFFF) else Color(0x20000000)
 
     Row(
@@ -552,7 +585,7 @@ internal fun RenderSegmentedControl(
             .padding(3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        items.forEachIndexed { index, label ->
+        items.forEachIndexed { index, _ ->
             val selected = index == selectedIndex
             Box(
                 modifier = Modifier
@@ -577,15 +610,7 @@ internal fun RenderSegmentedControl(
                     .clickable(enabled = enabled) { onSelect(index) },
                 contentAlignment = Alignment.Center,
             ) {
-                Text(
-                    text = label,
-                    color = textColor.copy(alpha = if (enabled) 1f else 0.4f),
-                    fontSize = 14.sp,
-                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(horizontal = 8.dp),
-                )
+                segmentLabel(index, selected)
             }
             if (index < items.lastIndex && index != selectedIndex && index + 1 != selectedIndex) {
                 Box(
@@ -1163,6 +1188,8 @@ internal fun RenderNavigationBar(
 
 @Composable
 internal fun RenderTabBar(
+    glass: GlassPage?,
+    enabled: Boolean,
     items: List<String>,
     itemIcons: List<String>,
     itemIconVectors: List<VectorIconData?> = emptyList(),
@@ -1191,54 +1218,51 @@ internal fun RenderTabBar(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlass(shape = CircleShape, dark = dark, elevation = 12.dp)
-                .padding(horizontal = 5.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            items.forEachIndexed { idx, label ->
-                val selected = idx == selectedIndex
-                val color by animateColorAsState(
-                    if (selected) accent else inactiveFg, tween(180), label = "tabInk",
+        val label: @Composable (Int, Boolean) -> Unit = { index, highlighted ->
+            val color by animateColorAsState(
+                if (highlighted) accent else inactiveFg, tween(180), label = "tabInk",
+            )
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                RenderVectorIconGlyph(
+                    icon = itemIconVectors.getOrNull(index),
+                    fallbackName = itemIcons.getOrNull(index) ?: "",
+                    color = color,
+                    size = 24.dp,
                 )
-                val fill by animateColorAsState(
-                    if (selected) pillBg else Color.Transparent, tween(180), label = "tabSelection",
+                Spacer(Modifier.height(1.dp))
+                Text(
+                    text = items[index],
+                    color = color,
+                    style = TextStyle(fontSize = 11.sp, lineHeight = 13.sp),
+                    fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                val iconName = itemIcons.getOrNull(idx) ?: ""
-                val iconVec = itemIconVectors.getOrNull(idx)
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .clip(CircleShape)
-                        .background(fill)
-                        .then(
-                            if (selected) {
-                                Modifier.border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape)
-                            } else Modifier
-                        )
-                        .clickable { onSelect(idx) },
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    RenderVectorIconGlyph(
-                        icon = iconVec,
-                        fallbackName = iconName,
-                        color = color,
-                        size = 24.dp,
+            }
+        }
+        if (glass != null) {
+            glass.TabBar(items.size, selectedIndex, dark, enabled, onSelect, label)
+        } else {
+            Row(
+                Modifier.fillMaxSize()
+                    .liquidGlass(shape = CircleShape, dark = dark, elevation = 12.dp)
+                    .padding(5.dp)
+                    .selectableGroup(),
+            ) {
+                items.indices.forEach { index ->
+                    val selected = index == selectedIndex
+                    val fill by animateColorAsState(
+                        if (selected) pillBg else Color.Transparent, tween(180), label = "tabSelection",
                     )
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = label,
-                        color = color,
-                        // Do not inherit Material's body line height inside the 50dp pill.
-                        style = TextStyle(fontSize = 11.sp, lineHeight = 13.sp),
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    Box(
+                        Modifier.weight(1f).fillMaxHeight().clip(CircleShape).background(fill)
+                            .then(
+                                if (selected) Modifier.border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape)
+                                else Modifier
+                            )
+                            .selectable(selected, enabled, Role.Tab) { onSelect(index) },
+                        contentAlignment = Alignment.Center,
+                    ) { label(index, selected) }
                 }
             }
         }
@@ -1840,6 +1864,8 @@ private fun Modifier.sheetDrag(drag: SheetDrag) = pointerInput(drag) {
 @Composable
 internal fun RenderSheet(
     sheetWidth: Dp,
+    backdrop: GlassBackdrop?,
+    background: Color?,
     dark: Boolean = LocalCrossSwiftDark.current,
     detentCount: Int,
     selectedDetentIndex: Int = -1,
@@ -1852,7 +1878,8 @@ internal fun RenderSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val shape = RoundedCornerShape(36.dp)
-    val containerColor = if (dark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+    val surface = background ?: if (dark) Color(0xFF1C1C1E) else Color(0xFFF2F2F7)
+    val containerColor = if (backdrop == null && surface.alpha > 0f) surface.copy(alpha = 1f) else surface
     val grabberColor = if (dark) Color(0x52FFFFFF) else Color(0x3D000000)
 
     val activeIdx = selectedDetentIndex
@@ -1875,13 +1902,34 @@ internal fun RenderSheet(
         sheetState = sheetState,
         sheetMaxWidth = sheetWidth,
         sheetGesturesEnabled = !resizable,
-        modifier = if (detentCount > 0) Modifier.padding(bottom = 8.dp) else Modifier,
+        modifier = Modifier.padding(bottom = if (detentCount > 0) 8.dp else 0.dp),
         scrimColor = Color.Black.copy(alpha = 0.18f),
         shape = shape,
-        containerColor = containerColor,
+        containerColor = Color.Transparent,
         contentColor = if (dark) Color.White else Color.Black,
-        dragHandle = if (showsDragIndicator) {
-            {
+        dragHandle = null,
+    ) {
+        // The dialog owns its system bars while open, including live theme changes.
+        val window = (LocalView.current.parent as? DialogWindowProvider)?.window
+        LaunchedEffect(window, dark) {
+            if (window != null) {
+                WindowCompat.getInsetsController(window, window.decorView).apply {
+                    isAppearanceLightStatusBars = !dark
+                    isAppearanceLightNavigationBars = !dark
+                }
+            }
+        }
+        // The outer modifier is positioned before the modal's slide offset.
+        // Keep sampling and clipping on the moving content, including the grabber.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .glassBackdrop(backdrop, 17.dp)
+                .background(containerColor)
+                .border(0.85.dp, SwiftUIPalette.specularRimBrush(dark), shape),
+        ) {
+            if (showsDragIndicator) {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1905,18 +1953,15 @@ internal fun RenderSheet(
                     )
                 }
             }
-        } else {
-            null
-        },
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(animatedHeight)
-                .then(if (resizable) Modifier.nestedScroll(drag).sheetDrag(drag) else Modifier),
-            contentAlignment = Alignment.TopCenter,
-        ) {
-            content(animatedHeight)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(animatedHeight)
+                    .then(if (resizable) Modifier.nestedScroll(drag).sheetDrag(drag) else Modifier),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                content(animatedHeight)
+            }
         }
     }
 }
@@ -1980,7 +2025,8 @@ internal fun RenderSearchBar(
                 .fillMaxHeight()
                 .then(
                     if (placement.startsWith("navigationBarDrawer")) {
-                        Modifier.liquidGlass(shape, dark, elevation = 5.dp, fillOverride = fillBg)
+                        LocalNavigationGlass.current?.navigationSurface(dark, shape)
+                            ?: Modifier.liquidGlass(shape, dark, elevation = 5.dp, fillOverride = fillBg)
                     } else {
                         Modifier.clip(shape).background(fillBg)
                             .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), shape)

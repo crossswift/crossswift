@@ -282,7 +282,11 @@ public enum AndroidBuilder {
     }
 
     let libName = mainTarget.executableName
-    let apiLevelInt = resolveAndroidAPILevel(for: project)
+    let apiLevelInt = resolveAndroidAPILevel(
+      for: project,
+      defaultLevel: AndroidLiquidGlassModule.enabled(mainTarget.buildSettings)
+        ? AndroidLiquidGlassModule.minimumAPI : 23
+    )
     let apiLevel = String(apiLevelInt)
 
     for abi in abis {

@@ -607,12 +607,6 @@ public enum SwiftComposeBuilder {
       \(abiLines)
           }
 
-          buildTypes {
-              release {
-                  signingConfig = signingConfigs.getByName("debug")
-              }
-          }
-
           compileOptions {
               sourceCompatibility = JavaVersion.VERSION_17
               targetCompatibility = JavaVersion.VERSION_17
@@ -736,13 +730,10 @@ public enum SwiftComposeBuilder {
       )
     }
 
-    let builtAPK = appDir.appendingPathComponent("build/outputs/apk/\(variantDir)/app-\(variantDir).apk")
-    guard fm.fileExists(atPath: builtAPK.path) else {
-      return nil
-    }
-    let stagedAPK = destinationDir.appendingPathComponent("\(target.productName).apk")
-    try IncrementalFileWriter.copyFileIfChanged(from: builtAPK, to: stagedAPK)
-    return stagedAPK
+    return try AndroidBuilder.stageBuiltAPK(
+      from: appDir.appendingPathComponent("build/outputs/apk/\(variantDir)"),
+      to: destinationDir.appendingPathComponent("\(target.productName).apk"), quiet: quiet
+    )
   }
 
   public static func renderMainActivityKotlin(
@@ -753,6 +744,7 @@ public enum SwiftComposeBuilder {
     let escapedLib = CodegenEscaping.kotlinString(libraryName)
     let escapedTag = CodegenEscaping.kotlinString(logTag)
     return """
+    \(AndroidBuilder.kotlinMarker)
     package \(androidPackageName)
 
     import android.graphics.Color as AndroidColor

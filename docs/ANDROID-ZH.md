@@ -25,6 +25,18 @@ swift run crossxcodebuild \
 
 需要同时支持模拟器时，可加 `ANDROID_ABIS=arm64-v8a,x86_64`。API 级别和 SDK 路径见[构建选项](../skills/xcodebuild/references/platforms.md)。
 
+Debug 构建使用调试证书。Release 不再自动使用调试证书，未提供签名配置时会输出未签名 APK。分发前请使用正式密钥签名。本机调试可将上面的配置改为 `-configuration Debug`。
+
+### AndroidLiquidGlass
+
+SwiftUI 标签栏、导航栏按钮、导航栏下拉搜索框、分段选择器、开关和滑块默认使用内置材质。要启用可选模块，在应用 Target 的构建设置中指定 `ANDROID_LIQUID_GLASS=YES`，或将它加在上面命令最后的 `build` 前。无需修改 SwiftUI 代码。省略该设置或设为 `NO` 时，构建不会引入该模块及其依赖。
+
+启用时需要安装 Android SDK Platform 37.1，默认最低 API 级别从 23 提升到 31。若显式指定 `ANDROID_API_LEVEL`，其值必须至少为 31。API 31–32 的设备及未启用硬件加速的视图仍使用内置材质。
+
+`Sources/AndroidLiquidGlass/src/main` 是基于 Glasmio Core 和 Glass 的独立 Compose 库，负责背景采样、折射、拖动和回弹。原生 Compose 项目可调用 `rememberGlassBackdrop()`，把返回值的 `source` 应用到页面上，再将同一个背景传给同级的 `LiquidGlassTabBar` 和 `liquidGlassNavigationSurface`。分段选择器 `LiquidGlassSegmentedControl`、开关 `LiquidGlassToggle` 和滑块 `LiquidGlassSlider` 直接采样各自的轨道，无需页面背景。
+
+CrossSwiftUI 提供 `GlassRenderer` 接口、Swift 状态绑定、图标和文字。构建器只在启用时把 `integration/CrossSwiftUI` 中的适配器编入应用。SwiftCompose 宿主不使用该设置。
+
 ### 接入现有 Gradle 工程
 
 1. 设置 `CROSS_SWIFTUI_ANDROID=1`，让 SwiftPM 跳过桌面和 Web 依赖。

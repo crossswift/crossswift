@@ -75,6 +75,7 @@ private struct RenderNode: Equatable, Encodable {
   let enabled: Bool
   let opacity: Double
   let blurRadius: Double
+  let backdropBlurRadius: Double
   let rotation: Double
   let scaleX: Double
   let scaleY: Double
@@ -129,7 +130,7 @@ private struct RenderNode: Equatable, Encodable {
     case plainTextField, imagePath, dark
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
-    case enabled, opacity, blurRadius, rotation, scaleX, scaleY
+    case enabled, opacity, blurRadius, backdropBlurRadius, rotation, scaleX, scaleY
     case clipCommands, shadowColor, shadowRadius, shadowX, shadowY
     case foreground, background, borderColor, borderWidth, cornerRadius
     case accessibilityLabel, accessibilityHidden, draggable, magnifiable
@@ -174,6 +175,7 @@ private struct RenderNode: Equatable, Encodable {
     if !enabled { try c.encode(false, forKey: .enabled) }
     if opacity != 1 { try c.encode(opacity, forKey: .opacity) }
     if blurRadius != 0 { try c.encode(blurRadius, forKey: .blurRadius) }
+    if backdropBlurRadius > 0 { try c.encode(backdropBlurRadius, forKey: .backdropBlurRadius) }
     if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
     if scaleX != 1 { try c.encode(scaleX, forKey: .scaleX) }
     if scaleY != 1 { try c.encode(scaleY, forKey: .scaleY) }
@@ -408,6 +410,7 @@ private struct RenderNode: Equatable, Encodable {
     enabled = inheritedEnabled && props.enabled && props.hitTesting
     opacity = stripEffects ? 1 : finiteDouble(props.opacity, fallback: 1)
     blurRadius = stripEffects ? 0 : finiteDouble(props.blurRadius)
+    backdropBlurRadius = stripEffects ? 0 : finiteDouble(props.backdropBlurRadius)
     rotation = stripEffects ? 0 : finiteDouble(props.rotation)
     scaleX = stripEffects ? 1 : finiteDouble(props.scaleX, fallback: 1)
     scaleY = stripEffects ? 1 : finiteDouble(props.scaleY, fallback: 1)

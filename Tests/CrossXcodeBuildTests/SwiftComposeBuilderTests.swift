@@ -217,6 +217,7 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
     XCTAssertTrue(gradleKts.contains("androidx.compose:compose-bom:2026.03.01"))
     XCTAssertTrue(gradleKts.contains("allWarningsAsErrors.set(true)"))
     XCTAssertTrue(gradleKts.contains("minSdk = 28"))
+    XCTAssertFalse(gradleKts.contains("signingConfig = signingConfigs"))
 
     let dispatcherDst = destDir.appendingPathComponent("app/src/main/kotlin/dev/crossswift/compose/GeneratedDispatcher.kt")
     let bridgeDst = destDir.appendingPathComponent("app/src/main/kotlin/dev/crossswift/compose/ComposeBridge.kt")
