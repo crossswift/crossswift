@@ -1,0 +1,555 @@
+name: Binary Size Check
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      profiles:
+        description: "Optional comma-separated profile override (empty = platform defaults)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: size-check-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
+  NATIVEAPI_REF: da0b9ebe60bc66958015890afef215765c438f9f
+
+jobs:
+  measure-web:
+    name: Measure (WebAssembly)
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble
+    timeout-minutes: 45
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Checkout base (PR comparison)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Ensure Python 3 is installed
+        run: |
+          if ! command -v python3 >/dev/null 2>&1; then
+            apt-get update
+            apt-get install -y --no-install-recommends python3
+          fi
+
+      - name: Install Swift SDK for WebAssembly
+        run: |
+          swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
+            --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
+
+      - name: Measure Web PR head
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/head" \
+            --platform web \
+            --ref-label head \
+            --output "$PWD/results/head/web.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Measure Web PR base
+        if: github.event_name == 'pull_request'
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/base" \
+            --platform web \
+            --ref-label base \
+            --output "$PWD/results/base/web.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload measurement artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-crossswift-web
+          path: results/
+          retention-days: 14
+
+  measure-linux:
+    name: Measure (Linux)
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble
+    timeout-minutes: 50
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Checkout base (PR comparison)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Checkout nativeapi sibling
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NATIVEAPI_REPOSITORY }}
+          ref: ${{ env.NATIVEAPI_REF }}
+          path: nativeapi
+
+      - name: Initialise nativeapi core submodule
+        working-directory: nativeapi
+        run: git submodule update --init core
+
+      - name: Install Linux dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            python3 build-essential pkg-config libgtk-4-dev libsqlite3-dev libx11-dev libxi-dev binutils
+
+      - name: Measure Linux PR head
+        env:
+          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/head" \
+            --platform linux \
+            --ref-label head \
+            --output "$PWD/results/head/linux.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Measure Linux PR base
+        if: github.event_name == 'pull_request'
+        env:
+          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/base" \
+            --platform linux \
+            --ref-label base \
+            --output "$PWD/results/base/linux.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload measurement artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-crossswift-linux
+          path: results/
+          retention-days: 14
+
+  measure-windows:
+    name: Measure (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Checkout base (PR comparison)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Checkout nativeapi sibling
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NATIVEAPI_REPOSITORY }}
+          ref: ${{ env.NATIVEAPI_REF }}
+          path: nativeapi
+
+      - name: Initialise nativeapi core submodule
+        working-directory: nativeapi
+        run: git submodule update --init core
+
+      - name: Ensure nativeapi core link is a directory
+        shell: pwsh
+        run: |
+          $link = "nativeapi\bindings\swift\Sources\CNativeAPI\core"
+          if (Test-Path $link -PathType Leaf) {
+            Remove-Item $link -Force
+            $target = (Resolve-Path "nativeapi\core").Path
+            cmd /c mklink /J "$link" "$target"
+          }
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up Swift 6.4.2
+        uses: compnerd/gha-setup-swift@main
+        with:
+          swift-version: swift-6.4.2-release
+          swift-build: 6.4.2-RELEASE
+          update-sdk-modules: true
+
+      - name: Measure Windows PR head
+        shell: bash
+        env:
+          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}\nativeapi\bindings\swift
+        run: |
+          PYTHON=$(command -v python3 || command -v python)
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          "$PYTHON" head/scripts/size_check.py measure \
+            --repo-dir "$PWD/head" \
+            --platform windows \
+            --ref-label head \
+            --output "$PWD/results/head/windows.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Measure Windows PR base
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}\nativeapi\bindings\swift
+        run: |
+          PYTHON=$(command -v python3 || command -v python)
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          "$PYTHON" head/scripts/size_check.py measure \
+            --repo-dir "$PWD/base" \
+            --platform windows \
+            --ref-label base \
+            --output "$PWD/results/base/windows.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload measurement artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-crossswift-windows
+          path: results/
+          retention-days: 14
+
+  measure-android:
+    name: Measure (Android)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Checkout base (PR comparison)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: size-gradle-android-${{ runner.os }}-${{ hashFiles('head/Sources/CrossXcodeBuild/Android/**') }}
+          restore-keys: |
+            size-gradle-android-${{ runner.os }}-
+
+      - name: Install Swift 6.4.2
+        run: |
+          swift_tarball="swift-6.4.2-RELEASE-ubuntu24.04.tar.gz"
+          curl --fail --location --retry 3 --output "/tmp/${swift_tarball}" \
+            "https://download.swift.org/swift-6.4.2-release/ubuntu2404/swift-6.4.2-RELEASE/${swift_tarball}"
+          sudo mkdir -p /opt/swift
+          sudo tar -xzf "/tmp/${swift_tarball}" -C /opt/swift --strip-components=1
+          rm -f "/tmp/${swift_tarball}"
+          echo "/opt/swift/usr/bin" >> "$GITHUB_PATH"
+
+      - name: Install Android NDK r30
+        run: |
+          ndk_version=30.0.16248370
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "ndk;$ndk_version"
+          test -f "$ANDROID_HOME/ndk/$ndk_version/source.properties"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ndk_version" >> "$GITHUB_ENV"
+
+      - name: Install Swift SDK for Android
+        run: |
+          swift sdk install \
+            https://download.swift.org/swift-6.4.2-release/android-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_android.artifactbundle.tar.gz \
+            --checksum 4d6ad63ea74becd58e123ff58b1b48c3be5ec0db0dff0ea5abe37ac007dd3233
+
+      - name: Measure Android PR head
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/head" \
+            --platform android \
+            --ref-label head \
+            --output "$PWD/results/head/android.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Measure Android PR base
+        if: github.event_name == 'pull_request'
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/base" \
+            --platform android \
+            --ref-label base \
+            --output "$PWD/results/base/android.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload measurement artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-crossswift-android
+          path: results/
+          retention-days: 14
+
+  measure-harmony:
+    name: Measure (HarmonyOS)
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble
+    timeout-minutes: 45
+    env:
+      SWIFT_STATIC_LINUX_SDK: /tmp/static-linux-sdk/swift-6.4.2-RELEASE_static-linux-0.1.0.artifactbundle
+      SWIFT_TOOLCHAIN_BIN: /usr/bin
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+        with:
+          path: head
+
+      - name: Checkout base (PR comparison)
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: base
+
+      - name: Checkout nativeapi sibling
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NATIVEAPI_REPOSITORY }}
+          ref: ${{ env.NATIVEAPI_REF }}
+          path: nativeapi
+
+      - name: Initialise nativeapi core submodule
+        working-directory: nativeapi
+        run: git submodule update --init core
+
+      - name: Install Python 3 and Swift Static Linux SDK (ARM64)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 curl ca-certificates binutils
+          sdk_name=swift-6.4.2-RELEASE_static-linux-0.1.0
+          archive="/tmp/${sdk_name}.artifactbundle.tar.gz"
+          curl --fail --location --retry 2 --output "$archive" \
+            "https://download.swift.org/swift-6.4.2-release/static-sdk/swift-6.4.2-RELEASE/${sdk_name}.artifactbundle.tar.gz"
+          echo "3786b179936d9cc9e266dd506bd1654176358d7b25288e243359f4d17cc4dc5a  $archive" | sha256sum -c -
+          mkdir -p /tmp/static-linux-sdk
+          tar -xzf "$archive" -C /tmp/static-linux-sdk \
+            "${sdk_name}.artifactbundle/${sdk_name}/swift-linux-musl/musl-1.2.5.sdk/aarch64"
+
+      - name: Measure HarmonyOS PR head
+        env:
+          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/head" \
+            --platform harmony \
+            --ref-label head \
+            --output "$PWD/results/head/harmony.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Measure HarmonyOS PR base
+        if: github.event_name == 'pull_request'
+        env:
+          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.profiles }}" ]; then
+            EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
+          fi
+          python3 head/scripts/size_check.py measure \
+            --repo-dir "$PWD/base" \
+            --platform harmony \
+            --ref-label base \
+            --output "$PWD/results/base/harmony.json" \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload measurement artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: size-crossswift-harmony
+          path: results/
+          retention-days: 14
+
+  report:
+    name: Report & PR Comment
+    needs: [measure-web, measure-linux, measure-windows, measure-android, measure-harmony]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout head
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Download all platform measurements
+        uses: actions/download-artifact@v4
+        with:
+          pattern: size-crossswift-*
+          path: results
+          merge-multiple: true
+
+      - name: Generate size comparison report
+        id: gen
+        shell: bash
+        run: |
+          if [ ! -d "results/head" ]; then
+            echo "No head measurement artifacts were produced."
+            echo "report_exit=1" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          HEAD_SHA="${GITHUB_SHA::7}"
+          BASE_ARGS=()
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -d "results/base" ]; then
+            BASE_FULL="${{ github.event.pull_request.base.sha }}"
+            BASE_ARGS=(--base results/base --base-ref "${{ github.event.pull_request.base.ref }}@${BASE_FULL::7}")
+          fi
+
+          set +e
+          python3 scripts/size_check.py report \
+            --head results/head \
+            "${BASE_ARGS[@]}" \
+            --head-ref "${{ github.head_ref || github.ref_name }}@${HEAD_SHA}" \
+            --markdown-out report.md \
+            --comment-out comment.md \
+            --summary-json summary.json \
+            --fail-on-assertion-error
+          REPORT_EXIT=$?
+          set -e
+
+          if [ -f report.md ]; then
+            cat report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "report_exit=$REPORT_EXIT" >> "$GITHUB_OUTPUT"
+
+      - name: Upload size report artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossswift-size-report
+          path: |
+            report.md
+            comment.md
+            summary.json
+          retention-days: 30
+
+      - name: Post or update sticky PR comment
+        if: github.event_name == 'pull_request' && hashFiles('comment.md') != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const marker = '<!-- crossswift-size-report -->';
+            const body = fs.readFileSync('comment.md', 'utf8');
+            const pr = context.payload.pull_request;
+            if (!pr) return;
+
+            // Fork PRs receive a read-only GITHUB_TOKEN on pull_request events.
+            // Fall back cleanly to the Job Summary instead of failing the workflow.
+            if (pr.head && pr.head.repo && pr.head.repo.full_name !== `${context.repo.owner}/${context.repo.repo}`) {
+              core.notice('Fork PR detected: skipping PR comment (full report is available in the Job Summary and uploaded artifact).');
+              return;
+            }
+
+            try {
+              const comments = await github.paginate(github.rest.issues.listComments, {
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr.number,
+                per_page: 100,
+              });
+              const existing = comments.find((c) => c.body && c.body.includes(marker));
+              if (existing) {
+                await github.rest.issues.updateComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  comment_id: existing.id,
+                  body,
+                });
+                core.info(`Updated existing size report comment #${existing.id}`);
+              } else {
+                const created = await github.rest.issues.createComment({
+                  owner: context.repo.owner,
+                  repo: context.repo.repo,
+                  issue_number: pr.number,
+                  body,
+                });
+                core.info(`Created size report comment #${created.data.id}`);
+              }
+            } catch (err) {
+              if (err && (err.status === 403 || err.status === 404)) {
+                core.notice(`Unable to post PR comment (${err.status}); see Job Summary for full report.`);
+                return;
+              }
+              throw err;
+            }
+
+      - name: Fail if isolation/size assertions failed
+        if: steps.gen.outputs.report_exit != '0'
+        run: |
+          echo "One or more isolation/size assertions failed. See report above."
+          exit 1
