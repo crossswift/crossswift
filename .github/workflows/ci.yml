@@ -93,11 +93,13 @@ jobs:
         run: node --test Tools/UICodegen/tests/*.test.mjs
 
       - name: Test UI bridge and native frameworks
-        run: swift test --filter 'CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|NativeGalleryTests'
+        run: swift test --filter 'CrossUICoreTests|CrossUIBridgeTests|SwiftComposeTests|SwiftArkUITests|NativeGalleryTests'
 
       - name: Check native list patch size and count
         run: |
-          swiftc -O -parse-as-library Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
+          mkdir -p .build
+          swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwiftUI -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path .build/CrossUICore.swiftmodule -o .build/CrossUICore.o
+          swiftc -O -parse-as-library -package-name CrossSwiftUI -I .build .build/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
           .build/native-bridge-bench
 
       - name: Test CrossXcodeBuildTests
