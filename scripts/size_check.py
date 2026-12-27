@@ -50,74 +50,88 @@ class ProfileSpec:
 
 
 WEB_PROFILES: dict[str, ProfileSpec] = {
-    "auto": ProfileSpec(
-        name="auto",
-        label="Auto (Zero-Foundation)",
-        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
-        scheme="XcodeDemo",
-        expect_smaller_binary_than=("foundation_full",),
+    "kanban_auto": ProfileSpec(
+        name="kanban_auto",
+        label="KanbanBoard · Auto (Zero-Foundation)",
+        project="Examples/KanbanBoard/KanbanBoard.xcodeproj",
+        scheme="KanbanBoard",
+        expect_smaller_binary_than=("kanban_full",),
     ),
-    "foundation_full": ProfileSpec(
-        name="foundation_full",
-        label="Foundation: full (Baseline)",
+    "kanban_full": ProfileSpec(
+        name="kanban_full",
+        label="KanbanBoard · Foundation: full (Baseline)",
+        project="Examples/KanbanBoard/KanbanBoard.xcodeproj",
+        scheme="KanbanBoard",
+        extra_env=(("CROSS_SWIFTUI_FOUNDATION", "full"),),
+    ),
+    "xcode_demo": ProfileSpec(
+        name="xcode_demo",
+        label="XcodeDemo · Auto (Full App)",
         project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
         scheme="XcodeDemo",
-        extra_env=(("CROSS_SWIFTUI_FOUNDATION", "full"),),
     ),
 }
 
 LINUX_PROFILES: dict[str, ProfileSpec] = {
-    "auto": ProfileSpec(
-        name="auto",
-        label="XcodeDemo · Auto (Essentials + Pruned)",
-        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
-        scheme="XcodeDemo",
-        expect_smaller_binary_than=("foundation_full_unpruned",),
+    "desktop_gallery": ProfileSpec(
+        name="desktop_gallery",
+        label="DesktopUIGallery · Auto (Essentials + Pruned)",
+        project="Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj",
+        scheme="DesktopUIGallery",
+        expect_smaller_binary_than=("desktop_gallery_full",),
+        expect_smaller_bundle_than=("desktop_gallery_full",),
         forbid_linked_libs=("libFoundationInternationalization", "lib_FoundationICU"),
     ),
-    "foundation_full_pruned": ProfileSpec(
-        name="foundation_full_pruned",
-        label="XcodeDemo · Foundation: full (Auto-pruned NativeAPI)",
-        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
-        scheme="XcodeDemo",
-        extra_env=(("CROSS_SWIFTUI_FOUNDATION", "full"),),
-    ),
-    "foundation_full_unpruned": ProfileSpec(
-        name="foundation_full_unpruned",
-        label="XcodeDemo · Foundation: full (Unpruned NativeAPI)",
-        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
-        scheme="XcodeDemo",
+    "desktop_gallery_full": ProfileSpec(
+        name="desktop_gallery_full",
+        label="DesktopUIGallery · Foundation: full (Unpruned Baseline)",
+        project="Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj",
+        scheme="DesktopUIGallery",
         extra_env=(
             ("CROSS_SWIFTUI_FOUNDATION", "full"),
             ("NATIVEAPI_EXCLUDE_MODULES", "_none_"),
         ),
     ),
-    "desktop_gallery": ProfileSpec(
-        name="desktop_gallery",
-        label="DesktopUIGallery · Auto",
-        project="Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj",
-        scheme="DesktopUIGallery",
+    "xcode_demo_pruned": ProfileSpec(
+        name="xcode_demo_pruned",
+        label="XcodeDemo · Auto (NativeAPI Pruned)",
+        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
+        scheme="XcodeDemo",
+        expect_smaller_binary_than=("xcode_demo_unpruned",),
+    ),
+    "xcode_demo_unpruned": ProfileSpec(
+        name="xcode_demo_unpruned",
+        label="XcodeDemo · Unpruned NativeAPI (Baseline)",
+        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
+        scheme="XcodeDemo",
+        extra_env=(("NATIVEAPI_EXCLUDE_MODULES", "_none_"),),
     ),
 }
 
 WINDOWS_PROFILES: dict[str, ProfileSpec] = {
-    "auto": ProfileSpec(
-        name="auto",
-        label="XcodeDemo · Auto (Zero-Foundation + Pruned)",
-        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
-        scheme="XcodeDemo",
-        expect_smaller_bundle_than=("foundation_full_unpruned",),
+    "kanban_auto": ProfileSpec(
+        name="kanban_auto",
+        label="KanbanBoard · Auto (Zero-Foundation + Pruned)",
+        project="Examples/KanbanBoard/KanbanBoard.xcodeproj",
+        scheme="KanbanBoard",
+        expect_smaller_bundle_than=("kanban_full",),
         forbid_bundle_files=("FoundationInternationalization.dll", "_FoundationICU.dll"),
     ),
-    "foundation_full_unpruned": ProfileSpec(
-        name="foundation_full_unpruned",
-        label="XcodeDemo · Foundation: full (Unpruned NativeAPI)",
-        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
-        scheme="XcodeDemo",
+    "kanban_full": ProfileSpec(
+        name="kanban_full",
+        label="KanbanBoard · Foundation: full (Unpruned Baseline)",
+        project="Examples/KanbanBoard/KanbanBoard.xcodeproj",
+        scheme="KanbanBoard",
         extra_env=(
             ("CROSS_SWIFTUI_FOUNDATION", "full"),
             ("NATIVEAPI_EXCLUDE_MODULES", "_none_"),
         ),
+    ),
+    "xcode_demo": ProfileSpec(
+        name="xcode_demo",
+        label="XcodeDemo · Auto (Full App)",
+        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
+        scheme="XcodeDemo",
     ),
 }
 
@@ -171,7 +185,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
         destination="generic/platform=Wasm",
         primary_label=".wasm",
         profiles=WEB_PROFILES,
-        summary_profile="auto",
+        summary_profile="kanban_auto",
     ),
     "linux": PlatformSpec(
         id="linux",
@@ -179,7 +193,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
         destination=None,
         primary_label="ELF Binary",
         profiles=LINUX_PROFILES,
-        summary_profile="auto",
+        summary_profile="desktop_gallery",
     ),
     "windows": PlatformSpec(
         id="windows",
@@ -187,7 +201,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
         destination=None,
         primary_label="PE Executable",
         profiles=WINDOWS_PROFILES,
-        summary_profile="auto",
+        summary_profile="kanban_auto",
     ),
     "android": PlatformSpec(
         id="android",
@@ -807,33 +821,30 @@ def render_markdown_report(
         b = base_map.get(pid)
         lines.append(f"#### {h['platform']['display_name']}")
         lines.append("")
-        # Pick reference profile for "vs Full" savings column if present
-        ref_key = next(
-            (k for k in ("foundation_full_unpruned", "foundation_full") if k in h["profiles"]),
-            None,
-        )
-        ref_bin = h["profiles"][ref_key]["primary"]["stripped_bytes"] if ref_key else None
-        ref_bun = h["profiles"][ref_key]["bundle"]["total_bytes"] if ref_key else None
-
+        plat_spec = PLATFORMS.get(pid)
         if base_map:
-            lines.append("| Profile | Artifact | Primary Stripped | Gzip | Staged Bundle | vs Full | Δ vs Base |")
+            lines.append("| Profile | Artifact | Primary Stripped | Gzip | Staged Bundle | vs Baseline | Δ vs Base |")
             lines.append("| :--- | :--- | ---: | ---: | ---: | ---: | ---: |")
         else:
-            lines.append("| Profile | Artifact | Primary Stripped | Gzip | Staged Bundle | vs Full |")
+            lines.append("| Profile | Artifact | Primary Stripped | Gzip | Staged Bundle | vs Baseline |")
             lines.append("| :--- | :--- | ---: | ---: | ---: | ---: |")
 
         for pname, pdata in h["profiles"].items():
             l_strip = pdata["primary"]["stripped_bytes"]
             l_gz = pdata["primary"]["gzip_bytes"]
             l_bun = pdata["bundle"]["total_bytes"]
-            if ref_key is None:
-                vs_full = "—"
-            elif pname == ref_key:
+            pspec = plat_spec.profiles.get(pname) if plat_spec else None
+            vs_full = "—"
+            if pspec and pspec.expect_smaller_bundle_than and pspec.expect_smaller_bundle_than[0] in h["profiles"]:
+                ref_k = pspec.expect_smaller_bundle_than[0]
+                ref_b = h["profiles"][ref_k]["bundle"]["total_bytes"]
+                vs_full = format_savings(ref_b, l_bun) + " (bundle)"
+            elif pspec and pspec.expect_smaller_binary_than and pspec.expect_smaller_binary_than[0] in h["profiles"]:
+                ref_k = pspec.expect_smaller_binary_than[0]
+                ref_p = h["profiles"][ref_k]["primary"]["stripped_bytes"]
+                vs_full = format_savings(ref_p, l_strip)
+            elif pname.endswith(("_full", "_unpruned")):
                 vs_full = "baseline"
-            elif pid == "windows":
-                vs_full = format_savings(ref_bun, l_bun) + " (bundle)"
-            else:
-                vs_full = format_savings(ref_bin, l_strip)
 
             if base_map:
                 b_prof = b["profiles"].get(pname) if b else None
