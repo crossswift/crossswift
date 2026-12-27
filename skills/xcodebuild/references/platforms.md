@@ -95,7 +95,7 @@ these Apple `xcodebuild` flags without error:
 ## Automatic framework mapping & asset synthesis
 
 - **Imported Apple frameworks** automatically mapped to products of the
-  `crossswift` (`Package(name: "CrossSwiftUI")`) SwiftPM package on desktop
+  `crossswift` (`Package(name: "CrossSwift")`) SwiftPM package on desktop
   platforms: `SwiftUI`, `AppKit`, `UIKit`, `QuartzCore`, `CrossFoundation`,
   `CoreFoundation`, `Darwin`, `ApplicationServices`, `ServiceManagement`,
   `Security`, `CloudKit`, `EventKit`, `AVFoundation`, `AVKit`, `CoreAudio`,

@@ -175,7 +175,7 @@
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 CrossSwiftUI";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.metricsdashboard;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.metricsdashboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 			};
@@ -194,7 +194,7 @@
 				INFOPLIST_KEY_NSHumanReadableCopyright = "Copyright © 2026 CrossSwiftUI";
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.metricsdashboard;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.metricsdashboard;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 			};

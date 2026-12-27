@@ -1,0 +1,27 @@
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.plugin.compose'
+}
+
+android {
+    namespace = 'dev.crossswift.androidliquidglass'
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
+    defaultConfig { minSdk = 31 }
+    buildFeatures { compose = true }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    def composeVersion = '1.12.1'
+    api "androidx.compose.ui:ui:$composeVersion"
+    implementation "androidx.compose.foundation:foundation:$composeVersion"
+    implementation "androidx.compose.animation:animation-core:$composeVersion"
+    implementation('io.github.neoruaa.glasmio:glasmio-glass:0.1.7') {
+        // Only Glasmio's high-level GlassSurface uses its toolbar symbols.
+        // The optical modifiers render the host's own labels and icons.
+        exclude group: 'io.github.neoruaa.glasmio', module: 'glasmio-icons'
+    }
+}

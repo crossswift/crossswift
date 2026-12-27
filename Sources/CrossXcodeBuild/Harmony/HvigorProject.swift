@@ -110,7 +110,7 @@ extension HarmonyBuilder {
       {
         "app": {
           "bundleName": "\(escapeJSON(target.bundleIdentifier))",
-          "vendor": "CrossSwiftUI",
+          "vendor": "CrossSwift",
           "versionCode": \(versionCode),
           "versionName": "\(escapeJSON(target.marketingVersion))",
           "icon": "$media:icon",

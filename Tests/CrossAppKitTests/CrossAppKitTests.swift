@@ -128,7 +128,7 @@ final class CrossAppKitTests: XCTestCase {
 
   func testPasteboardCustomTypesRegisterDynamically() {
     let pb = CrossAppKit.NSPasteboard.withUniqueName()
-    let customType = CrossAppKit.NSPasteboard.PasteboardType("dev.crossswift.test.custom")
+    let customType = CrossAppKit.NSPasteboard.PasteboardType("dev.crossswift.tests.custom")
     let item = CrossAppKit.NSPasteboardItem()
     item.setString("payload", forType: customType)
     XCTAssertTrue(pb.writeObjects([item]))

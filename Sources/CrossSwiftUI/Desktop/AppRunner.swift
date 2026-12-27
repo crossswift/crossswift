@@ -781,11 +781,7 @@ private func startSmokeTimer() {
     if let bundleID, !bundleID.isEmpty, bundleID.contains(".") {
       candidate = bundleID
     } else {
-      let raw = ProcessInfo.processInfo.processName
-      let slug = String(raw.unicodeScalars.map {
-        CharacterSet.alphanumerics.contains($0) ? Character($0) : "_"
-      }).trimmingCharacters(in: CharacterSet(charactersIn: "_"))
-      candidate = "dev.crossswift.app.\(slug.isEmpty ? "main" : slug.lowercased())"
+      candidate = defaultApplicationIdentifier(for: ProcessInfo.processInfo.processName)
     }
     _ = setenv("NATIVEAPI_APPLICATION_ID", candidate, 1)
   }

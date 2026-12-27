@@ -1,3 +1,4 @@
+import func CrossSwiftUIRuntime.defaultApplicationIdentifier
 import Foundation
 
 public struct AndroidBuildArtifacts: Sendable {
@@ -46,7 +47,9 @@ public enum AndroidBuilder {
   ]
 
   public static func sanitizedAndroidPackageName(from bundleIdentifier: String) -> String {
-    let rawSegments = bundleIdentifier
+    let identifier = bundleIdentifier.split(separator: ".").count >= 2
+      ? bundleIdentifier : defaultApplicationIdentifier(for: bundleIdentifier)
+    let rawSegments = identifier
       .lowercased()
       .split(separator: ".")
       .map { segment -> String in
@@ -69,13 +72,7 @@ public enum AndroidBuilder {
       }
       .filter { !$0.isEmpty }
 
-    if rawSegments.count >= 2 {
-      return rawSegments.joined(separator: ".")
-    }
-    if let single = rawSegments.first {
-      return "app.\(single)"
-    }
-    return "dev.crossswift.app"
+    return rawSegments.joined(separator: ".")
   }
 
   public static func jniMangledName(_ name: String) -> String {
@@ -285,7 +282,11 @@ public enum AndroidBuilder {
     }
 
     let libName = mainTarget.executableName
-    let apiLevelInt = resolveAndroidAPILevel(for: project)
+    let apiLevelInt = resolveAndroidAPILevel(
+      for: project,
+      defaultLevel: AndroidLiquidGlassModule.enabled(mainTarget.buildSettings)
+        ? AndroidLiquidGlassModule.minimumAPI : 23
+    )
     let apiLevel = String(apiLevelInt)
 
     for abi in abis {

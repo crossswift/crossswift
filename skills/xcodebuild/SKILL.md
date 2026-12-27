@@ -12,7 +12,7 @@ description: >-
 
 # CrossSwift `xcodebuild`
 
-CrossSwift (`crossswift`, SwiftPM package `CrossSwiftUI`) ships an
+CrossSwift (`crossswift`, SwiftPM package `CrossSwift`) ships an
 `xcodebuild`-compatible CLI (`CrossXcodeBuild` / `CrossXcodeBuildCLI`) that
 parses `project.pbxproj`, `.xcworkspace`, `.xcconfig`, `Package.resolved`, and
 `Info.plist` in pure Swift and compiles unmodified `.xcodeproj` / `.xcworkspace`

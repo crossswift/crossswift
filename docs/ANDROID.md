@@ -25,6 +25,18 @@ swift run crossxcodebuild \
 
 Add `ANDROID_ABIS=arm64-v8a,x86_64` for x86_64 emulators. See [build settings](../skills/xcodebuild/references/platforms.md) for the API level and SDK path.
 
+Debug uses the Android debug certificate. Release produces an unsigned APK unless signing is configured. Sign it with your distribution key before installing or distributing it. For local testing use `-configuration Debug` above.
+
+### AndroidLiquidGlass
+
+SwiftUI tab bars, navigation buttons, search fields in the navigation bar drawer, segmented pickers, switches and sliders use the built-in material by default. To enable the optional Android library, set `ANDROID_LIQUID_GLASS=YES` on the app target or add it before the final `build` above. No SwiftUI changes are required. Omit the setting or use `NO` to exclude the library and its dependencies.
+
+Install Android SDK Platform 37.1 for enabled builds. The default minimum API level rises from 23 to 31. An explicit `ANDROID_API_LEVEL` must be at least 31. Devices running API 31–32 and views without hardware acceleration keep the built-in material.
+
+`Sources/AndroidLiquidGlass/src/main` is an independent Compose library built on Glasmio Core and Glass. It owns backdrop capture, refraction, dragging and spring animations. In a native Compose app, call `rememberGlassBackdrop()`, apply its `source` modifier to the page and pass the same backdrop to sibling controls using `LiquidGlassTabBar` or `liquidGlassNavigationSurface`. The `LiquidGlassSegmentedControl`, `LiquidGlassToggle` and `LiquidGlassSlider` controls sample their own tracks and need no page backdrop.
+
+CrossSwiftUI supplies the `GlassRenderer` interface, Swift state bindings, icons and labels. The builder compiles the adapter from `integration/CrossSwiftUI` into the application only when enabled. The SwiftCompose host ignores this setting.
+
 ### Embed SwiftUI in a Gradle project
 
 1. Set `CROSS_SWIFTUI_ANDROID=1` to exclude desktop and web dependencies from SwiftPM.

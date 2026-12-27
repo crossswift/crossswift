@@ -86,9 +86,9 @@ public final class WasmDevServer: @unchecked Sendable {
   private var sseClients: Set<Int32> = []
   private var lastStatusEvent: WasmHMREvent?
   private var keepaliveTimer: DispatchSourceTimer?
-  private let acceptQueue = DispatchQueue(label: "dev.crossswift.wasmserver.accept", qos: .userInitiated)
+  private let acceptQueue = DispatchQueue(label: "dev.crossswift.tools.wasmserver.accept", qos: .userInitiated)
   private let clientQueue = DispatchQueue(
-    label: "dev.crossswift.wasmserver.client",
+    label: "dev.crossswift.tools.wasmserver.client",
     qos: .userInitiated,
     attributes: .concurrent
   )

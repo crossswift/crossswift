@@ -195,7 +195,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.arkui.gallery;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.gallery.arkui;
 				PRODUCT_NAME = SwiftArkUIGallery;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;
@@ -335,7 +335,7 @@
 					"@executable_path/Frameworks",
 				);
 				MARKETING_VERSION = 1.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.arkui.gallery;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.gallery.arkui;
 				PRODUCT_NAME = SwiftArkUIGallery;
 				SDKROOT = iphoneos;
 				SWIFT_VERSION = 5.9;

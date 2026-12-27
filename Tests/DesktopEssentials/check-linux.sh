@@ -11,7 +11,7 @@ export XDG_CONFIG_HOME="$work/config"
 mkdir -p Resources "$XDG_CONFIG_HOME"
 cat >Resources/Info.plist <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
-<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.crossswift.essentials-probe</string></dict></plist>
+<plist version="1.0"><dict><key>CFBundleIdentifier</key><string>dev.crossswift.tests.essentialsprobe</string></dict></plist>
 PLIST
 source_file="$root/Tests/DesktopEssentials/main.swift"
 swiftc "$source_file" -o full
@@ -37,12 +37,12 @@ for zone in UTC Asia/Shanghai America/Los_Angeles; do
   echo "Dates and preferences match in $zone"
 done
 
-for file in "$XDG_CONFIG_HOME"/org.crossswift.{essentials,defaults}-probe.plist; do
+for file in "$XDG_CONFIG_HOME"/dev.crossswift.tests.{essentials,defaults}probe.plist; do
   test "$(stat -c '%a' "$file")" = 600
   printf '%s' 'unreadable' >"$file"
 done
 ./slim corrupt >/dev/null
-for file in "$XDG_CONFIG_HOME"/org.crossswift.{essentials,defaults}-probe.plist; do
+for file in "$XDG_CONFIG_HOME"/dev.crossswift.tests.{essentials,defaults}probe.plist; do
   test "$(cat "$file")" = unreadable
 done
 echo "Private domains and corrupt file preservation verified"

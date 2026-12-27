@@ -49,6 +49,46 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertEqual(list, ["itemOne", "itemTwo"])
   }
 
+  func testExampleBundleIdentifiers() throws {
+    let galleries = [
+      "DesktopUIGallery": "desktop", "MobileUIGallery": "mobile",
+      "SwiftComposeGallery": "compose", "SwiftArkUIGallery": "arkui",
+    ]
+    let examples = repositoryRoot.appendingPathComponent("Examples")
+    let loader = XcodeProjectLoader()
+    for directory in try FileManager.default.contentsOfDirectory(at: examples, includingPropertiesForKeys: nil) {
+      let name = directory.lastPathComponent
+      let project = directory.appendingPathComponent("\(name).xcodeproj")
+      guard FileManager.default.fileExists(atPath: project.path) else { continue }
+      let suffix = galleries[name].map { "gallery.\($0)" } ?? name.lowercased()
+      let expected = "dev.crossswift.examples.\(suffix)"
+      for configuration in [BuildConfiguration.debug, .release] {
+        let target = try loader.load(from: project, configuration: configuration).mainTarget
+        XCTAssertEqual(target.bundleIdentifier, expected, name)
+        XCTAssertEqual(AndroidBuilder.sanitizedAndroidPackageName(from: target.bundleIdentifier), expected, name)
+      }
+      let spec = directory.appendingPathComponent("project.yml")
+      if FileManager.default.fileExists(atPath: spec.path) {
+        let yaml = try String(contentsOf: spec, encoding: .utf8)
+        XCTAssertTrue(yaml.contains("PRODUCT_BUNDLE_IDENTIFIER: \(expected)"), name)
+      }
+    }
+  }
+
+  func testDefaultApplicationIdentifierRespectsExplicitBundleID() {
+    func resolve(_ settings: [String: String]) -> String {
+      XcodeProjectLoader.makeResolvedTarget(
+        name: "My Demo-2", productType: "com.apple.product-type.application",
+        settings: settings, projectRootURL: repositoryRoot, infoPlistFile: nil,
+        swiftSources: [], cSources: [], assetCatalogs: [], stringCatalogs: [], otherResources: []
+      ).bundleIdentifier
+    }
+    XCTAssertEqual(resolve([:]), "dev.crossswift.app.mydemo2")
+    XCTAssertEqual(resolve(["PRODUCT_BUNDLE_IDENTIFIER": "com.example.MyDemo"]), "com.example.MyDemo")
+    XCTAssertEqual(AndroidBuilder.sanitizedAndroidPackageName(from: "My Demo-2"), "dev.crossswift.app.mydemo2")
+    XCTAssertEqual(AndroidBuilder.sanitizedAndroidPackageName(from: ""), "dev.crossswift.app.main")
+  }
+
   func testLoadXcodeDemoSynchronizedProjectAndInferredModules() throws {
     let demoProject = repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo.xcodeproj")
     let loader = XcodeProjectLoader()
@@ -57,7 +97,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertEqual(resolved.mainTarget.name, "XcodeDemo")
     XCTAssertEqual(resolved.mainTarget.productName, "XcodeDemo")
     XCTAssertEqual(resolved.mainTarget.executableName, "XcodeDemo")
-    XCTAssertEqual(resolved.mainTarget.bundleIdentifier, "dev.crossswift.xcodedemo")
+    XCTAssertEqual(resolved.mainTarget.bundleIdentifier, "dev.crossswift.examples.xcodedemo")
     XCTAssertEqual(resolved.mainTarget.marketingVersion, "1.2.0")
     XCTAssertEqual(resolved.mainTarget.buildVersion, "1")
     XCTAssertEqual(
@@ -305,7 +345,7 @@ final class CrossXcodeBuildTests: XCTestCase {
       try PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)
         as? [String: Any]
     )
-    XCTAssertEqual(plist["CFBundleIdentifier"] as? String, "dev.crossswift.xcodedemo")
+    XCTAssertEqual(plist["CFBundleIdentifier"] as? String, "dev.crossswift.examples.xcodedemo")
     XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "1.2.0")
     XCTAssertEqual(plist["CFBundleDisplayName"] as? String, "XcodeDemo")
 
@@ -552,10 +592,10 @@ final class CrossXcodeBuildTests: XCTestCase {
 
     let hostSwift = AndroidBuilder.renderAndroidAppHostSwift(
       appTypeName: "XcodeDemoApp",
-      androidPackageName: "dev.crossswift.xcodedemo"
+      androidPackageName: "dev.crossswift.examples.xcodedemo"
     )
     XCTAssertTrue(hostSwift.contains("extension App {"))
-    XCTAssertTrue(hostSwift.contains("@_cdecl(\"Java_dev_crossswift_xcodedemo_MainActivity_nativeCreate\")"))
+    XCTAssertTrue(hostSwift.contains("@_cdecl(\"Java_dev_crossswift_examples_xcodedemo_MainActivity_nativeCreate\")"))
     XCTAssertTrue(hostSwift.contains("AndroidHost.retain(root: rootView)"))
 
     let demoProject = repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo.xcodeproj")
@@ -1276,6 +1316,10 @@ final class CrossXcodeBuildTests: XCTestCase {
     )
     XCTAssertNil(hapURL)
 
+    let appManifest = try String(contentsOf: destDir.appendingPathComponent("AppScope/app.json5"), encoding: .utf8)
+    XCTAssertTrue(appManifest.contains("\"bundleName\": \"\(project.mainTarget.bundleIdentifier)\""))
+    XCTAssertTrue(appManifest.contains("\"vendor\": \"CrossSwift\""))
+
     let buildProfile = try String(contentsOf: destDir.appendingPathComponent("build-profile.json5"), encoding: .utf8)
     XCTAssertTrue(buildProfile.contains("\"targetSdkVersion\": \"20.0.0\""))
 
@@ -1493,7 +1537,7 @@ final class CrossXcodeBuildTests: XCTestCase {
     let resolved = try loader.load(from: uikitDemoProject, configuration: .debug)
 
     XCTAssertEqual(resolved.mainTarget.name, "UIKitDemo")
-    XCTAssertEqual(resolved.mainTarget.bundleIdentifier, "dev.crossswift.uikitdemo")
+    XCTAssertEqual(resolved.mainTarget.bundleIdentifier, "dev.crossswift.examples.uikitdemo")
     XCTAssertTrue(resolved.inferredCrossSwiftModules.contains("UIKit"))
     XCTAssertTrue(resolved.inferredCrossSwiftModules.contains("QuartzCore"))
     XCTAssertTrue(resolved.inferredCrossSwiftModules.contains("SwiftUI"))
@@ -2477,7 +2521,7 @@ final class CrossXcodeBuildTests: XCTestCase {
       name: "IconOverrideApp",
       productName: "IconOverrideApp",
       executableName: "IconOverrideApp",
-      bundleIdentifier: "dev.crossswift.iconoverride",
+      bundleIdentifier: "dev.crossswift.tests.iconoverride",
       marketingVersion: "1.0.0",
       buildVersion: "1",
       productType: "com.apple.product-type.application",

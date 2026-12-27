@@ -154,7 +154,7 @@ public final class ProjectFileWatcher: @unchecked Sendable {
   private let lock = NSLock()
   private var isRunning = false
   private var pollGeneration: UInt64 = 0
-  private let queue = DispatchQueue(label: "dev.crossswift.filewatcher", qos: .utility)
+  private let queue = DispatchQueue(label: "dev.crossswift.tools.filewatcher", qos: .utility)
 
   private var lastSnapshot: [String: FileStamp] = [:]
   private var pendingPaths = Set<String>()

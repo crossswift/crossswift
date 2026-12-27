@@ -511,7 +511,7 @@ struct ComponentDetailView: View {
 
     private var formControlsStage: some View {
         VStack(spacing: 8) {
-            LabeledContent("Bundle ID", value: "dev.crossswift.gallery")
+            LabeledContent("Bundle ID", value: "dev.crossswift.examples.gallery.mobile")
                 .font(.subheadline)
             Divider()
             LabeledContent("Minimum OS", value: "iOS 18.0")

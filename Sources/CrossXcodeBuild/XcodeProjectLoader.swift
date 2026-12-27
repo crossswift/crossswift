@@ -1,3 +1,4 @@
+import func CrossSwiftUIRuntime.defaultApplicationIdentifier
 import Foundation
 
 public enum XcodeProjectLoaderError: Error, LocalizedError {
@@ -1305,7 +1306,7 @@ public final class XcodeProjectLoader {
     let executableName = (settings["EXECUTABLE_NAME"].flatMap { $0.isEmpty ? nil : $0 }) ?? productName
     let bundleIdentifier =
       (settings["PRODUCT_BUNDLE_IDENTIFIER"].flatMap { $0.isEmpty ? nil : $0 })
-      ?? "dev.crossswift.\(productName.lowercased())"
+      ?? defaultApplicationIdentifier(for: productName)
     let marketingVersion =
       (settings["MARKETING_VERSION"].flatMap { $0.isEmpty ? nil : $0 }) ?? "1.0.0"
     let buildVersion =

@@ -331,7 +331,7 @@ public enum HarmonyBuilder {
       moduleName: "CrossUICore",
       outputStem: "CrossUICore",
       sources: uiCoreSources,
-      extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
+      extraFlags: ["-swift-version", "5", "-package-name", "CrossSwift"],
       allowCache: true
     )
     let uiCoreModURL = runtimeDir.appendingPathComponent("CrossUICore.swiftmodule")
@@ -342,7 +342,7 @@ public enum HarmonyBuilder {
       moduleName: "CrossSwiftUIRuntime",
       outputStem: "CrossSwiftUIRuntime",
       sources: runtimeSources,
-      extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
+      extraFlags: ["-swift-version", "5", "-package-name", "CrossSwift"],
       dependencyOutputs: [uiCoreModURL],
       allowCache: true
     )
@@ -376,7 +376,7 @@ public enum HarmonyBuilder {
           moduleName: spec.name,
           outputStem: spec.name,
           sources: swiftFiles,
-          extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"] + spec.extraFlags,
+          extraFlags: ["-swift-version", "5", "-package-name", "CrossSwift"] + spec.extraFlags,
           dependencyOutputs: compiledModURLs,
           allowCache: true
         )
@@ -388,7 +388,7 @@ public enum HarmonyBuilder {
         moduleName: "SwiftUI",
         outputStem: "SwiftUI",
         sources: [crossSwiftRoot.appendingPathComponent("Sources/Facades/SwiftUI/SwiftUI.swift")],
-        extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
+        extraFlags: ["-swift-version", "5", "-package-name", "CrossSwift"],
         dependencyOutputs: compiledModURLs,
         allowCache: true
       )
@@ -414,7 +414,7 @@ public enum HarmonyBuilder {
         moduleName: "CrossSwiftUI",
         outputStem: "CrossSwiftUI",
         sources: harmonySources,
-        extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
+        extraFlags: ["-swift-version", "5", "-package-name", "CrossSwift"],
         dependencyOutputs: [runtimeModURL],
         allowCache: true
       )

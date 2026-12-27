@@ -170,8 +170,8 @@ public enum PackageDependencyAdapter {
       return InspectionResult(targets: [])
     }
 
-    // If the package already explicitly references CrossSwiftUI, leave it as-is.
-    if manifest.contains("CrossSwiftUI") {
+    // Avoid injecting a second dependency when the manifest already uses CrossSwift.
+    if manifest.contains("CrossSwiftUI") || manifest.lowercased().contains(#""crossswift""#) {
       return InspectionResult(targets: [])
     }
 

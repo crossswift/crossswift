@@ -30,9 +30,9 @@ print("UTC", utc.string(from: date))
 
 func suite() -> UserDefaults {
   #if CROSS_SWIFTUI_ESSENTIALS
-    return UserDefaults(suiteName: "org.crossswift.defaults-probe")
+    return UserDefaults(suiteName: "dev.crossswift.tests.defaultsprobe")
   #else
-    return UserDefaults(suiteName: "org.crossswift.defaults-probe")!
+    return UserDefaults(suiteName: "dev.crossswift.tests.defaultsprobe")!
   #endif
 }
 

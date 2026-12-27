@@ -1,4 +1,4 @@
-package dev.crossswiftui.android
+package dev.crossswift.swiftui
 
 import android.app.Activity
 import android.content.Context
@@ -316,6 +316,9 @@ class SwiftUIComposeHost(
     private var handle: Long,
     private val onOpenURL: ((String) -> Unit)? = null,
 ) : AutoCloseable {
+    // Installed by the generated activity only when the optional renderer is linked.
+    internal var glassRenderer: (@Composable () -> GlassRenderer?)? = null
+
     private var controls by mutableStateOf(emptyList<Control>())
     private val nodeCache = HashMap<String, Control>()
     private val childOrderCache = ControlChildOrders()
@@ -656,6 +659,7 @@ class SwiftUIComposeHost(
         Box(modifier = modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }) {
             CompositionLocalProvider(
                 LocalCrossSwiftDark provides effectiveDark,
+                LocalGlassRenderer provides glassRenderer?.invoke(),
                 LocalIndication provides SwiftUIPressIndication(highlight = true),
                 LocalRippleConfiguration provides null,
             ) {
@@ -687,7 +691,9 @@ class SwiftUIComposeHost(
         val density = metrics.density
         // Swift measures the unobstructed viewport. Extend only the primary scroll
         // surface under the bars and reinsert those insets inside its scroll range.
-        val tabBar = if (allowSafeAreaBleed) nodes.firstOrNull { it.kind == "tabBar" } else null
+        // Sheets and clipped containers still own tab bars. Only the system inset
+        // depends on whether this layout can extend into the system bars.
+        val tabBar = nodes.firstOrNull { it.kind == "tabBar" }
         val navBar = if (containerHeight > 0) nodes.firstOrNull { it.kind == "navBar" } else null
         val drawer = if (navBar == null) null else nodes.firstOrNull {
             it.kind == "searchField" && it.styleName == "navigationBarDrawer.always"
@@ -713,7 +719,7 @@ class SwiftUIComposeHost(
             when {
                 frame.kind == "tabContent" && tabBar != null && bottom <= tabBar.y + 1 -> {
                     val barBottom = tabBar.y + tabBar.height
-                    val inset = if (kotlin.math.abs(screenOriginY + childOffsetY + barBottom -
+                    val inset = if (allowSafeAreaBleed && kotlin.math.abs(screenOriginY + childOffsetY + barBottom -
                         (viewportHeightDp - safeBottomInsetDp.value)) <= 2.5) safeBottomInsetDp.value else 0f
                     safe.copy(bottom = barBottom - bottom + inset)
                 }
@@ -732,8 +738,21 @@ class SwiftUIComposeHost(
                 else -> safe
             }
         }
+        // The sheet lives in a separate window and is absent from the host display list.
+        val sheetSource = rememberBackdrop(nodes.any { node ->
+            val alpha = node.background?.alpha ?: 1f
+            node.kind == "sheet" && node.styleName != "fullScreenCover" && alpha > 0f && alpha < 1f
+        }, crossWindow = true)
+        val sourceNode = when {
+            tabBar != null -> nodes.firstOrNull { it.kind == "tabContent" }
+            navBar != null -> nodes.firstOrNull { it.kind == "scroll" && it.scrollVertical }
+            else -> null
+        }
+        // A single page capture serves its sibling bars, never the source itself.
+        val glass = if (sourceNode != null || navBar != null) LocalGlassRenderer.current?.rememberPage() else null
+        val pageSource = rememberBackdrop(sourceNode != null && glass == null)
         Layout(
-            modifier = modifier,
+            modifier = modifier.recordBackdrop(sheetSource),
             content = {
                 nodes.forEachIndexed { index, control ->
                     val bleed = bleeds[index]
@@ -743,6 +762,15 @@ class SwiftUIComposeHost(
                         RenderControl(
                             control = control,
                             metrics = metrics,
+                            capture = if (control === sourceNode) {
+                                (glass?.source ?: Modifier).recordBackdrop(pageSource)
+                            } else Modifier,
+                            pageGlass = if (control === tabBar || control === navBar || control === drawer) glass else null,
+                            backdrop = when {
+                                control.kind == "sheet" -> sheetSource
+                                control === tabBar || control === navBar || control === drawer -> pageSource
+                                else -> LocalGlassBackdrop.current
+                            },
                             bleed = bleed,
                             drawerPull = if (bleed.drawer > 0) pull else null,
                             screenOriginX = childScreenX,
@@ -868,13 +896,16 @@ class SwiftUIComposeHost(
     private fun RenderControl(
         control: Control,
         metrics: TextMetrics,
+        capture: Modifier,
+        pageGlass: GlassPage?,
+        backdrop: GlassBackdrop?,
         bleed: EdgeBleed = EdgeBleed(),
         drawerPull: DrawerPull? = null,
         screenOriginX: Double = 0.0,
         screenOriginY: Double = 0.0,
         allowSafeAreaBleed: Boolean = false,
     ) {
-        var baseModifier: Modifier = Modifier
+        var baseModifier = capture
         if (control.shadowColor != null && control.shadowRadius > 0.0) {
             val shape = RoundedCornerShape(control.cornerRadius.dp)
             baseModifier = baseModifier.shadow(
@@ -918,6 +949,12 @@ class SwiftUIComposeHost(
         CompositionLocalProvider(
             LocalCrossSwiftDark provides resolvedDark,
             LocalParentOpacity provides control.opacity,
+            LocalGlassBackdrop provides backdrop,
+            LocalNavigationGlass provides when (control.kind) {
+                "navBar", "searchField" -> pageGlass
+                "sheet", "tabContent", "scroll" -> null
+                else -> LocalNavigationGlass.current
+            },
         ) {
         when (control.kind) {
             "scroll" -> {
@@ -991,19 +1028,22 @@ class SwiftUIComposeHost(
 
             "tabContent" -> {
                 val tabs = rememberSaveableStateHolder()
-                tabs.SaveableStateProvider(control.intValue) {
-                    RenderNodeList(
-                        nodes = control.children,
-                        metrics = metrics,
-                        modifier = baseModifier.fillMaxSize().clipToBounds(),
-                        screenOriginX = screenOriginX,
-                        screenOriginY = screenOriginY,
-                        childOffsetX = bleed.left,
-                        childOffsetY = bleed.top,
-                        containerHeight = control.height,
-                        bottomOverlap = bleed.bottom,
-                        allowSafeAreaBleed = allowSafeAreaBleed,
-                    )
+                // Keep one live capture node while SaveableStateProvider swaps the tab subtree.
+                Box(baseModifier.fillMaxSize().clipToBounds()) {
+                    tabs.SaveableStateProvider(control.intValue) {
+                        RenderNodeList(
+                            nodes = control.children,
+                            metrics = metrics,
+                            modifier = Modifier.fillMaxSize(),
+                            screenOriginX = screenOriginX,
+                            screenOriginY = screenOriginY,
+                            childOffsetX = bleed.left,
+                            childOffsetY = bleed.top,
+                            containerHeight = control.height,
+                            bottomOverlap = bleed.bottom,
+                            allowSafeAreaBleed = allowSafeAreaBleed,
+                        )
+                    }
                 }
             }
 
@@ -1048,9 +1088,19 @@ class SwiftUIComposeHost(
 
                 val strokePx = with(metrics.density) { borderW.dp.toPx() }
                 val radiusPx = with(metrics.density) { radiusDp.dp.toPx() }
-                Canvas(modifier = baseModifier.fillMaxSize()) {
+                val navigation = LocalNavigationGlass.current.takeIf { control.backdropBlurRadius > 0f }
+                val shapeModifier = when {
+                    navigation != null -> baseModifier.then(
+                        navigation.navigationSurface(resolvedDark, RoundedCornerShape(radiusDp.dp))
+                    )
+                    control.backdropBlurRadius > 0f && backdrop != null ->
+                        baseModifier.clip(RoundedCornerShape(radiusDp.dp))
+                            .glassBackdrop(backdrop, control.backdropBlurRadius.dp)
+                    else -> baseModifier
+                }
+                Canvas(modifier = shapeModifier.fillMaxSize()) {
                     val cr = CornerRadius(radiusPx, radiusPx)
-                    if (fill != null && fill.alpha > 0f) {
+                    if (navigation == null && fill != null && fill.alpha > 0f) {
                         drawRoundRect(color = fill, size = size, cornerRadius = cr, style = Fill)
                     }
                     if (stroke != null && stroke.alpha > 0f && strokePx > 0f) {
@@ -1094,6 +1144,7 @@ class SwiftUIComposeHost(
                 val depth = control.intValue
                 val darkNav = control.dark ?: LocalCrossSwiftDark.current
                 val pageBg = if (darkNav) Color.Black else Color(0xFFF2F2F7)
+                val rootBg = if (LocalSheetSurface.current) Color.Transparent else pageBg
                 val navController = rememberNavController()
                 val navBackStackEntry by navController.currentBackStackEntryAsState()
                 val pageCache = remember { mutableStateMapOf<String, List<Control>>() }
@@ -1162,7 +1213,7 @@ class SwiftUIComposeHost(
 
                 val renderPage: @Composable (String) -> Unit = { key ->
                     CompositionLocalProvider(LocalNavigationScroll provides rememberScrollState()) {
-                        Box(modifier = Modifier.fillMaxSize().background(pageBg)) {
+                        Box(modifier = Modifier.fillMaxSize().background(if (key == "0") rootBg else pageBg)) {
                             RenderNodeList(
                                 nodes = pageCache[key] ?: emptyList(),
                                 metrics = metrics,
@@ -1188,7 +1239,7 @@ class SwiftUIComposeHost(
                     popEnterTransition = { slideInHorizontally(tween(310)) { -direction * it / 3 } },
                     popExitTransition = { slideOutHorizontally(tween(310)) { direction * it } },
                     startDestination = "home",
-                    modifier = baseModifier.fillMaxSize().background(pageBg),
+                    modifier = baseModifier.fillMaxSize().background(rootBg),
                 ) {
                     composable("home") { renderPage("0") }
                     composable("detail/{key}") { entry ->
@@ -1246,9 +1297,15 @@ class SwiftUIComposeHost(
                     val maxSheetW = if (viewportWidthDp > 0.0) viewportWidthDp else control.contentWidth
                     val minSheetW = 280.0.coerceAtMost(maxSheetW)
                     val sheetW = control.contentWidth.coerceIn(minSheetW, maxSheetW).dp
-                    CompositionLocalProvider(LocalCrossSwiftDark provides sheetDark) {
+                    CompositionLocalProvider(
+                        LocalCrossSwiftDark provides sheetDark,
+                        LocalSheetSurface provides true,
+                        LocalGlassBackdrop provides null,
+                    ) {
                         RenderSheet(
                             dark = sheetDark,
+                            backdrop = backdrop,
+                            background = control.background,
                             sheetWidth = sheetW,
                             detentCount = control.items.size,
                             selectedDetentIndex = control.intValue,
@@ -1902,6 +1959,8 @@ class SwiftUIComposeHost(
 
             "tabBar" -> {
                 RenderTabBar(
+                    glass = pageGlass,
+                    enabled = control.enabled,
                     items = control.items,
                     itemIcons = control.itemIcons,
                     itemIconVectors = control.itemIconVectors,
@@ -1912,7 +1971,7 @@ class SwiftUIComposeHost(
                     endSystemBarInset = bleed.right.dp,
                     modifier = baseModifier,
                     onSelect = { idx ->
-                        if (handle != 0L) update(nativeIntInput(handle, control.id, idx))
+                        if (control.enabled && handle != 0L) update(nativeIntInput(handle, control.id, idx))
                     },
                 )
             }
@@ -2401,6 +2460,7 @@ class SwiftUIComposeHost(
         val enabled: Boolean,
         val opacity: Float,
         val blurRadius: Float,
+        val backdropBlurRadius: Float,
         val rotation: Double,
         val scaleX: Double,
         val scaleY: Double,
@@ -2498,6 +2558,7 @@ class SwiftUIComposeHost(
             enabled = node.optBoolean("enabled", true),
             opacity = node.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
             blurRadius = node.optDouble("blurRadius", 0.0).toFloat().coerceAtLeast(0f),
+            backdropBlurRadius = node.optDouble("backdropBlurRadius", 0.0).toFloat().coerceAtLeast(0f),
             rotation = node.optDouble("rotation", 0.0),
             scaleX = node.optDouble("scaleX", 1.0),
             scaleY = node.optDouble("scaleY", 1.0),

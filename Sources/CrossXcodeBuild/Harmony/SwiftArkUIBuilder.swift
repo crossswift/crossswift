@@ -185,7 +185,7 @@ public enum SwiftArkUIBuilder {
       moduleName: "CrossUICore",
       outputStem: "CrossUICore",
       sources: uiCoreSources,
-      extraFlags: ["-package-name", "CrossSwiftUI"],
+      extraFlags: ["-package-name", "CrossSwift"],
       allowCache: true
     )
     let uiCoreModURL = runtimeDir.appendingPathComponent("CrossUICore.swiftmodule")
@@ -200,7 +200,7 @@ public enum SwiftArkUIBuilder {
       moduleName: "CrossUIBridge",
       outputStem: "CrossUIBridge",
       sources: coreSources,
-      extraFlags: ["-package-name", "CrossSwiftUI"],
+      extraFlags: ["-package-name", "CrossSwift"],
       dependencyOutputs: [uiCoreModURL],
       allowCache: true
     )
@@ -216,7 +216,7 @@ public enum SwiftArkUIBuilder {
       moduleName: "SwiftArkUI",
       outputStem: "SwiftArkUI",
       sources: arkUISources,
-      extraFlags: ["-package-name", "CrossSwiftUI"],
+      extraFlags: ["-package-name", "CrossSwift"],
       dependencyOutputs: [uiCoreModURL, coreModURL],
       allowCache: true
     )
@@ -234,7 +234,7 @@ public enum SwiftArkUIBuilder {
       moduleName: "SwiftArkUIHarmony",
       outputStem: "SwiftArkUIHarmony",
       sources: [harmonyHostFile],
-      extraFlags: ["-package-name", "CrossSwiftUI"],
+      extraFlags: ["-package-name", "CrossSwift"],
       dependencyOutputs: [uiCoreModURL, coreModURL, arkUIModURL],
       allowCache: true
     )

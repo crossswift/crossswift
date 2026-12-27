@@ -28,6 +28,12 @@ swift run crossxcodebuild -showBuildSettings -json \
 | 找到产物 | 指定 `-derivedDataPath build` 后，默认输出到 `build/Build/Products/<配置名>/<产物名>/` |
 | 在仓库外构建 | 将 `crossxcodebuild` 加入 `PATH`，省略 `swift run`，用 `--crossswift-path` 指定仓库路径 |
 
+### 应用标识
+
+CrossSwift 优先使用工程的 `PRODUCT_BUNDLE_IDENTIFIER`。HarmonyOS 直接用它作为 `bundleName`，Android 将它转换为合法的 `applicationId`。工程未指定标识时，默认使用 `dev.crossswift.app.<name>`。
+
+普通示例使用 `dev.crossswift.examples.<name>`。四个 Gallery 使用 `dev.crossswift.examples.gallery.<desktop|mobile|compose|arkui>`。Android 运行时的包名固定为 `dev.crossswift.swiftui` 和 `dev.crossswift.compose`，与应用标识相互独立。
+
 ## NativeAPI
 
 Windows、Linux 和 HarmonyOS 需要 [NativeAPI](https://github.com/libnativeapi/nativeapi) 的 Swift 绑定。首次使用时，将仓库克隆到 CrossSwift 的同级目录。
@@ -244,5 +250,5 @@ swift run Counter
 同级目录中有 [NativeAPI](#nativeapi) 时，还会启用 AppKit 和 UIKit 相关测试。
 在 Windows 和 Linux 上，`Counter --smoke` 会打开 CrossSwift 窗口并在三秒后退出。去掉 `--smoke` 即可手动操作。
 
-为兼容已有 SwiftPM 依赖，[Package.swift](../Package.swift) 沿用 `CrossSwiftUI` 包名。
+[SwiftPM 主包](../Package.swift) 名为 `CrossSwift`，平台后端模块名为 `CrossSwiftUI`。
 模块划分、渲染流程和无界面测试见[架构文档](ARCHITECTURE-ZH.md)。
