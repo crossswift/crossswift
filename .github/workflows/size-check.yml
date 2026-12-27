@@ -54,6 +54,7 @@ jobs:
             --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
 
       - name: Measure Web PR head
+        shell: bash
         run: |
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
@@ -68,6 +69,7 @@ jobs:
 
       - name: Measure Web PR base
         if: github.event_name == 'pull_request'
+        shell: bash
         run: |
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
@@ -123,9 +125,9 @@ jobs:
             python3 build-essential pkg-config libgtk-4-dev libsqlite3-dev libx11-dev libxi-dev binutils
 
       - name: Measure Linux PR head
-        env:
-          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        shell: bash
         run: |
+          export NATIVEAPI_SWIFT_PATH="$PWD/nativeapi/bindings/swift"
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
             EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
@@ -139,9 +141,9 @@ jobs:
 
       - name: Measure Linux PR base
         if: github.event_name == 'pull_request'
-        env:
-          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        shell: bash
         run: |
+          export NATIVEAPI_SWIFT_PATH="$PWD/nativeapi/bindings/swift"
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
             EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
@@ -314,6 +316,7 @@ jobs:
             --checksum 4d6ad63ea74becd58e123ff58b1b48c3be5ec0db0dff0ea5abe37ac007dd3233
 
       - name: Measure Android PR head
+        shell: bash
         run: |
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
@@ -328,6 +331,7 @@ jobs:
 
       - name: Measure Android PR base
         if: github.event_name == 'pull_request'
+        shell: bash
         run: |
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
@@ -393,9 +397,9 @@ jobs:
             "${sdk_name}.artifactbundle/${sdk_name}/swift-linux-musl/musl-1.2.5.sdk/aarch64"
 
       - name: Measure HarmonyOS PR head
-        env:
-          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        shell: bash
         run: |
+          export NATIVEAPI_SWIFT_PATH="$PWD/nativeapi/bindings/swift"
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
             EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
@@ -409,9 +413,9 @@ jobs:
 
       - name: Measure HarmonyOS PR base
         if: github.event_name == 'pull_request'
-        env:
-          NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}/nativeapi/bindings/swift
+        shell: bash
         run: |
+          export NATIVEAPI_SWIFT_PATH="$PWD/nativeapi/bindings/swift"
           EXTRA_ARGS=()
           if [ -n "${{ inputs.profiles }}" ]; then
             EXTRA_ARGS+=(--profiles "${{ inputs.profiles }}")
