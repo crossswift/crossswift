@@ -126,10 +126,11 @@ public final class ApplicationStager {
       // Incrementally sync PackageToJS outputs while preserving node_modules and package-lock.json
       // so incremental rebuilds avoid wiping and re-running npm install.
       var preserved: Set<String> = ["node_modules", "package-lock.json", ".crossswift-npm-stamp"]
-      if built.wasmWindowHostDirectory != nil { preserved.formUnion(SwiftPMBackend.windowHostFiles) }
+      let hostFiles = built.wasmWindowHostDirectory.map { SwiftPMBackend.webHostFiles(in: $0) } ?? []
+      preserved.formUnion(hostFiles)
       try IncrementalFileWriter.syncDirectory(from: wasmPkgDir, to: webAppDir, excluding: preserved)
       if let host = built.wasmWindowHostDirectory {
-        for name in SwiftPMBackend.windowHostFiles {
+        for name in hostFiles {
           try IncrementalFileWriter.copyFileIfChanged(
             from: host.appendingPathComponent(name), to: webAppDir.appendingPathComponent(name))
         }

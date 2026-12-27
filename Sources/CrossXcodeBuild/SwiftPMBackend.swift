@@ -630,6 +630,14 @@ public final class SwiftPMBackend {
 
   static let windowHostFiles = ["window-host.js", "window-host.css"]
 
+  // NativeAPI added clipboard and file dialogs independently of the window host.
+  static func webHostFiles(in directory: URL) -> [String] {
+    let optional = ["clipboard-host.js", "file-dialog-host.js"]
+    return windowHostFiles + optional.filter {
+      FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
+    }
+  }
+
   // Older checkouts and standalone Web builds keep the single-root backend.
   static func windowHostDirectory(_ binding: URL?) -> URL? {
     guard let root = binding?.appendingPathComponent("Sources/CNativeAPI/core/web"),
