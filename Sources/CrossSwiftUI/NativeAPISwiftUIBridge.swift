@@ -379,7 +379,14 @@
       onClose: (() -> Void)? = nil,
       @CrossSwiftUIRuntime.ViewBuilder content: () -> Content
     ) -> NativeOverlay? {
-      #if !NATIVEAPI_WASI_WEB
+      #if NATIVEAPI_WASI_WEB
+        // The browser's window host paints an opaque frame and cannot forward
+        // pointer events or dismiss on focus loss. Let callers use a popover
+        // for these cases instead of covering the parent with an opaque shield.
+        guard configuration.backgroundColor.a == 255,
+          !configuration.ignoresMouseEvents, !configuration.lightDismiss
+        else { return nil }
+      #else
         NativeAPIViewBackend.prepareApplication()
       #endif
       guard let overlayWindow = NativeAPI.Window.create() else { return nil }
