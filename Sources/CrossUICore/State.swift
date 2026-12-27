@@ -9,17 +9,29 @@
 @propertyWrapper
 public struct State<Value>: @unchecked Sendable {
   private final class Storage: @unchecked Sendable {
+    private final class Connected {
+      let locationID: Any
+      let read: (Value) -> Value
+      let write: (Value) -> Void
+      var lastValue: Value?
+
+      init(
+        locationID: Any,
+        read: @escaping (Value) -> Value,
+        write: @escaping (Value) -> Void
+      ) {
+        self.locationID = locationID
+        self.read = read
+        self.write = write
+      }
+    }
+
     private enum Attachment {
       case unmounted
       /// Explicitly connected via `connect` (used by `CrossSwiftUIRuntime` and tests).
-      /// `lastValue` caches the latest written value so same-location remounts and
+      /// `Connected.lastValue` caches the latest written value so same-location remounts and
       /// unmounted fallback reads preserve state without polluting `localValue`.
-      case connected(
-        locationID: Any,
-        read: (Value) -> Value,
-        write: (Value) -> Void,
-        lastValue: Value?
-      )
+      case connected(Connected)
       /// Mounted at a single native slot `(storeID, generation)`.
       case singleMount(mountID: StateMountID, locationID: Any, binding: Binding<Value>)
       /// Mounted at more than one distinct slot or generation (e.g. reused across roots,
@@ -41,17 +53,12 @@ public struct State<Value>: @unchecked Sendable {
     func connect(
       _ locationID: Any,
       read: @escaping (Value) -> Value,
-      write: @escaping (Value) -> Void,
-      seedValue: Value? = nil
+      write: @escaping (Value) -> Void
     ) {
+      let next = Connected(locationID: locationID, read: read, write: write)
       let discarded: Attachment = lock.withLock {
         let old = attachment
-        attachment = .connected(
-          locationID: locationID,
-          read: read,
-          write: write,
-          lastValue: seedValue
-        )
+        attachment = .connected(next)
         return old
       }
       withExtendedLifetime(discarded) {}
@@ -91,7 +98,9 @@ public struct State<Value>: @unchecked Sendable {
       }
       return lock.withLock {
         switch attachment {
-        case .connected(let locationID, _, _, _), .singleMount(_, let locationID, _):
+        case .connected(let connected):
+          return connected.locationID
+        case .singleMount(_, let locationID, _):
           return locationID
         case .unmounted, .multipleMounts:
           return nil
@@ -103,26 +112,29 @@ public struct State<Value>: @unchecked Sendable {
       lock.withLock { localValue }
     }
 
-    func connectedValue<Location: Equatable>(for locationID: Location) -> Value? {
-      let candidate: (locationID: Any, lastValue: Value)? = lock.withLock {
-        guard case .connected(let existingLocationID, _, _, let lastValue) = attachment,
-              let lastValue
-        else {
-          return nil
+    func prepareConnectedInstall<Location: Equatable>(
+      for locationID: Location
+    ) -> (alreadyConnected: Bool, initial: Value) {
+      let snapshot: (connected: Connected?, value: Value) = lock.withLock {
+        if case .connected(let connected) = attachment {
+          return (connected, connected.lastValue ?? localValue)
         }
-        return (existingLocationID, lastValue)
+        return (nil, localValue)
       }
-      guard let candidate,
-            let existing = candidate.locationID as? Location,
-            existing == locationID
-      else {
-        return nil
+      if let connected = snapshot.connected,
+         let existing = connected.locationID as? Location,
+         existing == locationID
+      {
+        return (true, snapshot.value)
       }
-      return candidate.lastValue
+      if snapshot.connected != nil {
+        return (false, readLocal())
+      }
+      return (false, snapshot.value)
     }
 
     private enum ReadResolution {
-      case connected((Value) -> Value, Value)
+      case connected(Connected, Value)
       case binding(Binding<Value>)
       case local(Value)
     }
@@ -133,8 +145,8 @@ public struct State<Value>: @unchecked Sendable {
       }
       let resolved: ReadResolution = lock.withLock {
         switch attachment {
-        case .connected(_, let read, _, let lastValue):
-          return .connected(read, lastValue ?? localValue)
+        case .connected(let connected):
+          return .connected(connected, connected.lastValue ?? localValue)
         case .singleMount(_, _, let binding):
           return .binding(binding)
         case .unmounted, .multipleMounts:
@@ -142,8 +154,8 @@ public struct State<Value>: @unchecked Sendable {
         }
       }
       switch resolved {
-      case .connected(let read, let fallback):
-        return read(fallback)
+      case .connected(let connected, let fallback):
+        return connected.read(fallback)
       case .binding(let binding):
         return binding.getter()
       case .local(let value):
@@ -151,32 +163,41 @@ public struct State<Value>: @unchecked Sendable {
       }
     }
 
+    private enum WriteTarget {
+      case connected(Connected)
+      case setter((Value) -> Void)
+      case none
+    }
+
     func write(_ newValue: Value) {
       if let scoped = StateMountContext.binding(for: id, as: Value.self) {
         scoped.setter(newValue)
         return
       }
-      let outcome: (writer: ((Value) -> Void)?, discardedValue: Value?) = lock.withLock {
+      let outcome: (target: WriteTarget, discardedValue: Value?) = lock.withLock {
         switch attachment {
-        case .connected(let locationID, let read, let write, let oldLastValue):
-          attachment = .connected(
-            locationID: locationID,
-            read: read,
-            write: write,
-            lastValue: newValue
-          )
-          return (write, oldLastValue)
+        case .connected(let connected):
+          let oldLastValue = connected.lastValue
+          connected.lastValue = .some(newValue)
+          return (.connected(connected), oldLastValue)
         case .singleMount(_, _, let binding):
-          return (binding.setter, nil)
+          return (.setter(binding.setter), nil)
         case .unmounted:
           let oldLocal = localValue
           localValue = newValue
-          return (nil, oldLocal)
+          return (.none, oldLocal)
         case .multipleMounts:
-          return (nil, nil)
+          return (.none, nil)
         }
       }
-      outcome.writer?(newValue)
+      switch outcome.target {
+      case .connected(let connected):
+        connected.write(newValue)
+      case .setter(let setter):
+        setter(newValue)
+      case .none:
+        break
+      }
       withExtendedLifetime(outcome.discardedValue) {}
     }
 
@@ -225,22 +246,22 @@ public struct State<Value>: @unchecked Sendable {
     storage.connect(
       locationID,
       read: { _ in binding.getter() },
-      write: binding.setter,
-      seedValue: nil
+      write: binding.setter
     )
   }
 
   package func connect(
     _ locationID: Any,
     read: @escaping (Value) -> Value,
-    write: @escaping (Value) -> Void,
-    seedValue: Value? = nil
+    write: @escaping (Value) -> Void
   ) {
-    storage.connect(locationID, read: read, write: write, seedValue: seedValue)
+    storage.connect(locationID, read: read, write: write)
   }
 
-  package func connectedValue<Location: Equatable>(for locationID: Location) -> Value? {
-    storage.connectedValue(for: locationID)
+  package func prepareConnectedInstall<Location: Equatable>(
+    for locationID: Location
+  ) -> (alreadyConnected: Bool, initial: Value) {
+    storage.prepareConnectedInstall(for: locationID)
   }
 
   package func attachMount(

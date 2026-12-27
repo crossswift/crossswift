@@ -295,14 +295,13 @@ func withDetachedViewPath<R>(_ body: (ViewPath) -> R) -> R {
 }
 extension CrossUICore.State: _StateProperty {
   func install(_ key: StateKey) {
-    let restored = connectedValue(for: key)
-    let initial = restored ?? initialValue
+    let (alreadyConnected, initial) = prepareConnectedInstall(for: key)
     StateRegistry.shared.install(key, initial: initial)
+    if alreadyConnected { return }
     connect(
       key,
       read: { fallback in StateRegistry.shared.value(key, initial: fallback) },
-      write: { StateRegistry.shared.set(key, value: $0) },
-      seedValue: restored
+      write: { StateRegistry.shared.set(key, value: $0) }
     )
   }
 
