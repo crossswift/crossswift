@@ -1596,6 +1596,10 @@ function listChildKey(node: WireNode): string {
 
 // ArkUI can retain the system label colour even when WithTheme changes the fill.
 function buttonLabelColor(node: WireNode, style: number, theme: WireActiveTheme): string | undefined {
+  const explicit: string = getColorPropHex(node, PROP_FONT_COLOR, '');
+  if (explicit.length > 0) {
+    return explicit;
+  }
   if (!theme.isCustom) {
     return undefined;
   }
@@ -2424,20 +2428,23 @@ struct ArkWireSegmentButtonHost {
     const idx: number = this.store.effectiveInt(found, PROP_SELECTED_INDEX, 0);
     this.optionLabels = labels;
     if (labels.length >= 2) {
+      const accentSelection: boolean = this.activeTheme.isCustom && this.activeTheme.darkMode;
+      const selectedInk: string = accentSelection ? this.activeTheme.fontOnPrimary : this.activeTheme.fontPrimary;
+      const selectedFill: string = accentSelection ? this.activeTheme.brand : this.activeTheme.compBackgroundPrimary;
       const nextKey: string = labels.join('\\u001f') +
         '|' + (this.activeTheme.darkMode ? '1' : '0') +
         '|' + this.activeTheme.fontSecondary +
-        '|' + this.activeTheme.fontPrimary +
+        '|' + selectedInk +
         '|' + this.activeTheme.compBackgroundSecondary +
-        '|' + this.activeTheme.compBackgroundPrimary;
+        '|' + selectedFill;
       if (nextKey !== this.lastOptionsKey) {
         this.lastOptionsKey = nextKey;
         this.segmentOptions = SegmentButtonOptions.tab({
           buttons: buildSegmentTuple(labels),
           fontColor: this.activeTheme.fontSecondary,
-          selectedFontColor: this.activeTheme.fontPrimary,
+          selectedFontColor: selectedInk,
           backgroundColor: this.activeTheme.compBackgroundSecondary,
-          selectedBackgroundColor: this.activeTheme.compBackgroundPrimary
+          selectedBackgroundColor: selectedFill
         });
       }
     }

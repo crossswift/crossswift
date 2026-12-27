@@ -53,6 +53,10 @@ test('schemaHash parity between Swift DSL and Kotlin / ArkTS dispatchers', () =>
   assert.ok(composeKt.includes('PullToRefreshBox('), 'Compose must emit PullToRefreshBox')
   assert.ok(composeKt.includes('SwipeToDismissBox('), 'Compose must emit SwipeToDismissBox')
   assert.ok(composeKt.includes('TopAppBarDefaults.exitUntilCollapsedScrollBehavior()'), 'Compose must wire collapsing top app bar')
+  for (const [field, saved] of [['HeightOffsetLimit', 'appBarLimit'], ['HeightOffset', 'appBarOffset'], ['ContentOffset', 'contentOffset']]) {
+    assert.ok(composeKt.includes('initial' + field + ' = saved?.' + saved), 'Restore app bar ' + field)
+    assert.ok(composeKt.includes('appBar?.' + field[0].toLowerCase() + field.slice(1)), 'Save app bar ' + field)
+  }
   assert.ok(composeKt.includes('.padding(innerPadding).consumeWindowInsets(innerPadding)'),
     'Scaffold content must consume the insets it has already applied')
   assert.ok(composeKt.includes('SnackbarHost(hostState = snackbarHostState)'), 'Compose Scaffold must wire SnackbarHost')

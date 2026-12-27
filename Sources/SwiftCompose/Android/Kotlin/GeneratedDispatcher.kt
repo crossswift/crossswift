@@ -684,7 +684,10 @@ object ComposeWireDecoder {
     }
 }
 
-internal data class ListPosition(val index: Int, val offset: Int, val appBarOffset: Float)
+internal data class ListPosition(
+    val index: Int, val offset: Int,
+    val appBarLimit: Float, val appBarOffset: Float, val contentOffset: Float,
+)
 
 class ComposeWireStore {
     // Keep only offsets, never a composition or a reference to its list contents.
@@ -1541,9 +1544,15 @@ private fun RenderComposeNode(
             val scrollBehavior = if (topBarStyle == 2 || topBarStyle == 3) {
                 val listKey = contentNodes.singleOrNull()?.stringProp(ComposePropID.SCROLL_KEY).orEmpty()
                 key(store.sessionEpoch, listKey) {
-                    val offset = store.listPositions[listKey]?.appBarOffset ?: 0f
+                    // Material computes the title crossfade from offset / limit.
+                    // Restore both before the first layout, including a partially collapsed bar.
+                    val saved = store.listPositions[listKey]
                     TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
-                        state = rememberTopAppBarState(initialHeightOffset = offset),
+                        state = rememberTopAppBarState(
+                            initialHeightOffsetLimit = saved?.appBarLimit ?: -Float.MAX_VALUE,
+                            initialHeightOffset = saved?.appBarOffset ?: 0f,
+                            initialContentOffset = saved?.contentOffset ?: 0f,
+                        ),
                     )
                 }
             } else {
@@ -2667,11 +2676,13 @@ private fun RenderComposeNode(
                 if (scrollKey.isNotEmpty()) {
                     val epoch = store.sessionEpoch
                     val appBar = LocalTopAppBarScrollBehavior.current?.state
-                    DisposableEffect(store, state) {
+                    DisposableEffect(store, state, appBar) {
                         onDispose {
                             if (store.active && !store.terminated && store.sessionEpoch == epoch) {
                                 store.listPositions[scrollKey] = ListPosition(
-                                    state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset, appBar?.heightOffset ?: 0f,
+                                    state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset,
+                                    appBar?.heightOffsetLimit ?: -Float.MAX_VALUE,
+                                    appBar?.heightOffset ?: 0f, appBar?.contentOffset ?: 0f,
                                 )
                             }
                         }

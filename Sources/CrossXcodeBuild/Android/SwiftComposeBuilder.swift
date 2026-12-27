@@ -801,12 +801,16 @@ public enum SwiftComposeBuilder {
             var handle = 0L
 
             override fun onCleared() {
-                if (handle != 0L) ComposeBridge.nativeDestroy(handle)
+                val owned = handle
                 handle = 0L
+                if (owned != 0L) ComposeBridge.nativeDestroy(owned)
             }
         }
 
-        private var nativeHandle: Long = 0L
+        // The lifecycle can clear the ViewModel before Activity.onDestroy.
+        // Never cache the native pointer independently of its owner.
+        private var session: SessionModel? = null
+        private val nativeHandle: Long get() = session?.handle ?: 0L
         private val store = ComposeWireStore()
         private var activeDarkTheme by mutableStateOf(false)
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -836,7 +840,7 @@ public enum SwiftComposeBuilder {
 
             val session = ViewModelProvider(this)[SessionModel::class.java]
             if (session.handle == 0L) session.handle = nativeCreate()
-            nativeHandle = session.handle
+            this.session = session
             val swiftSchemaJson = ComposeBridge.nativeSchemaJson(nativeHandle)
             val hostOk = store.validateHandshake(swiftSchemaJson)
             val swiftError = ComposeBridge.nativeValidateHandshake(
@@ -923,10 +927,9 @@ public enum SwiftComposeBuilder {
 
         override fun onDestroy() {
             store.dispose()
-            if (nativeHandle != 0L) {
-                ComposeBridge.nativeSetRefreshCallback(nativeHandle, null)
-                nativeHandle = 0L
-            }
+            val attached = nativeHandle
+            session = null
+            if (attached != 0L) ComposeBridge.nativeSetRefreshCallback(attached, null)
             super.onDestroy()
         }
 

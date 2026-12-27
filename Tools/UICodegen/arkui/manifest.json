@@ -211,6 +211,7 @@
         { "key": "label", "wireType": "string", "upstreamTarget": "ctor:label", "required": true },
         { "key": "type", "wireType": "enum", "enumType": "ButtonType", "upstreamTarget": "option:ButtonOptions.type", "required": false, "defaultSwift": ".capsule" },
         { "key": "buttonStyle", "wireType": "enum", "enumType": "ButtonStyle", "upstreamTarget": "option:ButtonOptions.buttonStyle", "required": false, "defaultSwift": ".emphasized" },
+        { "key": "fontColor", "wireType": "color", "upstreamTarget": "method:fontColor", "required": false },
         { "key": "enabled", "wireType": "bool", "upstreamTarget": "method:enabled", "required": false, "defaultSwift": "true" },
         { "key": "onClick", "wireType": "handlerVoid", "upstreamTarget": "method:onClick", "required": true }
       ]

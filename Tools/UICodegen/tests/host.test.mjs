@@ -153,5 +153,9 @@ test('native button labels follow the active theme and respect custom fills', ()
   assert.equal(host.buttonLabelColor(button, 0, theme), '#FF111C2E')
   button.modifiers = [{ modifierId: host.MOD_BACKGROUND_COLOR }]
   assert.equal(host.buttonLabelColor(button, 0, theme), undefined)
+  button.props = [{ propId: host.PROP_FONT_COLOR, value: { t: 'color', c: 0xff123456 } }]
+  assert.equal(host.buttonLabelColor(button, 2, theme), '#ff123456')
+  theme.isCustom = false
+  assert.equal(host.buttonLabelColor(button, 0, theme), '#ff123456')
   assert.match(ets, /\.fontColor\(buttonLabelColor\(this.node as WireNode, this.buttonStyle, this.activeTheme\)\)/)
 })
