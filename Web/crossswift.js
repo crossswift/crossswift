@@ -96,13 +96,20 @@ export async function prepareApp({ module, windowMode = "auto", version, signal 
     loader,
     windowMode === "desktop" ? loadWindowHost() : null,
   ]);
-  const desktop = WebAssembly.Module.imports(compiled).some(item => item.module === "nativeapi_window");
+  const modules = new Set(WebAssembly.Module.imports(compiled).map(item => item.module));
+  const desktop = modules.has("nativeapi_window");
   if (windowMode !== "auto" && windowMode !== (desktop ? "desktop" : "single")) {
     throw new Error(`Window mode '${windowMode}' does not match this Wasm build`);
   }
-  const createWindowHost = desktop ? hostFactory ?? await loadWindowHost() : null;
+  // Resolve only the adapters imported by this binary. Older NativeAPI builds
+  // may ship the window adapter alone.
+  const [createWindowHost, clipboard, fileDialog] = await Promise.all([
+    desktop ? hostFactory ?? loadWindowHost() : null,
+    modules.has("nativeapi_clipboard") ? import("./app/clipboard-host.js") : null,
+    modules.has("nativeapi_file_dialog") ? import("./app/file-dialog-host.js") : null,
+  ]);
   signal?.throwIfAborted();
-  const resources = { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, windowMode };
+  const resources = { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, clipboard, fileDialog, windowMode };
   return { mount: mountApp.bind(null, resources) };
 }
 
@@ -114,22 +121,31 @@ export async function startApp(options = {}) {
 }
 
 async function mountApp(
-  { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, windowMode },
+  { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, clipboard, fileDialog, windowMode },
   { root = document.getElementById("swiftui-root"), beforeMount, signal, embedded = false, initialWindow, onEmpty } = {},
 ) {
   if (!(root instanceof HTMLElement)) throw new Error("CrossSwift requires a root element");
   signal?.throwIfAborted();
   const options = await defaultBrowserSetup({ module: compiled });
-  let host;
-  if (createWindowHost) {
-    host = createWindowHost(root, { floating: windowMode === "desktop" });
-    options.addToCoreImports = imports => { imports.nativeapi_window = host.imports; };
+  const host = createWindowHost?.(root, { floating: windowMode === "desktop" });
+  const clipboardHost = clipboard?.createClipboardHost();
+  const fileDialogHost = fileDialog?.createFileDialogHost();
+  if (host || clipboardHost || fileDialogHost) {
+    options.addToCoreImports = imports => {
+      if (host) imports.nativeapi_window = host.imports;
+      if (clipboardHost) imports.nativeapi_clipboard = clipboardHost.imports;
+      if (fileDialogHost) imports.nativeapi_file_dialog = fileDialogHost.imports;
+    };
     // PackageToJS runs Swift main immediately after WASI initialization.
     const initialize = options.wasi.initialize.bind(options.wasi);
     options.wasi.initialize = instance => {
       initialize(instance);
-      host.attach(instance);
-      window.__crossSwiftUIWindowHost = host;
+      if (host) {
+        host.attach(instance);
+        window.__crossSwiftUIWindowHost = host;
+      }
+      clipboardHost?.attach(instance);
+      fileDialogHost?.attach(instance);
     };
   }
 
@@ -154,6 +170,8 @@ async function mountApp(
     try {
       window.__crossSwiftUIHotReload?.unmount();
     } finally {
+      fileDialogHost?.dispose();
+      clipboardHost?.dispose();
       host?.dispose();
       delete window.__crossSwiftUIWindowHost;
       delete window.__crossSwiftUIRoot;

@@ -356,8 +356,7 @@ public final class SwiftPMBackend {
         "-c", configuration.swiftPMFlag,
       ]
       if configuration == .release {
-        // ApplicationStager runs wasm-opt -Oz with --all-features so Binaryen 125+
-        // (which requires --enable-bulk-memory-opt) succeeds cleanly.
+        // ApplicationStager runs wasm-opt with the browser target features.
         jsPluginArgs.append("--no-optimize")
       }
       let jsArgs = prefixArgs + [
@@ -629,6 +628,14 @@ public final class SwiftPMBackend {
   }
 
   static let windowHostFiles = ["window-host.js", "window-host.css"]
+
+  // NativeAPI added clipboard and file dialogs independently of the window host.
+  static func webHostFiles(in directory: URL) -> [String] {
+    let optional = ["clipboard-host.js", "file-dialog-host.js"]
+    return windowHostFiles + optional.filter {
+      FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
+    }
+  }
 
   // Older checkouts and standalone Web builds keep the single-root backend.
   static func windowHostDirectory(_ binding: URL?) -> URL? {

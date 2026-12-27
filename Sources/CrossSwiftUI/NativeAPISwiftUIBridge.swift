@@ -1,4 +1,7 @@
-#if (os(Windows) || os(Linux)) && !CROSS_SWIFTUI_HARMONY
+#if NATIVEAPI_WASI_WEB || ((os(Windows) || os(Linux)) && !CROSS_SWIFTUI_HARMONY && !os(Android))
+  #if NATIVEAPI_WASI_WEB
+    import JavaScriptKit
+  #endif
   #if CROSS_SWIFTUI_ESSENTIALS
     import FoundationEssentials
   #else
@@ -60,7 +63,7 @@
   // MARK: - HostWindowAnchor
 
   /// Tracks the owning `NativeAPI.Window` and global client-space frame for a
-  /// mounted SwiftUI view on CrossSwift desktop hosts.
+  /// mounted SwiftUI view on a NativeAPI-backed host.
   @MainActor
   public final class HostWindowAnchor: CrossSwiftUIRuntime.ObservableObject {
     public private(set) var window: NativeAPI.Window?
@@ -332,8 +335,12 @@
 
     fileprivate var parentWindow: NativeAPI.Window?
     private var contentModel: ContentModel?
-    private var nativeRenderer: NativeRenderer?
-    private var nativeAPIBackend: NativeAPIViewBackend?
+    #if NATIVEAPI_WASI_WEB
+      private var webWindow: WebSceneCoordinator.MountedWindow?
+    #else
+      private var nativeRenderer: NativeRenderer?
+      private var nativeAPIBackend: NativeAPIViewBackend?
+    #endif
     private var parentWindowListenerId: ListenerId?
     private var overlayWindowListenerId: ListenerId?
     private var onClose: (() -> Void)?
@@ -349,7 +356,13 @@
         let parentID = parentWindowListenerId
         let windowID = overlayWindowListenerId
         let children = childOverlays
+        #if NATIVEAPI_WASI_WEB
+          let mounted = webWindow
+        #endif
         Task { @MainActor in
+          #if NATIVEAPI_WASI_WEB
+            mounted?.disconnect()
+          #endif
           for child in children.reversed() { child.close() }
           if let parentID { _ = parent?.removeListener(parentID) }
           if let windowID { _ = window.removeListener(windowID) }
@@ -366,7 +379,16 @@
       onClose: (() -> Void)? = nil,
       @CrossSwiftUIRuntime.ViewBuilder content: () -> Content
     ) -> NativeOverlay? {
-      NativeAPIViewBackend.prepareApplication()
+      #if NATIVEAPI_WASI_WEB
+        // The browser's window host paints an opaque frame and cannot forward
+        // pointer events or dismiss on focus loss. Let callers use a popover
+        // for these cases instead of covering the parent with an opaque shield.
+        guard configuration.backgroundColor.a == 255,
+          !configuration.ignoresMouseEvents, !configuration.lightDismiss
+        else { return nil }
+      #else
+        NativeAPIViewBackend.prepareApplication()
+      #endif
       guard let overlayWindow = NativeAPI.Window.create() else { return nil }
       _ = overlayWindow.setFrameless(true)
       overlayWindow.setResizable(false)
@@ -380,33 +402,56 @@
       overlay.parentWindow = parent
       overlay.applyConfiguration(configuration, to: overlayWindow)
 
-      guard let backend = NativeAPIViewBackend(window: overlayWindow) else {
-        _ = overlayWindow.setParentWindow(nil)
-        _ = overlayWindow.close()
-        overlayWindow.dispose()
-        return nil
-      }
+      #if NATIVEAPI_WASI_WEB
+        guard let document = JSObject.global.document.object,
+          let host = JSObject.global.__crossSwiftUIWindowHost.object,
+          let container = host.content!(Double(overlayWindow.id)).object
+        else {
+          _ = overlayWindow.setParentWindow(nil)
+          _ = overlayWindow.close()
+          overlayWindow.dispose()
+          return nil
+        }
+        let backend = WebBackend(document: document, host: container, windowID: overlayWindow.id)
+        backend.environment.nativeWindow = overlayWindow
+      #else
+        guard let backend = NativeAPIViewBackend(window: overlayWindow) else {
+          _ = overlayWindow.setParentWindow(nil)
+          _ = overlayWindow.close()
+          overlayWindow.dispose()
+          return nil
+        }
+      #endif
       let model = ContentModel(
         CrossSwiftUIRuntime.AnyView(content().nativeWindow(overlayWindow))
       )
-      let renderer = NativeRenderer(
-        backend: backend,
-        root: CrossSwiftUIRuntime.AnyView(ContentView(model: model))
-      )
       overlay.contentModel = model
-      overlay.nativeAPIBackend = backend
-      overlay.nativeRenderer = renderer
+      #if NATIVEAPI_WASI_WEB
+        let item = WebSceneCoordinator.MountedWindow(
+          sceneID: nil, backend: backend, root: CrossSwiftUIRuntime.AnyView(ContentView(model: model))
+        )
+        overlay.webWindow = item
+        backend.connect(item.renderer)
+        item.renderer.mount()
+      #else
+        let renderer = NativeRenderer(
+          backend: backend,
+          root: CrossSwiftUIRuntime.AnyView(ContentView(model: model))
+        )
+        overlay.nativeAPIBackend = backend
+        overlay.nativeRenderer = renderer
 
-      let initialSize = CrossSwiftUIRuntime.Size(
-        width: max(1, configuration.frame.width),
-        height: max(1, configuration.frame.height)
-      )
-      backend.onResize = { [weak renderer] size in
-        guard size.width > 0, size.height > 0 else { return }
-        renderer?.resize(to: size)
-      }
-      renderer.resize(to: initialSize)
-      renderer.mount()
+        let initialSize = CrossSwiftUIRuntime.Size(
+          width: max(1, configuration.frame.width),
+          height: max(1, configuration.frame.height)
+        )
+        backend.onResize = { [weak renderer] size in
+          guard size.width > 0, size.height > 0 else { return }
+          renderer?.resize(to: size)
+        }
+        renderer.resize(to: initialSize)
+        renderer.mount()
+      #endif
 
       if let contentView = overlayWindow.contentView {
         contentView.setInactiveHoverEnabled(configuration.enablesInactiveHover)
@@ -474,7 +519,12 @@
       guard isPresented, let overlayWindow = window else { return }
       self.configuration = configuration
       applyConfiguration(configuration, to: overlayWindow)
-      nativeRenderer?.resize(
+      #if NATIVEAPI_WASI_WEB
+        let renderer = webWindow?.renderer
+      #else
+        let renderer = nativeRenderer
+      #endif
+      renderer?.resize(
         to: CrossSwiftUIRuntime.Size(
           width: max(1, configuration.frame.width),
           height: max(1, configuration.frame.height)
@@ -516,9 +566,14 @@
       }
       parentWindow = nil
 
-      nativeRenderer?.unmount()
-      nativeRenderer = nil
-      nativeAPIBackend = nil
+      #if NATIVEAPI_WASI_WEB
+        webWindow?.disconnect()
+        webWindow = nil
+      #else
+        nativeRenderer?.unmount()
+        nativeRenderer = nil
+        nativeAPIBackend = nil
+      #endif
       contentModel = nil
 
       if let overlayWindow = window {

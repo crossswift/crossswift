@@ -521,6 +521,11 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertFalse(manifest().contains("nativeapi_window_attach"))
     try Data().write(to: web.appendingPathComponent("window-host.css"))
     XCTAssertTrue(manifest().contains("--export=nativeapi_window_attach"))
+    XCTAssertEqual(SwiftPMBackend.webHostFiles(in: web), SwiftPMBackend.windowHostFiles)
+    for name in ["clipboard-host.js", "file-dialog-host.js"] {
+      try Data().write(to: web.appendingPathComponent(name))
+      XCTAssertTrue(SwiftPMBackend.webHostFiles(in: web).contains(name))
+    }
   }
 
   func testHarmonyBuilderDetectsMainAppTypeAndRendersHostExports() throws {
