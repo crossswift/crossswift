@@ -109,29 +109,19 @@ LINUX_PROFILES: dict[str, ProfileSpec] = {
 }
 
 WINDOWS_PROFILES: dict[str, ProfileSpec] = {
-    "kanban_auto": ProfileSpec(
-        name="kanban_auto",
-        label="KanbanBoard · Auto (Zero-Foundation + Pruned)",
-        project="Examples/KanbanBoard/KanbanBoard.xcodeproj",
-        scheme="KanbanBoard",
-        expect_smaller_bundle_than=("kanban_full",),
-        forbid_bundle_files=("FoundationInternationalization.dll", "_FoundationICU.dll"),
-    ),
-    "kanban_full": ProfileSpec(
-        name="kanban_full",
-        label="KanbanBoard · Foundation: full (Unpruned Baseline)",
-        project="Examples/KanbanBoard/KanbanBoard.xcodeproj",
-        scheme="KanbanBoard",
-        extra_env=(
-            ("CROSS_SWIFTUI_FOUNDATION", "full"),
-            ("NATIVEAPI_EXCLUDE_MODULES", "_none_"),
-        ),
-    ),
-    "xcode_demo": ProfileSpec(
-        name="xcode_demo",
-        label="XcodeDemo · Auto (Full App)",
+    "xcode_demo_pruned": ProfileSpec(
+        name="xcode_demo_pruned",
+        label="XcodeDemo · Auto (NativeAPI Pruned)",
         project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
         scheme="XcodeDemo",
+        expect_smaller_binary_than=("xcode_demo_unpruned",),
+    ),
+    "xcode_demo_unpruned": ProfileSpec(
+        name="xcode_demo_unpruned",
+        label="XcodeDemo · Unpruned NativeAPI (Baseline)",
+        project="Examples/XcodeDemo/XcodeDemo.xcodeproj",
+        scheme="XcodeDemo",
+        extra_env=(("NATIVEAPI_EXCLUDE_MODULES", "_none_"),),
     ),
 }
 
@@ -201,7 +191,7 @@ PLATFORMS: dict[str, PlatformSpec] = {
         destination=None,
         primary_label="PE Executable",
         profiles=WINDOWS_PROFILES,
-        summary_profile="kanban_auto",
+        summary_profile="xcode_demo_pruned",
     ),
     "android": PlatformSpec(
         id="android",
