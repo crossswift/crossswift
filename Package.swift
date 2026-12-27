@@ -9,8 +9,7 @@ import PackageDescription
 // Linux, WebAssembly, HarmonyOS, and Android.
 // Unofficial; not affiliated with Apple.
 //
-// Note: The SwiftPM manifest retains `Package(name: "CrossSwiftUI")` for
-// downstream package manifest compatibility, and `CrossSwiftUI` is the unified
+// `CrossSwift` is the SwiftPM package. `CrossSwiftUI` is the unified
 // platform backend target (`Desktop/`, `Web/`, `Android/`, `Harmony/`).
 //
 // Core module groups:
@@ -56,8 +55,8 @@ let useFoundationEssentials = useZeroFoundation || foundationMode == "essentials
 let essentialsSwiftSettings: [SwiftSetting] = (useFoundationEssentials ? [.define("CROSS_SWIFTUI_ESSENTIALS")] : [])
   + (useZeroFoundation ? [.define("CROSS_SWIFTUI_ZERO_FOUNDATION")] : [])
 let explicitNativeAPIPath = ProcessInfo.processInfo.environment["NATIVEAPI_SWIFT_PATH"]
-let defaultNativeAPIManifest = URL(fileURLWithPath: #filePath)
-  .deletingLastPathComponent()
+let packageDirectory = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+let defaultNativeAPIManifest = packageDirectory
   .deletingLastPathComponent()
   .appendingPathComponent("nativeapi/bindings/swift/Package.swift")
   .path
@@ -582,7 +581,13 @@ if buildCounter {
       name: "Counter",
       dependencies: counterDependencies,
       path: "Examples/Counter",
+      exclude: ["Info.plist"],
       linkerSettings: [
+        // SwiftPM builds Counter as a standalone executable without an app bundle.
+        .unsafeFlags([
+          "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT", "-Xlinker", "__info_plist",
+          "-Xlinker", packageDirectory.appendingPathComponent("Examples/Counter/Info.plist").path,
+        ], .when(platforms: [.macOS])),
         // The WASI linker defaults to a 64 KiB stack. Debug view evaluation can
         // exceed it before the first frame has been mounted.
         .unsafeFlags(["-Xlinker", "-z", "-Xlinker", "stack-size=16777216"], .when(platforms: [.wasi]))
@@ -618,7 +623,7 @@ targets.append(.testTarget(
 ))
 
 let package = Package(
-  name: "CrossSwiftUI",
+  name: "CrossSwift",
   platforms: [.macOS(.v14)],
   products: products,
   dependencies: packageDependencies,

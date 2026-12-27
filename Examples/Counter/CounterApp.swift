@@ -13,7 +13,22 @@ final class CounterAppDelegate: NSObject, NSApplicationDelegate {
 }
 #endif
 
+#if os(Linux)
+import Glibc
+
+// Set the desktop ID before the SwiftUI entry point initializes GTK.
 @main
+enum CounterLauncher {
+  @MainActor static func main() {
+    setenv("NATIVEAPI_APPLICATION_ID", "dev.crossswift.examples.counter", 0)
+    CounterApp.main()
+  }
+}
+#endif
+
+#if !os(Linux)
+@main
+#endif
 struct CounterApp: App {
   #if os(macOS)
   @NSApplicationDelegateAdaptor(CounterAppDelegate.self) private var appDelegate
@@ -23,5 +38,8 @@ struct CounterApp: App {
     WindowGroup("Counter") {
       CounterView()
     }
+    #if os(Windows)
+    .applicationIdentifier("dev.crossswift.examples.counter")
+    #endif
   }
 }

@@ -372,7 +372,7 @@
         var context: JSContext?
       }
 
-      let queue = DispatchQueue(label: "dev.crossswift.jsc.test.queue")
+      let queue = DispatchQueue(label: "dev.crossswift.tests.jsc.queue")
       let group = DispatchGroup()
       let counter = CounterBox()
 
@@ -433,7 +433,7 @@
     @Test("Exercises Tinycast RaycastRuntime host protocol end-to-end")
     func raycastRuntimeProtocolSmokeTest() {
       final class Harness: @unchecked Sendable {
-        let queue = DispatchQueue(label: "dev.crossswift.jsc.raycast.protocol")
+        let queue = DispatchQueue(label: "dev.crossswift.tests.jsc.raycast.protocol")
         var context: JSContext?
         var timers: [String: DispatchWorkItem] = [:]
         var renders: [(String, String)] = []

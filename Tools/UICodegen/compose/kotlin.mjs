@@ -20,7 +20,7 @@ export function emitComposeKotlin(schema) {
 
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 
-package dev.crossswiftui.compose
+package dev.crossswift.compose
 
 import android.app.Activity
 import android.content.ActivityNotFoundException

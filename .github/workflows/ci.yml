@@ -98,8 +98,8 @@ jobs:
       - name: Check native list patch size and count
         run: |
           mkdir -p .build
-          swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwiftUI -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path .build/CrossUICore.swiftmodule -o .build/CrossUICore.o
-          swiftc -O -parse-as-library -package-name CrossSwiftUI -I .build .build/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
+          swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwift -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path .build/CrossUICore.swiftmodule -o .build/CrossUICore.o
+          swiftc -O -parse-as-library -package-name CrossSwift -I .build .build/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
           .build/native-bridge-bench
 
       - name: Test CrossXcodeBuildTests
@@ -192,7 +192,7 @@ jobs:
         run: |
           d="$(mktemp -d)"
           trap 'rm -rf "$d"' EXIT
-          src="Sources/CrossSwiftUI/Android/Kotlin/dev/crossswiftui/android/SwiftUIComposeHost.kt"
+          src="Sources/CrossSwiftUI/Android/Kotlin/dev/crossswift/swiftui/SwiftUIComposeHost.kt"
           sed -n '1p;/^internal class ControlChildOrders/,/^}/p' "$src" > "$d/ControlChildOrders.kt"
           kotlinc -jvm-target 17 "$d/ControlChildOrders.kt" Tests/Android/ControlChildOrdersTest.kt -include-runtime -d "$d/test.jar"
           java -Xms512m -Xmx512m -XX:+UseSerialGC -jar "$d/test.jar"

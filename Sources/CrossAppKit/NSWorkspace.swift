@@ -1,3 +1,4 @@
+import func CrossSwiftUIRuntime.defaultApplicationIdentifier
 import Foundation
 import NativeAPI
 #if !os(macOS)
@@ -110,7 +111,7 @@ open class NSRunningApplication: NSObject, @unchecked Sendable {
     let resolvedName = (Bundle.main.infoDictionary?["CFBundleName"] as? String)
       ?? executableStem
       ?? (processName.isEmpty ? "CrossSwiftApp" : processName)
-    let fallbackBundleID = "dev.crossswift.\(resolvedName.lowercased().filter { $0.isLetter || $0.isNumber || $0 == "-" })"
+    let fallbackBundleID = defaultApplicationIdentifier(for: resolvedName)
     return NSRunningApplication(
       processIdentifier: fallbackPID,
       bundleIdentifier: Bundle.main.bundleIdentifier ?? fallbackBundleID,

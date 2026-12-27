@@ -27,7 +27,7 @@ test('schemaHash parity between Swift DSL and Kotlin / ArkTS dispatchers', () =>
 
   const composeSwift = byRel.get('Sources/SwiftCompose/Generated/Schema.swift')
   const composeKt = byRel.get(
-    'Sources/SwiftCompose/Android/Kotlin/GeneratedDispatcher.kt'
+    'Sources/SwiftCompose/Android/Kotlin/dev/crossswift/compose/GeneratedDispatcher.kt'
   )
   const arkuiSwift = byRel.get('Sources/SwiftArkUI/Generated/Schema.swift')
   const arkuiEts = byRel.get('Sources/SwiftArkUI/Harmony/ArkTS/GeneratedDispatcher.ets')

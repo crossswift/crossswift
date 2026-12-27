@@ -85,7 +85,7 @@
     }
 
     func testSecurityKeychainCRUDAndRandomBytes() {
-      let service = "dev.crossswift.test.\(UUID().uuidString)"
+      let service = "dev.crossswift.tests.\(UUID().uuidString)"
       let account = "unit-test-account"
       let initialSecret = Data("secret-v1".utf8)
       let updatedSecret = Data("secret-v2".utf8)

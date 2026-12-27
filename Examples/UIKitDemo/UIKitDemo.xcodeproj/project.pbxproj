@@ -174,7 +174,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "UIKit Workbench";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.uikitdemo;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.uikitdemo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -192,7 +192,7 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "UIKit Workbench";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MARKETING_VERSION = 1.0.0;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.uikitdemo;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.uikitdemo;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";

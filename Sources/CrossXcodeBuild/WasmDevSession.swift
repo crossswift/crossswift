@@ -34,7 +34,7 @@ public final class WasmDevSession: @unchecked Sendable {
 
   public private(set) var server: WasmDevServer?
   private var watcher: ProjectFileWatcher?
-  private let rebuildQueue = DispatchQueue(label: "dev.crossswift.wasmdev.rebuild", qos: .userInitiated)
+  private let rebuildQueue = DispatchQueue(label: "dev.crossswift.tools.wasmdev.rebuild", qos: .userInitiated)
 
   public init(
     projectURL: URL,

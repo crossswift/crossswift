@@ -145,9 +145,9 @@ private func readJNIString(_ env: SwiftComposeJNIEnv?, _ jstr: SwiftComposeJStri
   return String(decoding: buffer, as: UTF16.self)
 }
 
-// MARK: - JNI Exports (`dev.crossswiftui.compose.ComposeBridge`)
+// MARK: - JNI Exports (`dev.crossswift.compose.ComposeBridge`)
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeSchemaJson")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeSchemaJson")
 public func swiftComposeNativeSchemaJson(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -158,7 +158,7 @@ public func swiftComposeNativeSchemaJson(
   return makeJNIString(env, ref.takeUnretainedValue().schemaJSON())
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeValidateHandshake")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeValidateHandshake")
 public func swiftComposeNativeValidateHandshake(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -178,7 +178,7 @@ public func swiftComposeNativeValidateHandshake(
   return nil
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeSetRefreshCallback")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeSetRefreshCallback")
 public func swiftComposeNativeSetRefreshCallback(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -190,7 +190,7 @@ public func swiftComposeNativeSetRefreshCallback(
   ref.takeUnretainedValue().installJNIRefreshListener(env: env, runnable: runnable)
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeSetSystemTheme")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeSetSystemTheme")
 public func swiftComposeNativeSetSystemTheme(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -207,7 +207,7 @@ public func swiftComposeNativeSetSystemTheme(
   ))
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeRender")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeRender")
 public func swiftComposeNativeRender(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -220,7 +220,7 @@ public func swiftComposeNativeRender(
   return makeJNIString(env, json)
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeRenderIfNeeded")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeRenderIfNeeded")
 public func swiftComposeNativeRenderIfNeeded(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -232,7 +232,7 @@ public func swiftComposeNativeRenderIfNeeded(
   return makeJNIString(env, json)
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeDispatchEvent")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeDispatchEvent")
 public func swiftComposeNativeDispatchEvent(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -246,7 +246,7 @@ public func swiftComposeNativeDispatchEvent(
   return makeJNIString(env, batchJSON)
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeBeginNewSessionEpoch")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeBeginNewSessionEpoch")
 public func swiftComposeNativeBeginNewSessionEpoch(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,
@@ -258,7 +258,7 @@ public func swiftComposeNativeBeginNewSessionEpoch(
   return makeJNIString(env, batchJSON)
 }
 
-@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeDestroy")
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeDestroy")
 public func swiftComposeNativeDestroy(
   _ env: SwiftComposeJNIEnv?,
   _ clazz: SwiftComposeJObject?,

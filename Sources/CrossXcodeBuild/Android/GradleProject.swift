@@ -20,6 +20,40 @@ extension AndroidBuilder {
     return gradlewURL
   }
 
+  // Both hosts own the generated Kotlin tree. Drop stale host and activity files
+  // when a project changes its application ID or switches UI frameworks.
+  static func stageKotlinHost(
+    from crossSwiftRoot: URL, to kotlinRoot: URL, appPath: String, usesSwiftCompose: Bool
+  ) throws {
+    let module = usesSwiftCompose ? "SwiftCompose" : "CrossSwiftUI"
+    let hostPath = usesSwiftCompose ? "dev/crossswift/compose" : "dev/crossswift/swiftui"
+    let source = crossSwiftRoot.appendingPathComponent("Sources/\(module)/Android/Kotlin/\(hostPath)")
+    let files = try FileManager.default.contentsOfDirectory(atPath: source.path).filter { $0.hasSuffix(".kt") }
+    let activity = kotlinRoot.appendingPathComponent("\(appPath)/MainActivity.kt")
+    var keep: Set<URL> = [activity.standardizedFileURL]
+    for file in files {
+      let path = "\(hostPath)/\(file)"
+      try IncrementalFileWriter.copyFileIfChanged(
+        from: source.appendingPathComponent(file), to: kotlinRoot.appendingPathComponent(path)
+      )
+      keep.insert(kotlinRoot.appendingPathComponent(path).standardizedFileURL)
+    }
+    // Only remove files emitted by these builders, leaving custom sources alone.
+    let generated: Set<String> = [
+      "MainActivity.kt", "SwiftUIComposeHost.kt", "SwiftUIRenderers.kt", "GlassBackdrop.kt",
+      "ComposeBridge.kt", "GeneratedDispatcher.kt",
+    ]
+    if let entries = FileManager.default.enumerator(at: kotlinRoot, includingPropertiesForKeys: nil) {
+      for case let file as URL in entries where generated.contains(file.lastPathComponent) {
+        guard !keep.contains(file.standardizedFileURL),
+              let text = try? String(contentsOf: file, encoding: .utf8),
+              text.contains(file.lastPathComponent == "MainActivity.kt" ? "import dev.crossswift" : "package dev.crossswift")
+        else { continue }
+        try FileManager.default.removeItem(at: file)
+      }
+    }
+  }
+
   public static func stageProject(
     project: ResolvedXcodeProject,
     androidArtifacts: AndroidBuildArtifacts,
@@ -55,7 +89,7 @@ extension AndroidBuilder {
     let resMipmapDir = mainDir.appendingPathComponent("res/mipmap-xxhdpi")
 
     for dir in [
-      appKotlinDir, resValuesDir, resMipmapDir, assetsResourcesDest.deletingLastPathComponent(),
+      resValuesDir, resMipmapDir, assetsResourcesDest.deletingLastPathComponent(),
     ] {
       try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     }
@@ -66,14 +100,7 @@ extension AndroidBuilder {
     // Incrementally sync compiled app resources into assets/Resources
     try IncrementalFileWriter.syncDirectory(from: compiledAssets.resourcesDirectory, to: assetsResourcesDest)
 
-    // Sync shared CrossSwiftUI Android Compose host Kotlin sources so the project is self-contained
-    let swiftUIAndroidKotlin = crossSwiftRoot.appendingPathComponent(
-      "Sources/CrossSwiftUI/Android/Kotlin/dev/crossswiftui/android"
-    )
-    if fm.fileExists(atPath: swiftUIAndroidKotlin.path) {
-      let hostKotlinDest = kotlinRoot.appendingPathComponent("dev/crossswiftui/android")
-      try IncrementalFileWriter.syncDirectory(from: swiftUIAndroidKotlin, to: hostKotlinDest)
-    }
+    try stageKotlinHost(from: crossSwiftRoot, to: kotlinRoot, appPath: pkgRelPath, usesSwiftCompose: false)
 
     // Copy app icon if compiled
     let iconSource = compiledAssets.resourcesDirectory.appendingPathComponent("AppIcon.png")
@@ -240,7 +267,7 @@ extension AndroidBuilder {
     import androidx.compose.ui.graphics.Color
     import androidx.compose.ui.graphics.luminance
     import androidx.core.view.WindowCompat
-    import dev.crossswiftui.android.SwiftUIComposeHost
+    import dev.crossswift.swiftui.SwiftUIComposeHost
     import java.io.File
     import java.util.Locale
 

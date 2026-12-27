@@ -220,7 +220,7 @@ public enum CrossSwiftCatalog {
     HarmonySwiftShimSpec(
       name: "CrossSwiftUI",
       relativePath: "Sources/CrossSwiftUI/Desktop",
-      extraFlags: ["-package-name", "CrossSwiftUI"]
+      extraFlags: ["-package-name", "CrossSwift"]
     ),
   ]
 }

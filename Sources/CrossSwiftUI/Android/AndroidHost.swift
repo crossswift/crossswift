@@ -2125,7 +2125,7 @@ public struct AndroidNativeSurface: View {
 }
 
 // SwiftUIComposeHost calls these synchronously on the Android UI thread.
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeResize")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeResize")
 public func androidResize(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ width: jdouble, _ height: jdouble,
   _ invalidateMeasurements: jboolean
@@ -2136,7 +2136,7 @@ public func androidResize(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeTap")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeTap")
 public func androidTap(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong
 ) -> jstring? {
@@ -2146,7 +2146,7 @@ public func androidTap(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativePress")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativePress")
 public func androidPress(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ pressed: jboolean
 ) -> jstring? {
@@ -2156,7 +2156,7 @@ public func androidPress(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeTextInput")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeTextInput")
 public func androidTextInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ text: jstring?
 ) -> jstring? {
@@ -2173,7 +2173,7 @@ public func androidTextInput(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeBoolInput")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeBoolInput")
 public func androidBoolInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ value: jboolean
 ) -> jstring? {
@@ -2183,7 +2183,7 @@ public func androidBoolInput(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeDoubleInput")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeDoubleInput")
 public func androidDoubleInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong,
   _ value: jdouble, _ ended: jboolean
@@ -2194,7 +2194,7 @@ public func androidDoubleInput(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeIntInput")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeIntInput")
 public func androidIntInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ value: jint
 ) -> jstring? {
@@ -2204,7 +2204,7 @@ public func androidIntInput(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeStepInput")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeStepInput")
 public func androidStepInput(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ delta: jint
 ) -> jstring? {
@@ -2214,7 +2214,7 @@ public func androidStepInput(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeBack")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeBack")
 public func androidBack(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong
 ) -> jstring? {
@@ -2224,7 +2224,7 @@ public func androidBack(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeDrag")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeDrag")
 public func androidDrag(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong,
   _ phase: jint, _ x: jdouble, _ y: jdouble
@@ -2235,7 +2235,7 @@ public func androidDrag(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeMagnify")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeMagnify")
 public func androidMagnify(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong,
   _ phase: jint, _ magnification: jdouble, _ velocity: jdouble, _ centerX: jdouble, _ centerY: jdouble
@@ -2253,7 +2253,7 @@ public func androidMagnify(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeDismissPresentation")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeDismissPresentation")
 public func androidDismissPresentation(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
 ) -> jstring? {
@@ -2263,7 +2263,7 @@ public func androidDismissPresentation(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeFlushRender")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeFlushRender")
 public func androidFlushRender(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
 ) -> jstring? {
@@ -2271,7 +2271,7 @@ public func androidFlushRender(
   return hostRef.takeUnretainedValue().flushAsyncRender(env: env, host: host)
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeRequestFullSync")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeRequestFullSync")
 public func androidRequestFullSync(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
 ) -> jstring? {
@@ -2282,7 +2282,7 @@ public func androidRequestFullSync(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeTickAnimation")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeTickAnimation")
 public func androidTickAnimation(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong
 ) -> jstring? {
@@ -2290,7 +2290,7 @@ public func androidTickAnimation(
   return hostRef.takeUnretainedValue().tickAnimation(env: env, host: host)
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSetColorScheme")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeSetColorScheme")
 public func androidSetColorScheme(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ isDark: jboolean
 ) -> jstring? {
@@ -2300,7 +2300,7 @@ public func androidSetColorScheme(
   )
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSetSafeAreaInsets")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeSetSafeAreaInsets")
 public func androidSetSafeAreaInsets(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong,
   _ top: jdouble, _ leading: jdouble, _ bottom: jdouble, _ trailing: jdouble
@@ -2311,7 +2311,7 @@ public func androidSetSafeAreaInsets(
   )
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceCreated")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeSurfaceCreated")
 public func androidSurfaceCreated(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint,
   _ surface: jobject?, _ width: jdouble, _ height: jdouble, _ scale: jdouble
@@ -2328,7 +2328,7 @@ public func androidSurfaceCreated(
   )
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceChanged")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeSurfaceChanged")
 public func androidSurfaceChanged(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint,
   _ width: jdouble, _ height: jdouble, _ scale: jdouble
@@ -2343,7 +2343,7 @@ public func androidSurfaceChanged(
   )
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceDestroyed")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeSurfaceDestroyed")
 public func androidSurfaceDestroyed(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint
 ) {
@@ -2353,7 +2353,7 @@ public func androidSurfaceDestroyed(
   AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceWillDestroy()
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSurfaceFrame")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeSurfaceFrame")
 public func androidSurfaceFrame(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ token: jint
 ) -> jint {
@@ -2363,7 +2363,7 @@ public func androidSurfaceFrame(
   return AndroidNativeSurfaceRegistry.shared.delegate(for: Int(token))?.surfaceRenderFrame() ?? -1
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeFocus")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeFocus")
 public func androidFocus(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong, _ focused: jboolean
 ) -> jstring? {
@@ -2373,7 +2373,7 @@ public func androidFocus(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeSubmit")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeSubmit")
 public func androidSubmit(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ id: jlong
 ) -> jstring? {
@@ -2383,7 +2383,7 @@ public func androidSubmit(
   }
 }
 
-@MainActor @_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeDestroy")
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeDestroy")
 public func androidDestroy(_ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong) {
   guard let unmanaged = AndroidHost.fromHandle(handle) else { return }
   unmanaged.takeUnretainedValue().destroyBridge(env: env)
@@ -2395,7 +2395,7 @@ public func androidDestroy(_ env: SwiftUIJNIEnvironment, _ host: jobject, _ hand
 /// store is lock-protected and the call only uses the caller's JNIEnv, so the
 /// host may invoke this off the main thread and keep large byte copies away
 /// from the UI thread.
-@_cdecl("Java_dev_crossswiftui_android_SwiftUIComposeHost_nativeImageBytes")
+@_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeImageBytes")
 public func androidImageBytes(
   _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong, _ path: jstring?
 ) -> jbyteArray? {

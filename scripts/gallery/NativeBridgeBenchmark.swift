@@ -1,5 +1,5 @@
-// swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwiftUI -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path /tmp/CrossUICore.swiftmodule -o /tmp/CrossUICore.o
-// swiftc -O -parse-as-library -package-name CrossSwiftUI -I /tmp /tmp/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o /tmp/native-bench
+// swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwift -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path /tmp/CrossUICore.swiftmodule -o /tmp/CrossUICore.o
+// swiftc -O -parse-as-library -package-name CrossSwift -I /tmp /tmp/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o /tmp/native-bench
 import Foundation
 
 @main

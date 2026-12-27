@@ -53,7 +53,7 @@ export function generateAll({
     output(`Sources/${module}/Generated/${name}.swift`, source))
   const outputs = [
     ...swiftFiles('SwiftCompose', emitComposeSwift(composeSchema)),
-    output('Sources/SwiftCompose/Android/Kotlin/GeneratedDispatcher.kt', emitComposeKotlin(composeSchema)),
+    output('Sources/SwiftCompose/Android/Kotlin/dev/crossswift/compose/GeneratedDispatcher.kt', emitComposeKotlin(composeSchema)),
     ...swiftFiles('SwiftArkUI', emitArkUISwift(arkuiSchema)),
     output('Sources/SwiftArkUI/Harmony/ArkTS/GeneratedDispatcher.ets', emitArkUIEts(arkuiSchema)),
   ]

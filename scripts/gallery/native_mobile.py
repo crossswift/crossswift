@@ -12,7 +12,7 @@ class Gallery:
         self.android = args.platform == "android"
         self.bridge = [args.bridge or ("adb" if self.android else "hdc"),
                        "-s" if self.android else "-t", args.device, "shell"]
-        self.package = "dev.crossswift." + ("compose" if self.android else "arkui") + ".gallery"
+        self.package = "dev.crossswift.examples.gallery." + ("compose" if self.android else "arkui")
         self.path = "/data/local/tmp/crossswift-gallery-" + str(time.time_ns()) + (".xml" if self.android else ".json")
 
     def shell(self, *args):

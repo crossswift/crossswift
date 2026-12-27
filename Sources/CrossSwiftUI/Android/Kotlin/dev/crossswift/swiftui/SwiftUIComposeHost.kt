@@ -1,4 +1,4 @@
-package dev.crossswiftui.android
+package dev.crossswift.swiftui
 
 import android.app.Activity
 import android.content.Context

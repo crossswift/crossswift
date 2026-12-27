@@ -78,7 +78,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				GENERATE_INFOPLIST_FILE = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.windowscenes;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.windowscenes;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Debug;
@@ -87,7 +87,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				GENERATE_INFOPLIST_FILE = YES;
-				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.windowscenes;
+				PRODUCT_BUNDLE_IDENTIFIER = dev.crossswift.examples.windowscenes;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 			};
 			name = Release;

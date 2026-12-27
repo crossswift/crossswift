@@ -8,7 +8,7 @@ import Foundation
 /// pure-Swift sources; compiles `lib<Executable>.so` with the Swift Android SDK
 /// (`aarch64-unknown-linux-android28`, `--static-swift-stdlib`); and stages a
 /// zero-boilerplate Gradle Material 3 project copying `GeneratedDispatcher.kt`
-/// and `ComposeBridge.kt` verbatim from `Sources/SwiftCompose/Android/Kotlin/`.
+/// and `ComposeBridge.kt` verbatim from the `dev.crossswift.compose` package.
 public enum SwiftComposeBuilder {
   public struct StagedSwiftPackage: Sendable {
     public let packageRoot: URL
@@ -507,12 +507,11 @@ public enum SwiftComposeBuilder {
     let mainDir = appDir.appendingPathComponent("src/main")
     let kotlinRoot = mainDir.appendingPathComponent("kotlin")
     let appKotlinDir = kotlinRoot.appendingPathComponent(pkgRelPath)
-    let composeKotlinDest = kotlinRoot.appendingPathComponent("dev/crossswiftui/compose")
     let jniLibsDest = mainDir.appendingPathComponent("jniLibs")
     let resValuesDir = mainDir.appendingPathComponent("res/values")
     let resMipmapDir = mainDir.appendingPathComponent("res/mipmap-xxhdpi")
 
-    for dir in [appKotlinDir, composeKotlinDest, resValuesDir, resMipmapDir] {
+    for dir in [resValuesDir, resMipmapDir] {
       try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
@@ -520,7 +519,6 @@ public enum SwiftComposeBuilder {
     for stale in [
       destinationDir.appendingPathComponent("settings.gradle"),
       appDir.appendingPathComponent("build.gradle"),
-      kotlinRoot.appendingPathComponent("dev/crossswiftui/android"),
     ] where fm.fileExists(atPath: stale.path) {
       try? fm.removeItem(at: stale)
     }
@@ -528,22 +526,9 @@ public enum SwiftComposeBuilder {
     // Sync compiled jniLibs (<abi>/lib<Executable>.so + libc++_shared.so)
     try IncrementalFileWriter.syncDirectory(from: androidArtifacts.jniLibsDirectory, to: jniLibsDest)
 
-    // Copy verbatim GeneratedDispatcher.kt and ComposeBridge.kt from Sources/SwiftCompose/Android/Kotlin/
-    let composeKotlinSrc = crossSwiftRoot.appendingPathComponent(
-      "Sources/SwiftCompose/Android/Kotlin"
+    try AndroidBuilder.stageKotlinHost(
+      from: crossSwiftRoot, to: kotlinRoot, appPath: pkgRelPath, usesSwiftCompose: true
     )
-    for ktFile in ["GeneratedDispatcher.kt", "ComposeBridge.kt"] {
-      let src = composeKotlinSrc.appendingPathComponent(ktFile)
-      guard fm.fileExists(atPath: src.path) else {
-        throw BuildBackendError.toolMissing(
-          "Missing SwiftCompose Android Kotlin source at '\(src.path)'."
-        )
-      }
-      try IncrementalFileWriter.copyFileIfChanged(
-        from: src,
-        to: composeKotlinDest.appendingPathComponent(ktFile)
-      )
-    }
 
     // Copy app icon if compiled
     let iconSource = compiledAssets.resourcesDirectory.appendingPathComponent("AppIcon.png")
@@ -788,10 +773,10 @@ public enum SwiftComposeBuilder {
     import androidx.core.view.WindowCompat
     import androidx.lifecycle.ViewModel
     import androidx.lifecycle.ViewModelProvider
-    import dev.crossswiftui.compose.ComposeSchema
-    import dev.crossswiftui.compose.ComposeRoot
-    import dev.crossswiftui.compose.ComposeWireStore
-    import dev.crossswiftui.compose.ComposeBridge
+    import dev.crossswift.compose.ComposeSchema
+    import dev.crossswift.compose.ComposeRoot
+    import dev.crossswift.compose.ComposeWireStore
+    import dev.crossswift.compose.ComposeBridge
     import java.util.concurrent.atomic.AtomicBoolean
 
     class MainActivity : ComponentActivity() {

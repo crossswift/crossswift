@@ -4,6 +4,35 @@ import XCTest
 @testable import CrossXcodeBuild
 
 final class SwiftComposeBuilderTests: MobileBuildTestCase {
+  func testAndroidHostNamespacesAndJNIExports() throws {
+    let fm = FileManager.default
+    let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? fm.removeItem(at: root) }
+    for (module, framework, host) in [
+      ("CrossSwiftUI", "swiftui", "SwiftUIComposeHost"),
+      ("SwiftCompose", "compose", "ComposeBridge"),
+    ] {
+      try AndroidBuilder.stageKotlinHost(
+        from: repositoryRoot, to: root, appPath: "com/example/app", usesSwiftCompose: module == "SwiftCompose"
+      )
+      let file = root.appendingPathComponent("dev/crossswift/\(framework)/\(host).kt")
+      let kotlin = try String(contentsOf: file, encoding: .utf8)
+      XCTAssertTrue(kotlin.contains("package dev.crossswift.\(framework)"))
+      let swift = try String(
+        contentsOf: repositoryRoot.appendingPathComponent("Sources/\(module)/Android/AndroidHost.swift"),
+        encoding: .utf8
+      )
+      let methods = kotlin.components(separatedBy: "external fun ").dropFirst()
+      XCTAssertFalse(methods.isEmpty)
+      for method in methods {
+        let name = method.prefix { $0 != "(" }
+        let symbol = "Java_dev_crossswift_\(framework)_\(host)_\(name)"
+        XCTAssertTrue(swift.contains("@_cdecl(\"\(symbol)\")"), symbol)
+      }
+    }
+    XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("dev/crossswift/swiftui/SwiftUIComposeHost.kt").path))
+  }
+
   func testAndroidComposeSwiftPackageStagingAndSampleLibraryAutoEntry() throws {
     let fm = FileManager.default
     let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-compose-pkg-\(UUID().uuidString)")
@@ -189,10 +218,10 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
     XCTAssertTrue(gradleKts.contains("allWarningsAsErrors.set(true)"))
     XCTAssertTrue(gradleKts.contains("minSdk = 28"))
 
-    let dispatcherDst = destDir.appendingPathComponent("app/src/main/kotlin/dev/crossswiftui/compose/GeneratedDispatcher.kt")
-    let bridgeDst = destDir.appendingPathComponent("app/src/main/kotlin/dev/crossswiftui/compose/ComposeBridge.kt")
-    let dispatcherSrc = repositoryRoot.appendingPathComponent("Sources/SwiftCompose/Android/Kotlin/GeneratedDispatcher.kt")
-    let bridgeSrc = repositoryRoot.appendingPathComponent("Sources/SwiftCompose/Android/Kotlin/ComposeBridge.kt")
+    let dispatcherDst = destDir.appendingPathComponent("app/src/main/kotlin/dev/crossswift/compose/GeneratedDispatcher.kt")
+    let bridgeDst = destDir.appendingPathComponent("app/src/main/kotlin/dev/crossswift/compose/ComposeBridge.kt")
+    let dispatcherSrc = repositoryRoot.appendingPathComponent("Sources/SwiftCompose/Android/Kotlin/dev/crossswift/compose/GeneratedDispatcher.kt")
+    let bridgeSrc = repositoryRoot.appendingPathComponent("Sources/SwiftCompose/Android/Kotlin/dev/crossswift/compose/ComposeBridge.kt")
     XCTAssertEqual(try Data(contentsOf: dispatcherDst), try Data(contentsOf: dispatcherSrc))
     XCTAssertEqual(try Data(contentsOf: bridgeDst), try Data(contentsOf: bridgeSrc))
 
@@ -201,6 +230,7 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
       encoding: .utf8
     )
     XCTAssertTrue(mainActivity.contains("package dev.example.demo.mobile.example"))
+    XCTAssertTrue(mainActivity.contains("import dev.crossswift.compose.ComposeBridge"))
     let manifest = try String(contentsOf: destDir.appendingPathComponent("app/src/main/AndroidManifest.xml"),
                               encoding: .utf8)
     XCTAssertTrue(manifest.contains(#"android:launchMode="singleTop""#))

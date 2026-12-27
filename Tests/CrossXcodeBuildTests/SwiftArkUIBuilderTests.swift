@@ -56,6 +56,10 @@ final class SwiftArkUIBuilderTests: MobileBuildTestCase {
     )
     XCTAssertNil(hap)
 
+    let appManifest = try String(contentsOf: destDir.appendingPathComponent("AppScope/app.json5"), encoding: .utf8)
+    XCTAssertTrue(appManifest.contains("\"bundleName\": \"\(project.mainTarget.bundleIdentifier)\""))
+    XCTAssertTrue(appManifest.contains("\"vendor\": \"CrossSwift\""))
+
     let entryOhPkg = try String(contentsOf: destDir.appendingPathComponent("entry/oh-package.json5"), encoding: .utf8)
     XCTAssertTrue(entryOhPkg.contains("\"libswiftarkui.so\": \"file:./src/main/cpp/types/libswiftarkui\""))
 

@@ -186,8 +186,8 @@ SwiftUI 与原生框架在移动端均须满足以下统一的操作系统边界
 - 运行下列基准检查 2,000 行列表的单行更新和相邻空提交。计时包括 Swift 差分、数组写入及增量编码，不含平台布局、绘制或设备通信。以补丁数量和相对字节数作为可重复断言。
 
 ```sh
-swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwiftUI -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path .build/CrossUICore.swiftmodule -o .build/CrossUICore.o
-swiftc -O -parse-as-library -package-name CrossSwiftUI -I .build .build/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
+swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwift -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path .build/CrossUICore.swiftmodule -o .build/CrossUICore.o
+swiftc -O -parse-as-library -package-name CrossSwift -I .build .build/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
 .build/native-bridge-bench
 ```
 

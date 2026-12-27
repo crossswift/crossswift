@@ -56,7 +56,7 @@ reference after installing the gallery on the simulator. For example, run
 these commands from the repository root with one booted simulator.
 
 ```bash
-SIMCTL_CHILD_GALLERY_SCHEME=light xcrun simctl launch --terminate-running-process booted dev.crossswift.gallery.mobile
+SIMCTL_CHILD_GALLERY_SCHEME=light xcrun simctl launch --terminate-running-process booted dev.crossswift.examples.gallery.mobile
 # Wait for the Catalog tab to settle before capturing.
 xcrun simctl io booted screenshot ios27-light.png
 adb exec-out screencap -p > pixel-light.png

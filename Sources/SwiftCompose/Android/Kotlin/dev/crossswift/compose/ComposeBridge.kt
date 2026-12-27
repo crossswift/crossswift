@@ -1,4 +1,4 @@
-package dev.crossswiftui.compose
+package dev.crossswift.compose
 
 import android.content.Context
 import android.content.res.Configuration

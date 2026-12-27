@@ -28,6 +28,12 @@ swift run crossxcodebuild -showBuildSettings -json \
 | Find the product | With `-derivedDataPath build`, the default is `build/Build/Products/<Configuration>/<ProductName>/`. |
 | Build outside the checkout | Add `crossxcodebuild` to `PATH`, omit `swift run`, and pass `--crossswift-path` with the repository path. |
 
+### Application identifiers
+
+CrossSwift uses the project's `PRODUCT_BUNDLE_IDENTIFIER` for the app, including the HarmonyOS `bundleName`. Android adapts it to a valid `applicationId`. Projects without an identifier default to `dev.crossswift.app.<name>`.
+
+Examples use `dev.crossswift.examples.<name>`. The four galleries use `dev.crossswift.examples.gallery.<desktop|mobile|compose|arkui>`. Android runtime classes live in `dev.crossswift.swiftui` and `dev.crossswift.compose`, independently of the app ID.
+
 ## NativeAPI
 
 Windows, Linux, and HarmonyOS require the [NativeAPI](https://github.com/libnativeapi/nativeapi) Swift binding. Clone it alongside CrossSwift.
@@ -239,4 +245,4 @@ swift run Counter
 - **macOS** · [Counter](../Examples/Counter) uses Apple's SwiftUI. A sibling [NativeAPI](#nativeapi) checkout enables AppKit and UIKit tests.
 - **Windows and Linux** · `Counter --smoke` opens a window for three seconds. Omit `--smoke` for manual testing.
 
-[Package.swift](../Package.swift) keeps the `CrossSwiftUI` name for SwiftPM compatibility. See [architecture](ARCHITECTURE.md) for rendering and headless tests.
+The [SwiftPM package](../Package.swift) is named `CrossSwift`. Its platform backend module is `CrossSwiftUI`. See [architecture](ARCHITECTURE.md) for rendering and headless tests.

@@ -1,4 +1,4 @@
-package dev.crossswiftui.android
+package dev.crossswift.swiftui
 
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
