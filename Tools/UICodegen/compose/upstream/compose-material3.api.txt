@@ -66,6 +66,7 @@ fun LargeTopAppBar(
 @Composable
 fun NavigationBar(
   modifier: Modifier = Modifier,
+  containerColor: Color = NavigationBarDefaults.containerColor,
   content: @Composable RowScope.() -> Unit
 )
 

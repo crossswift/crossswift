@@ -2,6 +2,21 @@ import SwiftCompose
 import XCTest
 
 final class SwiftComposeDSLTests: XCTestCase {
+  func testNavigationBarOnlyEmitsAnExplicitContainerColor() throws {
+    let session = ComposeSession {
+      Column {
+        NavigationBar { Text("Default") }
+        NavigationBar(containerColor: 0xFFE8E8E6) { Text("Custom") }
+      }
+    }
+    defer { session.close() }
+    let root = try XCTUnwrap(session.render().root)
+    let colors = root.children.map { bar in
+      bar.props.first { $0.propId == ComposePropID.containerColor }?.value
+    }
+    XCTAssertEqual(colors, [nil, .color(0xFFE8E8E6)])
+  }
+
   func testContextMenuDispatchAndSystemLinks() throws {
     var selections = [Int]()
     let session = ComposeSession {

@@ -5,7 +5,7 @@
     "name": "androidx-compose-material3",
     "version": "1.4.0",
     "snapshotFile": "upstream/compose-material3.api.txt",
-    "snapshotSha256": "3415789ad78bcd11535e754b38697eed8714cf5cbd2e6ba1165819734415cd37"
+    "snapshotSha256": "41d3cae95e7e2c13abd582ef8648c74647cbff7a5c44d31160868300acbcea74"
   },
   "enums": {
     "ButtonVariant": {
@@ -162,6 +162,9 @@
       "key": "navigationBar",
       "swiftName": "NavigationBar",
       "upstreamSymbol": "NavigationBar",
+      "props": [
+        { "key": "containerColor", "wireType": "color", "upstreamParam": "containerColor", "required": false }
+      ],
       "hasChildren": true
     },
     {

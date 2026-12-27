@@ -100,6 +100,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
@@ -921,22 +922,29 @@ private fun WireNode.slotChildren(slotId: Int): List<WireNode> = slots.firstOrNu
 
 private val LocalTopAppBarScrollBehavior = compositionLocalOf<TopAppBarScrollBehavior?> { null }
 
-private val BACK_ARROW_VECTOR = WireVectorLeaf(
+private fun chromeVector(path: String, mirror: Boolean = false, stroke: Double = 0.0) = WireVectorLeaf(
     viewBoxWidth = 24.0,
     viewBoxHeight = 24.0,
-    autoMirrorInRTL = true,
+    autoMirrorInRTL = mirror,
     layers = listOf(
         WireVectorLayer(
-            svgPath = "M20,11H7.83l5.59-5.59L12,4l-8,8l8,8l1.41-1.41L7.83,13H20V11z",
+            svgPath = path,
             fillRule = "nonzero",
             fillColor = null,
-            fillCurrentContent = true,
+            fillCurrentContent = stroke == 0.0,
             strokeColor = null,
-            strokeCurrentContent = false,
-            strokeWidth = 0.0,
+            strokeCurrentContent = stroke > 0.0,
+            strokeWidth = stroke,
         )
     ),
 )
+
+private val BACK_ARROW_VECTOR = chromeVector(
+    "M20,11H7.83l5.59-5.59L12,4l-8,8l8,8l1.41-1.41L7.83,13H20V11z",
+    mirror = true,
+)
+private val SEARCH_VECTOR = chromeVector("M16 10A6 6 0 1 1 4 10A6 6 0 1 1 16 10M14.25 14.25L21 21", stroke = 2.0)
+private val CLEAR_VECTOR = chromeVector("M6 6L18 18M6 18L18 6", stroke = 2.0)
 
 private fun findTopAppBarStyle(nodes: List<WireNode>): Int? {
     for (child in nodes) {
@@ -1455,15 +1463,20 @@ private fun RenderComposeNode(
                     RenderComposeNode(child, store, onEventJson, onThemeModeChange, rowScope = this)
                 }
             }
+            val barColors = TopAppBarDefaults.topAppBarColors(
+                containerColor = MaterialTheme.colorScheme.background,
+            )
             when (style) {
                 1 -> CenterAlignedTopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
                 )
                 2 -> MediumTopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
@@ -1471,6 +1484,7 @@ private fun RenderComposeNode(
                 )
                 3 -> LargeTopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
@@ -1478,6 +1492,7 @@ private fun RenderComposeNode(
                 )
                 else -> TopAppBar(
                     title = titleContent,
+                    colors = barColors,
                     modifier = modifier,
                     navigationIcon = navIconContent,
                     actions = actionsContent,
@@ -1486,7 +1501,10 @@ private fun RenderComposeNode(
         }
 
         ComposeKindID.NAVIGATION_BAR -> {
-            NavigationBar(modifier = modifier) {
+            NavigationBar(
+                modifier = modifier,
+                containerColor = node.colorProp(ComposePropID.CONTAINER_COLOR) ?: NavigationBarDefaults.containerColor
+            ) {
                 for (child in node.children) {
                     if (child.kindId == ComposeKindID.NAVIGATION_BAR_ITEM) {
                         RenderNavigationBarItem(child, store, onEventJson, onThemeModeChange)
@@ -1689,21 +1707,34 @@ private fun RenderComposeNode(
             val enabled = node.boolProp(ComposePropID.ENABLED, true)
             val changeToken = node.handlerProp(ComposePropID.ON_QUERY_CHANGE) ?: 0L
             val searchToken = node.handlerProp(ComposePropID.ON_SEARCH) ?: 0L
+            val focus = LocalFocusManager.current
+            val changeQuery: (String) -> Unit = { nextQuery ->
+                if (enabled && changeToken != 0L) {
+                    store.dispatchControlledString(
+                        nodeId = node.nodeId,
+                        propId = ComposePropID.QUERY,
+                        handlerToken = changeToken,
+                        newValue = nextQuery,
+                        isComposing = false,
+                        onEventJson = onEventJson,
+                    )
+                }
+            }
             SearchBar(
                 inputField = {
                     SearchBarDefaults.InputField(
                         query = queryText,
-                        onQueryChange = { nextQuery ->
-                            store.dispatchControlledString(
-                                nodeId = node.nodeId,
-                                propId = ComposePropID.QUERY,
-                                handlerToken = changeToken,
-                                newValue = nextQuery,
-                                isComposing = false,
-                                onEventJson = onEventJson,
-                            )
-                        },
+                        onQueryChange = changeQuery,
+                        leadingIcon = { RenderVectorIcon(SEARCH_VECTOR, 24.0, null, Modifier) },
+                        trailingIcon = if (queryText.isNotEmpty()) {
+                            {
+                                IconButton(enabled = enabled, onClick = { changeQuery("") }) {
+                                    RenderVectorIcon(CLEAR_VECTOR, 24.0, "Clear search", Modifier)
+                                }
+                            }
+                        } else null,
                         onSearch = { submitted ->
+                            focus.clearFocus()
                             if (searchToken != 0L) {
                                 store.dispatchAction(
                                     nodeId = node.nodeId,
