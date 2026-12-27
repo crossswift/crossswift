@@ -1,6 +1,9 @@
 import { toScreamingSnake } from '../shared/naming.mjs'
 
 export function emitComposeKotlin(schema) {
+  const typographyRoles = schema.enums.find(e => e.name === 'TypographyRole').cases
+    .map(role => `        ${role.code} -> typography.${role.name}`)
+    .join('\n')
   const kindConsts = schema.components
     .map(c => `    const val ${toScreamingSnake(c.key)}: Int = ${c.id}`)
     .join('\n')
@@ -97,6 +100,8 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.Typography
 import androidx.compose.material3.MediumTopAppBar
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.NavigationBar
@@ -168,6 +173,8 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -925,6 +932,41 @@ private fun WireNode.slotChildren(slotId: Int): List<WireNode> = slots.firstOrNu
 
 private val LocalTopAppBarScrollBehavior = compositionLocalOf<TopAppBarScrollBehavior?> { null }
 
+// Android exposes role-specific system fonts on some devices. Keep the
+// inherited Material family when Android resolves an unknown name to Default.
+private fun TextStyle.systemRole(role: String): TextStyle {
+    val face = android.graphics.Typeface.create("variable-" + role, android.graphics.Typeface.NORMAL)
+    return copy(
+        fontFamily = if (face == android.graphics.Typeface.DEFAULT) fontFamily else FontFamily(face),
+        letterSpacing = 0.sp,
+    )
+}
+
+private fun Typography.systemTypography(): Typography = copy(
+    // Material 3 uses headlineMedium for the expanded large app bar.
+    headlineMedium = displaySmall.systemRole("display-small-emphasized").copy(fontWeight = FontWeight.Medium),
+    titleLarge = titleLarge.systemRole("title-large-emphasized").copy(fontWeight = FontWeight.Medium),
+    titleMedium = titleMedium.systemRole("title-medium"),
+    titleSmall = titleSmall.systemRole("title-small"),
+    bodyLarge = bodyLarge.systemRole("body-large"),
+    bodyMedium = bodyMedium.systemRole("body-medium"),
+    bodySmall = bodySmall.systemRole("body-small"),
+    labelLarge = labelLarge.systemRole("label-large"),
+    labelMedium = labelMedium.systemRole("label-medium"),
+    labelSmall = labelSmall.systemRole("label-small"),
+)
+
+@Composable
+private fun textStyle(role: Int?): TextStyle {
+    val typography = MaterialTheme.typography
+    return when (role) {
+${typographyRoles}
+        else -> LocalTextStyle.current
+    }
+}
+
+private val LocalSystemTypography = compositionLocalOf { false }
+
 private fun chromeVector(path: String, mirror: Boolean = false, stroke: Double = 0.0) = WireVectorLeaf(
     viewBoxWidth = 24.0,
     viewBoxHeight = 24.0,
@@ -1319,14 +1361,19 @@ private fun RenderComposeNode(
                 onThemeModeChange?.invoke(darkTheme)
             }
 
-            MaterialTheme(colorScheme = colorScheme) {
-                Surface(
-                    modifier = modifier,
-                    color = colorScheme.background,
-                    contentColor = colorScheme.onBackground,
-                ) {
-                    for (child in node.children) {
-                        RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+            val useSystemTypography = node.boolProp(ComposePropID.USE_SYSTEM_TYPOGRAPHY, false)
+            val inherited = MaterialTheme.typography
+            val typography = if (useSystemTypography) remember(inherited) { inherited.systemTypography() } else inherited
+            CompositionLocalProvider(LocalSystemTypography provides useSystemTypography) {
+                MaterialTheme(colorScheme = colorScheme, typography = typography) {
+                    Surface(
+                        modifier = modifier,
+                        color = colorScheme.background,
+                        contentColor = colorScheme.onBackground,
+                    ) {
+                        for (child in node.children) {
+                            RenderComposeNode(child, store, onEventJson, onThemeModeChange)
+                        }
                     }
                 }
             }
@@ -1731,34 +1778,43 @@ private fun RenderComposeNode(
             }
             SearchBar(
                 inputField = {
-                    SearchBarDefaults.InputField(
-                        query = queryText,
-                        onQueryChange = changeQuery,
-                        leadingIcon = { RenderVectorIcon(SEARCH_VECTOR, 24.0, null, Modifier) },
-                        trailingIcon = if (queryText.isNotEmpty()) {
-                            {
-                                IconButton(enabled = enabled, onClick = { changeQuery("") }) {
-                                    RenderVectorIcon(CLEAR_VECTOR, 24.0, "Clear search", Modifier)
+                    val searchStyle = if (LocalSystemTypography.current) {
+                        MaterialTheme.typography.bodyLarge.copy(fontSize = 20.sp, lineHeight = 28.sp)
+                    } else {
+                        LocalTextStyle.current
+                    }
+                    CompositionLocalProvider(LocalTextStyle provides searchStyle) {
+                        SearchBarDefaults.InputField(
+                            query = queryText,
+                            onQueryChange = changeQuery,
+                            leadingIcon = { RenderVectorIcon(SEARCH_VECTOR, 24.0, null, Modifier) },
+                            trailingIcon = if (queryText.isNotEmpty()) {
+                                {
+                                    IconButton(enabled = enabled, onClick = { changeQuery("") }) {
+                                        RenderVectorIcon(CLEAR_VECTOR, 24.0, "Clear search", Modifier)
+                                    }
                                 }
-                            }
-                        } else null,
-                        onSearch = { submitted ->
-                            focus.clearFocus()
-                            if (searchToken != 0L) {
-                                store.dispatchAction(
-                                    nodeId = node.nodeId,
-                                    propId = ComposePropID.ON_SEARCH,
-                                    handlerToken = searchToken,
-                                    value = WireValue.stringVal(submitted),
-                                    onEventJson = onEventJson,
-                                )
-                            }
-                        },
-                        expanded = false,
-                        onExpandedChange = {},
-                        enabled = enabled,
-                        placeholder = placeholderText?.let { { Text(it) } },
-                    )
+                            } else null,
+                            onSearch = { submitted ->
+                                focus.clearFocus()
+                                if (searchToken != 0L) {
+                                    store.dispatchAction(
+                                        nodeId = node.nodeId,
+                                        propId = ComposePropID.ON_SEARCH,
+                                        handlerToken = searchToken,
+                                        value = WireValue.stringVal(submitted),
+                                        onEventJson = onEventJson,
+                                    )
+                                }
+                            },
+                            expanded = false,
+                            onExpandedChange = {},
+                            enabled = enabled,
+                            placeholder = placeholderText?.let { hint ->
+                                { Text(hint, style = if (LocalSystemTypography.current) searchStyle else LocalTextStyle.current) }
+                            },
+                        )
+                    }
                 },
                 expanded = false,
                 onExpandedChange = {},
@@ -2590,6 +2646,7 @@ private fun RenderComposeNode(
                 text = text,
                 modifier = modifier,
                 color = color,
+                style = textStyle(node.enumProp(ComposePropID.TYPOGRAPHY)),
                 fontSize = fontSize,
                 fontWeight = fontWeight,
                 maxLines = maxLines,

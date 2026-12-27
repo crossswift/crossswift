@@ -2,6 +2,27 @@ import SwiftCompose
 import XCTest
 
 final class SwiftComposeDSLTests: XCTestCase {
+  func testTextInheritsTypographyUnlessARoleIsProvided() throws {
+    let session = ComposeSession {
+      Column {
+        Text("Inherit")
+        Text("Override", typography: .displayLarge, fontSize: 16, fontWeight: .medium)
+      }
+    }
+    defer { session.close() }
+    let root = try XCTUnwrap(session.render().root)
+    let inherited = try XCTUnwrap(root.children.first)
+    let styled = try XCTUnwrap(root.children.last)
+    XCTAssertNil(inherited.props.first { $0.propId == ComposePropID.typography })
+    XCTAssertEqual(
+      styled.props.first { $0.propId == ComposePropID.typography }?.value,
+      .enumCode(TypographyRole.displayLarge.rawValue))
+    XCTAssertEqual(styled.props.first { $0.propId == ComposePropID.fontSize }?.value, .double(16))
+    XCTAssertEqual(
+      styled.props.first { $0.propId == ComposePropID.fontWeight }?.value,
+      .enumCode(FontWeight.medium.rawValue))
+  }
+
   func testSystemColorsAreScopedAndRefreshOnlyOnChange() throws {
     let roles = ComposeSystemTheme.Role.allCases
     let light = roles.map { "\($0.rawValue)=ff112233" }.joined(separator: ",")
@@ -592,7 +613,8 @@ final class SwiftComposeDSLTests: XCTestCase {
 
     let themeRoot = try XCTUnwrap(host.root)
     XCTAssertEqual(themeRoot.kindId, ComposeKindID.theme)
-    XCTAssertEqual(themeRoot.props.count, 30)
+    XCTAssertEqual(themeRoot.props.count, 31)
+    XCTAssertEqual(themeRoot.props.first { $0.propId == ComposePropID.useSystemTypography }?.value, .bool(false))
 
     let col = themeRoot.children[0]
     XCTAssertEqual(col.kindId, ComposeKindID.column)

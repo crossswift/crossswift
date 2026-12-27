@@ -8,6 +8,25 @@
     "snapshotSha256": "41d3cae95e7e2c13abd582ef8648c74647cbff7a5c44d31160868300acbcea74"
   },
   "enums": {
+    "TypographyRole": {
+      "cases": [
+        { "name": "displayLarge", "code": 0 },
+        { "name": "displayMedium", "code": 1 },
+        { "name": "displaySmall", "code": 2 },
+        { "name": "headlineLarge", "code": 3 },
+        { "name": "headlineMedium", "code": 4 },
+        { "name": "headlineSmall", "code": 5 },
+        { "name": "titleLarge", "code": 6 },
+        { "name": "titleMedium", "code": 7 },
+        { "name": "titleSmall", "code": 8 },
+        { "name": "bodyLarge", "code": 9 },
+        { "name": "bodyMedium", "code": 10 },
+        { "name": "bodySmall", "code": 11 },
+        { "name": "labelLarge", "code": 12 },
+        { "name": "labelMedium", "code": 13 },
+        { "name": "labelSmall", "code": 14 }
+      ]
+    },
     "ButtonVariant": {
       "cases": [
         { "name": "filled", "code": 0 },
@@ -124,7 +143,8 @@
         { "key": "surfaceContainerHigh", "wireType": "color", "synthetic": true, "required": true },
         { "key": "surfaceContainerHighest", "wireType": "color", "synthetic": true, "required": true },
         { "key": "outline", "wireType": "color", "synthetic": true, "required": true },
-        { "key": "outlineVariant", "wireType": "color", "synthetic": true, "required": true }
+        { "key": "outlineVariant", "wireType": "color", "synthetic": true, "required": true },
+        { "key": "useSystemTypography", "wireType": "bool", "synthetic": true, "required": false, "defaultSwift": "false" }
       ]
     },
     {
@@ -562,6 +582,7 @@
       "unlabeledFirstProp": true,
       "props": [
         { "key": "text", "wireType": "string", "upstreamParam": "text", "required": true },
+        { "key": "typography", "wireType": "enum", "enumType": "TypographyRole", "synthetic": true, "required": false },
         { "key": "fontSize", "wireType": "double", "upstreamParam": "fontSize", "required": false },
         { "key": "fontWeight", "wireType": "enum", "enumType": "FontWeight", "upstreamParam": "fontWeight", "required": false },
         { "key": "color", "wireType": "color", "upstreamParam": "color", "required": false },
