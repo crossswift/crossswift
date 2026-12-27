@@ -234,6 +234,8 @@ class WireCustomTheme implements CustomTheme {
 }
 
 class WireActiveTheme {
+  isCustom: boolean = false;
+  fontEmphasize: string = '#FF0A59F7';
   darkMode: boolean = false;
   revision: number = 0;
   brand: string = '#FF0A59F7';
@@ -1592,6 +1594,20 @@ function listChildKey(node: WireNode): string {
     ':' + JSON.stringify(node.modifiers) + ':' + getStringProp(node, PROP_HEADER, '');
 }
 
+// ArkUI can retain the system label colour even when WithTheme changes the fill.
+function buttonLabelColor(node: WireNode, style: number, theme: WireActiveTheme): string | undefined {
+  if (!theme.isCustom) {
+    return undefined;
+  }
+  for (let i: number = 0; i < node.modifiers.length; i++) {
+    // A custom fill (for example a destructive action) is not the brand surface.
+    if (node.modifiers[i].modifierId === MOD_BACKGROUND_COLOR) {
+      return undefined;
+    }
+  }
+  return style === 0 ? theme.fontOnPrimary : theme.fontEmphasize;
+}
+
 function buildColumnsTemplate(columns: number): string {
   const count: number = columns > 0 ? Math.trunc(columns) : 1;
   let out: string = '';
@@ -2309,6 +2325,7 @@ struct ArkWireThemeHost {
 
     const customTheme: CustomTheme = new WireCustomTheme(palette);
     const nextTheme: WireActiveTheme = new WireActiveTheme();
+    nextTheme.isCustom = true;
     nextTheme.darkMode = dark;
     nextTheme.revision = this.providedRevision;
     nextTheme.brand = brandHex;
@@ -2317,6 +2334,7 @@ struct ArkWireThemeHost {
     nextTheme.fontPrimary = fontPrimaryHex;
     nextTheme.fontSecondary = fontSecondaryHex;
     nextTheme.fontTertiary = fontTertiaryHex;
+    nextTheme.fontEmphasize = fontEmphasizeHex;
     nextTheme.fontOnPrimary = fontOnPrimaryHex;
     nextTheme.backgroundPrimary = bgPrimaryHex;
     nextTheme.backgroundSecondary = bgSecondaryHex;
@@ -3786,6 +3804,7 @@ struct ArkWireNodeHost {
           buttonStyle: mapButtonStyle(this.buttonStyle)
         })
           .enabled(this.controlEnabled)
+          .fontColor(buttonLabelColor(this.node as WireNode, this.buttonStyle, this.activeTheme))
           .onClick(() => {
             if (this.node !== null) {
               this.store.dispatchAction(

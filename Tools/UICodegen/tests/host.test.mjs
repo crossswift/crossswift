@@ -6,7 +6,7 @@ import { generateAll } from '../generate.mjs'
 // Run the generated store itself. Only the view layer needs the device SDK.
 const ets = generateAll().outputs.find(o => o.relPath.endsWith('GeneratedDispatcher.ets')).content
 const source = ets.slice(ets.indexOf('export const ARKUI_TOOLKIT_ID'), ets.indexOf('function buildColumnsTemplate'))
-const js = stripTypeScriptTypes(source + '\nexport { remapOffset, listChildKey }')
+const js = stripTypeScriptTypes(source + '\nexport { remapOffset, listChildKey, buttonLabelColor, WireActiveTheme }')
 const host = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
 
 function node(nodeId, kindId, props = [], children = []) {
@@ -137,4 +137,21 @@ test('a theme change refreshes the background captured by a retained list group'
   assert.notEqual(host.listChildKey(group), light)
   color.c = 0xffffffff
   assert.equal(host.listChildKey(group), light)
+})
+
+test('native button labels follow the active theme and respect custom fills', () => {
+  const button = node(1, host.KIND_BUTTON)
+  const theme = new host.WireActiveTheme()
+  assert.equal(host.buttonLabelColor(button, 0, theme), undefined)
+  theme.isCustom = true
+  theme.fontOnPrimary = '#FFD6FF3F'
+  theme.fontEmphasize = '#FF1C2A41'
+  assert.equal(host.buttonLabelColor(button, 0, theme), '#FFD6FF3F')
+  assert.equal(host.buttonLabelColor(button, 1, theme), '#FF1C2A41')
+  assert.equal(host.buttonLabelColor(button, 2, theme), '#FF1C2A41')
+  theme.fontOnPrimary = '#FF111C2E'
+  assert.equal(host.buttonLabelColor(button, 0, theme), '#FF111C2E')
+  button.modifiers = [{ modifierId: host.MOD_BACKGROUND_COLOR }]
+  assert.equal(host.buttonLabelColor(button, 0, theme), undefined)
+  assert.match(ets, /\.fontColor\(buttonLabelColor\(this.node as WireNode, this.buttonStyle, this.activeTheme\)\)/)
 })
