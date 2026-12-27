@@ -68,6 +68,7 @@ final class SwiftArkUIBuilderTests: MobileBuildTestCase {
     let cmake = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/CMakeLists.txt"), encoding: .utf8)
     XCTAssertTrue(cmake.contains("project(swiftarkui LANGUAGES C CXX)"))
     XCTAssertTrue(cmake.contains("add_library(swiftarkui SHARED"))
+    XCTAssertTrue(cmake.contains("CrossUICore.o"))
     XCTAssertTrue(cmake.contains("CrossUIBridge.o"))
     XCTAssertTrue(cmake.contains("SwiftArkUI.o"))
     XCTAssertTrue(cmake.contains("SwiftArkUIHarmony.o"))
@@ -76,6 +77,9 @@ final class SwiftArkUIBuilderTests: MobileBuildTestCase {
 
     let shimCpp = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/ArkUINAPI.cpp"), encoding: .utf8)
     XCTAssertTrue(shimCpp.contains("\"swiftarkui\""))
+    XCTAssertTrue(shimCpp.contains("napi_create_threadsafe_function"))
+    XCTAssertTrue(shimCpp.contains("swift_arkui_set_refresh_callback"))
+    XCTAssertTrue(shimCpp.contains("swift_arkui_render_if_needed"))
 
     let dispatcherDst = destDir.appendingPathComponent("entry/src/main/ets/pages/GeneratedDispatcher.ets")
     let dispatcherSrc = repositoryRoot.appendingPathComponent("Sources/SwiftArkUI/Harmony/ArkTS/GeneratedDispatcher.ets")

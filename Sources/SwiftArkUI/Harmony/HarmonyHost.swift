@@ -1,3 +1,4 @@
+import CrossUICore
 import SwiftArkUI
 
 /// C callback invoked by `SwiftArkUIHarmonyHost` whenever Swift produces a
@@ -7,19 +8,31 @@ public typealias SwiftArkUIBatchCallback = @convention(c) (
   UnsafePointer<CChar>
 ) -> Void
 
+/// C callback invoked when asynchronous Swift state changes request a host-scheduled
+/// render pass on the ArkTS JS main thread.
+public typealias SwiftArkUIRefreshCallback = @convention(c) (
+  UnsafeMutableRawPointer?
+) -> Void
+
 /// HarmonyOS host runtime bridge for `SwiftArkUI`.
 /// Pure Swift standard library (zero Foundation / zero UIKit / zero SwiftUI)
 /// so it cross-compiles cleanly to `aarch64-swift-linux-musl` and links into
 /// a HarmonyOS Stage N-API shared library.
 public enum SwiftArkUIHarmonyHost {
+  private static let stateLock = CoreLock()
+  private static let refreshLock = CoreLock()
   private static var sessionFactory: (() -> ArkUISession)?
   private static var session: ArkUISession?
   private static var callbackContext: UnsafeMutableRawPointer?
   private static var onBatch: SwiftArkUIBatchCallback?
+  private static var refreshContext: UnsafeMutableRawPointer?
+  private static var onRefresh: SwiftArkUIRefreshCallback?
 
   /// Each mount receives a fresh session and its own application state.
   public static func registerSession(_ factory: @escaping () -> ArkUISession) {
-    sessionFactory = factory
+    stateLock.withLock {
+      sessionFactory = factory
+    }
   }
 
   fileprivate static func allocateCString(_ string: String) -> UnsafeMutablePointer<CChar> {
@@ -33,10 +46,15 @@ public enum SwiftArkUIHarmonyHost {
   }
 
   fileprivate static func deliver(_ batch: NativeCommitBatch) {
-    guard batch.mode != "noop", let session, let onBatch else { return }
-    let json = session.encodeBatchJSON(batch)
+    guard batch.mode != NativeCommitMode.noop.rawValue else { return }
+    let target = stateLock.withLock { () -> (ArkUISession, UnsafeMutableRawPointer?, SwiftArkUIBatchCallback)? in
+      guard let session, let onBatch else { return nil }
+      return (session, callbackContext, onBatch)
+    }
+    guard let (activeSession, ctx, callback) = target else { return }
+    let json = activeSession.encodeBatchJSON(batch)
     json.withCString { cStr in
-      onBatch(callbackContext, cStr)
+      callback(ctx, cStr)
     }
   }
 
@@ -45,7 +63,8 @@ public enum SwiftArkUIHarmonyHost {
     context: UnsafeMutableRawPointer?,
     callback: SwiftArkUIBatchCallback
   ) -> String? {
-    guard let factory = sessionFactory else {
+    let factory = stateLock.withLock { sessionFactory }
+    guard let factory else {
       return "SwiftArkUIHarmonyHost: no session factory registered before mount"
     }
     let hostSchema: BridgeSchema
@@ -62,20 +81,62 @@ public enum SwiftArkUIHarmonyHost {
       return "SwiftArkUIHarmonyHost: handshake failed (\(error))"
     }
 
-    session = newSession
-    callbackContext = context
-    onBatch = callback
+    stateLock.withLock {
+      session = newSession
+      callbackContext = context
+      onBatch = callback
+    }
+
+    let hasRefresh = refreshLock.withLock { onRefresh != nil }
+    if hasRefresh {
+      newSession.setRefreshHandler {
+        notifyRefreshRequested()
+      }
+    }
 
     let initialBatch = newSession.render(forceFull: true)
     deliver(initialBatch)
     return nil
   }
 
+  fileprivate static func setRefreshCallback(
+    context: UnsafeMutableRawPointer?,
+    callback: SwiftArkUIRefreshCallback?
+  ) {
+    let activeSession = stateLock.withLock { session }
+    activeSession?.setRefreshHandler(nil)
+    refreshLock.withLock {
+      refreshContext = context
+      onRefresh = callback
+    }
+    if callback != nil {
+      activeSession?.setRefreshHandler {
+        notifyRefreshRequested()
+      }
+    }
+  }
+
+  private static func notifyRefreshRequested() {
+    refreshLock.withLock {
+      if let onRefresh {
+        onRefresh(refreshContext)
+      }
+    }
+  }
+
+  fileprivate static func renderIfNeeded() -> Int32 {
+    let activeSession = stateLock.withLock { session }
+    guard let activeSession, !activeSession.terminated else { return 0 }
+    guard let batch = activeSession.renderIfNeeded(forceFull: false) else { return 0 }
+    deliver(batch)
+    return batch.mode == NativeCommitMode.noop.rawValue ? 0 : 1
+  }
+
   fileprivate static func dispatchEvent(json: String) -> Int32 {
-    guard let session, !session.terminated else { return -1 }
+    let activeSession = stateLock.withLock { session }
+    guard let activeSession, !activeSession.terminated else { return -1 }
     do {
-      let handled = try session.dispatchEventJSON(json)
-      let batch = session.render(forceFull: false)
+      let (handled, batch) = try activeSession.dispatchEventJSONAndRender(json)
       deliver(batch)
       return handled ? 1 : 0
     } catch {
@@ -84,18 +145,27 @@ public enum SwiftArkUIHarmonyHost {
   }
 
   fileprivate static func beginNewEpoch() -> Int32 {
-    guard let session, !session.terminated else { return 0 }
-    session.beginNewSessionEpoch()
-    let batch = session.render(forceFull: true)
+    let activeSession = stateLock.withLock { session }
+    guard let activeSession, !activeSession.terminated else { return 0 }
+    activeSession.beginNewSessionEpoch()
+    let batch = activeSession.render(forceFull: true)
     deliver(batch)
     return 1
   }
 
   fileprivate static func unmount() {
-    let previous = session
-    session = nil
-    callbackContext = nil
-    onBatch = nil
+    let previous = stateLock.withLock { () -> ArkUISession? in
+      let old = session
+      session = nil
+      callbackContext = nil
+      onBatch = nil
+      return old
+    }
+    previous?.setRefreshHandler(nil)
+    refreshLock.withLock {
+      refreshContext = nil
+      onRefresh = nil
+    }
     previous?.close()
   }
 }
@@ -129,6 +199,19 @@ public func swiftArkUIMount(
     return SwiftArkUIHarmonyHost.allocateCString(error)
   }
   return nil
+}
+
+@_cdecl("swift_arkui_set_refresh_callback")
+public func swiftArkUISetRefreshCallback(
+  _ context: UnsafeMutableRawPointer?,
+  _ onRefresh: SwiftArkUIRefreshCallback?
+) {
+  SwiftArkUIHarmonyHost.setRefreshCallback(context: context, callback: onRefresh)
+}
+
+@_cdecl("swift_arkui_render_if_needed")
+public func swiftArkUIRenderIfNeeded() -> Int32 {
+  SwiftArkUIHarmonyHost.renderIfNeeded()
 }
 
 @_cdecl("swift_arkui_dispatch_event")

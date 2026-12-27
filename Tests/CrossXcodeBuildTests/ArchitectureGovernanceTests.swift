@@ -140,6 +140,54 @@ final class ArchitectureGovernanceTests: XCTestCase {
     }
   }
 
+  func testCrossUICoreImportBoundary() throws {
+    let forbiddenImports: Set<String> = [
+      "Foundation",
+      "FoundationEssentials",
+      "SwiftUI",
+      "UIKit",
+      "AppKit",
+      "Cocoa",
+      "Combine",
+      "Observation",
+      "CoreGraphics",
+      "CoreFoundation",
+      "Dispatch",
+      "NativeAPI",
+      "CNativeAPI",
+      "CrossAppKit",
+      "CrossUIKit",
+      "CrossSwiftUI",
+      "CrossSwiftUIRuntime",
+      "CrossUIBridge",
+      "SwiftCompose",
+      "SwiftArkUI",
+      "JavaScriptKit",
+      "CGTK4",
+    ]
+    let importRegex = try NSRegularExpression(
+      pattern: #"^\s*(?:@\w+\s+)*import\s+([A-Za-z_][A-Za-z0-9_]*)"#,
+      options: [.anchorsMatchLines]
+    )
+    let coreDir = repositoryRoot.appendingPathComponent("Sources/CrossUICore")
+    let swiftFiles = DirectoryWalker.collectFiles(under: coreDir, withExtension: "swift")
+    XCTAssertFalse(swiftFiles.isEmpty, "Sources/CrossUICore must contain Swift sources")
+
+    var violations: [String] = []
+    for url in swiftFiles {
+      let text = try String(contentsOf: url, encoding: .utf8)
+      let range = NSRange(text.startIndex..., in: text)
+      for match in importRegex.matches(in: text, range: range) {
+        guard let modRange = Range(match.range(at: 1), in: text) else { continue }
+        let mod = String(text[modRange])
+        if forbiddenImports.contains(mod) {
+          violations.append("\(url.lastPathComponent) imports forbidden module '\(mod)'")
+        }
+      }
+    }
+    XCTAssertEqual(violations, [], "CrossUICore must remain free of Apple SDK and UI framework dependencies")
+  }
+
   func testSwiftUIRuntimeImportBoundary() throws {
     let forbiddenImports: Set<String> = [
       "NativeAPI",

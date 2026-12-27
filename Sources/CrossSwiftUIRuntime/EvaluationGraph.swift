@@ -1,3 +1,4 @@
+import CrossUICore
 import Observation
 
 /// Tracks state reads while evaluating bodies. A local state write invalidates
@@ -401,7 +402,9 @@ final class EvaluationGraph {
     let previous = Self.active
     Self.active = self
     defer { Self.active = previous }
-    return body()
+    return ReadTracking.withTracker(self) {
+      body()
+    }
   }
   private static func sameEquatableView(_ lhs: (any Equatable)?, _ rhs: any Equatable) -> Bool {
     guard let lhs else { return false }
@@ -640,37 +643,39 @@ final class EvaluationGraph {
       current = previousCurrent
       Self.active = previousActive
     }
-    scopeRoot.wasObserving = scopeRoot.observations != nil
-    scopeRoot.observations = nil
-    swap(&scopeRoot.reads, &scopeRoot.previousReads)
-    scopeRoot.reads.removeAll(keepingCapacity: true)
-    scopeRoot.state.removeAll(keepingCapacity: true)
-    scopeRoot.lifecycle.removeAll(keepingCapacity: true)
-    scopeRoot.forceChildren = needsFullRebuild
-    scopeRoot.inputChanged = needsFullRebuild
-    scopeRoot.cursor = 0
-    let result = body()
-    for key in scopeRoot.previousReads where !scopeRoot.reads.contains(key) {
-      removeReader(scopeRoot.id, of: key)
+    return ReadTracking.withTracker(self) {
+      scopeRoot.wasObserving = scopeRoot.observations != nil
+      scopeRoot.observations = nil
+      swap(&scopeRoot.reads, &scopeRoot.previousReads)
+      scopeRoot.reads.removeAll(keepingCapacity: true)
+      scopeRoot.state.removeAll(keepingCapacity: true)
+      scopeRoot.lifecycle.removeAll(keepingCapacity: true)
+      scopeRoot.forceChildren = needsFullRebuild
+      scopeRoot.inputChanged = needsFullRebuild
+      scopeRoot.cursor = 0
+      let result = body()
+      for key in scopeRoot.previousReads where !scopeRoot.reads.contains(key) {
+        removeReader(scopeRoot.id, of: key)
+      }
+      scopeRoot.finishChildren()
+      let readPosition = GeometrySnapshot.active?.dependsOnPosition ?? false
+      owner.geometryDependsOnPosition =
+        needsFullRebuild ? readPosition : (owner.geometryDependsOnPosition || readPosition)
+      if owner.geometryDependsOnPosition {
+        GeometrySnapshot.active?.dependsOnPosition = true
+      }
+      owner.geometryInputRevision = owner.inputRevision
+      owner.geometryRect = rect
+      owner.geometryNamedOrigins = owner.geometryDependsOnPosition ? namedOrigins : nil
+      owner.geometrySafeAreaInsets = currentSafeArea
+      scopeRoot.result = result
+      scopeRoot.lastScrollViewport = scopeRoot.readsScrollViewport ? currentViewport : nil
+      scopeRoot.subtreeHasStateOrLifecycle =
+        !scopeRoot.state.isEmpty || !scopeRoot.lifecycle.isEmpty
+        || scopeRoot.children.contains(where: \.subtreeHasStateOrLifecycle)
+      scopeRoot.dirty = false
+      scopeRoot.descendantDirty = false
+      return result
     }
-    scopeRoot.finishChildren()
-    let readPosition = GeometrySnapshot.active?.dependsOnPosition ?? false
-    owner.geometryDependsOnPosition =
-      needsFullRebuild ? readPosition : (owner.geometryDependsOnPosition || readPosition)
-    if owner.geometryDependsOnPosition {
-      GeometrySnapshot.active?.dependsOnPosition = true
-    }
-    owner.geometryInputRevision = owner.inputRevision
-    owner.geometryRect = rect
-    owner.geometryNamedOrigins = owner.geometryDependsOnPosition ? namedOrigins : nil
-    owner.geometrySafeAreaInsets = currentSafeArea
-    scopeRoot.result = result
-    scopeRoot.lastScrollViewport = scopeRoot.readsScrollViewport ? currentViewport : nil
-    scopeRoot.subtreeHasStateOrLifecycle =
-      !scopeRoot.state.isEmpty || !scopeRoot.lifecycle.isEmpty
-      || scopeRoot.children.contains(where: \.subtreeHasStateOrLifecycle)
-    scopeRoot.dirty = false
-    scopeRoot.descendantDirty = false
-    return result
   }
 }

@@ -49,13 +49,19 @@ public enum SwiftComposeBuilder {
     var targetDecls: [String] = [
       """
           .target(
-            name: "CrossUIBridge"
+            name: "CrossUICore"
+          ),
+      """,
+      """
+          .target(
+            name: "CrossUIBridge",
+            dependencies: ["CrossUICore"]
           ),
       """,
       """
           .target(
             name: "SwiftCompose",
-            dependencies: ["CrossUIBridge"]
+            dependencies: ["CrossUICore", "CrossUIBridge"]
           ),
       """,
       """
@@ -67,14 +73,14 @@ public enum SwiftComposeBuilder {
       """
           .target(
             name: "SwiftComposeAndroid",
-            dependencies: ["SwiftCompose", "CSwiftComposeAndroid"]
+            dependencies: ["CrossUICore", "SwiftCompose", "CSwiftComposeAndroid"]
           ),
       """,
     ]
 
     var priorLocalNames: [String] = []
     for localName in localTargetNames {
-      let deps = (["CrossUIBridge", "SwiftCompose"] + priorLocalNames)
+      let deps = (["CrossUICore", "CrossUIBridge", "SwiftCompose"] + priorLocalNames)
         .map { CodegenEscaping.swiftStringLiteral($0) }
         .joined(separator: ", ")
       targetDecls.append(
@@ -90,7 +96,7 @@ public enum SwiftComposeBuilder {
 
     var priorInternalNames: [String] = []
     for internalName in internalTargetNames {
-      let deps = (["CrossUIBridge", "SwiftCompose", "SwiftComposeAndroid"] + localTargetNames + priorInternalNames)
+      let deps = (["CrossUICore", "CrossUIBridge", "SwiftCompose", "SwiftComposeAndroid"] + localTargetNames + priorInternalNames)
         .map { CodegenEscaping.swiftStringLiteral($0) }
         .joined(separator: ", ")
       targetDecls.append(
@@ -105,7 +111,7 @@ public enum SwiftComposeBuilder {
     }
 
     let mainDeps = (
-      ["CrossUIBridge", "SwiftCompose", "SwiftComposeAndroid"]
+      ["CrossUICore", "CrossUIBridge", "SwiftCompose", "SwiftComposeAndroid"]
       + localTargetNames
       + internalTargetNames
     )
@@ -121,11 +127,29 @@ public enum SwiftComposeBuilder {
       ? ""
       : ",\n      swiftSettings: [\(swiftSettings.joined(separator: ", "))]"
 
+    // Swift's `_Concurrency` static archive on Android (`--static-swift-stdlib`)
+    // calls into C libdispatch (`_dispatch_main_q`, etc.) without emitting
+    // `-ldispatch` or `-lBlocksRuntime` in `.swift1_autolink_entries`. Pure-Swift
+    // Compose apps that use `@TaskLocal` / Swift Concurrency without importing
+    // `Foundation` or `Dispatch` otherwise link with unresolved dispatch symbols
+    // and crash on `dlopen`. Both resolve to static archives in the Android Swift
+    // SDK (`libdispatch.a`, `libBlocksRuntime.a`), so apps without Concurrency pull
+    // zero extra objects and keep static linking intact. `-Xlinker --no-undefined`
+    // turns any missing runtime symbol into a link error rather than a device crash.
+    let linkerSettingsBlock = """
+    ,
+          linkerSettings: [
+            .linkedLibrary("dispatch"),
+            .linkedLibrary("BlocksRuntime"),
+            .unsafeFlags(["-Xlinker", "--no-undefined"]),
+          ]
+    """
+
     targetDecls.append(
       """
           .target(
             name: \(CodegenEscaping.swiftStringLiteral(mainTarget.name)),
-            dependencies: [\(mainDeps)]\(swiftSettingsBlock)
+            dependencies: [\(mainDeps)]\(swiftSettingsBlock)\(linkerSettingsBlock)
           ),
       """
     )
@@ -190,7 +214,16 @@ public enum SwiftComposeBuilder {
       return staged
     }
 
-    // 1. Core + SwiftCompose + SwiftComposeAndroid from CrossSwift repo
+    // 1. CrossUICore + CrossUIBridge + SwiftCompose + SwiftComposeAndroid from CrossSwift repo
+    let uiCoreSrcDir = crossSwiftRoot.appendingPathComponent("Sources/CrossUICore")
+    let uiCoreFiles = DirectoryWalker.collectFiles(under: uiCoreSrcDir, withExtension: "swift")
+    guard !uiCoreFiles.isEmpty else {
+      throw BuildBackendError.toolMissing(
+        "Missing CrossUICore sources at '\(uiCoreSrcDir.path)'."
+      )
+    }
+    _ = try stageFiles(uiCoreFiles, relativeTo: uiCoreSrcDir, into: "CrossUICore")
+
     let coreSrcDir = crossSwiftRoot.appendingPathComponent("Sources/CrossUIBridge")
     let coreFiles = DirectoryWalker.collectFiles(under: coreSrcDir, withExtension: "swift")
     guard !coreFiles.isEmpty else {
@@ -740,6 +773,8 @@ public enum SwiftComposeBuilder {
     import android.graphics.Color as AndroidColor
     import android.os.Build
     import android.os.Bundle
+    import android.os.Handler
+    import android.os.Looper
     import android.util.Log
     import android.view.WindowManager
     import androidx.activity.ComponentActivity
@@ -755,11 +790,14 @@ public enum SwiftComposeBuilder {
     import dev.crossswiftui.compose.ComposeRoot
     import dev.crossswiftui.compose.ComposeWireStore
     import dev.crossswiftui.compose.ComposeBridge
+    import java.util.concurrent.atomic.AtomicBoolean
 
     class MainActivity : ComponentActivity() {
         private var nativeHandle: Long = 0L
         private val store = ComposeWireStore()
         private var activeDarkTheme by mutableStateOf(false)
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val refreshQueued = AtomicBoolean(false)
 
         override fun onCreate(savedInstanceState: Bundle?) {
             enableEdgeToEdge(
@@ -794,6 +832,19 @@ public enum SwiftComposeBuilder {
                 Log.e(TAG, "Schema handshake failed: hostOk=$hostOk swiftError=$swiftError")
             } else {
                 Log.i(TAG, "Schema handshake passed: ${ComposeSchema.TOOLKIT_ID} v${ComposeSchema.SCHEMA_VERSION}")
+                ComposeBridge.nativeSetRefreshCallback(nativeHandle, Runnable {
+                    if (refreshQueued.compareAndSet(false, true)) {
+                        mainHandler.post {
+                            refreshQueued.set(false)
+                            if (nativeHandle != 0L && !store.terminated) {
+                                val batchJson = ComposeBridge.nativeRenderIfNeeded(nativeHandle)
+                                if (batchJson != null) {
+                                    store.applyBatchJson(batchJson)
+                                }
+                            }
+                        }
+                    }
+                })
                 val initialBatch = ComposeBridge.nativeRender(nativeHandle, true)
                 store.applyBatchJson(initialBatch)
             }
@@ -846,6 +897,7 @@ public enum SwiftComposeBuilder {
         override fun onDestroy() {
             store.dispose()
             if (nativeHandle != 0L) {
+                ComposeBridge.nativeSetRefreshCallback(nativeHandle, null)
                 ComposeBridge.nativeDestroy(nativeHandle)
                 nativeHandle = 0L
             }

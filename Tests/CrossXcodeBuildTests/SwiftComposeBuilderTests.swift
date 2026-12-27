@@ -73,18 +73,59 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
     XCTAssertFalse(fm.fileExists(atPath: buildRoot.appendingPathComponent("Sources/Example/ExampleApp.swift").path))
     XCTAssertTrue(fm.fileExists(atPath: buildRoot.appendingPathComponent("Sources/Example/UnifiedGallery.swift").path))
 
-    // Manifest wires CrossUIBridge + SwiftCompose + CSwiftComposeAndroid + SwiftComposeAndroid + SampleLibrary
+    // Manifest wires CrossUICore + CrossUIBridge + SwiftCompose + CSwiftComposeAndroid + SwiftComposeAndroid + SampleLibrary
+    XCTAssertTrue(fm.fileExists(atPath: buildRoot.appendingPathComponent("Sources/CrossUICore/View.swift").path))
     XCTAssertTrue(staged.manifestText.contains(".library(\n      name: \"SampleLibraryExample\",\n      type: .dynamic"))
+    XCTAssertTrue(staged.manifestText.contains("name: \"CrossUICore\""))
     XCTAssertTrue(staged.manifestText.contains("name: \"CrossUIBridge\""))
     XCTAssertTrue(staged.manifestText.contains("name: \"SwiftCompose\""))
     XCTAssertTrue(staged.manifestText.contains("name: \"CSwiftComposeAndroid\""))
     XCTAssertTrue(staged.manifestText.contains("name: \"SwiftComposeAndroid\""))
     XCTAssertTrue(staged.manifestText.contains("name: \"SampleLibrary\""))
 
+    // Main target links static libdispatch + libBlocksRuntime (for Swift Concurrency / @TaskLocal)
+    // in dependency order and rejects unresolved runtime symbols at link time.
+    let dispatchRange = try XCTUnwrap(staged.manifestText.range(of: ".linkedLibrary(\"dispatch\")"))
+    let blocksRange = try XCTUnwrap(staged.manifestText.range(of: ".linkedLibrary(\"BlocksRuntime\")"))
+    XCTAssertLessThan(dispatchRange.lowerBound, blocksRange.lowerBound)
+    XCTAssertTrue(staged.manifestText.contains(".unsafeFlags([\"-Xlinker\", \"--no-undefined\"])"))
+
     let entry = try String(contentsOf: staged.generatedEntryURL, encoding: .utf8)
     XCTAssertTrue(entry.contains("Java_dev_example_demo_mobile_example_MainActivity_nativeCreate"))
     XCTAssertTrue(entry.contains("SwiftComposeAndroidHost.retain(session: makeComposeSession())"))
     XCTAssertFalse(entry.contains("SampleLibrary"))
+  }
+
+  func testAndroidComposeManifestLinksDispatchAndBlocksRuntimeInBothDebugAndRelease() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-compose-link-\(UUID().uuidString)")
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let project = makeProject(
+      root: tmp,
+      name: "Example",
+      productName: "DazzUIMobileExample",
+      bundleID: "dev.example.dazzui",
+      importedModules: ["SwiftCompose"]
+    )
+
+    for configuration in [BuildConfiguration.debug, BuildConfiguration.release] {
+      let manifest = SwiftComposeBuilder.generatePackageManifest(
+        project: project,
+        localTargetNames: ["DazzUIMobile"],
+        internalTargetNames: [],
+        configuration: configuration
+      )
+      XCTAssertTrue(manifest.contains("type: .dynamic"), "Expected dynamic JNI library for \(configuration)")
+      let dispatchIdx = try XCTUnwrap(manifest.range(of: ".linkedLibrary(\"dispatch\")")?.lowerBound)
+      let blocksIdx = try XCTUnwrap(manifest.range(of: ".linkedLibrary(\"BlocksRuntime\")")?.lowerBound)
+      XCTAssertLessThan(dispatchIdx, blocksIdx, "libdispatch must precede libBlocksRuntime")
+      XCTAssertTrue(manifest.contains(".unsafeFlags([\"-Xlinker\", \"--no-undefined\"])"))
+      // Never link Foundation/SwiftUI/shared libdispatch dynamically by accident.
+      XCTAssertFalse(manifest.contains("libdispatch.so"))
+      XCTAssertFalse(manifest.contains("name: \"Foundation\""))
+    }
   }
 
   func testAndroidComposeGradleStagingGeneratesMaterial3ProjectAndCopiesKotlinBridge() throws {
@@ -165,6 +206,8 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
     XCTAssertTrue(manifest.contains(#"android:launchMode="singleTop""#))
     XCTAssertTrue(mainActivity.contains("store.active = false"))
     XCTAssertTrue(mainActivity.contains("store.dispose()"))
+    XCTAssertTrue(mainActivity.contains("ComposeBridge.nativeSetRefreshCallback("))
+    XCTAssertTrue(mainActivity.contains("ComposeBridge.nativeRenderIfNeeded("))
     XCTAssertTrue(mainActivity.contains("ComposeRoot("))
     XCTAssertTrue(mainActivity.contains("System.loadLibrary(\"SampleLibraryExample\")"))
     XCTAssertTrue(mainActivity.contains("onThemeModeChange ="))

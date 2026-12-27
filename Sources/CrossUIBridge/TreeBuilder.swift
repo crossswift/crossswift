@@ -1,5 +1,7 @@
-// Ordered modifier chains and deterministic FNV-1a tree builder for the
-// native frameworks (`SwiftCompose` and `SwiftArkUI`).
+import CrossUICore
+
+// Ordered modifier chains, deterministic FNV-1a tree builder, and logical
+// component-path tracking for the native frameworks (`SwiftCompose` and `SwiftArkUI`).
 
 public struct NativeModifierEntry {
   public let modifierId: UInt16
@@ -68,11 +70,18 @@ internal struct RegisteredHandler {
 }
 
 /// Builds a deterministic `NativeNode` tree with FNV-1a structural + key + slot
-/// identity and registers event closures into stable handler tokens.
+/// identity, tracks logical component state scopes independently of wire `nodeId`s,
+/// and registers event closures into stable handler tokens.
 public final class NativeTreeBuilder {
   private struct Scope {
     var hash: UInt64
     var nextChildIndex: Int = 0
+  }
+
+  private struct ComponentScope {
+    let path: ComponentPath
+    var nextChildIndex: Int = 0
+    var seenKeys: [String: Int] = [:]
   }
 
   // FNV-1a 64-bit constants. Output nodeIds are masked to 53 bits so they
@@ -82,33 +91,79 @@ public final class NativeTreeBuilder {
   private static let safeIntegerMask: UInt64 = 0x001F_FFFF_FFFF_FFFF
 
   private var scopes: [Scope] = [Scope(hash: fnvOffsetBasis)]
+  private var componentScopes: [ComponentScope]
+  private var mountScopes: [StateMountScope] = []
   private var usedNodeIds = Set<UInt64>()
   private let previousHandlers: [HandlerSlotKey: UInt64]
   private var nextHandlerToken: UInt64
+  private let stateStore: NativeStateStore?
   internal private(set) var handlersBySlot: [HandlerSlotKey: UInt64] = [:]
   internal private(set) var handlersByToken: [UInt64: RegisteredHandler] = [:]
+  internal private(set) var diagnostics: [BridgeDiagnostic] = []
   private var propHandlerCounts: [UInt64: [UInt16: UInt16]] = [:]
   private var modifierHandlerCounts: [UInt64: [UInt16: UInt16]] = [:]
 
   public init() {
     self.previousHandlers = [:]
     self.nextHandlerToken = 1
+    self.stateStore = nil
+    self.componentScopes = [ComponentScope(path: ComponentPath())]
   }
 
   internal init(
     previousHandlers: [HandlerSlotKey: UInt64],
-    nextHandlerToken: UInt64
+    nextHandlerToken: UInt64,
+    stateStore: NativeStateStore?
   ) {
     self.previousHandlers = previousHandlers
     self.nextHandlerToken = nextHandlerToken
+    self.stateStore = stateStore
+    self.componentScopes = [ComponentScope(path: stateStore?.rootPath ?? ComponentPath())]
   }
 
   internal var allocatedNextHandlerToken: UInt64 { nextHandlerToken }
 
+  /// Enters a logical component scope, installs any `@State` properties on `view`
+  /// against the owning session's `NativeStateStore`, and evaluates `body`.
+  package func withComponent<V, R>(_ view: V, _ body: () -> R) -> R {
+    let parentIdx = componentScopes.count - 1
+    let siblingIndex = componentScopes[parentIdx].nextChildIndex
+    componentScopes[parentIdx].nextChildIndex += 1
+    let path = componentScopes[parentIdx].path.child(.index(siblingIndex))
+    componentScopes.append(ComponentScope(path: path))
+    defer { componentScopes.removeLast() }
+
+    let mountedScope = stateStore?.mount(view, at: path)
+    if let mountedScope {
+      mountScopes.append(mountedScope)
+    }
+    defer {
+      if mountedScope != nil {
+        mountScopes.removeLast()
+      }
+    }
+    return StateMountContext.withScopes(mountScopes) {
+      body()
+    }
+  }
+
+  /// Marks all mounted state slots under the current logical component scope as live.
+  /// Used when a cached subtree is reused without re-evaluating its body.
+  package func retainCurrentComponentSubtree() {
+    guard let stateStore, let currentPath = componentScopes.last?.path else { return }
+    stateStore.retainSubtree(under: currentPath)
+  }
+
+  package func recordDiagnostic(_ diagnostic: BridgeDiagnostic) {
+    diagnostics.append(diagnostic)
+  }
+
   /// Reserves one structural sibling index without emitting a node (used by
-  /// `if` optional branches when nil so following siblings keep stable nodeIds).
+  /// `if` optional branches when nil so following siblings keep stable nodeIds
+  /// and component state paths).
   public func consumeEmptySlot() {
     scopes[scopes.count - 1].nextChildIndex += 1
+    componentScopes[componentScopes.count - 1].nextChildIndex += 1
   }
 
   /// Pushes a branch-isolated scope (used by `if / else` conditional branches).
@@ -122,31 +177,67 @@ public final class NativeTreeBuilder {
     h = Self.mix(h, byte: 0x3A) // ':'
     h = Self.mix(h, int: branch)
     scopes.append(Scope(hash: h))
-    defer { scopes.removeLast() }
+
+    let compParentIdx = componentScopes.count - 1
+    let compSiblingIndex = componentScopes[compParentIdx].nextChildIndex
+    componentScopes[compParentIdx].nextChildIndex += 1
+    let compPath = componentScopes[compParentIdx].path.child(
+      .branch(siblingIndex: compSiblingIndex, branch: branch)
+    )
+    componentScopes.append(ComponentScope(path: compPath))
+
+    defer {
+      componentScopes.removeLast()
+      scopes.removeLast()
+    }
     return body()
   }
 
   /// Pushes an explicit key scope independent of parent sibling order (for lists
-  /// and keyed subtrees).
+  /// and keyed subtrees). Diagnoses duplicate keys under the same parent scope
+  /// and disambiguates them so siblings never overwrite each other's state.
   public func withKey<T>(_ key: String, _ body: () -> T) -> T {
     let parentHash = scopes[scopes.count - 1].hash
     var h = parentHash
     h = Self.mix(h, byte: 0x4B) // 'K'
     h = Self.mix(h, string: key)
     scopes.append(Scope(hash: h))
-    defer { scopes.removeLast() }
+
+    let compParentIdx = componentScopes.count - 1
+    let seen = componentScopes[compParentIdx].seenKeys[key, default: 0] + 1
+    componentScopes[compParentIdx].seenKeys[key] = seen
+    let compPath: ComponentPath
+    if seen == 1 {
+      compPath = componentScopes[compParentIdx].path.child(.key(key))
+    } else {
+      diagnostics.append(.duplicateKey(key: key, occurrence: seen))
+      compPath = componentScopes[compParentIdx].path.child(.duplicateKey(key, occurrence: seen))
+    }
+    componentScopes.append(ComponentScope(path: compPath))
+
+    defer {
+      componentScopes.removeLast()
+      scopes.removeLast()
+    }
     return body()
   }
 
   /// Pushes an isolated named-slot scope (`slotId`) so children in different
-  /// named slots of the same parent never share or collide on `nodeId`.
+  /// named slots of the same parent never share or collide on `nodeId` or state path.
   public func withSlot(_ slotId: UInt16, _ body: () -> [NativeNode]) -> NativeSlot {
     let parentHash = scopes[scopes.count - 1].hash
     var h = parentHash
     h = Self.mix(h, byte: 0x53) // 'S'
     h = Self.mix(h, uint16: slotId)
     scopes.append(Scope(hash: h))
+
+    let compParentIdx = componentScopes.count - 1
+    let compPath = componentScopes[compParentIdx].path.child(.slot(slotId))
+    componentScopes.append(ComponentScope(path: compPath))
+
     let children = body()
+
+    componentScopes.removeLast()
     scopes.removeLast()
     return NativeSlot(slotId: slotId, children: children)
   }
@@ -244,16 +335,44 @@ public final class NativeTreeBuilder {
   ) -> NativeNode {
     let (nodeHash, nodeId) = deriveNodeId(kindId: kindId, explicitKey: explicitKey)
 
+    let compParentIdx = componentScopes.count - 1
+    let nodeCompPath: ComponentPath
+    if let key = explicitKey {
+      let seen = componentScopes[compParentIdx].seenKeys[key, default: 0] + 1
+      componentScopes[compParentIdx].seenKeys[key] = seen
+      if seen == 1 {
+        nodeCompPath = componentScopes[compParentIdx].path.child(
+          .keyedNode(kindId: kindId, key: key)
+        )
+      } else {
+        diagnostics.append(.duplicateKey(key: key, occurrence: seen))
+        nodeCompPath = componentScopes[compParentIdx].path.child(
+          .duplicateKeyedNode(kindId: kindId, key: key, occurrence: seen)
+        )
+      }
+    } else {
+      let compSiblingIndex = componentScopes[compParentIdx].nextChildIndex
+      componentScopes[compParentIdx].nextChildIndex += 1
+      nodeCompPath = componentScopes[compParentIdx].path.child(
+        .node(kindId: kindId, siblingIndex: compSiblingIndex)
+      )
+    }
+
     scopes.append(Scope(hash: nodeHash))
+    componentScopes.append(ComponentScope(path: nodeCompPath))
+
     let props = buildProps(nodeId, self)
     let materializedModifiers = materializeModifiers(nodeId: nodeId, chain: modifiers)
     let slots = buildSlots()
 
     let childrenHash = Self.mix(nodeHash, byte: 0x43) // 'C'
     scopes.append(Scope(hash: childrenHash))
+    componentScopes.append(ComponentScope(path: nodeCompPath.child(.children)))
     let children = buildChildren()
+    componentScopes.removeLast()
     scopes.removeLast()
 
+    componentScopes.removeLast()
     scopes.removeLast()
     return NativeNode(
       nodeId: nodeId,
@@ -298,8 +417,19 @@ public final class NativeTreeBuilder {
       token = nextHandlerToken
       nextHandlerToken &+= 1
     }
+    let boundClosure: (NativeHostEvent) -> Void
+    if mountScopes.isEmpty {
+      boundClosure = closure
+    } else {
+      let capturedScopes = mountScopes
+      boundClosure = { event in
+        StateMountContext.withScopes(capturedScopes) {
+          closure(event)
+        }
+      }
+    }
     handlersBySlot[key] = token
-    handlersByToken[token] = RegisteredHandler(token: token, nodeId: nodeId, closure: closure)
+    handlersByToken[token] = RegisteredHandler(token: token, nodeId: nodeId, closure: boundClosure)
     return token
   }
 

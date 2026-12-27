@@ -1,8 +1,11 @@
+import CrossUICore
+
 // Core session lifecycle: schema handshake abort, tri-state
 // noop/delta/full diffing with 70% fallback threshold, 8-pass re-entrancy
-// cap, anti-stale event guard, and controlled write-back + IME composition tracking.
+// cap, anti-stale event guard, controlled write-back + IME composition tracking,
+// root-owned component state store, diagnostics, and thread-safe async refresh coalescing.
 
-public final class BridgeSession {
+public final class BridgeSession: @unchecked Sendable {
   public static let maxReentrantPasses: Int = 8
   public static let fullFallbackMinNodeCount: Int = 8
   public static let fullFallbackChangeRatio: Double = 0.70
@@ -24,100 +27,244 @@ public final class BridgeSession {
   }
 
   public let schema: BridgeSchema
-  public private(set) var sessionEpoch: UInt64 = 1
-  public private(set) var terminated: Bool = false
-  public private(set) var handshakeCompleted: Bool = false
-  public private(set) var terminationError: BridgeError? = nil
-  public private(set) var lastRenderPassCount: Int = 0
-  public private(set) var didHitReentrantPassLimit: Bool = false
-  public private(set) var currentRoot: NativeNode? = nil
 
-  private var rootBuilder: ((NativeTreeBuilder) -> NativeNode)?
+  // Serializes root render, event dispatch, epoch reset, and teardown on the session.
+  private let executionLock = CoreRecursiveLock()
+  // Leaf lock protecting dirty/refresh coalescing flags and lifecycle state.
+  // Never held across user or host callbacks, and never acquires `executionLock`.
+  private let scheduleLock = CoreLock()
+
+  private var _sessionEpoch: UInt64 = 1
+  private var _terminated: Bool = false
+  private var _handshakeCompleted: Bool = false
+  private var _terminationError: BridgeError? = nil
+  private var _lastRenderPassCount: Int = 0
+  private var _didHitReentrantPassLimit: Bool = false
+  private var _currentRoot: NativeNode? = nil
+  private var _lastRenderDiagnostics: [BridgeDiagnostic] = []
+
+  public var sessionEpoch: UInt64 {
+    executionLock.withLock { _sessionEpoch }
+  }
+  public var terminated: Bool {
+    scheduleLock.withLock { _terminated }
+  }
+  public var handshakeCompleted: Bool {
+    executionLock.withLock { _handshakeCompleted }
+  }
+  public var terminationError: BridgeError? {
+    scheduleLock.withLock { _terminationError }
+  }
+  public var lastRenderPassCount: Int {
+    executionLock.withLock { _lastRenderPassCount }
+  }
+  public var didHitReentrantPassLimit: Bool {
+    executionLock.withLock { _didHitReentrantPassLimit }
+  }
+  public var currentRoot: NativeNode? {
+    executionLock.withLock { _currentRoot }
+  }
+  public var lastRenderDiagnostics: [BridgeDiagnostic] {
+    executionLock.withLock { _lastRenderDiagnostics }
+  }
+  public var hasPendingRefresh: Bool {
+    scheduleLock.withLock { !_terminated && _hasPendingExternalMutation }
+  }
+
+  package let stateStore = NativeStateStore()
+  private var rootElementsBuilder: ((NativeTreeBuilder) -> [NativeNode])?
+  private var isEvaluating: Bool = false
+  private var evaluatingThread: CoreThreadToken? = nil
+  private var isDispatchingEvent: Bool = false
   private var needsReevaluation: Bool = false
+  private var _hasPendingExternalMutation: Bool = false
+  private var refreshScheduled: Bool = false
+  private var refreshHandler: (@Sendable () -> Void)? = nil
   private var nextHandlerToken: UInt64 = 1
   private var activeHandlersBySlot: [HandlerSlotKey: UInt64] = [:]
   private var activeHandlersByToken: [UInt64: RegisteredHandler] = [:]
   private var controlledStates: [ControlledKey: ControlledPropState] = [:]
   private var onTerminateHooks: [(BridgeError) -> Void] = []
+  private var onDiagnosticHooks: [@Sendable (BridgeDiagnostic) -> Void] = []
 
   public init(
     schema: BridgeSchema,
     rootBuilder: @escaping (NativeTreeBuilder) -> NativeNode
   ) {
     self.schema = schema
-    self.rootBuilder = rootBuilder
+    self.rootElementsBuilder = { builder in [rootBuilder(builder)] }
+    self.stateStore.setMutationHandler { [weak self] in
+      self?.markDirty()
+    }
+  }
+
+  /// Creates a session whose root closure emits zero or more nodes.
+  /// Emitting more than one root node is diagnosed and aborts the session
+  /// instead of silently dropping sibling root nodes.
+  public init(
+    schema: BridgeSchema,
+    rootElementsBuilder: @escaping (NativeTreeBuilder) -> [NativeNode]
+  ) {
+    self.schema = schema
+    self.rootElementsBuilder = rootElementsBuilder
+    self.stateStore.setMutationHandler { [weak self] in
+      self?.markDirty()
+    }
   }
 
   /// Registers a callback invoked immediately if the session terminates (e.g. on
-  /// schema mismatch) so controllers can cancel pending async commands.
+  /// schema mismatch or multiple root nodes) so controllers can cancel pending async commands.
   public func onTerminate(_ hook: @escaping (BridgeError) -> Void) {
-    if let err = terminationError {
-      hook(err)
-    } else {
-      onTerminateHooks.append(hook)
+    let existingError: BridgeError? = executionLock.withLock {
+      let err = scheduleLock.withLock { _terminationError }
+      if err == nil {
+        onTerminateHooks.append(hook)
+      }
+      return err
     }
+    if let existingError {
+      hook(existingError)
+    }
+  }
+
+  /// Registers a diagnostic observer for non-fatal (e.g. duplicate key) and fatal
+  /// (e.g. multiple root nodes) tree construction diagnostics.
+  public func onDiagnostic(_ hook: @escaping @Sendable (BridgeDiagnostic) -> Void) {
+    scheduleLock.withLock {
+      onDiagnosticHooks.append(hook)
+    }
+  }
+
+  /// Installs or clears the host async refresh callback.
+  ///
+  /// External mutations (for example from a background thread or async task outside
+  /// `render()` and `dispatchEventAndRender`) coalesce into a single invocation of
+  /// `handler` until the host consumes the pending update via `render()` or
+  /// `renderIfNeeded()`.
+  public func setRefreshHandler(_ handler: (@Sendable () -> Void)?) {
+    let fireImmediately: (@Sendable () -> Void)? = scheduleLock.withLock {
+      refreshHandler = handler
+      guard let handler, !_terminated, _hasPendingExternalMutation,
+            !isEvaluating, !isDispatchingEvent, !refreshScheduled
+      else {
+        return nil
+      }
+      refreshScheduled = true
+      return handler
+    }
+    fireImmediately?()
+  }
+
+  /// Convenience alias for `setRefreshHandler(_:)`.
+  public func onRefreshRequested(_ handler: @escaping @Sendable () -> Void) {
+    setRefreshHandler(handler)
   }
 
   /// Validates the host's `(toolkitId, schemaVersion, schemaHash)` handshake.
   /// On any mismatch, aborts the session (`terminated = true`), clears live
-  /// handlers, notifies termination hooks, and throws `.schemaMismatch`.
+  /// handlers and state, notifies termination hooks, and throws `.schemaMismatch`.
   public func validateHandshake(hostSchema: BridgeSchema) throws {
-    if terminated {
-      throw terminationError ?? BridgeError.sessionTerminated
+    let hooksToRun: (BridgeError, [(BridgeError) -> Void])? = try executionLock.withLock {
+      if let err = scheduleLock.withLock({ _terminated ? (_terminationError ?? .sessionTerminated) : nil }) {
+        throw err
+      }
+      let matches = hostSchema.toolkitId == schema.toolkitId
+        && hostSchema.schemaVersion == schema.schemaVersion
+        && hostSchema.schemaHash == schema.schemaHash
+      guard matches else {
+        let error = BridgeError.schemaMismatch(expected: schema, actual: hostSchema)
+        let hooks = abortSessionLocked(with: error)
+        return (error, hooks)
+      }
+      _handshakeCompleted = true
+      return nil
     }
-    let matches = hostSchema.toolkitId == schema.toolkitId
-      && hostSchema.schemaVersion == schema.schemaVersion
-      && hostSchema.schemaHash == schema.schemaHash
-    guard matches else {
-      let error = BridgeError.schemaMismatch(expected: schema, actual: hostSchema)
-      abortSession(with: error)
+    if let (error, hooks) = hooksToRun {
+      for hook in hooks {
+        hook(error)
+      }
       throw error
     }
-    handshakeCompleted = true
   }
 
-  /// Ends this mount permanently. Release model captures even if a client
-  /// retains the session after its host has gone away.
+  /// Ends this mount permanently. Releases model captures, clears mounted state,
+  /// cancels pending refresh callbacks, and notifies termination hooks once.
   public func close() {
-    guard !terminated else { return }
-    abortSession(with: .sessionTerminated)
+    let hooksToRun: [(BridgeError) -> Void] = executionLock.withLock {
+      let alreadyTerminated = scheduleLock.withLock { _terminated }
+      guard !alreadyTerminated else { return [] }
+      return abortSessionLocked(with: .sessionTerminated)
+    }
+    for hook in hooksToRun {
+      hook(.sessionTerminated)
+    }
   }
 
-  /// Signals that reactive state changed during evaluation so `render()` runs
-  /// another pass, up to `maxReentrantPasses` (8).
+  /// Signals that reactive state changed.
+  ///
+  /// - During evaluation on the evaluating thread: schedules another re-entrant
+  ///   pass within the active `render()` call (up to `maxReentrantPasses = 8`).
+  /// - During synchronous host `dispatchEventAndRender`: records pending mutation
+  ///   without firing a redundant external refresh callback.
+  /// - From external/asynchronous callers or background threads: coalesces repeated
+  ///   writes into a single invocation of the registered host refresh handler.
   public func markDirty() {
-    guard !terminated else { return }
-    needsReevaluation = true
+    let caller = CoreThreadToken.current()
+    let callbackToInvoke: (@Sendable () -> Void)? = scheduleLock.withLock {
+      guard !_terminated else { return nil }
+      if isEvaluating && evaluatingThread == caller {
+        needsReevaluation = true
+        return nil
+      }
+      _hasPendingExternalMutation = true
+      if isEvaluating {
+        needsReevaluation = true
+        return nil
+      }
+      if isDispatchingEvent {
+        return nil
+      }
+      guard !refreshScheduled, let handler = refreshHandler else {
+        return nil
+      }
+      refreshScheduled = true
+      return handler
+    }
+    callbackToInvoke?()
   }
 
   /// Requests an explicit external override for a controlled property (e.g.,
   /// clear button or form reset). Allowed even when `isComposing == true`.
   public func requestForceOverride(nodeId: UInt64, propId: UInt16) {
-    guard !terminated else { return }
-    let key = ControlledKey(sessionEpoch: sessionEpoch, nodeId: nodeId, propId: propId)
-    var state = controlledStates[key] ?? ControlledPropState()
-    state.pendingExplicitForceOverride = true
-    controlledStates[key] = state
+    executionLock.withLock {
+      guard !terminated else { return }
+      let key = ControlledKey(sessionEpoch: _sessionEpoch, nodeId: nodeId, propId: propId)
+      var state = controlledStates[key] ?? ControlledPropState()
+      state.pendingExplicitForceOverride = true
+      controlledStates[key] = state
+    }
   }
 
   /// Increments `sessionEpoch` and clears the retained baseline & live handlers
   /// so the next `render()` emits a `"full"` commit batch and old epoch events
-  /// are rejected.
+  /// are rejected. Mounted `@State` values are preserved across host reconnection.
   public func beginNewSessionEpoch() {
-    guard !terminated else { return }
-    sessionEpoch &+= 1
-    currentRoot = nil
-    activeHandlersBySlot.removeAll()
-    activeHandlersByToken.removeAll()
-    controlledStates.removeAll()
+    executionLock.withLock {
+      guard !terminated else { return }
+      _sessionEpoch &+= 1
+      _currentRoot = nil
+      activeHandlersBySlot.removeAll()
+      activeHandlersByToken.removeAll()
+      controlledStates.removeAll()
+    }
   }
 
-  private func stoppedBatch() -> NativeCommitBatch {
-    lastRenderPassCount = 0
-    didHitReentrantPassLimit = false
+  private func stoppedBatchLocked() -> NativeCommitBatch {
+    _lastRenderPassCount = 0
+    _didHitReentrantPassLimit = false
     return NativeCommitBatch(
       schema: schema,
-      sessionEpoch: sessionEpoch,
+      sessionEpoch: _sessionEpoch,
       mode: NativeCommitMode.noop.rawValue,
       root: nil,
       patches: [],
@@ -125,65 +272,184 @@ public final class BridgeSession {
     )
   }
 
-  /// Evaluates the root builder (coalescing up to 8 re-entrant passes) and
-  /// produces a `"noop"`, `"delta"`, or `"full"` commit batch.
+  /// Renders only if there is an unrendered external mutation or no baseline root yet.
+  /// Intended for host async refresh callbacks so already-flushed updates are skipped.
+  public func renderIfNeeded(forceFull: Bool = false) -> NativeCommitBatch? {
+    let shouldRender = executionLock.withLock { () -> Bool in
+      let (isTerm, pending) = scheduleLock.withLock { (_terminated, _hasPendingExternalMutation) }
+      guard !isTerm else { return false }
+      if forceFull || pending || _currentRoot == nil {
+        return true
+      }
+      scheduleLock.withLock { refreshScheduled = false }
+      return false
+    }
+    guard shouldRender else { return nil }
+    return render(forceFull: forceFull)
+  }
+
+  /// Evaluates the root builder (coalescing up to 8 re-entrant passes), commits
+  /// live state slots, and produces a `"noop"`, `"delta"`, or `"full"` commit batch.
   public func render(forceFull: Bool = false) -> NativeCommitBatch {
-    guard !terminated, let rootBuilder else { return stoppedBatch() }
+    let caller = CoreThreadToken.current()
+    var diagnosticsToDeliver: [BridgeDiagnostic] = []
+    var diagnosticHooksSnapshot: [@Sendable (BridgeDiagnostic) -> Void] = []
+    var terminateToDeliver: (BridgeError, [(BridgeError) -> Void])? = nil
+    var followUpRefresh: (@Sendable () -> Void)? = nil
 
-    var passes = 0
-    var builtRoot: NativeNode!
-    var finalBuilder: NativeTreeBuilder!
+    let batch: NativeCommitBatch = executionLock.withLock {
+      let isTerm = scheduleLock.withLock { _terminated }
+      guard !isTerm, let rootElementsBuilder else { return stoppedBatchLocked() }
 
-    repeat {
-      needsReevaluation = false
-      passes += 1
-      let builder = NativeTreeBuilder(
-        previousHandlers: activeHandlersBySlot,
-        nextHandlerToken: nextHandlerToken
+      scheduleLock.withLock {
+        refreshScheduled = false
+        _hasPendingExternalMutation = false
+        isEvaluating = true
+        evaluatingThread = caller
+      }
+
+      var passes = 0
+      var builtRoot: NativeNode!
+      var finalBuilder: NativeTreeBuilder!
+      var hitMultiRootCount: Int? = nil
+
+      repeat {
+        scheduleLock.withLock {
+          needsReevaluation = false
+          _hasPendingExternalMutation = false
+        }
+        passes += 1
+        stateStore.beginPass()
+        let builder = NativeTreeBuilder(
+          previousHandlers: activeHandlersBySlot,
+          nextHandlerToken: nextHandlerToken,
+          stateStore: stateStore
+        )
+        let roots = rootElementsBuilder(builder)
+
+        let becameTerminated = scheduleLock.withLock { _terminated }
+        if becameTerminated {
+          scheduleLock.withLock {
+            isEvaluating = false
+            evaluatingThread = nil
+          }
+          return stoppedBatchLocked()
+        }
+
+        if roots.count > 1 {
+          builder.recordDiagnostic(.multipleRootNodes(count: roots.count))
+          finalBuilder = builder
+          hitMultiRootCount = roots.count
+          break
+        }
+
+        builtRoot = roots.first ?? builder.emitNode(kindId: 0)
+        finalBuilder = builder
+        // Keep token allocation monotonic across passes within a render.
+        nextHandlerToken = builder.allocatedNextHandlerToken
+      } while scheduleLock.withLock({ needsReevaluation }) && passes < Self.maxReentrantPasses
+
+      let (stillDirty, hitLimit, nextCallback, diagHooks) = scheduleLock.withLock {
+        () -> (Bool, Bool, (@Sendable () -> Void)?, [@Sendable (BridgeDiagnostic) -> Void]) in
+        let reentrantOverflow = needsReevaluation
+        let externalRace = _hasPendingExternalMutation
+        needsReevaluation = false
+        isEvaluating = false
+        evaluatingThread = nil
+        var nextRefresh: (@Sendable () -> Void)? = nil
+        if hitMultiRootCount == nil && !_terminated && externalRace && !refreshScheduled,
+           let handler = refreshHandler
+        {
+          refreshScheduled = true
+          nextRefresh = handler
+        }
+        return (externalRace, reentrantOverflow, nextRefresh, onDiagnosticHooks)
+      }
+      _ = stillDirty
+
+      diagnosticsToDeliver = finalBuilder.diagnostics
+      diagnosticHooksSnapshot = diagHooks
+      _lastRenderDiagnostics = finalBuilder.diagnostics
+
+      if let multiRootCount = hitMultiRootCount {
+        let error = BridgeError.multipleRootNodes(count: multiRootCount)
+        let hooks = abortSessionLocked(with: error)
+        terminateToDeliver = (error, hooks)
+        return stoppedBatchLocked()
+      }
+
+      followUpRefresh = nextCallback
+      _didHitReentrantPassLimit = hitLimit
+      _lastRenderPassCount = passes
+
+      // Commit live state slots only after the final pass succeeds.
+      stateStore.commitPass()
+
+      activeHandlersBySlot = finalBuilder.handlersBySlot
+      activeHandlersByToken = finalBuilder.handlersByToken
+
+      let newIndex = controlledStates.isEmpty ? nil : Self.indexNodes(builtRoot)
+      let acks = newIndex.map { collectControlledAcksLocked(newNodesById: $0) } ?? []
+      let previous = _currentRoot
+      _currentRoot = builtRoot
+
+      func full() -> NativeCommitBatch {
+        NativeCommitBatch(
+          schema: schema,
+          sessionEpoch: _sessionEpoch,
+          mode: NativeCommitMode.full.rawValue,
+          root: builtRoot,
+          patches: [],
+          ackEdits: acks
+        )
+      }
+      guard !forceFull, let old = previous, old.nodeId == builtRoot.nodeId,
+            old.kindId == builtRoot.kindId
+      else {
+        return full()
+      }
+
+      var diff = Diff()
+      Self.collectPatches(old: old, new: builtRoot, into: &diff)
+      // Unchanged branches and leaf edits need no ID maps. A subtree replacement
+      // can hide moves, insertions and deletions, so count those by identity.
+      if diff.replacedSubtree {
+        let before = Self.indexNodes(old)
+        let after = newIndex ?? Self.indexNodes(builtRoot)
+        diff.visited = max(before.count, after.count)
+        diff.changed = Self.countChangedNodes(oldIndex: before, newIndex: after)
+      }
+      if diff.visited >= Self.fullFallbackMinNodeCount,
+         Double(diff.changed) / Double(diff.visited) >= Self.fullFallbackChangeRatio
+      {
+        return full()
+      }
+      let mode: NativeCommitMode = diff.patches.isEmpty && acks.isEmpty ? .noop : .delta
+      return NativeCommitBatch(
+        schema: schema,
+        sessionEpoch: _sessionEpoch,
+        mode: mode.rawValue,
+        root: nil,
+        patches: diff.patches,
+        ackEdits: acks
       )
-      builtRoot = rootBuilder(builder)
-      if terminated { return stoppedBatch() }
-      finalBuilder = builder
-      // Keep token allocation monotonic across passes within a render.
-      nextHandlerToken = builder.allocatedNextHandlerToken
-    } while needsReevaluation && passes < Self.maxReentrantPasses
-
-    didHitReentrantPassLimit = needsReevaluation
-    needsReevaluation = false
-    lastRenderPassCount = passes
-
-    activeHandlersBySlot = finalBuilder.handlersBySlot
-    activeHandlersByToken = finalBuilder.handlersByToken
-
-    let newIndex = controlledStates.isEmpty ? nil : Self.indexNodes(builtRoot)
-    let acks = newIndex.map { collectControlledAcks(newNodesById: $0) } ?? []
-    let previous = currentRoot
-    currentRoot = builtRoot
-
-    func full() -> NativeCommitBatch {
-      NativeCommitBatch(schema: schema, sessionEpoch: sessionEpoch,
-        mode: NativeCommitMode.full.rawValue, root: builtRoot, patches: [], ackEdits: acks)
     }
-    guard !forceFull, let old = previous, old.nodeId == builtRoot.nodeId,
-      old.kindId == builtRoot.kindId else { return full() }
 
-    var diff = Diff()
-    Self.collectPatches(old: old, new: builtRoot, into: &diff)
-    // Unchanged branches and leaf edits need no ID maps. A subtree replacement
-    // can hide moves, insertions and deletions, so count those by identity.
-    if diff.replacedSubtree {
-      let before = Self.indexNodes(old)
-      let after = newIndex ?? Self.indexNodes(builtRoot)
-      diff.visited = max(before.count, after.count)
-      diff.changed = Self.countChangedNodes(oldIndex: before, newIndex: after)
+    // Deliver diagnostics, termination hooks, and any follow-up refresh outside all locks.
+    if !diagnosticsToDeliver.isEmpty && !diagnosticHooksSnapshot.isEmpty {
+      for diagnostic in diagnosticsToDeliver {
+        for hook in diagnosticHooksSnapshot {
+          hook(diagnostic)
+        }
+      }
     }
-    if diff.visited >= Self.fullFallbackMinNodeCount,
-      Double(diff.changed) / Double(diff.visited) >= Self.fullFallbackChangeRatio {
-      return full()
+    if let (error, hooks) = terminateToDeliver {
+      for hook in hooks {
+        hook(error)
+      }
     }
-    let mode: NativeCommitMode = diff.patches.isEmpty && acks.isEmpty ? .noop : .delta
-    return NativeCommitBatch(schema: schema, sessionEpoch: sessionEpoch,
-      mode: mode.rawValue, root: nil, patches: diff.patches, ackEdits: acks)
+    followUpRefresh?()
+    return batch
   }
 
   /// Encodes a commit batch to deterministic flat-tagged wire JSON.
@@ -196,8 +462,43 @@ public final class BridgeSession {
   /// sequence & IME composition tracking.
   @discardableResult
   public func dispatchEvent(_ event: NativeHostEvent) -> Bool {
+    executionLock.withLock {
+      dispatchEventLocked(event)
+    }
+  }
+
+  /// Decodes wire JSON and dispatches the resulting host event.
+  @discardableResult
+  public func dispatchEventJSON(_ json: String) throws -> Bool {
+    let event = try NativeWireJSON.decodeEvent(json)
+    return dispatchEvent(event)
+  }
+
+  /// Dispatches a host event and immediately renders the resulting batch, suppressing
+  /// redundant external async refresh callbacks for synchronous state mutations made
+  /// inside the event handler.
+  public func dispatchEventAndRender(_ event: NativeHostEvent) -> (handled: Bool, batch: NativeCommitBatch) {
+    executionLock.withLock {
+      scheduleLock.withLock { isDispatchingEvent = true }
+      let handled = dispatchEventLocked(event)
+      scheduleLock.withLock { isDispatchingEvent = false }
+      let batch = render(forceFull: false)
+      return (handled, batch)
+    }
+  }
+
+  /// Decodes wire JSON, dispatches the event, and renders the resulting commit batch
+  /// without triggering a duplicate external refresh callback.
+  public func dispatchEventJSONAndRender(_ json: String) throws -> (handled: Bool, batch: NativeCommitBatch) {
+    let event = try NativeWireJSON.decodeEvent(json)
+    return dispatchEventAndRender(event)
+  }
+
+  // MARK: - Private Internals
+
+  private func dispatchEventLocked(_ event: NativeHostEvent) -> Bool {
     guard !terminated else { return false }
-    guard event.sessionEpoch == sessionEpoch else { return false }
+    guard event.sessionEpoch == _sessionEpoch else { return false }
     guard let registered = activeHandlersByToken[event.handlerToken] else { return false }
     guard registered.nodeId == event.nodeId else { return false }
 
@@ -224,31 +525,27 @@ public final class BridgeSession {
     return true
   }
 
-  /// Decodes wire JSON and dispatches the resulting host event.
-  @discardableResult
-  public func dispatchEventJSON(_ json: String) throws -> Bool {
-    let event = try NativeWireJSON.decodeEvent(json)
-    return dispatchEvent(event)
-  }
-
-  // MARK: - Private Internals
-
-  private func abortSession(with error: BridgeError) {
-    terminated = true
-    terminationError = error
-    rootBuilder = nil
-    currentRoot = nil
+  private func abortSessionLocked(with error: BridgeError) -> [(BridgeError) -> Void] {
+    scheduleLock.withLock {
+      _terminated = true
+      _terminationError = error
+      needsReevaluation = false
+      _hasPendingExternalMutation = false
+      refreshScheduled = false
+      refreshHandler = nil
+    }
+    stateStore.close()
+    rootElementsBuilder = nil
+    _currentRoot = nil
     activeHandlersBySlot.removeAll()
     activeHandlersByToken.removeAll()
     controlledStates.removeAll()
     let hooks = onTerminateHooks
     onTerminateHooks.removeAll()
-    for hook in hooks {
-      hook(error)
-    }
+    return hooks
   }
 
-  private func collectControlledAcks(newNodesById: [UInt64: NativeNode]) -> [ControlledAck] {
+  private func collectControlledAcksLocked(newNodesById: [UInt64: NativeNode]) -> [ControlledAck] {
     var acks: [ControlledAck] = []
     var prunedKeys: [ControlledKey] = []
 
@@ -258,7 +555,7 @@ public final class BridgeSession {
     }
 
     for key in sortedKeys {
-      guard key.sessionEpoch == sessionEpoch else {
+      guard key.sessionEpoch == _sessionEpoch else {
         prunedKeys.append(key)
         continue
       }
@@ -283,7 +580,7 @@ public final class BridgeSession {
         controlledStates[key] = state
         acks.append(
           ControlledAck(
-            sessionEpoch: sessionEpoch,
+            sessionEpoch: _sessionEpoch,
             nodeId: key.nodeId,
             propId: key.propId,
             ackEditSeq: state.lastLocalEditSeq,
@@ -310,7 +607,7 @@ public final class BridgeSession {
         controlledStates[key] = state
         acks.append(
           ControlledAck(
-            sessionEpoch: sessionEpoch,
+            sessionEpoch: _sessionEpoch,
             nodeId: key.nodeId,
             propId: key.propId,
             ackEditSeq: ackSeq,
@@ -329,7 +626,7 @@ public final class BridgeSession {
           controlledStates[key] = state
           acks.append(
             ControlledAck(
-              sessionEpoch: sessionEpoch,
+              sessionEpoch: _sessionEpoch,
               nodeId: key.nodeId,
               propId: key.propId,
               ackEditSeq: state.lastLocalEditSeq,

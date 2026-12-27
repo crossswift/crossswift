@@ -3,6 +3,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+typedef struct SwiftComposeRefreshListener SwiftComposeRefreshListener;
+
 #if defined(__ANDROID__)
 #include <jni.h>
 
@@ -88,3 +90,13 @@ static inline void sc_jni_release_string_utf16(
   (void)chars;
 }
 #endif
+
+SwiftComposeRefreshListener *sc_jni_create_refresh_listener(
+    SwiftComposeJNIEnv env,
+    SwiftComposeJObject runnable
+);
+void sc_jni_invoke_refresh_listener(SwiftComposeRefreshListener *listener);
+void sc_jni_destroy_refresh_listener(
+    SwiftComposeJNIEnv env,
+    SwiftComposeRefreshListener *listener
+);

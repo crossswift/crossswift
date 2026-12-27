@@ -1,3 +1,5 @@
+import CrossUICore
+
 /// State belongs to a mounted view/property, not the place its value was
 /// constructed. Two same-typed siblings therefore keep independent slots.
 
@@ -291,31 +293,18 @@ func withDetachedViewPath<R>(_ body: (ViewPath) -> R) -> R {
   defer { StateRegistry.shared.removeObserver(path) }
   return body(path)
 }
-@propertyWrapper public struct State<Value>: _StateProperty, @unchecked Sendable {
-  private final class Storage {
-    var value: Value
-    var key: StateKey?
-    init(_ value: Value) { self.value = value }
-  }
-  private let storage: Storage
-  nonisolated public init(wrappedValue: Value) { storage = Storage(wrappedValue) }
-  nonisolated public init(initialValue: Value) { self.init(wrappedValue: initialValue) }
+extension CrossUICore.State: _StateProperty {
   func install(_ key: StateKey) {
-    storage.key = key
-    StateRegistry.shared.install(key, initial: storage.value)
+    let restored = connectedValue(for: key)
+    let initial = restored ?? initialValue
+    StateRegistry.shared.install(key, initial: initial)
+    connect(
+      key,
+      read: { fallback in StateRegistry.shared.value(key, initial: fallback) },
+      write: { StateRegistry.shared.set(key, value: $0) },
+      seedValue: restored
+    )
   }
-  public var wrappedValue: Value {
-    get {
-      guard let key = storage.key else { return storage.value }
-      return StateRegistry.shared.value(key, initial: storage.value)
-    }
-    nonmutating set {
-      storage.value = newValue
-      if let key = storage.key { StateRegistry.shared.set(key, value: newValue) }
-    }
-  }
-  public var projectedValue: Binding<Value> {
-    Binding(get: { wrappedValue }, set: { wrappedValue = $0 })
-  }
-  var installedKey: StateKey? { storage.key }
+
+  var installedKey: StateKey? { locationID as? StateKey }
 }

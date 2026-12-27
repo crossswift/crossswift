@@ -1,3 +1,5 @@
+import CrossUICore
+
 /// A view that describes part of the user interface.
 ///
 /// This mirrors the shape of SwiftUI's `View` protocol: a value type with a
@@ -21,8 +23,7 @@
 
 // `Never` is the `Body` of every primitive view. It has no values, so the body
 // getter can never run; the conformance exists so the associated type is valid.
-@MainActor @preconcurrency public protocol View {
-  associatedtype Body: View
+@MainActor @preconcurrency public protocol View: CrossUICore.View where Body: View {
 
   @ViewBuilder var body: Body { get }
 }
@@ -159,7 +160,4 @@ extension AnyView: _PrimitiveView {
     builder(path)
   }
 }
-extension Never: View {
-  public typealias Body = Never
-  public var body: Never { return fatalError("Never has no body") }
-}
+extension Never: View {}

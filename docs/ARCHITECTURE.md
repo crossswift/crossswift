@@ -12,6 +12,7 @@ Take a counter. Tapping **+** changes `@State`. The runtime reevaluates the view
 | --- | --- |
 | Build | [CrossXcodeBuild](../Sources/CrossXcodeBuild) reads projects and workspaces, resolves dependencies, compiles resources, and selects a host. |
 | Import | [Facades](../Sources/Facades) provides `import SwiftUI` on non-Apple platforms and AppKit, UIKit, and Cocoa on desktop. |
+| Core | [CrossUICore](../Sources/CrossUICore) defines the zero-dependency `View`, `ViewBuilder`, `State`, and `Binding` primitives shared by `CrossSwiftUIRuntime`, `CrossUIBridge`, `SwiftCompose`, and `SwiftArkUI`. |
 | Evaluate | [CrossSwiftUIRuntime](../Sources/CrossSwiftUIRuntime) manages state, the element tree, and layout independently of platform UI frameworks. |
 | Display | [CrossSwiftUI](../Sources/CrossSwiftUI) connects windows, event loops, and controls. |
 
@@ -24,7 +25,7 @@ macOS and iOS apps use Apple's SDKs. macOS also runs the build tools and runtime
 - **Android** sends layout snapshots to Jetpack Compose over [JNI](ANDROID.md).
 - **HarmonyOS** sends them to an [ArkTS host](../Sources/CrossSwiftUI/Harmony).
 
-For native mobile layouts, use [SwiftCompose](../Sources/SwiftCompose/README.md) or [SwiftArkUI](../Sources/SwiftArkUI/README.md). The platform measures and places controls. Both use [CrossUIBridge](../specs/ui-bridge.md) for node identity, sessions, and events.
+For native mobile layouts, use [SwiftCompose](../Sources/SwiftCompose/README.md) or [SwiftArkUI](../Sources/SwiftArkUI/README.md). The platform measures and places controls. Both expose `View`, `ViewBuilder`, `State`, and `Binding` from `CrossUICore` and use [CrossUIBridge](../specs/ui-bridge.md) for logical component state, node identity, sessions, async refresh coalescing, and events.
 
 ### Compatibility layers
 

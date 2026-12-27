@@ -1,6 +1,6 @@
 # CrossUIBridge
 
-[SwiftCompose](swiftcompose.md) 与 [SwiftArkUI](swiftarkui.md) 共享确定性节点身份、差分、会话、受控值和事件编码。两个框架分别绑定各自的元素类型、修饰符和协议指纹。每个根拥有独立会话。SwiftUI 使用自己的 [宿主协议](host-protocol.md)。
+[SwiftCompose](swiftcompose.md) 与 [SwiftArkUI](swiftarkui.md) 共享基于 `CrossUICore` 的递归 `View`、`ViewBuilder`、`State` 与 `Binding`，以及确定性节点身份、组件状态挂载、差分、会话、异步刷新合并、受控值和事件编码。两个框架在编译期绑定各自的元素类型、修饰符和协议指纹。每个根拥有独立会话，多根节点与同父级重复键会被显式诊断。SwiftUI 使用自己的 [宿主协议](host-protocol.md)。
 
 ## 生成与检查
 
@@ -96,12 +96,16 @@ SwiftCompose 的 `LazyColumn` 和 SwiftArkUI 的 `List` 可传入非空 `scrollK
 
 ### 2.1 Swift 拥有单一响应式状态源
 
-- 业务状态、视图局部状态与可观察模型由 Swift 应用持有，状态变更需要通知对应会话。
-- 状态变更仅在所属根渲染器的序列化主调度上下文中合批求值，遵循 [performance.md](performance.md) §2 的重入求值收敛上限（单次提交最多合批 **8** 轮合法重入更新即强制停止），按 [performance.md](performance.md) §6.2 产出 `noop / delta / full` 三态批次（并在节点数 `≥ 8` 且变更率 `≥ 70%` 时自动回退 `full`），经线程安全队列交付宿主主线程应用。
+- **原始元素闭包与自定义 `View` 状态边界**：直接组合原生元素（`ComposeElement` / `ArkUIElement`）时，若在根渲染闭包外捕获普通 Swift 变量（如 `var count = 0`），其生命周期、实例隔离与并发安全由调用方自行维护；需要组件级状态隔离、卸载清理或异步刷新的界面应使用自定义 `View` 与 `@State` / `@Binding`，由所属 `BridgeSession` 的 `NativeStateStore` 统一托管。
+- **组件挂载生命周期与代次隔离**：组件 `@State` 按 `(所属会话根, 逻辑组件路径, 视图类型, 属性位置)` 存储并分配单调递增的挂载代次（`generation`），其中逻辑组件路径涵盖父组件、具名插槽、条件分支、显式 key 与同级位置，与线上 `nodeId` 解耦；路径节点查找与任意线程析构互斥同步，并按对象身份校验移除，避免旧路径析构误删同段新建路径。写入已挂载 `@State` 不会污染未挂载初值；卸载槽位在最后一轮渲染成功提交后裁剪，旧代次的 `Binding` 写入成为安全空操作并保留卸载前快照，旧事件令牌同步失效，重新挂载到同一路径时从原始初值开始。
+- **作用域隔离与跨线程写入边界**：
+  - `body` 求值以及通过 `registerHandler` / `registerModifierHandler` 注册的原生组件与修饰符事件处理器，均在线程本地、栈式隔离的挂载作用域中运行；即使把同一个含 `@State` 的 Swift 结构体值跨根复用、在同一父视图中多次作为兄弟复用或卸载重挂，渲染与原生事件也严格隔离到各自挂载槽位，不会发生后挂载者覆盖已有事件闭包的冲突。
+  - 在 `body` 或已注册事件处理器内获取的 `$state`（`Binding`）直接绑定对应 `(会话存储, 槽位, 挂载代次)`，可在任意线程安全读写；单一挂载（未跨根、未多兄弟复用、未跨代次重挂）的视图所保存的裸闭包亦可跨线程读写该槽位。
+  - **复用同一含 `@State` 视图值时的裸逃逸回调边界**：若将同一个含 `@State` 的结构体值复用于多个根、多个兄弟位或卸载重挂，在 `body` 内直接捕获 `self` 并逃逸到渲染与原生事件作用域之外执行的裸闭包（既未注册为原生事件处理器，也未显式捕获 `$state`），因各挂载实例共享同一底层存储句柄，作用域外无法区分归属；运行时会将其安全降级为无副作用空操作，避免污染初始值或误改其它挂载。涉及异步回写、保存外部回调或跨视图传递状态时，应显式捕获 `$state`（`Binding`）；常规界面交互回调应通过原生组件或修饰符事件正常注册。
+- **合批求值与异步刷新**：状态变更的树求值与批次提交仅在所属根会话的串行执行上下文中完成，遵循 [performance.md](performance.md) §2 的重入求值收敛上限（单次提交最多合批 **8** 轮合法重入更新即强制停止），按 [performance.md](performance.md) §6.2 产出 `noop / delta / full` 三态批次（并在节点数 `≥ 8` 且变更率 `≥ 70%` 时自动回退 `full`）。同步宿主事件走事件后立即渲染路径（`dispatchEventAndRender`），不触发冗余异步刷新；外部或后台线程对 `@State` / `@Binding` 的写入线程安全地更新槽位，并合并为单次宿主刷新回调（通过 `setRefreshHandler` 通知宿主在其主线程消费 `renderIfNeeded`——Android 经 JNI `Runnable` 派发主线程 `nativeRenderIfNeeded`，HarmonyOS 经 N-API `napi_threadsafe_function` 派发 JS 主线程 `swift_arkui_render_if_needed`），禁止后台线程绕过会话批次顺序直接驱动宿主视图。
 - **批次应用事务原子性**：宿主应用任意 `delta` 或 `full` 批次必须满足原子提交语义；若解码失败或状态不一致，宿主严禁遗留半更新节点树，须回滚或失效本地基线，对可恢复的代次/基线失步请求 `full` 全量重同步，对不可恢复的编解码/模式故障中止会话并上报结构化致命错误。
-- 后台异步任务对状态的写入必须切回主调度上下文合批提交，禁止多线程并发改写同一根渲染器的状态表或绕过批次顺序直接驱动宿主视图。
 
-宿主销毁时调用 `close()`，清除模型闭包、处理器和受控值，终止钩子只运行一次。同一会话的重新同步通过 `beginNewSessionEpoch()` 递增代次，宿主拒绝旧代次的完整快照。新挂载创建独立会话。仅含确认的增量批次沿用原树，Kotlin 和 ArkTS 宿主只复制通往变更节点的分支及对应插槽。
+宿主销毁时调用 `close()`，清除模型闭包、处理器、挂载状态与挂起刷新，终止钩子只运行一次。同一会话的宿主重连通过 `beginNewSessionEpoch()` 递增代次并清空旧基线与旧事件令牌，但保留已挂载 `@State`；宿主拒绝旧代次的完整快照。新挂载创建独立会话。仅含确认的增量批次沿用原树，Kotlin 和 ArkTS 宿主只复制通往变更节点的分支及对应插槽。
 
 ### 2.2 受控值回写、输入法卫生与呈现态竞态消解
 
@@ -182,7 +186,8 @@ SwiftUI 与原生框架在移动端均须满足以下统一的操作系统边界
 - 运行下列基准检查 2,000 行列表的单行更新和相邻空提交。计时包括 Swift 差分、数组写入及增量编码，不含平台布局、绘制或设备通信。以补丁数量和相对字节数作为可重复断言。
 
 ```sh
-swiftc -O -parse-as-library Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
+swiftc -O -whole-module-optimization -parse-as-library -package-name CrossSwiftUI -module-name CrossUICore -emit-module -emit-object Sources/CrossUICore/*.swift -emit-module-path .build/CrossUICore.swiftmodule -o .build/CrossUICore.o
+swiftc -O -parse-as-library -package-name CrossSwiftUI -I .build .build/CrossUICore.o Sources/CrossUIBridge/*.swift scripts/gallery/NativeBridgeBenchmark.swift -o .build/native-bridge-bench
 .build/native-bridge-bench
 ```
 

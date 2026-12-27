@@ -46,4 +46,58 @@ final class HarmonyBuilderTests: MobileBuildTestCase {
     )
     XCTAssertNotEqual(harmonySwiftUIDir, harmonyArkUIDir)
   }
+
+  func testHarmonySwiftUIHvigorStagingLinksCrossUICoreObject() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-harmony-swiftui-\(UUID().uuidString)")
+    let runtimeSrc = tmp.appendingPathComponent("runtimeSrc")
+    let resSrc = tmp.appendingPathComponent("resSrc")
+    let destDir = tmp.appendingPathComponent("hvigorOut")
+    try fm.createDirectory(at: runtimeSrc, withIntermediateDirectories: true)
+    try fm.createDirectory(at: resSrc, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let project = makeProject(
+      root: tmp,
+      name: "Demo",
+      productName: "Demo",
+      bundleID: "dev.example.demo",
+      importedModules: ["SwiftUI"]
+    )
+    let artifacts = HarmonyBuildArtifacts(
+      runtimeDirectory: runtimeSrc,
+      appObjectURL: runtimeSrc.appendingPathComponent("Demo.o"),
+      internalObjectNames: [],
+      staticLinuxSDKURL: tmp,
+      nativeAPISwiftRoot: tmp,
+      usesDesktopShims: false,
+      usesSwiftArkUI: false
+    )
+    let compiledAssets = CompiledAssets(
+      resourcesDirectory: resSrc,
+      infoPlistURL: resSrc.appendingPathComponent("Info.plist"),
+      windowsIconURL: nil,
+      windowsResourceScriptURL: nil,
+      windowsManifestURL: nil,
+      linuxIconVariants: [],
+      generatedSymbolsSwiftURL: nil
+    )
+
+    _ = try HarmonyBuilder.stageProject(
+      project: project,
+      harmonyArtifacts: artifacts,
+      compiledAssets: compiledAssets,
+      crossSwiftRoot: repositoryRoot,
+      destinationDir: destDir,
+      quiet: true,
+      assembleHAP: false
+    )
+
+    let cmake = try String(
+      contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/CMakeLists.txt"),
+      encoding: .utf8
+    )
+    XCTAssertTrue(cmake.contains("CrossUICore.o"))
+    XCTAssertTrue(cmake.contains("CrossSwiftUIRuntime.o"))
+  }
 }

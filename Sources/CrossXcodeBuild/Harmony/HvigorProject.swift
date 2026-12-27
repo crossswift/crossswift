@@ -51,7 +51,8 @@ extension HarmonyBuilder {
     compiledAssets: CompiledAssets,
     crossSwiftRoot: URL,
     destinationDir: URL,
-    quiet: Bool = false
+    quiet: Bool = false,
+    assembleHAP: Bool = true
   ) throws -> URL? {
     if harmonyArtifacts.usesSwiftArkUI {
       return try SwiftArkUIBuilder.stageProject(
@@ -60,7 +61,8 @@ extension HarmonyBuilder {
         compiledAssets: compiledAssets,
         crossSwiftRoot: crossSwiftRoot,
         destinationDir: destinationDir,
-        quiet: quiet
+        quiet: quiet,
+        assembleHAP: assembleHAP
       )
     }
     let fm = FileManager.default
@@ -343,8 +345,8 @@ extension HarmonyBuilder {
     }
 
     let baseRuntimeObjects = harmonyArtifacts.internalObjectNames.contains("CrossSwiftUI.o")
-      ? ["CrossSwiftUIRuntime.o", "SwiftUI.o"]
-      : ["CrossSwiftUIRuntime.o", "CrossSwiftUI.o", "SwiftUI.o"]
+      ? ["CrossUICore.o", "CrossSwiftUIRuntime.o", "SwiftUI.o"]
+      : ["CrossUICore.o", "CrossSwiftUIRuntime.o", "CrossSwiftUI.o", "SwiftUI.o"]
     let objectList = (
       baseRuntimeObjects
       + harmonyArtifacts.internalObjectNames
@@ -1055,7 +1057,7 @@ extension HarmonyBuilder {
     try writeText(adapted, to: etsPagesDir.appendingPathComponent("Index.ets"))
 
     // If DevEco Studio is installed, assemble the HAP automatically.
-    if let devEcoHome = locateDevEcoStudioHome() {
+    if assembleHAP, let devEcoHome = locateDevEcoStudioHome() {
       let hvigorScript = devEcoHome.appendingPathComponent("tools/hvigor/bin/hvigorw.js")
       let nodeBin = devEcoHome.appendingPathComponent("tools/node/bin/node")
       let ohpmBin = devEcoHome.appendingPathComponent("tools/ohpm/bin/ohpm")

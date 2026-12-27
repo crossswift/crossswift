@@ -1,11 +1,14 @@
+import CrossUICore
 import CSwiftComposeAndroid
 import SwiftCompose
 
 /// Android JNI host adapter for a `SwiftCompose` `ComposeSession`.
 /// Bridges the zero-platform-dependency `SwiftCompose` runtime to the generated
 /// Kotlin `ComposeWireStore` / `ComposeRoot` dispatcher over UTF-16 JNI strings.
-public final class SwiftComposeAndroidHost {
+public final class SwiftComposeAndroidHost: @unchecked Sendable {
   public let session: ComposeSession
+  private let refreshLock = CoreLock()
+  private var jniRefreshListener: OpaquePointer?
 
   public init(session: ComposeSession) {
     self.session = session
@@ -48,13 +51,28 @@ public final class SwiftComposeAndroidHost {
     }
   }
 
+  public func setRefreshCallback(_ callback: (@Sendable () -> Void)?) {
+    session.setRefreshHandler(callback)
+  }
+
   public func renderJSON(forceFull: Bool) -> String {
     let batch = session.render(forceFull: forceFull)
     return session.encodeBatchJSON(batch)
   }
 
+  public func renderIfNeededJSON() -> String? {
+    guard let batch = session.renderIfNeeded(forceFull: false),
+          batch.mode != NativeCommitMode.noop.rawValue
+    else {
+      return nil
+    }
+    return session.encodeBatchJSON(batch)
+  }
+
   public func dispatchEventAndRenderJSON(eventJSON: String) -> String {
-    _ = try? session.dispatchEventJSON(eventJSON)
+    if let (_, batch) = try? session.dispatchEventJSONAndRender(eventJSON) {
+      return session.encodeBatchJSON(batch)
+    }
     let batch = session.render(forceFull: false)
     return session.encodeBatchJSON(batch)
   }
@@ -63,6 +81,48 @@ public final class SwiftComposeAndroidHost {
     session.beginNewSessionEpoch()
     let batch = session.render(forceFull: true)
     return session.encodeBatchJSON(batch)
+  }
+
+  fileprivate func installJNIRefreshListener(
+    env: SwiftComposeJNIEnv?,
+    runnable: SwiftComposeJObject?
+  ) {
+    let nextListener = runnable.flatMap { sc_jni_create_refresh_listener(env, $0) }
+    session.setRefreshHandler(nil)
+    let previous = refreshLock.withLock { () -> OpaquePointer? in
+      let old = jniRefreshListener
+      jniRefreshListener = nextListener
+      return old
+    }
+    if let previous {
+      sc_jni_destroy_refresh_listener(env, previous)
+    }
+    if nextListener != nil {
+      session.setRefreshHandler { [weak self] in
+        self?.invokeJNIRefreshListener()
+      }
+    }
+  }
+
+  private func invokeJNIRefreshListener() {
+    refreshLock.withLock {
+      if let listener = jniRefreshListener {
+        sc_jni_invoke_refresh_listener(listener)
+      }
+    }
+  }
+
+  fileprivate func destroy(env: SwiftComposeJNIEnv?) {
+    session.setRefreshHandler(nil)
+    session.close()
+    let previous = refreshLock.withLock { () -> OpaquePointer? in
+      let old = jniRefreshListener
+      jniRefreshListener = nil
+      return old
+    }
+    if let previous {
+      sc_jni_destroy_refresh_listener(env, previous)
+    }
   }
 }
 
@@ -118,6 +178,18 @@ public func swiftComposeNativeValidateHandshake(
   return nil
 }
 
+@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeSetRefreshCallback")
+public func swiftComposeNativeSetRefreshCallback(
+  _ env: SwiftComposeJNIEnv?,
+  _ clazz: SwiftComposeJObject?,
+  _ handle: SwiftComposeJLong,
+  _ runnable: SwiftComposeJObject?
+) {
+  _ = clazz
+  guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return }
+  ref.takeUnretainedValue().installJNIRefreshListener(env: env, runnable: runnable)
+}
+
 @_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeRender")
 public func swiftComposeNativeRender(
   _ env: SwiftComposeJNIEnv?,
@@ -128,6 +200,18 @@ public func swiftComposeNativeRender(
   _ = clazz
   guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return nil }
   let json = ref.takeUnretainedValue().renderJSON(forceFull: forceFull != 0)
+  return makeJNIString(env, json)
+}
+
+@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeRenderIfNeeded")
+public func swiftComposeNativeRenderIfNeeded(
+  _ env: SwiftComposeJNIEnv?,
+  _ clazz: SwiftComposeJObject?,
+  _ handle: SwiftComposeJLong
+) -> SwiftComposeJString? {
+  _ = clazz
+  guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return nil }
+  guard let json = ref.takeUnretainedValue().renderIfNeededJSON() else { return nil }
   return makeJNIString(env, json)
 }
 
@@ -163,9 +247,8 @@ public func swiftComposeNativeDestroy(
   _ clazz: SwiftComposeJObject?,
   _ handle: SwiftComposeJLong
 ) {
-  _ = env
   _ = clazz
   guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return }
-  ref.takeUnretainedValue().session.close()
+  ref.takeUnretainedValue().destroy(env: env)
   ref.release()
 }

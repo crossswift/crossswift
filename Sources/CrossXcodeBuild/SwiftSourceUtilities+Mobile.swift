@@ -61,6 +61,7 @@ extension SwiftSourceUtilities {
       return matches(String(expression.dropFirst().dropLast()), on: platform)
     }
     switch expression {
+    case "canImport(CrossUICore)": return true
     case "canImport(SwiftCompose)", "os(Android)": return platform == .android
     case "canImport(SwiftArkUI)": return platform == .harmonyos
     case "os(Linux)": return platform == .linux || platform == .harmonyos
@@ -164,6 +165,7 @@ extension SwiftSourceUtilities {
     var result: [LocalPackageTarget] = []
     var seenTargetNames = Set<String>()
     let reservedNames: Set<String> = [
+      "CrossUICore",
       "CrossUIBridge",
       "SwiftCompose",
       "CSwiftComposeAndroid",
