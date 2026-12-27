@@ -26,6 +26,23 @@ When building primitive `ComposeElement` trees directly (as above), keep `var co
 
 The [Gallery root](../../Examples/SwiftComposeGallery/Sources/App/SwiftComposeGalleryApp.swift) shows how to share state across `Scaffold` and navigation.
 
+## Android system colours
+
+Read `ComposeSystemTheme.current` in a view body to follow the current
+session's night mode and Material dynamic colours. The Android host supplies
+both palettes on Android 12 and newer. Keep a fallback colour for older
+devices and for previews without an Android host.
+
+```swift
+let theme = ComposeSystemTheme.current
+let colors = theme?.isDark == true ? theme?.dark : theme?.light
+Text("Welcome", color: colors?[.primary] ?? 0xFF526482)
+```
+
+Changes to the system theme refresh the current session. An Activity recreated
+for a colour change retains the Swift view state. A fresh launch starts a new
+session.
+
 ## Build the Android Gallery
 
 After setup, run from the repository root.

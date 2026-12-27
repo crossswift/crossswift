@@ -190,6 +190,23 @@ public func swiftComposeNativeSetRefreshCallback(
   ref.takeUnretainedValue().installJNIRefreshListener(env: env, runnable: runnable)
 }
 
+@_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeSetSystemTheme")
+public func swiftComposeNativeSetSystemTheme(
+  _ env: SwiftComposeJNIEnv?,
+  _ clazz: SwiftComposeJObject?,
+  _ handle: SwiftComposeJLong,
+  _ isDark: SwiftComposeJBoolean,
+  _ lightColors: SwiftComposeJString?,
+  _ darkColors: SwiftComposeJString?
+) {
+  guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return }
+  ref.takeUnretainedValue().session.updateSystemTheme(ComposeSystemTheme(
+    isDark: isDark != 0,
+    light: readJNIString(env, lightColors) ?? "",
+    dark: readJNIString(env, darkColors) ?? ""
+  ))
+}
+
 @_cdecl("Java_dev_crossswiftui_compose_ComposeBridge_nativeRender")
 public func swiftComposeNativeRender(
   _ env: SwiftComposeJNIEnv?,
