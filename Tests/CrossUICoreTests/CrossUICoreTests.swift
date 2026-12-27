@@ -190,4 +190,167 @@ final class CrossUICoreTests: XCTestCase {
     XCTAssertEqual(binding.wrappedValue, 7)
     XCTAssertEqual(outer.count, 2)
   }
+
+  func testPrepareConnectedInstallReusesMatchingLocationAndIsolatesOtherLocationsOrMounts() {
+    let state = State(wrappedValue: 5)
+    let first = state.prepareConnectedInstall(for: "slot-A")
+    XCTAssertFalse(first.alreadyConnected)
+    XCTAssertEqual(first.initial, 5)
+
+    var backingA: Int? = first.initial
+    state.connect(
+      "slot-A",
+      read: { fallback in backingA ?? fallback },
+      write: { backingA = $0 }
+    )
+
+    let sameBeforeWrite = state.prepareConnectedInstall(for: "slot-A")
+    XCTAssertTrue(sameBeforeWrite.alreadyConnected)
+    XCTAssertEqual(sameBeforeWrite.initial, 5)
+
+    state.wrappedValue = 12
+    XCTAssertEqual(backingA, 12)
+    XCTAssertEqual(state.initialValue, 5)
+
+    // Unmount (backing cleared) + same-location remount restores latest written value.
+    backingA = nil
+    XCTAssertEqual(state.wrappedValue, 12)
+    let sameAfterWrite = state.prepareConnectedInstall(for: "slot-A")
+    XCTAssertTrue(sameAfterWrite.alreadyConnected)
+    XCTAssertEqual(sameAfterWrite.initial, 12)
+
+    // Reusing the same State at a different location starts from localValue, not lastValue.
+    let differentLocation = state.prepareConnectedInstall(for: "slot-B")
+    XCTAssertFalse(differentLocation.alreadyConnected)
+    XCTAssertEqual(differentLocation.initial, 5)
+
+    // Different location type also does not match or leak lastValue.
+    let differentType = state.prepareConnectedInstall(for: 42)
+    XCTAssertFalse(differentType.alreadyConnected)
+    XCTAssertEqual(differentType.initial, 5)
+
+    // Attaching a native mount transitions away from connected without leaking state.
+    var nativeBacking = 99
+    state.attachMount(
+      mountID: StateMountID(storeID: 1, generation: 1),
+      locationID: "native-slot",
+      binding: Binding(get: { nativeBacking }, set: { nativeBacking = $0 })
+    )
+    let afterMount = state.prepareConnectedInstall(for: "slot-A")
+    XCTAssertFalse(afterMount.alreadyConnected)
+    XCTAssertEqual(afterMount.initial, 5)
+  }
+
+  func testConnectedOptionalNilPreservesNilWithoutFallingBackToInitialValue() {
+    let state = State<Int?>(wrappedValue: 42)
+    var backing: (present: Bool, value: Int?) = (true, 42)
+    state.connect(
+      "opt-slot",
+      read: { fallback in backing.present ? backing.value : fallback },
+      write: { backing = (true, $0) }
+    )
+
+    state.wrappedValue = nil
+    XCTAssertTrue(backing.present)
+    XCTAssertNil(backing.value)
+    XCTAssertEqual(state.initialValue, 42)
+    XCTAssertNil(state.wrappedValue)
+
+    // Unmounted fallback and same-location remount must keep written nil instead of initial 42.
+    backing = (false, nil)
+    XCTAssertNil(state.wrappedValue)
+    let remount = state.prepareConnectedInstall(for: "opt-slot")
+    XCTAssertTrue(remount.alreadyConnected)
+    XCTAssertNil(remount.initial)
+
+    // Different location must start from initialValue (42), not cached nil.
+    let otherLocation = state.prepareConnectedInstall(for: "opt-slot-other")
+    XCTAssertFalse(otherLocation.alreadyConnected)
+    XCTAssertEqual(otherLocation.initial, 42)
+  }
+
+  func testConnectedLifecycleReleasesValuesAndRunsCustomEqualityOutsideLock() {
+    final class LifecyclePayload: @unchecked Sendable {
+      let id: Int
+      let onDeinit: (() -> Void)?
+
+      init(id: Int, onDeinit: (() -> Void)? = nil) {
+        self.id = id
+        self.onDeinit = onDeinit
+      }
+
+      deinit {
+        onDeinit?()
+      }
+    }
+
+    struct ReentrantLocation: Equatable {
+      let id: String
+      let onCompare: () -> Void
+
+      static func == (lhs: ReentrantLocation, rhs: ReentrantLocation) -> Bool {
+        lhs.onCompare()
+        return lhs.id == rhs.id
+      }
+    }
+
+    var observedDuringDeinit: [Int?] = []
+    var deinitCount = 0
+    var equalityReadID: Int?
+    let state = State<LifecyclePayload?>(wrappedValue: LifecyclePayload(id: 1))
+    var backing: (present: Bool, value: LifecyclePayload?) = (true, state.initialValue)
+
+    let locationA = ReentrantLocation(id: "A") {
+      equalityReadID = state.wrappedValue?.id
+    }
+    state.connect(
+      locationA,
+      read: { fallback in backing.present ? backing.value : fallback },
+      write: { backing = (true, $0) }
+    )
+
+    // Custom Equatable.== during prepareConnectedInstall must run outside Storage.lock.
+    let same = state.prepareConnectedInstall(for: ReentrantLocation(id: "A") {})
+    XCTAssertTrue(same.alreadyConnected)
+    XCTAssertEqual(same.initial?.id, 1)
+    XCTAssertEqual(equalityReadID, 1)
+
+    // Replacing a payload with nil releases old payload outside lock and after write completes.
+    state.wrappedValue = LifecyclePayload(id: 2) {
+      deinitCount += 1
+      observedDuringDeinit.append(state.wrappedValue?.id)
+    }
+    XCTAssertEqual(deinitCount, 0)
+    state.wrappedValue = nil
+    XCTAssertEqual(deinitCount, 1)
+    XCTAssertEqual(observedDuringDeinit, [nil])
+
+    // Re-connecting to a new location releases the replaced Connected object and its lastValue outside lock.
+    state.wrappedValue = LifecyclePayload(id: 3) {
+      deinitCount += 1
+      observedDuringDeinit.append(state.wrappedValue?.id)
+    }
+    backing = (false, nil)
+    state.connect(
+      "B",
+      read: { fallback in backing.present ? backing.value : fallback },
+      write: { backing = (true, $0) }
+    )
+    XCTAssertEqual(deinitCount, 2)
+    XCTAssertEqual(observedDuringDeinit, [nil, 1])
+
+    // Transitioning from connected to multipleMounts via attachMount also releases Connected outside lock.
+    state.wrappedValue = LifecyclePayload(id: 4) {
+      deinitCount += 1
+      observedDuringDeinit.append(state.wrappedValue?.id)
+    }
+    backing = (false, nil)
+    state.attachMount(
+      mountID: StateMountID(storeID: 1, generation: 1),
+      locationID: "native-slot",
+      binding: Binding(get: { nil }, set: { _ in })
+    )
+    XCTAssertEqual(deinitCount, 3)
+    XCTAssertEqual(observedDuringDeinit, [nil, 1, 1])
+  }
 }
