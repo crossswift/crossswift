@@ -84,10 +84,13 @@ if hasNativeAPI || buildWebWindows {
 }
 
 var targets: [Target] = [
+  // Zero-dependency core view, result-builder, and state/binding primitives shared by
+  // CrossSwiftUIRuntime, CrossUIBridge, SwiftCompose, and SwiftArkUI.
+  .target(name: "CrossUICore"),
   .macro(name: "CrossSwiftUIRuntimeMacros"),
   .target(
     name: "CrossSwiftUIRuntime",
-    dependencies: ["CrossSwiftUIRuntimeMacros"],
+    dependencies: ["CrossUICore", "CrossSwiftUIRuntimeMacros"],
     exclude: buildForWeb
       ? [
         "NativeEngine/NativeNodeModel.swift",
@@ -107,20 +110,21 @@ var targets: [Target] = [
     ]),
   // Platform-independent UI bridge and native framework declarations
   // (specs/ui-bridge.md): available across desktop, Android, HarmonyOS, and Web.
-  .target(name: "CrossUIBridge"),
+  .target(name: "CrossUIBridge", dependencies: ["CrossUICore"]),
   .target(
     name: "SwiftCompose",
-    dependencies: ["CrossUIBridge"],
+    dependencies: ["CrossUICore", "CrossUIBridge"],
     exclude: ["Android", "README.md"]
   ),
   .target(
     name: "SwiftArkUI",
-    dependencies: ["CrossUIBridge"],
+    dependencies: ["CrossUICore", "CrossUIBridge"],
     exclude: ["Harmony", "README.md"]
   ),
 ]
 
 var products: [Product] = [
+  .library(name: "CrossUICore", targets: ["CrossUICore"]),
   .library(name: "CrossSwiftUIRuntime", targets: ["CrossSwiftUIRuntime"]),
   .library(name: "CrossUIBridge", targets: ["CrossUIBridge"]),
   .library(name: "SwiftCompose", targets: ["SwiftCompose"]),
@@ -587,6 +591,12 @@ if buildCounter {
   )
   products.append(.executable(name: "Counter", targets: ["Counter"]))
 }
+targets.append(
+  .testTarget(
+    name: "CrossUICoreTests",
+    dependencies: ["CrossUICore"]
+  )
+)
 targets.append(
   .testTarget(
     name: "CrossSwiftUIRuntimeTests",

@@ -22,7 +22,7 @@ func makeComposeSession() -> ComposeSession {
 }
 ```
 
-Keep `count` outside the render closure so taps update the same counter. Each mount gets its own state. Return one root element.
+When building primitive `ComposeElement` trees directly (as above), keep `var count = 0` outside the render closure so taps update the same variable for that session. For reusable stateful UI, conform to `SwiftCompose.View` and use `@SwiftCompose.State` / `@SwiftCompose.Binding` so the session manages per-mount storage, sibling/branch/key isolation, and async refresh scheduling automatically. Always return one root element.
 
 The [Gallery root](../../Examples/SwiftComposeGallery/Sources/App/SwiftComposeGalleryApp.swift) shows how to share state across `Scaffold` and navigation.
 
@@ -44,7 +44,8 @@ Run the [device checks](../../Examples/SwiftComposeGallery/README.md#interaction
 
 ## Work with native controls
 
-- **Layout.** Combine `ComposeElement`, `@ComposeBuilder`, and `ComposeModifier`. Sizes and spacing use dp.
+- **Composition & state lifecycle.** Compose reusable views with `SwiftCompose.View`, `@SwiftCompose.ViewBuilder`, `@SwiftCompose.State`, and `@SwiftCompose.Binding` (`var body: some View`), or build trees directly with `ComposeElement`, `@ComposeBuilder`, and `ComposeModifier`. Sizes and spacing use dp. Session-managed `@State` slots are keyed by logical component path (parent, slot, branch, key, sibling position), view type, and property index with a monotonic mount generation. Unmounted slots are pruned after a committed render pass so remounting starts fresh from the initial value and stale events, bindings, or callbacks cannot mutate the new mount. `beginNewSessionEpoch()` preserves mounted `@State` across host resyncs; `close()` clears all state permanently.
+- **Async updates & shared view values.** Registered component/modifier event handlers (such as `Button`, `TextField`, `Switch`, and `.clickable`) capture their mount scope, keeping the same `@State`-bearing view struct value isolated even when reused across roots, siblings, or remounts. `$state` (`Binding`) obtained inside `body` or a registered event handler is bound directly to its `(session, slot, generation)` and can be read or written safely from any thread; external writes coalesce into a single refresh callback (`setRefreshHandler` / `renderIfNeeded`, dispatched via JNI onto Android's main `Looper`), while synchronous `dispatchEventAndRender` commits without a duplicate async refresh. A raw escaping closure that captures `self` directly (without registering as an event handler or capturing `$state`) works across threads only while that view value has a single mount; once the same view struct value is reused across multiple roots, sibling positions, or remounted generations, out-of-scope raw escaping closures become safe no-ops instead of hijacking another mount or mutating the initial value—capture `$state` (`Binding`) for stored/async external callbacks and register UI actions through component or modifier handlers.
 - **Scrolling.** Use a stable, session-unique key like `LazyColumn(scrollKey: "catalog")`. Direct children of `Scaffold` also restore the collapsing app bar.
 - **Dates.** `DatePicker` appears inline unless you set a nonempty `dialogLabel`. Dates use seconds at midnight UTC. Cancel preserves the value.
 

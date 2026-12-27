@@ -8,7 +8,13 @@ object ComposeBridge {
     external fun nativeValidateHandshake(handle: Long, hostSchemaJson: String): String?
 
     @JvmStatic
+    external fun nativeSetRefreshCallback(handle: Long, callback: Runnable?)
+
+    @JvmStatic
     external fun nativeRender(handle: Long, forceFull: Boolean): String
+
+    @JvmStatic
+    external fun nativeRenderIfNeeded(handle: Long): String?
 
     @JvmStatic
     external fun nativeDispatchEvent(handle: Long, eventJson: String): String

@@ -319,7 +319,23 @@ public enum HarmonyBuilder {
       return objURL
     }
 
-    // 2. Compile CrossSwiftUIRuntime (recursive so subdirectories like NativeEngine/ are included)
+    // 2. Compile CrossUICore and CrossSwiftUIRuntime (recursive so subdirectories like NativeEngine/ are included)
+    let uiCoreSrcDir = crossSwiftRoot.appendingPathComponent("Sources/CrossUICore")
+    let uiCoreSources = collectSwiftFiles(in: uiCoreSrcDir)
+    guard !uiCoreSources.isEmpty else {
+      throw BuildBackendError.toolMissing(
+        "Missing CrossUICore sources at '\(uiCoreSrcDir.path)'."
+      )
+    }
+    _ = try compileSwiftModule(
+      moduleName: "CrossUICore",
+      outputStem: "CrossUICore",
+      sources: uiCoreSources,
+      extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
+      allowCache: true
+    )
+    let uiCoreModURL = runtimeDir.appendingPathComponent("CrossUICore.swiftmodule")
+
     let runtimeSrcDir = crossSwiftRoot.appendingPathComponent("Sources/CrossSwiftUIRuntime")
     let runtimeSources = collectSwiftFiles(in: runtimeSrcDir)
     _ = try compileSwiftModule(
@@ -327,6 +343,7 @@ public enum HarmonyBuilder {
       outputStem: "CrossSwiftUIRuntime",
       sources: runtimeSources,
       extraFlags: ["-swift-version", "5", "-package-name", "CrossSwiftUI"],
+      dependencyOutputs: [uiCoreModURL],
       allowCache: true
     )
     let runtimeModURL = runtimeDir.appendingPathComponent("CrossSwiftUIRuntime.swiftmodule")
@@ -343,11 +360,11 @@ public enum HarmonyBuilder {
     }
 
     var internalObjectNames: [String] = []
-    var compiledModules: Set<String> = ["CrossSwiftUIRuntime", "CrossSwiftUI", "SwiftUI", "NativeAPI"]
+    var compiledModules: Set<String> = ["CrossUICore", "CrossSwiftUIRuntime", "CrossSwiftUI", "SwiftUI", "NativeAPI"]
 
     // 3b. Compile desktop Apple-framework compatibility shims & consolidated CrossSwiftUI module
     if desktopShims {
-      var compiledModURLs: [URL] = [nativeModURL, runtimeModURL]
+      var compiledModURLs: [URL] = [nativeModURL, uiCoreModURL, runtimeModURL]
       for spec in CrossSwiftCatalog.harmonyDesktopSwiftShims {
         let dir = crossSwiftRoot.appendingPathComponent(spec.relativePath)
         var swiftFiles = collectSwiftFiles(in: dir).filter { !spec.excludes.contains($0.lastPathComponent) }
@@ -416,7 +433,7 @@ public enum HarmonyBuilder {
     }
 
     // 5. Compile compatible remote/local SwiftPM package library targets and internal targets
-    var dependencyModURLs: [URL] = [nativeModURL, runtimeModURL]
+    var dependencyModURLs: [URL] = [nativeModURL, uiCoreModURL, runtimeModURL]
     let swiftUIModURL = runtimeDir.appendingPathComponent("SwiftUI.swiftmodule")
     if fm.fileExists(atPath: swiftUIModURL.path) {
       dependencyModURLs.append(swiftUIModURL)

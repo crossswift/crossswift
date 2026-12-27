@@ -327,10 +327,16 @@ public struct NativeHostEvent: Equatable, Hashable, Sendable, Codable {
   }
 }
 
+public enum BridgeDiagnostic: Equatable, Hashable, Sendable {
+  case multipleRootNodes(count: Int)
+  case duplicateKey(key: String, occurrence: Int)
+}
+
 public enum BridgeError: Error, Equatable, Sendable {
   case schemaMismatch(expected: BridgeSchema, actual: BridgeSchema)
   case sessionTerminated
   case invalidWirePayload(String)
   case invalidSessionEpoch(expected: UInt64, actual: UInt64)
   case missingBaselineForDelta
+  case multipleRootNodes(count: Int)
 }

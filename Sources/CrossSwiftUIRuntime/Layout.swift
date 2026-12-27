@@ -1,3 +1,5 @@
+import CrossUICore
+
 /// Deterministic metrics for tests and backends without a text measurer.
 /// Windows supplies real font measurement to LayoutEngine instead.
 
@@ -1640,26 +1642,28 @@ public struct LayoutEngine {
         EvaluationGraph.active = savedEvalGraph
         EnvironmentValues.current = savedEnv
       }
-      let laneW: Double? = offeredW.map {
-        max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
-      }
-      let laneH: Double? = offeredH.map {
-        max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
-      }
-      var sizes: [Size] = []
-      sizes.reserveCapacity(source.count)
-      for idx in 0..<source.count {
-        let itemPath = probeRoot.appending(id: source.key).appending(index: idx)
-        var sample = source.makeRowElement(at: idx, path: itemPath)
-        sample = normalize(sample)
-        resolveEnvironment(&sample, colorScheme: source.capturedEnvironment.colorScheme)
-        if source.axis == .vertical {
-          sizes.append(measure(sample, ProposedViewSize(width: laneW.map { CGFloat($0) }, height: nil)))
-        } else {
-          sizes.append(measure(sample, ProposedViewSize(width: nil, height: laneH.map { CGFloat($0) })))
+      return ReadTracking.withTracker(nil) {
+        let laneW: Double? = offeredW.map {
+          max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
         }
+        let laneH: Double? = offeredH.map {
+          max(0, ($0 - Double(lanes - 1) * source.spacing) / Double(lanes))
+        }
+        var sizes: [Size] = []
+        sizes.reserveCapacity(source.count)
+        for idx in 0..<source.count {
+          let itemPath = probeRoot.appending(id: source.key).appending(index: idx)
+          var sample = source.makeRowElement(at: idx, path: itemPath)
+          sample = normalize(sample)
+          resolveEnvironment(&sample, colorScheme: source.capturedEnvironment.colorScheme)
+          if source.axis == .vertical {
+            sizes.append(measure(sample, ProposedViewSize(width: laneW.map { CGFloat($0) }, height: nil)))
+          } else {
+            sizes.append(measure(sample, ProposedViewSize(width: nil, height: laneH.map { CGFloat($0) })))
+          }
+        }
+        return sizes
       }
-      return sizes
     }()
     let result: Size
     if source.axis == .vertical {

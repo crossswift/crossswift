@@ -1,3 +1,4 @@
+#include <atomic>
 #include <cerrno>
 #include <cstdint>
 #include <cstdlib>
@@ -20,6 +21,7 @@ __attribute__((weak, visibility("hidden"))) int posix_spawn_file_actions_addchdi
 }
 
 using SwiftArkUIBatchCallback = void (*)(void* context, const char* batchJson);
+using SwiftArkUIRefreshCallback = void (*)(void* context);
 
 // Implemented by the SwiftArkUI application module to register its root view.
 void swift_arkui_app_bootstrap(void);
@@ -30,6 +32,10 @@ char* swift_arkui_mount(
     const char* hostSchemaJson,
     void* context,
     SwiftArkUIBatchCallback onBatch);
+void swift_arkui_set_refresh_callback(
+    void* context,
+    SwiftArkUIRefreshCallback onRefresh);
+int32_t swift_arkui_render_if_needed(void);
 int32_t swift_arkui_dispatch_event(const char* eventJson);
 int32_t swift_arkui_begin_new_epoch(void);
 void swift_arkui_unmount(void);
@@ -42,6 +48,8 @@ namespace {
 struct BatchSlot {
   napi_env env = nullptr;
   napi_ref callback = nullptr;
+  napi_threadsafe_function refreshTsfn = nullptr;
+  std::atomic<bool> refreshPending{false};
 };
 
 BatchSlot* g_slot = nullptr;
@@ -56,14 +64,47 @@ void ClearPendingException(napi_env env) {
   }
 }
 
-void ReleaseSlot() {
-  swift_arkui_unmount();
-  if (g_slot != nullptr) {
-    if (g_slot->env != nullptr && g_slot->callback != nullptr) {
-      napi_delete_reference(g_slot->env, g_slot->callback);
+void OnRefreshFinalize(napi_env, void* finalizeData, void*) {
+  auto* slot = static_cast<BatchSlot*>(finalizeData);
+  delete slot;
+}
+
+void OnRefreshOnJsThread(napi_env env, napi_value, void* context, void*) {
+  auto* slot = static_cast<BatchSlot*>(context);
+  if (slot == nullptr) return;
+  slot->refreshPending.store(false, std::memory_order_release);
+  if (env == nullptr || slot != g_slot) return;
+  swift_arkui_render_if_needed();
+}
+
+void OnSwiftRefreshRequested(void* context) {
+  auto* slot = static_cast<BatchSlot*>(context);
+  if (slot == nullptr || slot->refreshTsfn == nullptr) return;
+  bool expected = false;
+  if (slot->refreshPending.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    if (napi_call_threadsafe_function(slot->refreshTsfn, nullptr, napi_tsfn_nonblocking) != napi_ok) {
+      slot->refreshPending.store(false, std::memory_order_release);
     }
-    delete g_slot;
-    g_slot = nullptr;
+  }
+}
+
+void ReleaseSlot() {
+  BatchSlot* slot = g_slot;
+  g_slot = nullptr;
+  swift_arkui_set_refresh_callback(nullptr, nullptr);
+  swift_arkui_unmount();
+  if (slot != nullptr) {
+    if (slot->env != nullptr && slot->callback != nullptr) {
+      napi_delete_reference(slot->env, slot->callback);
+      slot->callback = nullptr;
+    }
+    if (slot->refreshTsfn != nullptr) {
+      napi_threadsafe_function tsfn = slot->refreshTsfn;
+      slot->refreshTsfn = nullptr;
+      napi_release_threadsafe_function(tsfn, napi_tsfn_abort);
+    } else {
+      delete slot;
+    }
   }
 }
 
@@ -165,7 +206,27 @@ napi_value NapiMount(napi_env env, napi_callback_info info) {
     napi_create_string_utf8(env, "mount: failed to retain callback", NAPI_AUTO_LENGTH, &err);
     return err;
   }
+
+  napi_value workName = nullptr;
+  if (napi_create_string_utf8(env, "SwiftArkUIRefresh", NAPI_AUTO_LENGTH, &workName) == napi_ok) {
+    napi_create_threadsafe_function(
+        env,
+        nullptr,
+        nullptr,
+        workName,
+        0,
+        1,
+        slot,
+        OnRefreshFinalize,
+        slot,
+        OnRefreshOnJsThread,
+        &slot->refreshTsfn);
+  }
+
   g_slot = slot;
+  if (slot->refreshTsfn != nullptr) {
+    swift_arkui_set_refresh_callback(slot, OnSwiftRefreshRequested);
+  }
 
   char* error = swift_arkui_mount(hostSchemaJson.c_str(), g_slot, OnSwiftBatch);
   napi_value result = nullptr;

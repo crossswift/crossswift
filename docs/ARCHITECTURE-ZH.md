@@ -12,6 +12,7 @@
 | --- | --- |
 | 构建 | [CrossXcodeBuild](../Sources/CrossXcodeBuild) 读取工程或工作区，解析依赖、编译资源并选择平台宿主 |
 | 导入 | [Facades](../Sources/Facades) 让非 Apple 平台也能用 `import SwiftUI`。桌面端还提供 AppKit、UIKit 和 Cocoa 入口 |
+| 核心 | [CrossUICore](../Sources/CrossUICore) 提供无平台依赖的 `View`、`ViewBuilder`、`State` 与 `Binding`，供 `CrossSwiftUIRuntime`、`CrossUIBridge`、`SwiftCompose` 与 `SwiftArkUI` 共用 |
 | 计算 | [CrossSwiftUIRuntime](../Sources/CrossSwiftUIRuntime) 管理状态和元素树，计算布局，不依赖平台 UI 框架 |
 | 显示 | [CrossSwiftUI](../Sources/CrossSwiftUI) 连接窗口、事件循环和平台控件 |
 
@@ -24,7 +25,7 @@ macOS 和 iOS 应用继续使用 Apple SDK。macOS 也能运行构建工具和�
 - **Android** 通过 [JNI 桥接](ANDROID-ZH.md) 将布局交给 Jetpack Compose。
 - **HarmonyOS** 通过 [Harmony 后端](../Sources/CrossSwiftUI/Harmony) 将布局交给 ArkTS 宿主。
 
-如果要直接使用平台组件，可选 [SwiftCompose](../specs/swiftcompose.md) 或 [SwiftArkUI](../specs/swiftarkui.md)。两者共用 [CrossUIBridge](../specs/ui-bridge.md) 管理节点、会话和事件，由平台负责布局。
+如果要直接使用平台组件，可选 [SwiftCompose](../specs/swiftcompose.md) 或 [SwiftArkUI](../specs/swiftarkui.md)。两者分别暴露基于 `CrossUICore` 的 `View`、`ViewBuilder`、`State`、`Binding`，并共用 [CrossUIBridge](../specs/ui-bridge.md) 管理组件状态、节点身份、会话、异步刷新合并和事件，由平台负责布局。
 
 ### 兼容层负责什么
 

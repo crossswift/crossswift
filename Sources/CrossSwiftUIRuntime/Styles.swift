@@ -1,3 +1,5 @@
+import CrossUICore
+
 /// Timing for the supported Windows drawing-property animations.
 
 public struct Font: Hashable, Sendable {
@@ -203,7 +205,7 @@ public struct Group<Content: View>: View {
   public init(@ViewBuilder content: () -> Content) { self.content = content() }
   public var body: some View { content }
 }
-extension Optional: View where Wrapped: View {
+extension Optional: CrossUICore.View, View where Wrapped: View {
   public var body: some View { if let value = self { value } }
 }
 public enum RoundedCornerStyle: Hashable, Sendable { case circular, continuous }

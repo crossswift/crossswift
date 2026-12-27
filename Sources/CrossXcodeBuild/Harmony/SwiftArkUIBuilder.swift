@@ -174,7 +174,22 @@ public enum SwiftArkUIBuilder {
       return objURL
     }
 
-    // 2. Compile CrossUIBridge, SwiftArkUI, SwiftArkUIHarmony
+    // 2. Compile CrossUICore, CrossUIBridge, SwiftArkUI, SwiftArkUIHarmony
+    let uiCoreSources = HarmonyBuilder.collectSwiftFiles(
+      in: crossSwiftRoot.appendingPathComponent("Sources/CrossUICore")
+    )
+    guard !uiCoreSources.isEmpty else {
+      throw BuildBackendError.toolMissing("Missing CrossUICore sources.")
+    }
+    _ = try compileSwiftModule(
+      moduleName: "CrossUICore",
+      outputStem: "CrossUICore",
+      sources: uiCoreSources,
+      extraFlags: ["-package-name", "CrossSwiftUI"],
+      allowCache: true
+    )
+    let uiCoreModURL = runtimeDir.appendingPathComponent("CrossUICore.swiftmodule")
+
     let coreSources = HarmonyBuilder.collectSwiftFiles(
       in: crossSwiftRoot.appendingPathComponent("Sources/CrossUIBridge")
     )
@@ -185,6 +200,8 @@ public enum SwiftArkUIBuilder {
       moduleName: "CrossUIBridge",
       outputStem: "CrossUIBridge",
       sources: coreSources,
+      extraFlags: ["-package-name", "CrossSwiftUI"],
+      dependencyOutputs: [uiCoreModURL],
       allowCache: true
     )
     let coreModURL = runtimeDir.appendingPathComponent("CrossUIBridge.swiftmodule")
@@ -199,7 +216,8 @@ public enum SwiftArkUIBuilder {
       moduleName: "SwiftArkUI",
       outputStem: "SwiftArkUI",
       sources: arkUISources,
-      dependencyOutputs: [coreModURL],
+      extraFlags: ["-package-name", "CrossSwiftUI"],
+      dependencyOutputs: [uiCoreModURL, coreModURL],
       allowCache: true
     )
     let arkUIModURL = runtimeDir.appendingPathComponent("SwiftArkUI.swiftmodule")
@@ -216,13 +234,14 @@ public enum SwiftArkUIBuilder {
       moduleName: "SwiftArkUIHarmony",
       outputStem: "SwiftArkUIHarmony",
       sources: [harmonyHostFile],
-      dependencyOutputs: [coreModURL, arkUIModURL],
+      extraFlags: ["-package-name", "CrossSwiftUI"],
+      dependencyOutputs: [uiCoreModURL, coreModURL, arkUIModURL],
       allowCache: true
     )
     let harmonyModURL = runtimeDir.appendingPathComponent("SwiftArkUIHarmony.swiftmodule")
 
     var internalObjectNames: [String] = []
-    var dependencyModURLs: [URL] = [coreModURL, arkUIModURL, harmonyModURL]
+    var dependencyModURLs: [URL] = [uiCoreModURL, coreModURL, arkUIModURL, harmonyModURL]
 
     // 3. Compile pure-Swift local SwiftPM package targets (e.g. DazzUIMobile)
     let localTargets = SwiftSourceUtilities.collectLocalPackageTargets(from: project, platform: .harmonyos)
@@ -659,7 +678,7 @@ public enum SwiftArkUIBuilder {
     configuration: BuildConfiguration
   ) -> String {
     let swiftObjects = (
-      ["CrossUIBridge.o", "SwiftArkUI.o", "SwiftArkUIHarmony.o"]
+      ["CrossUICore.o", "CrossUIBridge.o", "SwiftArkUI.o", "SwiftArkUIHarmony.o"]
       + internalObjectNames
       + ["\(executableName).o", "swiftrt.o"]
     ).map { "  \"${SWIFT_INPUTS}/\($0)\"" }.joined(separator: "\n")

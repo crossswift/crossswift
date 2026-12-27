@@ -14,7 +14,7 @@ func makeArkUISession() -> ArkUISession {
 }
 ```
 
-每次挂载都创建独立状态，避免页面间共享全局变量。同一棵树只用 SwiftArkUI 的组件和修饰符。遇到重名时写全名，如 `SwiftArkUI.Button`。
+每次挂载都创建独立状态，避免页面间共享全局变量。组合视图可直接遵守 `SwiftArkUI.View`，使用 `SwiftArkUI.ViewBuilder`、`SwiftArkUI.State`、`SwiftArkUI.Binding` 编写 `var body: some View`，并可与现有 `any ArkUIElement` 会话混用；根视图必须产出单一根节点，多根节点会被显式诊断并中止会话。同一棵树只用 SwiftArkUI 的组件和修饰符。遇到重名时写全名，如 `SwiftArkUI.Button`。
 
 - `width` 和 `height` 使用 vp，`aspectRatio` 必须大于零。
 - `TextArea` 用 `maxLines` 限制行数。`onFocusChange` 报告焦点变化，`onChange` 返回包含换行的文本。

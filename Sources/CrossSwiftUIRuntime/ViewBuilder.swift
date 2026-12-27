@@ -1,3 +1,5 @@
+import CrossUICore
+
 /// Builds a ``View`` from a closure with 0–10 child expressions, plus
 /// conditionals and loops.
 ///
@@ -15,8 +17,15 @@
 
 /// The fragment produced by a `for` loop in a builder block.
 
-@resultBuilder
-public enum ViewBuilder {
+public enum SwiftUIFamily {}
+
+public typealias ViewBuilder = CrossUICore.ViewBuilder<SwiftUIFamily>
+
+extension CrossUICore.ViewBuilder where Family == SwiftUIFamily {
+  public static func buildFinalResult<V: View>(_ value: V) -> V {
+    value
+  }
+
   public static func buildExpression<V: View>(_ expression: V) -> V {
     expression
   }

@@ -14,7 +14,7 @@ func makeComposeSession() -> ComposeSession {
 }
 ```
 
-每次挂载都创建独立状态，避免页面间共享全局变量。同一棵树只用 SwiftCompose 的组件和修饰符。遇到重名时写全名，如 `SwiftCompose.Button`。
+每次挂载都创建独立状态，避免页面间共享全局变量。组合视图可直接遵守 `SwiftCompose.View`，使用 `SwiftCompose.ViewBuilder`、`SwiftCompose.State`、`SwiftCompose.Binding` 编写 `var body: some View`，并可与现有 `any ComposeElement` 会话混用；根视图必须产出单一根节点，多根节点会被显式诊断并中止会话。同一棵树只用 SwiftCompose 的组件和修饰符。遇到重名时写全名，如 `SwiftCompose.Button`。
 
 - `width` 和 `height` 使用 dp，`aspectRatio` 必须大于零。
 - `TextField(value:minLines:maxLines:onFocusChange:onValueChange:)` 保留换行。`minLines` 至少为 1，`maxLines` 不能小于它。

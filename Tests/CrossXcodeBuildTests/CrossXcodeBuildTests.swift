@@ -1260,13 +1260,16 @@ final class CrossXcodeBuildTests: XCTestCase {
       linuxIconVariants: [],
       generatedSymbolsSwiftURL: nil
     )
-    _ = try HarmonyBuilder.stageProject(
+    let hapURL = try HarmonyBuilder.stageProject(
       project: project,
       harmonyArtifacts: artifacts,
       compiledAssets: compiledAssets,
       crossSwiftRoot: repositoryRoot,
-      destinationDir: destDir
+      destinationDir: destDir,
+      quiet: true,
+      assembleHAP: false
     )
+    XCTAssertNil(hapURL)
 
     let buildProfile = try String(contentsOf: destDir.appendingPathComponent("build-profile.json5"), encoding: .utf8)
     XCTAssertTrue(buildProfile.contains("\"targetSdkVersion\": \"20.0.0\""))
@@ -1378,13 +1381,16 @@ final class CrossXcodeBuildTests: XCTestCase {
       linuxIconVariants: [],
       generatedSymbolsSwiftURL: nil
     )
-    _ = try HarmonyBuilder.stageProject(
+    let hapURL = try HarmonyBuilder.stageProject(
       project: project,
       harmonyArtifacts: artifacts,
       compiledAssets: compiledAssets,
       crossSwiftRoot: repositoryRoot,
-      destinationDir: destDir
+      destinationDir: destDir,
+      quiet: true,
+      assembleHAP: false
     )
+    XCTAssertNil(hapURL)
 
     let cmake = try String(contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/CMakeLists.txt"), encoding: .utf8)
     XCTAssertTrue(cmake.contains("LANGUAGES C CXX"))
@@ -1446,13 +1452,16 @@ final class CrossXcodeBuildTests: XCTestCase {
     )
     let accessoryDest = tmp.appendingPathComponent("staged-accessory")
     try fm.createDirectory(at: accessoryDest, withIntermediateDirectories: true)
-    _ = try HarmonyBuilder.stageProject(
+    let accessoryHapURL = try HarmonyBuilder.stageProject(
       project: accessoryProject,
       harmonyArtifacts: artifacts,
       compiledAssets: compiledAssets,
       crossSwiftRoot: repositoryRoot,
-      destinationDir: accessoryDest
+      destinationDir: accessoryDest,
+      quiet: true,
+      assembleHAP: false
     )
+    XCTAssertNil(accessoryHapURL)
     XCTAssertTrue(fm.fileExists(atPath: accessoryDest.appendingPathComponent("entry/src/main/ets/pages/HostAnchor.ets").path))
     let accessoryPages = try String(contentsOf: accessoryDest.appendingPathComponent("entry/src/main/resources/base/profile/main_pages.json"), encoding: .utf8)
     XCTAssertTrue(accessoryPages.contains("pages/HostAnchor"))
