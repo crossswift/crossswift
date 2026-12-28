@@ -535,12 +535,10 @@ private struct HGridContent<Content: View>: View, _PrimitiveView {
           var colChildren: [Element] = []
           for idx in start..<end {
             var item = children[idx]
-            item.props.fillWidth = true
             let rowIdx = idx - start
             if rowIdx < layout.rows.count, case .fixed(let h) = layout.rows[rowIdx].size {
               var slotProps = NodeProps()
               slotProps.frameHeight = Double(h)
-              slotProps.fillWidth = true
               slotProps.alignment = .center
               item = Element(kind: .frame, props: slotProps, children: [item])
             }
@@ -548,7 +546,7 @@ private struct HGridContent<Content: View>: View, _PrimitiveView {
           }
           var colProps = NodeProps()
           colProps.spacing = rowSpacing
-          colProps.horizontalAlignment = .leading
+          colProps.horizontalAlignment = .center
           columns.append(Element(kind: .container(.vertical), props: colProps, children: colChildren))
         }
         var rowProps = NodeProps()

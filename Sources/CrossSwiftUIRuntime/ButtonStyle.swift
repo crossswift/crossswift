@@ -352,7 +352,7 @@ public struct BorderedButtonStyle: ButtonStyle {
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
       return AnyView(styled.foregroundStyle(enabled ? ink : Color.secondary))
       #else
-      if configuration.role == .destructive {
+      if configuration.role == .destructive && !desktop {
         return AnyView(styled.foregroundStyle(destructiveInk))
       }
       return AnyView(styled)

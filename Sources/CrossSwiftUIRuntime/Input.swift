@@ -297,9 +297,14 @@ public struct TextField: View, _PrimitiveView {
     // here is what lets a host that draws its own chrome (Android's Compose
     // renderer) stop guessing from the system setting.
     p.colorSchemeOverride = env.colorScheme
+    let desktopFormInline = env.drawsDesktopControls && env.inGroupedForm
+      && env.plainTextFieldStyle == nil && !compactRow && !env.labelsHidden && !title.isEmpty && axis == .horizontal
+    if desktopFormInline {
+      p.textAlignment = .trailing
+    }
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
-    if env.drawsDesktopControls && env.plainTextFieldStyle != true {
+    if env.drawsDesktopControls && env.plainTextFieldStyle != true && !desktopFormInline {
       e = _render(DesktopFieldBorder(editor: e), path: path)
     }
     if env.inGroupedForm && !compactRow && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
@@ -311,7 +316,9 @@ public struct TextField: View, _PrimitiveView {
       spacerProps.flex = 1
       spacerProps.spacerMinLength = 12
       let spacerEl = Element(kind: .spacer, props: spacerProps)
-      e.props.maxWidth = 240
+      if !desktopFormInline {
+        e.props.maxWidth = 240
+      }
       var rowProps = NodeProps()
       rowProps.spacing = 0
       rowProps.verticalAlignment = .center
@@ -344,12 +351,12 @@ private struct DesktopFieldBorder: View, _PrimitiveView {
     chrome.padding = EdgeInsets(top: y, leading: x, bottom: y, trailing: x)
     chrome.cornerRadius = x
     chrome.background = Color { scheme in
-      let level = scheme == .dark ? 0.16 : 1.0
+      let level = scheme == .dark ? 0.12 : 1.0
       return (level, level, level, 1)
     }
     let active = focused && env.isEnabled
     chrome.borderWidth = active ? 2 : 1
-    chrome.borderColor = active ? env.tint.opacity(0.85) : Color.primary.opacity(0.2)
+    chrome.borderColor = active ? env.tint.opacity(0.85) : Color.primary.opacity(0.16)
     var border = Element(kind: .padding, props: chrome, children: [editor])
     // Native focus events bubble from the editor to its retained ancestors.
     border.focusAction = { focused = $0 }

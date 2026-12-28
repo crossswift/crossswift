@@ -2,7 +2,8 @@
   #if NATIVEAPI_WASI_WEB
     import JavaScriptKit
   #endif
-  #if CROSS_SWIFTUI_ESSENTIALS
+  #if CROSS_SWIFTUI_ZERO_FOUNDATION
+  #elseif CROSS_SWIFTUI_ESSENTIALS
     import FoundationEssentials
   #else
     import Foundation

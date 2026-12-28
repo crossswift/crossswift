@@ -2603,8 +2603,13 @@
       props: NativeNodeProps,
       isInitial: Bool = false
     ) {
-      if changed.contains(.text), !isInitial, tf.text != props.text {
-        tf.setText(props.text)
+      if changed.contains(.text) {
+        if !isInitial || props.textAlignment != .leading {
+          tf.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
+        }
+        if !isInitial, tf.text != props.text {
+          tf.setText(props.text)
+        }
       }
       if changed.contains(.placeholder), (!isInitial || !props.placeholder.isEmpty) {
         tf.setPlaceholder(props.placeholder.isEmpty ? nil : props.placeholder)

@@ -390,9 +390,18 @@ public struct Material: ShapeStyle, View, Sendable {
   public static let bar = Material(kind: .bar)
 
   public func _resolvePrimaryColor(in env: EnvironmentValues) -> Color {
-    let alpha: Double = kind == .ultraThin ? 0.55 : (kind == .thin ? 0.70 : 0.84)
+    let lightAlpha: Double
+    let darkAlpha: Double
+    switch kind {
+    case .ultraThin: (lightAlpha, darkAlpha) = (0.36, 0.30)
+    case .thin: (lightAlpha, darkAlpha) = (0.50, 0.44)
+    case .regular: (lightAlpha, darkAlpha) = (0.64, 0.56)
+    case .thick: (lightAlpha, darkAlpha) = (0.78, 0.70)
+    case .ultraThick: (lightAlpha, darkAlpha) = (0.88, 0.82)
+    case .bar: (lightAlpha, darkAlpha) = (0.82, 0.74)
+    }
     return Color { scheme in
-      scheme == .dark ? (0.14, 0.14, 0.16, alpha) : (0.95, 0.95, 0.97, alpha)
+      scheme == .dark ? (0.16, 0.15, 0.18, darkAlpha) : (0.96, 0.96, 0.98, lightAlpha)
     }
   }
 

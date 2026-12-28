@@ -234,7 +234,9 @@ extension Text: _PrimitiveView {
             linkIdx = idx
             linkActions[idx] = { _ = openURL(url) }
             rFg = run.color ?? tint
-            if !run.isUnderline { rUnderline = true }
+            if !run.isUnderline && !EnvironmentValues.current.drawsDesktopControls {
+              rUnderline = true
+            }
           }
           nativeRuns.append(NativeTextRun(
             text: run.text,
@@ -272,7 +274,9 @@ extension Text: _PrimitiveView {
         }
         guard let url = run.link else { return Element(kind: .text, props: child) }
         let openURL = EnvironmentValues.current.openURL
-        child.underline = true
+        if !EnvironmentValues.current.drawsDesktopControls {
+          child.underline = true
+        }
         child.foreground = run.color ?? EnvironmentValues.current.tint
         child.accessibilityTraits = AccessibilityTraits.isLink.rawValue
         return Element(kind: .text, props: child, action: { _ = openURL(url) })

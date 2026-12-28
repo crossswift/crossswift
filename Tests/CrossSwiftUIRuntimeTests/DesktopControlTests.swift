@@ -200,7 +200,8 @@ final class DesktopControlTests: XCTestCase {
     XCTAssertEqual(hoverEvents, [true, false])
 
     renderer.dispatchTap(refresh)
-    XCTAssertGreaterThan(backend.liveNodes[label]?.props.foreground?.red ?? 0, 0.7)
+    // macOS 27 desktop .bordered destructive buttons retain primary ink (not red).
+    XCTAssertLessThan(backend.liveNodes[label]?.props.foreground?.red ?? 0, 0.2)
     renderer.dispatchTap(refresh)
     XCTAssertLessThan(try frame(save, backend).height, rect.height)
     renderer.dispatchTap(refresh)

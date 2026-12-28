@@ -1719,6 +1719,15 @@ public struct LayoutEngine {
     let budget = max(0, Double(proposedWidth) - spacingTotal)
     let totalIdeal = ideal.reduce(0, +)
     if totalIdeal <= budget + 0.5 || totalIdeal <= 0 {
+      // Match SwiftUI Grid: when a non-GridRow sibling (e.g. Divider) fills horizontally,
+      // expand the Grid to the proposed width and distribute remaining space evenly across columns.
+      let hasFlexibleSpanningRow = e.children.contains { child in
+        child.kind != .container(.horizontal) && fills(child, horizontal: true)
+      }
+      if hasFlexibleSpanningRow && budget > totalIdeal + 0.5 && proposedWidth.isFinite {
+        let extra = (budget - totalIdeal) / Double(count)
+        return ideal.map { $0 + extra }
+      }
       return ideal
     }
     let scale = budget / totalIdeal

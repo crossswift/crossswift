@@ -1314,7 +1314,8 @@ public final class SwiftPMBackend {
             } else {
               let desktop = Self.preprocessSwiftSourceForCrossPlatform(
                 content,
-                useFoundationEssentials: foundationMode != .full
+                useFoundationEssentials: foundationMode != .full,
+                includeCrossFoundation: foundationMode != .none
               )
               rewritten = foundationMode == .none
                 ? Self.rewriteFoundationImport(desktop, mode: .none)
@@ -1580,7 +1581,8 @@ public final class SwiftPMBackend {
 
   public static func preprocessSwiftSourceForCrossPlatform(
     _ source: String,
-    useFoundationEssentials: Bool = false
+    useFoundationEssentials: Bool = false,
+    includeCrossFoundation: Bool = true
   ) -> String {
     var result = source
 
@@ -1624,7 +1626,7 @@ public final class SwiftPMBackend {
         )
       }
     }
-    if !result.contains("import CrossFoundation") {
+    if includeCrossFoundation && !result.contains("import CrossFoundation") {
       result = "import CrossFoundation\n" + result
     }
 

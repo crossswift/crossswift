@@ -96,6 +96,8 @@ def stage(folder):
             "Package.swift",
             "Examples/DesktopUIGallery",
             "Examples/Counter",
+            "Examples/SwiftComposeGallery/Sources",
+            "Examples/SwiftArkUIGallery/Sources",
         ],
         ROOT.parent / "nativeapi": [
             "core/include",

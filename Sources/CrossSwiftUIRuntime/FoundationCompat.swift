@@ -783,14 +783,14 @@ public final class UserDefaults: @unchecked Sendable {
 
   private let lock = NSLock()
   private var storage: [String: Any] = [:]
-  #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+  #if (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION
     private var preferences: DesktopPreferences?
   #else
     private let persistenceURL: URL?
   #endif
 
   public init(suiteName: String? = nil) {
-    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+    #if (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION
       preferences = DesktopPreferences(suite: suiteName)
       _ = preferences?.synchronize(&storage)
     #elseif os(WASI)
@@ -821,7 +821,7 @@ public final class UserDefaults: @unchecked Sendable {
 
   @discardableResult
   private func persistLocked(changing key: String? = nil) -> Bool {
-    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+    #if (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION
       return preferences?.synchronize(&storage, changing: key) ?? false
     #else
       guard let url = persistenceURL else { return true }
@@ -907,7 +907,7 @@ public final class UserDefaults: @unchecked Sendable {
   public func set(_ value: Any?, forKey defaultName: String) {
     lock.lock()
     if let value {
-      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      #if (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION
         storage[defaultName] = (value as? URL)?.absoluteString ?? value
       #else
         if let data = value as? Data {
