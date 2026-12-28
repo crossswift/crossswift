@@ -91,9 +91,12 @@ struct NativeNodeHandlers {
   var secondaryAction: ((Point) -> Void)?
   var dragAction: ((DragGesture.Value, Bool) -> Void)?
   var dragMinimumDistance: Double = 10
+  var dragUsesGlobalCoordinates: Bool = false
   var highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)? = nil
   var highPriorityDragMinimumDistance: Double = 10
+  var highPriorityDragUsesGlobalCoordinates: Bool = false
   var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
+  var simultaneousDragUsesGlobalCoordinates: [Bool] = []
   var magnifyAction: Element.MagnifyConfig? = nil
   var highPriorityMagnifyAction: Element.MagnifyConfig? = nil
   var simultaneousMagnifyActions: [Element.MagnifyConfig] = []
@@ -137,13 +140,17 @@ struct NativeNodeHandlers {
     if dragAction == nil {
       dragAction = outer.dragAction
       dragMinimumDistance = outer.dragMinimumDistance
+      dragUsesGlobalCoordinates = outer.dragUsesGlobalCoordinates
     }
     if highPriorityDragAction == nil {
       highPriorityDragAction = outer.highPriorityDragAction
       highPriorityDragMinimumDistance = outer.highPriorityDragMinimumDistance
+      highPriorityDragUsesGlobalCoordinates = outer.highPriorityDragUsesGlobalCoordinates
     }
     if !outer.simultaneousDragActions.isEmpty {
       simultaneousDragActions.append(contentsOf: outer.simultaneousDragActions)
+      simultaneousDragUsesGlobalCoordinates.append(
+        contentsOf: outer.simultaneousDragUsesGlobalCoordinates)
     }
     if magnifyAction == nil { magnifyAction = outer.magnifyAction }
     if highPriorityMagnifyAction == nil { highPriorityMagnifyAction = outer.highPriorityMagnifyAction }
@@ -752,9 +759,12 @@ enum NativeNodeCoalescer {
       secondaryAction: secAction,
       dragAction: element.dragAction,
       dragMinimumDistance: element.dragMinimumDistance,
+      dragUsesGlobalCoordinates: element.dragUsesGlobalCoordinates,
       highPriorityDragAction: element.highPriorityDragAction,
       highPriorityDragMinimumDistance: element.highPriorityDragMinimumDistance,
+      highPriorityDragUsesGlobalCoordinates: element.highPriorityDragUsesGlobalCoordinates,
       simultaneousDragActions: element.simultaneousDragActions,
+      simultaneousDragUsesGlobalCoordinates: element.simultaneousDragUsesGlobalCoordinates,
       magnifyAction: element.magnifyAction,
       highPriorityMagnifyAction: element.highPriorityMagnifyAction,
       simultaneousMagnifyActions: element.simultaneousMagnifyActions,

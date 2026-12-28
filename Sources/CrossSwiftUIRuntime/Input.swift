@@ -93,10 +93,12 @@ public struct DragGesture: Gesture {
   fileprivate var updateState: ((Value) -> Void)?
   fileprivate var resetState: (() -> Void)?
   public let minimumDistance: CGFloat
+  let coordinateSpace: CoordinateSpace
   public var changed: ((Value) -> Void)?
   public var ended: ((Value) -> Void)?
   public init(minimumDistance: CGFloat = 10, coordinateSpace: CoordinateSpace = .local) {
     self.minimumDistance = minimumDistance
+    self.coordinateSpace = coordinateSpace
   }
   public func updating<T>(
     _ state: GestureState<T>, body: @escaping (Value, inout T, inout Transaction) -> Void
@@ -522,6 +524,7 @@ extension View {
         }
       } else if let drag = gesture as? DragGesture {
         let minDist = Double(drag.minimumDistance)
+        let isGlobal = drag.coordinateSpace == .global
         let dragHandler: (DragGesture.Value, Bool) -> Void = { value, ended in
           if ended {
             if !value.cancelled { drag.ended?(value) }
@@ -535,11 +538,14 @@ extension View {
         case .standard:
           el.dragMinimumDistance = minDist
           el.dragAction = dragHandler
+          el.dragUsesGlobalCoordinates = isGlobal
         case .simultaneous:
           el.simultaneousDragActions.append(dragHandler)
+          el.simultaneousDragUsesGlobalCoordinates.append(isGlobal)
         case .highPriority:
           el.highPriorityDragMinimumDistance = minDist
           el.highPriorityDragAction = dragHandler
+          el.highPriorityDragUsesGlobalCoordinates = isGlobal
         }
       }
     }

@@ -583,11 +583,14 @@ public struct Element {
     var submitAction: (() -> Void)? = nil
     var dragAction: ((DragGesture.Value, Bool) -> Void)? = nil
     var dragMinimumDistance: Double = 10
+    var dragUsesGlobalCoordinates: Bool = false
     var highPriorityAction: (() -> Void)? = nil
     var simultaneousActions: [() -> Void] = []
     var highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)? = nil
     var highPriorityDragMinimumDistance: Double = 10
+    var highPriorityDragUsesGlobalCoordinates: Bool = false
     var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
+    var simultaneousDragUsesGlobalCoordinates: [Bool] = []
     var magnifyAction: MagnifyConfig? = nil
     var highPriorityMagnifyAction: MagnifyConfig? = nil
     var simultaneousMagnifyActions: [MagnifyConfig] = []
@@ -658,11 +661,14 @@ public struct Element {
       submitAction = other.submitAction
       dragAction = other.dragAction
       dragMinimumDistance = other.dragMinimumDistance
+      dragUsesGlobalCoordinates = other.dragUsesGlobalCoordinates
       highPriorityAction = other.highPriorityAction
       simultaneousActions = other.simultaneousActions
       highPriorityDragAction = other.highPriorityDragAction
       highPriorityDragMinimumDistance = other.highPriorityDragMinimumDistance
+      highPriorityDragUsesGlobalCoordinates = other.highPriorityDragUsesGlobalCoordinates
       simultaneousDragActions = other.simultaneousDragActions
+      simultaneousDragUsesGlobalCoordinates = other.simultaneousDragUsesGlobalCoordinates
       magnifyAction = other.magnifyAction
       highPriorityMagnifyAction = other.highPriorityMagnifyAction
       simultaneousMagnifyActions = other.simultaneousMagnifyActions
@@ -856,6 +862,13 @@ public struct Element {
       yield &box.dragMinimumDistance
     }
   }
+  var dragUsesGlobalCoordinates: Bool {
+    get { extras.dragUsesGlobalCoordinates }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.dragUsesGlobalCoordinates
+    }
+  }
   var highPriorityAction: (() -> Void)? {
     get { extras.highPriorityAction }
     _modify {
@@ -884,11 +897,25 @@ public struct Element {
       yield &box.highPriorityDragMinimumDistance
     }
   }
+  var highPriorityDragUsesGlobalCoordinates: Bool {
+    get { extras.highPriorityDragUsesGlobalCoordinates }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.highPriorityDragUsesGlobalCoordinates
+    }
+  }
   var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] {
     get { extras.simultaneousDragActions }
     _modify {
       let box = uniqueExtras()
       yield &box.simultaneousDragActions
+    }
+  }
+  var simultaneousDragUsesGlobalCoordinates: [Bool] {
+    get { extras.simultaneousDragUsesGlobalCoordinates }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.simultaneousDragUsesGlobalCoordinates
     }
   }
   /// Whether this element has any attached magnification gesture.
@@ -1581,13 +1608,17 @@ extension Element {
     if dragAction == nil, let outerDrag = source.dragAction {
       dragAction = outerDrag
       dragMinimumDistance = source.dragMinimumDistance
+      dragUsesGlobalCoordinates = source.dragUsesGlobalCoordinates
     }
     if highPriorityDragAction == nil, let outerHighDrag = source.highPriorityDragAction {
       highPriorityDragAction = outerHighDrag
       highPriorityDragMinimumDistance = source.highPriorityDragMinimumDistance
+      highPriorityDragUsesGlobalCoordinates = source.highPriorityDragUsesGlobalCoordinates
     }
     if !source.simultaneousDragActions.isEmpty {
       simultaneousDragActions.append(contentsOf: source.simultaneousDragActions)
+      simultaneousDragUsesGlobalCoordinates.append(
+        contentsOf: source.simultaneousDragUsesGlobalCoordinates)
     }
     if longPressAction == nil, let outerLongPress = source.longPressAction {
       longPressAction = outerLongPress

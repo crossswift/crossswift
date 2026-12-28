@@ -55,9 +55,12 @@ struct PointerTargetNode {
   let doubleTapLocationAction: ((CGPoint) -> Void)?
   let dragAction: ((DragGesture.Value, Bool) -> Void)?
   let dragMinimumDistance: Double
+  let dragUsesGlobalCoordinates: Bool
   let highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)?
   let highPriorityDragMinimumDistance: Double
+  let highPriorityDragUsesGlobalCoordinates: Bool
   let simultaneousDragActions: [(DragGesture.Value, Bool) -> Void]
+  let simultaneousDragUsesGlobalCoordinates: [Bool]
   let magnifyAction: Element.MagnifyConfig?
   let highPriorityMagnifyAction: Element.MagnifyConfig?
   let simultaneousMagnifyActions: [Element.MagnifyConfig]
@@ -85,9 +88,12 @@ struct PointerTargetNode {
     self.doubleTapLocationAction = element.doubleTapLocationAction
     self.dragAction = element.dragAction
     self.dragMinimumDistance = element.dragMinimumDistance
+    self.dragUsesGlobalCoordinates = element.dragUsesGlobalCoordinates
     self.highPriorityDragAction = element.highPriorityDragAction
     self.highPriorityDragMinimumDistance = element.highPriorityDragMinimumDistance
+    self.highPriorityDragUsesGlobalCoordinates = element.highPriorityDragUsesGlobalCoordinates
     self.simultaneousDragActions = element.simultaneousDragActions
+    self.simultaneousDragUsesGlobalCoordinates = element.simultaneousDragUsesGlobalCoordinates
     self.magnifyAction = element.magnifyAction
     self.highPriorityMagnifyAction = element.highPriorityMagnifyAction
     self.simultaneousMagnifyActions = element.simultaneousMagnifyActions
@@ -126,9 +132,12 @@ struct PointerTargetNode {
     self.doubleTapLocationAction = handlers.doubleTapLocationAction
     self.dragAction = handlers.dragAction
     self.dragMinimumDistance = handlers.dragMinimumDistance
+    self.dragUsesGlobalCoordinates = handlers.dragUsesGlobalCoordinates
     self.highPriorityDragAction = handlers.highPriorityDragAction
     self.highPriorityDragMinimumDistance = handlers.highPriorityDragMinimumDistance
+    self.highPriorityDragUsesGlobalCoordinates = handlers.highPriorityDragUsesGlobalCoordinates
     self.simultaneousDragActions = handlers.simultaneousDragActions
+    self.simultaneousDragUsesGlobalCoordinates = handlers.simultaneousDragUsesGlobalCoordinates
     self.magnifyAction = handlers.magnifyAction
     self.highPriorityMagnifyAction = handlers.highPriorityMagnifyAction
     self.simultaneousMagnifyActions = handlers.simultaneousMagnifyActions
@@ -144,6 +153,16 @@ struct PointerTargetNode {
     self.linkActions = handlers.linkActions
   }
   #endif
+
+  var simultaneousDrags: [(handler: (DragGesture.Value, Bool) -> Void, usesGlobal: Bool)] {
+    simultaneousDragActions.enumerated().map { index, handler in
+      (
+        handler,
+        simultaneousDragUsesGlobalCoordinates.indices.contains(index)
+          && simultaneousDragUsesGlobalCoordinates[index]
+      )
+    }
+  }
 }
 
 @MainActor
@@ -311,7 +330,9 @@ public final class PointerGestureArbiter {
     var maxTravel: Double = 0
     var doubleTapTargetID: Int? = nil
     var fallbackAction: ((DragGesture.Value, Bool) -> Void)? = nil
+    var fallbackUsesGlobalCoordinates: Bool = false
     var fallbackSimultaneousActions: [(DragGesture.Value, Bool) -> Void] = []
+    var fallbackSimultaneousUsesGlobalCoordinates: [Bool] = []
   }
 
   private struct PendingPinch {
@@ -850,7 +871,9 @@ public final class PointerGestureArbiter {
 
     let simDragNodes = chain.filter { !$0.simultaneousDragActions.isEmpty }
     let simDragIDs = simDragNodes.map(\.id)
-    let simDragFallbacks = simDragNodes.flatMap(\.simultaneousDragActions)
+    let simDragFallbacks = simDragNodes.flatMap(\.simultaneousDrags)
+    let fallbackHandlers = simDragFallbacks.map(\.handler)
+    let fallbackGlobal = simDragFallbacks.map(\.usesGlobal)
     if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
       let minDist = highDrag.highPriorityDragMinimumDistance
       pendingDrag = PendingDrag(
@@ -862,7 +885,9 @@ public final class PointerGestureArbiter {
         minimumDistance: minDist,
         active: minDist <= 0,
         fallbackAction: highDrag.highPriorityDragAction,
-        fallbackSimultaneousActions: simDragFallbacks
+        fallbackUsesGlobalCoordinates: highDrag.highPriorityDragUsesGlobalCoordinates,
+        fallbackSimultaneousActions: fallbackHandlers,
+        fallbackSimultaneousUsesGlobalCoordinates: fallbackGlobal
       )
     } else if let dragNode = chain.first(where: { $0.dragAction != nil }) {
       let minDist = dragNode.dragMinimumDistance
@@ -875,7 +900,9 @@ public final class PointerGestureArbiter {
         minimumDistance: minDist,
         active: minDist <= 0,
         fallbackAction: dragNode.dragAction,
-        fallbackSimultaneousActions: simDragFallbacks
+        fallbackUsesGlobalCoordinates: dragNode.dragUsesGlobalCoordinates,
+        fallbackSimultaneousActions: fallbackHandlers,
+        fallbackSimultaneousUsesGlobalCoordinates: fallbackGlobal
       )
     } else if let firstSimID = simDragIDs.first, let simNode = scene.targetNode(for: firstSimID) {
       pendingDrag = PendingDrag(
@@ -887,7 +914,9 @@ public final class PointerGestureArbiter {
         minimumDistance: 0,
         active: true,
         fallbackAction: nil,
-        fallbackSimultaneousActions: simDragFallbacks
+        fallbackUsesGlobalCoordinates: simNode.simultaneousDrags.first?.usesGlobal ?? false,
+        fallbackSimultaneousActions: fallbackHandlers,
+        fallbackSimultaneousUsesGlobalCoordinates: fallbackGlobal
       )
     }
 
@@ -1538,73 +1567,87 @@ public final class PointerGestureArbiter {
       width: point.x - drag.startRoot.x,
       height: point.y - drag.startRoot.y
     )
-    let startLocal = CGPoint(
-      x: drag.startRoot.x - drag.initialNodeOrigin.x,
-      y: drag.startRoot.y - drag.initialNodeOrigin.y
-    )
-    let currentLocal = CGPoint(
-      x: point.x - drag.initialNodeOrigin.x,
-      y: point.y - drag.initialNodeOrigin.y
-    )
-    let value = DragGesture.Value(
-      location: currentLocal,
-      startLocation: startLocal,
-      translation: translation,
-      time: Date(timeIntervalSinceReferenceDate: timestamp),
-      cancelled: cancelled
-    )
+    let startRoot = drag.startRoot
+    let initialOrigin = drag.initialNodeOrigin
+    let time = Date(timeIntervalSinceReferenceDate: timestamp)
+    func dragValue(usesGlobalCoordinates: Bool) -> DragGesture.Value {
+      let originX = usesGlobalCoordinates ? 0 : initialOrigin.x
+      let originY = usesGlobalCoordinates ? 0 : initialOrigin.y
+      return DragGesture.Value(
+        location: CGPoint(x: point.x - originX, y: point.y - originY),
+        startLocation: CGPoint(
+          x: startRoot.x - originX, y: startRoot.y - originY),
+        translation: translation,
+        time: time,
+        cancelled: cancelled
+      )
+    }
 
     // Look up the live drag target. If a mid-drag re-render recreated the
     // draggable node with a new ID (e.g. a sibling `if` branch toggled and
     // shifted flattened structural keys), rebind seamlessly to the replacement
     // drag target at the drag origin so `.onChanged` and `.onEnded` always run
     // with the latest view closures.
-    var primaryHandler: ((DragGesture.Value, Bool) -> Void)? =
-      scene?.targetNode(for: drag.nodeID).flatMap {
-        drag.isHighPriority ? $0.highPriorityDragAction : $0.dragAction
-      }
-    if primaryHandler == nil, let scene {
-      let chain = scene.hitTestTargets(at: drag.startRoot, hover: false)
-      let replacement: PointerTargetNode? =
-        drag.isHighPriority
-        ? chain.reversed().first(where: { $0.highPriorityDragAction != nil })
-        : chain.first(where: { $0.dragAction != nil })
-      if let replacement {
-        drag.nodeID = replacement.id
-        primaryHandler = drag.isHighPriority ? replacement.highPriorityDragAction : replacement.dragAction
+    var primary: (handler: (DragGesture.Value, Bool) -> Void, usesGlobal: Bool)? = nil
+    if let target = scene?.targetNode(for: drag.nodeID) {
+      if drag.isHighPriority, let handler = target.highPriorityDragAction {
+        primary = (handler, target.highPriorityDragUsesGlobalCoordinates)
+      } else if !drag.isHighPriority, let handler = target.dragAction {
+        primary = (handler, target.dragUsesGlobalCoordinates)
       }
     }
-    if let primaryHandler {
-      drag.fallbackAction = primaryHandler
-      primaryHandler(value, ended)
+    if primary == nil, let scene {
+      let chain = scene.hitTestTargets(at: drag.startRoot, hover: false)
+      if drag.isHighPriority {
+        if let replacement = chain.reversed().first(where: { $0.highPriorityDragAction != nil }),
+          let handler = replacement.highPriorityDragAction
+        {
+          drag.nodeID = replacement.id
+          primary = (handler, replacement.highPriorityDragUsesGlobalCoordinates)
+        }
+      } else if let replacement = chain.first(where: { $0.dragAction != nil }),
+        let handler = replacement.dragAction
+      {
+        drag.nodeID = replacement.id
+        primary = (handler, replacement.dragUsesGlobalCoordinates)
+      }
+    }
+    if let primary {
+      drag.fallbackAction = primary.handler
+      drag.fallbackUsesGlobalCoordinates = primary.usesGlobal
+      primary.handler(dragValue(usesGlobalCoordinates: primary.usesGlobal), ended)
     } else if let fallback = drag.fallbackAction {
-      fallback(value, ended)
+      fallback(dragValue(usesGlobalCoordinates: drag.fallbackUsesGlobalCoordinates), ended)
     }
 
     var invokedSimultaneous = false
     for simID in drag.simultaneousIDs {
       if let simNode = scene?.targetNode(for: simID), !simNode.simultaneousDragActions.isEmpty {
         invokedSimultaneous = true
-        for handler in simNode.simultaneousDragActions {
-          handler(value, ended)
+        for entry in simNode.simultaneousDrags {
+          entry.handler(dragValue(usesGlobalCoordinates: entry.usesGlobal), ended)
         }
       }
     }
     if !invokedSimultaneous && !drag.fallbackSimultaneousActions.isEmpty {
       if let scene {
         let chain = scene.hitTestTargets(at: drag.startRoot, hover: false)
-        let fresh = chain.flatMap(\.simultaneousDragActions)
+        let fresh = chain.flatMap(\.simultaneousDrags)
         if !fresh.isEmpty {
-          drag.fallbackSimultaneousActions = fresh
-          for handler in fresh {
-            handler(value, ended)
+          drag.fallbackSimultaneousActions = fresh.map(\.handler)
+          drag.fallbackSimultaneousUsesGlobalCoordinates = fresh.map(\.usesGlobal)
+          for entry in fresh {
+            entry.handler(dragValue(usesGlobalCoordinates: entry.usesGlobal), ended)
           }
           invokedSimultaneous = true
         }
       }
       if !invokedSimultaneous {
-        for handler in drag.fallbackSimultaneousActions {
-          handler(value, ended)
+        for (index, handler) in drag.fallbackSimultaneousActions.enumerated() {
+          let usesGlobal =
+            drag.fallbackSimultaneousUsesGlobalCoordinates.indices.contains(index)
+            && drag.fallbackSimultaneousUsesGlobalCoordinates[index]
+          handler(dragValue(usesGlobalCoordinates: usesGlobal), ended)
         }
       }
     }

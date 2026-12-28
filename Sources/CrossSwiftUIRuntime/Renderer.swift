@@ -41,7 +41,7 @@
   private var hoveredNodeIDs: [NodeID] = []
   private var focused: NodeID?
   private var dragging: (
-    id: NodeID, isHighPriority: Bool, start: CGPoint, origin: CGPoint,
+    id: NodeID, isHighPriority: Bool, start: CGPoint, origins: [NodeID: CGPoint],
     simultaneousIDs: [NodeID], minDistance: Double, active: Bool
   )?
   private var scrollDrag: (id: NodeID, start: CGPoint, offset: Point, ratio: Double)?
@@ -851,23 +851,29 @@
         }
       }
 
-      let simDrags = chain.filter { !$0.simultaneousDragActions.isEmpty }.map(\.id)
+      let simDragNodes = chain.filter { !$0.simultaneousDragActions.isEmpty }
+      let simDrags = simDragNodes.map(\.id)
+      var dragOrigins: [NodeID: CGPoint] = [:]
+      for dragNode in simDragNodes {
+        dragOrigins[dragNode.id] = CGPoint(
+          x: dragNode.frame.minX, y: dragNode.frame.minY)
+      }
       if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
         let md = highDrag.highPriorityDragMinimumDistance
+        dragOrigins[highDrag.id] = CGPoint(
+          x: highDrag.frame.minX, y: highDrag.frame.minY)
         dragging = (
-          highDrag.id, true, point, CGPoint(x: highDrag.frame.minX, y: highDrag.frame.minY),
-          simDrags, md, md <= 0
+          highDrag.id, true, point, dragOrigins, simDrags, md, md <= 0
         )
       } else if let node = chain.first(where: { $0.dragAction != nil }) {
         let md = node.dragMinimumDistance
+        dragOrigins[node.id] = CGPoint(x: node.frame.minX, y: node.frame.minY)
         dragging = (
-          node.id, false, point, CGPoint(x: node.frame.minX, y: node.frame.minY),
-          simDrags, md, md <= 0
+          node.id, false, point, dragOrigins, simDrags, md, md <= 0
         )
-      } else if let firstSim = simDrags.first, let node = find(firstSim, in: tree) {
+      } else if let firstSim = simDrags.first {
         dragging = (
-          node.id, false, point, CGPoint(x: node.frame.minX, y: node.frame.minY),
-          simDrags, 0, true
+          firstSim, false, point, dragOrigins, simDrags, 0, true
         )
       }
       if let node = chain.first(where: { $0.props.focusable || $0.focusAction != nil }) {
@@ -928,23 +934,38 @@
         }
       }
       if drag.active {
-        let location = CGPoint(x: point.x - drag.origin.x, y: point.y - drag.origin.y)
-        let start = CGPoint(x: drag.start.x - drag.origin.x, y: drag.start.y - drag.origin.y)
-        let dragVal = DragGesture.Value(
-          location: location, startLocation: start,
-          translation: CGSize(width: point.x - drag.start.x, height: point.y - drag.start.y),
-          time: Date())
+        let translation = CGSize(width: point.x - drag.start.x, height: point.y - drag.start.y)
+        let time = Date()
+        func dragValue(for nodeID: NodeID, usesGlobalCoordinates: Bool) -> DragGesture.Value {
+          let nodeOrigin = drag.origins[nodeID] ?? drag.origins[drag.id] ?? .zero
+          let origin = usesGlobalCoordinates ? CGPoint.zero : nodeOrigin
+          return DragGesture.Value(
+            location: CGPoint(x: point.x - origin.x, y: point.y - origin.y),
+            startLocation: CGPoint(x: drag.start.x - origin.x, y: drag.start.y - origin.y),
+            translation: translation,
+            time: time)
+        }
         if let node = find(drag.id, in: tree) {
           if drag.isHighPriority {
-            node.highPriorityDragAction?(dragVal, event == 3)
+            node.highPriorityDragAction?(
+              dragValue(
+                for: node.id,
+                usesGlobalCoordinates: node.highPriorityDragUsesGlobalCoordinates),
+              event == 3)
           } else {
-            node.dragAction?(dragVal, event == 3)
+            node.dragAction?(
+              dragValue(for: node.id, usesGlobalCoordinates: node.dragUsesGlobalCoordinates),
+              event == 3)
           }
         }
         for simID in drag.simultaneousIDs {
           if let simNode = find(simID, in: tree) {
-            for handler in simNode.simultaneousDragActions {
-              handler(dragVal, event == 3)
+            for (index, handler) in simNode.simultaneousDragActions.enumerated() {
+              let usesGlobal =
+                simNode.simultaneousDragUsesGlobalCoordinates.indices.contains(index)
+                && simNode.simultaneousDragUsesGlobalCoordinates[index]
+              handler(
+                dragValue(for: simNode.id, usesGlobalCoordinates: usesGlobal), event == 3)
             }
           }
         }
