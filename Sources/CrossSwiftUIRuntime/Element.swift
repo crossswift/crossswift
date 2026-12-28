@@ -254,6 +254,8 @@ public struct NodeProps: Equatable {
   public var gradient: LinearGradient.Data? = nil
   public var alphaMaskGradient: LinearGradient.Data? = nil
   public var isGlassSurface = false
+  package var glassInfo: GlassSurfaceInfo?
+  package var isGlassRim = false
   public var accessibilityLabel = "", accessibilityValue = "", accessibilityHidden = false
   public var keyboardShortcut: KeyboardShortcut? = nil
   public var coordinateSpace: AnyHashable? = nil
@@ -1405,6 +1407,7 @@ extension Element {
         wrapperProps.cornerRadius = source.props.cornerRadius
         wrapperProps.clipped = source.props.clipped
         wrapperProps.isGlassSurface = source.props.isGlassSurface
+        wrapperProps.glassInfo = source.props.glassInfo
         wrapperProps.alphaMaskGradient = source.props.alphaMaskGradient
         wrapperProps.layoutPriority = props.layoutPriority
         wrapperProps.zIndex = props.zIndex
@@ -1435,6 +1438,7 @@ extension Element {
         }
         if sourceHasGlass {
           props.isGlassSurface = true
+          props.glassInfo = source.props.glassInfo
         }
         if let grad = source.props.alphaMaskGradient {
           props.alphaMaskGradient = grad

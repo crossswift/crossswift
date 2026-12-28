@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.animation.core.animate
@@ -159,7 +160,19 @@ import kotlin.math.roundToInt
 /// chrome follows it instead of the device setting, so a forced-dark editor
 /// keeps dark switches and sliders on a light device.
 internal val LocalCrossSwiftDark = staticCompositionLocalOf { false }
+private val glassControls = setOf(
+    "button", "semanticButton", "menu", "stepper", "progressLinear", "progressCircular", "checkbox",
+    "wheelPicker", "datePicker", "timePicker", "textField", "searchField", "disclosureHeader",
+)
+
 private val LocalParentOpacity = staticCompositionLocalOf { 1f }
+
+// The Swift snapshot includes ancestor opacity. Compose already composites the parent.
+@Composable
+private fun relativeOpacity(opacity: Float): Float {
+    val parent = LocalParentOpacity.current
+    return if (parent > 0f) (opacity / parent).coerceIn(0f, 1f) else 0f
+}
 
 // Composed hit areas and list rows use a uniform highlight. Controls with
 // custom press animations opt out of indications at their clickable modifier.
@@ -656,10 +669,14 @@ class SwiftUIComposeHost(
 
         val snapshot = controls
         val effectiveDark = themeDark ?: dark
-        Box(modifier = modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }) {
+        val renderer = glassRenderer?.invoke()
+        val windowSource = renderer?.rememberPage()
+        Box(modifier = modifier.fillMaxSize().clipToBounds().onSizeChanged { viewport = it }
+            .then(renderer?.input ?: Modifier).then(windowSource?.source ?: Modifier)) {
             CompositionLocalProvider(
                 LocalCrossSwiftDark provides effectiveDark,
-                LocalGlassRenderer provides glassRenderer?.invoke(),
+                LocalGlassRenderer provides renderer,
+                LocalWindowSource provides windowSource,
                 LocalIndication provides SwiftUIPressIndication(highlight = true),
                 LocalRippleConfiguration provides null,
             ) {
@@ -749,7 +766,16 @@ class SwiftUIComposeHost(
             else -> null
         }
         // A single page capture serves its sibling bars, never the source itself.
-        val glass = if (sourceNode != null || navBar != null) LocalGlassRenderer.current?.rememberPage() else null
+        val renderer = LocalGlassRenderer.current
+        val glass = if (sourceNode != null || navBar != null) renderer?.rememberPage() else null
+        // Only earlier, overlapping siblings can supply a backdrop. A captured
+        // ancestor would recursively sample its own glass. Share each source.
+        val plates = if (renderer == null) emptyMap() else remember(nodes) { glassSources(nodes) }
+        val inline = if (plates.isEmpty()) emptyMap() else plates.values.distinct().associateWith { index ->
+            key(nodes[index].key) { renderer?.rememberPage() }
+        }
+        val groups = if (renderer == null) emptyMap() else nodes.mapNotNull { it.glass }
+            .filter { it.container != null }.groupBy { it.container }
         val pageSource = rememberBackdrop(sourceNode != null && glass == null)
         Layout(
             modifier = modifier.recordBackdrop(sheetSource),
@@ -758,14 +784,33 @@ class SwiftUIComposeHost(
                     val bleed = bleeds[index]
                     val childScreenX = screenOriginX + childOffsetX + control.x - bleed.left
                     val childScreenY = screenOriginY + childOffsetY + control.y - bleed.top
-                    key(control.key) {
-                        RenderControl(
+                    val region = control.glass
+                    val group = region?.container?.let { groups[it] }
+                    val first = group?.firstOrNull() === region && group != null
+                    val overlay = control === tabBar || control === navBar || control.kind == "searchField" ||
+                        control.kind == "bottomBar" || control.kind == "keyboardToolbar"
+                    val source = when {
+                        overlay && glass != null -> glass
+                        index in plates -> inline[plates.getValue(index)]
+                        else -> LocalGlassSource.current
+                    }
+                    key(when {
+                        first -> "glassGroup/" + region.container
+                        region != null && group == null -> "glass/" + region.key
+                        else -> control.key
+                    }) {
+                        if (renderer != null && region != null) {
+                            if (first || group == null) {
+                                renderer.Effects(group ?: listOf(region), source, control.dark ?: LocalCrossSwiftDark.current,
+                                    Modifier.fillMaxSize().alpha(relativeOpacity(control.opacity)))
+                            } else Box(Modifier.fillMaxSize())
+                        } else RenderControl(
                             control = control,
                             metrics = metrics,
                             capture = if (control === sourceNode) {
                                 (glass?.source ?: Modifier).recordBackdrop(pageSource)
-                            } else Modifier,
-                            pageGlass = if (control === tabBar || control === navBar || control === drawer) glass else null,
+                            } else inline[index]?.source ?: Modifier,
+                            pageGlass = source,
                             backdrop = when {
                                 control.kind == "sheet" -> sheetSource
                                 control === tabBar || control === navBar || control === drawer -> pageSource
@@ -935,11 +980,7 @@ class SwiftUIComposeHost(
         if (control.blurRadius > 0.1f) {
             baseModifier = baseModifier.blur(control.blurRadius.dp)
         }
-        // Swift includes ancestor opacity in each snapshot. Compose already
-        // composites children through their parent's layer, so apply only the ratio.
-        val parentOpacity = LocalParentOpacity.current
-        val alpha = if (parentOpacity > 0f) (control.opacity / parentOpacity).coerceIn(0f, 1f) else 0f
-        baseModifier = baseModifier.alpha(alpha).semantics {
+        baseModifier = baseModifier.alpha(relativeOpacity(control.opacity)).semantics {
             if (control.accessibilityLabel.isNotEmpty()) contentDescription = control.accessibilityLabel
             if (control.accessibilityHidden) hideFromAccessibility()
         }
@@ -950,10 +991,9 @@ class SwiftUIComposeHost(
             LocalCrossSwiftDark provides resolvedDark,
             LocalParentOpacity provides control.opacity,
             LocalGlassBackdrop provides backdrop,
-            LocalNavigationGlass provides when (control.kind) {
-                "navBar", "searchField" -> pageGlass
-                "sheet", "tabContent", "scroll" -> null
-                else -> LocalNavigationGlass.current
+            LocalGlassSource provides when (control.kind) {
+                "sheet", "popover" -> LocalWindowSource.current
+                else -> pageGlass
             },
         ) {
         when (control.kind) {
@@ -1080,27 +1120,22 @@ class SwiftUIComposeHost(
                 }
             }
 
-            "shape" -> {
+            "shape", "glassRim" -> {
                 val fill = control.background ?: control.color.takeIf { it != Color.Unspecified }
-                val stroke = control.borderColor
+                val stroke = if (control.kind == "glassRim" && LocalGlassRenderer.current != null)
+                    null else control.borderColor
                 val borderW = control.borderWidth
                 val radiusDp = control.cornerRadius
 
                 val strokePx = with(metrics.density) { borderW.dp.toPx() }
                 val radiusPx = with(metrics.density) { radiusDp.dp.toPx() }
-                val navigation = LocalNavigationGlass.current.takeIf { control.backdropBlurRadius > 0f }
-                val shapeModifier = when {
-                    navigation != null -> baseModifier.then(
-                        navigation.navigationSurface(resolvedDark, RoundedCornerShape(radiusDp.dp))
-                    )
-                    control.backdropBlurRadius > 0f && backdrop != null ->
-                        baseModifier.clip(RoundedCornerShape(radiusDp.dp))
-                            .glassBackdrop(backdrop, control.backdropBlurRadius.dp)
-                    else -> baseModifier
-                }
+                val shapeModifier = if (control.backdropBlurRadius > 0f && backdrop != null) {
+                    baseModifier.clip(RoundedCornerShape(radiusDp.dp))
+                        .glassBackdrop(backdrop, control.backdropBlurRadius.dp)
+                } else baseModifier
                 Canvas(modifier = shapeModifier.fillMaxSize()) {
                     val cr = CornerRadius(radiusPx, radiusPx)
-                    if (navigation == null && fill != null && fill.alpha > 0f) {
+                    if (fill != null && fill.alpha > 0f) {
                         drawRoundRect(color = fill, size = size, cornerRadius = cr, style = Fill)
                     }
                     if (stroke != null && stroke.alpha > 0f && strokePx > 0f) {
@@ -1517,6 +1552,26 @@ class SwiftUIComposeHost(
                     baseModifier.fillMaxSize()
                 }
                 Box(modifier = modifier)
+            }
+
+            "contextAnchor" -> {
+                val originX by rememberUpdatedState(control.minValue)
+                val originY by rememberUpdatedState(control.maxValue)
+                val input = if (!control.enabled) Modifier else Modifier.pointerInput(control.id) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+                        held.consume()
+                        if (handle != 0L) update(nativeDrag(handle, control.id, 9,
+                            originX + held.position.x / density, originY + held.position.y / density))
+                        do {
+                            val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            event.changes.forEach { it.consume() }
+                        } while (event.changes.any { it.pressed })
+                    }
+                }
+                RenderNodeList(control.children, metrics, baseModifier.fillMaxSize().then(input),
+                    screenOriginX, screenOriginY)
             }
 
             "dragArea" -> {
@@ -2431,6 +2486,24 @@ class SwiftUIComposeHost(
         }
     }
 
+    private fun glassSources(nodes: List<Control>): Map<Int, Int> {
+        val painted = mutableListOf<Int>()
+        val sources = mutableMapOf<Int, Int>()
+        nodes.forEachIndexed { index, node ->
+            if (node.glass == null && (node.kind == "gradient" || node.kind == "image" ||
+                    (node.kind == "shape" && (node.background?.alpha ?: 0f) > 0f))) {
+                painted.add(index)
+            } else if (node.glass != null || node.kind in glassControls) {
+                painted.lastOrNull { i ->
+                    val base = nodes[i]
+                    base.x < node.x + node.width && base.y < node.y + node.height &&
+                        base.x + base.width > node.x && base.y + base.height > node.y
+                }?.let { sources[index] = it }
+            }
+        }
+        return sources
+    }
+
     private data class Control(
         val key: String,
         val id: Long,
@@ -2461,6 +2534,7 @@ class SwiftUIComposeHost(
         val opacity: Float,
         val blurRadius: Float,
         val backdropBlurRadius: Float,
+        val glass: GlassRegion?,
         val rotation: Double,
         val scaleX: Double,
         val scaleY: Double,
@@ -2558,6 +2632,7 @@ class SwiftUIComposeHost(
             enabled = node.optBoolean("enabled", true),
             opacity = node.optDouble("opacity", 1.0).toFloat().coerceIn(0f, 1f),
             blurRadius = node.optDouble("blurRadius", 0.0).toFloat().coerceAtLeast(0f),
+            glass = GlassRegion.decode(node, key ?: node.getLong("id").toString()),
             backdropBlurRadius = node.optDouble("backdropBlurRadius", 0.0).toFloat().coerceAtLeast(0f),
             rotation = node.optDouble("rotation", 0.0),
             scaleX = node.optDouble("scaleX", 1.0),

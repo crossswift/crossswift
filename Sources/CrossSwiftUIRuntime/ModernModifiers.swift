@@ -528,6 +528,7 @@ public struct Glass: Equatable, Sendable {
 }
 
 public struct GlassEffectContainer<Content: View>: View {
+  @Namespace private var group
   let spacing: CGFloat?
   let content: Content
 
@@ -537,7 +538,12 @@ public struct GlassEffectContainer<Content: View>: View {
   }
 
   public var body: some View {
-    content
+    let key = String(describing: group.raw)
+    let distance = max(0, Double(spacing ?? 12))
+    return content.modifyingGlass {
+      $0.container = key
+      $0.spacing = distance
+    }
   }
 }
 
@@ -582,9 +588,10 @@ extension View {
     }
   }
 
-  func _glassSurface() -> some View {
+  func _glassSurface(_ effect: Glass = .regular) -> some View {
     TransformView(content: self) { el in
       el.props.isGlassSurface = true
+      el.props.glassInfo = GlassSurfaceInfo(effect: effect)
     }
   }
 
@@ -687,11 +694,15 @@ extension View {
           self
             .background {
               shape.fill(fill)
-                ._glassSurface()
+                ._glassSurface(glass)
                 ._backdropBlur(radius: glass.variant == .clear ? 10 : 18)
                 .shadow(color: shadow, radius: 9, y: 3)
             }
-            .overlay { shape.strokeBorder(border, lineWidth: 0.8).allowsHitTesting(false) }
+            .overlay {
+              TransformView(content: shape.strokeBorder(border, lineWidth: 0.8)) {
+                $0.props.isGlassRim = true
+              }.allowsHitTesting(false)
+            }
         )
       #else
         let border = Color { scheme in
@@ -706,7 +717,7 @@ extension View {
             self
               .background {
                 shape.fill(fill)
-                  ._glassSurface()
+                  ._glassSurface(glass)
               }
               .overlay { shape.strokeBorder(border, lineWidth: 1).allowsHitTesting(false) }
               .shadow(color: shadowColor, radius: 18, x: 0, y: 6)
@@ -716,7 +727,7 @@ extension View {
           self
             .background {
               shape.fill(fill)
-                ._glassSurface()
+                ._glassSurface(glass)
             }
         )
       #endif
@@ -746,7 +757,8 @@ internal func _inferShapeCornerRadius<S: Shape>(_ shape: S) -> Double {
 extension View {
 
   public func glassEffectID(_ id: (some Hashable)?, in namespace: Namespace.ID) -> some View {
-    self
+    let key = id.map { "\(namespace.raw):\(String(reflecting: $0))" }
+    return modifyingGlass { $0.identity = key }
   }
 }
 
@@ -1004,6 +1016,17 @@ struct ModalCardPresentation<Content: View, Actions: View, Message: View>: View,
   }
 }
 
+private enum SheetContentKey: EnvironmentKey {
+  static let defaultValue = false
+}
+
+extension EnvironmentValues {
+  var isSheetContent: Bool {
+    get { self[SheetContentKey.self] }
+    set { self[SheetContentKey.self] = newValue }
+  }
+}
+
 private struct SheetPresentation<Content: View, SheetContent: View>: View, _PrimitiveView {
   typealias Body = Never
   let content: Content
@@ -1042,10 +1065,12 @@ private struct SheetPresentation<Content: View, SheetContent: View>: View, _Prim
         EnvironmentValues.current.labelsHidden = savedLabelsHidden
         EnvironmentValues.current.inGroupedForm = savedGroupedForm
       }
-      let innerPanel = _render(
-        sheetContent().environment(\.dismiss, dismiss),
-        path: path.appending(index: 1)
-      )
+      let panel = sheetContent().environment(\.dismiss, dismiss)
+      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        let innerPanel = _render(panel.environment(\.isSheetContent, true), path: path.appending(index: 1))
+      #else
+        let innerPanel = _render(panel, path: path.appending(index: 1))
+      #endif
       let built = buildConfiguredSheetElement(
         innerPanel: innerPanel,
         path: path.appending(index: 1),
@@ -2103,11 +2128,30 @@ extension View {
     self.position(x: position.x, y: position.y)
   }
 
-  public func badge(_ count: Int) -> some View { self }
-  public func badge(_ label: Text?) -> some View { self }
-  public func badge(_ key: LocalizedStringKey?) -> some View { self }
+  public func badge(_ count: Int) -> some View {
+    badge(count == 0 ? nil : Text(verbatim: String(count)))
+  }
+  public func badge(_ label: Text?) -> some View {
+    #if os(Android)
+      return overlay(alignment: .topTrailing) {
+        if let label {
+          label.font(.caption2.weight(.semibold)).foregroundStyle(Color.white)
+            .padding(.horizontal, 5).frame(minWidth: 18, minHeight: 18)
+            .controlSurface(.red, in: Capsule(), tint: .red, prominent: true)
+            .allowsHitTesting(false)
+        }
+      }
+    #else
+      return self
+    #endif
+  }
+  public func badge(_ key: LocalizedStringKey?) -> some View {
+    badge(key.map { Text($0) })
+  }
   @_disfavoredOverload
-  public func badge<S: StringProtocol>(_ label: S?) -> some View { self }
+  public func badge<S: StringProtocol>(_ label: S?) -> some View {
+    badge(label.map { Text(verbatim: String($0)) })
+  }
 
   public func writingToolsBehavior(_ behavior: WritingToolsBehavior) -> some View { self }
   public func autocorrectionDisabled(_ disable: Bool = true) -> some View { self }

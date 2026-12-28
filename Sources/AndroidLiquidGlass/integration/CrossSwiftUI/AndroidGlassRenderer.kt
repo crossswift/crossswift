@@ -5,6 +5,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import dev.crossswift.androidliquidglass.components.GlassItem
+import dev.crossswift.androidliquidglass.components.GlassTouch
+import dev.crossswift.androidliquidglass.components.LiquidGlassEffectContainer
+import dev.crossswift.androidliquidglass.components.liquidGlassMaterial
 import dev.crossswift.androidliquidglass.components.LiquidGlassSegmentedControl
 import dev.crossswift.androidliquidglass.components.LiquidGlassSlider
 import dev.crossswift.androidliquidglass.components.LiquidGlassTabBar
@@ -18,9 +22,27 @@ import dev.crossswift.androidliquidglass.rememberGlassBackdrop
 // Compiled in the generated app, outside the standalone Android library.
 @Composable
 internal fun rememberAndroidGlassRenderer(): GlassRenderer? =
-    if (liquidGlassSupported()) AndroidGlassRenderer else null
+    if (liquidGlassSupported()) remember { AndroidGlassRenderer() } else null
 
-private object AndroidGlassRenderer : GlassRenderer {
+private class AndroidGlassRenderer : GlassRenderer {
+    private val touch = GlassTouch()
+    override val input = touch.observer
+
+    @Composable
+    override fun surface(source: GlassPage?, shape: Shape, dark: Boolean, tint: Color?,
+                         prominent: Boolean, interactive: Boolean): Modifier =
+        liquidGlassMaterial((source as? AndroidGlassPage)?.page, GlassStyle(dark, shape = shape),
+            tint = tint, prominent = prominent, touch = touch.takeIf { interactive })
+
+    @Composable
+    override fun Effects(regions: List<GlassRegion>, source: GlassPage?, dark: Boolean, modifier: Modifier) {
+        val items = remember(regions) {
+            regions.map { GlassItem(it.key, it.union, it.frame, it.radius, it.spacing, it.transition,
+                it.tint, it.clear, it.prominent, it.interactive, it.pressed) }
+        }
+        LiquidGlassEffectContainer(items, (source as? AndroidGlassPage)?.page, dark, touch, modifier)
+    }
+
     @Composable
     override fun rememberPage(): GlassPage? {
         val page = rememberGlassBackdrop() ?: return null
@@ -47,7 +69,7 @@ private object AndroidGlassRenderer : GlassRenderer {
     ) = LiquidGlassSlider(value, onValueChange, minValue, maxValue, stepValue, tint, dark, modifier, enabled)
 }
 
-private class AndroidGlassPage(private val page: PageBackdrop) : GlassPage {
+private class AndroidGlassPage(val page: PageBackdrop) : GlassPage {
     override val source = page.source
 
     @Composable

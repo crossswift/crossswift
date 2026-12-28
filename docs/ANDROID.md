@@ -29,13 +29,17 @@ Debug uses the Android debug certificate. Release produces an unsigned APK unles
 
 ### AndroidLiquidGlass
 
-SwiftUI tab bars, navigation buttons, search fields in the navigation bar drawer, segmented pickers, switches and sliders use the built-in material by default. To enable the optional Android library, set `ANDROID_LIQUID_GLASS=YES` on the app target or add it before the final `build` above. No SwiftUI changes are required. Omit the setting or use `NO` to exclude the library and its dependencies.
+SwiftUI controls use the built-in material by default. To enable the optional Android library, set `ANDROID_LIQUID_GLASS=YES` on the app target or add it before the final `build` above. No SwiftUI changes are required. Omit the setting or use `NO` to exclude the library and its dependencies.
 
 Install Android SDK Platform 37.1 for enabled builds. The default minimum API level rises from 23 to 31. An explicit `ANDROID_API_LEVEL` must be at least 31. Devices running API 31–32 and views without hardware acceleration keep the built-in material.
 
 `Sources/AndroidLiquidGlass/src/main` is an independent Compose library built on Glasmio Core and Glass. It owns backdrop capture, refraction, dragging and spring animations. In a native Compose app, call `rememberGlassBackdrop()`, apply its `source` modifier to the page and pass the same backdrop to sibling controls using `LiquidGlassTabBar` or `liquidGlassNavigationSurface`. The `LiquidGlassSegmentedControl`, `LiquidGlassToggle` and `LiquidGlassSlider` controls sample their own tracks and need no page backdrop.
 
 CrossSwiftUI supplies the `GlassRenderer` interface, Swift state bindings, icons and labels. The builder compiles the adapter from `integration/CrossSwiftUI` into the application only when enabled. The SwiftCompose host ignores this setting.
+
+The library covers tab and navigation bars, bottom and keyboard toolbars, search fields, bordered buttons, control groups, switches, button toggles, checkboxes, sliders, steppers, menus, context menus, segmented, menu and wheel pickers, date and time pickers, alerts, confirmation dialogs, popovers, sheets, framed editors, progress indicators, badges and disclosure headers. Plain buttons and unframed editors retain their transparent style.
+
+Use `.buttonStyle(.glass)` or `.buttonStyle(.glassProminent)` for explicit glass buttons. To build a floating action, apply `.glassEffect(.regular.interactive(), in: Circle())` to a plain button label. The [Gallery checks](../Tests/Android/LiquidGlass/README.md) demonstrate a tinted capsule, clear lens, merging and transitions.
 
 ### Embed SwiftUI in a Gradle project
 

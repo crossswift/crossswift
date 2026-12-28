@@ -802,6 +802,8 @@ class SheetScrollGate {
 
 @Component
 struct SheetPanel {
+  @Consume('isDesktop') isDesktop: boolean;
+  @Consume('pxScale') pxScale: number;
   @ObjectLink @Watch('syncDetents') model: GalleryModel;
   @Prop dark: boolean;
   @Provide({ allowOverride: 'sheetDrag' }) gate: SheetScrollGate = new SheetScrollGate();
@@ -811,6 +813,12 @@ struct SheetPanel {
 
   aboutToAppear(): void {
     this.syncDetents();
+  }
+
+  private glassSheet(): boolean {
+    if (this.isDesktop || this.model.snapshot.styleName === 'fullScreenCover') return false;
+    const alpha = (this.model.snapshot.background ?? 0xff000000) >>> 24;
+    return alpha > 0 && alpha < 255;
   }
 
   private syncDetents(): void {
@@ -892,7 +900,18 @@ struct SheetPanel {
     .borderRadius(this.model.snapshot.styleName === 'fullScreenCover'
       ? { topLeft: 0, topRight: 0, bottomLeft: 0, bottomRight: 0 }
       : { topLeft: 36, topRight: 36, bottomLeft: 36, bottomRight: 36 })
-    .backgroundColor(this.dark ? '#ff1c1c1e' : '#fff2f2f7')
+    .backgroundColor(this.isDesktop || this.model.snapshot.styleName === 'fullScreenCover'
+      ? (this.dark ? '#ff1c1c1e' : '#fff2f2f7')
+      : formatArgb(this.model.snapshot.background, this.dark ? '#ff1c1c1e' : '#fff2f2f7'))
+    .backgroundEffect(this.glassSheet() ? {
+      radius: 14 * this.pxScale, saturation: 1.55, brightness: 1,
+      color: '#00000000', policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+    } : undefined)
+    .borderWidth(!this.isDesktop && this.model.snapshot.styleName !== 'fullScreenCover' ? 0.8 : 0)
+    .borderColor({
+      top: this.dark ? '#5cffffff' : '#f2ffffff', bottom: this.dark ? '#33ffffff' : '#99ffffff',
+      left: this.dark ? '#24ffffff' : '#55ffffff', right: this.dark ? '#24ffffff' : '#55ffffff'
+    })
     .shadow(this.model.snapshot.styleName === 'fullScreenCover'
       ? { radius: 0, color: '#00000000', offsetX: 0, offsetY: 0 }
       : { radius: 24, color: '#33000000', offsetX: 0, offsetY: -4 })
@@ -1818,9 +1837,16 @@ struct GalleryElement {
       .padding(4)
       .borderRadius(30)
       .backgroundColor(this.isDesktop ? (this.isAppDark() ? '#e61c1c20' : '#ecffffff')
-        : (this.isAppDark() ? '#cc242427' : '#c9ffffff'))
-      .backdropBlur(this.isDesktop ? 0 : 22)
-      .border({ width: 0.8, color: this.isAppDark() ? '#28ffffff' : '#ccffffff' })
+        : (this.isAppDark() ? '#b0242427' : '#a8ffffff'))
+      .backgroundEffect(this.isDesktop ? undefined : {
+        radius: 12 * this.pxScale, saturation: 1.35, brightness: 1,
+        color: '#00000000', policy: BlurStyleActivePolicy.ALWAYS_ACTIVE
+      })
+      .borderWidth(0.8)
+      .borderColor(this.isDesktop ? (this.isAppDark() ? '#28ffffff' : '#ccffffff') : {
+        top: this.isAppDark() ? '#5cffffff' : '#f2ffffff', bottom: this.isAppDark() ? '#33ffffff' : '#99ffffff',
+        left: this.isAppDark() ? '#24ffffff' : '#55ffffff', right: this.isAppDark() ? '#24ffffff' : '#55ffffff'
+      })
       .shadow({ radius: 14, color: '#26000000', offsetY: 4 })
     }
     .width('100%')
@@ -1886,7 +1912,7 @@ struct GalleryElement {
           : this.isPinnedDrawer() ? (this.isNodeDark() ? '#cd252527' : '#c4fafafc')
           : (this.isNodeDark() ? '#24ffffff' : '#88ffffff'))
         .fontColor(this.color(this.model.snapshot.foreground, this.isNodeDark() ? '#f2ffffff' : '#ff182431'))
-        .backdropBlur(!this.isDesktop && this.isPinnedDrawer() ? 18 : 0)
+        .backdropBlur(!this.isDesktop && this.isPinnedDrawer() ? 12 * this.pxScale : 0)
         .shadow(!this.isDesktop && this.isPinnedDrawer() ? { radius: 8, color: '#14000000', offsetY: 3 } : undefined)
         .placeholderColor(this.isNodeDark() ? '#80ffffff' : '#73000000')
         .placeholderFont({ size: this.model.snapshot.styleName === 'toolbar' ? 14 : 17, weight: FontWeight.Normal })

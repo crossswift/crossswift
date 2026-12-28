@@ -5,12 +5,55 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.geometry.Rect
+import org.json.JSONObject
+
+internal val LocalGlassSource = staticCompositionLocalOf<GlassPage?> { null }
+// Sample this layer only inside a separate Android window.
+internal val LocalWindowSource = staticCompositionLocalOf<GlassPage?> { null }
+
+internal data class GlassRegion(
+    val key: String, val container: String?, val union: String?, val frame: Rect,
+    val radius: Float, val spacing: Float, val transition: String,
+    val tint: Color?, val clear: Boolean, val prominent: Boolean, val interactive: Boolean, val pressed: Boolean,
+) {
+    companion object {
+        fun decode(node: JSONObject, key: String): GlassRegion? {
+            val info = node.optJSONObject("glass") ?: return null
+            val x = node.optDouble("x", 0.0).toFloat()
+            val y = node.optDouble("y", 0.0).toFloat()
+            fun field(name: String) = info.optString(name).takeIf { it.isNotEmpty() && it != "null" }
+            return GlassRegion(
+                field("identity") ?: key, field("container"), field("union"),
+                Rect(x, y, x + node.optDouble("width", 0.0).toFloat(), y + node.optDouble("height", 0.0).toFloat()),
+                node.optDouble("cornerRadius", 0.0).toFloat(), info.optDouble("spacing", 0.0).toFloat(),
+                info.optString("transition"), if (info.has("tint")) Color(info.getLong("tint").toInt()) else null,
+                info.optBoolean("clear"), info.optBoolean("prominent"),
+                info.optBoolean("interactive"), info.optBoolean("pressed"),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun controlMaterial(
+    shape: Shape, dark: Boolean, tint: Color? = null, prominent: Boolean = false,
+    interactive: Boolean = false, source: GlassPage? = LocalGlassSource.current,
+): Modifier? = LocalGlassRenderer.current?.surface(source, shape, dark, tint, prominent, interactive)
 
 internal val LocalGlassRenderer = staticCompositionLocalOf<GlassRenderer?> { null }
-internal val LocalNavigationGlass = staticCompositionLocalOf<GlassPage?> { null }
 
 /** The generated app supplies the optional controls once, at the host root. */
 internal interface GlassRenderer {
+    val input: Modifier
+
+    @Composable
+    fun surface(source: GlassPage?, shape: Shape, dark: Boolean, tint: Color?,
+                prominent: Boolean, interactive: Boolean): Modifier
+
+    @Composable
+    fun Effects(regions: List<GlassRegion>, source: GlassPage?, dark: Boolean, modifier: Modifier)
+
     @Composable
     fun rememberPage(): GlassPage?
 
@@ -34,7 +77,7 @@ internal interface GlassRenderer {
     )
 }
 
-/** Only sibling navigation controls may sample a page's source. */
+/** Only sibling controls and separate windows may sample a captured layer. */
 internal interface GlassPage {
     val source: Modifier
 

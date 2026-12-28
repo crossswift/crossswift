@@ -29,13 +29,17 @@ Debug 构建使用调试证书。Release 不再自动使用调试证书，未提
 
 ### AndroidLiquidGlass
 
-SwiftUI 标签栏、导航栏按钮、导航栏下拉搜索框、分段选择器、开关和滑块默认使用内置材质。要启用可选模块，在应用 Target 的构建设置中指定 `ANDROID_LIQUID_GLASS=YES`，或将它加在上面命令最后的 `build` 前。无需修改 SwiftUI 代码。省略该设置或设为 `NO` 时，构建不会引入该模块及其依赖。
+SwiftUI 控件默认使用内置材质。要启用可选模块，在应用 Target 的构建设置中指定 `ANDROID_LIQUID_GLASS=YES`，或将它加在上面命令最后的 `build` 前。无需修改 SwiftUI 代码。省略该设置或设为 `NO` 时，构建不会引入该模块及其依赖。
 
 启用时需要安装 Android SDK Platform 37.1，默认最低 API 级别从 23 提升到 31。若显式指定 `ANDROID_API_LEVEL`，其值必须至少为 31。API 31–32 的设备及未启用硬件加速的视图仍使用内置材质。
 
 `Sources/AndroidLiquidGlass/src/main` 是基于 Glasmio Core 和 Glass 的独立 Compose 库，负责背景采样、折射、拖动和回弹。原生 Compose 项目可调用 `rememberGlassBackdrop()`，把返回值的 `source` 应用到页面上，再将同一个背景传给同级的 `LiquidGlassTabBar` 和 `liquidGlassNavigationSurface`。分段选择器 `LiquidGlassSegmentedControl`、开关 `LiquidGlassToggle` 和滑块 `LiquidGlassSlider` 直接采样各自的轨道，无需页面背景。
 
 CrossSwiftUI 提供 `GlassRenderer` 接口、Swift 状态绑定、图标和文字。构建器只在启用时把 `integration/CrossSwiftUI` 中的适配器编入应用。SwiftCompose 宿主不使用该设置。
+
+支持标签栏与导航栏、底部与键盘工具栏、各位置搜索框、带边框按钮、控件组、开关、按钮式 Toggle、复选框、滑块、步进器、菜单、上下文菜单、分段／菜单／滚轮选择器、日期与时间选择器、警告框、确认对话框、浮层、Sheet、带边框输入框、进度指示器、角标和折叠组标题。无边框按钮与输入框保留透明样式。
+
+可用 `.buttonStyle(.glass)` 或 `.buttonStyle(.glassProminent)` 显式指定玻璃按钮。悬浮按钮可使用 plain 样式，在标签上添加 `.glassEffect(.regular.interactive(), in: Circle())`。[Gallery 验收说明](../Tests/Android/LiquidGlass/README.md) 包含着色、透明、融合与形变示例。
 
 ### 接入现有 Gradle 工程
 

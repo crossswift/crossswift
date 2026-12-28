@@ -75,6 +75,8 @@ final class AndroidLiquidGlassTests: MobileBuildTestCase {
         core + "/components/LiquidGlassSlider.kt",
         core + "/components/LiquidGlassSegmentedControl.kt",
         core + "/components/GlassSelectionRow.kt",
+        core + "/components/GlassEffectContainer.kt",
+        core + "/components/LiquidGlassMaterial.kt",
         core + "/core/GlassTrack.kt",
         core + "/interaction/GlassDrag.kt",
         core + "/core/GlassLens.kt",

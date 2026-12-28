@@ -1,0 +1,10 @@
+// Run against an enabled generated project. Keep JUnit out of application builds.
+def tests = new File(initscript.sourceFile.parentFile, 'src')
+gradle.beforeProject { project ->
+    if (project.path == ':AndroidLiquidGlass') {
+        project.pluginManager.withPlugin('com.android.library') {
+            project.android.sourceSets.test.kotlin.srcDir(tests)
+            project.dependencies.add('testImplementation', 'junit:junit:4.13.2')
+        }
+    }
+}

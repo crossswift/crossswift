@@ -40,7 +40,11 @@ struct GalleryPillBadge: View {
         .foregroundStyle(tint)
         .padding(.horizontal, 9)
         .padding(.vertical, 4)
+        #if os(Android)
+        .glassEffect(.regular.tint(tint.opacity(0.14)), in: Capsule())
+        #else
         .background(tint.opacity(0.14), in: Capsule())
+        #endif
     }
 }
 
@@ -69,6 +73,7 @@ struct GallerySurfaceColors {
 }
 
 struct NativeInspectorSheet: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var theme: GalleryTheme
     @Environment(\.dismiss) private var dismiss
 
@@ -160,6 +165,9 @@ struct NativeInspectorSheet: View {
                 }
             }
             .listStyle(.insetGrouped)
+            #if os(Android) || CROSS_SWIFTUI_HARMONY
+            .scrollContentBackground(.hidden)
+            #endif
             .listSectionSpacing(.compact)
             .contentMargins(.top, 6, for: .scrollContent)
             .safeAreaInset(edge: .bottom) {
@@ -196,5 +204,11 @@ struct NativeInspectorSheet: View {
                 }
             }
         }
+        #if os(Android) || CROSS_SWIFTUI_HARMONY
+        .presentationBackground(
+            (colorScheme == .dark ? Color(white: 0.23) : Color(white: 0.94))
+                .opacity(theme.translucentSheetBackdrop ? (colorScheme == .dark ? 0.72 : 0.56) : 1)
+        )
+        #endif
     }
 }

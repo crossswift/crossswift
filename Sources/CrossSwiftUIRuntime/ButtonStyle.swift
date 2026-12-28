@@ -334,9 +334,10 @@ public struct BorderedButtonStyle: ButtonStyle {
         .padding(.horizontal, metrics?.horizontal ?? hPad)
         .padding(.vertical, metrics?.vertical ?? vPad)
         .frame(minHeight: metrics?.height ?? minHeight)
-        .background(
+        .controlSurface(
           fill,
-          in: RoundedRectangle(cornerRadius: radius, style: .continuous)
+          in: RoundedRectangle(cornerRadius: radius, style: .continuous),
+          interactive: enabled
         )
         .overlay {
           RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -414,12 +415,13 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
       .padding(.horizontal, metrics?.horizontal ?? hPad)
       .padding(.vertical, metrics?.vertical ?? vPad)
       .frame(minHeight: metrics?.height ?? minHeight)
-      .background(
+      .controlSurface(
         env.inactiveDesktopControls || (metrics != nil && !isEnabled)
           ? DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
           : isEnabled ? activeBg.opacity(fillOpacity)
           : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
-        in: RoundedRectangle(cornerRadius: metrics?.radius ?? cornerRadius, style: .continuous)
+        in: RoundedRectangle(cornerRadius: metrics?.radius ?? cornerRadius, style: .continuous),
+        tint: activeBg, prominent: isEnabled && env.buttonToggleSelection != false, interactive: isEnabled
       )
   }
 }

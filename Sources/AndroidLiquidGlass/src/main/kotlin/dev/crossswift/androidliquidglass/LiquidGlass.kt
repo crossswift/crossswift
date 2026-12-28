@@ -7,9 +7,11 @@ import androidx.compose.ui.platform.LocalView
 import dev.crossswift.androidliquidglass.core.GlassBackdrop
 import io.github.neoruaa.glasmio.glass.render.backdrops.rememberLayerBackdrop
 
+internal fun supportsGlass(api: Int, accelerated: Boolean) = api >= 33 && accelerated
+
 @Composable
 fun liquidGlassSupported(): Boolean =
-    Build.VERSION.SDK_INT >= 33 && LocalView.current.isHardwareAccelerated
+    supportsGlass(Build.VERSION.SDK_INT, LocalView.current.isHardwareAccelerated)
 
 /** A null result tells the host to keep its existing material and interaction. */
 @Composable

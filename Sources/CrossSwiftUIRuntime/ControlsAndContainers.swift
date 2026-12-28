@@ -1797,7 +1797,7 @@ struct _MenuPickerButtonStyle: ButtonStyle {
         .padding(EdgeInsets(top: vPad, leading: hPad, bottom: vPad,
           trailing: compactTrailing ? 3 : hPad))
         .frame(minHeight: minHeight)
-        .background(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        .controlSurface(fill, in: RoundedRectangle(cornerRadius: radius, style: .continuous), interactive: isEnabled)
         .overlay {
           if !borderless {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -2142,7 +2142,7 @@ public struct ControlGroup<Content: View>: View {
       .buttonStyle(_NavigationToolbarButtonStyle())
       .padding(.horizontal, 2)
       .frame(height: 28)
-      .background(
+      .controlSurface(
         Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.05) },
         in: Capsule(style: .continuous)
       )
@@ -2164,6 +2164,9 @@ public struct ControlGroup<Content: View>: View {
       #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
       VStack(spacing: 8) { content }
         .buttonStyle(.borderless)
+        #if os(Android)
+        .controlSurface(.clear, in: RoundedRectangle(cornerRadius: 16))
+        #endif
       #else
       let desktop = EnvironmentValues.current.drawsDesktopControls
       _ControlGroupRow(content: content)
@@ -2328,6 +2331,7 @@ public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySec
     let sectionBody = Group {
       if inGroupedForm {
         #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        let inSheet = EnvironmentValues.current.isSheetContent
         VStack(alignment: .leading, spacing: 8) {
           if Parent.self != EmptyView.self {
             header
@@ -2338,7 +2342,12 @@ public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySec
           }
           GroupedSectionRows(content: content)
             .background(
-              Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (1, 1, 1, 1) },
+              Color { scheme in
+                if inSheet {
+                  return scheme == .dark ? (1, 1, 1, 0.09) : (0.20, 0.20, 0.23, 0.10)
+                }
+                return scheme == .dark ? (0.11, 0.11, 0.12, 1) : (1, 1, 1, 1)
+              },
               in: RoundedRectangle(cornerRadius: 26)
             )
           if Footer.self != EmptyView.self {
@@ -3395,7 +3404,7 @@ struct _ToolbarBottomBarView: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, minHeight: 44, maxHeight: 44)
-        .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) })
+        .controlSurface(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }, in: Rectangle())
       }
     )
   }
@@ -3417,7 +3426,7 @@ struct _ToolbarKeyboardAccessoryView: View {
         }
         .padding(.horizontal, 12)
         .frame(maxWidth: .infinity, minHeight: 40, maxHeight: 40)
-        .background(Color { s in s == .dark ? (0.14, 0.14, 0.16, 1) : (0.95, 0.95, 0.97, 1) })
+        .controlSurface(Color { s in s == .dark ? (0.14, 0.14, 0.16, 1) : (0.95, 0.95, 0.97, 1) }, in: Rectangle())
       }
     )
   }

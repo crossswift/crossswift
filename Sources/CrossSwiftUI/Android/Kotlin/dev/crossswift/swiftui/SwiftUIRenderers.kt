@@ -23,6 +23,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
@@ -290,7 +291,10 @@ private fun Modifier.liquidGlass(
     dark: Boolean,
     elevation: Dp = 8.dp,
     fillOverride: Color? = null,
+    window: Boolean = false,
 ): Modifier {
+    val source = if (window) LocalWindowSource.current else LocalGlassSource.current
+    controlMaterial(shape, dark, source = source)?.let { return this.then(it).clip(shape) }
     val backdrop = LocalGlassBackdrop.current
     val fill = fillOverride ?: if (dark) SwiftUIPalette.GlassSurfaceDark else SwiftUIPalette.GlassSurfaceLight
     return this
@@ -641,9 +645,9 @@ internal fun RenderStepper(
         Row(
             modifier = Modifier
                 .size(width = 96.dp, height = 34.dp)
-                .clip(CircleShape)
-                .background(bg)
-                .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape),
+                .then(controlMaterial(CircleShape, dark, interactive = enabled)
+                    ?: Modifier.background(bg).border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape))
+                .clip(CircleShape),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -709,6 +713,10 @@ internal fun RenderButton(
         )
         else -> (if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight) to accent
     }
+    val material = if (isBorderless) null else controlMaterial(
+        CircleShape, dark, bgColor.takeIf { enabled && (isFilled || isTinted) },
+        prominent = enabled && isFilled, interactive = enabled,
+    )
     val effectiveBg = when {
         enabled && pressed && isFilled -> bgColor.copy(alpha = bgColor.alpha * 0.80f)
         enabled && pressed && isTinted -> accent.copy(alpha = 0.28f)
@@ -731,9 +739,9 @@ internal fun RenderButton(
                 scaleY = pressScale
             }
             .clip(CircleShape)
-            .background(effectiveBg)
+            .then(material ?: Modifier.background(effectiveBg))
             .then(
-                if (!isBorderless && enabled) {
+                if (!isBorderless && enabled && material == null) {
                     Modifier.border(
                         width = 0.6.dp,
                         brush = Brush.verticalGradient(
@@ -834,6 +842,14 @@ internal fun RenderTextField(
         if (boundFocus == true && enabled && !focused) requester.requestFocus()
         if (boundFocus == false && focused) manager.clearFocus()
     }
+    // An unbound editor otherwise keeps Swift's keyboard accessory mounted after Back.
+    if (focused && boundFocus == null) {
+        val visible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+        var presented by remember { mutableStateOf(false) }
+        LaunchedEffect(visible) {
+            if (visible) presented = true else if (presented) manager.clearFocus()
+        }
+    }
     val editorModifier = modifier.focusRequester(requester).onFocusChanged { state ->
         if (focused != state.isFocused) {
             focused = state.isFocused
@@ -890,7 +906,8 @@ internal fun RenderTextField(
         modifier = editorModifier
             .fillMaxSize()
             .clip(shape)
-            .border(0.6.dp, if (dark) Color(0x3DFFFFFF) else Color(0x26000000), shape)
+            .then(controlMaterial(shape, dark) ?: Modifier.border(
+                0.6.dp, if (dark) Color(0x3DFFFFFF) else Color(0x26000000), shape))
             .padding(horizontal = 6.dp, vertical = if (multiline) 5.dp else 0.dp),
         contentAlignment = if (multiline) Alignment.TopStart else Alignment.CenterStart,
     ) {
@@ -1029,6 +1046,14 @@ internal fun RenderLinearProgress(
     val dark = LocalCrossSwiftDark.current
     val active = tint ?: SwiftUIPalette.SystemBlue
     val track = if (dark) Color(0x33FFFFFF) else Color(0x1F767680)
+    if (LocalGlassRenderer.current != null) {
+        Box(modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.fillMaxWidth().height(6.dp).then(controlMaterial(CircleShape, dark) ?: Modifier))
+            if (clamped > 0f) Box(Modifier.fillMaxWidth(clamped).height(6.dp)
+                .then(controlMaterial(CircleShape, dark, active, prominent = true) ?: Modifier))
+        }
+        return
+    }
     Canvas(modifier = modifier.fillMaxSize()) {
         val h = 5.dp.toPx()
         val top = (size.height - h) / 2f
@@ -1063,7 +1088,7 @@ internal fun RenderCircularProgress(
         label = "iosSpinnerPhase",
     )
     val activeSpoke = phase.toInt() % 12
-    Canvas(modifier = modifier.fillMaxSize()) {
+    Canvas(modifier = modifier.fillMaxSize().then(controlMaterial(CircleShape, dark) ?: Modifier)) {
         val radius = minOf(size.width, size.height) / 2f
         val inner = radius * 0.48f
         val outer = radius * 0.92f
@@ -1303,7 +1328,7 @@ internal fun RenderAlert(
         Box(
             modifier = Modifier
                 .widthIn(min = 276.dp, max = 316.dp)
-                .liquidGlass(shape = shape, dark = dark, elevation = 24.dp, fillOverride = surface)
+                .liquidGlass(shape = shape, dark = dark, elevation = 24.dp, fillOverride = surface, window = true)
                 .padding(horizontal = 20.dp, vertical = 22.dp),
         ) {
             Column(
@@ -1392,8 +1417,8 @@ private fun IosAlertPillButton(
                 scaleY = scale
             }
             .clip(CircleShape)
-            .background(fill)
-            .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape)
+            .then(controlMaterial(CircleShape, dark, source = LocalWindowSource.current)
+                ?: Modifier.background(fill).border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), CircleShape))
             .clickable(
                 enabled = action.enabled,
                 interactionSource = interactionSource,
@@ -1543,9 +1568,10 @@ internal fun RenderCheckbox(
             ) { onCheckedChange(!checked) },
         contentAlignment = Alignment.Center,
     ) {
-        Canvas(modifier = Modifier.size(22.dp)) {
+        val glass = controlMaterial(CircleShape, dark, accent.takeIf { checked }, checked, enabled)
+        Canvas(modifier = Modifier.size(22.dp).then(glass ?: Modifier)) {
             if (checked) {
-                drawCircle(color = accent.copy(alpha = if (enabled) 1f else 0.4f))
+                if (glass == null) drawCircle(color = accent.copy(alpha = if (enabled) 1f else 0.4f))
                 val sw = 2.dp.toPx()
                 drawLine(
                     Color.White,
@@ -1588,7 +1614,9 @@ internal fun RenderMenu(
 
     Box(modifier = modifier.fillMaxSize(), contentAlignment = Alignment.CenterEnd) {
         Row(
-            modifier = Modifier.fillMaxHeight().clickable(enabled = enabled) { expanded = true },
+            modifier = Modifier.fillMaxHeight()
+                .then(controlMaterial(CircleShape, dark, interactive = enabled) ?: Modifier)
+                .clickable(enabled = enabled) { expanded = true },
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
@@ -1614,7 +1642,9 @@ internal fun RenderMenu(
         DropdownMenu(
             expanded = expanded,
             onDismissRequest = { expanded = false },
-            containerColor = if (dark) SwiftUIPalette.AlertSurfaceDark else SwiftUIPalette.AlertSurfaceLight,
+            modifier = controlMaterial(RoundedCornerShape(18.dp), dark, source = LocalWindowSource.current) ?: Modifier,
+            containerColor = if (LocalGlassRenderer.current != null) Color.Transparent
+                else if (dark) SwiftUIPalette.AlertSurfaceDark else SwiftUIPalette.AlertSurfaceLight,
         ) {
             items.forEachIndexed { idx, label ->
                 DropdownMenuItem(
@@ -1696,7 +1726,7 @@ internal fun RenderWheelPicker(
                 .fillMaxWidth()
                 .height(itemHeightDp)
                 .clip(CircleShape)
-                .background(highlightColor),
+                .then(controlMaterial(CircleShape, dark) ?: Modifier.background(highlightColor)),
         )
 
         LazyColumn(
@@ -1921,13 +1951,13 @@ internal fun RenderSheet(
         }
         // The outer modifier is positioned before the modal's slide offset.
         // Keep sampling and clipping on the moving content, including the grabber.
+        val glass = if (surface.alpha > 0f && (background == null || surface.alpha < 1f))
+            controlMaterial(shape, dark, tint = background?.copy(alpha = 0.18f), source = LocalWindowSource.current) else null
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(shape)
-                .glassBackdrop(backdrop, 17.dp)
-                .background(containerColor)
-                .border(0.85.dp, SwiftUIPalette.specularRimBrush(dark), shape),
+            modifier = Modifier.fillMaxWidth().clip(shape)
+                .then(glass ?: Modifier.glassBackdrop(backdrop, 17.dp)
+                    .background(containerColor)
+                    .border(0.85.dp, SwiftUIPalette.specularRimBrush(dark), shape)),
         ) {
             if (showsDragIndicator) {
                 Box(
@@ -2025,10 +2055,10 @@ internal fun RenderSearchBar(
                 .fillMaxHeight()
                 .then(
                     if (placement.startsWith("navigationBarDrawer")) {
-                        LocalNavigationGlass.current?.navigationSurface(dark, shape)
+                        LocalGlassSource.current?.navigationSurface(dark, shape)
                             ?: Modifier.liquidGlass(shape, dark, elevation = 5.dp, fillOverride = fillBg)
                     } else {
-                        Modifier.clip(shape).background(fillBg)
+                        controlMaterial(shape, dark) ?: Modifier.clip(shape).background(fillBg)
                             .border(0.6.dp, SwiftUIPalette.specularRimBrush(dark), shape)
                     }
                 )
@@ -2120,7 +2150,7 @@ internal fun RenderConfirmationDialog(
                 modifier = Modifier
                     .size(width, height)
                     .liquidGlass(
-                        shape = RoundedCornerShape(30.dp),
+                        window = true, shape = RoundedCornerShape(30.dp),
                         dark = dark,
                         elevation = 20.dp,
                         fillOverride = if (dark) SwiftUIPalette.AlertSurfaceDark else SwiftUIPalette.AlertSurfaceLight,
@@ -2167,7 +2197,7 @@ internal fun RenderPopover(
                 modifier = Modifier
                     .size(width = contentWidth, height = contentHeight)
                     .liquidGlass(
-                        shape = RoundedCornerShape(28.dp),
+                        window = true, shape = RoundedCornerShape(28.dp),
                         dark = dark,
                         elevation = 16.dp,
                         fillOverride = if (dark) SwiftUIPalette.AlertSurfaceDark else SwiftUIPalette.AlertSurfaceLight,
@@ -2207,6 +2237,7 @@ internal fun RenderDisclosureHeader(
         Box(
             modifier = Modifier
                 .size(16.dp)
+                .then(controlMaterial(CircleShape, dark, interactive = enabled) ?: Modifier)
                 .graphicsLayer { rotationZ = rotation },
             contentAlignment = Alignment.Center,
         ) {
@@ -2306,8 +2337,10 @@ internal fun RenderDatePicker(
         return result
     }
 
+    val glass = LocalGlassRenderer.current != null
+    val dark = LocalCrossSwiftDark.current
     val dateColors = DatePickerDefaults.colors(
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        containerColor = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
         titleContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
         headlineContentColor = MaterialTheme.colorScheme.onSurface,
         weekdayContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2345,8 +2378,8 @@ internal fun RenderDatePicker(
         }
         Surface(
             shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            modifier = modifier.fillMaxSize(),
+            color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerLow,
+            modifier = modifier.fillMaxSize().then(controlMaterial(RoundedCornerShape(16.dp), dark) ?: Modifier),
         ) {
             DatePicker(
                 state = pickerState,
@@ -2359,7 +2392,6 @@ internal fun RenderDatePicker(
         return
     }
 
-    val dark = LocalCrossSwiftDark.current
     val chipBg = if (dark) SwiftUIPalette.FillTertiaryDark else SwiftUIPalette.FillTertiaryLight
     val chipFg = if (dark) Color.White else Color.Black
     val chipShape = CircleShape
@@ -2377,10 +2409,11 @@ internal fun RenderDatePicker(
         if (showsDate) {
             Surface(
                 shape = chipShape,
-                color = if (enabled) chipBg else Color.Transparent,
+                color = if (enabled && !glass) chipBg else Color.Transparent,
                 contentColor = chipFg,
                 modifier = Modifier
                     .clip(chipShape)
+                    .then(if (enabled) controlMaterial(chipShape, dark, interactive = true) ?: Modifier else Modifier)
                     .clickable(enabled = enabled) { showDateDialog = true },
             ) {
                 Row(
@@ -2402,10 +2435,11 @@ internal fun RenderDatePicker(
         if (showsTime) {
             Surface(
                 shape = chipShape,
-                color = if (enabled) chipBg else Color.Transparent,
+                color = if (enabled && !glass) chipBg else Color.Transparent,
                 contentColor = chipFg,
                 modifier = Modifier
                     .clip(chipShape)
+                    .then(if (enabled) controlMaterial(chipShape, dark, interactive = true) ?: Modifier else Modifier)
                     .clickable(enabled = enabled) { showTimeDialog = true },
             ) {
                 Row(
@@ -2432,6 +2466,7 @@ internal fun RenderDatePicker(
             initialDisplayedMonthMillis = initialUtcMillis,
         )
         DatePickerDialog(
+            modifier = controlMaterial(RoundedCornerShape(28.dp), dark, source = LocalWindowSource.current) ?: Modifier,
             onDismissRequest = { showDateDialog = false },
             colors = dateColors,
             confirmButton = {
@@ -2472,7 +2507,7 @@ internal fun RenderDatePicker(
         val timeColors = TimePickerDefaults.colors(
             clockDialColor = MaterialTheme.colorScheme.surfaceContainerHighest,
             selectorColor = accent,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            containerColor = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
             clockDialSelectedContentColor = contrastOn(accent),
             clockDialUnselectedContentColor = MaterialTheme.colorScheme.onSurface,
             timeSelectorSelectedContainerColor = lerp(
@@ -2486,8 +2521,9 @@ internal fun RenderDatePicker(
         )
         Dialog(onDismissRequest = { showTimeDialog = false }) {
             Surface(
+                modifier = controlMaterial(RoundedCornerShape(28.dp), dark, source = LocalWindowSource.current) ?: Modifier,
                 shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                color = if (glass) Color.Transparent else MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 tonalElevation = 6.dp,
             ) {

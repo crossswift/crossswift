@@ -46,6 +46,11 @@ struct ComponentDetailView: View {
 
     var body: some View {
         List {
+            #if os(Android)
+            if component == .buttons {
+                Section("Liquid Glass") { GlassShowcase() }
+            }
+            #endif
             liveStageSection
             inspectorSection
             apiUsageSection
@@ -53,9 +58,40 @@ struct ComponentDetailView: View {
         .listStyle(.insetGrouped)
         .listSectionSpacing(.compact)
         .contentMargins(.top, 4, for: .scrollContent)
+        #if os(Android)
+        .overlay(alignment: .bottomTrailing) {
+            if component == .buttons {
+                Button { tapCount += 1 } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 48, height: 48)
+                        .glassEffect(.regular.interactive(), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Increment")
+                .padding(16)
+            }
+        }
+        #endif
         .navigationTitle(component.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            #if os(Android)
+            if component == .buttons {
+                ToolbarItem(placement: .bottomBar) {
+                    ControlGroup {
+                        Button("−") { tapCount -= 1 }
+                        Button("+") { tapCount += 1 }
+                    }
+                    .controlGroupStyle(.navigation)
+                }
+                ToolbarItem(placement: .bottomBar) { Button("Clear count") { tapCount = 0 } }
+            }
+            if component == .textFields {
+                ToolbarItem(placement: .keyboard) {
+                    Button("Clear") { textInput = "" }
+                }
+            }
+            #endif
             ToolbarItem(placement: .topBarTrailing) {
                 Button("Reset") {
                     withAnimation(.snappy(duration: 0.22)) {
@@ -370,6 +406,9 @@ struct ComponentDetailView: View {
                 .toggleStyle(.button)
                 .buttonStyle(.borderedProminent)
             }
+            #if os(Android)
+            Toggle("Pin Banner", isOn: $toggleSecondary).toggleStyle(.checkbox)
+            #endif
         }
     }
 
@@ -449,6 +488,7 @@ struct ComponentDetailView: View {
             }
             .pickerStyle(.wheel)
             .frame(height: 88)
+            .clipped()
         }
     }
 
@@ -878,3 +918,65 @@ struct ComponentDetailView: View {
         return lines.joined(separator: "\n")
     }
 }
+
+#if os(Android)
+private struct GlassShowcase: View {
+    @Namespace private var glass
+    @State private var joined = false
+    @State private var count = 0
+    @State private var message = "Long press for actions"
+
+    var body: some View {
+        VStack(spacing: 14) {
+            GlassEffectContainer(spacing: 14) {
+                HStack(spacing: joined ? 8 : 28) {
+                    Image(systemName: "sparkles")
+                        .frame(width: 48, height: 48)
+                        .glassEffect(.clear.interactive(), in: Circle())
+                        .glassEffectID("sparkle", in: glass)
+                        .glassEffectUnion(id: joined ? "actions" : nil, namespace: glass)
+                    Text(joined ? "Joined" : "Glass")
+                        .font(.headline)
+                        .frame(width: joined ? 108 : 78, height: 48)
+                        .glassEffect(.regular.tint(.blue.opacity(0.25)).interactive())
+                        .glassEffectID("label", in: glass)
+                        .glassEffectUnion(id: joined ? "actions" : nil, namespace: glass)
+                        .glassEffectTransition(.matchedGeometry)
+                    if !joined {
+                        Image(systemName: "heart.fill")
+                            .frame(width: 48, height: 48)
+                            .glassEffect(.regular, in: Circle())
+                            .glassEffectTransition(.materialize)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 92)
+                .background {
+                    LinearGradient(colors: [.blue, .mint, .orange], startPoint: .leading, endPoint: .trailing)
+                }
+            }
+            HStack {
+                Button(joined ? "Separate" : "Join") { joined.toggle() }
+                    .buttonStyle(.glass)
+                Button("Add") { count += 1 }
+                    .buttonStyle(.glassProminent)
+                    .badge(count)
+            }
+            Text(message)
+                .font(.subheadline)
+                .padding(10)
+                .glassEffect(.regular.interactive())
+                .contextMenu {
+                    Button("Reset count") {
+                        count = 0
+                        message = "Count reset"
+                    }
+                    Button("Add one") {
+                        count += 1
+                        message = "Added one"
+                    }
+                }
+        }
+        .padding(.vertical, 6)
+    }
+}
+#endif

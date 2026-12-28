@@ -390,6 +390,12 @@ public struct Material: ShapeStyle, View, Sendable {
   public static let bar = Material(kind: .bar)
 
   public func _resolvePrimaryColor(in env: EnvironmentValues) -> Color {
+    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    if kind == .bar && env.isSheetContent {
+      // Pinned actions must cover rows as they scroll underneath.
+      return Color { scheme in scheme == .dark ? (0.21, 0.21, 0.22, 1) : (1, 1, 1, 1) }
+    }
+    #endif
     let lightAlpha: Double
     let darkAlpha: Double
     switch kind {

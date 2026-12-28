@@ -12,6 +12,32 @@ private func finiteArray(_ values: [Double]) -> [Double] {
   SnapshotBridgeHelpers.finiteArray(values)
 }
 
+private struct EncodedGlass: Equatable, Encodable {
+  let clear: Bool
+  let interactive: Bool
+  let prominent: Bool
+  let pressed: Bool
+  let tint: UInt32?
+  let container: String?
+  let spacing: Double
+  let identity: String?
+  let union: String?
+  let transition: String
+
+  init(_ info: GlassSurfaceInfo) {
+    clear = info.effect.variant == .clear
+    interactive = info.effect.isInteractive
+    prominent = info.prominent
+    pressed = info.pressed
+    tint = info.effect.tintColor.map(encodeARGB)
+    container = info.container
+    spacing = finiteDouble(info.spacing)
+    identity = info.identity
+    union = info.union
+    transition = info.transition.name
+  }
+}
+
 private struct EncodedVectorLayer: Equatable, Encodable {
   let commands: [Double]
   let fill: UInt32?
@@ -76,6 +102,7 @@ private struct RenderNode: Equatable, Encodable {
   let opacity: Double
   let blurRadius: Double
   let backdropBlurRadius: Double
+  let glass: EncodedGlass?
   let rotation: Double
   let scaleX: Double
   let scaleY: Double
@@ -130,7 +157,7 @@ private struct RenderNode: Equatable, Encodable {
     case plainTextField, imagePath, dark
     case vectorBounds, vectorLayers, x, y, width, height
     case fontSize, fontFamily, fontWeight, alignment, lineSpacing, lineLimit
-    case enabled, opacity, blurRadius, backdropBlurRadius, rotation, scaleX, scaleY
+    case enabled, opacity, blurRadius, backdropBlurRadius, glass, rotation, scaleX, scaleY
     case clipCommands, shadowColor, shadowRadius, shadowX, shadowY
     case foreground, background, borderColor, borderWidth, cornerRadius
     case accessibilityLabel, accessibilityHidden, draggable, magnifiable
@@ -175,6 +202,7 @@ private struct RenderNode: Equatable, Encodable {
     if !enabled { try c.encode(false, forKey: .enabled) }
     if opacity != 1 { try c.encode(opacity, forKey: .opacity) }
     if blurRadius != 0 { try c.encode(blurRadius, forKey: .blurRadius) }
+    try c.encodeIfPresent(glass, forKey: .glass)
     if backdropBlurRadius > 0 { try c.encode(backdropBlurRadius, forKey: .backdropBlurRadius) }
     if rotation != 0 { try c.encode(rotation, forKey: .rotation) }
     if scaleX != 1 { try c.encode(scaleX, forKey: .scaleX) }
@@ -365,7 +393,7 @@ private struct RenderNode: Equatable, Encodable {
       }
     }
 
-    kind = resolvedKind
+    kind = props.isGlassRim && resolvedKind == "shape" ? "glassRim" : resolvedKind
     button = resolvedKind == "button" || (resolvedKind == "hitArea" && element.kind == .styledButton)
     text = textOverride ?? (props.renderedText ?? props.text)
     if let placeholderOverride {
@@ -410,6 +438,7 @@ private struct RenderNode: Equatable, Encodable {
     enabled = inheritedEnabled && props.enabled && props.hitTesting
     opacity = stripEffects ? 1 : finiteDouble(props.opacity, fallback: 1)
     blurRadius = stripEffects ? 0 : finiteDouble(props.blurRadius)
+    glass = resolvedKind == "shape" ? props.glassInfo.map(EncodedGlass.init) : nil
     backdropBlurRadius = stripEffects ? 0 : finiteDouble(props.backdropBlurRadius)
     rotation = stripEffects ? 0 : finiteDouble(props.rotation)
     scaleX = stripEffects ? 1 : finiteDouble(props.scaleX, fallback: 1)
@@ -465,7 +494,7 @@ private struct RenderNode: Equatable, Encodable {
 
     boolValue = boolValueOverride ?? (sem?.boolValue ?? false)
     doubleValue = finiteDouble(sem?.doubleValue ?? 0)
-    if resolvedKind == "dragArea" {
+    if resolvedKind == "dragArea" || resolvedKind == "contextAnchor" {
       minValue = finiteDouble(element.frame.minX)
       maxValue = finiteDouble(element.frame.minY)
     } else {
@@ -699,7 +728,7 @@ private final class AndroidBackend: RenderBackend {
   ) {
     let popups = root.popupPresentations
     var popoverIndices: Set<Int> = []
-    for (idx, meta) in popups.enumerated() where meta.style == .popover {
+    for (idx, meta) in popups.enumerated() where meta.style.isPopup {
       popoverIndices.insert(idx)
     }
 
@@ -1785,7 +1814,16 @@ private final class AndroidBackend: RenderBackend {
         )
       }
     case .presentation:
-      if let base = element.children.first {
+      if let base = element.children.first, element.presentationStyle == .contextMenu, hasSize {
+        var children: [String] = []
+        collect(base, originX: element.frame.minX, originY: element.frame.minY,
+          inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark,
+          seenCounts: &seenCounts, orderOut: &children)
+        emitNode(
+          RenderNode(element, originX: originX, originY: emitOriginY, inheritedEnabled: effectiveEnabled,
+            kindOverride: "contextAnchor", darkOverride: effectiveDark, heightDelta: emitHeightDelta),
+          childKeys: children, seenCounts: &seenCounts, orderOut: &orderOut)
+      } else if let base = element.children.first {
         collect(base, originX: originX, originY: originY, inheritedEnabled: effectiveEnabled, inheritedDark: effectiveDark, seenCounts: &seenCounts, orderOut: &orderOut, hoist: hoist, path: hoist != nil ? path + [0] : [])
       }
     default:

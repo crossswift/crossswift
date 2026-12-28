@@ -32,6 +32,33 @@ final class IOS27ModifiersAndPresentationsTests: XCTestCase {
     StateRegistry.shared.reset()
   }
 
+  @MainActor
+  func testMobileSheetBackgroundHonorsOverridesAndFullScreen() async throws {
+    func surface(
+      _ color: Color? = nil, scheme: ColorScheme = .light,
+      fullScreen: Bool = false, mobile: Bool = true
+    ) throws -> Color {
+      var panel = Element(kind: .frame)
+      panel.props.presentationBackground = color
+      let sheet = buildConfiguredSheetElement(
+        innerPanel: panel, path: ViewPath(), scheme: scheme, isFullScreen: fullScreen,
+        mobileChrome: mobile, onDismiss: {}
+      )
+      return try XCTUnwrap(sheet.element.props.background)
+    }
+
+    for scheme in [ColorScheme.light, .dark] {
+      let alpha = try surface(scheme: scheme).opacity
+      XCTAssertGreaterThan(alpha, 0)
+      XCTAssertLessThan(alpha, 1)
+    }
+    XCTAssertEqual(try surface(.black).opacity, 1)
+    XCTAssertEqual(try surface(.clear).opacity, 0)
+    XCTAssertEqual(try surface(.blue.opacity(0.4)).opacity, 0.4, accuracy: 0.001)
+    XCTAssertEqual(try surface(fullScreen: true).opacity, 1)
+    XCTAssertEqual(try surface(mobile: false).opacity, 1)
+  }
+
   private func allTextStrings(in root: Element) -> [String] {
     allNodes(root).compactMap { $0.kind == .text ? ($0.props.renderedText ?? $0.props.text) : nil }
   }

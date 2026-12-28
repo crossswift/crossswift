@@ -246,6 +246,7 @@ func buildConfiguredSheetElement(
   path: ViewPath,
   scheme: ColorScheme,
   isFullScreen: Bool,
+  mobileChrome: Bool = usesMobilePresentationChrome,
   onDismiss: @escaping () -> Void
 ) -> (element: Element, config: PresentationConfig, adaptedToPopover: Bool) {
   let probeEnv = EnvironmentValues.current
@@ -332,6 +333,10 @@ func buildConfiguredSheetElement(
   sheetProps.spacing = 0
   sheetProps.horizontalAlignment = .center
   sheetProps.background = scheme == .dark ? Color(hex: 0x1e1f24) : Color(hex: 0xf6f6f8)
+  if mobileChrome && !effectiveFullScreen {
+    sheetProps.background = innerPanel.props.presentationBackground ?? (scheme == .dark
+      ? Color(hex: 0x242427).opacity(0.70) : Color(hex: 0xf2f2f7).opacity(0.60))
+  }
   sheetProps.cornerRadius = effectiveFullScreen ? 0 : 12
   if !effectiveFullScreen {
     sheetProps.borderColor = scheme == .dark ? Color.white.opacity(0.14) : Color.black.opacity(0.12)
@@ -1096,7 +1101,7 @@ extension View {
       .padding(6)
       .frame(maxWidth: 300, alignment: .leading)
       .fixedSize(horizontal: true, vertical: false)
-      .background(
+      .controlSurface(
         Color { s in s == .dark ? (0.15, 0.15, 0.17, 0.98) : (0.99, 0.99, 0.995, 0.98) },
         in: RoundedRectangle(cornerRadius: 8, style: .continuous)
       )
