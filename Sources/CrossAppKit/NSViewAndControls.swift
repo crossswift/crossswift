@@ -520,6 +520,7 @@ open class NSView: NSResponder {
   }
   public func cacheDisplay(in rect: NSRect, to bitmapImageRep: NSBitmapImageRep) {}
   open var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0) }
+  open var safeAreaInsets: NSEdgeInsets { NSEdgeInsets(top: 0, left: 0, bottom: 0, right: 0) }
   open var intrinsicContentSize: NSSize { NSSize(width: Self.noIntrinsicMetric, height: Self.noIntrinsicMetric) }
   open var fittingSize: NSSize {
     let s = intrinsicContentSize

@@ -2134,6 +2134,17 @@ extension View {
     _attachGesture(gesture, isEnabled: isEnabled, priority: .highPriority)
   }
 
+  public func draggable<T>(_ payload: @autoclosure @escaping () -> T) -> some View {
+    self
+  }
+
+  public func draggable<T, V: View>(
+    _ payload: @autoclosure @escaping () -> T,
+    @ViewBuilder preview: () -> V
+  ) -> some View {
+    self
+  }
+
   public func dropDestination<T>(
     for payloadType: T.Type = T.self,
     action: @escaping ([T], CGPoint) -> Bool,
@@ -2222,6 +2233,80 @@ extension View {
     _ handler: @escaping () -> Void
   ) -> some View {
     self
+  }
+
+  public func accessibilityActions<Content: View>(
+    @ViewBuilder _ content: () -> Content
+  ) -> some View {
+    self
+  }
+}
+
+public protocol TransferRepresentation {}
+
+public struct EmptyTransferRepresentation: TransferRepresentation {
+  public init() {}
+}
+
+public struct AnyTransferRepresentation: TransferRepresentation {
+  public init(_ base: any TransferRepresentation) {}
+  public init(_ components: [any TransferRepresentation]) {}
+}
+
+public struct TupleTransferRepresentation<First: TransferRepresentation, Second: TransferRepresentation>: TransferRepresentation {
+  public let first: First
+  public let second: Second
+  public init(_ first: First, _ second: Second) {
+    self.first = first
+    self.second = second
+  }
+}
+
+@resultBuilder
+public struct TransferRepresentationBuilder {
+  public static func buildBlock() -> EmptyTransferRepresentation {
+    EmptyTransferRepresentation()
+  }
+  public static func buildBlock<R: TransferRepresentation>(_ representation: R) -> R {
+    representation
+  }
+  public static func buildBlock<R0: TransferRepresentation, R1: TransferRepresentation>(
+    _ r0: R0,
+    _ r1: R1
+  ) -> TupleTransferRepresentation<R0, R1> {
+    TupleTransferRepresentation(r0, r1)
+  }
+  public static func buildBlock(_ components: any TransferRepresentation...) -> AnyTransferRepresentation {
+    AnyTransferRepresentation(components)
+  }
+}
+
+public protocol Transferable {
+  associatedtype Representation: TransferRepresentation
+  @TransferRepresentationBuilder static var transferRepresentation: Self.Representation { get }
+}
+
+public struct ProxyRepresentation<Item, Proxy>: TransferRepresentation {
+  public init(exporting: @escaping (Item) throws -> Proxy, importing: @escaping (Proxy) throws -> Item) {}
+  public init(exporting: @escaping (Item) throws -> Proxy) {}
+  public init(importing: @escaping (Proxy) throws -> Item) {}
+}
+
+extension String: Transferable {
+  public static var transferRepresentation: some TransferRepresentation {
+    EmptyTransferRepresentation()
+  }
+}
+
+extension URL: Transferable {
+  public static var transferRepresentation: some TransferRepresentation {
+    EmptyTransferRepresentation()
+  }
+}
+
+extension Data: Transferable {
+  public static var transferRepresentation: some TransferRepresentation {
+    EmptyTransferRepresentation()
   }
 }
 

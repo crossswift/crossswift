@@ -3160,4 +3160,132 @@ final class NativeEngineTests: XCTestCase {
       XCTAssertTrue(wordFrames.allSatisfy { $0.maxX <= 421.0 }, "Wrapped words must stay within 420pt container width")
     }
   }
+
+  func testLazyVStackAndLazyVGridSectionVirtualizesTenThousandRows() {
+    MainActor.assumeIsolated {
+      var evaluatedStackRows = 0
+      struct DataGridLikeFixture: View {
+        let onRow: () -> Void
+        var body: some View {
+          GeometryReader { bounds in
+            ScrollView([.horizontal, .vertical]) {
+              LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                Section {
+                  ForEach(0..<10_000, id: \.self) { idx in
+                    let _ = onRow()
+                    Text("Row \(idx)").frame(height: 32)
+                  }
+                } header: {
+                  Text("Header").frame(height: 32)
+                }
+              }
+              .frame(width: max(400, bounds.size.width))
+            }
+          }
+          .frame(width: 454, height: 194)
+        }
+      }
+
+      let stackBackend = FakeNativeBackend()
+      let stackRenderer = NativeRenderer(
+        backend: stackBackend,
+        root: AnyView(DataGridLikeFixture(onRow: { evaluatedStackRows += 1 }))
+      )
+      stackRenderer.resize(to: Size(width: 454, height: 194))
+      stackRenderer.mount()
+      XCTAssertLessThan(evaluatedStackRows, 100, "LazyVStack Section must window 10,000 rows")
+      XCTAssertGreaterThan(evaluatedStackRows, 0)
+
+      var evaluatedGridRows = 0
+      struct GridListLikeFixture: View {
+        let onRow: () -> Void
+        var body: some View {
+          ScrollView {
+            VStack(spacing: 0) {
+              LazyVGrid(columns: [GridItem(.flexible(minimum: 0), spacing: 0)], spacing: 0) {
+                ForEach([0..<10_000], id: \.self) { range in
+                  Section {
+                    ForEach(range, id: \.self) { idx in
+                      let _ = onRow()
+                      Text("Frame \(idx)").frame(height: 32)
+                    }
+                  } header: {
+                    Text("Seq 1").frame(height: 28)
+                  }
+                }
+              }
+            }
+          }
+          .frame(width: 260, height: 162)
+        }
+      }
+
+      let gridBackend = FakeNativeBackend()
+      let gridRenderer = NativeRenderer(
+        backend: gridBackend,
+        root: AnyView(GridListLikeFixture(onRow: { evaluatedGridRows += 1 }))
+      )
+      gridRenderer.resize(to: Size(width: 260, height: 162))
+      gridRenderer.mount()
+      XCTAssertLessThan(evaluatedGridRows, 100, "LazyVGrid Section must window 10,000 rows")
+      XCTAssertGreaterThan(evaluatedGridRows, 0)
+
+      var evaluatedGroupedGridRows = 0
+      struct GroupedThreeColGridFixture: View {
+        let onRow: () -> Void
+        var body: some View {
+          ScrollView {
+            LazyVGrid(
+              columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 0), count: 3),
+              spacing: 0
+            ) {
+              ForEach(0..<100, id: \.self) { sec in
+                Section {
+                  ForEach(0..<100, id: \.self) { idx in
+                    let _ = onRow()
+                    Text("Frame \(sec * 100 + idx)")
+                      .frame(maxWidth: .infinity, alignment: .leading)
+                      .frame(height: 32)
+                  }
+                } header: {
+                  Text("Sequence \(sec + 1)")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 28)
+                    .background(Color.gray)
+                }
+              }
+            }
+          }
+          .frame(width: 380, height: 190)
+        }
+      }
+
+      let groupedBackend = FakeNativeBackend()
+      let groupedRenderer = NativeRenderer(
+        backend: groupedBackend,
+        root: AnyView(GroupedThreeColGridFixture(onRow: { evaluatedGroupedGridRows += 1 }))
+      )
+      groupedRenderer.resize(to: Size(width: 380, height: 190))
+      groupedRenderer.mount()
+      XCTAssertLessThan(evaluatedGroupedGridRows, 250, "100 grouped Sections in 3-col LazyVGrid must window sections and rows")
+      XCTAssertGreaterThan(evaluatedGroupedGridRows, 0)
+      let seq1ID = groupedBackend.liveNodes.first { $0.value.props.text == "Sequence 1" }?.key
+      let f0ID = groupedBackend.liveNodes.first { $0.value.props.text == "Frame 0" }?.key
+      let f1ID = groupedBackend.liveNodes.first { $0.value.props.text == "Frame 1" }?.key
+      XCTAssertNotNil(seq1ID)
+      XCTAssertNotNil(f0ID)
+      XCTAssertNotNil(f1ID)
+      if let seq1ID, let f0ID, let f1ID,
+        let seq1Parent = groupedBackend.childrenByParent.first(where: { $0.value.contains(seq1ID) })?.key,
+        let seq1Frame = absFrame(seq1Parent, in: groupedBackend),
+        let f0Frame = absFrame(f0ID, in: groupedBackend),
+        let f1Frame = absFrame(f1ID, in: groupedBackend)
+      {
+        XCTAssertGreaterThanOrEqual(seq1Frame.width, 350, "Section header bar must span full 3-column grid width")
+        XCTAssertGreaterThanOrEqual(f0Frame.minY, seq1Frame.maxY - 1, "First grid cell must start below section header")
+        XCTAssertLessThan(f0Frame.minX, 20, "First grid cell must start in column 0")
+        XCTAssertGreaterThan(f1Frame.minX, f0Frame.maxX - 1, "Second grid cell must sit in column 1 next to Frame 0")
+      }
+    }
+  }
 }

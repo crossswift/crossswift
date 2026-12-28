@@ -415,7 +415,10 @@ struct LazyContainerContext: Equatable {
   var axis: AxisKind
   var spacing: Double
   var minItemExtent: Double = 0
+  var preferSoftwareWindowing: Bool = false
 }
+
+internal protocol _LazySectionView {}
 
 private enum ScrollViewportContextKey: EnvironmentKey {
   static let defaultValue: ScrollViewportContext? = nil
@@ -494,6 +497,64 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
   public var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
     let env = EnvironmentValues.current
+    if Content.self is any _LazySectionView.Type,
+      !env.isSidebarList,
+      env.nativeVirtualRowDecorator == nil
+    {
+      func renderSection(_ item: Data.Element) -> Element {
+        let itemID = AnyHashable(item[keyPath: id])
+        let rowPath = path.appending(id: itemID)
+        let graph = EvaluationGraph.active
+        let view = graph?.trackObservation { content(item) } ?? content(item)
+        var child = _render(view, path: rowPath)
+        if graph != nil {
+          child.setEvaluatedRowID(itemID)
+        } else {
+          child.explicitID = itemID
+        }
+        return child
+      }
+      if env.lazyContainerContext != nil, data.count > 12 {
+        EvaluationGraph.active?.recordScrollViewportRead()
+        let viewport = env.scrollViewportContext
+          ?? ScrollViewportContext(offsetX: 0, offsetY: 0, viewportWidth: 800, viewportHeight: 600, targetID: nil)
+        let sectionStride = 400.0
+        let localOffsetY = max(0.0, viewport.offsetY)
+        let firstSection = max(0, min(data.count - 1, Int(floor((localOffsetY - 260.0) / sectionStride))))
+        let visibleCount = max(4, Int(ceil((viewport.viewportHeight + 520.0) / sectionStride)) + 2)
+        let lastSection = min(data.count, firstSection + visibleCount)
+        var children: [Element] = []
+        children.reserveCapacity((lastSection - firstSection) + 2)
+        if firstSection > 0 {
+          var top = NodeProps()
+          top.frameHeight = Double(firstSection) * sectionStride
+          top.fillWidth = true
+          top.isLazyPlaceholder = true
+          top.isGridSectionSpan = true
+          children.append(Element(kind: .frame, props: top, explicitID: AnyHashable("__sec_top_\(firstSection)")))
+        }
+        let lower = data.index(data.startIndex, offsetBy: firstSection)
+        let upper = data.index(data.startIndex, offsetBy: lastSection)
+        for item in data[lower..<upper] {
+          children.append(renderSection(item))
+        }
+        if lastSection < data.count {
+          var bot = NodeProps()
+          bot.frameHeight = Double(data.count - lastSection) * sectionStride
+          bot.fillWidth = true
+          bot.isLazyPlaceholder = true
+          bot.isGridSectionSpan = true
+          children.append(Element(kind: .frame, props: bot, explicitID: AnyHashable("__sec_bot_\(data.count - lastSection)")))
+        }
+        var props = NodeProps()
+        props.isLazyContainer = true
+        return Element(kind: .fragment, props: props, children: children)
+      }
+      return Element(
+        kind: .fragment,
+        children: data.map(renderSection)
+      )
+    }
     let lazyCtx: LazyContainerContext? =
       env.lazyContainerContext
       ?? env.lazyStackKey.map { LazyContainerContext(key: $0, axis: .verticalStack, spacing: 8) }
@@ -509,7 +570,7 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
         return false
       }
     }()
-    if env.usesNativeVirtualization, let lazyCtx, !skipGridVirtualization {
+    if env.usesNativeVirtualization, let lazyCtx, !lazyCtx.preferSoftwareWindowing, !skipGridVirtualization {
       let axis: Axis
       let gridLanes: Int
       switch lazyCtx.axis {
@@ -589,7 +650,11 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
       return child
     }
 
-    if let lazyCtx, let viewport = env.scrollViewportContext,
+    if let lazyCtx,
+      let viewport = env.scrollViewportContext
+        ?? (lazyCtx.preferSoftwareWindowing
+          ? ScrollViewportContext(offsetX: 0, offsetY: 0, viewportWidth: 800, viewportHeight: 600, targetID: nil)
+          : nil),
       data.count > ScrollViewportContext.virtualizationThreshold
     {
       EvaluationGraph.active?.recordScrollViewportRead()
@@ -742,27 +807,70 @@ public struct ForEach<Data: RandomAccessCollection, ID: Hashable, Content: View>
         if spacing >= 0 { cache.finishExtentRebuild(stack: stackKey) }
 
       case .verticalGrid(let columns):
-        children.reserveCapacity(data.count)
         let cols = max(1, columns)
         let minVisibleY = localOffsetY - leadingBuffer
         let maxVisibleY = localOffsetY + vpH + trailingBuffer
         let sampleRowH = LazyHeightCache.shared.estimatedHeight(stack: stackKey, item: AnyHashable("__grid_row"))
-        for (index, item) in data.enumerated() {
-          let itemID = AnyHashable(item[keyPath: id])
-          let row = index / cols
-          let estH = LazyHeightCache.shared.estimatedHeight(stack: stackKey, item: itemID)
-          let rowTop = Double(row) * (sampleRowH + spacing)
-          let inWindow = (rowTop + estH >= minVisibleY && rowTop <= maxVisibleY)
-            || (!seeded && row < 6)
-            || itemID == viewport.targetID
-          if inWindow {
-            children.append(makeChild(item, id: itemID))
-          } else {
-            var placeholder = NodeProps()
-            placeholder.frameHeight = estH
-            placeholder.fillWidth = true
-            placeholder.isLazyPlaceholder = true
-            children.append(Element(kind: .frame, props: placeholder, explicitID: itemID))
+        if data.count > ScrollViewportContext.virtualizationThreshold {
+          let rowStride = max(1.0, sampleRowH + spacing)
+          let totalRows = (data.count + cols - 1) / cols
+          var firstRow = seeded ? max(0, Int(floor(minVisibleY / rowStride))) : 0
+          var lastRow = seeded ? min(totalRows, Int(ceil(maxVisibleY / rowStride)) + 1) : min(totalRows, 8)
+          if let target = viewport.targetID,
+            let targetIdx = data.firstIndex(where: { AnyHashable($0[keyPath: id]) == target })
+          {
+            let row = data.distance(from: data.startIndex, to: targetIdx) / cols
+            firstRow = min(firstRow, row)
+            lastRow = max(lastRow, row + 1)
+          }
+          firstRow = max(0, min(firstRow, totalRows))
+          lastRow = max(firstRow, min(lastRow, totalRows))
+          if firstRow > 0 {
+            let topH = Double(firstRow) * rowStride
+            for c in 0..<cols {
+              var top = NodeProps()
+              top.frameHeight = topH
+              top.fillWidth = true
+              top.isLazyPlaceholder = true
+              children.append(Element(kind: .frame, props: top, explicitID: AnyHashable("__grid_top_\(firstRow)_\(c)")))
+            }
+          }
+          let firstItem = min(data.count, firstRow * cols)
+          let lastItem = min(data.count, lastRow * cols)
+          let lower = data.index(data.startIndex, offsetBy: firstItem)
+          let upper = data.index(data.startIndex, offsetBy: lastItem)
+          for item in data[lower..<upper] {
+            children.append(makeChild(item, id: AnyHashable(item[keyPath: id])))
+          }
+          if lastRow < totalRows {
+            let botH = Double(totalRows - lastRow) * rowStride
+            for c in 0..<cols {
+              var bot = NodeProps()
+              bot.frameHeight = botH
+              bot.fillWidth = true
+              bot.isLazyPlaceholder = true
+              children.append(Element(kind: .frame, props: bot, explicitID: AnyHashable("__grid_bot_\(totalRows - lastRow)_\(c)")))
+            }
+          }
+        } else {
+          children.reserveCapacity(data.count)
+          for (index, item) in data.enumerated() {
+            let itemID = AnyHashable(item[keyPath: id])
+            let row = index / cols
+            let estH = LazyHeightCache.shared.estimatedHeight(stack: stackKey, item: itemID)
+            let rowTop = Double(row) * (sampleRowH + spacing)
+            let inWindow = (rowTop + estH >= minVisibleY && rowTop <= maxVisibleY)
+              || (!seeded && row < 6)
+              || itemID == viewport.targetID
+            if inWindow {
+              children.append(makeChild(item, id: itemID))
+            } else {
+              var placeholder = NodeProps()
+              placeholder.frameHeight = estH
+              placeholder.fillWidth = true
+              placeholder.isLazyPlaceholder = true
+              children.append(Element(kind: .frame, props: placeholder, explicitID: itemID))
+            }
           }
         }
 
@@ -896,10 +1004,29 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
       p.fillWidth = true
       p.fillHeight = axes.contains(.vertical)
       p.scrollTargetBox = scrollTargetBox
+      let savedViewport = EnvironmentValues.current.scrollViewportContext
+      EnvironmentValues.current.scrollViewportContext = ScrollViewportContext(
+        offsetX: ScrollViewportContext.quantize(offset.x),
+        offsetY: ScrollViewportContext.quantize(offset.y),
+        viewportWidth: 800,
+        viewportHeight: 600,
+        targetID: scrollTargetBox?.pending?.id
+      )
+      defer { EnvironmentValues.current.scrollViewportContext = savedViewport }
       let child =
         EvaluationGraph.active?.withStoredContent { _render(content, path: path.appending(index: 0)) }
         ?? _render(content, path: path.appending(index: 0))
-      return Element(kind: .scroll, props: p, children: [child])
+      var result = Element(kind: .scroll, props: p, children: [child])
+      if Self.containsSoftwareLazyContainer(child) {
+        result.scrollAction = { next in
+          if ScrollViewportContext.quantize(next.y) != ScrollViewportContext.quantize(offset.y)
+            || ScrollViewportContext.quantize(next.x) != ScrollViewportContext.quantize(offset.x)
+          {
+            offset = next
+          }
+        }
+      }
+      return result
     }
     _ = legacyScrollTrigger
     if let scrollTargetBox {
@@ -940,6 +1067,15 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
     }
     result.scrollStateKey = _offset.installedKey
     return result
+  }
+
+  private static func containsSoftwareLazyContainer(_ element: Element) -> Bool {
+    if element.kind == .virtualList { return false }
+    if element.props.isLazyContainer { return true }
+    for child in element.children {
+      if containsSoftwareLazyContainer(child) { return true }
+    }
+    return false
   }
 }
 
@@ -1317,20 +1453,65 @@ public struct HStackLayout: Layout {
     self.alignment = alignment
     self.spacing = spacing ?? 8
   }
+
+  private func layoutSizes(
+    proposedWidth: CGFloat?,
+    proposedHeight: CGFloat?,
+    subviews: Subviews
+  ) -> [CGSize] {
+    let count = subviews.count
+    guard count > 0 else { return [] }
+    let totalSpacing = CGFloat(max(0, count - 1)) * spacing
+    guard let totalWidth = proposedWidth else {
+      return subviews.map {
+        $0.sizeThatFits(ProposedViewSize(width: nil, height: proposedHeight))
+      }
+    }
+    var remaining = max(0, totalWidth - totalSpacing)
+    let order = (0..<count).sorted { a, b in
+      let minA = subviews[a].sizeThatFits(ProposedViewSize(width: 0, height: proposedHeight)).width
+      let maxA = subviews[a].sizeThatFits(ProposedViewSize(width: .infinity, height: proposedHeight)).width
+      let minB = subviews[b].sizeThatFits(ProposedViewSize(width: 0, height: proposedHeight)).width
+      let maxB = subviews[b].sizeThatFits(ProposedViewSize(width: .infinity, height: proposedHeight)).width
+      let flexA = max(0, maxA - minA)
+      let flexB = max(0, maxB - minB)
+      return flexA != flexB ? flexA < flexB : a < b
+    }
+    var sizes = Array(repeating: CGSize.zero, count: count)
+    var left = count
+    for idx in order {
+      let share = left > 0 ? remaining / CGFloat(left) : 0
+      let measured = subviews[idx].sizeThatFits(ProposedViewSize(width: share, height: proposedHeight))
+      sizes[idx] = measured
+      remaining = max(0, remaining - measured.width)
+      left -= 1
+    }
+    return sizes
+  }
+
   public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ())
     -> CGSize
   {
-    let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+    let sizes = layoutSizes(
+      proposedWidth: proposal.width,
+      proposedHeight: proposal.height,
+      subviews: subviews
+    )
     return CGSize(
       width: sizes.reduce(0) { $0 + $1.width } + CGFloat(max(0, sizes.count - 1)) * spacing,
       height: sizes.map { $0.height }.max() ?? 0)
   }
+
   public func placeSubviews(
     in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
   ) {
+    let sizes = layoutSizes(
+      proposedWidth: bounds.width,
+      proposedHeight: bounds.height,
+      subviews: subviews
+    )
     var x = bounds.minX
-    for view in subviews {
-      let size = view.sizeThatFits(.unspecified)
+    for (view, size) in zip(subviews, sizes) {
       let y =
         alignment == .top
         ? bounds.minY
@@ -1347,22 +1528,65 @@ public struct VStackLayout: Layout {
     self.alignment = alignment
     self.spacing = spacing ?? 8
   }
+
+  private func layoutSizes(
+    proposedWidth: CGFloat?,
+    proposedHeight: CGFloat?,
+    subviews: Subviews
+  ) -> [CGSize] {
+    let count = subviews.count
+    guard count > 0 else { return [] }
+    let totalSpacing = CGFloat(max(0, count - 1)) * spacing
+    guard let totalHeight = proposedHeight else {
+      return subviews.map {
+        $0.sizeThatFits(ProposedViewSize(width: proposedWidth, height: nil))
+      }
+    }
+    var remaining = max(0, totalHeight - totalSpacing)
+    let order = (0..<count).sorted { a, b in
+      let minA = subviews[a].sizeThatFits(ProposedViewSize(width: proposedWidth, height: 0)).height
+      let maxA = subviews[a].sizeThatFits(ProposedViewSize(width: proposedWidth, height: .infinity)).height
+      let minB = subviews[b].sizeThatFits(ProposedViewSize(width: proposedWidth, height: 0)).height
+      let maxB = subviews[b].sizeThatFits(ProposedViewSize(width: proposedWidth, height: .infinity)).height
+      let flexA = max(0, maxA - minA)
+      let flexB = max(0, maxB - minB)
+      return flexA != flexB ? flexA < flexB : a < b
+    }
+    var sizes = Array(repeating: CGSize.zero, count: count)
+    var left = count
+    for idx in order {
+      let share = left > 0 ? remaining / CGFloat(left) : 0
+      let measured = subviews[idx].sizeThatFits(ProposedViewSize(width: proposedWidth, height: share))
+      sizes[idx] = measured
+      remaining = max(0, remaining - measured.height)
+      left -= 1
+    }
+    return sizes
+  }
+
   public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ())
     -> CGSize
   {
-    let sizes = subviews.map {
-      $0.sizeThatFits(ProposedViewSize(width: proposal.width, height: nil))
-    }
+    let sizes = layoutSizes(
+      proposedWidth: proposal.width,
+      proposedHeight: proposal.height,
+      subviews: subviews
+    )
     return CGSize(
       width: sizes.map { $0.width }.max() ?? 0,
       height: sizes.reduce(0) { $0 + $1.height } + CGFloat(max(0, sizes.count - 1)) * spacing)
   }
+
   public func placeSubviews(
     in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()
   ) {
+    let sizes = layoutSizes(
+      proposedWidth: bounds.width,
+      proposedHeight: bounds.height,
+      subviews: subviews
+    )
     var y = bounds.minY
-    for view in subviews {
-      let size = view.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
+    for (view, size) in zip(subviews, sizes) {
       let x =
         alignment == .leading
         ? bounds.minX

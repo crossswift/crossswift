@@ -134,6 +134,10 @@
     private var renderScheduled = false
     private var animationTick: (() -> Bool)?
     private var animationTimer: NativeAPI.RunLoopTimer?
+    #if os(Linux)
+      private var pendingFocusEvents: [(NativeNodeID, Bool)] = []
+      private var focusDispatchTimer: NativeAPI.RunLoopTimer?
+    #endif
     #if os(Windows)
       private var animationUpdateRequested = false
     #endif
@@ -826,6 +830,24 @@
     }
 
     #if os(Linux)
+      /// Defers GTK 4 focus/blur delivery to the next main-loop turn so a
+      /// synchronous SwiftUI re-render cannot mutate or remove controllers
+      /// while `gtk_widget_run_controllers` is still walking its GList.
+      private func enqueueLinuxFocus(_ id: NativeNodeID, focused: Bool) {
+        pendingFocusEvents.append((id, focused))
+        guard focusDispatchTimer == nil else { return }
+        focusDispatchTimer = NativeAPI.RunLoopTimer(milliseconds: 1) { [weak self] in
+          guard let self else { return }
+          self.focusDispatchTimer?.invalidate()
+          self.focusDispatchTimer = nil
+          let events = self.pendingFocusEvents
+          self.pendingFocusEvents.removeAll()
+          for (nodeID, isFocused) in events {
+            self.onFocusChanged?(nodeID, isFocused)
+          }
+        }
+      }
+
       private func defaultLinuxPrimaryColor() -> NativeAPI.Color {
         if colorSchemeOverride == .dark {
           return NativeAPI.Color(r: 245, g: 245, b: 247, a: 255)
@@ -1821,9 +1843,17 @@
             case .textFieldSubmitted:
               self?.onSubmit?(id)
             case .focused:
-              self?.onFocusChanged?(id, true)
+              #if os(Linux)
+                self?.enqueueLinuxFocus(id, focused: true)
+              #else
+                self?.onFocusChanged?(id, true)
+              #endif
             case .blurred:
-              self?.onFocusChanged?(id, false)
+              #if os(Linux)
+                self?.enqueueLinuxFocus(id, focused: false)
+              #else
+                self?.onFocusChanged?(id, false)
+              #endif
             default:
               break
             }

@@ -370,36 +370,10 @@ private struct GridLayout: _FillsHintingLayoutBridge {
   }
 
   func frames(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> (
-    slots: [CGRect], measuredSizes: [CGSize], colCount: Int, contentSize: CGSize
+    slots: [CGRect], measuredSizes: [CGSize], slotCols: [Int], contentSize: CGSize
   ) {
     let widths = widths(proposal)
-    guard !widths.isEmpty else { return ([], [], 1, .zero) }
-    var frames: [CGRect] = []
-    var measuredSizes: [CGSize] = []
-    var y: CGFloat = 0
-    var maxX: CGFloat = 0
-    frames.reserveCapacity(children.count)
-    measuredSizes.reserveCapacity(children.count)
-    for start in stride(from: 0, to: children.count, by: widths.count) {
-      let end = min(start + widths.count, children.count)
-      var height: CGFloat = 0
-      for i in start..<end {
-        let size = engine.sizeThatFits(
-          children[i], proposal: ProposedViewSize(width: widths[i - start], height: nil))
-        measuredSizes.append(size)
-        height = max(height, size.height)
-      }
-      var x: CGFloat = 0
-      for i in start..<end {
-        let col = i - start
-        let w = widths[col]
-        frames.append(CGRect(x: x, y: y, width: w, height: height))
-        maxX = max(maxX, x + w)
-        x += w + GridTrackSolver.gap(after: col, totalTracks: widths.count, items: columns, defaultSpacing: spacing)
-      }
-      let safeRowSpacing: CGFloat = spacing.isFinite ? max(0, spacing) : 0
-      y += height + (end < children.count ? safeRowSpacing : 0)
-    }
+    guard !widths.isEmpty else { return ([], [], [], .zero) }
     var totalTrackWidth: CGFloat = 0
     for col in widths.indices {
       totalTrackWidth += widths[col]
@@ -408,7 +382,62 @@ private struct GridLayout: _FillsHintingLayoutBridge {
           after: col, totalTracks: widths.count, items: columns, defaultSpacing: spacing)
       }
     }
-    return (frames, measuredSizes, widths.count, CGSize(width: max(maxX, totalTrackWidth), height: y))
+    let safeRowSpacing: CGFloat = spacing.isFinite ? max(0, spacing) : 0
+    var frames: [CGRect] = []
+    var measuredSizes: [CGSize] = []
+    var slotCols: [Int] = []
+    frames.reserveCapacity(children.count)
+    measuredSizes.reserveCapacity(children.count)
+    slotCols.reserveCapacity(children.count)
+    var y: CGFloat = 0
+    var maxX: CGFloat = 0
+    var col = 0
+    var rowStart = 0
+    var rowHeight: CGFloat = 0
+
+    func flushRow(hasFollowing: Bool) {
+      guard col > 0 else { return }
+      var x: CGFloat = 0
+      for c in 0..<col {
+        let w = widths[c]
+        frames.append(CGRect(x: x, y: y, width: w, height: rowHeight))
+        maxX = max(maxX, x + w)
+        x += w + GridTrackSolver.gap(after: c, totalTracks: widths.count, items: columns, defaultSpacing: spacing)
+      }
+      y += rowHeight + (hasFollowing ? safeRowSpacing : 0)
+      col = 0
+      rowHeight = 0
+    }
+
+    for i in children.indices {
+      if children[i].props.isGridSectionSpan {
+        flushRow(hasFollowing: true)
+        let size = engine.sizeThatFits(
+          children[i], proposal: ProposedViewSize(width: totalTrackWidth, height: nil))
+        measuredSizes.append(size)
+        slotCols.append(-1)
+        frames.append(CGRect(x: 0, y: y, width: totalTrackWidth, height: size.height))
+        maxX = max(maxX, totalTrackWidth)
+        y += size.height + (i + 1 < children.count ? safeRowSpacing : 0)
+      } else {
+        if col == 0 {
+          rowStart = i
+          rowHeight = 0
+        }
+        let size = engine.sizeThatFits(
+          children[i], proposal: ProposedViewSize(width: widths[col], height: nil))
+        measuredSizes.append(size)
+        slotCols.append(col)
+        rowHeight = max(rowHeight, size.height)
+        col += 1
+        if col == widths.count {
+          flushRow(hasFollowing: i + 1 < children.count)
+        }
+      }
+    }
+    _ = rowStart
+    flushRow(hasFollowing: false)
+    return (frames, measuredSizes, slotCols, CGSize(width: max(maxX, totalTrackWidth), height: y))
   }
 
   func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
@@ -425,7 +454,7 @@ private struct GridLayout: _FillsHintingLayoutBridge {
     {
       engine.gridWidthChanged()
     }
-    let (slots, measuredSizes, colCount, contentSize) = frames(
+    let (slots, measuredSizes, slotCols, contentSize) = frames(
       ProposedViewSize(bounds.size), children: children, engine: engine)
     let extraX = max(0, bounds.width - contentSize.width)
     let rowOffsetX: CGFloat =
@@ -437,8 +466,9 @@ private struct GridLayout: _FillsHintingLayoutBridge {
     return children.indices.map { index in
       guard index < slots.count else { return .zero }
       let slot = slots[index]
-      let col = index % colCount
-      let itemAlign = (col < columns.count ? columns[col].alignment : nil) ?? .center
+      let col = slotCols[index]
+      let itemAlign: Alignment =
+        col < 0 ? .leading : ((col < columns.count ? columns[col].alignment : nil) ?? .center)
       let size = engine.gridCellSize(
         children[index], in: slot.size, widthOnlySize: measuredSizes[index])
       let cellDX: CGFloat =

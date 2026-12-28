@@ -541,6 +541,24 @@ extension String {
 
 // MARK: - URL
 
+public struct URLResourceKey: Hashable, RawRepresentable, Sendable {
+  public let rawValue: String
+  public init(rawValue: String) { self.rawValue = rawValue }
+  public init(_ rawValue: String) { self.rawValue = rawValue }
+  public static let isDirectoryKey = URLResourceKey("NSURLIsDirectoryKey")
+  public static let isRegularFileKey = URLResourceKey("NSURLIsRegularFileKey")
+  public static let nameKey = URLResourceKey("NSURLNameKey")
+  public static let fileSizeKey = URLResourceKey("NSURLFileSizeKey")
+}
+
+public struct URLResourceValues: Sendable {
+  public var isDirectory: Bool?
+  public var isRegularFile: Bool?
+  public var name: String?
+  public var fileSize: Int?
+  public init() {}
+}
+
 public struct URL: Equatable, Hashable, Codable, Sendable, CustomStringConvertible {
   public let absoluteString: String
   public let isFileURL: Bool
@@ -674,6 +692,20 @@ public struct URL: Equatable, Hashable, Codable, Sendable, CustomStringConvertib
 
   public var standardized: URL { self }
   public var standardizedFileURL: URL { self }
+
+  public func resourceValues(forKeys keys: Set<URLResourceKey>) throws -> URLResourceValues {
+    var values = URLResourceValues()
+    if isFileURL && (keys.contains(.isDirectoryKey) || keys.contains(.isRegularFileKey)) {
+      var isDir = false
+      let exists = FileManager.default.fileExists(atPath: _path, isDirectory: &isDir)
+      if keys.contains(.isDirectoryKey) { values.isDirectory = exists ? isDir : false }
+      if keys.contains(.isRegularFileKey) { values.isRegularFile = exists ? !isDir : false }
+    }
+    if keys.contains(.nameKey) {
+      values.name = lastPathComponent
+    }
+    return values
+  }
 
   public init(from decoder: Decoder) throws {
     let container = try decoder.singleValueContainer()
@@ -1101,6 +1133,26 @@ public final class FileManager: @unchecked Sendable {
     #else
       var st = stat()
       return stat(path, &st) == 0
+    #endif
+  }
+
+  public func fileExists(atPath path: String, isDirectory: inout Bool) -> Bool {
+    #if os(Windows)
+      let attrs = path.withCString(encodedAs: UTF16.self) { GetFileAttributesW($0) }
+      guard attrs != DWORD.max else {
+        isDirectory = false
+        return false
+      }
+      isDirectory = (attrs & DWORD(FILE_ATTRIBUTE_DIRECTORY)) != 0
+      return true
+    #else
+      var st = stat()
+      guard stat(path, &st) == 0 else {
+        isDirectory = false
+        return false
+      }
+      isDirectory = (st.st_mode & S_IFMT) == S_IFDIR
+      return true
     #endif
   }
 

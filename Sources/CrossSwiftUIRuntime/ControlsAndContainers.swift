@@ -2307,7 +2307,7 @@ private struct GroupedSectionRows<Content: View>: View, _PrimitiveView {
   }
 }
 
-public struct Section<Parent: View, Content: View, Footer: View>: View {
+public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySectionView {
   let header: Parent
   let content: Content
   let footer: Footer
@@ -2402,6 +2402,10 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, hasCustomSectionSpacing ? 0 : 13)
+      } else if EnvironmentValues.current.lazyContainerContext != nil,
+        EnvironmentValues.current.nativeVirtualRowDecorator == nil
+      {
+        _LazySectionElement(header: header, content: content, footer: footer)
       } else {
         VStack(alignment: .leading, spacing: 2) {
           if Parent.self != EmptyView.self {
@@ -2426,6 +2430,59 @@ public struct Section<Parent: View, Content: View, Footer: View>: View {
     return TransformView(content: sectionBody) { element in
       element.props.isListSection = true
     }
+  }
+}
+
+private struct _LazySectionElement<Parent: View, Content: View, Footer: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let header: Parent
+  let content: Content
+  let footer: Footer
+  var body: Never { fatalError("_LazySectionElement is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let savedCtx = EnvironmentValues.current.lazyContainerContext
+    let savedKey = EnvironmentValues.current.lazyStackKey
+    var children: [Element] = []
+
+    if Parent.self != EmptyView.self {
+      EnvironmentValues.current.lazyContainerContext = nil
+      EnvironmentValues.current.lazyStackKey = nil
+      let h = _render(header, path: path.appending(index: 0))
+      for var child in flattenChildren(h) {
+        child.props.isGridSectionSpan = true
+        children.append(child)
+      }
+    }
+
+    if var ctx = savedCtx {
+      ctx.preferSoftwareWindowing = true
+      ctx.key = path.appending(index: 1)
+      EnvironmentValues.current.lazyContainerContext = ctx
+      EnvironmentValues.current.lazyStackKey = ctx.key
+    } else {
+      EnvironmentValues.current.lazyContainerContext = nil
+      EnvironmentValues.current.lazyStackKey = savedKey
+    }
+    let bodyEl = _render(content, path: path.appending(index: 1))
+    children.append(contentsOf: flattenChildren(bodyEl))
+
+    if Footer.self != EmptyView.self {
+      EnvironmentValues.current.lazyContainerContext = nil
+      EnvironmentValues.current.lazyStackKey = nil
+      let f = _render(footer, path: path.appending(index: 2))
+      for var child in flattenChildren(f) {
+        child.props.isGridSectionSpan = true
+        children.append(child)
+      }
+    }
+
+    EnvironmentValues.current.lazyContainerContext = savedCtx
+    EnvironmentValues.current.lazyStackKey = savedKey
+
+    var props = NodeProps()
+    props.isLazyContainer = bodyEl.props.isLazyContainer
+    return Element(kind: .fragment, props: props, children: children)
   }
 }
 
@@ -2481,7 +2538,7 @@ private enum BorderedListKey: EnvironmentKey {
 }
 
 extension EnvironmentValues {
-  fileprivate var isSidebarList: Bool {
+  var isSidebarList: Bool {
     get { drawsDesktopControls && self[SidebarListKey.self] }
     set { self[SidebarListKey.self] = newValue }
   }

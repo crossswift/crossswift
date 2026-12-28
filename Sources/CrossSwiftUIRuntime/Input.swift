@@ -624,6 +624,9 @@ extension View {
   public func focusable(_ focusable: Bool = true) -> some View {
     TransformView(content: self) { $0.props.focusable = focusable }
   }
+  public func focusable(_ isFocusable: Bool = true, interactions: FocusInteractions) -> some View {
+    focusable(isFocusable)
+  }
   // The host delivers activation clicks together with ordinary pointer events.
   public func allowsWindowActivationEvents(_ allows: Bool = true) -> some View { self }
   public func focusEffectDisabled(_ disabled: Bool = true) -> some View { self }  // all custom focus decoration belongs to view styles
@@ -643,6 +646,14 @@ extension View {
     }
   }
 }
+public struct FocusInteractions: OptionSet, Sendable, Hashable {
+  public let rawValue: Int
+  public init(rawValue: Int) { self.rawValue = rawValue }
+  public static let automatic = Self(rawValue: 1 << 0)
+  public static let activate = Self(rawValue: 1 << 1)
+  public static let edit = Self(rawValue: 1 << 2)
+}
+
 public enum AccessibilityChildBehavior { case contain, combine, ignore }
 public enum AccessibilityAdjustmentDirection { case increment, decrement }
 public struct AccessibilityTraits: OptionSet, Sendable {
