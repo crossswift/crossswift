@@ -133,8 +133,8 @@ extension HarmonyBuilder {
       """,
       to: entryElemDir.appendingPathComponent("color.json")
     )
-    let sdkRoot = (target.buildSettings["SDKROOT"] ?? "").lowercased()
-    let isDesktopApp = harmonyArtifacts.usesDesktopShims && !sdkRoot.contains("iphone")
+    let isDesktopApp = harmonyArtifacts.isDesktopApp
+      ?? Self.isDesktopApp(project: project, usesDesktopShims: harmonyArtifacts.usesDesktopShims)
     let usesFloatingHost = isDesktopApp && target.isAccessoryApp
     let mainPagesJSON = usesFloatingHost
       ? "{ \"src\": [\"pages/Index\", \"pages/HostAnchor\"] }"
@@ -375,7 +375,7 @@ extension HarmonyBuilder {
 
       add_library(\(nativeLibName) SHARED app_host.cpp\(cShimSourceList) \(objectList))
       \(cShimIncludeBlock)\(releaseCompileOpts)target_compile_features(\(nativeLibName) PRIVATE cxx_std_17)
-      target_link_options(\(nativeLibName) PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,--wrap=_CFProcessPath\(releaseLinkOpts))
+      target_link_options(\(nativeLibName) PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL -Wl,--wrap=_CFProcessPath -Wl,--wrap=__CFgetenv\(releaseLinkOpts))
       set(CROSSSWIFT_OPTIONAL_ARCHIVES)
       foreach(archive_name
         libswiftObservation.a

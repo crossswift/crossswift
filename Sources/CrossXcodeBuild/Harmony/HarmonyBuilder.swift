@@ -1,5 +1,10 @@
 import Foundation
 
+public enum HarmonyFormFactor: String, Equatable, Sendable {
+  case mobile
+  case desktop
+}
+
 public struct HarmonyBuildArtifacts: Sendable {
   public let runtimeDirectory: URL
   public let appObjectURL: URL
@@ -8,6 +13,7 @@ public struct HarmonyBuildArtifacts: Sendable {
   public let nativeAPISwiftRoot: URL?
   public let usesDesktopShims: Bool
   public let usesSwiftArkUI: Bool
+  public let isDesktopApp: Bool?
 
   public init(
     runtimeDirectory: URL,
@@ -16,7 +22,8 @@ public struct HarmonyBuildArtifacts: Sendable {
     staticLinuxSDKURL: URL,
     nativeAPISwiftRoot: URL? = nil,
     usesDesktopShims: Bool = false,
-    usesSwiftArkUI: Bool = false
+    usesSwiftArkUI: Bool = false,
+    isDesktopApp: Bool? = nil
   ) {
     self.runtimeDirectory = runtimeDirectory
     self.appObjectURL = appObjectURL
@@ -25,6 +32,7 @@ public struct HarmonyBuildArtifacts: Sendable {
     self.nativeAPISwiftRoot = nativeAPISwiftRoot
     self.usesDesktopShims = usesDesktopShims
     self.usesSwiftArkUI = usesSwiftArkUI
+    self.isDesktopApp = isDesktopApp
   }
 }
 
@@ -118,6 +126,115 @@ public enum HarmonyBuilder {
     }
   }
 
+  /// Resolves whether a HarmonyOS build targets desktop (`2in1` / PC) or mobile
+  /// (`phone`, `tablet`, `2in1`) semantics without conflating desktop form factor
+  /// with whether extra Apple-framework compatibility shims must be compiled.
+  public static func formFactor(
+    for project: ResolvedXcodeProject,
+    usesDesktopShims: Bool? = nil
+  ) -> HarmonyFormFactor {
+    let target = project.mainTarget
+    let settings = target.buildSettings
+
+    let rawSDKRoot = (settings["SDKROOT"] ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if !rawSDKRoot.isEmpty && rawSDKRoot != "auto" {
+      if isMobileApplePlatformToken(rawSDKRoot) {
+        return .mobile
+      }
+      if isDesktopApplePlatformToken(rawSDKRoot) {
+        return .desktop
+      }
+    }
+
+    let supportedPlatforms = (settings["SUPPORTED_PLATFORMS"] ?? "")
+      .lowercased()
+      .split { $0.isWhitespace || $0 == "," }
+      .map(String.init)
+      .filter { !$0.isEmpty }
+    if !supportedPlatforms.isEmpty {
+      let supportsDesktop = supportedPlatforms.contains(where: isDesktopApplePlatformToken)
+      let supportsMobile = supportedPlatforms.contains(where: isMobileApplePlatformToken)
+      if supportsDesktop && !supportsMobile {
+        return .desktop
+      }
+      if supportsMobile && !supportsDesktop {
+        return .mobile
+      }
+    }
+
+    let hasMacDeploymentTarget = !(settings["MACOSX_DEPLOYMENT_TARGET"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .isEmpty ?? true)
+    let hasMobileDeploymentTarget =
+      !(settings["IPHONEOS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+      || !(settings["WATCHOS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+      || !(settings["TVOS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+      || !(settings["XROS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    let hasTargetedDeviceFamily = !(settings["TARGETED_DEVICE_FAMILY"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .isEmpty ?? true)
+
+    if hasMacDeploymentTarget && !hasMobileDeploymentTarget && !hasTargetedDeviceFamily {
+      return .desktop
+    }
+    if (hasMobileDeploymentTarget || hasTargetedDeviceFamily) && !hasMacDeploymentTarget {
+      return .mobile
+    }
+
+    if target.isAccessoryApp {
+      return .desktop
+    }
+
+    let resolvedDesktopShims = usesDesktopShims ?? Self.usesDesktopShims(project: project)
+    return resolvedDesktopShims ? .desktop : .mobile
+  }
+
+  public static func isDesktopApp(
+    project: ResolvedXcodeProject,
+    usesDesktopShims: Bool? = nil
+  ) -> Bool {
+    formFactor(for: project, usesDesktopShims: usesDesktopShims) == .desktop
+  }
+
+  public static func swiftCompilationConditions(
+    for project: ResolvedXcodeProject,
+    usesDesktopShims: Bool? = nil
+  ) -> [String] {
+    let resolvedDesktopShims = usesDesktopShims ?? Self.usesDesktopShims(project: project)
+    var conditions = ["CROSS_SWIFTUI_HARMONY"]
+    if isDesktopApp(project: project, usesDesktopShims: resolvedDesktopShims) {
+      conditions.append("CROSS_SWIFTUI_HARMONY_DESKTOP")
+    }
+    if resolvedDesktopShims {
+      conditions.append("CROSS_SWIFTUI_HARMONY_SHIMS")
+    }
+    return conditions
+  }
+
+  private static func normalizedPlatformToken(_ value: String) -> String {
+    value.split(separator: "/").last.map(String.init) ?? value
+  }
+
+  private static func isDesktopApplePlatformToken(_ value: String) -> Bool {
+    let token = normalizedPlatformToken(value)
+    return token == "macos" || token.hasPrefix("macos") || token.contains("macosx")
+  }
+
+  private static func isMobileApplePlatformToken(_ value: String) -> Bool {
+    let token = normalizedPlatformToken(value)
+    return token == "ios"
+      || token.contains("iphone")
+      || token.contains("watchos")
+      || token.contains("watchsimulator")
+      || token.contains("appletv")
+      || token.contains("tvos")
+      || token.contains("xros")
+      || token.contains("xrsimulator")
+      || token.contains("visionos")
+  }
+
   public static func build(
     project: ResolvedXcodeProject,
     configuration: BuildConfiguration,
@@ -158,6 +275,23 @@ public enum HarmonyBuilder {
     }
 
     let desktopShims = usesDesktopShims(project: project)
+    let desktopApp = isDesktopApp(project: project, usesDesktopShims: desktopShims)
+    let harmonyCompileConditions = swiftCompilationConditions(
+      for: project,
+      usesDesktopShims: desktopShims
+    )
+    let harmonyDefineFlags = harmonyCompileConditions.flatMap { ["-D", $0] }
+    let compileConfigStampURL = buildRoot.appendingPathComponent(".harmony-compile-config.stamp")
+    let compileConfigFingerprint = [
+      "configuration=\(configuration.rawValue)",
+      "desktopApp=\(desktopApp)",
+      "desktopShims=\(desktopShims)",
+      "defines=\(harmonyCompileConditions.joined(separator: ","))",
+    ].joined(separator: "\n") + "\n"
+    try IncrementalFileWriter.writeIfChanged(
+      text: compileConfigFingerprint,
+      to: compileConfigStampURL
+    )
 
     // 1. Build NativeAPI.o and stage Swift/Foundation static archives via nativeapi/bindings/swift/scripts/build-ohos.sh
     let nativeObjURL = runtimeDir.appendingPathComponent("NativeAPI.o")
@@ -268,7 +402,10 @@ public enum HarmonyBuilder {
     ) throws -> URL {
       let objURL = runtimeDir.appendingPathComponent("\(outputStem).o")
       let modURL = runtimeDir.appendingPathComponent("\(moduleName).swiftmodule")
-      if allowCache && isUpToDate(outputs: [objURL, modURL], inputs: sources + dependencyOutputs) {
+      if allowCache && isUpToDate(
+        outputs: [objURL, modURL],
+        inputs: sources + dependencyOutputs + [compileConfigStampURL]
+      ) {
         return objURL
       }
       var args = swiftcTool.prefixArgs + [
@@ -280,13 +417,11 @@ public enum HarmonyBuilder {
         "-whole-module-optimization",
         "-emit-object",
         "-emit-module",
-      ] + optFlags + [
-        "-D", "CROSS_SWIFTUI_HARMONY",
+      ] + optFlags + harmonyDefineFlags + [
         "-I", runtimeDir.path,
         "-I", nativeAPIHeaders.path,
       ]
       if desktopShims {
-        args += ["-D", "CROSS_SWIFTUI_HARMONY_DESKTOP"]
         args += cShimIncludeFlags
       }
       args += [
@@ -598,7 +733,8 @@ public enum HarmonyBuilder {
       internalObjectNames: internalObjectNames,
       staticLinuxSDKURL: sdkURL,
       nativeAPISwiftRoot: nativeAPISwiftRoot,
-      usesDesktopShims: desktopShims
+      usesDesktopShims: desktopShims,
+      isDesktopApp: desktopApp
     )
   }
 
@@ -620,12 +756,15 @@ public enum HarmonyBuilder {
   static func renderAppHostCpp(nativeLibName: String) -> String {
     """
     #include <algorithm>
+    #include <atomic>
+    #include <cerrno>
     #include <cmath>
     #include <cstdint>
     #include <cstdlib>
     #include <cstring>
     #include <fstream>
     #include <memory>
+    #include <mutex>
     #include <string>
     #include <sys/stat.h>
     #include <unistd.h>
@@ -689,6 +828,29 @@ public enum HarmonyBuilder {
     bool g_cleanup_registered = false;
 
     std::string g_process_path;
+    std::once_flag g_cf_env_once;
+    std::atomic<const char*> g_cf_home{nullptr};
+    std::atomic<const char*> g_cf_xdg_config_home{nullptr};
+
+    bool IsExistingDirectory(const std::string& path) {
+      struct stat st{};
+      return stat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+    }
+
+    void PublishCFEnvPaths(const std::string& home, const std::string& configHome) {
+      std::call_once(g_cf_env_once, [&]() {
+        static std::string storedHome;
+        static std::string storedConfigHome;
+        storedHome = home;
+        if (!storedHome.empty()) {
+          g_cf_home.store(storedHome.c_str(), std::memory_order_release);
+        }
+        storedConfigHome = configHome;
+        if (!storedConfigHome.empty()) {
+          g_cf_xdg_config_home.store(storedConfigHome.c_str(), std::memory_order_release);
+        }
+      });
+    }
     }  // namespace
 
     extern "C" const char* __real__CFProcessPath(void);
@@ -697,6 +859,25 @@ public enum HarmonyBuilder {
       const char* real = __real__CFProcessPath();
       if (real && *real != '\\0') return real;
       return "/data/storage/el1/bundle/\(nativeLibName)";
+    }
+
+    extern "C" __attribute__((weak)) const char* __real___CFgetenv(const char* name);
+    extern "C" const char* __wrap___CFgetenv(const char* name) {
+      if (name != nullptr) {
+        const char* configured = nullptr;
+        if (std::strcmp(name, "XDG_CONFIG_HOME") == 0) {
+          configured = g_cf_xdg_config_home.load(std::memory_order_acquire);
+        } else if (std::strcmp(name, "HOME") == 0) {
+          configured = g_cf_home.load(std::memory_order_acquire);
+        }
+        if (configured != nullptr && configured[0] != '\\0') {
+          return configured;
+        }
+      }
+      if (__real___CFgetenv != nullptr) {
+        return __real___CFgetenv(name);
+      }
+      return nullptr;
     }
 
     namespace {
@@ -1447,8 +1628,9 @@ public enum HarmonyBuilder {
           napi_get_value_string_utf8(env, args[1], lang.data(), lang.size(), nullptr) != napi_ok) {
         return nullptr;
       }
-      if (!dir.empty()) {
-        std::string resDir(dir.c_str());
+      std::string resDir(dir.c_str());
+      while (resDir.size() > 1 && resDir.back() == '/') resDir.pop_back();
+      if (!resDir.empty() && resDir[0] == '/') {
         std::string contentsDir = resDir + "/Contents";
         mkdir(contentsDir.c_str(), 0755);
         std::string fakeExe = resDir + "/\(nativeLibName)";
@@ -1473,13 +1655,22 @@ public enum HarmonyBuilder {
         setenv("CFProcessPath", fakeExe.c_str(), 1);
         auto slash = resDir.rfind('/');
         std::string sandboxHome = (slash != std::string::npos && slash > 0) ? resDir.substr(0, slash) : resDir;
-        setenv("HOME", sandboxHome.c_str(), 1);
-        std::string tmpDir = sandboxHome + "/tmp";
-        mkdir(tmpDir.c_str(), 0700);
-        setenv("TMPDIR", tmpDir.c_str(), 1);
-        setenv("XDG_CONFIG_HOME", (sandboxHome + "/.config").c_str(), 0);
-        setenv("XDG_DATA_HOME", (sandboxHome + "/.local/share").c_str(), 0);
-        setenv("XDG_CACHE_HOME", (sandboxHome + "/.cache").c_str(), 0);
+        if (sandboxHome != "/" && IsExistingDirectory(sandboxHome)) {
+          setenv("HOME", sandboxHome.c_str(), 1);
+          std::string tmpDir = sandboxHome + "/tmp";
+          mkdir(tmpDir.c_str(), 0700);
+          setenv("TMPDIR", tmpDir.c_str(), 1);
+          std::string configHome = sandboxHome + "/.config";
+          const bool configReady =
+              mkdir(configHome.c_str(), 0700) == 0 ||
+              (errno == EEXIST && IsExistingDirectory(configHome));
+          if (configReady) {
+            setenv("XDG_CONFIG_HOME", configHome.c_str(), 1);
+          }
+          PublishCFEnvPaths(sandboxHome, configReady ? configHome : std::string());
+          setenv("XDG_DATA_HOME", (sandboxHome + "/.local/share").c_str(), 0);
+          setenv("XDG_CACHE_HOME", (sandboxHome + "/.cache").c_str(), 0);
+        }
       }
       if (lang[0] != '\\0') {
         setenv("CROSSSWIFT_PREFERRED_LANGUAGE", lang.c_str(), 1);

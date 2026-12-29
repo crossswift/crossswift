@@ -100,4 +100,114 @@ final class HarmonyBuilderTests: MobileBuildTestCase {
     XCTAssertTrue(cmake.contains("CrossUICore.o"))
     XCTAssertTrue(cmake.contains("CrossSwiftUIRuntime.o"))
   }
+
+  func testHarmonyHvigorStagingWrapsCFgetenvForDesktopAndMobile() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-harmony-cfgetenv-\(UUID().uuidString)")
+    let runtimeSrc = tmp.appendingPathComponent("runtimeSrc")
+    let resSrc = tmp.appendingPathComponent("resSrc")
+    try fm.createDirectory(at: runtimeSrc, withIntermediateDirectories: true)
+    try fm.createDirectory(at: resSrc, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let compiledAssets = CompiledAssets(
+      resourcesDirectory: resSrc,
+      infoPlistURL: resSrc.appendingPathComponent("Info.plist"),
+      windowsIconURL: nil,
+      windowsResourceScriptURL: nil,
+      windowsManifestURL: nil,
+      linuxIconVariants: [],
+      generatedSymbolsSwiftURL: nil
+    )
+
+    for (name, sdkRoot, isDesktop) in [("MobileDemo", "iphoneos", false), ("DesktopDemo", "macosx", true)] {
+      let destDir = tmp.appendingPathComponent("hvigorOut-\(name)")
+      let project = makeProject(
+        root: tmp,
+        name: name,
+        productName: name,
+        bundleID: "dev.example.\(name.lowercased())",
+        importedModules: ["SwiftUI"],
+        buildSettings: ["SDKROOT": sdkRoot]
+      )
+      let artifacts = HarmonyBuildArtifacts(
+        runtimeDirectory: runtimeSrc,
+        appObjectURL: runtimeSrc.appendingPathComponent("\(name).o"),
+        internalObjectNames: [],
+        staticLinuxSDKURL: tmp,
+        nativeAPISwiftRoot: tmp,
+        usesDesktopShims: false,
+        usesSwiftArkUI: false,
+        isDesktopApp: isDesktop
+      )
+
+      _ = try HarmonyBuilder.stageProject(
+        project: project,
+        harmonyArtifacts: artifacts,
+        compiledAssets: compiledAssets,
+        crossSwiftRoot: repositoryRoot,
+        destinationDir: destDir,
+        quiet: true,
+        assembleHAP: false
+      )
+
+      let cmake = try String(
+        contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/CMakeLists.txt"),
+        encoding: .utf8
+      )
+      XCTAssertTrue(cmake.contains("-Wl,--wrap=_CFProcessPath -Wl,--wrap=__CFgetenv"))
+      XCTAssertFalse(cmake.contains("--wrap=getenv"))
+
+      let appHost = try String(
+        contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/app_host.cpp"),
+        encoding: .utf8
+      )
+      XCTAssertTrue(
+        appHost.contains("extern \"C\" __attribute__((weak)) const char* __real___CFgetenv(const char* name);")
+      )
+      XCTAssertTrue(appHost.contains("extern \"C\" const char* __wrap___CFgetenv(const char* name)"))
+    }
+  }
+
+  func testRenderAppHostCppCFgetenvWrapperBoundaries() throws {
+    let appHost = HarmonyBuilder.renderAppHostCpp(nativeLibName: "desktopuigallery")
+
+    XCTAssertTrue(
+      appHost.contains("extern \"C\" __attribute__((weak)) const char* __real___CFgetenv(const char* name);")
+    )
+    XCTAssertTrue(appHost.contains("std::once_flag g_cf_env_once;"))
+    XCTAssertTrue(appHost.contains("std::atomic<const char*> g_cf_home{nullptr};"))
+    XCTAssertTrue(appHost.contains("std::atomic<const char*> g_cf_xdg_config_home{nullptr};"))
+
+    let wrapStart = try XCTUnwrap(
+      appHost.range(of: "extern \"C\" const char* __wrap___CFgetenv(const char* name) {")
+    )
+    let wrapEnd = try XCTUnwrap(
+      appHost.range(of: "\nnamespace {", range: wrapStart.upperBound..<appHost.endIndex)
+    )
+    let wrapBody = String(appHost[wrapStart.lowerBound..<wrapEnd.lowerBound])
+
+    XCTAssertTrue(wrapBody.contains("if (name != nullptr)"))
+    XCTAssertTrue(wrapBody.contains("std::strcmp(name, \"XDG_CONFIG_HOME\") == 0"))
+    XCTAssertTrue(wrapBody.contains("std::strcmp(name, \"HOME\") == 0"))
+    XCTAssertTrue(wrapBody.contains("if (__real___CFgetenv != nullptr)"))
+    XCTAssertTrue(wrapBody.contains("return __real___CFgetenv(name);"))
+    XCTAssertFalse(wrapBody.contains("XDG_DATA_HOME"))
+    XCTAssertFalse(wrapBody.contains("XDG_CACHE_HOME"))
+    XCTAssertFalse(wrapBody.contains("std::getenv"))
+
+    let cfgStart = try XCTUnwrap(appHost.range(of: "static napi_value ConfigureResources("))
+    let cfgEnd = try XCTUnwrap(
+      appHost.range(of: "static napi_value ReopenApp(", range: cfgStart.upperBound..<appHost.endIndex)
+    )
+    let configBody = String(appHost[cfgStart.lowerBound..<cfgEnd.lowerBound])
+
+    XCTAssertTrue(configBody.contains("if (!resDir.empty() && resDir[0] == '/')"))
+    XCTAssertTrue(configBody.contains("mkdir(configHome.c_str(), 0700) == 0"))
+    XCTAssertTrue(configBody.contains("errno == EEXIST && IsExistingDirectory(configHome)"))
+    XCTAssertTrue(configBody.contains("setenv(\"XDG_CONFIG_HOME\", configHome.c_str(), 1);"))
+    XCTAssertTrue(configBody.contains("PublishCFEnvPaths(sandboxHome, configReady ? configHome : std::string());"))
+    XCTAssertFalse(configBody.contains("/data/storage/"))
+    XCTAssertFalse(configBody.contains("/home/"))
+  }
 }

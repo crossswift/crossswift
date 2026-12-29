@@ -2159,6 +2159,10 @@ public final class SwiftPMBackend {
         "file_manager",
         "window_drag_session",
       ]
+      if platform == .linux {
+        // Upstream NativeAPI `core/src/modules.json` maps Linux `shortcut_portal` -> `["shortcut"]`.
+        excluded.append("shortcut_portal")
+      }
     }
     return Array(Set(excluded)).sorted()
   }
@@ -2586,8 +2590,11 @@ public final class SwiftPMBackend {
       }
 
       var swiftSettingsLines: [String] = []
-      if foundationMode == .essentials && (platform == .windows || platform == .linux) {
+      if foundationMode != .full && (platform == .windows || platform == .linux || platform == .wasm) {
         swiftSettingsLines.append(#"        .define("CROSS_SWIFTUI_ESSENTIALS")"#)
+        if foundationMode == .none {
+          swiftSettingsLines.append(#"        .define("CROSS_SWIFTUI_ZERO_FOUNDATION")"#)
+        }
       }
       if usesSwift6Tools && !targetUsesSwift6 {
         swiftSettingsLines.append("        .swiftLanguageMode(.v5)")

@@ -16,7 +16,7 @@
 #elseif os(Android)
   // Android backend is re-exported via `CrossSwiftUI` above.
 #elseif CROSS_SWIFTUI_HARMONY
-  #if CROSS_SWIFTUI_HARMONY_DESKTOP
+  #if CROSS_SWIFTUI_HARMONY_SHIMS && canImport(CrossAppKit) && canImport(CrossUIKit) && canImport(CrossFoundation) && canImport(CoreGraphics)
     @_exported import CrossAppKit
     @_exported import CrossUIKit
     @_exported import CrossFoundation
