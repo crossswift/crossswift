@@ -132,6 +132,7 @@
       })
       #if os(Windows)
         measurer.usesWinUILabels = usesWinUI
+        measurer.rasterScale = rasterScale
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         let env = leafEnvironment ?? environment
         measurer.environment = env
@@ -1149,6 +1150,51 @@
       return props.shapeDrawing.paintOutset(lineWidth: props.borderWidth, allocationScale: grid)
     }
 
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      /// Pure native-frame resolver for desktop nodes, isolating Win32 GDI label
+      /// baseline/height adjustments from WinUI, Linux, and non-text views.
+      nonisolated static func resolvedNativeFrame(
+        kind: NativeNodeKind,
+        logicalRect: CrossSwiftUIRuntime.Rect,
+        offset: CrossSwiftUIRuntime.Point = .zero,
+        outset: Double = 0,
+        usesWinUI: Bool,
+        centersNativeLabels: Bool,
+        winUIOverflow: () -> Double = { 0 },
+        gdiAdjustment: () -> NativeAPILeafMeasurer.LabelFrameAdjustment = { .zero }
+      ) -> NativeAPI.Rectangle {
+        var adjustedRect = logicalRect
+        if kind == .text {
+          if centersNativeLabels {
+            adjustedRect.origin.y -= winUIOverflow()
+          } else if !usesWinUI {
+            adjustedRect = gdiAdjustment().applied(to: logicalRect)
+          }
+        }
+        return NativeAPI.Rectangle(
+          x: adjustedRect.origin.x + offset.x - outset,
+          y: adjustedRect.origin.y + offset.y - outset,
+          width: max(0, adjustedRect.width + 2 * outset),
+          height: max(0, adjustedRect.height + 2 * outset)
+        )
+      }
+
+      /// Returns whether a Win32 GDI label requires a deferred native frame update
+      /// after a property mutation that left its logical layout frame unchanged.
+      nonisolated static func needsDeferredGDILabelFrameUpdate(
+        kind: NativeNodeKind,
+        usesWinUI: Bool,
+        changed: NativePropFields,
+        previousAdjustment: @autoclosure () -> NativeAPILeafMeasurer.LabelFrameAdjustment,
+        currentAdjustment: @autoclosure () -> NativeAPILeafMeasurer.LabelFrameAdjustment
+      ) -> Bool {
+        guard kind == .text, !usesWinUI,
+          !changed.isDisjoint(with: [.font, .text, .clip, .background])
+        else { return false }
+        return previousAdjustment() != currentAdjustment()
+      }
+    #endif
+
     private func nativeFrame(
       _ id: NativeNodeID, _ rect: CrossSwiftUIRuntime.Rect, offset: CrossSwiftUIRuntime.Point = .zero
     ) -> NativeAPI.Rectangle {
@@ -1160,19 +1206,44 @@
       } else {
         effectiveRect = rect
       }
-      var nativeY = effectiveRect.origin.y
-      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      let outset = kinds[id] == .shape ? propsCache[id].map(canvasOutset) ?? 0 : 0
+      #if os(Windows)
+        return Self.resolvedNativeFrame(
+          kind: kinds[id] ?? .container,
+          logicalRect: effectiveRect,
+          offset: offset,
+          outset: outset,
+          usesWinUI: usesWinUI,
+          centersNativeLabels: centersNativeLabels,
+          winUIOverflow: {
+            guard let props = propsCache[id] else { return 0 }
+            return nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
+          },
+          gdiAdjustment: {
+            guard let props = propsCache[id] else { return .zero }
+            return nativeLeafMeasurer.gdiLabelFrameAdjustment(
+              props, height: effectiveRect.height, scale: rasterScale)
+          }
+        )
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        var nativeY = effectiveRect.origin.y
         if kinds[id] == .text, centersNativeLabels, let props = propsCache[id] {
           nativeY -= nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
         }
+        return NativeAPI.Rectangle(
+          x: effectiveRect.origin.x + offset.x - outset,
+          y: nativeY + offset.y - outset,
+          width: max(0, effectiveRect.width + 2 * outset),
+          height: max(0, effectiveRect.height + 2 * outset)
+        )
+      #else
+        return NativeAPI.Rectangle(
+          x: effectiveRect.origin.x + offset.x - outset,
+          y: effectiveRect.origin.y + offset.y - outset,
+          width: max(0, effectiveRect.width + 2 * outset),
+          height: max(0, effectiveRect.height + 2 * outset)
+        )
       #endif
-      let outset = kinds[id] == .shape ? propsCache[id].map(canvasOutset) ?? 0 : 0
-      return NativeAPI.Rectangle(
-        x: effectiveRect.origin.x + offset.x - outset,
-        y: nativeY + offset.y - outset,
-        width: max(0, effectiveRect.width + 2 * outset),
-        height: max(0, effectiveRect.height + 2 * outset)
-      )
     }
 
     #if os(Windows)
@@ -1458,8 +1529,19 @@
           } else if case .resized = event {
             self?.syncSize()
           } else if case .scaleFactorChanged(_, let scale) = event {
+            let scaleChanged: Bool
             if let self, scale > 0, self.rasterScale != scale {
+              scaleChanged = true
               self.rasterScale = scale
+              #if os(Windows)
+                self.nativeLeafMeasurer.rasterScale = scale
+              #endif
+            } else {
+              scaleChanged = false
+            }
+            self?.refreshFrameInsets()
+            self?.invalidateMeasurementCaches()
+            if let self, scaleChanged {
               #if os(Windows)
                 self.refreshScrollOrigins()
               #endif
@@ -1469,10 +1551,15 @@
                 if let frame = self.nodeFrames[id] { redraw.append((id, frame)) }
               }
               for (id, _) in redraw { self.pendingInitialCanvasDraws.insert(id) }
+              #if os(Windows)
+                if !self.usesWinUI {
+                  for (id, kind) in self.kinds where kind == .text {
+                    if let frame = self.nodeFrames[id] { redraw.append((id, frame)) }
+                  }
+                }
+              #endif
               self.batchSetFrames(redraw)
             }
-            self?.refreshFrameInsets()
-            self?.invalidateMeasurementCaches()
           } else if case .closed = event {
             DesktopPerfLogger.shared?.flush()
             self?.drainViewPool()
@@ -2259,7 +2346,31 @@
       if !changed.isDisjoint(with: [.background, .opacity, .gradient]) {
         for child in childOrder[id] ?? [] { invalidateBackdrop(child) }
       }
-      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      #if os(Windows)
+        // A change of script, font, or background need not change the logical frame.
+        if kind == .text, let previous, let rect = nodeFrames[id] {
+          if centersNativeLabels {
+            if !changed.isDisjoint(with: [.font, .text, .clip]),
+              nativeLeafMeasurer.labelOverflow(previous, height: rect.height)
+                != nativeLeafMeasurer.labelOverflow(props, height: rect.height)
+            {
+              scheduleDeferredFrameUpdate(id: id, rect: rect)
+            }
+          } else {
+            if Self.needsDeferredGDILabelFrameUpdate(
+              kind: kind,
+              usesWinUI: usesWinUI,
+              changed: changed,
+              previousAdjustment: nativeLeafMeasurer.gdiLabelFrameAdjustment(
+                previous, height: rect.height, scale: rasterScale),
+              currentAdjustment: nativeLeafMeasurer.gdiLabelFrameAdjustment(
+                props, height: rect.height, scale: rasterScale)
+            ) {
+              scheduleDeferredFrameUpdate(id: id, rect: rect)
+            }
+          }
+        }
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         // A change of script or font need not change the logical frame.
         if kind == .text, centersNativeLabels, !changed.isDisjoint(with: [.font, .text, .clip]), let previous,
           let rect = nodeFrames[id],

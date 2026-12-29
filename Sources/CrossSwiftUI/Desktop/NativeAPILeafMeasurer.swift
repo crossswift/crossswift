@@ -1,4 +1,7 @@
 #if !os(macOS)
+  #if os(Windows)
+    import WinSDK
+  #endif
   import CrossSwiftUIRuntime
   import NativeAPI
 
@@ -19,6 +22,19 @@
     )
     #if os(Windows)
       var usesWinUILabels = false
+      var rasterScale = 1.0 {
+        didSet {
+          if oldValue != rasterScale {
+            gdiFontMetricsCache.removeAll()
+          }
+        }
+      }
+      private struct GDIMetricsCacheKey: Hashable {
+        let font: Font
+        let scaleMilli: Int
+      }
+      private let gdiFontMetricsCache = TwoGenerationCache<GDIMetricsCacheKey, GDIFontMetrics>(
+        generationLimit: 128)
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       var environment = EnvironmentValues() {
         didSet { invalidateCaches() }
@@ -154,7 +170,9 @@
 
     public func invalidateCaches() {
       lineHeights.removeAll()
-      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      #if os(Windows)
+        gdiFontMetricsCache.removeAll()
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         baselineOffsets.removeAll()
       #endif
       fallbackLines.removeAll()
@@ -284,6 +302,321 @@
         guard let natural = nativeLineHeight(face), natural.isFinite else { return 0 }
         return max(0, ((natural - line) / 2).rounded())
       }
+
+      /// Measured Win32 GDI vertical font metrics in logical DIPs (96-DPI points).
+      struct GDIFontMetrics: Equatable, Sendable {
+        /// Distance from the top of the GDI character cell to the baseline (`tmAscent / scale`).
+        let ascent: Double
+        /// Distance from the baseline to the bottom of the GDI character cell (`tmDescent / scale`).
+        let descent: Double
+        /// Extra inter-line leading (`tmExternalLeading / scale`).
+        let externalLeading: Double
+
+        /// Single-line character cell height (`ascent + descent`, matching `tmHeight / scale`).
+        var cellHeight: Double { ascent + descent }
+
+        /// Natural baseline-to-baseline line advance (`ascent + descent + externalLeading`).
+        var lineAdvance: Double { ascent + descent + externalLeading }
+
+        var isValid: Bool {
+          ascent.isFinite && ascent > 0
+            && descent.isFinite && descent >= 0
+            && externalLeading.isFinite && externalLeading >= 0
+        }
+
+        init(ascent: Double, descent: Double, externalLeading: Double = 0) {
+          self.ascent = ascent
+          self.descent = descent
+          self.externalLeading = externalLeading
+        }
+
+        /// Converts physical pixel `TEXTMETRICW` values into logical DIPs at `scale`.
+        static func fromPixels(
+          ascent: Int,
+          descent: Int,
+          externalLeading: Int = 0,
+          scale: Double
+        ) -> GDIFontMetrics? {
+          guard scale.isFinite, scale > 0, ascent > 0, descent >= 0, externalLeading >= 0 else {
+            return nil
+          }
+          return GDIFontMetrics(
+            ascent: Double(ascent) / scale,
+            descent: Double(descent) / scale,
+            externalLeading: Double(externalLeading) / scale
+          )
+        }
+      }
+
+      /// Vertical adjustment applied to a Win32 GDI label HWND frame relative to
+      /// its unmodified logical layout frame.
+      struct LabelFrameAdjustment: Equatable, Sendable {
+        static let zero = LabelFrameAdjustment(yOffset: 0, heightExpansion: 0)
+
+        /// Signed vertical origin shift in logical DIPs (negative shifts the native
+        /// drawing box upward so GDI's `tmAscent` aligns with the target baseline).
+        let yOffset: Double
+        /// Non-negative height expansion in logical DIPs so the native HWND client
+        /// rect accommodates all rendered lines and descenders (`y/g/p`) without clipping.
+        let heightExpansion: Double
+
+        /// Applies this vertical adjustment to `logicalRect` while preserving `x` and `width`.
+        func applied(to logicalRect: CrossSwiftUIRuntime.Rect) -> CrossSwiftUIRuntime.Rect {
+          CrossSwiftUIRuntime.Rect(
+            x: logicalRect.origin.x,
+            y: logicalRect.origin.y + yOffset,
+            width: logicalRect.width,
+            height: max(0, logicalRect.height + heightExpansion)
+          )
+        }
+      }
+
+      /// Pure Win32 GDI baseline and descender-clipping adjustment calculator.
+      ///
+      /// Win32 GDI `STATIC` (`DT_TOP`) and custom `LabelPaintSubclassProc`
+      /// (`DrawTextW`/`ExtTextOutW` from `rc.top`) draw the first line's baseline at
+      /// `tmAscent` below the HWND top and clip strictly to the HWND client rect.
+      /// When `measureText` shortens a system-font label to `desktopLineBox` or
+      /// `fallbackLineBox`, this shifts the native frame upward to match the target
+      /// baseline and expands native height to cover the full GDI rendered height
+      /// without altering logical layout or width.
+      static func gdiLabelFrameAdjustment(
+        props: NativeNodeProps,
+        logicalHeight: Double,
+        scale: Double,
+        usesWinUI: Bool,
+        fontMetrics: (Font) -> GDIFontMetrics?,
+        fallbackSingleLineHeight: (() -> Double?)? = nil
+      ) -> LabelFrameAdjustment {
+        guard !usesWinUI,
+          logicalHeight.isFinite, logicalHeight > 0,
+          scale.isFinite, scale > 0,
+          props.lineSpacing.isFinite, props.lineSpacing >= 0,
+          (props.background?.opacity ?? 0) == 0
+        else { return .zero }
+
+        let request = TextMeasureRequest(
+          text: props.text,
+          runs: props.textRuns.map(TextMeasureRun.init),
+          font: props.font,
+          lineLimit: props.lineLimit,
+          lineSpacing: props.lineSpacing,
+          tracking: props.tracking
+        )
+
+        let lines: Int
+        let targetBaseline: Double
+        var fallbackDrawnHeight: Double = 0
+
+        if let line = request.desktopLineHeight {
+          guard logicalHeight >= line else { return .zero }
+          let step = line + props.lineSpacing
+          guard step > 0 else { return .zero }
+          let rawLines = (logicalHeight + props.lineSpacing) / step
+          let roundedLines = rawLines.rounded()
+          guard rawLines.isFinite, roundedLines >= 1, abs(rawLines - roundedLines) <= 1e-6 else {
+            return .zero
+          }
+          let count = Int(roundedLines)
+          if let limit = props.lineLimit, limit > 0, count > limit {
+            return .zero
+          }
+          guard let baseline = TextMeasureRequest.desktopBaseline(
+            font: props.font, height: line, last: false
+          ) else { return .zero }
+          lines = count
+          targetBaseline = baseline
+        } else {
+          guard let fallbackLine = request.fallbackLineHeight,
+            abs(logicalHeight - fallbackLine) <= 1e-6,
+            let singleMeasured = fallbackSingleLineHeight?(),
+            singleMeasured.isFinite, singleMeasured > 0,
+            let baseline = TextMeasureRequest.desktopBaseline(
+              font: props.font, height: fallbackLine, last: false
+            )
+          else { return .zero }
+          lines = 1
+          targetBaseline = baseline
+          // `MeasureTextWithGdi` returns `ceil(height) + 1.0`.
+          fallbackDrawnHeight = max(0, singleMeasured - 1.0)
+        }
+
+        let baseFont = props.font ?? .body
+        guard var resolved = fontMetrics(baseFont), resolved.isValid else {
+          return .zero
+        }
+        if !props.textRuns.isEmpty {
+          for run in props.textRuns {
+            guard let runFont = run.font, runFont != baseFont,
+              let runMetrics = fontMetrics(runFont), runMetrics.isValid
+            else { continue }
+            resolved = GDIFontMetrics(
+              ascent: max(resolved.ascent, runMetrics.ascent),
+              descent: max(resolved.descent, runMetrics.descent),
+              externalLeading: max(resolved.externalLeading, runMetrics.externalLeading)
+            )
+          }
+        }
+
+        let topShift = max(0.0, resolved.ascent - targetBaseline)
+        let renderHeight: Double
+        if lines == 1 {
+          renderHeight = max(resolved.cellHeight, fallbackDrawnHeight)
+        } else {
+          // Match `LabelPaintSubclassProc`: `spacing_px = ToPixels(line_spacing, scale)`.
+          let spacingDips = props.lineSpacing > 0
+            ? (props.lineSpacing * scale).rounded() / scale
+            : 0.0
+          renderHeight =
+            Double(lines - 1) * (resolved.lineAdvance + spacingDips) + resolved.cellHeight
+        }
+
+        let requiredHeight = max(logicalHeight + topShift, renderHeight)
+        let heightExpansion = max(0.0, requiredHeight - logicalHeight)
+        if topShift == 0 && heightExpansion == 0 {
+          return .zero
+        }
+        return LabelFrameAdjustment(yOffset: -topShift, heightExpansion: heightExpansion)
+      }
+
+      #if os(Windows)
+        func gdiLabelFrameAdjustment(
+          _ props: NativeNodeProps,
+          height: Double,
+          scale: Double? = nil
+        ) -> LabelFrameAdjustment {
+          let effectiveScale = scale ?? rasterScale
+          return Self.gdiLabelFrameAdjustment(
+            props: props,
+            logicalHeight: height,
+            scale: effectiveScale,
+            usesWinUI: usesWinUILabels,
+            fontMetrics: { [self] font in
+              gdiFontMetrics(for: font, scale: effectiveScale)
+            },
+            fallbackSingleLineHeight: { [self] in
+              let request = TextMeasureRequest(
+                text: props.text,
+                runs: props.textRuns.map(TextMeasureRun.init),
+                font: props.font,
+                lineLimit: props.lineLimit,
+                lineSpacing: props.lineSpacing,
+                tracking: props.tracking
+              )
+              return fallbackLine(request)?.height
+            }
+          )
+        }
+
+        private func gdiFontMetrics(for font: Font, scale: Double) -> GDIFontMetrics? {
+          guard scale.isFinite, scale > 0 else { return nil }
+          let key = GDIMetricsCacheKey(font: font, scaleMilli: Int((scale * 1000.0).rounded()))
+          if let cached = gdiFontMetricsCache.value(forKey: key) {
+            return cached
+          }
+          let measured = Self.measureGDIFontMetrics(font: font, scale: scale)
+            ?? Self.measureDirectWriteFallbackMetrics(font: font)
+          guard let measured, measured.isValid else { return nil }
+          gdiFontMetricsCache.setValue(measured, forKey: key)
+          return measured
+        }
+
+        private static let systemMessageLogFont: LOGFONTW = {
+          var ncm = NONCLIENTMETRICSW()
+          ncm.cbSize = UINT(MemoryLayout<NONCLIENTMETRICSW>.size)
+          if SystemParametersInfoW(
+            UINT(SPI_GETNONCLIENTMETRICS),
+            ncm.cbSize,
+            &ncm,
+            0
+          ) != false {
+            return ncm.lfMessageFont
+          }
+          var lf = LOGFONTW()
+          if let stock = GetStockObject(DEFAULT_GUI_FONT) {
+            _ = GetObjectW(stock, Int32(MemoryLayout<LOGFONTW>.size), &lf)
+          }
+          return lf
+        }()
+
+        private static func buildGDILogFont(font: Font, scale: Double) -> LOGFONTW {
+          var lf = systemMessageLogFont
+          let safeScale = scale > 0 ? scale : 1.0
+          let size = Double(font.size)
+          if size.isFinite, size > 0 {
+            lf.lfHeight = -LONG(max(1.0, (size * safeScale).rounded()))
+          }
+          let weight = Int(font.weight.value.rounded())
+          if weight > 0 {
+            lf.lfWeight = LONG(min(900, max(100, weight)))
+          }
+          lf.lfItalic = font.isItalic ? 1 : 0
+          lf.lfUnderline = 0
+          lf.lfStrikeOut = 0
+          if !font.family.isEmpty && font.family != "system-ui" {
+            let face: String
+            if font.family == "monospace" || font.family == "ui-monospace" {
+              face = "Consolas"
+            } else if font.family == "serif" || font.family == "ui-serif" {
+              face = "Georgia"
+            } else if font.family == "sans-serif" {
+              face = "Segoe UI"
+            } else {
+              face = font.family
+            }
+            let utf16 = Array(face.utf16)
+            withUnsafeMutablePointer(to: &lf.lfFaceName) { ptr in
+              ptr.withMemoryRebound(to: WCHAR.self, capacity: Int(LF_FACESIZE)) { dst in
+                let maxChars = max(0, Int(LF_FACESIZE) - 1)
+                let count = min(utf16.count, maxChars)
+                for i in 0..<count {
+                  dst[i] = utf16[i]
+                }
+                dst[count] = 0
+              }
+            }
+          }
+          return lf
+        }
+
+        private static func measureGDIFontMetrics(font: Font, scale: Double) -> GDIFontMetrics? {
+          guard scale.isFinite, scale > 0 else { return nil }
+          guard let hdc = CreateCompatibleDC(nil) else { return nil }
+          defer { _ = DeleteDC(hdc) }
+          var lf = buildGDILogFont(font: font, scale: scale)
+          guard let hfont = CreateFontIndirectW(&lf) else { return nil }
+          let fontObject = UnsafeMutableRawPointer(hfont)
+          defer { _ = DeleteObject(fontObject) }
+          let previous = SelectObject(hdc, fontObject)
+          defer {
+            if let previous {
+              _ = SelectObject(hdc, previous)
+            }
+          }
+          var tm = TEXTMETRICW()
+          guard GetTextMetricsW(hdc, &tm) != false else { return nil }
+          return GDIFontMetrics.fromPixels(
+            ascent: Int(tm.tmAscent),
+            descent: Int(tm.tmDescent),
+            externalLeading: Int(tm.tmExternalLeading),
+            scale: scale
+          )
+        }
+
+        private static func measureDirectWriteFallbackMetrics(font: Font) -> GDIFontMetrics? {
+          let metrics = NativeAPI.View.measureFontMetrics(.init(
+            fontFamily: font.family.isEmpty ? nil : font.family,
+            fontSize: Double(font.size),
+            fontWeight: CInt(font.weight.value.rounded()),
+            italic: font.isItalic
+          ))
+          guard metrics.valid,
+            metrics.ascent.isFinite, metrics.ascent > 0,
+            metrics.descent.isFinite, metrics.descent >= 0
+          else { return nil }
+          return GDIFontMetrics(ascent: metrics.ascent, descent: metrics.descent)
+        }
+      #endif
     #endif
 
     // Use the same fitted face for label drawing and wrap decisions.
