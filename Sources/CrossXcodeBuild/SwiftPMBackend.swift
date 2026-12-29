@@ -2670,7 +2670,34 @@ public final class SwiftPMBackend {
             }
           }
           flags += ["-landroid", "-llog"]
-          linkerSettingLines.append("        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))])")
+          if configuration == .release {
+            flags += ["-Xlinker", "--gc-sections"]
+          }
+          let abis = AndroidBuilder.resolveAndroidABIs(for: project)
+          let primaryABI = abis.first ?? "arm64-v8a"
+          var addedDirs = Set<String>()
+          let fm = FileManager.default
+          for lib in extraLibNames {
+            var matched = false
+            for baseDir in extraLibSearchPaths {
+              for candidateDir in [baseDir.appendingPathComponent(primaryABI), baseDir] {
+                let soFile = candidateDir.appendingPathComponent("lib\(lib).so")
+                let aFile = candidateDir.appendingPathComponent("lib\(lib).a")
+                if fm.fileExists(atPath: soFile.path) || fm.fileExists(atPath: aFile.path) {
+                  if addedDirs.insert(candidateDir.path).inserted {
+                    flags.append("-L\(candidateDir.path)")
+                  }
+                  flags.append("-l\(lib)")
+                  matched = true
+                  break
+                }
+              }
+              if matched { break }
+            }
+          }
+          linkerSettingLines.append(
+            "        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))], .when(platforms: [.android]))"
+          )
         } else if platform == .wasm {
           var flags = ["-Xlinker", "-z", "-Xlinker", "stack-size=\(CrossSwiftCatalog.defaultStackSizeBytes)"]
           if resolvedWasmWindowHost {
@@ -2681,10 +2708,6 @@ public final class SwiftPMBackend {
           }
           linkerSettingLines.append(
             "        .unsafeFlags([\(flags.map(swiftStringLiteral).joined(separator: ", "))], .when(platforms: [.wasi]))"
-          )
-        } else if platform == .android && configuration == .release {
-          linkerSettingLines.append(
-            "        .unsafeFlags([\"-Xlinker\", \"--gc-sections\"])"
           )
         }
       }

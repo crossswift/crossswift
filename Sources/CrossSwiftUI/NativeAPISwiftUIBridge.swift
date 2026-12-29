@@ -1,4 +1,4 @@
-#if NATIVEAPI_WASI_WEB || ((os(Windows) || os(Linux)) && !CROSS_SWIFTUI_HARMONY && !os(Android))
+#if NATIVEAPI_WASI_WEB || NATIVEAPI_ANDROID || ((os(Windows) || os(Linux)) && !CROSS_SWIFTUI_HARMONY && !os(Android))
   #if NATIVEAPI_WASI_WEB
     import JavaScriptKit
   #endif
@@ -10,6 +10,19 @@
   #endif
   import CrossSwiftUIRuntime
   import NativeAPI
+
+  #if NATIVEAPI_ANDROID
+    private struct AndroidNativeWindowKey: CrossSwiftUIRuntime.EnvironmentKey {
+      static let defaultValue: NativeAPI.Window? = nil
+    }
+
+    extension CrossSwiftUIRuntime.EnvironmentValues {
+      public var nativeWindow: NativeAPI.Window? {
+        get { self[AndroidNativeWindowKey.self] }
+        set { self[AndroidNativeWindowKey.self] = newValue }
+      }
+    }
+  #endif
 
   // MARK: - Window Coordinate Convenience
 
@@ -338,7 +351,7 @@
     private var contentModel: ContentModel?
     #if NATIVEAPI_WASI_WEB
       private var webWindow: WebSceneCoordinator.MountedWindow?
-    #else
+    #elseif !NATIVEAPI_ANDROID
       private var nativeRenderer: NativeRenderer?
       private var nativeAPIBackend: NativeAPIViewBackend?
     #endif
@@ -380,6 +393,10 @@
       onClose: (() -> Void)? = nil,
       @CrossSwiftUIRuntime.ViewBuilder content: () -> Content
     ) -> NativeOverlay? {
+      #if NATIVEAPI_ANDROID
+        _ = (parent, configuration, onClose, content)
+        return nil
+      #else
       #if NATIVEAPI_WASI_WEB
         // The browser's window host paints an opaque frame and cannot forward
         // pointer events or dismiss on focus loss. Let callers use a popover
@@ -487,6 +504,7 @@
         overlayWindow.showInactive()
       }
       return overlay
+      #endif
     }
 
     @discardableResult
@@ -522,15 +540,21 @@
       applyConfiguration(configuration, to: overlayWindow)
       #if NATIVEAPI_WASI_WEB
         let renderer = webWindow?.renderer
-      #else
-        let renderer = nativeRenderer
-      #endif
-      renderer?.resize(
-        to: CrossSwiftUIRuntime.Size(
-          width: max(1, configuration.frame.width),
-          height: max(1, configuration.frame.height)
+        renderer?.resize(
+          to: CrossSwiftUIRuntime.Size(
+            width: max(1, configuration.frame.width),
+            height: max(1, configuration.frame.height)
+          )
         )
-      )
+      #elseif !NATIVEAPI_ANDROID
+        let renderer = nativeRenderer
+        renderer?.resize(
+          to: CrossSwiftUIRuntime.Size(
+            width: max(1, configuration.frame.width),
+            height: max(1, configuration.frame.height)
+          )
+        )
+      #endif
       if let contentView = overlayWindow.contentView {
         contentView.setInactiveHoverEnabled(configuration.enablesInactiveHover)
         contentView.dispose()
@@ -570,7 +594,7 @@
       #if NATIVEAPI_WASI_WEB
         webWindow?.disconnect()
         webWindow = nil
-      #else
+      #elseif !NATIVEAPI_ANDROID
         nativeRenderer?.unmount()
         nativeRenderer = nil
         nativeAPIBackend = nil

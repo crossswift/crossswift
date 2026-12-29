@@ -289,6 +289,33 @@ public enum AndroidBuilder {
     )
     let apiLevel = String(apiLevelInt)
 
+    let extraLibSearchPaths = SwiftPMBackend.resolvedLibrarySearchPaths(
+      for: mainTarget, projectRoot: project.projectRootURL
+    )
+    let extraLibNames = SwiftPMBackend.resolvedLinkedLibraries(for: mainTarget)
+
+    let usesNativeAPI: Bool = {
+      if ProcessRunner.environmentValue("NATIVEAPI_ANDROID") == "1" {
+        return true
+      }
+      if project.allTargets.contains(where: {
+        $0.importedModules.contains("NativeAPI") || $0.importedModules.contains("CNativeAPI")
+      }) {
+        return true
+      }
+      let adaptedRoot = buildRoot.appendingPathComponent("AdaptedPackages")
+      if let entries = try? fm.contentsOfDirectory(at: adaptedRoot, includingPropertiesForKeys: nil) {
+        for entry in entries {
+          let manifest = entry.appendingPathComponent("Package.swift")
+          if let text = try? String(contentsOf: manifest, encoding: .utf8),
+             text.contains("\"NativeAPI\"") {
+            return true
+          }
+        }
+      }
+      return false
+    }()
+
     for abi in abis {
       let arch: String
       switch abi {
@@ -318,6 +345,24 @@ public enum AndroidBuilder {
         "--configuration", configuration.swiftPMFlag,
         "--product", libName,
       ]
+
+      // Collect any extra native .so libraries for this ABI so they are staged into jniLibs.
+      var extraSharedLibraries: [(name: String, path: URL)] = []
+      for lib in extraLibNames {
+        var matched = false
+        for baseDir in extraLibSearchPaths {
+          for candidateDir in [baseDir.appendingPathComponent(abi), baseDir] {
+            let soFile = candidateDir.appendingPathComponent("lib\(lib).so")
+            if fm.fileExists(atPath: soFile.path) {
+              extraSharedLibraries.append((name: "lib\(lib).so", path: soFile))
+              matched = true
+              break
+            }
+          }
+          if matched { break }
+        }
+      }
+
       if configuration == .release {
         buildArgs += [
           "-Xswiftc", "-Osize",
@@ -338,11 +383,17 @@ public enum AndroidBuilder {
           "Building Android \(abi) target \(libName) (\(configuration.rawValue)) — log: \(logURL.path)"
         )
       }
-      let swiftEnv = [
+      var swiftEnv = [
         "CROSS_SWIFTUI_ANDROID": "1",
         "ANDROID_NDK_HOME": ndkURL.path,
         "ANDROID_NDK_ROOT": ndkURL.path,
       ]
+      if usesNativeAPI {
+        swiftEnv["NATIVEAPI_ANDROID"] = "1"
+        if let nativeAPIPath = ProcessRunner.environmentValue("NATIVEAPI_SWIFT_PATH"), !nativeAPIPath.isEmpty {
+          swiftEnv["NATIVEAPI_SWIFT_PATH"] = nativeAPIPath
+        }
+      }
       let buildResult = try ProcessRunner.run(
         executable: swiftTool,
         arguments: buildArgs,
@@ -387,6 +438,11 @@ public enum AndroidBuilder {
 
       let strippedSO = abiOutDir.appendingPathComponent("lib\(libName).so")
       try runStripIfNeeded(stripBin: stripBin, input: builtSO, output: strippedSO)
+
+      for extra in extraSharedLibraries {
+        let strippedExtra = abiOutDir.appendingPathComponent(extra.name)
+        try runStripIfNeeded(stripBin: stripBin, input: extra.path, output: strippedExtra)
+      }
 
       let cxxShared = llvmPrebuilt.appendingPathComponent(
         "sysroot/usr/lib/\(arch)-linux-android/libc++_shared.so"

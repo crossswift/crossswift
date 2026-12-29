@@ -269,6 +269,8 @@ extension AndroidBuilder {
       text: """
       <?xml version="1.0" encoding="utf-8"?>
       <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+          <uses-permission android:name="android.permission.INTERNET" />
+          <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
           <application
               android:label="\(escapeXML(displayName))"\(iconAttr)
               android:theme="@style/AppTheme">
@@ -365,6 +367,22 @@ extension AndroidBuilder {
             Os.setenv("CROSS_SWIFTUI_RESOURCES_DIR", resourcesDir.absolutePath, true)
             Os.setenv("CROSS_SWIFTUI_LANGUAGE", Locale.getDefault().toLanguageTag(), true)
             Os.setenv("TZ", java.util.TimeZone.getDefault().id, true)
+            Os.setenv("HOME", filesDir.absolutePath, false)
+            Os.setenv("XDG_DATA_HOME", File(filesDir, "data").apply { mkdirs() }.absolutePath, false)
+            Os.setenv("XDG_CONFIG_HOME", File(filesDir, "config").apply { mkdirs() }.absolutePath, false)
+            Os.setenv("XDG_CACHE_HOME", cacheDir.absolutePath, false)
+            Os.setenv("TMPDIR", cacheDir.absolutePath, false)
+            intent?.extras?.let { extras ->
+                for (key in extras.keySet()) {
+                    if (key.startsWith("env.")) {
+                        val envName = key.removePrefix("env.")
+                        val value = extras.getString(key)
+                        if (envName.isNotBlank() && !value.isNullOrEmpty()) {
+                            Os.setenv(envName, value, true)
+                        }
+                    }
+                }
+            }
 
             host = SwiftUIComposeHost(nativeCreate())
             \(glassSetup)

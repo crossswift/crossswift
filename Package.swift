@@ -45,6 +45,7 @@ import PackageDescription
 // SwiftPM evaluates the manifest on the host. Select the cross-build graph
 // explicitly so it never resolves desktop SDK dependencies.
 let buildForAndroid = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_ANDROID"] == "1"
+let buildAndroidNativeAPI = buildForAndroid && ProcessInfo.processInfo.environment["NATIVEAPI_ANDROID"] == "1"
 let buildForHarmony = !buildForAndroid && ProcessInfo.processInfo.environment["CROSS_SWIFTUI_HARMONY"] == "1"
 let buildForWeb = !buildForAndroid && !buildForHarmony && ProcessInfo.processInfo.environment["CROSS_SWIFTUI_WEB"] == "1"
 let buildWebWindows = buildForWeb && ProcessInfo.processInfo.environment["NATIVEAPI_WASI_WEB"] == "1"
@@ -74,7 +75,7 @@ if buildForWeb {
     .package(url: "https://github.com/swiftwasm/JavaScriptKit.git", exact: "0.63.0")
   ]
 }
-if hasNativeAPI || buildWebWindows {
+if hasNativeAPI || buildWebWindows || buildAndroidNativeAPI {
   packageDependencies += [
     .package(
       name: "NativeAPI",
@@ -192,13 +193,20 @@ if buildDesktopNative {
 
 var counterDependencies: [Target.Dependency] = []
 if buildForAndroid {
+  var androidCrossSwiftUIDeps: [Target.Dependency] = ["CrossSwiftUIRuntime", "CSwiftUIAndroid"]
+  var androidCrossSwiftUISettings: [SwiftSetting] = []
+  if buildAndroidNativeAPI {
+    androidCrossSwiftUIDeps.append(.product(name: "NativeAPI", package: "NativeAPI"))
+    androidCrossSwiftUISettings.append(.define("NATIVEAPI_ANDROID"))
+  }
   targets += [
     .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(name: "CSwiftUIAndroid", path: "Sources/CrossSwiftUI/Android/JNI"),
     .target(
       name: "CrossSwiftUI",
-      dependencies: ["CrossSwiftUIRuntime", "CSwiftUIAndroid"],
-      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/JNI"]
+      dependencies: androidCrossSwiftUIDeps,
+      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/JNI"],
+      swiftSettings: androidCrossSwiftUISettings
     ),
     .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
   ]
