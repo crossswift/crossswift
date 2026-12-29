@@ -1,0 +1,96 @@
+name: ProbeApp
+options:
+  deploymentTarget:
+    macOS: '13.0'
+    iOS: '16.0'
+packages:
+  UIParity:
+    path: ../..
+settings:
+  base:
+    SWIFT_VERSION: '6.0'
+    SWIFT_STRICT_CONCURRENCY: complete
+    GENERATE_INFOPLIST_FILE: YES
+    MARKETING_VERSION: '1.0'
+    CURRENT_PROJECT_VERSION: '1'
+    PRODUCT_BUNDLE_IDENTIFIER: dev.crossswift.uiparity.$(TARGET_NAME)
+targets:
+  ProbeMac:
+    type: application
+    platform: macOS
+    sources: [Sources, Shapes, Measurements, Gallery, GalleryPlatform/Desktop, GalleryAssets.xcassets]
+    dependencies:
+      - package: UIParity
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+  ProbeIOS:
+    type: application
+    platform: iOS
+    sources: [Sources, Shapes, Measurements, Gallery, GalleryPlatform/iOS, GalleryAssets.xcassets]
+    dependencies:
+      - package: UIParity
+    settings:
+      base:
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  ParityDesk:
+    type: application
+    platform: macOS
+    sources: [Portable/ParityDeskApp.swift, Portable/PortableGalleryView.swift, Gallery, GalleryPlatform/Desktop, GalleryAssets.xcassets]
+    settings:
+      base:
+        SDKROOT: macosx
+        PRODUCT_BUNDLE_IDENTIFIER: dev.crossswift.uiparity.desktop
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+  ParityPhone:
+    type: application
+    platform: iOS
+    sources: [Portable/ParityPhoneApp.swift, Portable/PortableGalleryView.swift, Gallery, GalleryPlatform/Desktop, GalleryAssets.xcassets]
+    settings:
+      base:
+        SDKROOT: iphoneos
+        PRODUCT_BUNDLE_IDENTIFIER: dev.crossswift.uiparity.mobile
+        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+  ShapeTestsMac:
+    type: bundle.unit-test
+    platform: macOS
+    deploymentTarget: '14.4'
+    sources: [Shapes, Measurements, Gallery, GalleryPlatform/Desktop, GalleryAssets.xcassets, Tests/ShapeCaptureTests.swift, Tests/GalleryCaptureTests.swift, Tests/macOS]
+    dependencies:
+      - package: UIParity
+  ShapeTestsIOS:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: '17.0'
+    sources: [Shapes, Measurements, Gallery, GalleryPlatform/iOS, GalleryAssets.xcassets, Tests/ShapeCaptureTests.swift, Tests/GalleryCaptureTests.swift, Tests/iOS]
+    dependencies:
+      - target: ProbeIOS
+      - package: UIParity
+    settings:
+      base:
+        TEST_TARGET_NAME: ProbeIOS
+schemes:
+  ProbeMac:
+    build:
+      targets:
+        ProbeMac: all
+    test:
+      targets: [ShapeTestsMac]
+  ProbeIOS:
+    build:
+      targets:
+        ProbeIOS: all
+    test:
+      targets: [ShapeTestsIOS]
+  ParityDesk:
+    build:
+      targets:
+        ParityDesk: all
+  ParityPhone:
+    build:
+      targets:
+        ParityPhone: all
