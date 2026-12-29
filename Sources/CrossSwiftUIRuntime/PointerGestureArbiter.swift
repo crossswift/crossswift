@@ -35,6 +35,22 @@ public struct PointerEvent: Equatable, Sendable {
   }
 }
 
+/// Where a drag gesture's `location` and `startLocation` are measured from.
+/// `.local` subtracts the target node's origin, `.global` uses root points,
+/// and `.named` subtracts the origin registered for that coordinate space.
+struct DragCoordinateResolution {
+  let usesGlobal: Bool
+  let namedSpace: AnyHashable?
+  let namedOrigins: [AnyHashable: Point]
+
+  static let nodeLocal = DragCoordinateResolution(usesGlobal: false, namedSpace: nil, namedOrigins: [:])
+
+  func origin(fallbackNodeOrigin: Point) -> Point {
+    if let namedSpace { return namedOrigins[namedSpace] ?? .zero }
+    return usesGlobal ? .zero : fallbackNodeOrigin
+  }
+}
+
 /// Lightweight target descriptor projected from either an `Element` tree or a
 /// retained `NativeTreeSession` so ``PointerGestureArbiter`` runs a single
 /// gesture state machine across both engines.
@@ -56,11 +72,16 @@ struct PointerTargetNode {
   let dragAction: ((DragGesture.Value, Bool) -> Void)?
   let dragMinimumDistance: Double
   let dragUsesGlobalCoordinates: Bool
+  let dragNamedCoordinateSpace: AnyHashable?
   let highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)?
   let highPriorityDragMinimumDistance: Double
   let highPriorityDragUsesGlobalCoordinates: Bool
+  let highPriorityDragNamedCoordinateSpace: AnyHashable?
   let simultaneousDragActions: [(DragGesture.Value, Bool) -> Void]
   let simultaneousDragUsesGlobalCoordinates: [Bool]
+  let simultaneousDragNamedCoordinateSpaces: [AnyHashable?]
+  /// Named coordinate-space origins captured from `Element.layoutContext`.
+  let namedOrigins: [AnyHashable: Point]
   let magnifyAction: Element.MagnifyConfig?
   let highPriorityMagnifyAction: Element.MagnifyConfig?
   let simultaneousMagnifyActions: [Element.MagnifyConfig]
@@ -89,11 +110,19 @@ struct PointerTargetNode {
     self.dragAction = element.dragAction
     self.dragMinimumDistance = element.dragMinimumDistance
     self.dragUsesGlobalCoordinates = element.dragUsesGlobalCoordinates
+    self.dragNamedCoordinateSpace = element.dragNamedCoordinateSpace
     self.highPriorityDragAction = element.highPriorityDragAction
     self.highPriorityDragMinimumDistance = element.highPriorityDragMinimumDistance
     self.highPriorityDragUsesGlobalCoordinates = element.highPriorityDragUsesGlobalCoordinates
+    self.highPriorityDragNamedCoordinateSpace = element.highPriorityDragNamedCoordinateSpace
     self.simultaneousDragActions = element.simultaneousDragActions
     self.simultaneousDragUsesGlobalCoordinates = element.simultaneousDragUsesGlobalCoordinates
+    self.simultaneousDragNamedCoordinateSpaces = element.simultaneousDragNamedCoordinateSpaces
+    self.namedOrigins = Dictionary(
+      uniqueKeysWithValues: element.layoutContext.map {
+        ($0.key, Point(x: $0.value.x, y: $0.value.y))
+      }
+    )
     self.magnifyAction = element.magnifyAction
     self.highPriorityMagnifyAction = element.highPriorityMagnifyAction
     self.simultaneousMagnifyActions = element.simultaneousMagnifyActions
@@ -133,11 +162,15 @@ struct PointerTargetNode {
     self.dragAction = handlers.dragAction
     self.dragMinimumDistance = handlers.dragMinimumDistance
     self.dragUsesGlobalCoordinates = handlers.dragUsesGlobalCoordinates
+    self.dragNamedCoordinateSpace = handlers.dragNamedCoordinateSpace
     self.highPriorityDragAction = handlers.highPriorityDragAction
     self.highPriorityDragMinimumDistance = handlers.highPriorityDragMinimumDistance
     self.highPriorityDragUsesGlobalCoordinates = handlers.highPriorityDragUsesGlobalCoordinates
+    self.highPriorityDragNamedCoordinateSpace = handlers.highPriorityDragNamedCoordinateSpace
     self.simultaneousDragActions = handlers.simultaneousDragActions
     self.simultaneousDragUsesGlobalCoordinates = handlers.simultaneousDragUsesGlobalCoordinates
+    self.simultaneousDragNamedCoordinateSpaces = handlers.simultaneousDragNamedCoordinateSpaces
+    self.namedOrigins = handlers.namedOrigins
     self.magnifyAction = handlers.magnifyAction
     self.highPriorityMagnifyAction = handlers.highPriorityMagnifyAction
     self.simultaneousMagnifyActions = handlers.simultaneousMagnifyActions
@@ -154,12 +187,30 @@ struct PointerTargetNode {
   }
   #endif
 
-  var simultaneousDrags: [(handler: (DragGesture.Value, Bool) -> Void, usesGlobal: Bool)] {
+  func dragResolution(usesGlobal: Bool, namedSpace: AnyHashable?) -> DragCoordinateResolution {
+    DragCoordinateResolution(
+      usesGlobal: usesGlobal, namedSpace: namedSpace, namedOrigins: namedOrigins)
+  }
+
+  func primaryDragResolution(isHighPriority: Bool) -> DragCoordinateResolution {
+    if isHighPriority {
+      return dragResolution(
+        usesGlobal: highPriorityDragUsesGlobalCoordinates,
+        namedSpace: highPriorityDragNamedCoordinateSpace)
+    }
+    return dragResolution(
+      usesGlobal: dragUsesGlobalCoordinates, namedSpace: dragNamedCoordinateSpace)
+  }
+
+  var simultaneousDrags: [(handler: (DragGesture.Value, Bool) -> Void, resolution: DragCoordinateResolution)] {
     simultaneousDragActions.enumerated().map { index, handler in
       (
         handler,
-        simultaneousDragUsesGlobalCoordinates.indices.contains(index)
-          && simultaneousDragUsesGlobalCoordinates[index]
+        dragResolution(
+          usesGlobal: simultaneousDragUsesGlobalCoordinates.indices.contains(index)
+            && simultaneousDragUsesGlobalCoordinates[index],
+          namedSpace: simultaneousDragNamedCoordinateSpaces.indices.contains(index)
+            ? simultaneousDragNamedCoordinateSpaces[index] : nil)
       )
     }
   }
@@ -330,9 +381,9 @@ public final class PointerGestureArbiter {
     var maxTravel: Double = 0
     var doubleTapTargetID: Int? = nil
     var fallbackAction: ((DragGesture.Value, Bool) -> Void)? = nil
-    var fallbackUsesGlobalCoordinates: Bool = false
+    var fallbackResolution: DragCoordinateResolution = .nodeLocal
     var fallbackSimultaneousActions: [(DragGesture.Value, Bool) -> Void] = []
-    var fallbackSimultaneousUsesGlobalCoordinates: [Bool] = []
+    var fallbackSimultaneousResolutions: [DragCoordinateResolution] = []
   }
 
   private struct PendingPinch {
@@ -873,7 +924,7 @@ public final class PointerGestureArbiter {
     let simDragIDs = simDragNodes.map(\.id)
     let simDragFallbacks = simDragNodes.flatMap(\.simultaneousDrags)
     let fallbackHandlers = simDragFallbacks.map(\.handler)
-    let fallbackGlobal = simDragFallbacks.map(\.usesGlobal)
+    let fallbackResolutions = simDragFallbacks.map(\.resolution)
     if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
       let minDist = highDrag.highPriorityDragMinimumDistance
       pendingDrag = PendingDrag(
@@ -885,9 +936,9 @@ public final class PointerGestureArbiter {
         minimumDistance: minDist,
         active: minDist <= 0,
         fallbackAction: highDrag.highPriorityDragAction,
-        fallbackUsesGlobalCoordinates: highDrag.highPriorityDragUsesGlobalCoordinates,
+        fallbackResolution: highDrag.primaryDragResolution(isHighPriority: true),
         fallbackSimultaneousActions: fallbackHandlers,
-        fallbackSimultaneousUsesGlobalCoordinates: fallbackGlobal
+        fallbackSimultaneousResolutions: fallbackResolutions
       )
     } else if let dragNode = chain.first(where: { $0.dragAction != nil }) {
       let minDist = dragNode.dragMinimumDistance
@@ -900,9 +951,9 @@ public final class PointerGestureArbiter {
         minimumDistance: minDist,
         active: minDist <= 0,
         fallbackAction: dragNode.dragAction,
-        fallbackUsesGlobalCoordinates: dragNode.dragUsesGlobalCoordinates,
+        fallbackResolution: dragNode.primaryDragResolution(isHighPriority: false),
         fallbackSimultaneousActions: fallbackHandlers,
-        fallbackSimultaneousUsesGlobalCoordinates: fallbackGlobal
+        fallbackSimultaneousResolutions: fallbackResolutions
       )
     } else if let firstSimID = simDragIDs.first, let simNode = scene.targetNode(for: firstSimID) {
       pendingDrag = PendingDrag(
@@ -914,9 +965,9 @@ public final class PointerGestureArbiter {
         minimumDistance: 0,
         active: true,
         fallbackAction: nil,
-        fallbackUsesGlobalCoordinates: simNode.simultaneousDrags.first?.usesGlobal ?? false,
+        fallbackResolution: simNode.simultaneousDrags.first?.resolution ?? .nodeLocal,
         fallbackSimultaneousActions: fallbackHandlers,
-        fallbackSimultaneousUsesGlobalCoordinates: fallbackGlobal
+        fallbackSimultaneousResolutions: fallbackResolutions
       )
     }
 
@@ -1570,13 +1621,12 @@ public final class PointerGestureArbiter {
     let startRoot = drag.startRoot
     let initialOrigin = drag.initialNodeOrigin
     let time = Date(timeIntervalSinceReferenceDate: timestamp)
-    func dragValue(usesGlobalCoordinates: Bool) -> DragGesture.Value {
-      let originX = usesGlobalCoordinates ? 0 : initialOrigin.x
-      let originY = usesGlobalCoordinates ? 0 : initialOrigin.y
+    func dragValue(resolution: DragCoordinateResolution) -> DragGesture.Value {
+      let origin = resolution.origin(fallbackNodeOrigin: initialOrigin)
       return DragGesture.Value(
-        location: CGPoint(x: point.x - originX, y: point.y - originY),
+        location: CGPoint(x: point.x - origin.x, y: point.y - origin.y),
         startLocation: CGPoint(
-          x: startRoot.x - originX, y: startRoot.y - originY),
+          x: startRoot.x - origin.x, y: startRoot.y - origin.y),
         translation: translation,
         time: time,
         cancelled: cancelled
@@ -1588,12 +1638,12 @@ public final class PointerGestureArbiter {
     // shifted flattened structural keys), rebind seamlessly to the replacement
     // drag target at the drag origin so `.onChanged` and `.onEnded` always run
     // with the latest view closures.
-    var primary: (handler: (DragGesture.Value, Bool) -> Void, usesGlobal: Bool)? = nil
+    var primary: (handler: (DragGesture.Value, Bool) -> Void, resolution: DragCoordinateResolution)? = nil
     if let target = scene?.targetNode(for: drag.nodeID) {
       if drag.isHighPriority, let handler = target.highPriorityDragAction {
-        primary = (handler, target.highPriorityDragUsesGlobalCoordinates)
+        primary = (handler, target.primaryDragResolution(isHighPriority: true))
       } else if !drag.isHighPriority, let handler = target.dragAction {
-        primary = (handler, target.dragUsesGlobalCoordinates)
+        primary = (handler, target.primaryDragResolution(isHighPriority: false))
       }
     }
     if primary == nil, let scene {
@@ -1603,21 +1653,21 @@ public final class PointerGestureArbiter {
           let handler = replacement.highPriorityDragAction
         {
           drag.nodeID = replacement.id
-          primary = (handler, replacement.highPriorityDragUsesGlobalCoordinates)
+          primary = (handler, replacement.primaryDragResolution(isHighPriority: true))
         }
       } else if let replacement = chain.first(where: { $0.dragAction != nil }),
         let handler = replacement.dragAction
       {
         drag.nodeID = replacement.id
-        primary = (handler, replacement.dragUsesGlobalCoordinates)
+        primary = (handler, replacement.primaryDragResolution(isHighPriority: false))
       }
     }
     if let primary {
       drag.fallbackAction = primary.handler
-      drag.fallbackUsesGlobalCoordinates = primary.usesGlobal
-      primary.handler(dragValue(usesGlobalCoordinates: primary.usesGlobal), ended)
+      drag.fallbackResolution = primary.resolution
+      primary.handler(dragValue(resolution: primary.resolution), ended)
     } else if let fallback = drag.fallbackAction {
-      fallback(dragValue(usesGlobalCoordinates: drag.fallbackUsesGlobalCoordinates), ended)
+      fallback(dragValue(resolution: drag.fallbackResolution), ended)
     }
 
     var invokedSimultaneous = false
@@ -1625,7 +1675,7 @@ public final class PointerGestureArbiter {
       if let simNode = scene?.targetNode(for: simID), !simNode.simultaneousDragActions.isEmpty {
         invokedSimultaneous = true
         for entry in simNode.simultaneousDrags {
-          entry.handler(dragValue(usesGlobalCoordinates: entry.usesGlobal), ended)
+          entry.handler(dragValue(resolution: entry.resolution), ended)
         }
       }
     }
@@ -1635,19 +1685,19 @@ public final class PointerGestureArbiter {
         let fresh = chain.flatMap(\.simultaneousDrags)
         if !fresh.isEmpty {
           drag.fallbackSimultaneousActions = fresh.map(\.handler)
-          drag.fallbackSimultaneousUsesGlobalCoordinates = fresh.map(\.usesGlobal)
+          drag.fallbackSimultaneousResolutions = fresh.map(\.resolution)
           for entry in fresh {
-            entry.handler(dragValue(usesGlobalCoordinates: entry.usesGlobal), ended)
+            entry.handler(dragValue(resolution: entry.resolution), ended)
           }
           invokedSimultaneous = true
         }
       }
       if !invokedSimultaneous {
         for (index, handler) in drag.fallbackSimultaneousActions.enumerated() {
-          let usesGlobal =
-            drag.fallbackSimultaneousUsesGlobalCoordinates.indices.contains(index)
-            && drag.fallbackSimultaneousUsesGlobalCoordinates[index]
-          handler(dragValue(usesGlobalCoordinates: usesGlobal), ended)
+          let resolution =
+            drag.fallbackSimultaneousResolutions.indices.contains(index)
+            ? drag.fallbackSimultaneousResolutions[index] : .nodeLocal
+          handler(dragValue(resolution: resolution), ended)
         }
       }
     }

@@ -9,7 +9,7 @@ final class GlassEffectsTests: XCTestCase {
     return allNodes(try XCTUnwrap(renderer.tree)).compactMap { $0.props.glassInfo }
   }
 
-  func testMaterialAndButtonStyles() throws {
+  func testMaterialAndButtonStyles() async throws {
     let regular = try XCTUnwrap(surfaces(Text("Glass")
       .glassEffect(.clear.tint(.red).interactive())).first)
     XCTAssertEqual(regular.effect, Glass.clear.tint(.red).interactive())
@@ -23,7 +23,7 @@ final class GlassEffectsTests: XCTestCase {
     XCTAssertTrue(buttons.allSatisfy { $0.effect.isInteractive })
   }
 
-  func testSearchSurfacesShareOneHostControl() throws {
+  func testSearchSurfacesShareOneHostControl() async throws {
     for placement: SearchFieldPlacement in [
       .sidebar, .toolbar, .navigationBarDrawer, .navigationBarDrawer(displayMode: .always)
     ] {
@@ -36,7 +36,7 @@ final class GlassEffectsTests: XCTestCase {
     }
   }
 
-  func testContainerScopeAndIdentity() throws {
+  func testContainerScopeAndIdentity() async throws {
     struct Probe: View {
       @Namespace var namespace
       var body: some View {

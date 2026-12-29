@@ -532,6 +532,12 @@ extension View {
       } else if let drag = gesture as? DragGesture {
         let minDist = Double(drag.minimumDistance)
         let isGlobal = drag.coordinateSpace == .global
+        let namedSpace: AnyHashable?
+        if case .named(let name) = drag.coordinateSpace {
+          namedSpace = name
+        } else {
+          namedSpace = nil
+        }
         let dragHandler: (DragGesture.Value, Bool) -> Void = { value, ended in
           if ended {
             if !value.cancelled { drag.ended?(value) }
@@ -546,13 +552,16 @@ extension View {
           el.dragMinimumDistance = minDist
           el.dragAction = dragHandler
           el.dragUsesGlobalCoordinates = isGlobal
+          el.dragNamedCoordinateSpace = namedSpace
         case .simultaneous:
           el.simultaneousDragActions.append(dragHandler)
           el.simultaneousDragUsesGlobalCoordinates.append(isGlobal)
+          el.simultaneousDragNamedCoordinateSpaces.append(namedSpace)
         case .highPriority:
           el.highPriorityDragMinimumDistance = minDist
           el.highPriorityDragAction = dragHandler
           el.highPriorityDragUsesGlobalCoordinates = isGlobal
+          el.highPriorityDragNamedCoordinateSpace = namedSpace
         }
       }
     }
