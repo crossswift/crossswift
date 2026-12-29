@@ -42,6 +42,7 @@
   private var focused: NodeID?
   private var dragging: (
     id: NodeID, isHighPriority: Bool, start: CGPoint, origins: [NodeID: CGPoint],
+    namedOrigins: [AnyHashable: CGPoint],
     simultaneousIDs: [NodeID], minDistance: Double, active: Bool
   )?
   private var scrollDrag: (id: NodeID, start: CGPoint, offset: Point, ratio: Double)?
@@ -858,22 +859,26 @@
         dragOrigins[dragNode.id] = CGPoint(
           x: dragNode.frame.minX, y: dragNode.frame.minY)
       }
+      var dragNamedOrigins: [AnyHashable: CGPoint] = [:]
+      for node in chain {
+        dragNamedOrigins.merge(node.layoutContext) { _, new in new }
+      }
       if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
         let md = highDrag.highPriorityDragMinimumDistance
         dragOrigins[highDrag.id] = CGPoint(
           x: highDrag.frame.minX, y: highDrag.frame.minY)
         dragging = (
-          highDrag.id, true, point, dragOrigins, simDrags, md, md <= 0
+          highDrag.id, true, point, dragOrigins, dragNamedOrigins, simDrags, md, md <= 0
         )
       } else if let node = chain.first(where: { $0.dragAction != nil }) {
         let md = node.dragMinimumDistance
         dragOrigins[node.id] = CGPoint(x: node.frame.minX, y: node.frame.minY)
         dragging = (
-          node.id, false, point, dragOrigins, simDrags, md, md <= 0
+          node.id, false, point, dragOrigins, dragNamedOrigins, simDrags, md, md <= 0
         )
       } else if let firstSim = simDrags.first {
         dragging = (
-          firstSim, false, point, dragOrigins, simDrags, 0, true
+          firstSim, false, point, dragOrigins, dragNamedOrigins, simDrags, 0, true
         )
       }
       if let node = chain.first(where: { $0.props.focusable || $0.focusAction != nil }) {
@@ -936,9 +941,18 @@
       if drag.active {
         let translation = CGSize(width: point.x - drag.start.x, height: point.y - drag.start.y)
         let time = Date()
-        func dragValue(for nodeID: NodeID, usesGlobalCoordinates: Bool) -> DragGesture.Value {
-          let nodeOrigin = drag.origins[nodeID] ?? drag.origins[drag.id] ?? .zero
-          let origin = usesGlobalCoordinates ? CGPoint.zero : nodeOrigin
+        func dragValue(
+          for nodeID: NodeID,
+          usesGlobalCoordinates: Bool,
+          namedCoordinateSpace: AnyHashable? = nil
+        ) -> DragGesture.Value {
+          let origin: CGPoint
+          if let namedCoordinateSpace {
+            origin = drag.namedOrigins[namedCoordinateSpace] ?? .zero
+          } else {
+            let nodeOrigin = drag.origins[nodeID] ?? drag.origins[drag.id] ?? .zero
+            origin = usesGlobalCoordinates ? CGPoint.zero : nodeOrigin
+          }
           return DragGesture.Value(
             location: CGPoint(x: point.x - origin.x, y: point.y - origin.y),
             startLocation: CGPoint(x: drag.start.x - origin.x, y: drag.start.y - origin.y),
@@ -950,11 +964,15 @@
             node.highPriorityDragAction?(
               dragValue(
                 for: node.id,
-                usesGlobalCoordinates: node.highPriorityDragUsesGlobalCoordinates),
+                usesGlobalCoordinates: node.highPriorityDragUsesGlobalCoordinates,
+                namedCoordinateSpace: node.highPriorityDragNamedCoordinateSpace),
               event == 3)
           } else {
             node.dragAction?(
-              dragValue(for: node.id, usesGlobalCoordinates: node.dragUsesGlobalCoordinates),
+              dragValue(
+                for: node.id,
+                usesGlobalCoordinates: node.dragUsesGlobalCoordinates,
+                namedCoordinateSpace: node.dragNamedCoordinateSpace),
               event == 3)
           }
         }
@@ -964,8 +982,15 @@
               let usesGlobal =
                 simNode.simultaneousDragUsesGlobalCoordinates.indices.contains(index)
                 && simNode.simultaneousDragUsesGlobalCoordinates[index]
+              let namedSpace =
+                simNode.simultaneousDragNamedCoordinateSpaces.indices.contains(index)
+                ? simNode.simultaneousDragNamedCoordinateSpaces[index] : nil
               handler(
-                dragValue(for: simNode.id, usesGlobalCoordinates: usesGlobal), event == 3)
+                dragValue(
+                  for: simNode.id,
+                  usesGlobalCoordinates: usesGlobal,
+                  namedCoordinateSpace: namedSpace),
+                event == 3)
             }
           }
         }

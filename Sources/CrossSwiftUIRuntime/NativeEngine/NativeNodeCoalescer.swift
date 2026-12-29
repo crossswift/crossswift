@@ -92,11 +92,15 @@ struct NativeNodeHandlers {
   var dragAction: ((DragGesture.Value, Bool) -> Void)?
   var dragMinimumDistance: Double = 10
   var dragUsesGlobalCoordinates: Bool = false
+  var dragNamedCoordinateSpace: AnyHashable? = nil
   var highPriorityDragAction: ((DragGesture.Value, Bool) -> Void)? = nil
   var highPriorityDragMinimumDistance: Double = 10
   var highPriorityDragUsesGlobalCoordinates: Bool = false
+  var highPriorityDragNamedCoordinateSpace: AnyHashable? = nil
   var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
   var simultaneousDragUsesGlobalCoordinates: [Bool] = []
+  var simultaneousDragNamedCoordinateSpaces: [AnyHashable?] = []
+  var namedOrigins: [AnyHashable: Point] = [:]
   var magnifyAction: Element.MagnifyConfig? = nil
   var highPriorityMagnifyAction: Element.MagnifyConfig? = nil
   var simultaneousMagnifyActions: [Element.MagnifyConfig] = []
@@ -141,17 +145,22 @@ struct NativeNodeHandlers {
       dragAction = outer.dragAction
       dragMinimumDistance = outer.dragMinimumDistance
       dragUsesGlobalCoordinates = outer.dragUsesGlobalCoordinates
+      dragNamedCoordinateSpace = outer.dragNamedCoordinateSpace
     }
     if highPriorityDragAction == nil {
       highPriorityDragAction = outer.highPriorityDragAction
       highPriorityDragMinimumDistance = outer.highPriorityDragMinimumDistance
       highPriorityDragUsesGlobalCoordinates = outer.highPriorityDragUsesGlobalCoordinates
+      highPriorityDragNamedCoordinateSpace = outer.highPriorityDragNamedCoordinateSpace
     }
     if !outer.simultaneousDragActions.isEmpty {
       simultaneousDragActions.append(contentsOf: outer.simultaneousDragActions)
       simultaneousDragUsesGlobalCoordinates.append(
         contentsOf: outer.simultaneousDragUsesGlobalCoordinates)
+      simultaneousDragNamedCoordinateSpaces.append(
+        contentsOf: outer.simultaneousDragNamedCoordinateSpaces)
     }
+    if namedOrigins.isEmpty { namedOrigins = outer.namedOrigins }
     if magnifyAction == nil { magnifyAction = outer.magnifyAction }
     if highPriorityMagnifyAction == nil { highPriorityMagnifyAction = outer.highPriorityMagnifyAction }
     if !outer.simultaneousMagnifyActions.isEmpty {
@@ -772,11 +781,19 @@ enum NativeNodeCoalescer {
       dragAction: element.dragAction,
       dragMinimumDistance: element.dragMinimumDistance,
       dragUsesGlobalCoordinates: element.dragUsesGlobalCoordinates,
+      dragNamedCoordinateSpace: element.dragNamedCoordinateSpace,
       highPriorityDragAction: element.highPriorityDragAction,
       highPriorityDragMinimumDistance: element.highPriorityDragMinimumDistance,
       highPriorityDragUsesGlobalCoordinates: element.highPriorityDragUsesGlobalCoordinates,
+      highPriorityDragNamedCoordinateSpace: element.highPriorityDragNamedCoordinateSpace,
       simultaneousDragActions: element.simultaneousDragActions,
       simultaneousDragUsesGlobalCoordinates: element.simultaneousDragUsesGlobalCoordinates,
+      simultaneousDragNamedCoordinateSpaces: element.simultaneousDragNamedCoordinateSpaces,
+      namedOrigins: Dictionary(
+        uniqueKeysWithValues: element.layoutContext.map {
+          ($0.key, Point(x: $0.value.x, y: $0.value.y))
+        }
+      ),
       magnifyAction: element.magnifyAction,
       highPriorityMagnifyAction: element.highPriorityMagnifyAction,
       simultaneousMagnifyActions: element.simultaneousMagnifyActions,
