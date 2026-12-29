@@ -308,7 +308,20 @@ extension DesktopControlTests {
 
   func testDesktopToolbarSurfaceFollowsAppearance() {
     XCTAssertEqual(Color.desktopToolbarBackground.resolved(in: .light), .white)
-    XCTAssertEqual(Color.desktopToolbarBackground.resolved(in: .dark), Color(hex: 0x2A292A))
+    XCTAssertEqual(Color.desktopToolbarBackground.resolved(in: .dark), Color(hex: 0x2A292B))
+
+    var env = EnvironmentValues()
+    env.configureDesktopControls()
+    for (scheme, expected) in [
+      (ColorScheme.light, Color.white),
+      (.dark, Color(hex: 0x2A292B)),
+    ] {
+      env.colorScheme = scheme
+      XCTAssertEqual(
+        Color.desktopToolbarBackground.resolve(in: env),
+        expected.resolve(in: env)
+      )
+    }
   }
 
   func testDesktopPaletteFollowsLocalAppearanceAndPreservesExplicitRGB() {
@@ -1165,7 +1178,14 @@ extension DesktopControlTests {
 extension DesktopControlTests {
   @MainActor
   func testSwitchPressExpandsThumbWithoutChangingTrackOrBinding() async throws {
-    for size in [ControlSize.mini, .small, .regular, .large, .extraLarge] {
+    let cases: [(ControlSize, Double, Double, Double, Double, Double, Double, Double, Double, Double, Double)] = [
+      (.mini, 36, 16, 22, 12, 12, 34, 22, 6, -4, -3),
+      (.small, 44, 20, 26, 16, 16, 42, 28, 8, -6, -4),
+      (.regular, 54, 24, 32, 20, 20, 52, 34, 10, -8, -5),
+      (.large, 54, 24, 32, 20, 20, 52, 34, 10, -8, -5),
+      (.extraLarge, 54, 24, 32, 20, 20, 52, 34, 10, -8, -5),
+    ]
+    for (size, trackW, trackH, thumbW, thumbH, onX, heldW, heldH, heldOnX, heldOffX, heldY) in cases {
       for initial in [false, true] {
         var writes: [Bool] = []
         let value = Binding(get: { initial }, set: { writes.append($0) })
@@ -1174,28 +1194,28 @@ extension DesktopControlTests {
         defer { renderer.unmount() }
         let id = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .button }?.key)
         let track = try frame(id, backend)
-        XCTAssertEqual(track.width, 54)
-        XCTAssertEqual(track.height, 24)
-        let center = Point(x: track.minX + 27, y: track.minY + 12)
+        XCTAssertEqual(track.width, trackW)
+        XCTAssertEqual(track.height, trackH)
+        let center = Point(x: track.minX + trackW / 2, y: track.minY + trackH / 2)
         let thumb = try XCTUnwrap(backend.nodeFrames.first {
-          $0.value.width == 32 && $0.value.height == 20
+          $0.value.width == thumbW && $0.value.height == thumbH
         })
         let origin = try frame(thumb.key, backend)
-        XCTAssertEqual(origin.minX - track.minX, initial ? 20 : 2, accuracy: 0.01)
+        XCTAssertEqual(origin.minX - track.minX, initial ? onX : 2, accuracy: 0.01)
         renderer.dispatchPointer(PointerEvent(kind: .down, location: center, timestamp: 1))
         renderer.renderIfNeeded()
         XCTAssertTrue(writes.isEmpty)
         XCTAssertEqual(try frame(id, backend), track)
         let held = try XCTUnwrap(backend.nodeFrames.first {
-          $0.value.width == 52 && $0.value.height == 34
+          $0.value.width == heldW && $0.value.height == heldH
         })
         let expanded = try frame(held.key, backend)
-        XCTAssertEqual(expanded.minX - track.minX, initial ? 10 : -8, accuracy: 0.01)
-        XCTAssertEqual(expanded.minY - track.minY, -5, accuracy: 0.01)
+        XCTAssertEqual(expanded.minX - track.minX, initial ? heldOnX : heldOffX, accuracy: 0.01)
+        XCTAssertEqual(expanded.minY - track.minY, heldY, accuracy: 0.01)
         renderer.dispatchPointer(PointerEvent(kind: .up, location: center, timestamp: 2))
         renderer.renderIfNeeded()
         XCTAssertEqual(writes, [!initial])
-        XCTAssertFalse(backend.nodeFrames.values.contains { $0.width == 52 && $0.height == 34 })
+        XCTAssertFalse(backend.nodeFrames.values.contains { $0.width == heldW && $0.height == heldH })
       }
     }
   }

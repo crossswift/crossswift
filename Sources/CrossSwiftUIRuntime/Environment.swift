@@ -28,25 +28,21 @@ public enum UserInterfaceSizeClass: Hashable, Sendable {
     for viewportSize: Size,
     drawsDesktopControls: Bool
   ) -> (horizontal: UserInterfaceSizeClass, vertical: UserInterfaceSizeClass) {
-    #if CROSS_SWIFTUI_HARMONY_DESKTOP
+    if drawsDesktopControls {
       return (.regular, .regular)
-    #else
-      if drawsDesktopControls {
+    }
+    guard viewportSize.width > 0, viewportSize.height > 0 else {
+      #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        return (.compact, .regular)
+      #else
         return (.regular, .regular)
-      }
-      guard viewportSize.width > 0, viewportSize.height > 0 else {
-        #if os(Android) || os(iOS) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-          return (.compact, .regular)
-        #else
-          return (.regular, .regular)
-        #endif
-      }
-      let vertical: UserInterfaceSizeClass = viewportSize.height < 500 ? .compact : .regular
-      let horizontalThreshold: Double = vertical == .compact ? 850 : 672
-      let horizontal: UserInterfaceSizeClass =
-        viewportSize.width >= horizontalThreshold ? .regular : .compact
-      return (horizontal, vertical)
-    #endif
+      #endif
+    }
+    let vertical: UserInterfaceSizeClass = viewportSize.height < 500 ? .compact : .regular
+    let horizontalThreshold: Double = vertical == .compact ? 850 : 672
+    let horizontal: UserInterfaceSizeClass =
+      viewportSize.width >= horizontalThreshold ? .regular : .compact
+    return (horizontal, vertical)
   }
 }
 
@@ -111,20 +107,98 @@ public struct EnvironmentValues {
   /// The Windows/Linux host composes macOS-style controls from layout primitives.
   /// Preserve native editing, scrolling and row recycling independently of appearance.
   package private(set) var drawsDesktopControls = false
+  private var configuredAppearance: CrossSwiftUIAppearance? = nil
   package var desktopWindowTitle: String?
   // Only decorations drawn inside the requested desktop window count toward
   // the split view's title bar and outer sidebar gutter.
   package var desktopFrameInsets: EdgeInsets = .zero
   var desktopSidebarInset: Double = 0
-  package var desktopWindowActive = true
+  var controlActiveStateStorage: ControlActiveState = .key
+  package var desktopWindowActive: Bool {
+    get { controlActiveStateStorage != .inactive }
+    set {
+      if newValue {
+        if controlActiveStateStorage == .inactive {
+          controlActiveStateStorage = .key
+        }
+      } else {
+        controlActiveStateStorage = .inactive
+      }
+    }
+  }
   var inactiveDesktopControls: Bool { drawsDesktopControls && !desktopWindowActive }
 
   var inactiveSelection: Color {
     colorScheme == .dark ? Color(hex: 0x4A494B) : Color(hex: 0xD4D4D4)
   }
 
+  /// The active SwiftUI appearance target driving desktop vs mobile control selection.
+  ///
+  /// Assigning a target updates `drawsDesktopControls` and disables desktop
+  /// native button/menu control substitution so `.iOS27` keeps SwiftUI styling.
+  public var crossSwiftUIAppearance: CrossSwiftUIAppearance {
+    get { configuredAppearance ?? (drawsDesktopControls ? .macOS27 : .iOS27) }
+    set { configureAppearance(newValue) }
+  }
+
+  /// True only when `.iOS27` appearance has been explicitly configured on this
+  /// environment, preserving unconfigured historical platform defaults.
+  package var usesConfiguredIOS27Appearance: Bool {
+    configuredAppearance == .iOS27 && !drawsDesktopControls
+  }
+
+  /// Explicitly configures the SwiftUI appearance target on this environment.
+  public mutating func configureAppearance(_ appearance: CrossSwiftUIAppearance) {
+    applyAppearance(appearance, disablesNativeControlOverrides: true)
+  }
+
+  /// Resolves the appearance target from `processEnvironment` (honoring
+  /// `CROSS_SWIFTUI_APPEARANCE`) with `defaultAppearance` as fallback, and
+  /// applies it to this environment.
+  @discardableResult
+  public mutating func configureAppearance(
+    default defaultAppearance: CrossSwiftUIAppearance,
+    processEnvironment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> CrossSwiftUIAppearance {
+    configureHostAppearance(
+      default: defaultAppearance,
+      processEnvironment: processEnvironment,
+      disablesNativeControlOverrides: true
+    )
+  }
+
+  @discardableResult
+  package mutating func configureHostAppearance(
+    default defaultAppearance: CrossSwiftUIAppearance,
+    processEnvironment: [String: String] = ProcessInfo.processInfo.environment,
+    disablesNativeControlOverrides: Bool = true
+  ) -> CrossSwiftUIAppearance {
+    let resolved = CrossSwiftUIAppearance.resolve(
+      default: defaultAppearance,
+      environment: processEnvironment
+    )
+    applyAppearance(
+      resolved,
+      disablesNativeControlOverrides: disablesNativeControlOverrides
+    )
+    return resolved
+  }
+
+  private mutating func applyAppearance(
+    _ appearance: CrossSwiftUIAppearance,
+    disablesNativeControlOverrides: Bool
+  ) {
+    if disablesNativeControlOverrides || appearance.drawsDesktopControls {
+      drawsDesktopControls = false
+      usesNativeDefaultButton = false
+      usesNativeMenuPicker = false
+    }
+    configuredAppearance = appearance
+    drawsDesktopControls = appearance.drawsDesktopControls
+  }
+
   package mutating func configureDesktopControls() {
-    drawsDesktopControls = true
+    configureAppearance(.macOS27)
   }
 
   private(set) var viewportHeight: Double = 0
@@ -222,10 +296,11 @@ public struct EnvironmentValues {
   /// view can soundly skip re-evaluation when its inputs and environment match.
   func isEquivalent(to other: EnvironmentValues) -> Bool {
     guard drawsDesktopControls == other.drawsDesktopControls,
+      configuredAppearance == other.configuredAppearance,
       desktopWindowTitle == other.desktopWindowTitle,
       desktopFrameInsets == other.desktopFrameInsets,
       desktopSidebarInset == other.desktopSidebarInset,
-      desktopWindowActive == other.desktopWindowActive,
+      controlActiveStateStorage == other.controlActiveStateStorage,
       foregroundColor == other.foregroundColor,
       isEnabled == other.isEnabled,
       layoutDirection == other.layoutDirection,

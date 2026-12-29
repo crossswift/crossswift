@@ -174,7 +174,7 @@ public struct Color: Hashable, Sendable {
   public static let accentColor = Color(red: 0.039, green: 0.518, blue: 1.0).desktop(light: 0x0088FFFF, dark: 0x0091FFFF)
   // The toolbar surface remains distinct from the document in dark mode.
   package static let desktopToolbarBackground = Color { scheme in
-    scheme == .dark ? (42.0 / 255, 41.0 / 255, 42.0 / 255, 1) : (1, 1, 1, 1)
+    scheme == .dark ? (42.0 / 255, 41.0 / 255, 43.0 / 255, 1) : (1, 1, 1, 1)
   }
   public static let primary = Color { scheme in
     scheme == .dark ? (1, 1, 1, 1) : (0, 0, 0, 1)

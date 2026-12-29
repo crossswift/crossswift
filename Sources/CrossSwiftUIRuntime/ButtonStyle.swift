@@ -78,6 +78,9 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
     var element = Element(
       kind: .styledButton, children: [rendered], action: button.action)
     element.pressedAction = { if pressed != $0 { pressed = $0 } }
+    if env.usesConfiguredIOS27Appearance, Style.self == PlainButtonStyle.self, env.foregroundColor == nil {
+      element.props.foreground = .primary
+    }
 
     let styleName: String?
     if style is BorderedProminentButtonStyle {
@@ -95,9 +98,10 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
     }
 
     if let styleName, env.buttonToggleSelection == nil {
+      let usesComposed = env.drawsDesktopControls || env.usesConfiguredIOS27Appearance
       // Built-in styles decorate a single label. Read its resolved title from
       // the mounted tree instead of evaluating the label at a second identity.
-      let labelEl = EnvironmentValues.current.drawsDesktopControls
+      let labelEl = usesComposed
         ? rendered : _render(button.label, path: path.appending(index: 1))
       if plainTitle != nil || labelEl.hasOnlyTextContent {
         let titleText = plainTitle ?? (button.title.isEmpty ? labelEl.joinedText : button.title)
@@ -108,14 +112,17 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
           case .cancel: roleStr = "cancel"
           case nil: roleStr = ""
           }
+          let resolvedTint = env.usesConfiguredIOS27Appearance
+            ? MobileButtonPalette.tint(env.tint).resolved(in: env.colorScheme)
+            : env.tint
           var descriptor = SemanticControl(
             kind: "button",
             title: titleText,
             subtitle: roleStr,
             styleName: styleName,
-            tint: EnvironmentValues.current.tint
+            tint: resolvedTint
           )
-          descriptor.usesComposedContent = EnvironmentValues.current.drawsDesktopControls
+          descriptor.usesComposedContent = usesComposed
           element.props.semanticControl = descriptor
         }
       }
@@ -186,12 +193,97 @@ struct DesktopButtonMetrics {
 
   // Native bordered faces keep their resting fill while the pointer is over
   // them, including after mouse-up. Only the held state changes the fill.
+  // Exact 8-bit mask steps avoid 1-LSB rounding drift (#ECECEC light, #0A0A0A dark).
   static func background(enabled: Bool, pressed: Bool = false) -> Color {
     Color { scheme in
       if scheme == .dark {
-        return (1, 1, 1, !enabled ? 0.045 : pressed ? 0.166 : 0.076)
+        return (1, 1, 1, !enabled ? 10.0 / 255 : pressed ? 0.166 : 0.076)
       }
-      return (0, 0, 0, !enabled ? 0.04 : pressed ? 0.167 : 0.078)
+      return (0, 0, 0, !enabled ? 0.04 : pressed ? 0.167 : 19.0 / 255)
+    }
+  }
+
+  /// Semantic macOS 27 disabled ink encoded in foreground alpha rather than
+  /// group opacity so all native desktop backends composite disabled text
+  /// consistently in light and dark modes.
+  static let disabledForeground = Color { scheme in
+    scheme == .dark ? (1, 1, 1, 0.34) : (0, 0, 0, 0.36)
+  }
+
+  /// Alpha scale for explicit foreground colors inside disabled macOS 27
+  /// button labels, preserving custom/secondary color semantics without
+  /// relying on native container opacity.
+  static let disabledExplicitColorScale: Double = 0.42
+
+  static func disabledForeground(for inherited: Color?) -> Color {
+    guard let inherited else { return disabledForeground }
+    return dimmedDisabledColor(inherited, defaultForeground: disabledForeground)
+  }
+
+  static func dimmedDisabledColor(_ color: Color, defaultForeground: Color) -> Color {
+    if color == .clear { return color }
+    if color == .primary { return defaultForeground }
+    return color.opacity(disabledExplicitColorScale)
+  }
+
+  static func applyDisabledInk(_ element: inout Element, defaultForeground: Color) {
+    if let foreground = element.props.foreground {
+      element.props.foreground = dimmedDisabledColor(foreground, defaultForeground: defaultForeground)
+    } else {
+      element.props.foreground = defaultForeground
+    }
+    _ = dimDescendantInk(&element, defaultForeground: defaultForeground)
+  }
+
+  private static func dimDescendantInk(_ element: inout Element, defaultForeground: Color) -> Bool {
+    var mutated = false
+    if !element.props.textRuns.isEmpty {
+      for index in element.props.textRuns.indices {
+        if let foreground = element.props.textRuns[index].foreground {
+          element.props.textRuns[index].foreground = dimmedDisabledColor(
+            foreground,
+            defaultForeground: defaultForeground
+          )
+          mutated = true
+        }
+      }
+    }
+    for index in element.children.indices {
+      var childMutated = false
+      if let foreground = element.children[index].props.foreground {
+        element.children[index].props.foreground = dimmedDisabledColor(
+          foreground,
+          defaultForeground: defaultForeground
+        )
+        childMutated = true
+      } else if element.children[index].props.colorSchemeOverride != nil {
+        element.children[index].props.foreground = defaultForeground
+        childMutated = true
+      }
+      if dimDescendantInk(&element.children[index], defaultForeground: defaultForeground) {
+        childMutated = true
+      }
+      if childMutated {
+        element.children[index].markExternallyTransformedIfEvaluated()
+        mutated = true
+      }
+    }
+    if mutated {
+      element.markExternallyTransformedIfEvaluated()
+    }
+    return mutated
+  }
+}
+
+extension View {
+  @ViewBuilder
+  fileprivate func desktopDisabledInk(enabled: Bool, defaultForeground: Color) -> some View {
+    if enabled {
+      self
+    } else {
+      TransformView(content: self) { element in
+        DesktopButtonMetrics.applyDisabledInk(&element, defaultForeground: defaultForeground)
+      }
     }
   }
 }
@@ -229,135 +321,185 @@ extension EnvironmentValues {
   }
 }
 
+/// Legacy non-desktop button dimensions preserved when neither macOS 27 nor
+/// iOS 27 appearance has been explicitly configured on the environment.
+private struct LegacyButtonMetrics {
+  let horizontal: CGFloat
+  let vertical: CGFloat
+  let height: CGFloat
+  let radius: CGFloat
+  let font: Font
+  let prominentFont: Font
+
+  init(_ size: ControlSize) {
+    switch size {
+    case .mini:
+      (horizontal, vertical, height, radius, font, prominentFont) =
+        (6, 1, 16, 4, .system(size: 10), .system(size: 10, weight: .medium))
+    case .small:
+      (horizontal, vertical, height, radius, font, prominentFont) =
+        (8, 2, 20, 5, .system(size: 11), .system(size: 11, weight: .medium))
+    case .large, .extraLarge:
+      (horizontal, vertical, height, radius, font, prominentFont) =
+        (14, 4, 28, 14, .body.weight(.medium), .body.weight(.semibold))
+    case .regular:
+      (horizontal, vertical, height, radius, font, prominentFont) =
+        (11, 2, 24, 6, .callout, .callout.weight(.medium))
+    }
+  }
+}
+
 public struct PlainButtonStyle: ButtonStyle {
   public init() {}
-  public func makeBody(configuration: Configuration) -> some View { configuration.label }
+  @ViewBuilder
+  public func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    if env.usesConfiguredIOS27Appearance {
+      let mobile = IOS27ButtonMetrics(env.controlSize)
+      let alpha = !env.isEnabled ? 0.40 : (configuration.isPressed ? 0.65 : 1.0)
+      configuration.label
+        .font(env.font ?? mobile.font)
+        .opacity(alpha)
+    } else if env.drawsDesktopControls {
+      configuration.label
+        .desktopDisabledInk(
+          enabled: env.isEnabled,
+          defaultForeground: DesktopButtonMetrics.disabledForeground(for: env.foregroundColor)
+        )
+    } else {
+      configuration.label
+    }
+  }
   public static let plain = Self()
 }
 
 public struct DefaultButtonStyle: ButtonStyle {
   public init() {}
+  @ViewBuilder
   public func makeBody(configuration: Configuration) -> some View {
-    BorderedButtonStyle().makeBody(configuration: configuration)
-  }
-}
-
-/// Capsule sizes for mobile chrome. DesktopButtonMetrics owns macOS measurements.
-struct MobileButtonMetrics {
-  let horizontal: CGFloat
-  let vertical: CGFloat
-  let height: CGFloat
-  let font: Font
-  var radius: CGFloat { height / 2 }
-
-  init(_ size: ControlSize) {
-    switch size {
-    case .mini: (horizontal, vertical, height, font) = (8, 2, 20, .caption2)
-    case .small: (horizontal, vertical, height, font) = (10, 3, 24, .caption)
-    case .regular: (horizontal, vertical, height, font) = (14, 6, 34, .body)
-    case .large: (horizontal, vertical, height, font) = (18, 10, 44, .body)
-    case .extraLarge: (horizontal, vertical, height, font) = (22, 12, 52, .title3)
+    if EnvironmentValues.current.usesConfiguredIOS27Appearance {
+      BorderlessButtonStyle().makeBody(configuration: configuration)
+    } else {
+      BorderedButtonStyle().makeBody(configuration: configuration)
     }
   }
 }
 
 public struct BorderedButtonStyle: ButtonStyle {
   public init() {}
-  private struct BodyView: View {
+  private struct LegacyBodyView: View {
     let configuration: Configuration
-    @Environment(\.isEnabled) private var isEnabled
-    @Environment(\.controlSize) private var controlSize
+    let enabled: Bool
+    let isPressed: Bool
+    let controlSize: ControlSize
     @State private var hovered = false
 
-    var body: some View {
-      let enabled = isEnabled
-      let isPressed = enabled && configuration.isPressed
-      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      let mobile = MobileButtonMetrics(controlSize)
-      let hPad = mobile.horizontal
-      let vPad = mobile.vertical
-      let minHeight = mobile.height
-      let cornerRadius = mobile.radius
-      let labelFont = mobile.font.weight(.medium)
-      #else
-      let hPad: CGFloat
-      let vPad: CGFloat
-      let minHeight: CGFloat
-      let cornerRadius: CGFloat
-      let labelFont: Font
-      switch controlSize {
-      case .mini:
-        hPad = 6; vPad = 1; minHeight = 16; cornerRadius = 4; labelFont = .system(size: 10)
-      case .small:
-        hPad = 8; vPad = 2; minHeight = 20; cornerRadius = 5; labelFont = .system(size: 11)
-      case .large, .extraLarge:
-        hPad = 14; vPad = 4; minHeight = 28; cornerRadius = 14; labelFont = .body.weight(.medium)
-      default:
-        hPad = 11; vPad = 2; minHeight = 24; cornerRadius = 6; labelFont = .callout
+    @ViewBuilder var body: some View {
+      let metrics = LegacyButtonMetrics(controlSize)
+      let isHovered = hovered
+      let fill = Color { scheme in
+        if !enabled {
+          return scheme == .dark ? (1, 1, 1, 0.05) : (0, 0, 0, 0.04)
+        }
+        if isPressed {
+          return scheme == .dark ? (1, 1, 1, 0.23) : (0, 0, 0, 0.16)
+        }
+        if isHovered {
+          return scheme == .dark ? (1, 1, 1, 0.17) : (0, 0, 0, 0.11)
+        }
+        return scheme == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075)
       }
-      #endif
       let destructiveInk = Color { scheme in
         scheme == .dark ? (0.98, 0.45, 0.45, 1.0) : (0.80, 0.14, 0.14, 1.0)
       }
-      let desktop = EnvironmentValues.current.drawsDesktopControls
-      let metrics = desktop ? DesktopButtonMetrics(controlSize) : nil
-      let radius = metrics?.radius ?? cornerRadius
-      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      let ink = configuration.role == .destructive ? destructiveInk : EnvironmentValues.current.tint
-      let fill = EnvironmentValues.current.buttonToggleSelection == false || !enabled
-        ? Color.secondary.opacity(isPressed ? 0.24 : 0.14)
-        : ink.opacity(isPressed ? 0.28 : 0.16)
-      #else
-      let isHovered = hovered
-      let fill = desktop ? DesktopButtonMetrics.background(
-          enabled: enabled, pressed: isPressed
-        ) : Color { scheme in
-          if !enabled {
-            return scheme == .dark ? (1, 1, 1, 0.05) : (0, 0, 0, 0.04)
-          }
-          if isPressed {
-            return scheme == .dark ? (1, 1, 1, 0.23) : (0, 0, 0, 0.16)
-          }
-          if isHovered {
-            return scheme == .dark ? (1, 1, 1, 0.17) : (0, 0, 0, 0.11)
-          }
-          #if CROSS_SWIFTUI_HARMONY_DESKTOP
-          return scheme == .dark ? (1, 1, 1, 0.11) : (1, 1, 1, 0.96)
-          #else
-          return scheme == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075)
-          #endif
-        }
-      #endif
       let styled = configuration.label
-        .font(metrics?.font ?? labelFont)
+        .font(metrics.font)
         .opacity(enabled ? 1.0 : 0.42)
-        .padding(.horizontal, metrics?.horizontal ?? hPad)
-        .padding(.vertical, metrics?.vertical ?? vPad)
-        .frame(minHeight: metrics?.height ?? minHeight)
+        .padding(.horizontal, metrics.horizontal)
+        .padding(.vertical, metrics.vertical)
+        .frame(minHeight: metrics.height)
         .controlSurface(
           fill,
-          in: RoundedRectangle(cornerRadius: radius, style: .continuous),
+          in: RoundedRectangle(cornerRadius: metrics.radius, style: .continuous),
           interactive: enabled
         )
         .overlay {
-          RoundedRectangle(cornerRadius: radius, style: .continuous)
+          RoundedRectangle(cornerRadius: metrics.radius, style: .continuous)
             .strokeBorder(
               Color { scheme in
-                let alpha = desktop ? 0 : !enabled ? 0.04 : (scheme == .dark ? 0.09 : 0.06)
+                let alpha = !enabled ? 0.04 : (scheme == .dark ? 0.09 : 0.06)
                 return scheme == .dark ? (1, 1, 1, alpha) : (0, 0, 0, alpha)
               },
               lineWidth: 1
             )
         }
         .onHover { hovered = $0 }
-      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-      return AnyView(styled.foregroundStyle(enabled ? ink : Color.secondary))
-      #else
-      if configuration.role == .destructive && !desktop {
-        return AnyView(styled.foregroundStyle(destructiveInk))
+      if configuration.role == .destructive {
+        styled.foregroundStyle(destructiveInk)
+      } else {
+        styled
       }
-      return AnyView(styled)
-      #endif
+    }
+  }
+
+  private struct BodyView: View {
+    let configuration: Configuration
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.controlSize) private var controlSize
+
+    @ViewBuilder var body: some View {
+      let env = EnvironmentValues.current
+      let enabled = isEnabled
+      let isPressed = enabled && configuration.isPressed
+      if env.usesConfiguredIOS27Appearance {
+        let mobile = IOS27ButtonMetrics(controlSize)
+        let accent = MobileButtonPalette.accent(role: configuration.role, tint: env.tint)
+        let fill = enabled && env.buttonToggleSelection == true
+          ? accent.opacity(isPressed ? 0.28 : 0.16)
+          : MobileButtonPalette.borderedFill(
+            enabled: enabled,
+            pressed: isPressed,
+            role: configuration.role,
+            explicitTint: env.buttonToggleSelection == nil ? env.explicitTint : nil
+          )
+        let foreground = enabled ? accent : MobileButtonPalette.filledDisabledForeground
+        configuration.label
+          .font(env.font ?? mobile.font)
+          .foregroundStyle(foreground)
+          .padding(.horizontal, mobile.horizontal)
+          .padding(.vertical, mobile.vertical)
+          .frame(minHeight: mobile.height)
+          .controlSurface(
+            fill,
+            in: Capsule(style: .continuous),
+            tint: enabled ? accent : nil,
+            interactive: enabled
+          )
+      } else if env.drawsDesktopControls {
+        let metrics = DesktopButtonMetrics(controlSize)
+        let fill = DesktopButtonMetrics.background(enabled: enabled, pressed: isPressed)
+        configuration.label
+          .font(metrics.font)
+          .desktopDisabledInk(
+            enabled: enabled,
+            defaultForeground: DesktopButtonMetrics.disabledForeground(for: env.foregroundColor)
+          )
+          .padding(.horizontal, metrics.horizontal)
+          .padding(.vertical, metrics.vertical)
+          .frame(minHeight: metrics.height)
+          .controlSurface(
+            fill,
+            in: RoundedRectangle(cornerRadius: metrics.radius, style: .continuous),
+            interactive: enabled
+          )
+      } else {
+        LegacyBodyView(
+          configuration: configuration,
+          enabled: enabled,
+          isPressed: isPressed,
+          controlSize: controlSize
+        )
+      }
     }
   }
   public func makeBody(configuration: Configuration) -> some View {
@@ -367,89 +509,159 @@ public struct BorderedButtonStyle: ButtonStyle {
 
 public struct BorderedProminentButtonStyle: ButtonStyle {
   public init() {}
-  public func makeBody(configuration: Configuration) -> some View {
-    let isEnabled = EnvironmentValues.current.isEnabled
-    let isPressed = isEnabled && configuration.isPressed
-    let controlSize = EnvironmentValues.current.controlSize
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    let mobile = MobileButtonMetrics(controlSize)
-    let hPad = mobile.horizontal
-    let vPad = mobile.vertical
-    let minHeight = mobile.height
-    let cornerRadius = mobile.radius
-    let labelFont = mobile.font.weight(.semibold)
-    #else
-    let hPad: CGFloat
-    let vPad: CGFloat
-    let minHeight: CGFloat
-    let cornerRadius: CGFloat
-    let labelFont: Font
-    switch controlSize {
-    case .mini:
-      hPad = 6; vPad = 1; minHeight = 16; cornerRadius = 4; labelFont = .system(size: 10, weight: .medium)
-    case .small:
-      hPad = 8; vPad = 2; minHeight = 20; cornerRadius = 5; labelFont = .system(size: 11, weight: .medium)
-    case .large, .extraLarge:
-      hPad = 14; vPad = 4; minHeight = 28; cornerRadius = 14; labelFont = .body.weight(.semibold)
-    default:
-      hPad = 11; vPad = 2; minHeight = 24; cornerRadius = 6; labelFont = .callout.weight(.medium)
+
+  private static func prominentMetrics(
+    desktop: Bool,
+    controlSize: ControlSize
+  ) -> (horizontal: CGFloat, vertical: CGFloat, height: CGFloat, radius: CGFloat, font: Font) {
+    if desktop {
+      let metrics = DesktopButtonMetrics(controlSize)
+      return (metrics.horizontal, metrics.vertical, metrics.height, metrics.radius, metrics.font)
     }
-    #endif
+    let metrics = LegacyButtonMetrics(controlSize)
+    return (metrics.horizontal, metrics.vertical, metrics.height, metrics.radius, metrics.prominentFont)
+  }
+
+  @ViewBuilder
+  public func makeBody(configuration: Configuration) -> some View {
     let env = EnvironmentValues.current
-    let metrics = env.drawsDesktopControls ? DesktopButtonMetrics(controlSize) : nil
-    let tint: Color = env.drawsDesktopControls && env.tint == .blue
-      ? Color(hex: 0x007AFF) : env.tint
-    let activeBg: Color = configuration.role == .destructive
-      ? Color(red: 0.86, green: 0.22, blue: 0.20)
-      : tint
-    let fillOpacity = env.buttonToggleSelection == false
-      ? (isPressed ? 0.28 : 0.16)
-      : (isPressed ? 0.80 : 1.0)
-    return configuration.label
-      .font(metrics?.font ?? labelFont)
-      .foregroundStyle(
-        isEnabled
-          ? (env.inactiveDesktopControls ? Color.primary : (env.buttonToggleSelection == false ? tint : Color.white))
-          : Color { scheme in scheme == .dark ? (1, 1, 1, 0.42) : (0, 0, 0, 0.38) }
-      )
-      .padding(.horizontal, metrics?.horizontal ?? hPad)
-      .padding(.vertical, metrics?.vertical ?? vPad)
-      .frame(minHeight: metrics?.height ?? minHeight)
-      .controlSurface(
-        env.inactiveDesktopControls || (metrics != nil && !isEnabled)
-          ? DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
-          : isEnabled ? activeBg.opacity(fillOpacity)
-          : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
-        in: RoundedRectangle(cornerRadius: metrics?.radius ?? cornerRadius, style: .continuous),
-        tint: activeBg, prominent: isEnabled && env.buttonToggleSelection != false, interactive: isEnabled
-      )
+    let isEnabled = env.isEnabled
+    let isPressed = isEnabled && configuration.isPressed
+    let controlSize = env.controlSize
+    if env.usesConfiguredIOS27Appearance {
+      let mobile = IOS27ButtonMetrics(controlSize)
+      let activeBg = MobileButtonPalette.accent(role: configuration.role, tint: env.tint)
+      let isUnselectedToggle = env.buttonToggleSelection == false
+      let fill: Color = !isEnabled
+        ? MobileButtonPalette.borderedFill(enabled: false, pressed: false)
+        : isUnselectedToggle
+          ? activeBg.opacity(isPressed ? 0.28 : 0.16)
+          : activeBg.opacity(isPressed ? 0.80 : 1.0)
+      let foreground: Color = !isEnabled
+        ? MobileButtonPalette.filledDisabledForeground
+        : (isUnselectedToggle ? activeBg : Color.white)
+      configuration.label
+        .font(env.font ?? mobile.font.weight(.medium))
+        .foregroundStyle(foreground)
+        .padding(.horizontal, mobile.horizontal)
+        .padding(.vertical, mobile.vertical)
+        .frame(minHeight: mobile.height)
+        .controlSurface(
+          fill,
+          in: Capsule(style: .continuous),
+          tint: isEnabled ? activeBg : nil,
+          prominent: isEnabled && !isUnselectedToggle,
+          interactive: isEnabled
+        )
+    } else {
+      let desktop = env.drawsDesktopControls
+      let metrics = Self.prominentMetrics(desktop: desktop, controlSize: controlSize)
+      let tint: Color = desktop && env.tint == .blue ? Color(hex: 0x007AFF) : env.tint
+      let activeBg: Color = configuration.role == .destructive
+        ? Color(red: 0.86, green: 0.22, blue: 0.20)
+        : tint
+      let fillOpacity = env.buttonToggleSelection == false
+        ? (isPressed ? 0.28 : 0.16)
+        : (isPressed ? 0.80 : 1.0)
+      let label = configuration.label
+        .font(metrics.font)
+      let styledLabel = Group {
+        if desktop && !isEnabled {
+          label.desktopDisabledInk(
+            enabled: false,
+            defaultForeground: DesktopButtonMetrics.disabledForeground
+          )
+        } else {
+          label.foregroundStyle(
+            isEnabled
+              ? (env.inactiveDesktopControls ? Color.primary : (env.buttonToggleSelection == false ? tint : Color.white))
+              : Color { scheme in scheme == .dark ? (1, 1, 1, 0.42) : (0, 0, 0, 0.38) }
+          )
+        }
+      }
+      styledLabel
+        .padding(.horizontal, metrics.horizontal)
+        .padding(.vertical, metrics.vertical)
+        .frame(minHeight: metrics.height)
+        .controlSurface(
+          env.inactiveDesktopControls || (desktop && !isEnabled)
+            ? DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
+            : isEnabled ? activeBg.opacity(fillOpacity)
+            : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
+          in: RoundedRectangle(cornerRadius: metrics.radius, style: .continuous),
+          tint: activeBg, prominent: isEnabled && env.buttonToggleSelection != false, interactive: isEnabled
+        )
+    }
   }
 }
 
 public struct BorderlessButtonStyle: ButtonStyle {
   public init() {}
+  @ViewBuilder
   public func makeBody(configuration: Configuration) -> some View {
-    let isEnabled = EnvironmentValues.current.isEnabled
-    let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.65 : 1.0)
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    return configuration.label
-      .foregroundStyle(!isEnabled ? Color.primary : (configuration.role == .destructive ? Color.red : EnvironmentValues.current.tint))
-      .opacity(isEnabled ? alpha : 0.8)
-    #else
-    return configuration.label
-      .opacity(alpha)
-    #endif
+    let env = EnvironmentValues.current
+    let isEnabled = env.isEnabled
+    if env.usesConfiguredIOS27Appearance {
+      let mobile = IOS27ButtonMetrics(env.controlSize)
+      let foreground = isEnabled
+        ? MobileButtonPalette.accent(role: configuration.role, tint: env.tint)
+        : MobileButtonPalette.borderlessDisabledForeground
+      configuration.label
+        .font(env.font ?? mobile.font)
+        .foregroundStyle(foreground)
+        .opacity(isEnabled && configuration.isPressed ? 0.45 : 1.0)
+    } else if env.drawsDesktopControls {
+      if isEnabled {
+        configuration.label
+          .opacity(configuration.isPressed ? 0.65 : 1.0)
+      } else {
+        configuration.label
+          .desktopDisabledInk(
+            enabled: false,
+            defaultForeground: DesktopButtonMetrics.disabledForeground(for: env.foregroundColor)
+          )
+      }
+    } else {
+      let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.65 : 1.0)
+      configuration.label
+        .opacity(alpha)
+    }
   }
 }
 
 public struct LinkButtonStyle: ButtonStyle {
   public init() {}
+  @ViewBuilder
   public func makeBody(configuration: Configuration) -> some View {
-    let isEnabled = EnvironmentValues.current.isEnabled
-    let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.70 : 1.0)
-    return configuration.label
-      .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
-      .opacity(alpha)
+    let env = EnvironmentValues.current
+    let isEnabled = env.isEnabled
+    if env.usesConfiguredIOS27Appearance {
+      let mobile = IOS27ButtonMetrics(env.controlSize)
+      let foreground = isEnabled
+        ? MobileButtonPalette.tint(.accentColor)
+        : MobileButtonPalette.borderlessDisabledForeground
+      configuration.label
+        .font(env.font ?? mobile.font)
+        .foregroundStyle(foreground)
+        .opacity(isEnabled && configuration.isPressed ? 0.45 : 1.0)
+    } else if env.drawsDesktopControls {
+      if isEnabled {
+        configuration.label
+          .foregroundStyle(Color.accentColor)
+          .opacity(configuration.isPressed ? 0.70 : 1.0)
+      } else {
+        configuration.label
+          .desktopDisabledInk(
+            enabled: false,
+            defaultForeground: DesktopButtonMetrics.disabledForeground
+          )
+      }
+    } else {
+      let alpha = !isEnabled ? 0.40 : (configuration.isPressed ? 0.70 : 1.0)
+      configuration.label
+        .foregroundStyle(isEnabled ? Color.accentColor : Color.secondary)
+        .opacity(alpha)
+    }
   }
 }
 

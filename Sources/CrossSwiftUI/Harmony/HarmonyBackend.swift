@@ -200,7 +200,9 @@ public enum HarmonyHost {
 public final class HarmonyBackend: RenderBackend {
   public var tapHandler: ((NodeID) -> Void)?
   public var animationTickHandler: (() -> Bool)?
-  public var environment = EnvironmentValues()
+  public var environment: EnvironmentValues {
+    didSet { leafMeasurer.environment = environment }
+  }
 
   public let surfaceId: Int
   /// When `true`, the HarmonyOS ArkTS host drives animation frames via display VSync
@@ -246,6 +248,25 @@ public final class HarmonyBackend: RenderBackend {
   private var lastHasActiveAnimations = false
   private var lastWindowMeta: WindowMeta?
 
+  private static func defaultEnvironment(
+    processEnvironment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> EnvironmentValues {
+    var env = EnvironmentValues()
+    #if CROSS_SWIFTUI_HARMONY_DESKTOP
+      env.configureHostAppearance(
+        default: .macOS27,
+        processEnvironment: processEnvironment
+      )
+    #else
+      env.configureHostAppearance(
+        default: .iOS27,
+        processEnvironment: processEnvironment,
+        disablesNativeControlOverrides: false
+      )
+    #endif
+    return env
+  }
+
   public init(
     context: UnsafeMutableRawPointer,
     update: @escaping HarmonyUpdate,
@@ -256,7 +277,16 @@ public final class HarmonyBackend: RenderBackend {
     self.context = context
     self.update = update
     self.pixelsPerPoint = pixelsPerPoint
-    self.leafMeasurer = HarmonyLeafMeasurer(pixelsPerPoint: pixelsPerPoint)
+    let initialEnvironment = Self.defaultEnvironment()
+    self.environment = initialEnvironment
+    let measurer = HarmonyLeafMeasurer(pixelsPerPoint: pixelsPerPoint)
+    measurer.environment = initialEnvironment
+    #if CROSS_SWIFTUI_HARMONY_DESKTOP
+      measurer.mobileTrackingCalibrationEnabled = false
+    #else
+      measurer.mobileTrackingCalibrationEnabled = true
+    #endif
+    self.leafMeasurer = measurer
   }
 
   /// Creates a `LayoutEngine` pre-wired with ``leafMeasurer``.
@@ -705,6 +735,26 @@ public final class HarmonyBackend: RenderBackend {
   ]
   #endif
 
+  private static func hasVisibleChildren(_ orderedChildren: [Element]) -> Bool {
+    orderedChildren.contains { child in
+      child.props.visible && !(child.props.clipped && child.frame.size.isEmpty)
+    }
+  }
+
+  /// Preserves SwiftUI-styled button subtrees (configured iOS 27 / macOS 27
+  /// styles and custom button styles) instead of discarding their children into
+  /// a native `semanticButton` capsule, while keeping the fallback for bare
+  /// semantic buttons that carry no SwiftUI-composed content.
+  private static func prefersComposedButtonContent(
+    _ element: Element,
+    semantic: SemanticControl,
+    orderedChildren: [Element]
+  ) -> Bool {
+    semantic.kind == "button"
+      && element.kind == .styledButton
+      && hasVisibleChildren(orderedChildren)
+  }
+
   private func collectSnapshot(
     _ element: Element,
     into out: inout [SnapshotTreeItem<Int, Node>]
@@ -750,7 +800,9 @@ public final class HarmonyBackend: RenderBackend {
       }
       for c in orderedChildren { findSlots(c) }
       if !slots.isEmpty { navBarSlotElements = slots }
-    } else if let sem, Self.nativeSemanticKinds.contains(sem.kind) {
+    } else if let sem, Self.nativeSemanticKinds.contains(sem.kind),
+      !Self.prefersComposedButtonContent(element, semantic: sem, orderedChildren: orderedChildren)
+    {
       kind = sem.kind == "button" ? "semanticButton" : sem.kind
       includeChildren = false
     } else {
@@ -881,11 +933,25 @@ public final class HarmonyBackend: RenderBackend {
         childIDs.append(collectSnapshot(child, into: &out))
       }
     }
+    let renderedText = props.renderedText ?? props.text
+    let resolvedTracking: Double
+    if kind == "text" {
+      resolvedTracking = leafMeasurer.calibratedTextTracking(
+        text: renderedText,
+        font: props.font,
+        tracking: props.tracking,
+        hasRuns: !props.textRuns.isEmpty,
+        layoutSize: frame.size,
+        lineLimit: props.lineLimit
+      )
+    } else {
+      resolvedTracking = props.tracking
+    }
     let node = Node(
       id: nodeID, kind: kind,
       x: number(frame.minX), y: number(frame.minY), width: number(frame.width), height: number(frame.height),
-      text: props.renderedText ?? props.text,
-      label: kind == "button" ? buttonLabel(element) : props.accessibilityLabel,
+      text: renderedText,
+      label: (kind == "button" || kind == "semanticButton") ? buttonLabel(element) : props.accessibilityLabel,
       placeholder: props.placeholder,
       secure: props.secure,
       multiline: props.multiline,
@@ -900,7 +966,7 @@ public final class HarmonyBackend: RenderBackend {
       imageTemplate: props.imageTemplate ? true : nil,
       fontSize: number(font.size), fontWeight: fontWeight(font), fontFamily: fontFamily(font),
       textAlignment: props.textAlignment == .center ? "center" : props.textAlignment == .trailing ? "end" : "start",
-      lineSpacing: number(props.lineSpacing), tracking: number(props.tracking), underline: props.underline,
+      lineSpacing: number(props.lineSpacing), tracking: number(resolvedTracking), underline: props.underline,
       lineLimit: props.lineLimit ?? 0, path: path,
       clipPath: element.clipPathBuilder.map { commands($0(localFrame)) },
       rotation: number(props.rotation), scaleX: number(props.scaleX), scaleY: number(props.scaleY),

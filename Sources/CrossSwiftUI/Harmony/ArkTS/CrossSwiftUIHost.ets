@@ -1072,10 +1072,15 @@ struct GalleryElement {
   private pinchCenterY: number = 0;
   private editorFocused: boolean = false;
   private lastFocusRequest?: boolean;
+  private buttonPressed: boolean = false;
 
   private syncControlState(): void {
     const snap = this.model.snapshot;
     if (!snap.enabled && this.pressedPart !== -1) this.pressedPart = -1;
+    if ((!snap.enabled || !snap.hitTesting) && this.buttonPressed) {
+      this.buttonPressed = false;
+      this.emitEvent(snap.id, 5, '');
+    }
     if (snap.kind !== 'editor' || snap.boundFocus === this.lastFocusRequest) return;
     this.lastFocusRequest = snap.boundFocus;
     if (snap.boundFocus === undefined || snap.boundFocus === this.editorFocused) return;
@@ -1516,10 +1521,53 @@ struct GalleryElement {
     return this.model.snapshot.dark ?? this.isDark;
   }
 
-  private resolveButtonHorizontalPadding(): number {
+  private isBorderlessSemanticButton(): boolean {
     const style = this.model.snapshot.styleName ?? 'bordered';
-    if (style === 'borderless' || style === 'link' || style === 'plain') return 0;
+    if (!this.isDesktop && style === 'automatic') return true;
+    return style === 'borderless' || style === 'link' || style === 'plain';
+  }
+
+  private semanticButtonLabel(): string {
+    const snap = this.model.snapshot;
+    if (snap.label.length > 0) return snap.label;
+    if (snap.title !== undefined && snap.title.length > 0) return snap.title;
+    return snap.text;
+  }
+
+  private resolveButtonHorizontalPadding(): number {
+    if (this.isBorderlessSemanticButton()) return 0;
     return 6;
+  }
+
+  private handleButtonTouch(event: TouchEvent): void {
+    if (!this.model.snapshot.enabled || !this.model.snapshot.hitTesting) {
+      if (this.buttonPressed) {
+        this.buttonPressed = false;
+        this.emitEvent(this.model.snapshot.id, 5, '');
+      }
+      return;
+    }
+    if (event.type === TouchType.Down) {
+      if (!this.buttonPressed) {
+        this.buttonPressed = true;
+        this.action(4);
+      }
+    } else if (event.type === TouchType.Move) {
+      if (this.buttonPressed && event.touches.length > 0) {
+        const point = event.touches[0];
+        if (point.x < 0 || point.y < 0 ||
+          point.x > Number(event.target.area.width) ||
+          point.y > Number(event.target.area.height)) {
+          this.buttonPressed = false;
+          this.action(5);
+        }
+      }
+    } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+      if (this.buttonPressed) {
+        this.buttonPressed = false;
+        this.action(5);
+      }
+    }
   }
 
   private trackPress(event: TouchEvent, part: number): void {
@@ -1668,7 +1716,7 @@ struct GalleryElement {
 
   @Builder
   private renderSemanticButton() {
-    Button({ type: ButtonType.Capsule }) {
+    Button({ type: this.isBorderlessSemanticButton() ? ButtonType.Normal : ButtonType.Capsule }) {
       Text(this.model.snapshot.title ?? this.model.snapshot.text)
         .fontSize(14)
         .fontWeight(FontWeight.Medium)
@@ -1686,6 +1734,11 @@ struct GalleryElement {
       .backgroundColor(this.resolveButtonBg())
       .enabled(this.model.snapshot.enabled)
       .stateEffect(this.isDesktop)
+      .accessibilityText(this.semanticButtonLabel())
+      .accessibilitySelected(this.model.snapshot.selected)
+      .id(this.semanticButtonLabel().length > 0
+        ? 'swift-action-' + this.semanticButtonLabel()
+        : 'swift-node-' + String(this.model.snapshot.id))
       .opacity(this.model.snapshot.enabled ? (this.pressedPart === 0 ? 0.8 : 1) : 0.45)
       .scale({ x: this.pressedPart === 0 ? 0.96 : 1, y: this.pressedPart === 0 ? 0.96 : 1 })
       .onTouch((event: TouchEvent) => this.trackPress(event, 0))
@@ -1700,14 +1753,10 @@ struct GalleryElement {
     const accent = isDestructive
       ? '#ffff3b30'
       : this.color(accentNum, '#ff007aff');
-    if (style === 'borderedProminent' || style === 'filled') return accent;
-    if (style === 'borderless' || style === 'link' || style === 'plain') return '#00000000';
-    if (isDestructive) {
-      return this.isAppDark() ? '#2eff3b30' : '#18ff3b30';
+    if (style === 'borderedProminent' || style === 'filled') {
+      return snap.enabled ? accent : (this.isAppDark() ? '#3d767680' : '#1f767680');
     }
-    if (accentNum !== undefined) {
-      return argbWithAlpha(accentNum, this.isAppDark() ? 0x2e : 0x1c);
-    }
+    if (this.isBorderlessSemanticButton()) return '#00000000';
     return this.isAppDark() ? '#3d767680' : '#1f767680';
   }
 
@@ -1717,9 +1766,11 @@ struct GalleryElement {
     const style = snap.styleName ?? 'bordered';
     const accentNum = this.activeAccentNum();
     if (style === 'borderedProminent' || style === 'filled') {
+      if (!snap.enabled) return this.isAppDark() ? '#99ebebf5' : '#993c3c43';
       if (isDestructive) return '#ffffffff';
       return onAccentInk(accentNum);
     }
+    if (!snap.enabled) return this.isAppDark() ? '#99ebebf5' : '#993c3c43';
     if (isDestructive) return '#ffff3b30';
     return this.color(accentNum, '#ff007aff');
   }
@@ -2476,15 +2527,13 @@ struct GalleryElement {
       .borderRadius(0)
       .backgroundColor(Color.Transparent)
       .hoverEffect(HoverEffect.None)
+      .focusable(this.model.snapshot.enabled)
       .accessibilityText(this.model.snapshot.label)
       .accessibilitySelected(this.model.snapshot.selected)
       .id(this.model.snapshot.label.length > 0 ? 'swift-action-' + this.model.snapshot.label : 'swift-node-' + String(this.model.snapshot.id))
       .onClick(() => this.action(1))
       .onHover((hovered: boolean) => this.action(hovered ? 2 : 3))
-      .onTouch((event: TouchEvent) => {
-        if (event.type === TouchType.Down) this.action(4);
-        if (event.type === TouchType.Up || event.type === TouchType.Cancel) this.action(5);
-      })
+      .onTouch((event: TouchEvent) => this.handleButtonTouch(event))
       .onFocus(() => this.action(8))
       .onBlur(() => this.action(9))
     } else if (this.model.snapshot.kind === 'dragArea') {

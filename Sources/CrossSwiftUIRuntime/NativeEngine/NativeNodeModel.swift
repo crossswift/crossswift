@@ -185,6 +185,7 @@ public struct NativeNodeProps: Equatable {
   public var aspectFit: Bool = false
   public var gradient: LinearGradient.Data? = nil
   public var pathCommands: [Double] = []
+  package var shapeDrawing = ShapeDrawing()
   /// 0 = EvenOdd (default for compound SF symbols), 1 = NonZero (unions/silhouettes).
   public var pathFillRule: Int = 0
 
@@ -324,7 +325,8 @@ public struct NativeNodeProps: Equatable {
     if gradient != other.gradient {
       mask.insert(.gradient)
     }
-    if pathCommands != other.pathCommands || pathFillRule != other.pathFillRule {
+    if pathCommands != other.pathCommands || pathFillRule != other.pathFillRule
+      || shapeDrawing != other.shapeDrawing {
       mask.insert(.path)
     }
     if alphaMaskGradient != other.alphaMaskGradient {

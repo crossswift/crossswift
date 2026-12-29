@@ -3288,4 +3288,169 @@ final class NativeEngineTests: XCTestCase {
       }
     }
   }
+
+  func testDisabledZStackBackdropFlattensLayoutWrappersAndPreservesDisabledSemantics() {
+    MainActor.assumeIsolated {
+      var buttonTaps = 0
+      var cardTaps = 0
+
+      struct BackdropButtonFixture: View {
+        @State var isEnabled = false
+        let onButtonTap: () -> Void
+        let onCardTap: () -> Void
+
+        var body: some View {
+          VStack(spacing: 12) {
+            Button("Toggle") {
+              isEnabled.toggle()
+            }
+            ZStack {
+              Rectangle()
+                .fill(Color(red: 0.25, green: 0.5, blue: 0.75))
+                .frame(width: 144, height: 76)
+              Button("Sample") {
+                onButtonTap()
+              }
+              .buttonStyle(.bordered)
+            }
+            .frame(width: 144, height: 76)
+            .disabled(!isEnabled)
+
+            VStack {
+              Text("DisabledCard")
+            }
+            .frame(width: 120, height: 32)
+            .onTapGesture {
+              onCardTap()
+            }
+            .disabled(true)
+          }
+          .crossSwiftUIAppearance(.macOS27)
+        }
+      }
+
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(
+        backend: backend,
+        root: AnyView(
+          BackdropButtonFixture(
+            onButtonTap: { buttonTaps += 1 },
+            onCardTap: { cardTaps += 1 }
+          )
+        )
+      )
+      renderer.resize(to: Size(width: 300, height: 260))
+      renderer.mount()
+
+      @MainActor
+      func parentAndIndex(of target: NativeNodeID) -> (parent: NativeNodeID, index: Int)? {
+        for (parent, kids) in backend.childrenByParent {
+          if let idx = kids.firstIndex(of: target) {
+            return (parent, idx)
+          }
+        }
+        return nil
+      }
+
+      guard let toggleBtnID = backend.liveNodes.first(where: {
+        $0.value.kind == .button && $0.value.props.text == "Toggle"
+      })?.key,
+        let sampleBtnID = backend.liveNodes.first(where: {
+          $0.value.kind == .button && $0.value.props.text == "Sample"
+        })?.key,
+        let sampleTextID = backend.liveNodes.first(where: {
+          $0.value.kind == .text && $0.value.props.text == "Sample"
+        })?.key,
+        let backdropID = backend.liveNodes.first(where: { id, entry in
+          guard entry.kind == .shape, let f = backend.nodeFrames[id] else { return false }
+          return abs(f.width - 144) < 0.5 && abs(f.height - 76) < 0.5
+        })?.key
+      else {
+        return XCTFail("Expected Toggle button, Sample button, Sample label, and 144x76 backdrop shape")
+      }
+
+      // Disabled ZStack must NOT isolate the framed Rectangle backdrop inside an extra
+      // single-child `.container`; Rectangle and Button stay direct siblings in paint order.
+      guard let backdropSlot = parentAndIndex(of: backdropID),
+        let buttonSlot = parentAndIndex(of: sampleBtnID)
+      else {
+        return XCTFail("Expected backdrop shape and Sample button to be mounted in a parent")
+      }
+      XCTAssertEqual(
+        backdropSlot.parent, buttonSlot.parent,
+        "Disabled framed backdrop shape and sibling button must share the same direct parent"
+      )
+      XCTAssertLessThan(
+        backdropSlot.index, buttonSlot.index,
+        "Backdrop shape must remain behind sibling button in parent child order"
+      )
+
+      // Inside the disabled styled button, layout wrappers flatten so the background shape
+      // and label remain direct siblings under the button node.
+      let buttonChildren = backend.childrenByParent[sampleBtnID] ?? []
+      guard let btnBgIdx = buttonChildren.firstIndex(where: { backend.liveNodes[$0]?.kind == .shape }),
+        let btnTextIdx = buttonChildren.firstIndex(of: sampleTextID)
+      else {
+        return XCTFail("Expected disabled button background shape and Sample text as direct children of button")
+      }
+      XCTAssertLessThan(btnBgIdx, btnTextIdx, "Button background shape must stay behind button label")
+
+      // Disabled props and pointer/tap blocking remain intact on every descendant.
+      XCTAssertEqual(backend.liveNodes[backdropID]?.props.enabled, false)
+      XCTAssertEqual(backend.liveNodes[sampleBtnID]?.props.enabled, false)
+      XCTAssertEqual(backend.liveNodes[sampleTextID]?.props.enabled, false)
+      if let btnFrame = absFrame(sampleBtnID, in: backend) {
+        let center = Point(x: btnFrame.minX + btnFrame.width * 0.5, y: btnFrame.minY + btnFrame.height * 0.5)
+        renderer.dispatchPointer(PointerEvent(kind: .down, location: center, timestamp: 1.0))
+        renderer.dispatchPointer(PointerEvent(kind: .up, location: center, timestamp: 1.05))
+      }
+      renderer.dispatchTap(sampleBtnID)
+      XCTAssertEqual(buttonTaps, 0, "Disabled button must not activate on pointer or tap dispatch")
+
+      // A disabled container carrying its own tap gesture still materializes as disabled and blocks taps.
+      guard let disabledCardID = backend.liveNodes.first(where: {
+        $0.value.kind == .container && $0.value.props.hasTapAction
+      })?.key else {
+        return XCTFail("Expected disabled container with tap gesture to remain materialized")
+      }
+      XCTAssertEqual(backend.liveNodes[disabledCardID]?.props.enabled, false)
+      if let cardFrame = absFrame(disabledCardID, in: backend) {
+        let center = Point(x: cardFrame.minX + cardFrame.width * 0.5, y: cardFrame.minY + cardFrame.height * 0.5)
+        renderer.dispatchPointer(PointerEvent(kind: .down, location: center, timestamp: 1.1))
+        renderer.dispatchPointer(PointerEvent(kind: .up, location: center, timestamp: 1.15))
+      }
+      XCTAssertEqual(cardTaps, 0, "Disabled container tap gesture must stay blocked")
+
+      // Enabling keeps the exact same backdrop and button nodes as direct siblings and restores taps.
+      backend.simulateTap(toggleBtnID)
+      XCTAssertEqual(backend.liveNodes[backdropID]?.props.enabled, true)
+      XCTAssertEqual(backend.liveNodes[sampleBtnID]?.props.enabled, true)
+      XCTAssertEqual(backend.liveNodes[sampleTextID]?.props.enabled, true)
+      XCTAssertEqual(parentAndIndex(of: backdropID)?.parent, parentAndIndex(of: sampleBtnID)?.parent)
+      if let btnFrame = absFrame(sampleBtnID, in: backend) {
+        let center = Point(x: btnFrame.minX + btnFrame.width * 0.5, y: btnFrame.minY + btnFrame.height * 0.5)
+        renderer.dispatchPointer(PointerEvent(kind: .down, location: center, timestamp: 2.0))
+        renderer.dispatchPointer(PointerEvent(kind: .up, location: center, timestamp: 2.05))
+      }
+      XCTAssertEqual(buttonTaps, 1, "Re-enabled button must activate normally")
+
+      // Disabling again keeps direct sibling topology and blocks clicks again.
+      backend.simulateTap(toggleBtnID)
+      XCTAssertEqual(backend.liveNodes[sampleBtnID]?.props.enabled, false)
+      if let afterBackdrop = parentAndIndex(of: backdropID),
+        let afterButton = parentAndIndex(of: sampleBtnID)
+      {
+        XCTAssertEqual(afterBackdrop.parent, afterButton.parent)
+        XCTAssertLessThan(afterBackdrop.index, afterButton.index)
+      } else {
+        XCTFail("Expected backdrop and button to stay mounted after disabling again")
+      }
+      if let btnFrame = absFrame(sampleBtnID, in: backend) {
+        let center = Point(x: btnFrame.minX + btnFrame.width * 0.5, y: btnFrame.minY + btnFrame.height * 0.5)
+        renderer.dispatchPointer(PointerEvent(kind: .down, location: center, timestamp: 3.0))
+        renderer.dispatchPointer(PointerEvent(kind: .up, location: center, timestamp: 3.05))
+      }
+      XCTAssertEqual(buttonTaps, 1, "Re-disabled button must block taps again")
+    }
+  }
 }

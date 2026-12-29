@@ -370,8 +370,14 @@ struct StateAndStorageGalleryView: View {
               .frame(maxWidth: 320)
 
             Button("Save") {
-              UserDefaults.standard.set(savedNote, forKey: "DesktopUIGallery.savedNote")
-              saveStatus = "Saved \"\(savedNote)\""
+              let key = "DesktopUIGallery.savedNote"
+              let defaults = UserDefaults.standard
+              defaults.set(savedNote, forKey: key)
+              let synced = defaults.synchronize()
+              let verified = defaults.string(forKey: key) == savedNote
+              saveStatus = (synced && verified)
+                ? "Saved \"\(savedNote)\""
+                : "Failed to save \"\(savedNote)\""
             }
             .buttonStyle(.borderedProminent)
 

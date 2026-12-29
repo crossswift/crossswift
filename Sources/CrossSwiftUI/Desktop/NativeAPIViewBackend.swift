@@ -95,15 +95,36 @@
       env.usesNativeVirtualization = true
       env.supportsNativeVirtualGrid = false
       env.usesNativeScroll = true
-      env.configureDesktopControls()
+      env.configureHostAppearance(
+        default: .macOS27,
+        processEnvironment: ProcessInfo.processInfo.environment
+      )
       env.desktopWindowActive = window.isFocused
       return env
     }()
     public var environment: EnvironmentValues {
       var env = baseHostingEnvironment
       environmentTransform?(&env)
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        let appearanceChanged =
+          leafEnvironment.map {
+            $0.crossSwiftUIAppearance != env.crossSwiftUIAppearance
+              || $0.drawsDesktopControls != env.drawsDesktopControls
+          } ?? true
+        if appearanceChanged {
+          leafEnvironment = env
+          if hasNativeLeafMeasurer {
+            nativeLeafMeasurer.environment = env
+          }
+        }
+      #endif
       return env
     }
+
+    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      private var leafEnvironment: EnvironmentValues?
+      private var hasNativeLeafMeasurer = false
+    #endif
 
     private lazy var nativeLeafMeasurer: NativeAPILeafMeasurer = {
       let measurer = NativeAPILeafMeasurer(controlMeasurer: { [weak self] request in
@@ -111,6 +132,10 @@
       })
       #if os(Windows)
         measurer.usesWinUILabels = usesWinUI
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        let env = leafEnvironment ?? environment
+        measurer.environment = env
+        hasNativeLeafMeasurer = true
       #endif
       return measurer
     }()
@@ -126,7 +151,10 @@
       private lazy var rasterScale = windowRasterScale()
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       private let centersNativeLabels = true
+      private lazy var rasterScale = NativeAPI.DisplayManager.shared.getPrimary()?.scaleFactor ?? 1
       private var gtkRemainders: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
+    #else
+      private var rasterScale = 1.0
     #endif
     private var hostListener: NativeAPI.ListenerId?
     private var windowListener: NativeAPI.ListenerId?
@@ -192,6 +220,9 @@
       private var sizingPicker: NativeAPI.Picker?
     #endif
     private var commitDepth = 0
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      private var commitUsesConfiguredIOS27Appearance = false
+    #endif
 
     internal var orderedModalOverlayIDs: [NativeNodeID] { modalOverlayOrder }
     internal func hasScrollHandlerAttached(for id: NativeNodeID) -> Bool {
@@ -214,6 +245,10 @@
     private struct CanvasDrawState: Equatable {
       var width: Double
       var height: Double
+      var drawing: ShapeDrawing
+      var snapScale: Double?
+      var outset: Double
+      var outlineWidth: Double
       var pathCommands: [Double]
       var pathFillRule: Int
       var cornerRadius: Double
@@ -848,11 +883,19 @@
         }
       }
 
-      private func defaultLinuxPrimaryColor() -> NativeAPI.Color {
-        if colorSchemeOverride == .dark {
+      private func defaultLinuxPrimaryColor(for scheme: ColorScheme? = nil) -> NativeAPI.Color {
+        if (scheme ?? colorSchemeOverride) == .dark {
           return NativeAPI.Color(r: 245, g: 245, b: 247, a: 255)
         }
         return NativeAPI.Color(r: 29, g: 29, b: 31, a: 255)
+      }
+
+      private func defaultLinuxTextFieldColor(props: NativeNodeProps) -> NativeAPI.Color {
+        let base = defaultLinuxPrimaryColor(for: props.colorSchemeOverride)
+        if !props.enabled {
+          return NativeAPI.Color(r: base.r, g: base.g, b: base.b, a: 92)
+        }
+        return base
       }
     #endif
 
@@ -904,7 +947,7 @@
               applyLabelProps(id: id, label, changed: .foreground, props: props)
             }
           } else if kind == .textField, let tf = views[id] as? NativeAPI.TextField {
-            tf.setTextColor(primary)
+            tf.setTextColor(defaultLinuxTextFieldColor(props: props))
           }
         }
       #endif
@@ -1000,6 +1043,17 @@
     public func beginCommit() {
       commitDepth += 1
       if commitDepth == 1 {
+        #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+          let usesIOS27 = environment.usesConfiguredIOS27Appearance
+          if usesIOS27 != commitUsesConfiguredIOS27Appearance {
+            commitUsesConfiguredIOS27Appearance = usesIOS27
+            for (id, kind) in kinds where kind == .shape {
+              if let fill = propsCache[id]?.background ?? propsCache[id]?.foreground, fill.opacity > 0, fill.opacity < 1 {
+                pendingInitialCanvasDraws.insert(id)
+              }
+            }
+          }
+        #endif
         NativeAPI.View.beginUpdates()
       }
     }
@@ -1084,6 +1138,17 @@
       }
     }
 
+    private func canvasOutset(_ props: NativeNodeProps) -> Double {
+      guard !props.clipped, props.gradient == nil else { return 0 }
+      // GTK allocates children on the logical grid, Win32 on device pixels.
+      #if os(Windows)
+        let grid = rasterScale
+      #else
+        let grid = 1.0
+      #endif
+      return props.shapeDrawing.paintOutset(lineWidth: props.borderWidth, allocationScale: grid)
+    }
+
     private func nativeFrame(
       _ id: NativeNodeID, _ rect: CrossSwiftUIRuntime.Rect, offset: CrossSwiftUIRuntime.Point = .zero
     ) -> NativeAPI.Rectangle {
@@ -1101,11 +1166,12 @@
           nativeY -= nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
         }
       #endif
+      let outset = kinds[id] == .shape ? propsCache[id].map(canvasOutset) ?? 0 : 0
       return NativeAPI.Rectangle(
-        x: effectiveRect.origin.x + offset.x,
-        y: nativeY + offset.y,
-        width: max(0, effectiveRect.width),
-        height: max(0, effectiveRect.height)
+        x: effectiveRect.origin.x + offset.x - outset,
+        y: nativeY + offset.y - outset,
+        width: max(0, effectiveRect.width + 2 * outset),
+        height: max(0, effectiveRect.height + 2 * outset)
       )
     }
 
@@ -1305,7 +1371,7 @@
         if let kind = kinds[id], kind == .gradient || kind == .shape || kind == .path {
           let sizeChanged =
             prevFrame == nil || prevFrame?.width != rect.width || prevFrame?.height != rect.height
-          if sizeChanged || canvasDrawCache[id] == nil {
+          if sizeChanged || canvasDrawCache[id] == nil || pendingInitialCanvasDraws.contains(id) {
             canvasRefreshIDs.append(id)
           }
         }
@@ -1392,12 +1458,19 @@
           } else if case .resized = event {
             self?.syncSize()
           } else if case .scaleFactorChanged(_, let scale) = event {
-            #if os(Windows)
-              if let self, scale > 0 {
-                self.rasterScale = scale
+            if let self, scale > 0, self.rasterScale != scale {
+              self.rasterScale = scale
+              #if os(Windows)
                 self.refreshScrollOrigins()
+              #endif
+              var redraw: [(NativeNodeID, CrossSwiftUIRuntime.Rect)] = []
+              for (id, state) in self.canvasDrawCache
+              where !state.drawing.antialiased || state.drawing.stroke == .center {
+                if let frame = self.nodeFrames[id] { redraw.append((id, frame)) }
               }
-            #endif
+              for (id, _) in redraw { self.pendingInitialCanvasDraws.insert(id) }
+              self.batchSetFrames(redraw)
+            }
             self?.refreshFrameInsets()
             self?.invalidateMeasurementCaches()
           } else if case .closed = event {
@@ -2179,6 +2252,10 @@
         return
       }
       applyProps(id: id, view: view, kind: kind, changed: changed, props: props, previous: previous)
+      if kind == .shape, let previous, let frame = nodeFrames[id],
+        canvasOutset(previous) != canvasOutset(props) {
+        scheduleDeferredFrameUpdate(id: id, rect: frame)
+      }
       if !changed.isDisjoint(with: [.background, .opacity, .gradient]) {
         for child in childOrder[id] ?? [] { invalidateBackdrop(child) }
       }
@@ -2462,7 +2539,7 @@
         if let canvas = view as? NativeAPI.CanvasView,
           changed.contains(.path) || changed.contains(.gradient) || changed.contains(.background)
             || changed.contains(.foreground) || changed.contains(.border)
-            || changed.contains(.cornerRadius)
+            || changed.contains(.cornerRadius) || changed.contains(.clip)
         {
           if nodeFrames[id] == nil && (isInitial || commitDepth > 0) {
             pendingInitialCanvasDraws.insert(id)
@@ -2633,6 +2710,20 @@
       props: NativeNodeProps,
       isInitial: Bool = false
     ) {
+      if changed.contains(.textFieldFlags) {
+        if !isInitial || props.secure {
+          tf.setSecure(props.secure)
+        }
+        if !isInitial || props.multiline {
+          tf.setMultiline(props.multiline)
+        }
+        if !isInitial || props.plainTextField {
+          tf.setBordered(!props.plainTextField)
+          if let bg = props.background {
+            tf.setBackgroundColor(Self.nativeColor(bg))
+          }
+        }
+      }
       if changed.contains(.text) {
         if !isInitial || props.textAlignment != .leading {
           tf.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
@@ -2655,12 +2746,12 @@
           tf.setFontWeight(weight)
         }
       }
-      if changed.contains(.foreground) {
+      if changed.contains(.foreground) || changed.contains(.colorScheme) || changed.contains(.enabled) {
         if let fg = props.foreground {
           tf.setTextColor(Self.nativeColor(fg))
         } else {
           #if os(Linux)
-            tf.setTextColor(defaultLinuxPrimaryColor())
+            tf.setTextColor(defaultLinuxTextFieldColor(props: props))
           #else
             if !isInitial {
               tf.setTextColor(.transparent)
@@ -2668,19 +2759,8 @@
           #endif
         }
       }
-      if changed.contains(.textFieldFlags) {
-        if !isInitial || props.secure {
-          tf.setSecure(props.secure)
-        }
-        if !isInitial || props.multiline {
-          tf.setMultiline(props.multiline)
-        }
-        if !isInitial || props.plainTextField {
-          tf.setBordered(!props.plainTextField)
-        }
-        if props.focusRequested && !tf.isFocused {
-          tf.focus()
-        }
+      if changed.contains(.textFieldFlags), props.focusRequested && !tf.isFocused {
+        tf.focus()
       }
     }
 
@@ -2688,7 +2768,7 @@
     // surfaces isolate their descendants from changes further up the tree.
     private func invalidateBackdrop(_ id: NativeNodeID) {
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-        guard let props = propsCache[id] else { return }
+        guard !commitUsesConfiguredIOS27Appearance, let props = propsCache[id] else { return }
         if kinds[id] == .shape {
           if let fill = props.background ?? props.foreground, fill.opacity > 0, fill.opacity < 1 {
             pendingInitialCanvasDraws.insert(id)
@@ -2705,14 +2785,22 @@
     ) -> CrossSwiftUIRuntime.Color? {
       let fill = props.background ?? props.foreground
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
-        if kind == .shape, let fill, fill.opacity > 0, fill.opacity < 1,
-          props.opacity == 1, props.gradient == nil
+        if !commitUsesConfiguredIOS27Appearance, kind == .shape, let fill,
+          fill.opacity > 0, fill.opacity < 1, props.opacity == 1, props.gradient == nil,
+          !props.isGlassSurface, props.alphaMaskGradient == nil
         {
+          #if os(Windows)
+            let premultiply: CrossSwiftUIRuntime.Color.DesktopPremultiply = .nearest
+          #else
+            let premultiply: CrossSwiftUIRuntime.Color.DesktopPremultiply = .cairo
+          #endif
           var parent = parentMap[id]
           while let ancestor = parent, let surface = propsCache[ancestor] {
-            guard surface.opacity == 1, surface.gradient == nil else { break }
+            guard surface.opacity == 1, surface.gradient == nil,
+              !surface.isGlassSurface, surface.alphaMaskGradient == nil
+            else { break }
             if let bg = surface.background, bg.opacity > 0 {
-              return fill.desktopFill(over: bg)
+              return fill.desktopFill(over: bg, premultiply: premultiply)
             }
             parent = parentMap[ancestor]
           }
@@ -2735,14 +2823,24 @@
       // Empty custom paths draw nothing. Only implicit box shapes and
       // gradients use the canvas bounds as their geometry.
       let emptyPath = kind == .path && props.pathCommands.isEmpty
-      let fill = emptyPath ? nil : canvasFill(id: id, kind: kind, props: props)
+      let drawing = props.shapeDrawing
+      let box = kind == .shape && drawing.box != nil && props.gradient == nil
+      let ring = box && drawing.stroke != nil && props.borderWidth > 0 && props.borderColor != nil
+      let fill = ring ? props.borderColor : (emptyPath ? nil : canvasFill(id: id, kind: kind, props: props))
       let strokeColor: CrossSwiftUIRuntime.Color? =
-        (!emptyPath && props.borderWidth > 0) ? props.borderColor : nil
+        (!ring && !emptyPath && props.borderWidth > 0) ? props.borderColor : nil
       let strokeWidth: Double = (strokeColor != nil) ? props.borderWidth : 0
+      let outset = ring ? canvasOutset(props) : 0
+      let outlineWidth = ring ? props.borderWidth : 0
+      let commands = drawing.fillCommands(props.pathCommands, scale: rasterScale)
       let next = CanvasDrawState(
         width: w,
         height: h,
-        pathCommands: props.pathCommands,
+        drawing: drawing,
+        snapScale: drawing.antialiased ? nil : rasterScale,
+        outset: outset,
+        outlineWidth: outlineWidth,
+        pathCommands: commands,
         pathFillRule: props.pathFillRule,
         cornerRadius: props.cornerRadius,
         gradient: emptyPath ? nil : props.gradient,
@@ -2760,7 +2858,9 @@
       let sizeChanged = prev == nil || prev?.width != w || prev?.height != h
       let pathChanged: Bool = {
         guard let prev else { return true }
-        if prev.pathCommands != next.pathCommands || prev.pathFillRule != next.pathFillRule {
+        if prev.pathCommands != next.pathCommands || prev.pathFillRule != next.pathFillRule
+          || prev.drawing != next.drawing || prev.snapScale != next.snapScale
+          || prev.outset != outset || prev.outlineWidth != outlineWidth {
           return true
         }
         if next.pathCommands.isEmpty {
@@ -2785,9 +2885,14 @@
       }()
 
       if pathChanged {
-        if !props.pathCommands.isEmpty {
-          let cmds = Self.decodePathCommands(props.pathCommands)
+        if !commands.isEmpty {
+          let cmds = Self.decodePathCommands(commands)
           canvas.setPath(cmds, evenOdd: props.pathFillRule == 0)
+        } else if box && w > 0 && h > 0 {
+          let frame = CGRect(x: outset, y: outset, width: w, height: h)
+          let outline = drawing.outline(in: frame, radius: props.cornerRadius, lineWidth: outlineWidth)
+          let raw = drawing.fillCommands(outline.commands, scale: rasterScale)
+          canvas.setPath(Self.decodePathCommands(raw), evenOdd: ring)
         } else if !emptyPath && w > 0 && h > 0 {
           // Inset stroked box shapes by half the stroke width so strokes drawn
           // centered on the path lie completely within the canvas bounds instead

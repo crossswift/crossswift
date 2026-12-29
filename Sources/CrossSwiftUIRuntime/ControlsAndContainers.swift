@@ -260,6 +260,8 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
   typealias Body = Never
   let semantic: SemanticControl
   let content: Content
+  var usesComposedContentOverride: Bool? = nil
+  var dimsWhenDisabled: Bool = true
   var boolAction: ((Bool) -> Void)? = nil
   var doubleAction: ((Double, Bool) -> Void)? = nil
   var intAction: ((Int) -> Void)? = nil
@@ -277,7 +279,8 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
     var element = _render(content, path: path)
     var descriptor = semantic
-    descriptor.usesComposedContent = EnvironmentValues.current.drawsDesktopControls
+    descriptor.usesComposedContent =
+      usesComposedContentOverride ?? EnvironmentValues.current.drawsDesktopControls
     element.props.semanticControl = descriptor
     if element.props.colorSchemeOverride == nil {
       element.props.colorSchemeOverride = EnvironmentValues.current.colorScheme
@@ -288,7 +291,7 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
       if element.props.accessibilityLabel.isEmpty {
         element.props.accessibilityLabel = descriptor.title
       }
-      if !EnvironmentValues.current.isEnabled {
+      if dimsWhenDisabled && !EnvironmentValues.current.isEnabled {
         switch descriptor.kind {
         case "switch", "checkbox", "slider": element.props.opacity *= 0.45
         default: break
@@ -311,7 +314,7 @@ struct SemanticControlWrapper<Content: View>: View, _PrimitiveView {
 
 // MARK: - Toggle & ToggleStyle
 
-private extension EnvironmentValues {
+extension EnvironmentValues {
   var controlTint: Color { drawsDesktopControls ? tint : .accentColor }
 
   func checkboxTint(pressed: Bool) -> Color {
@@ -341,7 +344,7 @@ public struct ToggleStyleConfiguration {
   public typealias Label = AnyView
   public let label: Label
   @Binding public var isOn: Bool
-  fileprivate var desktopTitle = ""
+  var desktopTitle = ""
 
   public init(label: Label, isOn: Binding<Bool>) {
     self.label = label
@@ -356,10 +359,23 @@ public protocol ToggleStyle {
   @ViewBuilder func makeBody(configuration: Configuration) -> Body
 }
 
+public struct DefaultToggleStyle: ToggleStyle {
+  public init() {}
+
+  @ViewBuilder public func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    if env.drawsDesktopControls && !env.inGroupedForm {
+      CheckboxToggleStyle().makeBody(configuration: configuration)
+    } else {
+      SwitchToggleStyle().makeBody(configuration: configuration)
+    }
+  }
+}
+
 private struct DesktopSwitchButtonStyle: ButtonStyle {
   let isOn: Bool
   let tint: Color?
-  var compact: Bool = false
+  let metrics: DesktopSwitchMetrics
 
   func makeBody(configuration: Configuration) -> some View {
     let env = EnvironmentValues.current
@@ -369,22 +385,20 @@ private struct DesktopSwitchButtonStyle: ButtonStyle {
     let unselected = dark
       ? Color.white.opacity(held ? 0.20 : 0.098)
       : Color.black.opacity(held ? 0.18 : 0.105)
-    let trackW: CGFloat = compact ? 36 : 54
-    let trackH: CGFloat = compact ? 16 : 24
-    let offsetX: CGFloat = compact ? (isOn ? 6.5 : -6.5) : (isOn ? 9 : -9)
+    let offsetX: CGFloat = isOn ? metrics.thumbOffsetX : -metrics.thumbOffsetX
 
     // The pressed thumb expands past the track. Keep the normal hit area
     // and the label position fixed while swapping the overlay.
     Capsule()
       .fill(isOn ? selected : unselected)
-      .frame(width: trackW, height: trackH)
+      .frame(width: metrics.trackWidth, height: metrics.trackHeight)
       .overlay {
         if held {
           Capsule()
             // The expanded thumb darkens the unselected track in both
             // appearances. Keep a flat fill and the original tint underneath.
             .fill(dark ? Color.black.opacity(0.46) : Color.white.opacity(0.31))
-            .frame(width: compact ? 34 : 52, height: compact ? 22 : 34)
+            .frame(width: metrics.pressedThumbWidth, height: metrics.pressedThumbHeight)
             .offset(x: offsetX)
         } else {
           configuration.label.offset(x: offsetX)
@@ -398,8 +412,12 @@ public struct SwitchToggleStyle: ToggleStyle {
   public init(tint: Color? = nil) { self.tint = tint }
 
   @ViewBuilder public func makeBody(configuration: Configuration) -> some View {
-    if EnvironmentValues.current.drawsDesktopControls {
-      let compact = EnvironmentValues.current.inGroupedForm
+    let env = EnvironmentValues.current
+    if env.drawsDesktopControls {
+      let metrics = DesktopSwitchMetrics(
+        controlSize: env.controlSize,
+        inGroupedForm: env.inGroupedForm
+      )
       let pill = SemanticControlWrapper(
         semantic: SemanticControl(
           kind: "switch", boolValue: configuration.isOn,
@@ -409,51 +427,92 @@ public struct SwitchToggleStyle: ToggleStyle {
         } label: {
           Capsule()
             .fill(Color.white)
-            .frame(width: compact ? 21 : 32, height: compact ? 13 : 20)
+            .frame(width: metrics.thumbWidth, height: metrics.thumbHeight)
         }
-        .buttonStyle(DesktopSwitchButtonStyle(isOn: configuration.isOn, tint: tint, compact: compact)),
+        .buttonStyle(DesktopSwitchButtonStyle(isOn: configuration.isOn, tint: tint, metrics: metrics)),
+        usesComposedContentOverride: true,
         boolAction: { newValue in
           withAnimation(.easeOut(duration: 0.14)) { configuration.isOn = newValue }
         }
       )
-      if EnvironmentValues.current.labelsHidden {
-        pill.frame(width: compact ? 36 : 54, height: compact ? 16 : 24)
-      } else if compact {
+      if env.labelsHidden {
+        pill.frame(width: metrics.trackWidth, height: metrics.trackHeight)
+      } else if env.inGroupedForm {
         HStack(spacing: 8) {
-          configuration.label
+          configuration.label.font(env.font ?? metrics.labelFont)
           Spacer(minLength: 8)
           pill
         }
         .frame(maxWidth: .infinity)
       } else {
         HStack(spacing: 8) {
-          configuration.label
+          configuration.label.font(env.font ?? metrics.labelFont)
           pill
         }
       }
+    } else if env.usesComposedToggle {
+      iOS27Switch(configuration, env: env)
     } else {
-      standardSwitch(configuration)
+      standardSwitch(configuration, env: env)
     }
   }
 
-  private func standardSwitch(_ configuration: Configuration) -> some View {
-    @Environment(\.labelsHidden) var labelsHidden
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    let trackWidth: CGFloat = 62
-    let trackHeight: CGFloat = 28
-    let thumbSize: CGFloat = 24
-    #else
-    let trackWidth: CGFloat = 34
-    let trackHeight: CGFloat = 20
-    let thumbSize: CGFloat = 16
-    #endif
-    let controlTint = tint ?? EnvironmentValues.current.controlTint
+  @ViewBuilder
+  private func iOS27Switch(_ configuration: Configuration, env: EnvironmentValues) -> some View {
     let pill = SemanticControlWrapper(
       semantic: SemanticControl(
         kind: "switch",
         boolValue: configuration.isOn,
         title: configuration.desktopTitle,
-        tint: tint ?? EnvironmentValues.current.explicitTint
+        tint: tint ?? env.explicitTint
+      ),
+      content: Button {
+        withAnimation(.easeOut(duration: 0.14)) { configuration.isOn.toggle() }
+      } label: {
+        Capsule()
+          .fill(Color.white)
+          .frame(width: IOS27SwitchMetrics.thumbWidth, height: IOS27SwitchMetrics.thumbHeight)
+      }
+      .buttonStyle(IOS27SwitchButtonStyle(isOn: configuration.isOn, tint: tint)),
+      usesComposedContentOverride: true,
+      dimsWhenDisabled: false,
+      boolAction: { newValue in
+        withAnimation(.easeOut(duration: 0.14)) { configuration.isOn = newValue }
+      }
+    )
+
+    if env.labelsHidden {
+      pill.frame(width: IOS27SwitchMetrics.trackWidth, height: IOS27SwitchMetrics.trackHeight)
+    } else {
+      let usesCompactFormBaseline =
+        env.inIOS27GroupedForm
+        && (env.mobileFormRowInsets == nil || env.mobileFormRowInsets == .automatic)
+      HStack(alignment: .center, spacing: 0) {
+        configuration.label
+          .font(env.font ?? IOS27SwitchMetrics.labelFont)
+        Spacer(minLength: IOS27SwitchMetrics.labelSpacing)
+        if usesCompactFormBaseline {
+          pill.frame(height: MobileFormMetrics.switchInlineLayoutHeight)
+        } else {
+          pill
+        }
+      }
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  private func standardSwitch(_ configuration: Configuration, env: EnvironmentValues) -> some View {
+    let isCompactMobile = env.horizontalSizeClass == .compact
+    let trackWidth: CGFloat = isCompactMobile ? 62 : 34
+    let trackHeight: CGFloat = isCompactMobile ? 28 : 20
+    let thumbSize: CGFloat = isCompactMobile ? 24 : 16
+    let controlTint = tint ?? env.controlTint
+    let pill = SemanticControlWrapper(
+      semantic: SemanticControl(
+        kind: "switch",
+        boolValue: configuration.isOn,
+        title: configuration.desktopTitle,
+        tint: tint ?? env.explicitTint
       ),
       content: Button {
         withAnimation(.easeOut(duration: 0.14)) {
@@ -475,6 +534,7 @@ public struct SwitchToggleStyle: ToggleStyle {
         }
       }
       .buttonStyle(.plain),
+      usesComposedContentOverride: false,
       boolAction: { newValue in
         withAnimation(.easeOut(duration: 0.14)) {
           configuration.isOn = newValue
@@ -483,7 +543,7 @@ public struct SwitchToggleStyle: ToggleStyle {
     )
 
     return Group {
-      if labelsHidden {
+      if env.labelsHidden {
         pill
       } else {
         HStack(alignment: .center, spacing: 0) {
@@ -505,13 +565,14 @@ private struct DesktopCheckboxMetrics {
   let side: CGFloat
   let gap: CGFloat
   let rowHeight: CGFloat
+  let cornerRadius: CGFloat
 
   init(_ size: ControlSize) {
     switch size {
-    case .mini: (side, gap, rowHeight) = (12, 1, 12)
-    case .small: (side, gap, rowHeight) = (14, 4, 14.124755859375)
-    case .regular: (side, gap, rowHeight) = (16, 5, 16.420166015625)
-    case .large, .extraLarge: (side, gap, rowHeight) = (18, 5, 18)
+    case .mini: (side, gap, rowHeight, cornerRadius) = (12, 1, 12, 3.5)
+    case .small: (side, gap, rowHeight, cornerRadius) = (14, 4, 14.124755859375, 4.0)
+    case .regular: (side, gap, rowHeight, cornerRadius) = (16, 5, 16.420166015625, 4.5)
+    case .large, .extraLarge: (side, gap, rowHeight, cornerRadius) = (18, 5, 18, 5.0)
     }
   }
 }
@@ -550,7 +611,7 @@ private struct DesktopCheckboxButtonStyle: ButtonStyle {
       scheme == .dark ? (1, 1, 1, pressed ? 0.19 : 0.10) : (0, 0, 0, pressed ? 0.187 : 0.098)
     }
     let indicator = ZStack {
-      RoundedRectangle(cornerRadius: side * 0.30)
+      RoundedRectangle(cornerRadius: metrics.cornerRadius)
         .fill(isOn ? env.checkboxTint(pressed: pressed) : emptyFill)
         .frame(width: side, height: side)
       if isOn {
@@ -575,13 +636,13 @@ public struct CheckboxToggleStyle: ToggleStyle {
   public init() {}
 
   @ViewBuilder public func makeBody(configuration: Configuration) -> some View {
-    if EnvironmentValues.current.drawsDesktopControls {
+    let env = EnvironmentValues.current
+    if env.drawsDesktopControls {
       // The indicator, gap and title share the same press tracking and action.
-      let env = EnvironmentValues.current
       let box = SemanticControlWrapper(
         semantic: SemanticControl(
           kind: "checkbox", boolValue: configuration.isOn,
-          title: configuration.desktopTitle, tint: EnvironmentValues.current.tint
+          title: configuration.desktopTitle, tint: env.tint
         ),
         content: Button {
           configuration.isOn.toggle()
@@ -590,6 +651,7 @@ public struct CheckboxToggleStyle: ToggleStyle {
         }
         .buttonStyle(DesktopCheckboxButtonStyle(
           isOn: configuration.isOn, labelsHidden: env.labelsHidden)),
+        usesComposedContentOverride: true,
         boolAction: { configuration.isOn = $0 }
       )
       if env.labelsHidden {
@@ -598,25 +660,71 @@ public struct CheckboxToggleStyle: ToggleStyle {
       } else {
         box
       }
+    } else if env.usesComposedToggle {
+      composedCheckbox(configuration, env: env)
     } else {
-      standardCheckbox(configuration)
+      standardCheckbox(configuration, env: env)
     }
   }
 
-  private func standardCheckbox(_ configuration: Configuration) -> some View {
-    @Environment(\.labelsHidden) var labelsHidden
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    let boxSize: CGFloat = 28
-    #else
-    let boxSize: CGFloat = 16
-    #endif
-    let controlTint = EnvironmentValues.current.controlTint
+  @ViewBuilder
+  private func composedCheckbox(_ configuration: Configuration, env: EnvironmentValues) -> some View {
+    let side: CGFloat = 16
+    let cornerRadius: CGFloat = 4.5
+    let controlTint = env.isEnabled ? env.iOS27ResolvedTint : env.inactiveSelection
+    let indicator = ZStack {
+      RoundedRectangle(cornerRadius: cornerRadius)
+        .fill(
+          configuration.isOn
+            ? controlTint
+            : Color { scheme in scheme == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.098) }
+        )
+        .frame(width: side, height: side)
+      if configuration.isOn {
+        DesktopCheckmark()
+          .fill(env.isEnabled ? Color.white : Color.primary)
+          .frame(width: side, height: side)
+      }
+    }
     let box = SemanticControlWrapper(
       semantic: SemanticControl(
         kind: "checkbox",
         boolValue: configuration.isOn,
         title: configuration.desktopTitle,
-        tint: EnvironmentValues.current.tint
+        tint: env.tint
+      ),
+      content: Button {
+        configuration.isOn.toggle()
+      } label: {
+        if env.labelsHidden {
+          indicator
+        } else {
+          HStack(alignment: .center, spacing: 8) {
+            indicator
+            configuration.label
+          }
+        }
+      }
+      .buttonStyle(.plain),
+      usesComposedContentOverride: true,
+      boolAction: { configuration.isOn = $0 }
+    )
+    if env.labelsHidden {
+      box.frame(width: side, height: side)
+    } else {
+      box
+    }
+  }
+
+  private func standardCheckbox(_ configuration: Configuration, env: EnvironmentValues) -> some View {
+    let boxSize: CGFloat = env.horizontalSizeClass == .compact ? 28 : 16
+    let controlTint = env.controlTint
+    let box = SemanticControlWrapper(
+      semantic: SemanticControl(
+        kind: "checkbox",
+        boolValue: configuration.isOn,
+        title: configuration.desktopTitle,
+        tint: env.tint
       ),
       content: Button {
         configuration.isOn.toggle()
@@ -646,13 +754,14 @@ public struct CheckboxToggleStyle: ToggleStyle {
         }
       }
       .buttonStyle(.plain),
+      usesComposedContentOverride: false,
       boolAction: { newValue in
         configuration.isOn = newValue
       }
     )
 
     return Group {
-      if labelsHidden {
+      if env.labelsHidden {
         box
       } else {
         HStack(alignment: .center, spacing: 8) {
@@ -671,64 +780,101 @@ public struct CheckboxToggleStyle: ToggleStyle {
 
 public struct ButtonToggleStyle: ToggleStyle {
   public init() {}
-  public func makeBody(configuration: Configuration) -> some View {
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    if EnvironmentValues.current.inheritedButtonStyle != nil {
-      Button {
+
+  @ViewBuilder public func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    if env.drawsDesktopControls {
+      let button = Button {
         configuration.isOn.toggle()
       } label: {
         configuration.label
       }
-      .environment(\.buttonToggleSelection, configuration.isOn)
-    } else if configuration.isOn {
-      Button {
-        configuration.isOn.toggle()
-      } label: {
-        configuration.label
+      .buttonStyle(DesktopToggleButtonStyle(isOn: configuration.isOn))
+      if configuration.desktopTitle.isEmpty {
+        button
+      } else {
+        button.accessibilityLabel(configuration.desktopTitle)
       }
-      .buttonStyle(.borderedProminent)
+    } else if env.usesComposedToggle {
+      let kind = resolvedIOS27ToggleButtonKind(in: env)
+      if kind == .custom {
+        Button {
+          configuration.isOn.toggle()
+        } label: {
+          configuration.label
+        }
+        .environment(\.buttonToggleSelection, configuration.isOn)
+      } else {
+        let button = Button {
+          configuration.isOn.toggle()
+        } label: {
+          configuration.label
+        }
+        .buttonStyle(IOS27ToggleButtonStyle(isOn: configuration.isOn, kind: kind))
+        if configuration.desktopTitle.isEmpty {
+          button
+        } else {
+          button.accessibilityLabel(configuration.desktopTitle)
+        }
+      }
+    } else if env.horizontalSizeClass == .compact {
+      if env.inheritedButtonStyle != nil {
+        Button {
+          configuration.isOn.toggle()
+        } label: {
+          configuration.label
+        }
+        .environment(\.buttonToggleSelection, configuration.isOn)
+      } else if configuration.isOn {
+        Button {
+          configuration.isOn.toggle()
+        } label: {
+          configuration.label
+        }
+        .buttonStyle(.borderedProminent)
+      } else {
+        Button {
+          configuration.isOn.toggle()
+        } label: {
+          configuration.label
+        }
+        .buttonStyle(.bordered)
+      }
     } else {
       Button {
         configuration.isOn.toggle()
       } label: {
         configuration.label
+          .font(.callout.weight(configuration.isOn ? .medium : .regular))
+          .foregroundStyle(configuration.isOn && !env.inactiveDesktopControls ? Color.white : Color.primary)
+          .padding(.horizontal, 10)
+          .padding(.vertical, 2)
+          .frame(minHeight: 24)
+          .background(
+            configuration.isOn
+              ? (env.inactiveDesktopControls ? env.inactiveSelection : Color.accentColor)
+              : Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
+            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+          )
+          .overlay {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(
+                configuration.isOn
+                  ? Color.clear
+                  : Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) },
+                lineWidth: 1
+              )
+          }
       }
-      .buttonStyle(.bordered)
+      .buttonStyle(.plain)
     }
-    #else
-    let env = EnvironmentValues.current
-    Button {
-      configuration.isOn.toggle()
-    } label: {
-      configuration.label
-        .font(.callout.weight(configuration.isOn ? .medium : .regular))
-        .foregroundStyle(configuration.isOn && !env.inactiveDesktopControls ? Color.white : Color.primary)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 2)
-        .frame(minHeight: 24)
-        .background(
-          configuration.isOn
-            ? (env.inactiveDesktopControls ? env.inactiveSelection : Color.accentColor)
-            : Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.075) },
-          in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-        )
-        .overlay {
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .strokeBorder(
-              configuration.isOn
-                ? Color.clear
-                : Color { s in s == .dark ? (1, 1, 1, 0.09) : (0, 0, 0, 0.06) },
-              lineWidth: 1
-            )
-        }
-    }
-    .buttonStyle(.plain)
-    #endif
   }
 }
 
+extension ToggleStyle where Self == DefaultToggleStyle {
+  public static var automatic: DefaultToggleStyle { DefaultToggleStyle() }
+}
 extension ToggleStyle where Self == SwitchToggleStyle {
-  public static var automatic: SwitchToggleStyle { SwitchToggleStyle() }
   public static var `switch`: SwitchToggleStyle { SwitchToggleStyle() }
 }
 extension ToggleStyle where Self == CheckboxToggleStyle {
@@ -786,7 +932,7 @@ public struct Toggle<Label: View>: View {
 
   private func makeConfiguration() -> ToggleStyleConfiguration {
     var config = ToggleStyleConfiguration(label: AnyView(label), isOn: isOn)
-    if EnvironmentValues.current.drawsDesktopControls, let text = label as? Text {
+    if EnvironmentValues.current.usesComposedToggle, let text = label as? Text {
       config.desktopTitle = text.localizedKey?.resolved(tableName: text.localizedTableName) ?? text.content
     }
     return config
@@ -797,7 +943,7 @@ public struct Toggle<Label: View>: View {
     if let customStyle {
       customStyle(config)
     } else {
-      SwitchToggleStyle().makeBody(configuration: config)
+      DefaultToggleStyle().makeBody(configuration: config)
     }
   }
 }
@@ -842,6 +988,20 @@ private struct ExtractedOption {
 
 @MainActor
 private func extractTaggedOptions<C: View>(from content: C) -> [ExtractedOption] {
+  // Picker options are always extracted eagerly even when the Picker itself is
+  // hosted inside a virtualized List or LazyVStack; otherwise ForEach inside
+  // the Picker content would emit an empty .virtualList placeholder node.
+  let savedLazyCtx = EnvironmentValues.current.lazyContainerContext
+  let savedLazyKey = EnvironmentValues.current.lazyStackKey
+  let savedDecorator = EnvironmentValues.current.nativeVirtualRowDecorator
+  EnvironmentValues.current.lazyContainerContext = nil
+  EnvironmentValues.current.lazyStackKey = nil
+  EnvironmentValues.current.nativeVirtualRowDecorator = nil
+  defer {
+    EnvironmentValues.current.lazyContainerContext = savedLazyCtx
+    EnvironmentValues.current.lazyStackKey = savedLazyKey
+    EnvironmentValues.current.nativeVirtualRowDecorator = savedDecorator
+  }
   let tree = withDetachedViewPath { _render(content, path: $0) }
   var results: [ExtractedOption] = []
   func walk(_ el: Element) {
@@ -910,6 +1070,31 @@ private struct DesktopPickerMetrics {
       return Color.primary.opacity(0.22)
     }
     return environment.desktopSelectionTint
+  }
+}
+
+private enum IOS27FormMenuPickerMetrics {
+  static let labelFont: Font = .system(size: 17)
+  static let valueFont: Font = .system(size: 17)
+  static let labelSpacing: Double = 8
+  static let valueChevronSpacing: Double = 2
+  static let minimumChevronSize: CGFloat = 12
+}
+
+private struct IOS27FormMenuPickerButtonStyle: ButtonStyle {
+  let isExpanded: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    let isEnabled = env.isEnabled
+    let isActive = isEnabled && (configuration.isPressed || isExpanded)
+    let foreground = isEnabled
+      ? MobileButtonPalette.tint(env.tint)
+      : MobileButtonPalette.borderlessDisabledForeground
+    configuration.label
+      .foregroundStyle(foreground)
+      .opacity(isActive ? 0.45 : 1.0)
+      .contentShape(Rectangle())
   }
 }
 
@@ -1018,201 +1203,271 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
     }
   }
 
+  private func iOS27FormMenuControl(
+    options: [ExtractedOption],
+    currentKey: AnyHashable,
+    selectedIdx: Int,
+    selectedTitle: String,
+    pickerTitle: String,
+    env: EnvironmentValues,
+    onSelect: @escaping (Int) -> Void
+  ) -> some View {
+    let valueFont = env.font ?? IOS27FormMenuPickerMetrics.valueFont
+    let chevronSize = max(IOS27FormMenuPickerMetrics.minimumChevronSize, valueFont.size)
+    let resolvedAccessibilityLabel = pickerTitle.isEmpty ? selectedTitle : pickerTitle
+    let resolvedTint = MobileButtonPalette.tint(env.tint).resolved(in: env.colorScheme)
+    let expandedBinding = Binding<Bool>(
+      get: { env.isEnabled && menuExpanded },
+      set: { menuExpanded = env.isEnabled ? $0 : false }
+    )
+
+    let trigger = TransformView(
+      content: Button {
+        guard env.isEnabled, !options.isEmpty else { return }
+        menuExpanded.toggle()
+      } label: {
+        HStack(alignment: .center, spacing: IOS27FormMenuPickerMetrics.valueChevronSpacing) {
+          Text(verbatim: selectedTitle)
+            .font(valueFont)
+            .lineLimit(1)
+          Image(systemName: "chevron.up.chevron.down")
+            .font(.system(size: chevronSize, weight: .semibold))
+            .accessibilityHidden(true)
+        }
+      }
+      .buttonStyle(IOS27FormMenuPickerButtonStyle(isExpanded: env.isEnabled && menuExpanded))
+      .focusable(env.isEnabled)
+      .accessibilityLabel(resolvedAccessibilityLabel)
+      .accessibilityAddTraits(.isButton)
+    ) { element in
+      if element.props.accessibilityValue.isEmpty && !selectedTitle.isEmpty {
+        element.props.accessibilityValue = selectedTitle
+      }
+    }
+
+    let menuContent = TransformView(
+      content: trigger._menuPopover(isPresented: expandedBinding, arrowEdge: .top) {
+        VStack(alignment: .leading, spacing: 2) {
+          ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+            let isSelected = opt.tag == currentKey
+            Button {
+              guard env.isEnabled else { return }
+              if let typed = opt.tag.base as? SelectionValue {
+                selection.wrappedValue = typed
+              }
+              menuExpanded = false
+            } label: {
+              HStack(spacing: 8) {
+                Image(systemName: "checkmark")
+                  .font(.system(size: 11, weight: .semibold))
+                  .frame(width: 12, height: 12)
+                  .opacity(isSelected ? 1 : 0)
+                  .accessibilityHidden(true)
+                Text(verbatim: opt.title)
+                  .font(.callout)
+                  .lineLimit(1)
+              }
+            }
+            .buttonStyle(_MenuRowButtonStyle(isSelected: isSelected, role: nil))
+            .accessibilityLabel(opt.title)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : [.isButton])
+          }
+        }
+        ._menuPopupChrome()
+      }
+    ) { element in
+      if element.props.accessibilityLabel.isEmpty && !resolvedAccessibilityLabel.isEmpty {
+        element.props.accessibilityLabel = resolvedAccessibilityLabel
+      }
+      if element.props.accessibilityValue.isEmpty && !selectedTitle.isEmpty {
+        element.props.accessibilityValue = selectedTitle
+      }
+    }
+
+    return SemanticControlWrapper(
+      semantic: SemanticControl(
+        kind: "menu",
+        intValue: selectedIdx,
+        items: options.map(\.title),
+        title: selectedTitle,
+        styleName: "menu",
+        tint: resolvedTint
+      ),
+      content: menuContent,
+      usesComposedContentOverride: true,
+      dimsWhenDisabled: false,
+      intAction: onSelect
+    )
+  }
+
   public var body: some View {
+    let env = EnvironmentValues.current
     let options = extractTaggedOptions(from: content)
     let currentKey = AnyHashable(selection.wrappedValue)
+    let selectedIdx = options.firstIndex(where: { $0.tag == currentKey }) ?? 0
     let selectedTitle = options.first(where: { $0.tag == currentKey })?.title
       ?? String(describing: selection.wrappedValue)
+    let pickerTitle = (label as? Text)?.resolvedContent(in: env) ?? ""
+    let usesIOS27InlineWheel =
+      style.kind == .inline && env.usesIOS27InlineWheelPicker(inFormStyle: env.formStyleKind != nil)
+    let isIOS27FormMenuPicker =
+      style.kind == .menu
+      && env.inIOS27GroupedForm
+      && env.inGroupedForm
+      && env.usesConfiguredIOS27Appearance
+      && !env.usesNativeDefaultButton
+    let selectOptionAt: (Int) -> Void = { idx in
+      guard env.isEnabled, idx >= 0, idx < options.count else { return }
+      if let typed = options[idx].tag.base as? SelectionValue {
+        selection.wrappedValue = typed
+      }
+    }
 
     let control = Group {
       switch style.kind {
       case .segmented:
-        let selectedIdx = options.firstIndex(where: { $0.tag == currentKey }) ?? 0
-        let ctrlSize = EnvironmentValues.current.controlSize
-        #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-        let segMinHeight: CGFloat = 40
-        let segHPad: CGFloat = 10
-        let segVPad: CGFloat = 4
-        #else
-        let segMinHeight: CGFloat =
-          switch ctrlSize {
-          case .large, .extraLarge: 28
-          case .small: 20
-          case .mini: 18
-          case .regular: 24
-          }
-        let segHPad: CGFloat =
-          switch ctrlSize {
-          case .large, .extraLarge: 12
-          case .small, .mini: 8
-          case .regular: 10
-          }
-        let segVPad: CGFloat =
-          switch ctrlSize {
-          case .large, .extraLarge: 3
-          case .small, .mini, .regular: 1
-          }
-        #endif
-        SemanticControlWrapper(
-          semantic: SemanticControl(
-            kind: "segmented",
-            intValue: selectedIdx,
+        if env.usesIOS27SegmentedPicker {
+          IOS27SegmentedPickerView(
             items: options.map(\.title),
-            tint: EnvironmentValues.current.tint
-          ),
-          content: EnvironmentValues.current.drawsDesktopControls
-            ? AnyView(desktopSegments(options, selected: selectedIdx))
-            : AnyView(
-              HStack(spacing: 2) {
-                ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
-                  let isSelected = opt.tag == currentKey
-                  Button {
-                    if let typed = opt.tag.base as? SelectionValue {
-                      selection.wrappedValue = typed
-                    }
-                  } label: {
-                    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-                    Text(verbatim: opt.title)
-                      .font(.callout.weight(isSelected ? .medium : .regular))
-                      .lineLimit(1)
-                      .padding(.horizontal, segHPad)
-                      .padding(.vertical, segVPad)
-                      .frame(maxWidth: .infinity, minHeight: segMinHeight - 4)
-                      .background(
-                        isSelected
-                          ? Color { s in s == .dark ? (1, 1, 1, 0.16) : (1, 1, 1, 0.92) }
-                          : Color.clear,
-                        in: RoundedRectangle(cornerRadius: 5)
-                      )
-                    #else
-                    ZStack {
-                      // Reserve medium-weight width so switching segments never shifts outer bounds.
-                      Text(verbatim: opt.title)
-                        .font(.callout.weight(.medium))
-                        .lineLimit(1)
-                        .opacity(0)
-                        .accessibilityHidden(true)
+            selectedIndex: selectedIdx,
+            pickerTitle: pickerTitle,
+            selectedTitle: selectedTitle,
+            onSelect: selectOptionAt
+          )
+        } else {
+          let ctrlSize = env.controlSize
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          let segMinHeight: CGFloat = 40
+          let segHPad: CGFloat = 10
+          let segVPad: CGFloat = 4
+          #else
+          let segMinHeight: CGFloat =
+            switch ctrlSize {
+            case .large, .extraLarge: 28
+            case .small: 20
+            case .mini: 18
+            case .regular: 24
+            }
+          let segHPad: CGFloat =
+            switch ctrlSize {
+            case .large, .extraLarge: 12
+            case .small, .mini: 8
+            case .regular: 10
+            }
+          let segVPad: CGFloat =
+            switch ctrlSize {
+            case .large, .extraLarge: 3
+            case .small, .mini, .regular: 1
+            }
+          #endif
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "segmented",
+              intValue: selectedIdx,
+              items: options.map(\.title),
+              tint: env.tint
+            ),
+            content: env.drawsDesktopControls
+              ? AnyView(desktopSegments(options, selected: selectedIdx))
+              : AnyView(
+                HStack(spacing: 2) {
+                  ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                    let isSelected = opt.tag == currentKey
+                    Button {
+                      if let typed = opt.tag.base as? SelectionValue {
+                        selection.wrappedValue = typed
+                      }
+                    } label: {
+                      #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
                       Text(verbatim: opt.title)
                         .font(.callout.weight(isSelected ? .medium : .regular))
-                        .foregroundStyle(isSelected ? Color.primary : Color.secondary)
                         .lineLimit(1)
+                        .padding(.horizontal, segHPad)
+                        .padding(.vertical, segVPad)
+                        .frame(maxWidth: .infinity, minHeight: segMinHeight - 4)
+                        .background(
+                          isSelected
+                            ? Color { s in s == .dark ? (1, 1, 1, 0.16) : (1, 1, 1, 0.92) }
+                            : Color.clear,
+                          in: RoundedRectangle(cornerRadius: 5)
+                        )
+                      #else
+                      ZStack {
+                        // Reserve medium-weight width so switching segments never shifts outer bounds.
+                        Text(verbatim: opt.title)
+                          .font(.callout.weight(.medium))
+                          .lineLimit(1)
+                          .opacity(0)
+                          .accessibilityHidden(true)
+                        Text(verbatim: opt.title)
+                          .font(.callout.weight(isSelected ? .medium : .regular))
+                          .foregroundStyle(isSelected ? Color.primary : Color.secondary)
+                          .lineLimit(1)
+                      }
+                      .padding(.horizontal, segHPad)
+                      .padding(.vertical, segVPad)
+                      .frame(minHeight: segMinHeight - 4)
+                      .background(
+                        isSelected
+                          ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.98) }
+                          : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 5, style: .continuous)
+                      )
+                      .shadow(
+                        color: isSelected ? Color.black.opacity(0.09) : Color.clear,
+                        radius: isSelected ? 1.5 : 0,
+                        x: 0,
+                        y: isSelected ? 0.5 : 0
+                      )
+                      #endif
                     }
-                    .padding(.horizontal, segHPad)
-                    .padding(.vertical, segVPad)
-                    .frame(minHeight: segMinHeight - 4)
-                    .background(
-                      isSelected
-                        ? Color { s in s == .dark ? (1, 1, 1, 0.18) : (1, 1, 1, 0.98) }
-                        : Color.clear,
-                      in: RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    )
-                    .shadow(
-                      color: isSelected ? Color.black.opacity(0.09) : Color.clear,
-                      radius: isSelected ? 1.5 : 0,
-                      x: 0,
-                      y: isSelected ? 0.5 : 0
-                    )
-                    #endif
+                    .buttonStyle(.plain)
                   }
-                  .buttonStyle(.plain)
                 }
+                .padding(2)
+                .frame(minHeight: segMinHeight)
+                .background(
+                  Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.065) },
+                  in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                )
+                .overlay {
+                  RoundedRectangle(cornerRadius: 6.5, style: .continuous)
+                    .strokeBorder(
+                      Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.05) },
+                      lineWidth: 1
+                    )
+                }
+              ),
+            intAction: { idx in
+              guard idx >= 0, idx < options.count else { return }
+              if let typed = options[idx].tag.base as? SelectionValue {
+                selection.wrappedValue = typed
               }
-              .padding(2)
-              .frame(minHeight: segMinHeight)
-              .background(
-                Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.065) },
-                in: RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-              )
-              .overlay {
-                RoundedRectangle(cornerRadius: 6.5, style: .continuous)
-                  .strokeBorder(
-                    Color { s in s == .dark ? (1, 1, 1, 0.07) : (0, 0, 0, 0.05) },
-                    lineWidth: 1
-                  )
-              }
-            ),
-          intAction: { idx in
-            guard idx >= 0, idx < options.count else { return }
-            if let typed = options[idx].tag.base as? SelectionValue {
-              selection.wrappedValue = typed
             }
-          }
-        )
+          )
+        }
 
       case .wheel:
-        let selectedIdx = options.firstIndex(where: { $0.tag == currentKey }) ?? 0
-        let rowHeight: CGFloat = 36
-        let visibleSlots = [-2, -1, 0, 1, 2]
-        SemanticControlWrapper(
-          semantic: SemanticControl(
-            kind: "wheelPicker",
-            intValue: selectedIdx,
-            items: options.map(\.title),
-            title: selectedTitle,
-            tint: EnvironmentValues.current.tint
-          ),
-          content: ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-              .fill(Color { s in s == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.06) })
-              .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
-              .padding(.horizontal, 8)
-              .allowsHitTesting(false)
-
-            VStack(spacing: 0) {
-              ForEach(visibleSlots, id: \.self) { delta in
-                let idx = selectedIdx + delta
-                if idx >= 0 && idx < options.count {
-                  let opt = options[idx]
-                  let absDelta = abs(delta)
-                  let fontSize: CGFloat = absDelta == 0 ? 18 : (absDelta == 1 ? 16 : 14)
-                  let weight: Font.Weight = absDelta == 0 ? .semibold : .regular
-                  let rowOpacity: Double = absDelta == 0 ? 1.0 : (absDelta == 1 ? 0.58 : 0.30)
-                  Button {
-                    if let typed = opt.tag.base as? SelectionValue {
-                      selection.wrappedValue = typed
-                    }
-                  } label: {
-                    Text(verbatim: opt.title)
-                      .font(.system(size: fontSize, weight: weight))
-                      .foregroundStyle(Color.primary)
-                      .opacity(rowOpacity)
-                      .lineLimit(1)
-                      .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
-                      .contentShape(Rectangle())
-                  }
-                  .buttonStyle(.plain)
-                  .accessibilityLabel(opt.title)
-                } else {
-                  Color.clear
-                    .frame(maxWidth: .infinity, minHeight: rowHeight, maxHeight: rowHeight)
-                }
-              }
-            }
-          }
-          .frame(maxWidth: .infinity, minHeight: rowHeight * 5, maxHeight: rowHeight * 5)
-          .clipped()
-          .gesture(
-            DragGesture(minimumDistance: 12)
-              .onEnded { value in
-                guard !options.isEmpty else { return }
-                let steps = Int((-value.translation.height / rowHeight).rounded())
-                let stepDelta = steps == 0 ? (value.translation.height < 0 ? 1 : -1) : steps
-                let nextIdx = max(0, min(options.count - 1, selectedIdx + stepDelta))
-                if nextIdx != selectedIdx, let typed = options[nextIdx].tag.base as? SelectionValue {
-                  selection.wrappedValue = typed
-                }
-              }
-          ),
-          intAction: { idx in
-            guard idx >= 0, idx < options.count else { return }
-            if let typed = options[idx].tag.base as? SelectionValue {
-              selection.wrappedValue = typed
-            }
-          }
+        WheelPickerView(
+          items: options.map(\.title),
+          selectedIndex: selectedIdx,
+          pickerTitle: pickerTitle,
+          selectedTitle: selectedTitle,
+          metrics: .standard,
+          onSelect: selectOptionAt
         )
 
       case .inline, .radioGroup:
-        if EnvironmentValues.current.drawsDesktopControls {
+        if usesIOS27InlineWheel {
+          WheelPickerView(
+            items: options.map(\.title),
+            selectedIndex: selectedIdx,
+            pickerTitle: pickerTitle,
+            selectedTitle: selectedTitle,
+            metrics: .ios27Inline,
+            onSelect: selectOptionAt
+          )
+        } else if env.drawsDesktopControls {
           desktopRadios(options, current: currentKey)
         } else {
           VStack(alignment: .leading, spacing: 6) {
@@ -1241,86 +1496,107 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
         }
 
       case .menu:
-        let selectedIdx = options.firstIndex(where: { $0.tag == currentKey }) ?? 0
-        let isDesktopMenu = EnvironmentValues.current.drawsDesktopControls
-        let longestOptionCount = options.map { $0.title.count }.max() ?? selectedTitle.count
-        let desktopMenuContentWidth = max(64.0, Double(longestOptionCount) * 7.2 + 18.0)
-        SemanticControlWrapper(
-          semantic: SemanticControl(
-            kind: "menu",
-            intValue: selectedIdx,
-            items: options.map(\.title),
-            title: selectedTitle,
-            tint: EnvironmentValues.current.tint
-          ),
-          content: Button {
-            menuExpanded.toggle()
-          } label: {
-            if isDesktopMenu {
-              HStack(spacing: 6) {
-                Text(verbatim: selectedTitle)
-                  .font(.callout)
-                  .lineLimit(1)
-                Spacer(minLength: 4)
-                Image(systemName: "chevron.up.chevron.down")
-                  .font(.system(size: 10, weight: .semibold))
-                  .foregroundStyle(Color.primary.opacity(0.75))
-                  .frame(width: 12, height: 14)
-              }
-              .frame(width: desktopMenuContentWidth)
-            } else {
-              HStack(spacing: 6) {
-                Text(verbatim: selectedTitle)
-                  .font(.callout)
-                  .lineLimit(1)
-                Image(systemName: "chevron.up.chevron.down")
-                  .font(.system(size: 10, weight: .semibold))
-                  .foregroundStyle(.secondary)
-              }
-            }
-          }
-          .buttonStyle(_MenuPickerButtonStyle(isExpanded: menuExpanded, hasIndicator: false))
-          ._menuPopover(isPresented: $menuExpanded, arrowEdge: .top) {
-            VStack(alignment: .leading, spacing: 2) {
-              ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
-                let isSelected = opt.tag == currentKey
-                Button {
-                  if let typed = opt.tag.base as? SelectionValue {
-                    selection.wrappedValue = typed
-                  }
-                  menuExpanded = false
-                } label: {
-                  HStack(spacing: 8) {
-                    Image(systemName: "checkmark")
-                      .font(.system(size: 11, weight: .semibold))
-                      .frame(width: 12, height: 12)
-                      .opacity(isSelected ? 1 : 0)
-                    Text(verbatim: opt.title)
-                      .font(.callout)
-                      .lineLimit(1)
-                  }
+        if isIOS27FormMenuPicker {
+          iOS27FormMenuControl(
+            options: options,
+            currentKey: currentKey,
+            selectedIdx: selectedIdx,
+            selectedTitle: selectedTitle,
+            pickerTitle: pickerTitle,
+            env: env,
+            onSelect: selectOptionAt
+          )
+        } else {
+          let isDesktopMenu = env.drawsDesktopControls
+          let longestOptionCount = options.map { $0.title.count }.max() ?? selectedTitle.count
+          let desktopMenuContentWidth = max(64.0, Double(longestOptionCount) * 7.2 + 18.0)
+          SemanticControlWrapper(
+            semantic: SemanticControl(
+              kind: "menu",
+              intValue: selectedIdx,
+              items: options.map(\.title),
+              title: selectedTitle,
+              tint: env.tint
+            ),
+            content: Button {
+              menuExpanded.toggle()
+            } label: {
+              if isDesktopMenu {
+                HStack(spacing: 6) {
+                  Text(verbatim: selectedTitle)
+                    .font(.callout)
+                    .lineLimit(1)
+                  Spacer(minLength: 4)
+                  Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(Color.primary.opacity(0.75))
+                    .frame(width: 12, height: 14)
                 }
-                .buttonStyle(_MenuRowButtonStyle(isSelected: isSelected, role: nil))
+                .frame(width: desktopMenuContentWidth)
+              } else {
+                HStack(spacing: 6) {
+                  Text(verbatim: selectedTitle)
+                    .font(.callout)
+                    .lineLimit(1)
+                  Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                }
               }
             }
-            ._menuPopupChrome()
-          },
-          intAction: { idx in
-            guard idx >= 0, idx < options.count else { return }
-            if let typed = options[idx].tag.base as? SelectionValue {
-              selection.wrappedValue = typed
+            .buttonStyle(_MenuPickerButtonStyle(isExpanded: menuExpanded, hasIndicator: false))
+            ._menuPopover(isPresented: $menuExpanded, arrowEdge: .top) {
+              VStack(alignment: .leading, spacing: 2) {
+                ForEach(Array(options.enumerated()), id: \.offset) { _, opt in
+                  let isSelected = opt.tag == currentKey
+                  Button {
+                    if let typed = opt.tag.base as? SelectionValue {
+                      selection.wrappedValue = typed
+                    }
+                    menuExpanded = false
+                  } label: {
+                    HStack(spacing: 8) {
+                      Image(systemName: "checkmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .frame(width: 12, height: 12)
+                        .opacity(isSelected ? 1 : 0)
+                      Text(verbatim: opt.title)
+                        .font(.callout)
+                        .lineLimit(1)
+                    }
+                  }
+                  .buttonStyle(_MenuRowButtonStyle(isSelected: isSelected, role: nil))
+                }
+              }
+              ._menuPopupChrome()
+            },
+            intAction: { idx in
+              guard idx >= 0, idx < options.count else { return }
+              if let typed = options[idx].tag.base as? SelectionValue {
+                selection.wrappedValue = typed
+              }
             }
-          }
-        )
+          )
+        }
       }
     }
 
-    let mobileSegmented = style.kind == .segmented && !EnvironmentValues.current.drawsDesktopControls
-    if labelsHidden || style.kind == .wheel || mobileSegmented {
+    let mobileSegmented = style.kind == .segmented && !env.drawsDesktopControls
+    if labelsHidden || style.kind == .wheel || usesIOS27InlineWheel || mobileSegmented {
       control
-    } else if EnvironmentValues.current.drawsDesktopControls && (style.kind != .menu || !EnvironmentValues.current.inGroupedForm) {
+    } else if isIOS27FormMenuPicker {
+      HStack(alignment: .center, spacing: 0) {
+        VStack(alignment: .leading, spacing: 2) {
+          label
+        }
+        .font(env.font ?? IOS27FormMenuPickerMetrics.labelFont)
+        Spacer(minLength: IOS27FormMenuPickerMetrics.labelSpacing)
+        control
+      }
+      .frame(maxWidth: .infinity)
+    } else if env.drawsDesktopControls && (style.kind != .menu || !env.inGroupedForm) {
       let radio = style.kind == .inline || style.kind == .radioGroup
-      let metrics = DesktopPickerMetrics(EnvironmentValues.current.controlSize)
+      let metrics = DesktopPickerMetrics(env.controlSize)
       HStack(alignment: radio ? .top : .center, spacing: 8) {
         label.font(metrics.font).frame(height: radio ? metrics.diameter : nil)
         control
@@ -1339,6 +1615,80 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
 }
 
 // MARK: - Slider & Stepper
+
+private struct DesktopSliderStyle {
+  static let height: CGFloat = 16
+  static let thumbWidth: CGFloat = 20
+  static let thumbHeight: CGFloat = 16
+  static let trackHeight: CGFloat = 6
+
+  let track: Color
+  let fill: Color
+  let tick: Color
+  let thumb: Color
+  let thumbBorder: Color
+  let thumbShadow: Color
+
+  init(_ env: EnvironmentValues) {
+    let dark = env.colorScheme == .dark
+    let neutral: Double = dark ? 1 : 0
+    let enabled = env.isEnabled
+    let inactive = env.inactiveDesktopControls
+    // Translucent macOS 27 track/fill alphas calibrated over black (#000000) and white (#FFFFFF).
+    track = Color(white: neutral, opacity: 25.0 / 255.0)
+    if !enabled {
+      fill = Color(white: neutral, opacity: (inactive ? 16.0 : 11.5) / 230.0)
+    } else if inactive {
+      fill = Color(white: neutral, opacity: 33.0 / 230.0)
+    } else {
+      fill = env.desktopSelectionTint.resolved(in: env.colorScheme)
+    }
+    tick = Color(white: neutral, opacity: enabled ? 0.25 : 0.14)
+    thumb = Color.white.opacity(enabled ? 1 : 0.45)
+    thumbBorder = Color.black.opacity(enabled ? 0.14 : 0.08)
+    thumbShadow = Color.black.opacity(enabled ? 0.18 : 0.08)
+  }
+}
+
+extension EnvironmentValues {
+  var usesComposedIOS27Slider: Bool {
+    usesConfiguredIOS27Appearance && !usesNativeDefaultButton
+  }
+}
+
+struct IOS27SliderStyle {
+  static let height: CGFloat = 24
+  static let thumbWidth: CGFloat = 38
+  static let thumbHeight: CGFloat = 24
+  static let trackHeight: CGFloat = 6
+  static let thumbCornerRadius: CGFloat = 12
+
+  let track: Color
+  let fill: Color
+  let thumb: Color
+  let thumbShadow: Color
+  let thumbShadowRadius: CGFloat
+  let thumbShadowY: CGFloat
+
+  init(_ env: EnvironmentValues) {
+    let dark = env.colorScheme == .dark
+    let enabled = env.isEnabled
+    track = Color(
+      red: 0.471,
+      green: 0.471,
+      blue: 0.502,
+      opacity: enabled ? (dark ? 0.36 : 0.20) : (dark ? 0.20 : 0.12)
+    )
+    let resolvedTint = MobileButtonPalette.tint(env.tint).resolved(in: env.colorScheme)
+    fill = enabled ? resolvedTint : resolvedTint.opacity(dark ? 0.45 : 0.42)
+    thumb = enabled ? Color.white : (dark ? Color(white: 0.5) : Color.white)
+    thumbShadow = Color.black.opacity(
+      enabled ? (dark ? 0.32 : 0.16) : (dark ? 0.20 : 0.10)
+    )
+    thumbShadowRadius = enabled ? 7 : 5.5
+    thumbShadowY = enabled ? 1.5 : 1.0
+  }
+}
 
 public struct Slider<Label: View, ValueLabel: View>: View {
   let value: Binding<Double>
@@ -1403,21 +1753,44 @@ public struct Slider<Label: View, ValueLabel: View>: View {
     let fraction = min(1, max(0, (value.wrappedValue - bounds.lowerBound) / span))
     let env = EnvironmentValues.current
     let desktop = env.drawsDesktopControls
+    let ios27 = env.usesComposedIOS27Slider
+    let usesComposed = desktop || ios27
     let enabled = env.isEnabled
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    let sliderHeight: CGFloat = 40
+    let platformSliderHeight: CGFloat = 40
     #else
-    let sliderHeight: CGFloat = desktop ? 16 : 20
+    let platformSliderHeight: CGFloat = desktop ? DesktopSliderStyle.height : 20
     #endif
+    let sliderHeight: CGFloat = ios27 ? IOS27SliderStyle.height : platformSliderHeight
+    let desktopStyle = desktop ? DesktopSliderStyle(env) : nil
+    let ios27Style = ios27 ? IOS27SliderStyle(env) : nil
     let controlTint = env.controlTint
-    let thumbW: CGFloat = desktop ? 22 : 14
-    let thumbH: CGFloat = 14
-    let trackH: CGFloat = desktop ? 5 : 4
+    let thumbW: CGFloat = desktop
+      ? DesktopSliderStyle.thumbWidth
+      : (ios27 ? IOS27SliderStyle.thumbWidth : 14)
+    let thumbH: CGFloat = desktop
+      ? DesktopSliderStyle.thumbHeight
+      : (ios27 ? IOS27SliderStyle.thumbHeight : 14)
+    let trackH: CGFloat = desktop
+      ? DesktopSliderStyle.trackHeight
+      : (ios27 ? IOS27SliderStyle.trackHeight : 4)
+    let minSliderWidth: CGFloat = ios27 ? IOS27SliderStyle.thumbWidth : 120
+    let semanticTitle: String = {
+      guard usesComposed, let text = label as? Text else { return "" }
+      return text.resolvedContent(in: env)
+    }()
     let tickCount: Int = {
       guard desktop, let step, step > 0 else { return 0 }
       let count = Int((span / step).rounded())
       return (count >= 2 && count <= 40) ? count : 0
     }()
+    let snappedValue: (Double) -> Double = { rawValue in
+      var raw = rawValue
+      if let step, step > 0 {
+        raw = bounds.lowerBound + ((raw - bounds.lowerBound) / step).rounded() * step
+      }
+      return min(bounds.upperBound, max(bounds.lowerBound, raw))
+    }
     let sliderBar = SemanticControlWrapper(
       semantic: SemanticControl(
         kind: "slider",
@@ -1425,23 +1798,24 @@ public struct Slider<Label: View, ValueLabel: View>: View {
         minValue: bounds.lowerBound,
         maxValue: bounds.upperBound,
         stepValue: step ?? 0,
+        title: semanticTitle,
         tint: env.tint
       ),
       content: GeometryReader { geo in
         let w = max(1, geo.size.width)
         let travel = max(0, w - thumbW)
-        let thumbX = travel * CGFloat(fraction)
-        let activeFillW = max(trackH, thumbX + thumbW * 0.5)
+        let thumbX = max(0, min(travel, travel * CGFloat(fraction)))
+        let activeFillW = fraction > 0 ? min(w, max(trackH, thumbX + thumbW * 0.5)) : 0
         ZStack(alignment: .leading) {
           Capsule()
-            .fill(Color.primary.opacity(desktop ? (enabled ? 0.14 : 0.12) : 0.15))
+            .fill(desktopStyle?.track ?? ios27Style?.track ?? Color.primary.opacity(0.15))
             .frame(height: trackH)
-          if tickCount > 0 {
+          if tickCount > 0, let desktopStyle {
             HStack(spacing: 0) {
               ForEach(0...tickCount, id: \.self) { idx in
                 if idx > 0 { Spacer(minLength: 0) }
                 Circle()
-                  .fill(Color.primary.opacity(enabled ? 0.25 : 0.14))
+                  .fill(desktopStyle.tick)
                   .frame(width: 2, height: 2)
               }
             }
@@ -1449,24 +1823,40 @@ public struct Slider<Label: View, ValueLabel: View>: View {
             .offset(y: 6.5)
             .allowsHitTesting(false)
           }
-          if enabled || !desktop {
+          if !usesComposed || fraction > 0 {
             Capsule()
-              .fill(env.inactiveDesktopControls ? Color.primary.opacity(0.28) : controlTint)
-              .frame(width: desktop ? activeFillW : w * CGFloat(fraction), height: trackH)
+              .fill(desktopStyle?.fill ?? ios27Style?.fill ?? controlTint)
+              .frame(width: usesComposed ? activeFillW : w * CGFloat(fraction), height: trackH)
           }
-          Capsule()
-            .fill(Color.white)
-            .frame(width: thumbW, height: thumbH)
-            .overlay {
-              Capsule().strokeBorder(Color.black.opacity(desktop ? 0.14 : 0.20), lineWidth: desktop ? 0.5 : 1)
-            }
-            .shadow(
-              color: Color.black.opacity(desktop ? 0.18 : 0),
-              radius: desktop ? 2 : 0,
-              x: 0,
-              y: desktop ? 0.5 : 0
-            )
-            .offset(x: max(0, min(travel, thumbX)))
+          if let ios27Style {
+            RoundedRectangle(cornerRadius: IOS27SliderStyle.thumbCornerRadius, style: .continuous)
+              .fill(ios27Style.thumb)
+              .frame(width: thumbW, height: thumbH)
+              .shadow(
+                color: ios27Style.thumbShadow,
+                radius: ios27Style.thumbShadowRadius,
+                x: 0,
+                y: ios27Style.thumbShadowY
+              )
+              .offset(x: thumbX)
+          } else {
+            Capsule()
+              .fill(desktopStyle?.thumb ?? Color.white)
+              .frame(width: thumbW, height: thumbH)
+              .overlay {
+                Capsule().strokeBorder(
+                  desktopStyle?.thumbBorder ?? Color.black.opacity(0.20),
+                  lineWidth: desktop ? 0.5 : 1
+                )
+              }
+              .shadow(
+                color: desktopStyle?.thumbShadow ?? Color.black.opacity(0),
+                radius: desktop ? 2 : 0,
+                x: 0,
+                y: desktop ? 0.5 : 0
+              )
+              .offset(x: thumbX)
+          }
         }
         .frame(height: sliderHeight)
         .gesture(
@@ -1474,12 +1864,10 @@ public struct Slider<Label: View, ValueLabel: View>: View {
             .onChanged { drag in
               guard enabled else { return }
               onEditingChanged(true)
-              let f = min(1, max(0, Double((drag.location.x - thumbW * 0.5) / max(1, travel))))
-              var raw = bounds.lowerBound + f * span
-              if let step, step > 0 {
-                raw = bounds.lowerBound + ((raw - bounds.lowerBound) / step).rounded() * step
-              }
-              value.wrappedValue = min(bounds.upperBound, max(bounds.lowerBound, raw))
+              let f = travel > 0
+                ? min(1, max(0, Double((drag.location.x - thumbW * 0.5) / travel)))
+                : 0
+              value.wrappedValue = snappedValue(bounds.lowerBound + f * span)
             }
             .onEnded { _ in
               guard enabled else { return }
@@ -1487,14 +1875,19 @@ public struct Slider<Label: View, ValueLabel: View>: View {
             }
         )
       }
-      .frame(minWidth: 120, idealWidth: 160, maxWidth: .infinity, minHeight: sliderHeight, maxHeight: sliderHeight),
+      .frame(
+        minWidth: minSliderWidth,
+        idealWidth: 160,
+        maxWidth: .infinity,
+        minHeight: sliderHeight,
+        maxHeight: sliderHeight
+      ),
+      usesComposedContentOverride: usesComposed,
+      dimsWhenDisabled: !usesComposed,
       doubleAction: { newValue, ended in
-        onEditingChanged(!ended)
-        var raw = newValue
-        if let step, step > 0 {
-          raw = bounds.lowerBound + ((raw - bounds.lowerBound) / step).rounded() * step
-        }
-        value.wrappedValue = min(bounds.upperBound, max(bounds.lowerBound, raw))
+        guard enabled else { return }
+        if !ended { onEditingChanged(true) }
+        value.wrappedValue = snappedValue(newValue)
         if ended { onEditingChanged(false) }
       }
     )
@@ -1508,7 +1901,7 @@ public struct Slider<Label: View, ValueLabel: View>: View {
     // A mobile slider displays the endpoint labels, never an extra title column.
     trackControl
     #else
-    if labelsHidden || Label.self == EmptyView.self {
+    if ios27 || labelsHidden || Label.self == EmptyView.self {
       trackControl
     } else {
       HStack(spacing: 12) {
@@ -1521,10 +1914,282 @@ public struct Slider<Label: View, ValueLabel: View>: View {
   }
 }
 
+private enum IOS27StepperMetrics {
+  static let pillWidth: CGFloat = 93
+  static let height: CGFloat = 32
+  static let dividerWidth: CGFloat = 1
+  static let dividerHeight: CGFloat = 18
+  static let segmentWidth: CGFloat = (pillWidth - dividerWidth) * 0.5
+  static let cornerRadius: CGFloat = height * 0.5
+  static let glyphSize: CGFloat = 14
+  static let glyphStrokeWidth: CGFloat = 1.8
+  static let labelSpacing: Double = 8
+  static let defaultLabelFont: Font = .system(size: 17)
+
+  static func labelFont(in env: EnvironmentValues) -> Font {
+    IOS27TextFieldMetrics.scaledFont(defaultLabelFont, dynamicTypeSize: env.dynamicTypeSize)
+  }
+}
+
+private enum IOS27StepperPalette {
+  /// Neutral tertiary system fill (`#EEEEEF` over white, `#121213` over black).
+  static let pillBackground = Color { scheme in
+    if scheme == .dark {
+      return (r: 118.0 / 255.0, g: 118.0 / 255.0, b: 128.0 / 255.0, a: 0.15)
+    }
+    return (r: 118.0 / 255.0, g: 118.0 / 255.0, b: 128.0 / 255.0, a: 0.125)
+  }
+
+  static let pressedSegmentFill = Color { scheme in
+    if scheme == .dark {
+      return (r: 118.0 / 255.0, g: 118.0 / 255.0, b: 128.0 / 255.0, a: 0.24)
+    }
+    return (r: 118.0 / 255.0, g: 118.0 / 255.0, b: 128.0 / 255.0, a: 0.14)
+  }
+
+  static let divider = Color { scheme in
+    if scheme == .dark {
+      return (r: 235.0 / 255.0, g: 235.0 / 255.0, b: 245.0 / 255.0, a: 0.22)
+    }
+    return (r: 60.0 / 255.0, g: 60.0 / 255.0, b: 67.0 / 255.0, a: 0.22)
+  }
+
+  static let glyph = Color { scheme in
+    if scheme == .dark {
+      return (r: 1.0, g: 1.0, b: 1.0, a: 1.0)
+    }
+    return (r: 0.0, g: 0.0, b: 0.0, a: 1.0)
+  }
+
+  static let disabledGlyph = MobileButtonPalette.borderlessDisabledForeground
+}
+
+private struct IOS27StepperSymbolShape: Shape {
+  let isIncrement: Bool
+
+  nonisolated func path(in rect: CGRect) -> Path {
+    let cx = rect.midX
+    let cy = rect.midY
+    let span = min(rect.width, rect.height)
+    let r = min(IOS27StepperMetrics.glyphStrokeWidth * 0.5, span * 0.25)
+    let arm = max(r, span * 0.5 - r)
+    if !isIncrement {
+      let barRect = CGRect(
+        x: cx - (arm + r),
+        y: cy - r,
+        width: (arm + r) * 2,
+        height: r * 2
+      )
+      return Path(roundedRect: barRect, cornerRadius: r, style: .circular)
+    }
+    var p = Path()
+    p.addArc(
+      center: CGPoint(x: cx, y: cy - arm),
+      radius: r,
+      startAngle: .degrees(180),
+      endAngle: .degrees(360),
+      clockwise: false
+    )
+    p.addLine(to: CGPoint(x: cx + r, y: cy - r))
+    p.addArc(
+      center: CGPoint(x: cx + arm, y: cy),
+      radius: r,
+      startAngle: .degrees(-90),
+      endAngle: .degrees(90),
+      clockwise: false
+    )
+    p.addLine(to: CGPoint(x: cx + r, y: cy + r))
+    p.addArc(
+      center: CGPoint(x: cx, y: cy + arm),
+      radius: r,
+      startAngle: .degrees(0),
+      endAngle: .degrees(180),
+      clockwise: false
+    )
+    p.addLine(to: CGPoint(x: cx - r, y: cy + r))
+    p.addArc(
+      center: CGPoint(x: cx - arm, y: cy),
+      radius: r,
+      startAngle: .degrees(90),
+      endAngle: .degrees(270),
+      clockwise: false
+    )
+    p.addLine(to: CGPoint(x: cx - r, y: cy - r))
+    p.closeSubpath()
+    return p
+  }
+}
+
+private struct IOS27StepperSegmentButtonStyle: ButtonStyle {
+  let isIncrement: Bool
+  let isInteractive: Bool
+
+  func makeBody(configuration: Configuration) -> some View {
+    let showPressHighlight = isInteractive && configuration.isPressed
+    let segmentShape = UnevenRoundedRectangle(
+      topLeadingRadius: isIncrement ? 0 : IOS27StepperMetrics.cornerRadius,
+      bottomLeadingRadius: isIncrement ? 0 : IOS27StepperMetrics.cornerRadius,
+      bottomTrailingRadius: isIncrement ? IOS27StepperMetrics.cornerRadius : 0,
+      topTrailingRadius: isIncrement ? IOS27StepperMetrics.cornerRadius : 0,
+      style: .continuous
+    )
+    ZStack(alignment: .center) {
+      if showPressHighlight {
+        segmentShape
+          .fill(IOS27StepperPalette.pressedSegmentFill)
+          .allowsHitTesting(false)
+      }
+      configuration.label
+    }
+    .frame(
+      width: IOS27StepperMetrics.segmentWidth,
+      height: IOS27StepperMetrics.height,
+      alignment: .center
+    )
+    .contentShape(Rectangle())
+  }
+}
+
+private enum _StepperArithmetic {
+  static func nextValue<V: Strideable>(
+    from current: V,
+    in bounds: ClosedRange<V>,
+    step: V.Stride,
+    isIncrement: Bool
+  ) -> V? {
+    if let fixedCurrent = current as? any FixedWidthInteger {
+      return fixedWidthNextValue(
+        from: fixedCurrent,
+        original: current,
+        bounds: bounds,
+        step: step,
+        isIncrement: isIncrement
+      )
+    }
+    return strideableNextValue(
+      from: current,
+      in: bounds,
+      step: step,
+      isIncrement: isIncrement
+    )
+  }
+
+  private static func fixedWidthNextValue<T: FixedWidthInteger, V: Strideable>(
+    from current: T,
+    original: V,
+    bounds: ClosedRange<V>,
+    step: V.Stride,
+    isIncrement: Bool
+  ) -> V? {
+    guard let lower = bounds.lowerBound as? T,
+      let upper = bounds.upperBound as? T,
+      let fixedStep = step as? any FixedWidthInteger
+    else {
+      return strideableNextValue(
+        from: original,
+        in: bounds,
+        step: step,
+        isIncrement: isIncrement
+      )
+    }
+    return fixedWidthStep(
+      from: current,
+      lower: lower,
+      upper: upper,
+      step: fixedStep,
+      isIncrement: isIncrement
+    ).flatMap { $0 as? V }
+  }
+
+  private static func fixedWidthStep<T: FixedWidthInteger, S: FixedWidthInteger>(
+    from current: T,
+    lower: T,
+    upper: T,
+    step: S,
+    isIncrement: Bool
+  ) -> T? {
+    if step == 0 {
+      return (current >= lower && current <= upper) ? current : nil
+    }
+    let movesUp = isIncrement ? (step > 0) : (step < 0)
+    guard let delta = T.Magnitude(exactly: step.magnitude) else {
+      return nil
+    }
+    let bias = T.min.magnitude
+    let offset: T.Magnitude = current < 0
+      ? bias - current.magnitude
+      : bias + current.magnitude
+    let (nextOffset, overflow) = movesUp
+      ? offset.addingReportingOverflow(delta)
+      : offset.subtractingReportingOverflow(delta)
+    guard !overflow else { return nil }
+
+    let candidate: T
+    if T.isSigned {
+      if nextOffset >= bias {
+        candidate = T(nextOffset - bias)
+      } else if nextOffset == 0 {
+        candidate = T.min
+      } else {
+        candidate = T.zero - T(bias - nextOffset)
+      }
+    } else {
+      candidate = T(nextOffset)
+    }
+
+    return movesUp
+      ? (candidate <= upper ? candidate : nil)
+      : (candidate >= lower ? candidate : nil)
+  }
+
+  private static func strideableNextValue<V: Strideable>(
+    from current: V,
+    in bounds: ClosedRange<V>,
+    step: V.Stride,
+    isIncrement: Bool
+  ) -> V? {
+    if step == 0 {
+      return bounds.contains(current) ? current : nil
+    }
+    let movesUp = isIncrement ? (step > 0) : (step < 0)
+    if movesUp {
+      if current >= bounds.upperBound { return nil }
+    } else {
+      if current <= bounds.lowerBound { return nil }
+    }
+    let appliedStep: V.Stride
+    if isIncrement {
+      appliedStep = step
+    } else {
+      guard let negated = negatedStride(step) else { return nil }
+      appliedStep = negated
+    }
+    let candidate = current.advanced(by: appliedStep)
+    return movesUp
+      ? (candidate <= bounds.upperBound ? candidate : nil)
+      : (candidate >= bounds.lowerBound ? candidate : nil)
+  }
+
+  private static func negatedStride<S: SignedNumeric & Comparable>(_ step: S) -> S? {
+    if let fixed = step as? any FixedWidthInteger {
+      return negatedFixedWidth(fixed).flatMap { $0 as? S }
+    }
+    return -step
+  }
+
+  private static func negatedFixedWidth<S: FixedWidthInteger>(_ step: S) -> S? {
+    let (negated, overflow) = S.zero.subtractingReportingOverflow(step)
+    return overflow ? nil : negated
+  }
+}
+
 public struct Stepper<Label: View>: View {
   let label: Label
   let onIncrement: (() -> Void)?
   let onDecrement: (() -> Void)?
+  private let ios27StepState: (() -> (canDecrement: Bool, canIncrement: Bool))?
+  private let ios27Increment: (() -> Void)?
+  private let ios27Decrement: (() -> Void)?
   @Environment(\.labelsHidden) private var labelsHidden
 
   public init(
@@ -1536,6 +2201,9 @@ public struct Stepper<Label: View>: View {
     self.label = label()
     self.onIncrement = onIncrement
     self.onDecrement = onDecrement
+    self.ios27StepState = nil
+    self.ios27Increment = onIncrement
+    self.ios27Decrement = onDecrement
   }
 
   public init<V: Strideable>(
@@ -1554,6 +2222,31 @@ public struct Stepper<Label: View>: View {
       let prev = value.wrappedValue.advanced(by: -step)
       if prev >= bounds.lowerBound { value.wrappedValue = prev }
     }
+    self.ios27StepState = {
+      let current = value.wrappedValue
+      return (
+        canDecrement: _StepperArithmetic.nextValue(
+          from: current, in: bounds, step: step, isIncrement: false
+        ) != nil,
+        canIncrement: _StepperArithmetic.nextValue(
+          from: current, in: bounds, step: step, isIncrement: true
+        ) != nil
+      )
+    }
+    self.ios27Increment = {
+      if let next = _StepperArithmetic.nextValue(
+        from: value.wrappedValue, in: bounds, step: step, isIncrement: true
+      ) {
+        value.wrappedValue = next
+      }
+    }
+    self.ios27Decrement = {
+      if let prev = _StepperArithmetic.nextValue(
+        from: value.wrappedValue, in: bounds, step: step, isIncrement: false
+      ) {
+        value.wrappedValue = prev
+      }
+    }
   }
 
   public init<V: Strideable>(
@@ -1566,7 +2259,102 @@ public struct Stepper<Label: View>: View {
     self.init(value: value, in: bounds, step: step, label: { Text(titleKey) }, onEditingChanged: onEditingChanged)
   }
 
-  public var body: some View {
+  @ViewBuilder
+  private func iOS27StepperBody(env: EnvironmentValues) -> some View {
+    let stepState = ios27StepState?()
+    let canDec = stepState?.canDecrement ?? (ios27Decrement != nil)
+    let canInc = stepState?.canIncrement ?? (ios27Increment != nil)
+    let decrementEnabled = env.isEnabled && canDec
+    let incrementEnabled = env.isEnabled && canInc
+    let stepperTitle = (label as? Text)?.resolvedContent(in: env) ?? ""
+    let pillShape = RoundedRectangle(
+      cornerRadius: IOS27StepperMetrics.cornerRadius,
+      style: .continuous
+    )
+    let performDecrement: (() -> Void)? = ios27Decrement.map { action in
+      {
+        guard env.isEnabled else { return }
+        action()
+      }
+    }
+    let performIncrement: (() -> Void)? = ios27Increment.map { action in
+      {
+        guard env.isEnabled else { return }
+        action()
+      }
+    }
+
+    let pill = SemanticControlWrapper(
+      semantic: SemanticControl(
+        kind: "stepper",
+        title: stepperTitle,
+        tint: env.tint
+      ),
+      content: HStack(spacing: 0) {
+        Button {
+          performDecrement?()
+        } label: {
+          IOS27StepperSymbolShape(isIncrement: false)
+            .fill(canDec ? IOS27StepperPalette.glyph : IOS27StepperPalette.disabledGlyph)
+            .frame(width: IOS27StepperMetrics.glyphSize, height: IOS27StepperMetrics.glyphSize)
+            .accessibilityHidden(true)
+        }
+        .buttonStyle(
+          IOS27StepperSegmentButtonStyle(isIncrement: false, isInteractive: decrementEnabled)
+        )
+        .focusable(decrementEnabled)
+        .accessibilityLabel("Decrement")
+        .accessibilityAddTraits(.isButton)
+        .disabled(!decrementEnabled)
+
+        Rectangle()
+          .fill(IOS27StepperPalette.divider)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+          .frame(
+            width: IOS27StepperMetrics.dividerWidth,
+            height: IOS27StepperMetrics.dividerHeight
+          )
+
+        Button {
+          performIncrement?()
+        } label: {
+          IOS27StepperSymbolShape(isIncrement: true)
+            .fill(canInc ? IOS27StepperPalette.glyph : IOS27StepperPalette.disabledGlyph)
+            .frame(width: IOS27StepperMetrics.glyphSize, height: IOS27StepperMetrics.glyphSize)
+            .accessibilityHidden(true)
+        }
+        .buttonStyle(
+          IOS27StepperSegmentButtonStyle(isIncrement: true, isInteractive: incrementEnabled)
+        )
+        .focusable(incrementEnabled)
+        .accessibilityLabel("Increment")
+        .accessibilityAddTraits(.isButton)
+        .disabled(!incrementEnabled)
+      }
+      .background(IOS27StepperPalette.pillBackground, in: pillShape)
+      .frame(width: IOS27StepperMetrics.pillWidth, height: IOS27StepperMetrics.height),
+      usesComposedContentOverride: true,
+      dimsWhenDisabled: false,
+      incrementAction: performIncrement,
+      decrementAction: performDecrement
+    )
+
+    if labelsHidden || Label.self == EmptyView.self {
+      pill
+    } else {
+      HStack(alignment: .center, spacing: 0) {
+        label
+          .font(env.font ?? IOS27StepperMetrics.labelFont(in: env))
+        Spacer(minLength: IOS27StepperMetrics.labelSpacing)
+        pill
+      }
+      .frame(maxWidth: .infinity)
+    }
+  }
+
+  @ViewBuilder
+  private func legacyStepperBody() -> some View {
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     let stepW: CGFloat = 100
     let stepH: CGFloat = 36
@@ -1702,6 +2490,16 @@ public struct Stepper<Label: View>: View {
       }
     }
   }
+
+  @ViewBuilder
+  public var body: some View {
+    let env = EnvironmentValues.current
+    if env.usesConfiguredIOS27Appearance {
+      iOS27StepperBody(env: env)
+    } else {
+      legacyStepperBody()
+    }
+  }
 }
 
 // MARK: - Menu & ControlGroup
@@ -1759,7 +2557,7 @@ struct _MenuPickerButtonStyle: ButtonStyle {
         case .mini: (16, 6, 1, 4)
         case .small: (20, 8, 1, 5)
         case .large, .extraLarge: (28, 12, 4, 14)
-        case .regular: (24, 10, 2, 6)
+        case .regular: env.inIOS27GroupedForm ? (22, 10, 1, 6) : (24, 10, 2, 6)
         }
       #endif
       let fill = Color { s in
@@ -2220,7 +3018,7 @@ extension EnvironmentValues {
     set { self[InGroupedFormKey.self] = newValue }
   }
 
-  fileprivate var formStyleKind: FormStyle.Kind? {
+  var formStyleKind: FormStyle.Kind? {
     get { self[FormStyleKindKey.self] }
     set { self[FormStyleKindKey.self] = newValue }
   }
@@ -2233,6 +3031,29 @@ extension View {
   }
 }
 
+enum DesktopGroupedFormPalette {
+  /// Reuses the macOS 27 desktop detail surface (`#FFFFFF` light, `#242123` dark).
+  static let formBackground = DesktopSplitViewPalette.detailBackground
+
+  /// macOS 27 desktop grouped section card surface (`#F7F7F7` light, `#2B282A` dark).
+  static let sectionCardBackground: Color = Color {
+    (scheme: ColorScheme) -> (r: Double, g: Double, b: Double, a: Double) in
+    if scheme == .dark {
+      let r: Double = 43.0 / 255.0
+      let g: Double = 40.0 / 255.0
+      let b: Double = 42.0 / 255.0
+      return (r: r, g: g, b: b, a: 1.0)
+    }
+    let light: Double = 247.0 / 255.0
+    return (r: light, g: light, b: light, a: 1.0)
+  }
+
+  /// Subtle hairline border for macOS 27 desktop grouped section cards.
+  static let sectionCardBorder = Color { scheme in
+    scheme == .dark ? (r: 1, g: 1, b: 1, a: 0.05) : (r: 0, g: 0, b: 0, a: 0.045)
+  }
+}
+
 public struct Form<Content: View>: View {
   let content: Content
   @Environment(\.formStyleKind) private var formStyleKind
@@ -2241,17 +3062,49 @@ public struct Form<Content: View>: View {
     self.content = content()
   }
 
+  @ViewBuilder
   public var body: some View {
-    let desktop = EnvironmentValues.current.drawsDesktopControls
-    let sectionSpacing = EnvironmentValues.current.listSectionSpacing.value.map { max(0, $0) } ?? (desktop ? 18 : 14)
-    return ScrollView(.vertical) {
-      VStack(alignment: .leading, spacing: sectionSpacing) {
-        content
+    let env = EnvironmentValues.current
+    if env.usesIOS27GroupedForm {
+      let backdropColor = env.resolveIOS27GroupedBackdrop()
+      let sectionSpacing =
+        env.listSectionSpacing.value.map { max(0, Double($0)) }
+        ?? MobileFormMetrics.defaultSectionSpacing
+      ScrollView(.vertical) {
+        IOS27GroupedFormSections(spacing: sectionSpacing, content: content)
+          .padding(MobileFormMetrics.formContentInsets)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .environment(\.inGroupedForm, true)
+          .environment(\.inIOS27GroupedForm, true)
+          .environment(\.inIOS27InsetGroupedList, false)
       }
-      .padding(.horizontal, 20)
-      .padding(.vertical, desktop ? 18 : 12)
-      .frame(maxWidth: .infinity, alignment: .leading)
-      .environment(\.inGroupedForm, formStyleKind != .columns)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .background(backdropColor)
+    } else {
+      let desktop = env.drawsDesktopControls
+      let isGrouped = formStyleKind != .columns
+      let sectionSpacing =
+        env.listSectionSpacing.value.map { max(0, Double($0)) } ?? (desktop ? 18 : 14)
+      let scroll = ScrollView(.vertical) {
+        VStack(alignment: .leading, spacing: sectionSpacing) {
+          content
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, desktop ? 18 : 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .environment(\.inGroupedForm, isGrouped)
+        .environment(\.inIOS27GroupedForm, false)
+        .environment(\.inIOS27InsetGroupedList, false)
+      }
+      if desktop && isGrouped {
+        scroll.background(
+          env.scrollContentBackgroundHidden
+            ? Color.clear
+            : DesktopGroupedFormPalette.formBackground
+        )
+      } else {
+        scroll
+      }
     }
   }
 }
@@ -2272,7 +3125,7 @@ private struct GroupedSectionRows<Content: View>: View, _PrimitiveView {
     let rowInsets = EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20)
     #else
     let rowInsets = EnvironmentValues.current.drawsDesktopControls
-      ? EdgeInsets(top: 9, leading: 12, bottom: 9, trailing: 12)
+      ? EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10)
       : EdgeInsets(top: 6, leading: 14, bottom: 6, trailing: 14)
     #endif
     for (idx, item) in raw.enumerated() {
@@ -2290,7 +3143,12 @@ private struct GroupedSectionRows<Content: View>: View, _PrimitiveView {
         interspersed.append(Element(kind: .padding, props: sepWrap, children: [sepLine]))
         #else
         var sepWrap = NodeProps()
-        sepWrap.padding = EdgeInsets(top: 0, leading: 14, bottom: 0, trailing: 14)
+        sepWrap.padding = EdgeInsets(
+          top: 0,
+          leading: rowInsets.leading,
+          bottom: 0,
+          trailing: rowInsets.trailing
+        )
         sepWrap.fillWidth = true
         interspersed.append(Element(kind: .padding, props: sepWrap, children: [sepLine]))
         #endif
@@ -2330,67 +3188,75 @@ public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySec
     let hasCustomSectionSpacing = EnvironmentValues.current.listSectionSpacing.value != nil
     let sectionBody = Group {
       if inGroupedForm {
-        #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-        let inSheet = EnvironmentValues.current.isSheetContent
-        VStack(alignment: .leading, spacing: 8) {
-          if Parent.self != EmptyView.self {
-            header
-              .font(.body.weight(.medium))
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 20)
-              .padding(.top, 8)
-          }
-          GroupedSectionRows(content: content)
-            .background(
-              Color { scheme in
-                if inSheet {
-                  return scheme == .dark ? (1, 1, 1, 0.09) : (0.20, 0.20, 0.23, 0.10)
-                }
-                return scheme == .dark ? (0.11, 0.11, 0.12, 1) : (1, 1, 1, 1)
-              },
-              in: RoundedRectangle(cornerRadius: 26)
-            )
-          if Footer.self != EmptyView.self {
-            footer
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 16)
-          }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        #else
-        let desktop = EnvironmentValues.current.drawsDesktopControls
-        VStack(alignment: .leading, spacing: desktop ? 8 : 6) {
-          if Parent.self != EmptyView.self {
-            header
-              .font(.system(size: 13, weight: .semibold))
-              .foregroundStyle(.primary)
-              .padding(.horizontal, 4)
-          }
-          GroupedSectionRows(content: content)
-            .background(
-              desktop
-                ? Color { s in s == .dark ? (1, 1, 1, 0.045) : (0, 0, 0, 0.03) }
-                : Color { s in s == .dark ? (1, 1, 1, 0.055) : (1, 1, 1, 1.0) },
-              in: RoundedRectangle(cornerRadius: 10)
-            )
-            .overlay {
-              RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(
-                  Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) },
-                  lineWidth: 1
-                )
-                .allowsHitTesting(false)
+        if EnvironmentValues.current.inIOS27GroupedForm {
+          IOS27GroupedFormSectionView(header: header, content: content, footer: footer)
+        } else {
+          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+          let inSheet = EnvironmentValues.current.isSheetContent
+          VStack(alignment: .leading, spacing: 8) {
+            if Parent.self != EmptyView.self {
+              header
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
             }
-          if Footer.self != EmptyView.self {
-            footer
-              .font(.caption)
-              .foregroundStyle(.secondary)
-              .padding(.horizontal, 4)
+            GroupedSectionRows(content: content)
+              .background(
+                Color { scheme in
+                  if inSheet {
+                    return scheme == .dark ? (1, 1, 1, 0.09) : (0.20, 0.20, 0.23, 0.10)
+                  }
+                  return scheme == .dark ? (0.11, 0.11, 0.12, 1) : (1, 1, 1, 1)
+                },
+                in: RoundedRectangle(cornerRadius: 26)
+              )
+            if Footer.self != EmptyView.self {
+              footer
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+            }
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          #else
+          let desktop = EnvironmentValues.current.drawsDesktopControls
+          VStack(alignment: .leading, spacing: desktop ? 8 : 6) {
+            if Parent.self != EmptyView.self {
+              header
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(.primary)
+                .padding(.horizontal, desktop ? 10 : 4)
+            }
+            GroupedSectionRows(content: content)
+              .background(
+                desktop
+                  ? DesktopGroupedFormPalette.sectionCardBackground
+                  : Color { s in s == .dark ? (1, 1, 1, 0.055) : (1, 1, 1, 1.0) },
+                in: RoundedRectangle(cornerRadius: 10)
+              )
+              .overlay {
+                RoundedRectangle(cornerRadius: 10)
+                  .strokeBorder(
+                    desktop
+                      ? DesktopGroupedFormPalette.sectionCardBorder
+                      : Color { s in s == .dark ? (1, 1, 1, 0.08) : (0, 0, 0, 0.055) },
+                    lineWidth: 1
+                  )
+                  .allowsHitTesting(false)
+              }
+            if Footer.self != EmptyView.self {
+              footer
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, desktop ? 10 : 4)
+            }
+          }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          #endif
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        #endif
+      } else if EnvironmentValues.current.inIOS27InsetGroupedList {
+        IOS27InsetGroupedSectionView(header: header, content: content, footer: footer)
       } else if EnvironmentValues.current.isSidebarList {
         let active = EnvironmentValues.current.desktopWindowActive
         let heading = Color { scheme in
@@ -2411,6 +3277,13 @@ public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySec
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.bottom, hasCustomSectionSpacing ? 0 : 13)
+      } else if EnvironmentValues.current.isBorderedList {
+        _DesktopBorderedListSectionView(
+          header: header,
+          content: content,
+          footer: footer,
+          hasCustomSectionSpacing: hasCustomSectionSpacing
+        )
       } else if EnvironmentValues.current.lazyContainerContext != nil,
         EnvironmentValues.current.nativeVirtualRowDecorator == nil
       {
@@ -2546,6 +3419,269 @@ private enum BorderedListKey: EnvironmentKey {
   static let defaultValue = false
 }
 
+private enum DesktopBorderedListMetrics {
+  static let horizontalInset: Double = 10
+  static let headerFooterFont: Font = .system(size: 11, weight: .semibold)
+  static let headerTopPadding: Double = 8
+  static let headerBottomPadding: Double = 6
+  static let footerTopPadding: Double = 6
+  static let footerBottomPadding: Double = 6
+  static let rowVerticalInset: Double = 4
+  static let rowInsets = EdgeInsets(
+    top: rowVerticalInset,
+    leading: horizontalInset,
+    bottom: rowVerticalInset,
+    trailing: horizontalInset
+  )
+  static let rowMinHeight: Double = 24
+  static let dividerHeight: Double = 1
+  static let dividerInsets = EdgeInsets(
+    top: 0,
+    leading: horizontalInset,
+    bottom: 0,
+    trailing: horizontalInset
+  )
+  static let selectionCornerRadius: Double = 0
+
+  static func makeDivider(color: Color, visible: Bool) -> Element {
+    var sepProps = NodeProps()
+    sepProps.background = visible ? color : .clear
+    sepProps.frameHeight = dividerHeight
+    sepProps.fillWidth = true
+    sepProps.hitTesting = false
+    var dividerSemantic = SemanticControl(kind: "divider")
+    dividerSemantic.usesComposedContent = true
+    sepProps.semanticControl = dividerSemantic
+    let sepLine = Element(kind: .shape, props: sepProps)
+
+    var sepWrap = NodeProps()
+    sepWrap.padding = dividerInsets
+    sepWrap.fillWidth = true
+    sepWrap.hitTesting = false
+    return Element(kind: .padding, props: sepWrap, children: [sepLine])
+  }
+
+  static func extractLayoutValue<T>(_ type: T.Type, from element: Element) -> T? {
+    for value in element.layoutValues.values {
+      if let typed = value as? T { return typed }
+    }
+    switch element.kind {
+    case .frame, .padding, .fragment:
+      if element.children.count == 1 {
+        return extractLayoutValue(type, from: element.children[0])
+      }
+    case .layer:
+      if !element.children.isEmpty {
+        return extractLayoutValue(type, from: element.children[0])
+      }
+    default:
+      break
+    }
+    return nil
+  }
+
+  static func resolvedRowInsets(
+    for element: Element,
+    fallback: MobileFormRowInsets?
+  ) -> EdgeInsets {
+    let resolved = extractLayoutValue(MobileFormRowInsets.self, from: element) ?? fallback
+    if case .custom(let custom) = resolved {
+      return custom
+    }
+    return rowInsets
+  }
+
+  static func resolvedRowSeparator(
+    for element: Element,
+    fallback: MobileFormRowSeparator?
+  ) -> MobileFormRowSeparator {
+    let rowSeparator = extractLayoutValue(MobileFormRowSeparator.self, from: element)
+    return rowSeparator?.merged(over: fallback) ?? (fallback ?? MobileFormRowSeparator())
+  }
+
+  private static func makeRowFrame(
+    _ row: Element,
+    insets: EdgeInsets,
+    semantic: SemanticControl? = nil
+  ) -> Element {
+    var innerProps = NodeProps()
+    innerProps.fillWidth = true
+    innerProps.alignment = .leading
+    let aligned = Element(kind: .frame, props: innerProps, children: [row])
+
+    var padProps = NodeProps()
+    padProps.padding = insets
+    padProps.fillWidth = true
+    let padded = Element(kind: .padding, props: padProps, children: [aligned])
+
+    var frameProps = NodeProps()
+    frameProps.fillWidth = true
+    frameProps.minHeight = rowMinHeight
+    frameProps.alignment = .leading
+    frameProps.semanticControl = semantic
+    return Element(kind: .frame, props: frameProps, children: [padded])
+  }
+
+  static func wrapUnselectableRow(_ row: Element, insets: EdgeInsets = rowInsets) -> Element {
+    var itemSemantic = SemanticControl(kind: "listItem")
+    itemSemantic.usesComposedContent = true
+    return makeRowFrame(row, insets: insets, semantic: itemSemantic)
+  }
+
+  static func extractRowTag<SelectionValue: Hashable>(
+    _ element: Element,
+    selectionType: SelectionValue.Type
+  ) -> AnyHashable? {
+    if let tag = element.tagValue { return tag }
+    if let id = element.explicitID, id.base is SelectionValue { return id }
+    switch element.kind {
+    case .frame, .padding, .fragment:
+      if element.children.count == 1 {
+        return extractRowTag(element.children[0], selectionType: selectionType)
+      }
+    case .layer:
+      if !element.children.isEmpty {
+        return extractRowTag(element.children[0], selectionType: selectionType)
+      }
+    default:
+      break
+    }
+    return nil
+  }
+
+  static func makeSelectableRow<SelectionValue: Hashable>(
+    _ node: Element,
+    tag: AnyHashable,
+    isSelected: Bool,
+    selectionFill: Color,
+    insets: EdgeInsets = rowInsets,
+    activatesOnPress: Bool,
+    selectionBinding: Binding<SelectionValue?>,
+    sidebarDidSelect: _SplitSidebarSelectionHandler?
+  ) -> Element {
+    var btnProps = NodeProps()
+    btnProps.cornerRadius = selectionCornerRadius
+    btnProps.fillWidth = true
+    btnProps.alignment = .leading
+    btnProps.activatesOnPress = activatesOnPress
+    btnProps.background = isSelected ? selectionFill : .clear
+
+    return Element(
+      kind: .styledButton,
+      props: btnProps,
+      children: [makeRowFrame(node, insets: insets)],
+      explicitID: node.explicitID ?? tag,
+      action: {
+        if let typed = tag.base as? SelectionValue {
+          selectionBinding.wrappedValue = typed
+        }
+        if let sidebarDidSelect {
+          MainActor.assumeIsolated { sidebarDidSelect.invoke() }
+        }
+      }
+    )
+  }
+}
+
+private enum _BorderedListSectionRole: Equatable {
+  case header
+  case rows
+  case footer
+}
+
+private enum _BorderedListSectionRoleKey: EnvironmentKey {
+  static let defaultValue: _BorderedListSectionRole? = nil
+}
+
+private struct _DesktopBorderedListSectionRows<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+
+  var body: Never { fatalError("_DesktopBorderedListSectionRows is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let savedLazyCtx = EnvironmentValues.current.lazyContainerContext
+    let savedLazyKey = EnvironmentValues.current.lazyStackKey
+    let savedDecorator = EnvironmentValues.current.nativeVirtualRowDecorator
+    EnvironmentValues.current.lazyContainerContext = nil
+    EnvironmentValues.current.lazyStackKey = nil
+    EnvironmentValues.current.nativeVirtualRowDecorator = nil
+    defer {
+      EnvironmentValues.current.lazyContainerContext = savedLazyCtx
+      EnvironmentValues.current.lazyStackKey = savedLazyKey
+      EnvironmentValues.current.nativeVirtualRowDecorator = savedDecorator
+    }
+
+    let raw = flattenChildren(_render(content, path: path))
+    var vp = NodeProps()
+    vp.spacing = 0
+    vp.horizontalAlignment = .leading
+    vp.fillWidth = true
+    var el = Element(kind: .container(.vertical), props: vp, children: raw)
+    el.layoutValues[ObjectIdentifier(_BorderedListSectionRoleKey.self)] =
+      _BorderedListSectionRole.rows
+    if let sectionInsets = EnvironmentValues.current.mobileFormRowInsets {
+      el.layoutValues[ObjectIdentifier(MobileFormRowInsets.self)] = sectionInsets
+    }
+    if let sectionSeparator = EnvironmentValues.current.mobileFormRowSeparator {
+      el.layoutValues[ObjectIdentifier(MobileFormRowSeparator.self)] = sectionSeparator
+    }
+    return el
+  }
+}
+
+private struct _DesktopBorderedListSectionView<Header: View, Content: View, Footer: View>: View {
+  let header: Header
+  let content: Content
+  let footer: Footer
+  let hasCustomSectionSpacing: Bool
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      if Header.self != EmptyView.self {
+        TransformView(
+          content: header
+            .font(DesktopBorderedListMetrics.headerFooterFont)
+            .foregroundStyle(.secondary)
+            .padding(
+              EdgeInsets(
+                top: hasCustomSectionSpacing ? 0 : DesktopBorderedListMetrics.headerTopPadding,
+                leading: DesktopBorderedListMetrics.horizontalInset,
+                bottom: DesktopBorderedListMetrics.headerBottomPadding,
+                trailing: DesktopBorderedListMetrics.horizontalInset
+              )
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        ) { element in
+          element.layoutValues[ObjectIdentifier(_BorderedListSectionRoleKey.self)] =
+            _BorderedListSectionRole.header
+        }
+      }
+      _DesktopBorderedListSectionRows(content: content)
+      if Footer.self != EmptyView.self {
+        TransformView(
+          content: footer
+            .font(DesktopBorderedListMetrics.headerFooterFont)
+            .foregroundStyle(.secondary)
+            .padding(
+              EdgeInsets(
+                top: DesktopBorderedListMetrics.footerTopPadding,
+                leading: DesktopBorderedListMetrics.horizontalInset,
+                bottom: DesktopBorderedListMetrics.footerBottomPadding,
+                trailing: DesktopBorderedListMetrics.horizontalInset
+              )
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+        ) { element in
+          element.layoutValues[ObjectIdentifier(_BorderedListSectionRoleKey.self)] =
+            _BorderedListSectionRole.footer
+        }
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+  }
+}
+
 extension EnvironmentValues {
   var isSidebarList: Bool {
     get { drawsDesktopControls && self[SidebarListKey.self] }
@@ -2558,10 +3694,10 @@ extension EnvironmentValues {
 }
 
 public struct ListStyle: Sendable {
-  fileprivate enum Kind: UInt8, Sendable {
+  enum Kind: UInt8, Equatable, Hashable, Sendable {
     case automatic, plain, inset, insetGrouped, grouped, sidebar, bordered
   }
-  fileprivate let kind: Kind
+  let kind: Kind
   private init(kind: Kind) { self.kind = kind }
   public static let automatic = ListStyle(kind: .automatic)
   public static let plain = ListStyle(kind: .plain)
@@ -2576,13 +3712,20 @@ public struct ListStyle: Sendable {
 
 extension View {
   public func listStyle(_ style: ListStyle) -> some View {
-    environment(\.isSidebarList, style.isSidebar)
+    environment(\.listStyleKind, style.kind)
+      .environment(\.isSidebarList, style.isSidebar)
       .environment(\.isBorderedList, style.isBordered)
   }
-  public func listRowInsets(_ insets: EdgeInsets?) -> some View { self }
-  public func listRowSeparator(_ visibility: Visibility, edges: VerticalEdge.Set = .all) -> some View { self }
+  public func listRowInsets(_ insets: EdgeInsets?) -> some View {
+    _ListRowInsetsModifier(content: self, insets: insets)
+  }
+  public func listRowSeparator(_ visibility: Visibility, edges: VerticalEdge.Set = .all) -> some View {
+    _ListRowSeparatorModifier(content: self, visibility: visibility, edges: edges)
+  }
   public func listSectionSeparator(_ visibility: Visibility, edges: VerticalEdge.Set = .all) -> some View { self }
-  public func listRowBackground<V: View>(_ view: V?) -> some View { self }
+  public func listRowBackground<V: View>(_ view: V?) -> some View {
+    _ListRowBackgroundModifier(content: self, background: view)
+  }
 }
 
 // Only a single, direct collection has an unambiguous row index space.
@@ -2619,7 +3762,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       }
       invertSelectedText = false
     } else if bordered {
-      selectionFill = Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) }
+      selectionFill = env.inactiveSelection
       invertSelectedText = false
     } else {
       selectionFill = .accentColor
@@ -2627,13 +3770,18 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
     }
     let rowInsets = sidebar
       ? EdgeInsets(top: 4, leading: 6, bottom: 4, trailing: 6)
-      : (bordered ? EdgeInsets(top: 3, leading: 10, bottom: 3, trailing: 10)
+      : (bordered ? DesktopBorderedListMetrics.rowInsets
         : EdgeInsets(top: 5, leading: 8, bottom: 5, trailing: 8))
+    let borderedSeparatorColor = bordered
+      ? SeparatorShapeStyle()._resolvePrimaryColor(in: env)
+      : Color.clear
     let spacing: Double
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     spacing = 20
     #else
-    spacing = (sidebar || bordered) ? 0 : 2
+    spacing = env.inIOS27InsetGroupedList
+      ? MobileListMetrics.defaultSectionSpacing
+      : ((sidebar || bordered) ? 0 : 2)
     #endif
     if EnvironmentValues.current.usesNativeVirtualization {
       let stackKey = path
@@ -2643,7 +3791,62 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       EnvironmentValues.current.lazyStackKey = stackKey
       EnvironmentValues.current.lazyContainerContext = LazyContainerContext(
         key: stackKey, axis: .verticalStack, spacing: spacing)
-      if let selBind = selection {
+      if bordered {
+        let selectedTag = selection?.wrappedValue.map { AnyHashable($0) }
+        let selBind = selection
+        let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
+        let defaultRowInsets = env.mobileFormRowInsets
+        let defaultRowSeparator = env.mobileFormRowSeparator
+        // Virtualized direct-ForEach rows are decorated one row at a time via
+        // NativeVirtualRowDecoratorBox, so each row carries a bottom divider
+        // suppressed when selected or hidden by .listRowSeparator(.hidden).
+        EnvironmentValues.current.nativeVirtualRowDecorator = NativeVirtualRowDecoratorBox { el in
+          let effectiveInsets = DesktopBorderedListMetrics.resolvedRowInsets(
+            for: el,
+            fallback: defaultRowInsets
+          )
+          let effectiveSeparator = DesktopBorderedListMetrics.resolvedRowSeparator(
+            for: el,
+            fallback: defaultRowSeparator
+          )
+          let isSel: Bool
+          let rowElement: Element
+          if let selBind,
+            let tag = DesktopBorderedListMetrics.extractRowTag(el, selectionType: SelectionValue.self)
+          {
+            isSel = (tag == selectedTag)
+            rowElement = DesktopBorderedListMetrics.makeSelectableRow(
+              el,
+              tag: tag,
+              isSelected: isSel,
+              selectionFill: selectionFill,
+              insets: effectiveInsets,
+              activatesOnPress: true,
+              selectionBinding: selBind,
+              sidebarDidSelect: sidebarDidSelect
+            )
+          } else {
+            isSel = false
+            rowElement = DesktopBorderedListMetrics.wrapUnselectableRow(el, insets: effectiveInsets)
+          }
+          var rowStackProps = NodeProps()
+          rowStackProps.spacing = 0
+          rowStackProps.horizontalAlignment = .leading
+          rowStackProps.fillWidth = true
+          el = Element(
+            kind: .container(.vertical),
+            props: rowStackProps,
+            children: [
+              rowElement,
+              DesktopBorderedListMetrics.makeDivider(
+                color: borderedSeparatorColor,
+                visible: !isSel && effectiveSeparator.bottom != .hidden
+              ),
+            ],
+            explicitID: rowElement.explicitID
+          )
+        }
+      } else if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
         let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
         func tintSelectedTexts(_ el: inout Element) {
@@ -2665,7 +3868,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
             if let tag = matchedTag {
               let isSel = (tag == selectedTag)
               var btnProps = NodeProps()
-              btnProps.cornerRadius = bordered ? 0 : 7
+              btnProps.cornerRadius = 7
               btnProps.fillWidth = true
               btnProps.alignment = .leading
               btnProps.activatesOnPress = true
@@ -2715,7 +3918,20 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
         EnvironmentValues.current.nativeVirtualRowDecorator = savedDecorator
       }
       var root = _render(content, path: path)
-      if let selBind = selection {
+      if bordered {
+        let selectedTag = selection?.wrappedValue.map { AnyHashable($0) }
+        let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
+        root = applyBorderedChrome(
+          to: root,
+          selectedTag: selectedTag,
+          selectionFill: selectionFill,
+          separatorColor: borderedSeparatorColor,
+          defaultRowInsets: env.mobileFormRowInsets,
+          defaultRowSeparator: env.mobileFormRowSeparator,
+          activatesOnPress: true,
+          sidebarDidSelect: sidebarDidSelect
+        )
+      } else if let selBind = selection {
         let selectedTag = selBind.wrappedValue.map { AnyHashable($0) }
         let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
         func tintSelectedStaticTexts(_ el: inout Element) {
@@ -2734,7 +3950,7 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
           if let tag = el.tagValue {
             let isSel = (tag == selectedTag)
             var btnProps = NodeProps()
-            btnProps.cornerRadius = bordered ? 0 : 7
+            btnProps.cornerRadius = 7
             btnProps.fillWidth = true
             btnProps.alignment = .leading
             btnProps.activatesOnPress = true
@@ -2797,46 +4013,59 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
     }
     let selectedTag = selection?.wrappedValue.map { AnyHashable($0) }
     let sidebarDidSelect = EnvironmentValues.current._splitSidebarDidSelect
-    func decorate(_ el: inout Element) {
-      if let tag = el.tagValue {
-        let isSel = (tag == selectedTag)
-        let selBind = selection
-        var buttonProps = NodeProps()
-        buttonProps.cornerRadius = 7
-        buttonProps.fillWidth = true
-        buttonProps.alignment = .leading
-        if isSel {
-          buttonProps.background = sidebar
-            ? selectionFill
-            : Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
-        } else {
-          buttonProps.background = .clear
-        }
-        var padProps = NodeProps()
-        padProps.padding = rowInsets
-        padProps.fillWidth = true
-        padProps.alignment = .leading
-        el = Element(
-          kind: .styledButton,
-          props: buttonProps,
-          children: [Element(kind: .padding, props: padProps, children: [el])],
-          explicitID: el.explicitID ?? tag,
-          action: {
-            if let typed = tag.base as? SelectionValue {
-              selBind?.wrappedValue = typed
-            }
-            if let sidebarDidSelect {
-              MainActor.assumeIsolated { sidebarDidSelect.invoke() }
-            }
+    if bordered {
+      root = applyBorderedChrome(
+        to: root,
+        selectedTag: selectedTag,
+        selectionFill: selectionFill,
+        separatorColor: borderedSeparatorColor,
+        defaultRowInsets: env.mobileFormRowInsets,
+        defaultRowSeparator: env.mobileFormRowSeparator,
+        activatesOnPress: false,
+        sidebarDidSelect: sidebarDidSelect
+      )
+    } else {
+      func decorate(_ el: inout Element) {
+        if let tag = el.tagValue {
+          let isSel = (tag == selectedTag)
+          let selBind = selection
+          var buttonProps = NodeProps()
+          buttonProps.cornerRadius = 7
+          buttonProps.fillWidth = true
+          buttonProps.alignment = .leading
+          if isSel {
+            buttonProps.background = sidebar
+              ? selectionFill
+              : Color { s in s == .dark ? (1, 1, 1, 0.13) : (0, 0, 0, 0.085) }
+          } else {
+            buttonProps.background = .clear
           }
-        )
-        return
+          var padProps = NodeProps()
+          padProps.padding = rowInsets
+          padProps.fillWidth = true
+          padProps.alignment = .leading
+          el = Element(
+            kind: .styledButton,
+            props: buttonProps,
+            children: [Element(kind: .padding, props: padProps, children: [el])],
+            explicitID: el.explicitID ?? tag,
+            action: {
+              if let typed = tag.base as? SelectionValue {
+                selBind?.wrappedValue = typed
+              }
+              if let sidebarDidSelect {
+                MainActor.assumeIsolated { sidebarDidSelect.invoke() }
+              }
+            }
+          )
+          return
+        }
+        for i in el.children.indices {
+          decorate(&el.children[i])
+        }
       }
-      for i in el.children.indices {
-        decorate(&el.children[i])
-      }
+      decorate(&root)
     }
-    decorate(&root)
     let (finalChildren, resolvedSpacing) = rowsWithSectionSpacing(root, spacing: spacing, env: env)
     var vp = NodeProps()
     vp.foreground = sidebarInk
@@ -2871,6 +4100,203 @@ private struct SelectableListBody<SelectionValue: Hashable, Content: View>: View
       result.append(row)
     }
     return (result, 0)
+  }
+
+  private func decorateBorderedRows(
+    _ rows: [Element],
+    hasLeadingDivider: Bool,
+    hasTrailingDivider: Bool,
+    selectedTag: AnyHashable?,
+    selectionFill: Color,
+    separatorColor: Color,
+    defaultRowInsets: MobileFormRowInsets?,
+    defaultRowSeparator: MobileFormRowSeparator?,
+    activatesOnPress: Bool,
+    sidebarDidSelect: _SplitSidebarSelectionHandler?
+  ) -> [Element] {
+    guard !rows.isEmpty else { return [] }
+    var decorated: [Element] = []
+    var selectedFlags: [Bool] = []
+    var separators: [MobileFormRowSeparator] = []
+    decorated.reserveCapacity(rows.count)
+    selectedFlags.reserveCapacity(rows.count)
+    separators.reserveCapacity(rows.count)
+
+    for row in rows {
+      let effectiveInsets = DesktopBorderedListMetrics.resolvedRowInsets(
+        for: row,
+        fallback: defaultRowInsets
+      )
+      let effectiveSeparator = DesktopBorderedListMetrics.resolvedRowSeparator(
+        for: row,
+        fallback: defaultRowSeparator
+      )
+      separators.append(effectiveSeparator)
+      if let selBind = selection,
+        let tag = DesktopBorderedListMetrics.extractRowTag(row, selectionType: SelectionValue.self)
+      {
+        let isSel = (tag == selectedTag)
+        decorated.append(
+          DesktopBorderedListMetrics.makeSelectableRow(
+            row,
+            tag: tag,
+            isSelected: isSel,
+            selectionFill: selectionFill,
+            insets: effectiveInsets,
+            activatesOnPress: activatesOnPress,
+            selectionBinding: selBind,
+            sidebarDidSelect: sidebarDidSelect
+          )
+        )
+        selectedFlags.append(isSel)
+      } else {
+        decorated.append(DesktopBorderedListMetrics.wrapUnselectableRow(row, insets: effectiveInsets))
+        selectedFlags.append(false)
+      }
+    }
+
+    var result: [Element] = []
+    result.reserveCapacity(decorated.count * 2 + 2)
+    if hasLeadingDivider {
+      result.append(
+        DesktopBorderedListMetrics.makeDivider(
+          color: separatorColor,
+          visible: !selectedFlags[0] && separators[0].top != .hidden
+        )
+      )
+    }
+    for idx in decorated.indices {
+      if idx > 0 {
+        result.append(
+          DesktopBorderedListMetrics.makeDivider(
+            color: separatorColor,
+            visible: !selectedFlags[idx - 1]
+              && !selectedFlags[idx]
+              && separators[idx - 1].bottom != .hidden
+              && separators[idx].top != .hidden
+          )
+        )
+      }
+      result.append(decorated[idx])
+    }
+    if hasTrailingDivider {
+      let last = decorated.count - 1
+      result.append(
+        DesktopBorderedListMetrics.makeDivider(
+          color: separatorColor,
+          visible: !selectedFlags[last] && separators[last].bottom != .hidden
+        )
+      )
+    }
+    return result
+  }
+
+  private func applyBorderedChrome(
+    to root: Element,
+    selectedTag: AnyHashable?,
+    selectionFill: Color,
+    separatorColor: Color,
+    defaultRowInsets: MobileFormRowInsets?,
+    defaultRowSeparator: MobileFormRowSeparator?,
+    activatesOnPress: Bool,
+    sidebarDidSelect: _SplitSidebarSelectionHandler?
+  ) -> Element {
+    let roleKey = ObjectIdentifier(_BorderedListSectionRoleKey.self)
+    var updatedRoot = root
+
+    func decorateSections(_ el: inout Element) -> Bool {
+      if el.kind == .virtualList { return false }
+      if el.kind == .container(.vertical),
+        let rowsIndex = el.children.firstIndex(where: {
+          ($0.layoutValues[roleKey] as? _BorderedListSectionRole) == .rows
+        })
+      {
+        let hasHeader = el.children.contains {
+          ($0.layoutValues[roleKey] as? _BorderedListSectionRole) == .header
+        }
+        let hasFooter = el.children.contains {
+          ($0.layoutValues[roleKey] as? _BorderedListSectionRole) == .footer
+        }
+        let sectionInsets =
+          (el.children[rowsIndex].layoutValues[ObjectIdentifier(MobileFormRowInsets.self)]
+            as? MobileFormRowInsets)
+          ?? defaultRowInsets
+        let sectionSeparator =
+          (el.children[rowsIndex].layoutValues[ObjectIdentifier(MobileFormRowSeparator.self)]
+            as? MobileFormRowSeparator)
+          ?? defaultRowSeparator
+        let updatedRows = decorateBorderedRows(
+          el.children[rowsIndex].children,
+          hasLeadingDivider: hasHeader,
+          hasTrailingDivider: hasFooter,
+          selectedTag: selectedTag,
+          selectionFill: selectionFill,
+          separatorColor: separatorColor,
+          defaultRowInsets: sectionInsets,
+          defaultRowSeparator: sectionSeparator,
+          activatesOnPress: activatesOnPress,
+          sidebarDidSelect: sidebarDidSelect
+        )
+        el.children[rowsIndex].children = updatedRows
+        el.children[rowsIndex].markExternallyTransformedIfEvaluated()
+        el.markExternallyTransformedIfEvaluated()
+        return true
+      }
+      var mutated = false
+      for i in el.children.indices {
+        if decorateSections(&el.children[i]) {
+          mutated = true
+        }
+      }
+      if mutated {
+        el.markExternallyTransformedIfEvaluated()
+      }
+      return mutated
+    }
+
+    _ = decorateSections(&updatedRoot)
+
+    let topItems = flattenChildren(updatedRoot)
+    let hasDirectRows = topItems.contains { !$0.props.isListSection && $0.kind != .virtualList }
+    guard hasDirectRows else { return updatedRoot }
+
+    var processed: [Element] = []
+    var pendingRun: [Element] = []
+
+    func flushPendingRun() {
+      guard !pendingRun.isEmpty else { return }
+      processed.append(
+        contentsOf: decorateBorderedRows(
+          pendingRun,
+          hasLeadingDivider: false,
+          hasTrailingDivider: false,
+          selectedTag: selectedTag,
+          selectionFill: selectionFill,
+          separatorColor: separatorColor,
+          defaultRowInsets: defaultRowInsets,
+          defaultRowSeparator: defaultRowSeparator,
+          activatesOnPress: activatesOnPress,
+          sidebarDidSelect: sidebarDidSelect
+        )
+      )
+      pendingRun.removeAll(keepingCapacity: true)
+    }
+
+    for item in topItems {
+      if item.props.isListSection || item.kind == .virtualList {
+        flushPendingRun()
+        processed.append(item)
+      } else {
+        pendingRun.append(item)
+      }
+    }
+    flushPendingRun()
+
+    var fragmentProps = NodeProps()
+    fragmentProps.isLazyContainer = updatedRoot.props.isLazyContainer
+    var fragment = Element(kind: .fragment, props: fragmentProps, children: processed)
+    fragment.markExternallyTransformedIfEvaluated()
+    return fragment
   }
 
 }
@@ -2943,32 +4369,45 @@ public struct List<SelectionValue: Hashable, Content: View>: View {
     #else
     let env = EnvironmentValues.current
     let isBordered = env.isBorderedList
-    let scroll = ScrollView(.vertical) {
-      SelectableListBody(selection: selection, content: content)
-        .padding(env.isSidebarList
-          ? EdgeInsets(top: 0, leading: max(0, 10 - env.desktopSidebarInset),
-            bottom: 10, trailing: 10)
-          : (isBordered ? EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0)
-            : EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .environment(\.inGroupedForm, false)
-    }
-    if isBordered {
-      scroll
-        .background(
-          Color { s in s == .dark ? (0.125, 0.122, 0.129, 1) : (1, 1, 1, 1) },
-          in: Rectangle()
-        )
-        .overlay {
-          Rectangle()
-            .strokeBorder(
-              Color { s in s == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.14) },
-              lineWidth: 1
-            )
-            .allowsHitTesting(false)
-        }
+    let isIOS27InsetGrouped = env.usesIOS27InsetGroupedList
+    if isIOS27InsetGrouped {
+      let backdropColor = env.resolveIOS27InsetGroupedBackdrop()
+      ScrollView(.vertical) {
+        SelectableListBody(selection: selection, content: content)
+          .padding(MobileListMetrics.listContentInsets)
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .environment(\.inGroupedForm, false)
+          .environment(\.inIOS27InsetGroupedList, true)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+      .background(backdropColor)
     } else {
-      scroll
+      let scroll = ScrollView(.vertical) {
+        SelectableListBody(selection: selection, content: content)
+          .padding(env.isSidebarList
+            ? EdgeInsets(top: 0, leading: max(0, 10 - env.desktopSidebarInset),
+              bottom: 10, trailing: 10)
+            : (isBordered ? EdgeInsets.zero
+              : EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8)))
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .environment(\.inGroupedForm, false)
+          .environment(\.inIOS27InsetGroupedList, false)
+      }
+      if isBordered {
+        let borderedBackground: Color = env.scrollContentBackgroundHidden
+          ? .clear
+          : DesktopSplitViewPalette.detailBackground
+        let borderedStroke = SeparatorShapeStyle()._resolvePrimaryColor(in: env)
+        scroll
+          .background(borderedBackground, in: Rectangle())
+          .overlay {
+            Rectangle()
+              .strokeBorder(borderedStroke, lineWidth: 1)
+              .allowsHitTesting(false)
+          }
+      } else {
+        scroll
+      }
     }
     #endif
   }
@@ -3958,15 +5397,41 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
     self.currentValueLabel = EmptyView()
   }
 
+  private static func normalizedFraction<V: BinaryFloatingPoint>(value: V?, total: V) -> Double? {
+    guard let value else { return nil }
+    let rawTotal = Double(total)
+    guard rawTotal > 0 else { return nil }
+    let rawValue = Double(value)
+    guard rawTotal.isFinite else {
+      if rawValue.isNaN { return 0 }
+      return rawValue == .infinity ? 1 : 0
+    }
+    guard rawValue.isFinite else {
+      if rawValue.isNaN { return 0 }
+      return rawValue > 0 ? 1 : 0
+    }
+    let ratio = rawValue / rawTotal
+    guard ratio.isFinite else {
+      if ratio.isNaN { return 0 }
+      return ratio > 0 ? 1 : 0
+    }
+    return min(1, max(0, ratio))
+  }
+
+  private static func trackColor(desktop: Bool, ios27: Bool, scheme: ColorScheme) -> Color {
+    if ios27 {
+      let alpha: Double = scheme == .dark ? 0.36 : 0.20
+      return Color(red: 0.471, green: 0.471, blue: 0.502, opacity: alpha)
+    }
+    let opacity: Double = desktop ? 0.11 : 0.14
+    return Color.primary.opacity(opacity).resolved(in: scheme)
+  }
+
   public init<V: BinaryFloatingPoint>(
     value: V?,
     total: V = 1.0
   ) where Label == EmptyView, CurrentValueLabel == EmptyView {
-    if let value, total > 0 {
-      self.fraction = min(1, max(0, Double(value) / Double(total)))
-    } else {
-      self.fraction = nil
-    }
+    self.fraction = Self.normalizedFraction(value: value, total: total)
     self.label = EmptyView()
     self.currentValueLabel = EmptyView()
   }
@@ -3976,11 +5441,7 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
     total: V = 1.0,
     @ViewBuilder label: () -> Label
   ) where CurrentValueLabel == EmptyView {
-    if let value, total > 0 {
-      self.fraction = min(1, max(0, Double(value) / Double(total)))
-    } else {
-      self.fraction = nil
-    }
+    self.fraction = Self.normalizedFraction(value: value, total: total)
     self.label = label()
     self.currentValueLabel = EmptyView()
   }
@@ -3991,11 +5452,7 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
     @ViewBuilder label: () -> Label,
     @ViewBuilder currentValueLabel: () -> CurrentValueLabel
   ) {
-    if let value, total > 0 {
-      self.fraction = min(1, max(0, Double(value) / Double(total)))
-    } else {
-      self.fraction = nil
-    }
+    self.fraction = Self.normalizedFraction(value: value, total: total)
     self.label = label()
     self.currentValueLabel = currentValueLabel()
   }
@@ -4003,49 +5460,82 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
   public var body: some View {
     let env = EnvironmentValues.current
     let desktop = env.drawsDesktopControls
-    let resolvedTint = env.tint
-    let nativeVirtual = env.usesNativeVirtualization && !desktop
+    let ios27 = env.usesConfiguredIOS27Appearance
+    let usesComposed = desktop || ios27
+    let resolvedTint = env.tint.resolved(in: env.colorScheme)
+    let nativeVirtual = env.usesNativeVirtualization && !usesComposed
+    let semanticTitle: String = {
+      guard usesComposed, let text = label as? Text else { return "" }
+      return text.resolvedContent(in: env)
+    }()
     if let fraction, style.kind != .circular {
+      let clampedFraction = fraction.isFinite ? min(1, max(0, fraction)) : 0
+      let semantic = SemanticControl(
+        kind: "progressLinear",
+        doubleValue: clampedFraction,
+        title: semanticTitle,
+        tint: resolvedTint,
+        isIndeterminate: false
+      )
       VStack(alignment: .leading, spacing: 4) {
         if Label.self != EmptyView.self { label }
         if nativeVirtual {
           SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "progressLinear",
-              doubleValue: fraction,
-              tint: resolvedTint,
-              isIndeterminate: false
-            ),
-            content: Color.clear.frame(height: 6)
+            semantic: semantic,
+            content: Color.clear.frame(height: 6),
+            usesComposedContentOverride: false
+          )
+        } else if ios27 {
+          let barHeight: CGFloat = 4
+          let trackColor = Self.trackColor(desktop: false, ios27: true, scheme: env.colorScheme)
+          SemanticControlWrapper(
+            semantic: semantic,
+            content: GeometryReader { geo in
+              let trackWidth: CGFloat = geo.size.width.isFinite ? max(0, geo.size.width) : 0
+              let fillWidth: CGFloat = trackWidth * CGFloat(clampedFraction)
+              ZStack(alignment: .leading) {
+                Capsule().fill(trackColor).frame(height: barHeight)
+                Capsule().fill(resolvedTint).frame(width: fillWidth, height: barHeight)
+              }
+              .frame(height: barHeight)
+            }
+            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight),
+            usesComposedContentOverride: true,
+            dimsWhenDisabled: false
           )
         } else {
+          let barHeight: CGFloat = 6
+          let outerHeight: CGFloat = desktop ? 20 : 6
+          let trackColor = Self.trackColor(desktop: desktop, ios27: false, scheme: env.colorScheme)
           SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "progressLinear",
-              doubleValue: fraction,
-              tint: resolvedTint,
-              isIndeterminate: false
-            ),
+            semantic: semantic,
             content: GeometryReader { geo in
+              let trackWidth: CGFloat = geo.size.width.isFinite ? max(0, geo.size.width) : 0
+              let fillWidth: CGFloat = trackWidth * CGFloat(clampedFraction)
               ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(desktop ? 0.11 : 0.14)).frame(height: 6)
-                Capsule().fill(resolvedTint).frame(width: geo.size.width * CGFloat(fraction), height: 6)
+                Capsule().fill(trackColor).frame(height: barHeight)
+                Capsule().fill(resolvedTint).frame(width: fillWidth, height: barHeight)
               }
-              .frame(height: desktop ? 20 : 6)
+              .frame(height: outerHeight)
             }
-            .frame(height: desktop ? 20 : 6)
+            .frame(height: outerHeight),
+            usesComposedContentOverride: usesComposed
           )
         }
         if CurrentValueLabel.self != EmptyView.self { currentValueLabel }
       }
     } else if desktop {
+      let clampedFraction = fraction.flatMap { $0.isFinite ? min(1, max(0, $0)) : 0 }
       let indicator = SemanticControlWrapper(
         semantic: SemanticControl(
           kind: "progressCircular",
+          doubleValue: clampedFraction ?? 0,
+          title: semanticTitle,
           tint: resolvedTint,
-          isIndeterminate: true
+          isIndeterminate: clampedFraction == nil
         ),
-        content: DesktopRadialSpinner()
+        content: DesktopRadialSpinner(),
+        usesComposedContentOverride: true
       )
       if Label.self != EmptyView.self {
         VStack(alignment: .center, spacing: 4) {
@@ -4058,24 +5548,27 @@ public struct ProgressView<Label: View, CurrentValueLabel: View>: View {
         indicator
       }
     } else {
+      let clampedFraction = fraction.flatMap { $0.isFinite ? min(1, max(0, $0)) : 0 }
+      let semantic = SemanticControl(
+        kind: "progressCircular",
+        doubleValue: clampedFraction ?? 0,
+        title: semanticTitle,
+        tint: resolvedTint,
+        isIndeterminate: clampedFraction == nil
+      )
       HStack(spacing: 8) {
         if nativeVirtual {
           SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "progressCircular",
-              tint: resolvedTint,
-              isIndeterminate: true
-            ),
-            content: Color.clear.frame(width: 18, height: 18)
+            semantic: semantic,
+            content: Color.clear.frame(width: 18, height: 18),
+            usesComposedContentOverride: false
           )
         } else {
           SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "progressCircular",
-              tint: resolvedTint,
-              isIndeterminate: true
-            ),
-            content: SpinningProgressIndicator(tint: resolvedTint)
+            semantic: semantic,
+            content: SpinningProgressIndicator(tint: resolvedTint),
+            usesComposedContentOverride: usesComposed,
+            dimsWhenDisabled: false
           )
         }
         if Label.self != EmptyView.self { label }
@@ -4190,6 +5683,12 @@ public struct TextEditor: View {
             Color { s in s == .dark ? (0.12, 0.118, 0.125, 1) : (1, 1, 1, 1) },
             in: RoundedRectangle(cornerRadius: 6)
           )
+      } else if env.usesComposedIOS27TextField {
+        TextField("", text: text, axis: .vertical)
+          .textFieldStyle(.plain)
+          .padding(IOS27TextFieldMetrics.editorContentInsets)
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+          .background(IOS27TextFieldPalette.editorBackground)
       } else {
         TextField("", text: text, axis: .vertical)
       }
@@ -4456,17 +5955,23 @@ struct MobileTabPage<Page: View>: View, _PrimitiveView {
 struct MobileTabLayout<Page: View, Bar: View>: View {
   let activeIndex: Int
   let showsBar: Bool
+  var barHeight: CGFloat = 72
+  var barSpacing: CGFloat = 8
+  var usesComposedContentOverride: Bool? = nil
   let page: Page
   @ViewBuilder let bar: () -> Bar
 
   var body: some View {
-    let spacing: CGFloat = showsBar ? 8 : 0
-    let barHeight: CGFloat = 72
-    VStack(spacing: spacing) {
+    let spacing: CGFloat = showsBar ? barSpacing : 0
+    VStack(spacing: Double(spacing)) {
       SemanticControlWrapper(
         semantic: SemanticControl(
-          kind: "tabContent", doubleValue: showsBar ? barHeight + spacing : 0, intValue: activeIndex),
-        content: page.frame(maxWidth: .infinity, maxHeight: .infinity)
+          kind: "tabContent",
+          doubleValue: showsBar ? Double(barHeight + spacing) : 0,
+          intValue: activeIndex
+        ),
+        content: page.frame(maxWidth: .infinity, maxHeight: .infinity),
+        usesComposedContentOverride: usesComposedContentOverride
       )
       if showsBar {
         bar().frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
@@ -4492,6 +5997,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
   }
 
   public var body: some View {
+    let env = EnvironmentValues.current
     let tabs = _extractTabItems(from: content)
     let activeIndex: Int = {
       if let selection {
@@ -4503,69 +6009,179 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
       }
       return min(max(0, fallbackIndex), max(0, tabs.count - 1))
     }()
+    let selectTab: (Int) -> Void = { idx in
+      guard env.isEnabled, idx >= 0, idx < tabs.count else { return }
+      if let selection, let tag = tabs[idx].tag?.base as? SelectionValue {
+        selection.wrappedValue = tag
+      } else if let selection, let intTag = idx as? SelectionValue {
+        selection.wrappedValue = intTag
+      } else {
+        fallbackIndex = idx
+      }
+    }
 
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+    if env.usesMobileTabLayout {
+      mobileBody(tabs: tabs, activeIndex: activeIndex, env: env, selectTab: selectTab)
+    } else {
+      desktopBody(tabs: tabs, activeIndex: activeIndex, env: env, selectTab: selectTab)
+    }
+  }
+
+  @ViewBuilder
+  private func mobileBody(
+    tabs: [_TabItemDescriptor],
+    activeIndex: Int,
+    env: EnvironmentValues,
+    selectTab: @escaping (Int) -> Void
+  ) -> some View {
     if tabs.isEmpty {
       content.frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
+      let iconVectors: [VectorImage?] =
+        tabs.contains(where: { $0.iconVector != nil }) ? tabs.map(\.iconVector) : []
+      let usesComposed = env.usesComposedIOS27TabBar
+      let bottomInset: CGFloat = usesComposed
+        ? IOS27TabBarMetrics.bottomPadding(for: env.safeAreaInsets)
+        : 0
+      let barHeight: CGFloat = usesComposed
+        ? IOS27TabBarMetrics.totalSlotHeight(for: env.safeAreaInsets)
+        : 72
+      let barSpacing: CGFloat = usesComposed ? IOS27TabBarMetrics.contentSpacing : 8
       MobileTabLayout(
-        activeIndex: activeIndex, showsBar: !EnvironmentValues.current.hasFocusedEditor,
+        activeIndex: activeIndex,
+        showsBar: !env.hasFocusedEditor,
+        barHeight: barHeight,
+        barSpacing: barSpacing,
+        usesComposedContentOverride: usesComposed,
         page: MobileTabPage(
-          activeIndex: activeIndex, tags: tabs.map(\.tag), page: tabs[activeIndex].content)
-      ) {
-        let iconVectors: [VectorImage?] =
-          tabs.contains(where: { $0.iconVector != nil }) ? tabs.map(\.iconVector) : []
-        SemanticControlWrapper(
-          semantic: SemanticControl(
-            kind: "tabBar",
-            intValue: activeIndex,
-            items: tabs.map(\.title),
-            itemIcons: tabs.map(\.systemImage),
-            itemIconVectors: iconVectors,
-            tint: EnvironmentValues.current.tint
-          ),
-          content: HStack(spacing: 0) {
-            ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
-              let isSelected = idx == activeIndex
-              Button {
-                if let selection, let tag = tab.tag?.base as? SelectionValue {
-                  selection.wrappedValue = tag
-                } else if let selection, let intTag = idx as? SelectionValue {
-                  selection.wrappedValue = intTag
-                } else {
-                  fallbackIndex = idx
-                }
-              } label: {
-                VStack(spacing: 3) {
-                  if !tab.systemImage.isEmpty {
-                    Image(systemName: tab.systemImage)
-                      .font(.system(size: 18))
-                  }
-                  Text(verbatim: tab.title)
-                    .font(.caption)
-                }
-                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                .frame(maxWidth: .infinity, minHeight: 56)
-              }
-              .buttonStyle(.plain)
-            }
-          }
-          .frame(maxWidth: .infinity, maxHeight: .infinity)
-          .background(Color { s in s == .dark ? (0.11, 0.11, 0.12, 1) : (0.97, 0.97, 0.98, 1) }),
-          intAction: { idx in
-            guard idx >= 0, idx < tabs.count else { return }
-            if let selection, let tag = tabs[idx].tag?.base as? SelectionValue {
-              selection.wrappedValue = tag
-            } else if let selection, let intTag = idx as? SelectionValue {
-              selection.wrappedValue = intTag
-            } else {
-              fallbackIndex = idx
-            }
-          }
+          activeIndex: activeIndex,
+          tags: tabs.map(\.tag),
+          page: tabs[activeIndex].content
         )
+      ) {
+        if usesComposed {
+          composedMobileTabBar(
+            tabs: tabs,
+            iconVectors: iconVectors,
+            activeIndex: activeIndex,
+            bottomInset: bottomInset,
+            env: env,
+            selectTab: selectTab
+          )
+        } else {
+          nativeMobileTabBar(
+            tabs: tabs,
+            iconVectors: iconVectors,
+            activeIndex: activeIndex,
+            env: env,
+            selectTab: selectTab
+          )
+        }
       }
     }
-    #else
+  }
+
+  private func composedMobileTabBar(
+    tabs: [_TabItemDescriptor],
+    iconVectors: [VectorImage?],
+    activeIndex: Int,
+    bottomInset: CGFloat,
+    env: EnvironmentValues,
+    selectTab: @escaping (Int) -> Void
+  ) -> some View {
+    let barItems: [IOS27TabBarItem] = tabs.map { tab in
+      IOS27TabBarItem(
+        title: tab.title,
+        systemImage: tab.systemImage,
+        iconVector: tab.iconVector
+      )
+    }
+    let semantic = SemanticControl(
+      kind: "tabBar",
+      intValue: activeIndex,
+      items: tabs.map(\.title),
+      itemIcons: tabs.map(\.systemImage),
+      itemIconVectors: iconVectors,
+      tint: MobileButtonPalette.tint(env.tint)
+    )
+    let insets = EdgeInsets(
+      top: 0,
+      leading: Double(IOS27TabBarMetrics.horizontalMargin),
+      bottom: Double(bottomInset),
+      trailing: Double(IOS27TabBarMetrics.horizontalMargin)
+    )
+    return SemanticControlWrapper(
+      semantic: semantic,
+      content: IOS27TabBarView(
+        items: barItems,
+        activeIndex: activeIndex,
+        onSelect: selectTab
+      ),
+      usesComposedContentOverride: true,
+      dimsWhenDisabled: false,
+      intAction: selectTab
+    )
+    .padding(insets)
+  }
+
+  private func nativeMobileTabBar(
+    tabs: [_TabItemDescriptor],
+    iconVectors: [VectorImage?],
+    activeIndex: Int,
+    env: EnvironmentValues,
+    selectTab: @escaping (Int) -> Void
+  ) -> some View {
+    let semantic = SemanticControl(
+      kind: "tabBar",
+      intValue: activeIndex,
+      items: tabs.map(\.title),
+      itemIcons: tabs.map(\.systemImage),
+      itemIconVectors: iconVectors,
+      tint: env.tint
+    )
+    let background = Color { scheme in
+      if scheme == .dark {
+        return (r: 0.11, g: 0.11, b: 0.12, a: 1.0)
+      }
+      return (r: 0.97, g: 0.97, b: 0.98, a: 1.0)
+    }
+    let row = HStack(spacing: 0) {
+      ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
+        let isSelected = idx == activeIndex
+        Button {
+          selectTab(idx)
+        } label: {
+          VStack(spacing: 3) {
+            if !tab.systemImage.isEmpty {
+              Image(systemName: tab.systemImage)
+                .font(.system(size: 18))
+            }
+            Text(verbatim: tab.title)
+              .font(.caption)
+          }
+          .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+          .frame(maxWidth: .infinity, minHeight: 56)
+        }
+        .buttonStyle(.plain)
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .background(background)
+
+    return SemanticControlWrapper(
+      semantic: semantic,
+      content: row,
+      usesComposedContentOverride: false,
+      intAction: selectTab
+    )
+  }
+
+  private func desktopBody(
+    tabs: [_TabItemDescriptor],
+    activeIndex: Int,
+    env: EnvironmentValues,
+    selectTab: @escaping (Int) -> Void
+  ) -> some View {
     ZStack(alignment: .top) {
       Group {
         if !tabs.isEmpty {
@@ -4609,7 +6225,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
             items: tabs.map(\.title),
             itemIcons: tabs.map(\.systemImage),
             itemIconVectors: iconVectors,
-            tint: EnvironmentValues.current.tint
+            tint: env.tint
           ),
           content: HStack(spacing: 0) {
             ForEach(Array(tabs.enumerated()), id: \.offset) { idx, tab in
@@ -4621,13 +6237,7 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
                   .frame(width: 1, height: 12)
               }
               Button {
-                if let selection, let tag = tab.tag?.base as? SelectionValue {
-                  selection.wrappedValue = tag
-                } else if let selection, let intTag = idx as? SelectionValue {
-                  selection.wrappedValue = intTag
-                } else {
-                  fallbackIndex = idx
-                }
+                selectTab(idx)
               } label: {
                 ZStack {
                   Text(verbatim: tab.title)
@@ -4688,20 +6298,10 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
               )
               .allowsHitTesting(false)
           },
-          intAction: { idx in
-            guard idx >= 0, idx < tabs.count else { return }
-            if let selection, let tag = tabs[idx].tag?.base as? SelectionValue {
-              selection.wrappedValue = tag
-            } else if let selection, let intTag = idx as? SelectionValue {
-              selection.wrappedValue = intTag
-            } else {
-              fallbackIndex = idx
-            }
-          }
+          intAction: selectTab
         )
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
-    #endif
   }
 }

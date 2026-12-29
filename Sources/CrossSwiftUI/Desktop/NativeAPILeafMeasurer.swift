@@ -19,6 +19,15 @@
     )
     #if os(Windows)
       var usesWinUILabels = false
+    #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      var environment = EnvironmentValues() {
+        didSet { invalidateCaches() }
+      }
+      var mobileTrackingCalibrationEnabled = true {
+        didSet {
+          if oldValue != mobileTrackingCalibrationEnabled { invalidateCaches() }
+        }
+      }
     #endif
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       private struct AdvanceKey: Hashable {
@@ -96,6 +105,7 @@
         #if os(Linux) && !CROSS_SWIFTUI_HARMONY
           let face = request.font ?? .body
           if request.runs.isEmpty, request.tracking == 0,
+            !MobileTextAdvances.supports(request.text, font: face, environment: environment),
             TextMeasureRequest.usesDesktopMetrics(request.text),
             !TextMeasureRequest.isDesktopParagraph(request.text, font: face),
             let fit = fittedFonts[face]
@@ -280,7 +290,9 @@
     func displayFont(text: String, font: Font?, tracking: Double, hasRuns: Bool) -> Font {
       let face = font ?? .body
       #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-        guard !hasRuns, tracking == 0, TextMeasureRequest.usesDesktopMetrics(text) else { return face }
+        guard !hasRuns, tracking == 0, TextMeasureRequest.usesDesktopMetrics(text),
+          !MobileTextAdvances.supports(text, font: face, environment: environment)
+        else { return face }
         let prose = TextMeasureRequest.isDesktopParagraph(text, font: face)
         if let cached = prose ? paragraphFonts[face] : fittedFonts[face]?.font { return cached }
         let samples = prose ? TextMeasureRequest.paragraphSamples : TextMeasureRequest.desktopWidthSamples
@@ -351,6 +363,12 @@
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         guard tracking == 0, !hasRuns else { return (tracking, nil) }
         let face = font ?? .body
+        if MobileTextAdvances.supports(text, font: face, environment: environment) {
+          if let spacing = mobileCalibratedTracking(text, face: face) {
+            return (spacing.tracking, spacing.rawSize)
+          }
+          return (tracking, nil)
+        }
         let paragraph = TextMeasureRequest.isDesktopParagraph(text, font: face)
         if let spacing = calibratedTracking(text, face: face, paragraph: paragraph, fittedFont: fittedFont) {
           return (spacing.tracking, spacing.rawSize)
@@ -414,6 +432,58 @@
         labelSpacing.setValue(result, forKey: key)
         return result
       }
+
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        private func mobileCalibratedTracking(
+          _ text: String,
+          face: Font
+        ) -> CalibratedLabelSpacing? {
+          guard mobileTrackingCalibrationEnabled else { return nil }
+          let count = text.utf8.count
+          guard count >= 2 else { return nil }
+          let key = TextMetricKey(text: text, font: face)
+          if let cached = labelSpacing.value(forKey: key) { return cached }
+          guard let reference = MobileTextAdvances.referenceWidth(
+            text, font: face, environment: environment
+          ),
+            let raw = Self.measureSingleLineNative(text: text, font: face, tracking: 0),
+            raw.width.isFinite, raw.width > 3
+          else { return nil }
+          let tracking = Self.mobileTracking(
+            reference: reference,
+            measured: raw.width - 3,
+            gaps: count - 1,
+            size: Double(face.size)
+          )
+          let result = CalibratedLabelSpacing(
+            tracking: tracking,
+            trim: 0,
+            rawSize: raw
+          )
+          labelSpacing.setValue(result, forKey: key)
+          return result
+        }
+
+        // GTK's View::MeasureText adds a three-point clipping cushion to Pango's
+        // layout width. Callers pass the un-cushioned advance (`raw.width - 3`)
+        // so short labels and already-matched fonts are never over-compressed.
+        static func mobileTracking(
+          reference: Double,
+          measured: Double,
+          gaps: Int,
+          size: Double
+        ) -> Double {
+          guard gaps > 0, size.isFinite, size > 0,
+            reference.isFinite, reference > 0,
+            measured.isFinite, measured > 0
+          else { return 0 }
+          let delta = reference - measured
+          guard abs(delta) > 0.25 else { return 0 }
+          let limit = size * 0.06
+          let rawTracking = delta / Double(gaps)
+          return min(limit, max(-limit, rawTracking))
+        }
+      #endif
     #endif
 
     #if os(Windows)

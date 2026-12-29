@@ -382,15 +382,15 @@ public struct Button<Label: View>: View {
 }
 extension Button: _PrimitiveView {
   func _makeElement(path: ViewPath) -> Element {
-    if let inherited = EnvironmentValues.current.inheritedButtonStyle {
+    let env = EnvironmentValues.current
+    if let inherited = env.inheritedButtonStyle {
       var el = inherited(AnyView(label), role, path.appending(index: 0), action)
       if role == .cancel && el.props.keyboardShortcut == nil {
         el.props.keyboardShortcut = .cancelAction
       }
       return el
     }
-    #if !CROSS_SWIFTUI_HARMONY_DESKTOP
-    if EnvironmentValues.current.usesNativeDefaultButton {
+    if !env.drawsDesktopControls && !env.usesConfiguredIOS27Appearance && env.usesNativeDefaultButton {
       if Label.self == Text.self, !title.isEmpty { return nativeButton(title) }
       let renderedLabel = _render(label, path: path.appending(index: 0))
       let resolvedTitle = title.isEmpty ? renderedLabel.joinedText : title
@@ -398,7 +398,6 @@ extension Button: _PrimitiveView {
         return nativeButton(resolvedTitle)
       }
     }
-    #endif
     var styled = _render(
       StyledButton(button: self, style: DefaultButtonStyle()),
       path: path.appending(index: 1)
@@ -408,18 +407,16 @@ extension Button: _PrimitiveView {
   }
 
   private func nativeButton(_ resolvedTitle: String) -> Element {
+    let env = EnvironmentValues.current
     var props = NodeProps()
     if role == .cancel { props.keyboardShortcut = .cancelAction }
     if role == .destructive {
-      props.foreground = Color.red._resolvePrimaryColor(in: EnvironmentValues.current)
+      props.foreground = Color.red._resolvePrimaryColor(in: env)
+    } else {
+      props.foreground = env.tint._resolvePrimaryColor(in: env)
     }
-    #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    if props.foreground == nil {
-      props.foreground = EnvironmentValues.current.tint._resolvePrimaryColor(in: EnvironmentValues.current)
-    }
-    #endif
     props.text = resolvedTitle
-    props.controlSize = EnvironmentValues.current.controlSize
+    props.controlSize = env.controlSize
     return Element(kind: .button, props: props, action: action)
   }
 }

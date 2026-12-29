@@ -2537,10 +2537,6 @@ private enum DismissSearchKey: EnvironmentKey {
   static let defaultValue = DismissAction()
 }
 
-private enum ControlActiveStateKey: EnvironmentKey {
-  static let defaultValue: ControlActiveState = .key
-}
-
 private enum AppearsActiveKey: EnvironmentKey {
   static let defaultValue = true
 }
@@ -2571,8 +2567,8 @@ extension EnvironmentValues {
     set { self[DismissSearchKey.self] = newValue }
   }
   public var controlActiveState: ControlActiveState {
-    get { self[ControlActiveStateKey.self] }
-    set { self[ControlActiveStateKey.self] = newValue }
+    get { controlActiveStateStorage }
+    set { controlActiveStateStorage = newValue }
   }
   public var appearsActive: Bool {
     get { self[AppearsActiveKey.self] }

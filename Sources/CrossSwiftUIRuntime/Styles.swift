@@ -220,10 +220,15 @@ public struct Rectangle: Shape {
 }
 public struct RoundedRectangle: Shape {
   public let cornerRadius: CGFloat
+  public let style: RoundedCornerStyle
   nonisolated public init(cornerRadius: CGFloat, style: RoundedCornerStyle = .continuous) {
     self.cornerRadius = cornerRadius
+    self.style = style
   }
-  public var body: some View { ShapeView(radius: cornerRadius, fill: .black) }
+  nonisolated public func path(in rect: CGRect) -> Path {
+    Path(roundedRect: rect, cornerRadius: cornerRadius, style: style)
+  }
+  public var body: some View { fill(Color.black) }
 }
 extension Shape where Self == Rectangle {
   nonisolated public static var rect: Rectangle { Rectangle() }

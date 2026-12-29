@@ -4,6 +4,108 @@
 
 // MARK: - DisclosureGroup
 
+private extension EnvironmentValues {
+  /// Renders composed iOS 27 disclosure layout and trailing chevron styling
+  /// when `.iOS27` appearance is explicitly configured on a composed host.
+  var usesComposedIOS27Disclosure: Bool {
+    usesConfiguredIOS27Appearance && !usesNativeDefaultButton
+  }
+
+  /// Preserves the native-hosted mobile disclosure baseline (mobile hosts with
+  /// native control overrides retained) without falling back to desktop layout.
+  var usesNativeHostedMobileDisclosure: Bool {
+    usesConfiguredIOS27Appearance && usesNativeDefaultButton
+  }
+}
+
+private enum IOS27DisclosureMetrics {
+  static let headerSpacing: Double = 8
+  static let standaloneContentSpacing: Double = 4
+  static let listContentSpacing: Double = 8
+  static let contentStackSpacing: Double = 4
+  static let chevronFontSize: CGFloat = 14
+  static let chevronBoxSize: CGFloat = 16
+  static let disabledLabelOpacity: Double = 0.40
+  static let pressedOpacity: Double = 0.55
+}
+
+private enum IOS27DisclosurePalette {
+  static func chevronForeground(
+    in env: EnvironmentValues,
+    isEnabled: Bool
+  ) -> Color {
+    if !isEnabled {
+      return MobileButtonPalette.borderlessDisabledForeground
+    }
+    return env.foregroundColor ?? .primary
+  }
+}
+
+private struct IOS27DisclosureLayoutBridge: _FillsHintingLayoutBridge {
+  func fills(horizontal: Bool) -> Bool? {
+    horizontal ? true : false
+  }
+
+  func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
+    guard let child = children.first else { return .zero }
+    let natural = engine.sizeThatFits(
+      child,
+      proposal: ProposedViewSize(width: proposal.width, height: nil)
+    )
+    let width: CGFloat
+    if let proposedWidth = proposal.width, proposedWidth.isFinite {
+      width = proposedWidth
+    } else {
+      width = natural.width
+    }
+    let height: CGFloat
+    if let proposedHeight = proposal.height, proposedHeight.isFinite {
+      height = max(natural.height, proposedHeight)
+    } else {
+      height = natural.height
+    }
+    return CGSize(width: width, height: height)
+  }
+
+  func placements(_ bounds: CGRect, children: [Element], engine: LayoutEngine) -> [CGRect] {
+    guard let child = children.first else { return [] }
+    let natural = engine.sizeThatFits(
+      child,
+      proposal: ProposedViewSize(width: bounds.width, height: nil)
+    )
+    return [CGRect(x: bounds.minX, y: bounds.minY, width: bounds.width, height: natural.height)]
+  }
+}
+
+private struct IOS27DisclosureContainer<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+
+  var body: Never { fatalError("IOS27DisclosureContainer is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let child = _render(content, path: path.appending(index: 0))
+    var element = Element(kind: .customLayout, children: [child])
+    element.layout = IOS27DisclosureLayoutBridge()
+    return element
+  }
+}
+
+private struct IOS27DisclosureButtonStyle: ButtonStyle {
+  @ViewBuilder
+  func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    let mobile = IOS27ButtonMetrics(env.controlSize)
+    let styled = configuration.label
+      .font(env.font ?? mobile.font)
+    if env.isEnabled && configuration.isPressed {
+      styled.opacity(IOS27DisclosureMetrics.pressedOpacity)
+    } else {
+      styled
+    }
+  }
+}
+
 public struct DisclosureGroup<Label: View, Content: View>: View {
   let label: Label
   let content: () -> Content
@@ -69,31 +171,87 @@ public struct DisclosureGroup<Label: View, Content: View>: View {
     self.label = Text(verbatim: String(title))
   }
 
-  public var body: some View {
-    let expanded = externalExpanded?.wrappedValue ?? internalExpanded
+  private func toggleExpanded(isEnabled: Bool) {
+    guard isEnabled else { return }
+    if let externalExpanded {
+      externalExpanded.wrappedValue.toggle()
+    } else {
+      internalExpanded.toggle()
+    }
+  }
+
+  @ViewBuilder
+  private func ios27HeaderLabel(isEnabled: Bool) -> some View {
+    let base = label
+      .frame(maxWidth: .infinity, alignment: .leading)
+    if isEnabled {
+      base
+    } else {
+      base.opacity(IOS27DisclosureMetrics.disabledLabelOpacity)
+    }
+  }
+
+  @ViewBuilder
+  private func ios27Body(
+    env: EnvironmentValues,
+    expanded: Bool,
+    isEnabled: Bool
+  ) -> some View {
+    let inListOrForm = env.inIOS27InsetGroupedList || env.inIOS27GroupedForm
+    let sectionSpacing = inListOrForm
+      ? IOS27DisclosureMetrics.listContentSpacing
+      : IOS27DisclosureMetrics.standaloneContentSpacing
+    let chevronColor = IOS27DisclosurePalette.chevronForeground(
+      in: env,
+      isEnabled: isEnabled
+    )
+
+    let stack = VStack(alignment: .leading, spacing: sectionSpacing) {
+      Button {
+        toggleExpanded(isEnabled: isEnabled)
+      } label: {
+        HStack(alignment: .center, spacing: IOS27DisclosureMetrics.headerSpacing) {
+          ios27HeaderLabel(isEnabled: isEnabled)
+          Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: IOS27DisclosureMetrics.chevronFontSize, weight: .semibold))
+            .foregroundStyle(chevronColor)
+            .frame(
+              width: IOS27DisclosureMetrics.chevronBoxSize,
+              height: IOS27DisclosureMetrics.chevronBoxSize
+            )
+            .accessibilityHidden(true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(IOS27DisclosureButtonStyle())
+
+      if expanded {
+        VStack(alignment: .leading, spacing: IOS27DisclosureMetrics.contentStackSpacing) {
+          content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+      }
+    }
+
+    if inListOrForm {
+      stack.frame(maxWidth: .infinity, alignment: .topLeading)
+    } else {
+      IOS27DisclosureContainer(content: stack)
+    }
+  }
+
+  private func nativeMobileDefaultBody(expanded: Bool, isEnabled: Bool) -> some View {
     VStack(alignment: .leading, spacing: 6) {
       Button {
-        if let externalExpanded {
-          externalExpanded.wrappedValue.toggle()
-        } else {
-          internalExpanded.toggle()
-        }
+        toggleExpanded(isEnabled: isEnabled)
       } label: {
         HStack(spacing: 6) {
-          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
           label
           Spacer()
           Image(systemName: expanded ? "chevron.down" : "chevron.right")
             .font(.system(size: 14, weight: .semibold))
             .frame(width: 16, height: 16)
-          #else
-          Image(systemName: expanded ? "chevron.down" : "chevron.right")
-            .font(.system(size: 11, weight: .semibold))
-            .foregroundStyle(.secondary)
-            .frame(width: 14, height: 14)
-          label
-          Spacer()
-          #endif
         }
         .contentShape(Rectangle())
       }
@@ -103,10 +261,48 @@ public struct DisclosureGroup<Label: View, Content: View>: View {
         VStack(alignment: .leading, spacing: 4) {
           content()
         }
-        #if !os(Android) && (!CROSS_SWIFTUI_HARMONY || CROSS_SWIFTUI_HARMONY_DESKTOP)
-        .padding(.leading, 18)
-        #endif
       }
+    }
+  }
+
+  private func desktopDefaultBody(expanded: Bool, isEnabled: Bool) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Button {
+        toggleExpanded(isEnabled: isEnabled)
+      } label: {
+        HStack(spacing: 6) {
+          Image(systemName: expanded ? "chevron.down" : "chevron.right")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .frame(width: 14, height: 14)
+          label
+          Spacer()
+        }
+        .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+
+      if expanded {
+        VStack(alignment: .leading, spacing: 4) {
+          content()
+        }
+        .padding(.leading, 18)
+      }
+    }
+  }
+
+  @ViewBuilder
+  public var body: some View {
+    let env = EnvironmentValues.current
+    let expanded = externalExpanded?.wrappedValue ?? internalExpanded
+    let isEnabled = env.isEnabled
+
+    if env.usesComposedIOS27Disclosure {
+      ios27Body(env: env, expanded: expanded, isEnabled: isEnabled)
+    } else if env.usesNativeHostedMobileDisclosure {
+      nativeMobileDefaultBody(expanded: expanded, isEnabled: isEnabled)
+    } else {
+      desktopDefaultBody(expanded: expanded, isEnabled: isEnabled)
     }
   }
 }
@@ -345,6 +541,11 @@ extension View {
   }
 }
 
+private let datePickerEnglishShortMonths = [
+  "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+  "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+]
+
 public struct DatePicker<Label: View>: View {
   let label: Label
   let selection: Binding<Date>
@@ -424,16 +625,18 @@ public struct DatePicker<Label: View>: View {
     return result
   }
 
-  private func shift(_ component: Calendar.Component, by value: Int) {
-    let cal = Calendar.current
-    if let next = cal.date(byAdding: component, value: value, to: selection.wrappedValue) {
+  private func shift(
+    _ component: Calendar.Component,
+    by value: Int,
+    calendarContext: DatePickerCalendarContext
+  ) {
+    if let next = calendarContext.date(byAdding: component, value: value, to: selection.wrappedValue) {
       selection.wrappedValue = clamp(next)
     }
   }
 
-  private func formattedSummary(_ date: Date) -> String {
-    let cal = Calendar.current
-    let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: date)
+  private func formattedSummary(_ date: Date, calendarContext: DatePickerCalendarContext) -> String {
+    let comps = calendarContext.dateComponents([.year, .month, .day, .hour, .minute], from: date)
     var parts: [String] = []
     if displayedComponents.contains(.date) {
       let y = comps.year ?? 2026
@@ -449,44 +652,161 @@ public struct DatePicker<Label: View>: View {
     return parts.joined(separator: " ")
   }
 
+  private func formattedIOS27Date(
+    _ date: Date,
+    locale: Locale,
+    calendarContext: DatePickerCalendarContext
+  ) -> String {
+    let comps = calendarContext.dateComponents([.year, .month, .day], from: date)
+    let y = comps.year ?? 2026
+    let m = comps.month ?? 1
+    let d = comps.day ?? 1
+    let lang = locale.identifier
+      .replacingOccurrences(of: "_", with: "-")
+      .lowercased()
+      .split(separator: "-")
+      .first
+      .map(String.init) ?? ""
+    switch lang {
+    case "zh":
+      return "\(y)年\(m)月\(d)日"
+    case "ja":
+      return String(format: "%04d/%02d/%02d", y, m, d)
+    case "ko":
+      return "\(y). \(m). \(d)."
+    default:
+      let monthName = (1...12).contains(m) ? datePickerEnglishShortMonths[m - 1] : "\(m)"
+      return "\(monthName) \(d), \(y)"
+    }
+  }
+
+  private func formattedIOS27Time(
+    _ date: Date,
+    calendarContext: DatePickerCalendarContext
+  ) -> String {
+    let comps = calendarContext.dateComponents([.hour, .minute], from: date)
+    let h = comps.hour ?? 0
+    let minVal = comps.minute ?? 0
+    return String(format: "%02d:%02d", h, minVal)
+  }
+
+  private func resolvedIOS27Font(in env: EnvironmentValues) -> Font {
+    env.font ?? MobileFormMetrics.resolvedRowBodyFont(in: env)
+  }
+
   @ViewBuilder
-  private func calendarGrid() -> some View {
-    let cal = Calendar.current
+  private func iOS27CompactPill(_ text: String, env: EnvironmentValues) -> some View {
+    let pillFill = Color { scheme in
+      if scheme == .dark {
+        return (r: 0.463, g: 0.463, b: 0.502, a: 0.24)
+      }
+      return (r: 239.0 / 255.0, g: 239.0 / 255.0, b: 240.0 / 255.0, a: 1.0)
+    }
+    Text(verbatim: text)
+      .font(resolvedIOS27Font(in: env))
+      .lineLimit(1)
+      .foregroundStyle(isExpanded ? env.tint : Color.primary)
+      .padding(.horizontal, 12)
+      .padding(.vertical, 4)
+      .frame(minHeight: 34)
+      .background(pillFill, in: Capsule(style: .continuous))
+  }
+
+  @ViewBuilder
+  private func compactTriggerLabel(
+    env: EnvironmentValues,
+    calendarContext: DatePickerCalendarContext
+  ) -> some View {
+    if env.usesConfiguredIOS27Appearance {
+      let current = selection.wrappedValue
+      let showDate = displayedComponents.contains(.date)
+      let showTime = displayedComponents.contains(.hourAndMinute)
+      if showDate && showTime {
+        HStack(spacing: 6) {
+          iOS27CompactPill(
+            formattedIOS27Date(current, locale: env.locale, calendarContext: calendarContext),
+            env: env
+          )
+          iOS27CompactPill(
+            formattedIOS27Time(current, calendarContext: calendarContext),
+            env: env
+          )
+        }
+      } else if showTime {
+        iOS27CompactPill(
+          formattedIOS27Time(current, calendarContext: calendarContext),
+          env: env
+        )
+      } else {
+        iOS27CompactPill(
+          formattedIOS27Date(current, locale: env.locale, calendarContext: calendarContext),
+          env: env
+        )
+      }
+    } else {
+      HStack(spacing: 6) {
+        Image(systemName: displayedComponents == .hourAndMinute ? "clock" : "calendar")
+          .font(.system(size: 12))
+          .foregroundStyle(.secondary)
+        Text(verbatim: formattedSummary(selection.wrappedValue, calendarContext: calendarContext))
+          .lineLimit(1)
+      }
+      .padding(.horizontal, 10)
+      .padding(.vertical, 5)
+      .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+      .opacity(env.isEnabled ? 1.0 : 0.45)
+    }
+  }
+
+  @ViewBuilder
+  private func calendarGrid(
+    env: EnvironmentValues,
+    calendarContext: DatePickerCalendarContext
+  ) -> some View {
     let current = selection.wrappedValue
-    let comps = cal.dateComponents([.year, .month, .day, .hour, .minute], from: current)
+    let comps = calendarContext.dateComponents([.year, .month, .day, .hour, .minute], from: current)
     let year = comps.year ?? 2026
     let month = comps.month ?? 1
     let day = comps.day ?? 1
-    let daysCount = cal.range(of: .day, in: .month, for: current)?.count ?? 30
-    let tint = EnvironmentValues.current.tint
+    let daysCount = calendarContext.daysInMonth(for: current)
+    let tint = env.tint
 
     VStack(spacing: 8) {
       if displayedComponents.contains(.date) {
         HStack {
-          Button("‹") { shift(.month, by: -1) }.buttonStyle(.borderless)
+          Button("‹") { shift(.month, by: -1, calendarContext: calendarContext) }.buttonStyle(.borderless)
           Spacer()
           Text(verbatim: String(format: "%04d-%02d", year, month)).font(.headline)
           Spacer()
-          Button("›") { shift(.month, by: 1) }.buttonStyle(.borderless)
+          Button("›") { shift(.month, by: 1, calendarContext: calendarContext) }.buttonStyle(.borderless)
         }
-        let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
-        LazyVGrid(columns: columns, spacing: 4) {
-          ForEach(1...daysCount, id: \.self) { d in
-            let isSelected = d == day
-            Button {
-              var next = comps
-              next.day = d
-              if let date = cal.date(from: next) {
-                selection.wrappedValue = clamp(date)
+        let rowCount = (daysCount + 6) / 7
+        VStack(alignment: .leading, spacing: 4) {
+          ForEach(0..<rowCount, id: \.self) { row in
+            HStack(spacing: 4) {
+              ForEach(0..<7, id: \.self) { col in
+                let d = row * 7 + col + 1
+                if d <= daysCount {
+                  let isSelected = d == day
+                  Button {
+                    var next = comps
+                    next.day = d
+                    if let date = calendarContext.date(from: next, referenceDate: current) {
+                      selection.wrappedValue = clamp(date)
+                    }
+                  } label: {
+                    Text(verbatim: "\(d)")
+                      .font(.caption)
+                      .foregroundStyle(isSelected ? Color.white : Color.primary)
+                      .frame(width: 26, height: 24)
+                      .background(isSelected ? tint : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                  }
+                  .buttonStyle(.plain)
+                } else {
+                  Color.clear.frame(width: 26, height: 24)
+                }
               }
-            } label: {
-              Text(verbatim: "\(d)")
-                .font(.caption)
-                .foregroundStyle(isSelected ? Color.white : Color.primary)
-                .frame(width: 26, height: 24)
-                .background(isSelected ? tint : Color.clear, in: RoundedRectangle(cornerRadius: 6))
             }
-            .buttonStyle(.plain)
           }
         }
       }
@@ -494,11 +814,11 @@ public struct DatePicker<Label: View>: View {
         HStack(spacing: 8) {
           Text("Time").font(.caption).foregroundStyle(.secondary)
           Spacer()
-          Button("−1h") { shift(.hour, by: -1) }.buttonStyle(.bordered)
+          Button("−1h") { shift(.hour, by: -1, calendarContext: calendarContext) }.buttonStyle(.bordered)
           Text(verbatim: String(format: "%02d:%02d", comps.hour ?? 0, comps.minute ?? 0))
             .font(.body)
-          Button("+1h") { shift(.hour, by: 1) }.buttonStyle(.bordered)
-          Button("+15m") { shift(.minute, by: 15) }.buttonStyle(.bordered)
+          Button("+1h") { shift(.hour, by: 1, calendarContext: calendarContext) }.buttonStyle(.bordered)
+          Button("+15m") { shift(.minute, by: 15, calendarContext: calendarContext) }.buttonStyle(.bordered)
         }
       }
     }
@@ -532,6 +852,8 @@ public struct DatePicker<Label: View>: View {
   }
 
   public var body: some View {
+    let env = EnvironmentValues.current
+    let calendarContext = DatePickerCalendarContext(environment: env)
     let semantic = SemanticControl(
       kind: "datePicker",
       doubleValue: selection.wrappedValue.timeIntervalSince1970,
@@ -540,52 +862,67 @@ public struct DatePicker<Label: View>: View {
       title: resolvedLabelTitle(),
       subtitle: componentsSubtitle,
       styleName: styleNameString,
-      tint: EnvironmentValues.current.tint
+      tint: env.tint
     )
     let updateDate: (Double, Bool) -> Void = { newValue, _ in
       selection.wrappedValue = clamp(Date(timeIntervalSince1970: newValue))
     }
     if style.kind == .graphical {
       VStack(alignment: .leading, spacing: 6) {
-        if !EnvironmentValues.current.labelsHidden {
-          label
+        if !env.labelsHidden {
+          if env.usesConfiguredIOS27Appearance {
+            label.font(resolvedIOS27Font(in: env))
+          } else {
+            label
+          }
         }
         SemanticControlWrapper(
           semantic: semantic,
-          content: calendarGrid(),
+          content: calendarGrid(env: env, calendarContext: calendarContext),
           doubleAction: updateDate
         )
       }
     } else {
-      HStack(spacing: 8) {
-        if !EnvironmentValues.current.labelsHidden {
-          label
-          Spacer()
+      let trigger = SemanticControlWrapper(
+        semantic: semantic,
+        content: Button {
+          guard env.isEnabled else { return }
+          isExpanded.toggle()
+        } label: {
+          compactTriggerLabel(env: env, calendarContext: calendarContext)
         }
-        SemanticControlWrapper(
-          semantic: semantic,
-          content: Button {
-            isExpanded.toggle()
-          } label: {
-            HStack(spacing: 6) {
-              Image(systemName: displayedComponents == .hourAndMinute ? "clock" : "calendar")
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-              Text(verbatim: formattedSummary(selection.wrappedValue))
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 6))
+        .buttonStyle(.plain)
+        #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
+        .frame(minWidth: displayedComponents.contains([.date, .hourAndMinute]) ? 190 : nil, minHeight: 34)
+        #endif
+        .popover(isPresented: $isExpanded) {
+          calendarGrid(env: env, calendarContext: calendarContext)
+        },
+        doubleAction: updateDate
+      )
+      if env.usesConfiguredIOS27Appearance {
+        HStack(alignment: .center, spacing: 0) {
+          if !env.labelsHidden {
+            label
+              .font(resolvedIOS27Font(in: env))
+            Spacer(
+              minLength: Double(
+                env.inIOS27GroupedForm
+                  ? MobileFormMetrics.controlLabelPreferredMinSpacing
+                  : IOS27SwitchMetrics.standaloneLabelSpacing
+              )
+            )
           }
-          .buttonStyle(.plain)
-          #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-          .frame(minWidth: displayedComponents.contains([.date, .hourAndMinute]) ? 190 : nil, minHeight: 34)
-          #endif
-          .popover(isPresented: $isExpanded) {
-            calendarGrid()
-          },
-          doubleAction: updateDate
-        )
+          trigger
+        }
+      } else {
+        HStack(spacing: 8) {
+          if !env.labelsHidden {
+            label
+            Spacer()
+          }
+          trigger
+        }
       }
     }
   }

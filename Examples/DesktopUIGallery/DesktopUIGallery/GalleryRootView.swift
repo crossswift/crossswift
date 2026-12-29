@@ -194,7 +194,7 @@ enum GalleryItem: String, CaseIterable, Identifiable, Hashable {
 
 struct GalleryRootView: View {
   @State private var selection: GalleryItem? = GalleryRootView.initialSelection()
-  @State private var darkMode = false
+  @State private var darkMode = GalleryRootView.initialDarkMode()
 
   private static func initialSelection() -> GalleryItem {
     let args = CommandLine.arguments
@@ -209,6 +209,34 @@ struct GalleryRootView: View {
       return item
     }
     return .buttons
+  }
+
+  private static func initialDarkMode() -> Bool {
+    let args = CommandLine.arguments
+    if let idx = args.firstIndex(of: "--appearance"), idx + 1 < args.count,
+      let darkMode = parseAppearance(args[idx + 1])
+    {
+      return darkMode
+    }
+    if let arg = args.first(where: { $0.hasPrefix("--appearance=") }),
+      let darkMode = parseAppearance(String(arg.dropFirst("--appearance=".count)))
+    {
+      return darkMode
+    }
+    if let raw = ProcessInfo.processInfo.environment["GALLERY_APPEARANCE"],
+      let darkMode = parseAppearance(raw)
+    {
+      return darkMode
+    }
+    return false
+  }
+
+  private static func parseAppearance(_ raw: String) -> Bool? {
+    switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    case "dark": return true
+    case "light": return false
+    default: return nil
+    }
   }
 
   var body: some View {

@@ -25,7 +25,12 @@ public struct Path: Equatable, Sendable, Shape {
   }
   public init(roundedRect rect: CGRect, cornerRadius: CGFloat, style: RoundedCornerStyle = .circular) {
     self.init()
-    let r = min(cornerRadius, rect.width / 2, rect.height / 2)
+    let r = max(0, min(cornerRadius, rect.width / 2, rect.height / 2))
+    guard r > 0 else { addRect(rect); return }
+    if style == .continuous {
+      addContinuousCorners(in: rect, radius: r)
+      return
+    }
     move(to: CGPoint(x: rect.minX + r, y: rect.minY))
     addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
     addArc(
@@ -46,6 +51,37 @@ public struct Path: Equatable, Sendable, Shape {
     closeSubpath()
   }
   public mutating func move(to p: CGPoint) { commands += [0, p.x, p.y] }
+
+  // Normalized cubic control points measured from SwiftUI rounded rectangles.
+  // Near the short-side limit each tangent contracts independently. The middle
+  // arc stays the same while the two shoulders shorten to avoid overlapping.
+  private mutating func addContinuousCorners(in rect: CGRect, radius r: CGFloat) {
+    func shoulder(_ length: CGFloat) -> (span: CGFloat, first: CGFloat, second: CGFloat) {
+      let span = min(length / 2, 1.528665 * r)
+      let t = (span - r) / 0.528665
+      return (span, 0.96 * r + 0.12849 * t, 0.82 * r + 0.048407 * t)
+    }
+    let x = shoulder(rect.width)
+    let y = shoulder(rect.height)
+    let a = 0.0749114 * r, b = 0.631494 * r
+    let c = 0.16906 * r, d = 0.372824 * r
+    move(to: CGPoint(x: rect.maxX, y: rect.midY))
+    for (sx, sy) in [(1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0), (1.0, -1.0)] {
+      let vertical = sx == sy
+      let start = vertical ? y : x
+      let end = vertical ? x : y
+      func point(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
+        CGPoint(
+          x: rect.midX + sx * (rect.width / 2 - (vertical ? u : v)),
+          y: rect.midY + sy * (rect.height / 2 - (vertical ? v : u)))
+      }
+      addLine(to: point(0, start.span))
+      addCurve(to: point(a, b), control1: point(0, start.first), control2: point(0, start.second))
+      addCurve(to: point(b, a), control1: point(c, d), control2: point(d, c))
+      addCurve(to: point(end.span, 0), control1: point(end.second, 0), control2: point(end.first, 0))
+    }
+    closeSubpath()
+  }
   public mutating func addLine(to p: CGPoint) { commands += [1, p.x, p.y] }
   public mutating func addCurve(to p: CGPoint, control1: CGPoint, control2: CGPoint) {
     commands += [2, control1.x, control1.y, control2.x, control2.y, p.x, p.y]
@@ -942,8 +978,10 @@ public struct GraphicsContext {
 
   public mutating func fill(_ path: Path, with shading: Shading, style: FillStyle = FillStyle()) {
     let transformed = path.transformed(a: ma, b: mb, c: mc, d: md, tx: tx, ty: ty)
+    var p = NodeProps()
+    p.isEOFilled = style.isEOFilled
+    p.shapeDrawing.antialiased = style.isAntialiased
     if let grad = resolveGradient(shading) {
-      var p = NodeProps()
       p.gradient = grad
       p.fillWidth = true
       p.fillHeight = true
@@ -952,7 +990,6 @@ public struct GraphicsContext {
       elements.append(el)
       return
     }
-    var p = NodeProps()
     p.path = transformed
     p.background = resolveSolidColor(shading)
     p.fillWidth = true

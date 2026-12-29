@@ -614,11 +614,18 @@ enum NativeNodeCoalescer {
 
   private static func needsEngineContainerNode(_ element: Element) -> Bool {
     let p = element.props
+    // `resolveEnvironment` already propagates effective `enabled` state to every
+    // descendant leaf and interactive/styled node, so pure layout wrappers do not
+    // need a native container solely for `!p.enabled`. Keeping disabled layout
+    // wrappers flat preserves direct sibling paint order (critical on Win32 where
+    // an isolated single-child background CanvasView cannot see overlapping siblings
+    // above its wrapper and gets promoted to a WS_EX_LAYERED surface) and avoids
+    // tearing down wrapper nodes when `.disabled(...)` toggles.
     if p.background != nil || p.borderWidth > 0 || p.cornerRadius > 0 || !p.shadows.isEmpty
       || p.opacity < 0.9999 || p.clipped || p.isGlassSurface || p.alphaMaskGradient != nil
       || element.alphaMaskBuilder != nil
       || p.scaleX != 1 || p.scaleY != 1 || p.rotation != 0
-      || !p.visible || !p.enabled || !p.hitTesting || p.colorSchemeOverride != nil
+      || !p.visible || !p.hitTesting || p.colorSchemeOverride != nil
     {
       return true
     }
@@ -633,6 +640,11 @@ enum NativeNodeCoalescer {
       || element.submitAction != nil || element.pressedAction != nil
       || p.focusable || p.focusRequested || p.keyboardShortcut != nil
       || !p.accessibilityLabel.isEmpty || !p.help.isEmpty
+    {
+      return true
+    }
+    if let semantic = p.semanticControl, semantic.usesComposedContent,
+      semantic.kind == "progressLinear" || semantic.kind == "progressCircular"
     {
       return true
     }
@@ -1128,10 +1140,12 @@ enum NativeNodeCoalescer {
     }
 
     // Active or inactive `.presentation`: anchor stays in main tree; active panel is hoisted.
-    let bypassNativeMenuPicker =
-      (element.props.semanticControl?.kind == "menu" && !usesNativeMenuPicker)
+    let lowersToNativeSemanticControl =
+      element.props.semanticControl.flatMap {
+        nativeSemanticControlKind(for: $0, usesNativeMenuPicker: usesNativeMenuPicker)
+      } != nil
     if element.kind == .presentation,
-      (element.props.semanticControl == nil || bypassNativeMenuPicker),
+      !lowersToNativeSemanticControl,
       !element.children.isEmpty
     {
       let isModal = element.presentationCentered || element.presentationStyle == .modal
@@ -1144,6 +1158,9 @@ enum NativeNodeCoalescer {
       var anchorEl = element.children[0]
       if let sec = element.secondaryAction, anchorEl.secondaryAction == nil {
         anchorEl.secondaryAction = sec
+      }
+      if !element.props.accessibilityLabel.isEmpty && anchorEl.props.accessibilityLabel.isEmpty {
+        anchorEl.props.accessibilityLabel = element.props.accessibilityLabel
       }
       let beforeAnchorCount = result.count
       let beforeOverlayCount = hoistedOverlays.count
@@ -1336,55 +1353,46 @@ enum NativeNodeCoalescer {
     }
 
     // Semantic interactive controls (Toggle, Checkbox, Slider, Progress, native Menu Picker).
-    if let semantic = element.props.semanticControl, !semantic.usesComposedContent {
-      let semanticKind: NativeNodeKind?
-      switch semantic.kind {
-      case "switch", "toggle": semanticKind = .toggle
-      case "checkbox": semanticKind = .checkbox
-      case "slider": semanticKind = .slider
-      case "progressLinear", "progress", "progressCircular": semanticKind = .progress
-      case "menu": semanticKind = usesNativeMenuPicker ? .picker : nil
-      default: semanticKind = nil
+    if let semantic = element.props.semanticControl,
+      let kind = nativeSemanticControlKind(for: semantic, usesNativeMenuPicker: usesNativeMenuPicker)
+    {
+      let frame = localFrame(element.frame, relativeTo: parentOrigin)
+      let handlers = extractHandlers(from: element)
+      var props = extractEngineLayoutProps(
+        from: element,
+        kind: kind,
+        frame: frame,
+        colorScheme: effectiveScheme
+      )
+      props.boolValue = semantic.boolValue
+      props.doubleValue = semantic.doubleValue
+      props.minValue = semantic.minValue
+      props.maxValue = semantic.maxValue
+      props.stepValue = semantic.stepValue
+      props.isIndeterminate = semantic.isIndeterminate || semantic.kind == "progressCircular"
+      props.pickerItems = semantic.items
+      props.selectedIndex = semantic.intValue
+      if !semantic.title.isEmpty && props.text.isEmpty {
+        props.text = semantic.title
       }
-      if let kind = semanticKind {
-        let frame = localFrame(element.frame, relativeTo: parentOrigin)
-        let handlers = extractHandlers(from: element)
-        var props = extractEngineLayoutProps(
-          from: element,
+      if let tint = semantic.tint {
+        props.foreground = tint.resolved(in: effectiveScheme)
+      }
+      applyHandlerFlags(handlers, onto: &props)
+      result.append(
+        CoalescedNativeNode(
           kind: kind,
-          frame: frame,
-          colorScheme: effectiveScheme
+          key: .structural(kind, 0),
+          explicitID: element.explicitID,
+          props: props,
+          children: [],
+          handlers: handlers,
+          virtualListSource: nil,
+          sourceElementID: element.id,
+          frame: frame
         )
-        props.boolValue = semantic.boolValue
-        props.doubleValue = semantic.doubleValue
-        props.minValue = semantic.minValue
-        props.maxValue = semantic.maxValue
-        props.stepValue = semantic.stepValue
-        props.isIndeterminate = semantic.isIndeterminate || semantic.kind == "progressCircular"
-        props.pickerItems = semantic.items
-        props.selectedIndex = semantic.intValue
-        if !semantic.title.isEmpty && props.text.isEmpty {
-          props.text = semantic.title
-        }
-        if let tint = semantic.tint {
-          props.foreground = tint.resolved(in: effectiveScheme)
-        }
-        applyHandlerFlags(handlers, onto: &props)
-        result.append(
-          CoalescedNativeNode(
-            kind: kind,
-            key: .structural(kind, 0),
-            explicitID: element.explicitID,
-            props: props,
-            children: [],
-            handlers: handlers,
-            virtualListSource: nil,
-            sourceElementID: element.id,
-            frame: frame
-          )
-        )
-        return
-      }
+      )
+      return
     }
 
     // Pure layout containers: flatten when they carry no visual chrome or interaction,
@@ -1837,6 +1845,21 @@ enum NativeNodeCoalescer {
     )
   }
 
+  private static func nativeSemanticControlKind(
+    for semantic: SemanticControl,
+    usesNativeMenuPicker: Bool
+  ) -> NativeNodeKind? {
+    guard !semantic.usesComposedContent else { return nil }
+    switch semantic.kind {
+    case "switch", "toggle": return .toggle
+    case "checkbox": return .checkbox
+    case "slider": return .slider
+    case "progressLinear", "progress", "progressCircular": return .progress
+    case "menu": return usesNativeMenuPicker ? .picker : nil
+    default: return nil
+    }
+  }
+
   private static func isVectorImagePath(_ path: String) -> Bool {
     if path.hasPrefix("sf://") { return true }
     let lower = path.lowercased()
@@ -1950,6 +1973,7 @@ enum NativeNodeCoalescer {
     p.imageData = ep.imageData
     p.aspectFit = ep.aspectFit
     p.gradient = ep.gradient
+    p.shapeDrawing = ep.shapeDrawing
     if kind == .path {
       p.pathFillRule = ep.isEOFilled ? 0 : 1
       if !ep.path.commands.isEmpty {
@@ -1987,6 +2011,18 @@ enum NativeNodeCoalescer {
 
     p.accessibilityLabel = ep.accessibilityLabel
     p.tooltip = ep.help
+
+    if kind == .container, let semantic = ep.semanticControl, semantic.usesComposedContent,
+      semantic.kind == "progressLinear" || semantic.kind == "progressCircular"
+    {
+      p.doubleValue = semantic.doubleValue
+      p.minValue = semantic.minValue
+      p.maxValue = semantic.maxValue
+      p.isIndeterminate = semantic.isIndeterminate
+      if p.accessibilityLabel.isEmpty && !semantic.title.isEmpty {
+        p.accessibilityLabel = semantic.title
+      }
+    }
 
     if kind == .virtualList, let source = element.virtualListSource {
       p.virtualListCount = source.count

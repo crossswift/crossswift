@@ -271,6 +271,732 @@ extension EnvironmentValues {
     get { self[_SplitSidebarDidSelectKey.self] }
     set { self[_SplitSidebarDidSelectKey.self] = newValue }
   }
+
+  /// True only when `.iOS27` composed appearance is explicitly configured
+  /// without native host control takeover, keeping macOS 27, unconfigured
+  /// defaults, and native mobile hosts untouched.
+  var usesIOS27ComposedNavigationBar: Bool {
+    usesConfiguredIOS27Appearance && !usesNativeDefaultButton
+  }
+}
+
+private enum _IOS27NavigationBarMetrics {
+  static let inlineBarHeight: CGFloat = MobileNavigationBar.inlineHeight
+  static let largeTitleRowHeight: CGFloat = MobileNavigationBar.titleHeight
+  static let horizontalInset: CGFloat = 16
+  static let slotSpacing: CGFloat = 8
+  static let itemSpacing: Double = 8
+  static let controlSize: CGFloat = 44
+  static let backChevronFontSize: CGFloat = 18
+  static let backChevronWidth: CGFloat = 18
+  static let backChevronHeight: CGFloat = 18
+  static let iconButtonGlyphFontSize: CGFloat = 18
+  static let labelIconFontSize: CGFloat = 16
+  static let textButtonFontSize: CGFloat = 17
+  static let textButtonHorizontalPadding: CGFloat = 15
+  static let inlineTitleFontSize: CGFloat = 17
+  static let largeTitleFontSize: CGFloat = 34
+  static let controlBorderWidth: CGFloat = 1
+  static let controlShadowRadius: CGFloat = 5
+  static let controlShadowY: CGFloat = 2
+  static let minimumCenterReserveMax: Double = 56
+  static let minimumCenterReserveFraction: Double = 0.22
+}
+
+private enum _IOS27NavigationBarPalette {
+  private static func dynamicHex(
+    light: UInt32,
+    dark: UInt32,
+    lightOpacity: Double = 1.0,
+    darkOpacity: Double = 1.0
+  ) -> Color {
+    Color { scheme in
+      let isDark = scheme == .dark
+      let hex = isDark ? dark : light
+      let r = Double((hex >> 16) & 0xFF) / 255.0
+      let g = Double((hex >> 8) & 0xFF) / 255.0
+      let b = Double(hex & 0xFF) / 255.0
+      let a = isDark ? darkOpacity : lightOpacity
+      return (r: r, g: g, b: b, a: a)
+    }
+  }
+
+  static let defaultBarBackground = dynamicHex(light: 0xF7F7F9, dark: 0x0E0E10)
+  static let controlSurfaceResting = dynamicHex(light: 0xFFFFFF, dark: 0x1C1C1E)
+  static let controlSurfacePressed = dynamicHex(light: 0xE5E5EA, dark: 0x2C2C2E)
+  static let controlSurfaceDisabled = dynamicHex(
+    light: 0xFFFFFF,
+    dark: 0x1C1C1E,
+    lightOpacity: 0.78,
+    darkOpacity: 0.72
+  )
+  static let controlBorder = Color { scheme in
+    scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.08)
+  }
+  static let controlShadow = Color { scheme in
+    scheme == .dark ? (0, 0, 0, 0.32) : (0, 0, 0, 0.08)
+  }
+
+  static func barBackground(usesGroupedBackdrop: Bool) -> Color {
+    usesGroupedBackdrop ? MobileListPalette.groupedBackground : defaultBarBackground
+  }
+
+  static func controlFill(enabled: Bool, pressed: Bool) -> Color {
+    if !enabled { return controlSurfaceDisabled }
+    return pressed ? controlSurfacePressed : controlSurfaceResting
+  }
+}
+
+private struct _IOS27BackButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    let env = EnvironmentValues.current
+    let isPressed = env.isEnabled && configuration.isPressed
+    configuration.label
+      .frame(
+        width: _IOS27NavigationBarMetrics.controlSize,
+        height: _IOS27NavigationBarMetrics.controlSize
+      )
+      .background(
+        _IOS27NavigationBarPalette.controlFill(enabled: env.isEnabled, pressed: isPressed),
+        in: Circle()
+      )
+      .overlay {
+        Circle()
+          .strokeBorder(
+            _IOS27NavigationBarPalette.controlBorder,
+            lineWidth: _IOS27NavigationBarMetrics.controlBorderWidth
+          )
+          .allowsHitTesting(false)
+      }
+      .shadow(
+        color: _IOS27NavigationBarPalette.controlShadow,
+        radius: _IOS27NavigationBarMetrics.controlShadowRadius,
+        x: 0,
+        y: _IOS27NavigationBarMetrics.controlShadowY
+      )
+      .contentShape(Circle())
+  }
+}
+
+private struct _IOS27BackButton: View {
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      Image(systemName: "chevron.left")
+        .font(.system(size: _IOS27NavigationBarMetrics.backChevronFontSize, weight: .semibold))
+        .foregroundStyle(Color.primary)
+        .frame(
+          width: _IOS27NavigationBarMetrics.backChevronWidth,
+          height: _IOS27NavigationBarMetrics.backChevronHeight
+        )
+    }
+    .buttonStyle(_IOS27BackButtonStyle())
+    .accessibilityLabel("Back")
+    .accessibilityIdentifier("SwiftUI.NavigationBackButton")
+  }
+}
+
+private struct _RenderedElementView: View, _PrimitiveView {
+  typealias Body = Never
+  let element: Element
+
+  var body: Never { fatalError("_RenderedElementView is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    element
+  }
+}
+
+private struct _IOS27ToolbarLabelAnalysis {
+  var hasText = false
+  var hasIcon = false
+  var hasCustomSurface = false
+
+  var isIconOnly: Bool { hasIcon && !hasText }
+}
+
+private func _analyzeIOS27ToolbarLabel(
+  _ element: Element,
+  colorScheme: ColorScheme,
+  into analysis: inout _IOS27ToolbarLabelAnalysis
+) {
+  guard element.props.visible else { return }
+  if let background = element.props.background,
+    background.resolved(in: colorScheme).opacity > 0.01
+  {
+    analysis.hasCustomSurface = true
+  }
+  switch element.kind {
+  case .text:
+    if !element.props.text.isEmpty || !element.props.textRuns.isEmpty {
+      analysis.hasText = true
+    }
+  case .image, .path:
+    analysis.hasIcon = true
+  case .shape, .gradient:
+    if element.props.gradient != nil {
+      analysis.hasCustomSurface = true
+    } else if let background = element.props.background,
+      background.resolved(in: colorScheme).opacity > 0.01
+    {
+      analysis.hasCustomSurface = true
+    }
+  default:
+    break
+  }
+  for child in element.children {
+    _analyzeIOS27ToolbarLabel(child, colorScheme: colorScheme, into: &analysis)
+  }
+}
+
+@discardableResult
+private func _applyIOS27ToolbarLabelDefaults(
+  _ element: inout Element,
+  inheritedCustomFont: Bool,
+  defaultTextFont: Font,
+  targetIconFont: Font
+) -> Bool {
+  var mutated = false
+  switch element.kind {
+  case .text:
+    if element.props.lineLimit == nil {
+      element.props.lineLimit = 1
+      mutated = true
+    }
+  case .image:
+    if !inheritedCustomFont, element.props.font == nil || element.props.font == defaultTextFont {
+      element.props.font = targetIconFont
+      mutated = true
+    }
+  default:
+    break
+  }
+  for index in element.children.indices {
+    if _applyIOS27ToolbarLabelDefaults(
+      &element.children[index],
+      inheritedCustomFont: inheritedCustomFont,
+      defaultTextFont: defaultTextFont,
+      targetIconFont: targetIconFont
+    ) {
+      mutated = true
+    }
+  }
+  if mutated {
+    element.markExternallyTransformedIfEvaluated()
+  }
+  return mutated
+}
+
+@discardableResult
+private func _applyIOS27DisabledToolbarInk(
+  _ element: inout Element,
+  disabledInk: Color
+) -> Bool {
+  var mutated = false
+  if element.props.foreground != nil {
+    element.props.foreground = disabledInk
+    mutated = true
+  }
+  if !element.props.textRuns.isEmpty {
+    for index in element.props.textRuns.indices where element.props.textRuns[index].foreground != nil {
+      element.props.textRuns[index].foreground = disabledInk
+      mutated = true
+    }
+  }
+  for index in element.children.indices {
+    if _applyIOS27DisabledToolbarInk(&element.children[index], disabledInk: disabledInk) {
+      mutated = true
+    }
+  }
+  if mutated {
+    element.markExternallyTransformedIfEvaluated()
+  }
+  return mutated
+}
+
+private struct _IOS27NavigationBarButtonFace: View, _PrimitiveView {
+  typealias Body = Never
+  let configuration: ButtonStyleConfiguration
+
+  var body: Never { fatalError("_IOS27NavigationBarButtonFace is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let env = EnvironmentValues.current
+    let isEnabled = env.isEnabled
+    let isPressed = isEnabled && configuration.isPressed
+    let defaultTextFont = Font.system(
+      size: _IOS27NavigationBarMetrics.textButtonFontSize,
+      weight: .regular
+    )
+    let defaultIconOnlyFont = Font.system(
+      size: _IOS27NavigationBarMetrics.iconButtonGlyphFontSize,
+      weight: .medium
+    )
+    let defaultLabelIconFont = Font.system(
+      size: _IOS27NavigationBarMetrics.labelIconFontSize,
+      weight: .medium
+    )
+
+    let savedFont = EnvironmentValues.current.font
+    let inheritedCustomFont = savedFont != nil
+    if !inheritedCustomFont {
+      EnvironmentValues.current.font = defaultTextFont
+    }
+    var labelElement = _render(configuration.label, path: path.appending(index: 0))
+    EnvironmentValues.current.font = savedFont
+
+    var analysis = _IOS27ToolbarLabelAnalysis()
+    _analyzeIOS27ToolbarLabel(labelElement, colorScheme: env.colorScheme, into: &analysis)
+
+    if analysis.hasCustomSurface {
+      let wrapped = _RenderedElementView(element: labelElement)
+        .opacity(!isEnabled ? 0.40 : (isPressed ? 0.70 : 1.0))
+      return _render(wrapped, path: path.appending(index: 1))
+    }
+
+    let targetIconFont = analysis.isIconOnly ? defaultIconOnlyFont : defaultLabelIconFont
+    _applyIOS27ToolbarLabelDefaults(
+      &labelElement,
+      inheritedCustomFont: inheritedCustomFont,
+      defaultTextFont: defaultTextFont,
+      targetIconFont: targetIconFont
+    )
+
+    let foreground: Color = isEnabled
+      ? MobileButtonPalette.accent(role: configuration.role, tint: env.tint)
+      : MobileButtonPalette.borderlessDisabledForeground
+    if !isEnabled {
+      _applyIOS27DisabledToolbarInk(&labelElement, disabledInk: foreground)
+    }
+    let surfaceFill = _IOS27NavigationBarPalette.controlFill(enabled: isEnabled, pressed: isPressed)
+    let borderColor = _IOS27NavigationBarPalette.controlBorder
+    let shadowColor = _IOS27NavigationBarPalette.controlShadow
+
+    if analysis.isIconOnly {
+      let face = _RenderedElementView(element: labelElement)
+        .frame(
+          width: _IOS27NavigationBarMetrics.controlSize,
+          height: _IOS27NavigationBarMetrics.controlSize
+        )
+        .foregroundStyle(foreground)
+        .background(surfaceFill, in: Circle())
+        .overlay {
+          Circle()
+            .strokeBorder(borderColor, lineWidth: _IOS27NavigationBarMetrics.controlBorderWidth)
+            .allowsHitTesting(false)
+        }
+        .shadow(
+          color: shadowColor,
+          radius: _IOS27NavigationBarMetrics.controlShadowRadius,
+          x: 0,
+          y: _IOS27NavigationBarMetrics.controlShadowY
+        )
+        .contentShape(Circle())
+      return _render(face, path: path.appending(index: 1))
+    }
+
+    let face = _RenderedElementView(element: labelElement)
+      .padding(.horizontal, _IOS27NavigationBarMetrics.textButtonHorizontalPadding)
+      .frame(
+        minWidth: _IOS27NavigationBarMetrics.controlSize,
+        minHeight: _IOS27NavigationBarMetrics.controlSize,
+        maxHeight: _IOS27NavigationBarMetrics.controlSize
+      )
+      .foregroundStyle(foreground)
+      .background(surfaceFill, in: Capsule(style: .continuous))
+      .overlay {
+        Capsule(style: .continuous)
+          .strokeBorder(borderColor, lineWidth: _IOS27NavigationBarMetrics.controlBorderWidth)
+          .allowsHitTesting(false)
+      }
+      .shadow(
+        color: shadowColor,
+        radius: _IOS27NavigationBarMetrics.controlShadowRadius,
+        x: 0,
+        y: _IOS27NavigationBarMetrics.controlShadowY
+      )
+      .contentShape(Capsule(style: .continuous))
+    return _render(face, path: path.appending(index: 1))
+  }
+}
+
+private struct _IOS27NavigationBarButtonStyle: ButtonStyle {
+  func makeBody(configuration: Configuration) -> some View {
+    _IOS27NavigationBarButtonFace(configuration: configuration)
+  }
+}
+
+private struct _IOS27NavBarSlotRowView: View {
+  let items: [AnyView]
+  let slotKind: String
+  let appliesBarButtonStyle: Bool
+
+  var body: some View {
+    let row = HStack(spacing: _IOS27NavigationBarMetrics.itemSpacing) {
+      ForEach(Array(items.enumerated()), id: \.offset) { _, item in
+        item
+      }
+    }
+    if appliesBarButtonStyle {
+      SemanticControlWrapper(
+        semantic: SemanticControl(kind: slotKind),
+        content: row.buttonStyle(_IOS27NavigationBarButtonStyle())
+      )
+    } else {
+      SemanticControlWrapper(
+        semantic: SemanticControl(kind: slotKind),
+        content: row
+      )
+    }
+  }
+}
+
+/// Three-slot iOS 27 inline navigation bar layout that keeps the center title
+/// optically centered when space allows, shifts smoothly into the available
+/// safe span when leading or trailing clusters are asymmetric, and truncates
+/// without overlapping side controls on narrow widths.
+private struct _IOS27NavigationBarRowLayout: _FillsHintingLayoutBridge {
+  let leadingIndex: Int?
+  let centerIndex: Int?
+  let trailingIndex: Int?
+  let rowHeight: CGFloat
+  let slotSpacing: CGFloat
+
+  var translatesWithBounds: Bool { true }
+
+  func fills(horizontal: Bool) -> Bool? {
+    horizontal ? true : false
+  }
+
+  private func gapCount() -> Int {
+    let hasLeading = leadingIndex != nil
+    let hasCenter = centerIndex != nil
+    let hasTrailing = trailingIndex != nil
+    if hasCenter {
+      return (hasLeading ? 1 : 0) + (hasTrailing ? 1 : 0)
+    }
+    return (hasLeading && hasTrailing) ? 1 : 0
+  }
+
+  func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
+    let resolvedHeight = proposal.height.flatMap { $0.isFinite ? $0 : nil } ?? rowHeight
+    if let width = proposal.width, width.isFinite {
+      return CGSize(width: max(0, width), height: resolvedHeight)
+    }
+    let leadingW = leadingIndex.map {
+      engine.sizeThatFits(children[$0], proposal: ProposedViewSize(width: nil, height: resolvedHeight)).width
+    } ?? 0
+    let centerW = centerIndex.map {
+      engine.sizeThatFits(children[$0], proposal: ProposedViewSize(width: nil, height: resolvedHeight)).width
+    } ?? 0
+    let trailingW = trailingIndex.map {
+      engine.sizeThatFits(children[$0], proposal: ProposedViewSize(width: nil, height: resolvedHeight)).width
+    } ?? 0
+    let totalW = leadingW + centerW + trailingW + CGFloat(gapCount()) * slotSpacing
+    return CGSize(width: totalW, height: resolvedHeight)
+  }
+
+  func placements(_ bounds: CGRect, children: [Element], engine: LayoutEngine) -> [CGRect] {
+    var frames = Array(repeating: CGRect.zero, count: children.count)
+    let availableW = max(0, Double(bounds.width))
+    let height = bounds.height
+    let gap = Double(slotSpacing)
+    let hasLeading = leadingIndex != nil
+    let hasCenter = centerIndex != nil
+    let hasTrailing = trailingIndex != nil
+
+    let leadingIdeal = leadingIndex.map {
+      engine.sizeThatFits(children[$0], proposal: ProposedViewSize(width: nil, height: height))
+    } ?? .zero
+    let trailingIdeal = trailingIndex.map {
+      engine.sizeThatFits(children[$0], proposal: ProposedViewSize(width: nil, height: height))
+    } ?? .zero
+    let centerIdeal = centerIndex.map {
+      engine.sizeThatFits(children[$0], proposal: ProposedViewSize(width: nil, height: height))
+    } ?? .zero
+
+    let totalGap = Double(gapCount()) * gap
+    let minCenterReserve: Double = hasCenter
+      ? min(
+        Double(centerIdeal.width),
+        max(
+          0,
+          min(
+            _IOS27NavigationBarMetrics.minimumCenterReserveMax,
+            availableW * _IOS27NavigationBarMetrics.minimumCenterReserveFraction
+          )
+        )
+      )
+      : 0
+    let sideBudget = max(0, availableW - totalGap - minCenterReserve)
+    let lIdeal = Double(leadingIdeal.width)
+    let tIdeal = Double(trailingIdeal.width)
+
+    let leadingAlloc: Double
+    let trailingAlloc: Double
+    if lIdeal + tIdeal <= sideBudget {
+      leadingAlloc = lIdeal
+      trailingAlloc = tIdeal
+    } else if hasLeading && hasTrailing {
+      if lIdeal <= sideBudget * 0.5 {
+        leadingAlloc = lIdeal
+        trailingAlloc = max(0, sideBudget - leadingAlloc)
+      } else if tIdeal <= sideBudget * 0.5 {
+        trailingAlloc = tIdeal
+        leadingAlloc = max(0, sideBudget - trailingAlloc)
+      } else {
+        let total = max(1, lIdeal + tIdeal)
+        leadingAlloc = sideBudget * (lIdeal / total)
+        trailingAlloc = max(0, sideBudget - leadingAlloc)
+      }
+    } else if hasLeading {
+      leadingAlloc = min(lIdeal, sideBudget)
+      trailingAlloc = 0
+    } else {
+      leadingAlloc = 0
+      trailingAlloc = min(tIdeal, sideBudget)
+    }
+
+    var leadingSize = leadingIdeal
+    if let lIdx = leadingIndex {
+      if leadingAlloc < lIdeal - 0.5 {
+        leadingSize = engine.sizeThatFits(
+          children[lIdx],
+          proposal: ProposedViewSize(width: CGFloat(leadingAlloc), height: height)
+        )
+      }
+      let clampedW = min(leadingSize.width, bounds.width)
+      let clampedH = min(leadingSize.height, height)
+      leadingSize = CGSize(width: clampedW, height: clampedH)
+      frames[lIdx] = CGRect(
+        x: bounds.minX,
+        y: bounds.midY - clampedH * 0.5,
+        width: clampedW,
+        height: clampedH
+      )
+    }
+
+    var trailingSize = trailingIdeal
+    if let tIdx = trailingIndex {
+      if trailingAlloc < tIdeal - 0.5 {
+        trailingSize = engine.sizeThatFits(
+          children[tIdx],
+          proposal: ProposedViewSize(width: CGFloat(trailingAlloc), height: height)
+        )
+      }
+      let maxTrailingW = hasLeading
+        ? max(0, bounds.width - leadingSize.width - slotSpacing)
+        : bounds.width
+      let clampedW = min(trailingSize.width, maxTrailingW)
+      let clampedH = min(trailingSize.height, height)
+      trailingSize = CGSize(width: clampedW, height: clampedH)
+      frames[tIdx] = CGRect(
+        x: bounds.maxX - clampedW,
+        y: bounds.midY - clampedH * 0.5,
+        width: clampedW,
+        height: clampedH
+      )
+    }
+
+    if let cIdx = centerIndex {
+      let safeMinX = bounds.minX + (hasLeading ? leadingSize.width + slotSpacing : 0)
+      let safeMaxX = bounds.maxX - (hasTrailing ? trailingSize.width + slotSpacing : 0)
+      let availableCenterW = max(0, safeMaxX - safeMinX)
+      let centerMeasured = engine.sizeThatFits(
+        children[cIdx],
+        proposal: ProposedViewSize(width: availableCenterW, height: height)
+      )
+      let centerW = min(centerMeasured.width, availableCenterW)
+      let centerH = min(centerMeasured.height, height)
+      let idealCenterX = bounds.midX - centerW * 0.5
+      let centerX = max(safeMinX, min(idealCenterX, safeMaxX - centerW))
+      frames[cIdx] = CGRect(
+        x: centerX,
+        y: bounds.midY - centerH * 0.5,
+        width: centerW,
+        height: centerH
+      )
+    }
+
+    return frames
+  }
+}
+
+private struct _IOS27NavigationBarRowPrimitive: View, _PrimitiveView {
+  typealias Body = Never
+  let leading: AnyView?
+  let center: AnyView?
+  let trailing: AnyView?
+  let rowHeight: CGFloat
+  let slotSpacing: CGFloat
+
+  var body: Never { fatalError("_IOS27NavigationBarRowPrimitive is primitive") }
+
+  private func renderSlot(_ view: AnyView, path: ViewPath) -> Element {
+    let element = _render(view, path: path)
+    if element.kind == .fragment {
+      var props = NodeProps()
+      props.spacing = _IOS27NavigationBarMetrics.itemSpacing
+      return Element(
+        kind: .container(.horizontal),
+        props: props,
+        children: flattenChildren(element)
+      )
+    }
+    return element
+  }
+
+  func _makeElement(path: ViewPath) -> Element {
+    var children: [Element] = []
+    children.reserveCapacity(3)
+
+    var leadingIndex: Int? = nil
+    var centerIndex: Int? = nil
+    var trailingIndex: Int? = nil
+
+    if let leading {
+      leadingIndex = children.count
+      children.append(renderSlot(leading, path: path.appending(index: 0)))
+    }
+    if let center {
+      centerIndex = children.count
+      children.append(renderSlot(center, path: path.appending(index: 1)))
+    }
+    if let trailing {
+      trailingIndex = children.count
+      children.append(renderSlot(trailing, path: path.appending(index: 2)))
+    }
+
+    var result = Element(kind: .customLayout, children: children)
+    result.layout = _IOS27NavigationBarRowLayout(
+      leadingIndex: leadingIndex,
+      centerIndex: centerIndex,
+      trailingIndex: trailingIndex,
+      rowHeight: rowHeight,
+      slotSpacing: slotSpacing
+    )
+    return result
+  }
+}
+
+private struct _IOS27NavigationBarView: View {
+  let activeTitle: String
+  let backTitle: String
+  let resolvedDisplayMode: String
+  let isLargeTitle: Bool
+  let canGoBack: Bool
+  let leadingItems: [AnyView]
+  let principalItems: [AnyView]
+  let trailingItems: [AnyView]
+  let usesGroupedBackdrop: Bool
+  let popAction: () -> Void
+
+  @ViewBuilder
+  private var leadingSlotView: some View {
+    if canGoBack && !leadingItems.isEmpty {
+      HStack(spacing: _IOS27NavigationBarMetrics.itemSpacing) {
+        _IOS27BackButton(action: popAction)
+        _IOS27NavBarSlotRowView(
+          items: leadingItems,
+          slotKind: "navBarLeading",
+          appliesBarButtonStyle: true
+        )
+      }
+    } else if canGoBack {
+      _IOS27BackButton(action: popAction)
+    } else {
+      _IOS27NavBarSlotRowView(
+        items: leadingItems,
+        slotKind: "navBarLeading",
+        appliesBarButtonStyle: true
+      )
+    }
+  }
+
+  var body: some View {
+    let showsLargeTitleRow = isLargeTitle && !activeTitle.isEmpty
+    let showsInlineTitle = principalItems.isEmpty && !showsLargeTitleRow && !activeTitle.isEmpty
+    let hasLeadingSlot = canGoBack || !leadingItems.isEmpty
+    let hasTrailingSlot = !trailingItems.isEmpty
+    let barHeight = _IOS27NavigationBarMetrics.inlineBarHeight
+      + (showsLargeTitleRow ? _IOS27NavigationBarMetrics.largeTitleRowHeight : 0)
+
+    let centerView: AnyView? = {
+      if !principalItems.isEmpty {
+        return AnyView(
+          _IOS27NavBarSlotRowView(
+            items: principalItems,
+            slotKind: "navBarPrincipal",
+            appliesBarButtonStyle: false
+          )
+        )
+      }
+      if showsInlineTitle {
+        return AnyView(
+          Text(verbatim: activeTitle)
+            .font(.system(size: _IOS27NavigationBarMetrics.inlineTitleFontSize, weight: .semibold))
+            .foregroundStyle(Color.primary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .multilineTextAlignment(.center)
+        )
+      }
+      return nil
+    }()
+
+    SemanticControlWrapper(
+      semantic: SemanticControl(
+        kind: "navBar",
+        title: activeTitle,
+        subtitle: backTitle,
+        styleName: resolvedDisplayMode,
+        canGoBack: canGoBack
+      ),
+      content: VStack(alignment: .leading, spacing: 0) {
+        _IOS27NavigationBarRowPrimitive(
+          leading: hasLeadingSlot ? AnyView(leadingSlotView) : nil,
+          center: centerView,
+          trailing: hasTrailingSlot
+            ? AnyView(
+              _IOS27NavBarSlotRowView(
+                items: trailingItems,
+                slotKind: "navBarTrailing",
+                appliesBarButtonStyle: true
+              )
+            )
+            : nil,
+          rowHeight: _IOS27NavigationBarMetrics.inlineBarHeight,
+          slotSpacing: _IOS27NavigationBarMetrics.slotSpacing
+        )
+        .padding(.horizontal, _IOS27NavigationBarMetrics.horizontalInset)
+        .frame(
+          maxWidth: .infinity,
+          minHeight: _IOS27NavigationBarMetrics.inlineBarHeight,
+          maxHeight: _IOS27NavigationBarMetrics.inlineBarHeight
+        )
+
+        if showsLargeTitleRow {
+          Text(verbatim: activeTitle)
+            .font(.system(size: _IOS27NavigationBarMetrics.largeTitleFontSize, weight: .bold))
+            .foregroundStyle(Color.primary)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.horizontal, _IOS27NavigationBarMetrics.horizontalInset)
+            .padding(.bottom, 8)
+            .frame(
+              maxWidth: .infinity,
+              minHeight: _IOS27NavigationBarMetrics.largeTitleRowHeight,
+              maxHeight: _IOS27NavigationBarMetrics.largeTitleRowHeight,
+              alignment: .bottomLeading
+            )
+        }
+      }
+      .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
+      .background(_IOS27NavigationBarPalette.barBackground(usesGroupedBackdrop: usesGroupedBackdrop)),
+      backAction: popAction
+    )
+  }
 }
 
 private struct _MacOSBackButton: View {
@@ -313,6 +1039,10 @@ private struct _MacOSBackButton: View {
     .accessibilityIdentifier("SwiftUI.NavigationBackButton")
     .onHover { hovered = $0 }
   }
+}
+
+private let _inactiveDesktopWindowTitleColor = Color { scheme in
+  scheme == .dark ? (1, 1, 1, 0.25) : (0, 0, 0, 0.28)
 }
 
 private struct _SplitDetailChromeLayout<Content: View>: View, _PrimitiveView {
@@ -361,7 +1091,12 @@ private struct _SplitDetailChromeLayout<Content: View>: View, _PrimitiveView {
 
     var stackChildren: [Element] = []
     if showsToolbar {
-      let displayTitle = !effectiveTitle.isEmpty ? effectiveTitle : (windowTitle ?? "")
+      let usesWindowTitle = effectiveTitle.isEmpty
+      let displayTitle = usesWindowTitle ? (windowTitle ?? "") : effectiveTitle
+      let titleColor: Color? =
+        usesWindowTitle && EnvironmentValues.current.inactiveDesktopControls
+        ? _inactiveDesktopWindowTitleColor
+        : nil
       let toolbarBar = SemanticControlWrapper(
         semantic: SemanticControl(
           kind: "navBar",
@@ -381,6 +1116,7 @@ private struct _SplitDetailChromeLayout<Content: View>: View, _PrimitiveView {
           if !displayTitle.isEmpty {
             Text(verbatim: displayTitle)
               .font(.system(size: 15, weight: .semibold))
+              .foregroundColor(titleColor)
               .lineLimit(1)
           }
           Spacer(minLength: 8)
@@ -561,6 +1297,7 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
     let hasHeaderBar = isPushed || envToolbar != nil || !activeTitle.isEmpty
 
     let desktop = EnvironmentValues.current.drawsDesktopControls
+    let usesMacOS27Split = EnvironmentValues.current.usesConfiguredMacOS27SplitView
     let windowTitle = EnvironmentValues.current.desktopWindowTitle
     let showsToolbar = desktop && windowTitle != nil
     let frameInsets = desktop ? EnvironmentValues.current.desktopFrameInsets : .zero
@@ -570,17 +1307,13 @@ private struct _NavigationSplitViewContent<Sidebar: View, Content: View, Detail:
     // explicit column width always describes the content itself.
     let defaultWidth = desktop ? max(0, 289 - frameInsets.leading) : 232
     let active = EnvironmentValues.current.desktopWindowActive
-    let sidebarBackground = Color { s in
-      if desktop {
-        if s == .dark { return (0.165, 0.15, 0.165, 1) }
-        return active ? (0.933, 0.925, 0.933, 1) : (0.953, 0.949, 0.953, 1)
-      }
-      return s == .dark ? (0.13, 0.13, 0.145, 1) : (0.945, 0.945, 0.96, 1)
-    }
-    let detailBackground = Color { s in
-      if desktop { return s == .dark ? (0.137, 0.129, 0.137, 1) : (1, 1, 1, 1) }
-      return s == .dark ? (0.105, 0.105, 0.12, 1) : (0.965, 0.965, 0.973, 1)
-    }
+    let sidebarBackground = DesktopSplitViewPalette.sidebarBackground(
+      forDesktop: usesMacOS27Split,
+      isWindowActive: active
+    )
+    let detailBackground = DesktopSplitViewPalette.detailBackground(
+      forDesktop: usesMacOS27Split
+    )
     return HStack(spacing: 0) {
       if !sidebarHidden {
         VStack(spacing: 0) {
@@ -1147,6 +1880,7 @@ private final class _NavigationChromeCache {
   var pageID = 0
   var revision = 0
   var chrome: _NavigationChromeCollector?
+  var listChrome: _MobileListChromeCollector?
 
   func resolve(_ collected: _NavigationChromeCollector, for page: Element) -> _NavigationChromeCollector {
     if page.evaluationID != 0, page.evaluationID == pageID,
@@ -1157,6 +1891,22 @@ private final class _NavigationChromeCache {
     revision = page.evaluationRevision
     chrome = collected
     return collected
+  }
+
+  func resolve(
+    _ collected: _NavigationChromeCollector,
+    listChrome collectedListChrome: _MobileListChromeCollector,
+    for page: Element
+  ) -> (_NavigationChromeCollector, _MobileListChromeCollector) {
+    if page.evaluationID != 0, page.evaluationID == pageID,
+      page.evaluationRevision == revision, let chrome, let listChrome {
+      return (chrome, listChrome)
+    }
+    pageID = page.evaluationID
+    revision = page.evaluationRevision
+    chrome = collected
+    listChrome = collectedListChrome
+    return (collected, collectedListChrome)
   }
 }
 
@@ -1221,11 +1971,19 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
 
   func _makeElement(path: ViewPath) -> Element {
     let collected = _NavigationChromeCollector()
+    let collectedListChrome = _MobileListChromeCollector()
     let savedCollector = EnvironmentValues.current._navigationChromeCollector
+    let savedListChrome = EnvironmentValues.current._mobileListChromeCollector
     EnvironmentValues.current._navigationChromeCollector = collected
+    EnvironmentValues.current._mobileListChromeCollector = collectedListChrome
     let renderedPage = _render(pageContent, path: path.appending(index: 1))
     EnvironmentValues.current._navigationChromeCollector = savedCollector
-    let collector = chromeCache.resolve(collected, for: renderedPage)
+    EnvironmentValues.current._mobileListChromeCollector = savedListChrome
+    let (collector, listChrome) = chromeCache.resolve(
+      collected,
+      listChrome: collectedListChrome,
+      for: renderedPage
+    )
 
     let env = EnvironmentValues.current
     let desktop = env.drawsDesktopControls
@@ -1331,78 +2089,104 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
         )
       )
       #else
-      let barHeight: CGFloat = isLargeTitle ? (desktop ? 82 : 96) : (desktop ? 44 : 56)
-      let topRowHeight: CGFloat = isLargeTitle ? 44 : barHeight
-      let largeRowHeight: CGFloat = desktop ? 38 : 52
-      let largeFontSize: CGFloat = desktop ? 22 : 34
-      navBarView = AnyView(
-        VStack(spacing: 0) {
-          SemanticControlWrapper(
-            semantic: SemanticControl(
-              kind: "navBar",
-              title: activeTitle,
-              subtitle: backTitle,
-              styleName: resolvedDisplayMode,
-              canGoBack: totalDepth > 0
-            ),
-            content: VStack(alignment: .leading, spacing: 0) {
-              ZStack {
-                HStack(spacing: 10) {
-                  if totalDepth > 0 {
-                    _MacOSBackButton {
-                      popAction()
+      if env.usesIOS27ComposedNavigationBar {
+        navBarView = AnyView(
+          _IOS27NavigationBarView(
+            activeTitle: activeTitle,
+            backTitle: backTitle,
+            resolvedDisplayMode: resolvedDisplayMode,
+            isLargeTitle: isLargeTitle,
+            canGoBack: totalDepth > 0,
+            leadingItems: slots.leading,
+            principalItems: slots.principal,
+            trailingItems: trailingViews,
+            usesGroupedBackdrop: listChrome.hasInsetGroupedBackdrop,
+            popAction: popAction
+          )
+        )
+      } else {
+        let barHeight: CGFloat = isLargeTitle ? (desktop ? 82 : 96) : (desktop ? 44 : 56)
+        let topRowHeight: CGFloat = isLargeTitle ? 44 : barHeight
+        let largeRowHeight: CGFloat = desktop ? 38 : 52
+        let largeFontSize: CGFloat = desktop ? 22 : 34
+        navBarView = AnyView(
+          VStack(spacing: 0) {
+            SemanticControlWrapper(
+              semantic: SemanticControl(
+                kind: "navBar",
+                title: activeTitle,
+                subtitle: backTitle,
+                styleName: resolvedDisplayMode,
+                canGoBack: totalDepth > 0
+              ),
+              content: VStack(alignment: .leading, spacing: 0) {
+                ZStack {
+                  HStack(spacing: 10) {
+                    if totalDepth > 0 {
+                      _MacOSBackButton {
+                        popAction()
+                      }
+                    }
+                    if !slots.leading.isEmpty {
+                      _ToolbarSlotsRowView(items: slots.leading, slotKind: "navBarLeading")
+                    }
+                    if desktop && !isLargeTitle && slots.principal.isEmpty && !activeTitle.isEmpty {
+                      Text(verbatim: activeTitle)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    }
+                    Spacer(minLength: 8)
+                    if !trailingViews.isEmpty {
+                      _ToolbarSlotsRowView(items: trailingViews, slotKind: "navBarTrailing")
                     }
                   }
-                  if !slots.leading.isEmpty {
-                    _ToolbarSlotsRowView(items: slots.leading, slotKind: "navBarLeading")
-                  }
-                  if desktop && !isLargeTitle && slots.principal.isEmpty && !activeTitle.isEmpty {
+                  if !slots.principal.isEmpty {
+                    _ToolbarSlotsRowView(items: slots.principal, slotKind: "navBarPrincipal")
+                  } else if !desktop && !isLargeTitle && !activeTitle.isEmpty {
                     Text(verbatim: activeTitle)
-                      .font(.system(size: 15, weight: .semibold))
+                      .font(.system(size: 17, weight: .semibold))
                       .lineLimit(1)
                   }
-                  Spacer(minLength: 8)
-                  if !trailingViews.isEmpty {
-                    _ToolbarSlotsRowView(items: trailingViews, slotKind: "navBarTrailing")
-                  }
                 }
-                if !slots.principal.isEmpty {
-                  _ToolbarSlotsRowView(items: slots.principal, slotKind: "navBarPrincipal")
-                } else if !desktop && !isLargeTitle && !activeTitle.isEmpty {
-                  Text(verbatim: activeTitle)
-                    .font(.system(size: 17, weight: .semibold))
-                    .lineLimit(1)
-                }
-              }
-              .padding(.horizontal, 16)
-              .frame(maxWidth: .infinity, minHeight: topRowHeight, maxHeight: topRowHeight)
+                .padding(.horizontal, 16)
+                .frame(maxWidth: .infinity, minHeight: topRowHeight, maxHeight: topRowHeight)
 
-              if isLargeTitle && !activeTitle.isEmpty {
-                Text(verbatim: activeTitle)
-                  .font(.system(size: largeFontSize, weight: .bold))
-                  .lineLimit(1)
-                  .padding(.horizontal, 16)
-                  .padding(.bottom, desktop ? 6 : 8)
-                  .frame(
-                    maxWidth: .infinity,
-                    minHeight: largeRowHeight,
-                    maxHeight: largeRowHeight,
-                    alignment: .bottomLeading
-                  )
+                if isLargeTitle && !activeTitle.isEmpty {
+                  Text(verbatim: activeTitle)
+                    .font(.system(size: largeFontSize, weight: .bold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, desktop ? 6 : 8)
+                    .frame(
+                      maxWidth: .infinity,
+                      minHeight: largeRowHeight,
+                      maxHeight: largeRowHeight,
+                      alignment: .bottomLeading
+                    )
+                }
               }
-            }
-            .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
-            .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) }),
-            backAction: popAction
-          )
-          Divider()
-        }
-      )
+              .frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
+              .background(Color { s in s == .dark ? (0.12, 0.12, 0.135, 1.0) : (0.975, 0.975, 0.982, 1.0) }),
+              backAction: popAction
+            )
+            Divider()
+          }
+        )
+      }
       #endif
       stackChildren.append(_render(navBarView, path: path.appending(index: 0)))
     }
 
-    stackChildren.append(contentEl)
+    let pageContentEl: Element
+    if env.usesConfiguredIOS27Appearance, !env.usesNativeDefaultButton,
+      listChrome.hasInsetGroupedBackdrop,
+      MobileListAppearance.isPrimaryInsetGroupedPage(contentEl)
+    {
+      pageContentEl = MobileListAppearance.applyingPageBackdrop(to: contentEl)
+    } else {
+      pageContentEl = contentEl
+    }
+    stackChildren.append(pageContentEl)
 
     if slots.hasBottomBarItems {
       stackChildren.append(
@@ -1640,6 +2424,18 @@ public struct NavigationLink<Label: View, Destination: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
+      }
+      .buttonStyle(.plain)
+      .disabled(isDisabled)
+    } else if EnvironmentValues.current.inIOS27InsetGroupedList {
+      Button {
+        if let valuePush {
+          valuePush(navActions)
+        } else if let destinationBuilder {
+          navActions.push?(fallbackTitle, destinationBuilder())
+        }
+      } label: {
+        IOS27InsetGroupedNavigationLinkRow(label: label)
       }
       .buttonStyle(.plain)
       .disabled(isDisabled)

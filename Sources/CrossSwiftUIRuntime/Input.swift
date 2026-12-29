@@ -203,6 +203,8 @@ public struct MagnifyGesture: Gesture {
 public struct TextField: View, _PrimitiveView {
   public typealias Body = Never
   let title: String
+  let titleKey: LocalizedStringKey?
+  let prompt: Text?
   let text: Binding<String>
   let axis: Axis
   var secure = false
@@ -212,7 +214,9 @@ public struct TextField: View, _PrimitiveView {
     prompt: Text? = nil,
     axis: Axis = .horizontal
   ) {
-    self.title = prompt?.content ?? titleKey.resolved()
+    self.title = titleKey.resolved()
+    self.titleKey = titleKey
+    self.prompt = prompt
     self.text = text
     self.axis = axis
   }
@@ -223,7 +227,9 @@ public struct TextField: View, _PrimitiveView {
     prompt: Text? = nil,
     axis: Axis = .horizontal
   ) {
-    self.title = prompt?.content ?? String(title)
+    self.title = String(title)
+    self.titleKey = nil
+    self.prompt = prompt
     self.text = text
     self.axis = axis
   }
@@ -233,7 +239,9 @@ public struct TextField: View, _PrimitiveView {
     formatter: Formatter,
     prompt: Text? = nil
   ) {
-    self.title = prompt?.content ?? titleKey.resolved()
+    self.title = titleKey.resolved()
+    self.titleKey = titleKey
+    self.prompt = prompt
     self.text = Binding<String>(
       get: { formatter.string(for: value.wrappedValue) ?? "\(value.wrappedValue)" },
       set: { newStr in
@@ -274,22 +282,42 @@ public struct TextField: View, _PrimitiveView {
   public var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
     let env = EnvironmentValues.current
+    let resolvedTitle = titleKey?.resolved(locale: env.locale) ?? title
+    let resolvedPrompt = prompt.map { $0._resolveText(in: env) } ?? resolvedTitle
+    let accessibilityTitle = resolvedTitle.isEmpty ? resolvedPrompt : resolvedTitle
+    let textValue = text.wrappedValue
+    let desktop = env.drawsDesktopControls
+    let ios27 = env.usesComposedIOS27TextField
+    let usesComposedPlaceholder = TextFieldAppearance.usesComposedPlaceholder(in: env)
+    // Compact forms use the placeholder as the field label. Wide and
+    // desktop forms keep the bounded editor alongside a separate label.
+    let compactRow = env.inGroupedForm && !desktop && env.horizontalSizeClass == .compact
+    let desktopFormInline = desktop && env.inGroupedForm
+      && env.plainTextFieldStyle == nil && !compactRow && !env.labelsHidden
+      && !resolvedTitle.isEmpty && axis == .horizontal
+    let usesDesktopRoundedBorder = desktop && env.plainTextFieldStyle != true && !desktopFormInline
+    let usesIOS27RoundedBorder = ios27 && env.plainTextFieldStyle == false
+
     var p = NodeProps()
-    p.text = text.wrappedValue
-    p.placeholder = title
+    p.text = textValue
+    p.placeholder = usesComposedPlaceholder ? "" : resolvedPrompt
+    if !accessibilityTitle.isEmpty {
+      p.accessibilityLabel = accessibilityTitle
+    }
     p.multiline = axis == .vertical
     p.secure = secure
     p.submitLabel = env.submitLabel?.wireName
     p.keyboardType = env.keyboardTypeName
     p.autocapitalization = env.textInputAutocapitalization?.wireName
-    // Compact forms use the placeholder as the field label. Wide and
-    // desktop forms keep the bounded editor alongside a separate label.
-    let compactRow = env.inGroupedForm && !env.drawsDesktopControls && env.horizontalSizeClass == .compact
-    p.plainTextField = env.drawsDesktopControls || (env.plainTextFieldStyle ?? compactRow)
-    if compactRow && p.plainTextField {
+    p.plainTextField = desktop || ios27 || (env.plainTextFieldStyle ?? compactRow)
+    if compactRow && p.plainTextField && !usesIOS27RoundedBorder {
       p.minHeight = 28
     }
-    p.font = env.font
+    let defaultFont = TextFieldAppearance.defaultFont(in: env)
+    p.font = env.font ?? defaultFont
+    if !env.isEnabled, let disabledInk = TextFieldAppearance.disabledTextColor(in: env) {
+      p.foreground = disabledInk
+    }
     p.controlSize = env.controlSize
     p.fillWidth = true
     // A field's chrome — placeholder opacity, caret, the inset a host paints
@@ -299,20 +327,47 @@ public struct TextField: View, _PrimitiveView {
     // here is what lets a host that draws its own chrome (Android's Compose
     // renderer) stop guessing from the system setting.
     p.colorSchemeOverride = env.colorScheme
-    let desktopFormInline = env.drawsDesktopControls && env.inGroupedForm
-      && env.plainTextFieldStyle == nil && !compactRow && !env.labelsHidden && !title.isEmpty && axis == .horizontal
     if desktopFormInline {
       p.textAlignment = .trailing
     }
+
+    let placeholderElement: Element? =
+      (usesComposedPlaceholder && textValue.isEmpty && !resolvedPrompt.isEmpty)
+      ? TextFieldAppearance.makePlaceholderElement(
+        text: resolvedPrompt,
+        font: p.font,
+        prompt: prompt,
+        textAlignment: p.textAlignment,
+        multiline: p.multiline,
+        in: env
+      )
+      : nil
+
     var e = Element(kind: .textField, props: p)
     e.textAction = { if text.wrappedValue != $0 { text.wrappedValue = $0 } }
-    if env.drawsDesktopControls && env.plainTextFieldStyle != true && !desktopFormInline {
-      e = _render(DesktopFieldBorder(editor: e), path: path)
+    if usesDesktopRoundedBorder {
+      let spec = TextFieldAppearance.desktopChromeSpec(in: env)
+      e = _render(ComposedTextFieldChrome(editor: e, spec: spec), path: path)
+    } else if usesIOS27RoundedBorder {
+      let spec = TextFieldAppearance.ios27ChromeSpec(in: env, multiline: p.multiline)
+      e = _render(
+        ComposedTextFieldChrome(editor: e, placeholder: placeholderElement, spec: spec),
+        path: path
+      )
+    } else if usesComposedPlaceholder {
+      e = TextFieldAppearance.composeEditorWithPlaceholder(
+        editor: e,
+        placeholder: placeholderElement,
+        colorScheme: env.colorScheme,
+        autoGrowing: p.multiline && env.plainTextFieldStyle != true
+      )
     }
-    if env.inGroupedForm && !compactRow && !env.labelsHidden && !title.isEmpty && axis == .horizontal {
+    if env.inGroupedForm && !compactRow && !env.labelsHidden && !resolvedTitle.isEmpty
+      && axis == .horizontal
+    {
       var labelProps = NodeProps()
-      labelProps.text = title
-      labelProps.font = env.font
+      labelProps.text = resolvedTitle
+      labelProps.font = env.font ?? defaultFont
       let labelEl = Element(kind: .text, props: labelProps)
       var spacerProps = NodeProps()
       spacerProps.flex = 1
@@ -331,55 +386,31 @@ public struct TextField: View, _PrimitiveView {
   }
 }
 
-/// Keep the native editor mounted while the surrounding focus ring changes.
-private struct DesktopFieldBorder: View, _PrimitiveView {
-  typealias Body = Never
-  let editor: Element
-  @State var focused = false
-
-  var body: Never { fatalError() }
-  func _makeElement(path: ViewPath) -> Element {
-    let env = EnvironmentValues.current
-    let x: Double
-    let y: Double
-    switch env.controlSize {
-    case .mini: (x, y) = (4, 2)
-    case .small: (x, y) = (5, 2)
-    case .regular: (x, y) = (6, 3)
-    case .large, .extraLarge: (x, y) = (9, 5)
-    }
-    var chrome = NodeProps()
-    chrome.fillWidth = true
-    chrome.padding = EdgeInsets(top: y, leading: x, bottom: y, trailing: x)
-    chrome.cornerRadius = x
-    chrome.background = Color { scheme in
-      let level = scheme == .dark ? 0.12 : 1.0
-      return (level, level, level, 1)
-    }
-    let active = focused && env.isEnabled
-    chrome.borderWidth = active ? 2 : 1
-    chrome.borderColor = active ? env.tint.opacity(0.85) : Color.primary.opacity(0.16)
-    var border = Element(kind: .padding, props: chrome, children: [editor])
-    // Native focus events bubble from the editor to its retained ancestors.
-    border.focusAction = { focused = $0 }
-    return border
-  }
-}
-
 public struct SecureField: View {
   let title: String
+  let titleKey: LocalizedStringKey?
+  let prompt: Text?
   let text: Binding<String>
   public init(_ titleKey: LocalizedStringKey, text: Binding<String>, prompt: Text? = nil) {
-    self.title = prompt?.content ?? titleKey.resolved()
+    self.title = titleKey.resolved()
+    self.titleKey = titleKey
+    self.prompt = prompt
     self.text = text
   }
   @_disfavoredOverload
   public init<S: StringProtocol>(_ title: S, text: Binding<String>, prompt: Text? = nil) {
-    self.title = prompt?.content ?? String(title)
+    self.title = String(title)
+    self.titleKey = nil
+    self.prompt = prompt
     self.text = text
   }
   public var body: some View {
-    var field = TextField(title, text: text)
+    var field: TextField
+    if let titleKey {
+      field = TextField(titleKey, text: text, prompt: prompt)
+    } else {
+      field = TextField(title, text: text, prompt: prompt)
+    }
     field.secure = true
     return field
   }
@@ -433,7 +464,7 @@ extension Element {
       update(&self)
       markExternallyTransformedIfEvaluated()
       return true
-    case .frame, .padding, .layer:
+    case .frame, .padding, .layer, .zStack, .customLayout:
       index = 0
     case .container(.horizontal) where children.count == 3 && children[0].kind == .text
       && children[1].kind == .spacer:
