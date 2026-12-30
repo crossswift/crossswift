@@ -9,7 +9,9 @@
 
 ## 桌面采集后端
 
-使用带有 NativeAPI 新版 Swift 绑定的工作区（nativeapi 160ac8b1 或包含相同接口的版本）。Windows 验收 WinUI 3 时，在运行 ProbeApp 的 PowerShell 中设置 `$env:PARITY_VIEW_BACKEND = "winui3"`。构建时也需启用 WinUI 3 并安装对应 SDK。单独复现 Win32 用 `native`，Linux 的 `native` 对应 GTK。未指定时沿用 NativeAPI 默认设置。
+本轮验证使用同级目录 `../nativeapi` 的 [NativeAPI 6259daa3](https://github.com/libnativeapi/nativeapi/commit/6259daa3105ce1cc9bce046a587aea056eba1bd2)，其中 `core` 子模块为 [9b22bdc3](https://github.com/libnativeapi/nativeapi-core/commit/9b22bdc30c2581fd9d118401a642b21976a96d59)。更新 NativeAPI 后运行 `git -C ../nativeapi submodule update --init core`。仅更新 Swift 绑定会漏掉 WinUI 3 和 GTK 4 的渲染与截图修复。
+
+Windows 验收 WinUI 3 时，在运行 ProbeApp 的 PowerShell 中设置 `$env:PARITY_VIEW_BACKEND = "winui3"`。构建时也需启用 WinUI 3 并安装对应 SDK。单独复现 Win32 用 `native`，Linux 的 `native` 对应 GTK。未指定时沿用 NativeAPI 默认设置。
 
 ProbeApp 在开窗前请求指定后端，并在采集时核对挂载结果。后端不符时停止本次采集。每个 PNG 旁的 `*-host.json` 记录请求后端、实际后端、焦点、缩放和截图来源。系统颜色快照可用时还会记录窗口激活状态、高对比度和实际明暗模式。与 Gallery 清单中的模拟激活状态分开核对。
 
