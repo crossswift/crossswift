@@ -126,6 +126,8 @@ public struct NativeNodeProps: Equatable {
   public var multiline: Bool = false
   public var secure: Bool = false
   public var plainTextField: Bool = false
+  // Both plain and composed fields have a borderless native editor.
+  package var hasDesktopFieldChrome = false
   public var focusRequested: Bool = false
   public var focusable: Bool = false
   public var isStyledButton: Bool = false
@@ -318,6 +320,7 @@ public struct NativeNodeProps: Equatable {
     }
     if multiline != other.multiline || secure != other.secure
       || plainTextField != other.plainTextField || focusRequested != other.focusRequested
+      || hasDesktopFieldChrome != other.hasDesktopFieldChrome
     {
       mask.insert(.textFieldFlags)
     }

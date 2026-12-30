@@ -36,6 +36,9 @@ final class DesktopTextFieldTests: XCTestCase {
     let editors = backend.liveNodes.filter { $0.value.kind == .textField }
     XCTAssertEqual(editors.count, 3)
     XCTAssertTrue(editors.values.allSatisfy { $0.props.plainTextField })
+    for editor in editors.values {
+      XCTAssertEqual(editor.props.hasDesktopFieldChrome, editor.props.placeholder != "Plain")
+    }
     XCTAssertEqual(backend.liveNodes.values.filter { $0.props.borderWidth > 0 }.count, 2)
     for (placeholder, input) in [("Query", "東京"), ("Password", "1234")] {
       let id = try XCTUnwrap(editors.first { $0.value.props.placeholder == placeholder }?.key)

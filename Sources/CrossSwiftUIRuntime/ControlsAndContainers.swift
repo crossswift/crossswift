@@ -1073,6 +1073,83 @@ private struct DesktopPickerMetrics {
   }
 }
 
+private struct _DesktopMenuPickerLabelLayout: _FillsHintingLayoutBridge {
+  let optionTitles: [String]
+  let spacing: Double
+
+  var translatesWithBounds: Bool { true }
+
+  func fills(horizontal: Bool) -> Bool? { false }
+
+  func measure(_ proposal: ProposedViewSize, children: [Element], engine: LayoutEngine) -> CGSize {
+    guard children.count == 2 else { return .zero }
+    let title = engine.measure(children[0], .unspecified)
+    let indicator = engine.measure(children[1], .unspecified)
+    // Size to the widest option using the same font and measurer as the
+    // selected text. A shorter selection should never move the indicator.
+    var widest = title.width
+    var props = children[0].props
+    let selected = props.text
+    for option in optionTitles where option != selected {
+      props.text = option
+      let probe = Element(kind: .text, props: props)
+      widest = max(widest, engine.measure(probe, .unspecified).width)
+    }
+    let ideal = widest + spacing + indicator.width
+    return CGSize(
+      width: min(ideal, max(0, proposal.width ?? .infinity)),
+      height: max(title.height, indicator.height))
+  }
+
+  func placements(_ bounds: CGRect, children: [Element], engine: LayoutEngine) -> [CGRect] {
+    guard children.count == 2 else { return children.map { _ in bounds } }
+    let title = engine.measure(children[0], .unspecified)
+    let indicator = engine.measure(children[1], .unspecified)
+    let arrowWidth = min(bounds.width, indicator.width)
+    let textWidth = min(title.width, max(0, bounds.width - arrowWidth - spacing))
+    func centered(x: CGFloat, width: CGFloat, height: CGFloat) -> CGRect {
+      let h = min(bounds.height, height)
+      return CGRect(x: x, y: bounds.midY - h / 2, width: width, height: h)
+    }
+    return [
+      centered(x: bounds.minX, width: textWidth, height: title.height),
+      centered(x: bounds.maxX - arrowWidth, width: arrowWidth, height: indicator.height),
+    ]
+  }
+}
+
+private struct _DesktopMenuPickerLabel: View, _PrimitiveView {
+  typealias Body = Never
+  let selectedTitle: String
+  let optionTitles: [String]
+  let font: Font
+  let spacing: Double
+
+  var body: Never { fatalError("_DesktopMenuPickerLabel is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let titleElement = _render(
+      Text(verbatim: selectedTitle)
+        .font(font)
+        .lineLimit(1),
+      path: path.appending(index: 0)
+    )
+    let indicatorElement = _render(
+      Image(systemName: "chevron.up.chevron.down")
+        .font(.system(size: 10, weight: .semibold))
+        .foregroundStyle(Color.primary.opacity(0.75))
+        .frame(width: 12, height: 14),
+      path: path.appending(index: 1)
+    )
+    var el = Element(kind: .customLayout, children: [titleElement, indicatorElement])
+    el.layout = _DesktopMenuPickerLabelLayout(
+      optionTitles: optionTitles,
+      spacing: spacing
+    )
+    return el
+  }
+}
+
 private enum IOS27FormMenuPickerMetrics {
   static let labelFont: Font = .system(size: 17)
   static let valueFont: Font = .system(size: 17)
@@ -1508,13 +1585,19 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
           )
         } else {
           let isDesktopMenu = env.drawsDesktopControls
-          let longestOptionCount = options.map { $0.title.count }.max() ?? selectedTitle.count
-          let desktopMenuContentWidth = max(64.0, Double(longestOptionCount) * 7.2 + 18.0)
+          let optionTitles = options.map(\.title)
+          let titleFont = env.font ?? .callout
+          let menuSpacing: Double =
+            switch env.controlSize {
+            case .mini: 8
+            case .small: 12
+            case .regular, .large, .extraLarge: 16
+            }
           SemanticControlWrapper(
             semantic: SemanticControl(
               kind: "menu",
               intValue: selectedIdx,
-              items: options.map(\.title),
+              items: optionTitles,
               title: selectedTitle,
               tint: env.tint
             ),
@@ -1522,21 +1605,16 @@ public struct Picker<Label: View, SelectionValue: Hashable, Content: View>: View
               menuExpanded.toggle()
             } label: {
               if isDesktopMenu {
-                HStack(spacing: 6) {
-                  Text(verbatim: selectedTitle)
-                    .font(.callout)
-                    .lineLimit(1)
-                  Spacer(minLength: 4)
-                  Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .semibold))
-                    .foregroundStyle(Color.primary.opacity(0.75))
-                    .frame(width: 12, height: 14)
-                }
-                .frame(width: desktopMenuContentWidth)
+                _DesktopMenuPickerLabel(
+                  selectedTitle: selectedTitle,
+                  optionTitles: optionTitles,
+                  font: titleFont,
+                  spacing: menuSpacing
+                )
               } else {
                 HStack(spacing: 6) {
                   Text(verbatim: selectedTitle)
-                    .font(.callout)
+                    .font(titleFont)
                     .lineLimit(1)
                   Image(systemName: "chevron.up.chevron.down")
                     .font(.system(size: 10, weight: .semibold))

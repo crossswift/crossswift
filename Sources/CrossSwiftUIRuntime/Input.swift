@@ -310,6 +310,7 @@ public struct TextField: View, _PrimitiveView {
     p.keyboardType = env.keyboardTypeName
     p.autocapitalization = env.textInputAutocapitalization?.wireName
     p.plainTextField = desktop || ios27 || (env.plainTextFieldStyle ?? compactRow)
+    p.hasDesktopFieldChrome = usesDesktopRoundedBorder
     if compactRow && p.plainTextField && !usesIOS27RoundedBorder {
       p.minHeight = 28
     }

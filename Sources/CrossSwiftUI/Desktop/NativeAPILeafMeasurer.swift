@@ -21,7 +21,13 @@
       generationLimit: 128
     )
     #if os(Windows)
-      var usesWinUILabels = false
+      var usesWinUILabels = false {
+        didSet {
+          if oldValue != usesWinUILabels {
+            invalidateCaches()
+          }
+        }
+      }
       var rasterScale = 1.0 {
         didSet {
           if oldValue != rasterScale {
@@ -219,7 +225,7 @@
         let key = TextMeasureRequest(text: request.text, font: request.font)
         if let cached = fallbackLines.value(forKey: key) { return cached }
         guard let size = Self.measureSingleLineNative(
-          text: request.text, font: request.font ?? .body, tracking: 0)
+          text: request.text, font: resolvedLabelFont(request.font ?? .body), tracking: 0)
         else { return nil }
         fallbackLines.setValue(size, forKey: key)
         return size
@@ -316,8 +322,24 @@
         let face = displayFont(
           text: props.text, font: props.font, tracking: 0, hasRuns: !props.textRuns.isEmpty)
         guard let natural = nativeLineHeight(face), natural.isFinite else { return 0 }
-        return max(0, ((natural - line) / 2).rounded())
+        let leading = max(0, ((natural - line) / 2).rounded())
+        #if os(Windows)
+          if usesWinUILabels, lines == 1, props.textRuns.isEmpty {
+            return leading + Self.winUIBaselineCorrection(face)
+          }
+        #endif
+        return leading
       }
+
+      #if os(Windows)
+        // Residual after centering the natural line box, measured against
+        // SwiftUI's two optical size ranges. Small controls and the explicit
+        // Segoe Variable faces already sit higher than the default composite.
+        static func winUIBaselineCorrection(_ face: Font) -> Double {
+          guard face.family == Font.body.family, !face.isItalic, face.size >= 12 else { return 0 }
+          return face.size < 16 ? 0.65 : 1.25
+        }
+      #endif
 
       /// Measured Win32 GDI vertical font metrics in logical DIPs (96-DPI points).
       struct GDIFontMetrics: Equatable, Sendable {
@@ -903,10 +925,46 @@
       #endif
     #endif
 
+    // Resolve each logical font once, before measuring or drawing it.
+    func resolvedLabelFont(_ font: Font) -> Font {
+      #if os(Windows)
+        guard usesWinUILabels,
+          font.family.isEmpty || font.family == Font.body.family || font.family == "system-ui"
+        else { return font }
+        // The default composite collapses the three light weights, as well
+        // as regular/medium and bold/heavy. Use real Segoe optical faces
+        // for the missing steps, retaining the composite for body text.
+        var resolved = font
+        switch font.weight {
+        case .ultraLight:
+          resolved.family = "Segoe UI Variable Display"
+          resolved.weight = .light
+        case .thin:
+          resolved.family = "Segoe UI Variable Display"
+          resolved.weight = Font.Weight(350)
+        case .light:
+          resolved.family = "Segoe UI Variable Small"
+          resolved.weight = Font.Weight(350)
+        case .medium:
+          resolved.family = "Segoe UI Variable Small"
+        case .heavy:
+          resolved.family = "Segoe UI Variable Small"
+          resolved.weight = .black
+        default:
+          break
+        }
+        return resolved
+      #else
+        return font
+      #endif
+    }
+
     // Use the same fitted face for label drawing and wrap decisions.
     func displayFont(text: String, font: Font?, tracking: Double, hasRuns: Bool) -> Font {
       let face = font ?? .body
-      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      #if os(Windows)
+        return resolvedLabelFont(face)
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         guard !hasRuns, tracking == 0, TextMeasureRequest.usesDesktopMetrics(text),
           !MobileTextAdvances.supports(text, font: face, environment: environment)
         else { return face }
@@ -963,8 +1021,9 @@
           return (tracking, nil)
         }
         let sample = prose ? TextMeasureRequest.extendedSample : TextMeasureRequest.desktopSample
+        let resolved = fittedFont ?? displayFont(text: text, font: face, tracking: 0, hasRuns: false)
         let options = Self.makeOptions(
-          font: face, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
+          font: resolved, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
         let width = NativeAPI.View.measureText(sample, options: options).width
         guard width.isFinite, width > 0 else { return (tracking, nil) }
         let delta = (target - width) / Double(sample.utf8.count - 1)
@@ -1009,7 +1068,7 @@
         if let cached = labelSpacing.value(forKey: key) { return cached }
         // Estimate unrounded advances at 8x. GTK adds a three-point cushion.
         // The detached WinUI block rounds up, then reserves one more point.
-        var large = face
+        var large = resolvedLabelFont(face)
         large.size *= 8
         func advance(_ sample: String) -> Double? {
           guard let width = Self.measureSingleLineNative(text: sample, font: large, tracking: 0)?.width
@@ -1160,7 +1219,7 @@
         var maxHeight = 0.0
         var anyNativeHit = false
         for (index, run) in request.runs.enumerated() {
-          let runFont = run.font ?? request.font ?? .body
+          let runFont = run.font.map(resolvedLabelFont) ?? request.font ?? .body
           let runTracking = run.tracking != 0 ? run.tracking : request.tracking
           let runRequest = TextMeasureRequest(
             text: run.text,
@@ -1223,10 +1282,11 @@
       for run in request.runs {
         if let rf = run.font {
           if rf.size > dominantFont.size || rf.weight.value > dominantFont.weight.value {
-            dominantFont = rf
+            dominantFont = resolvedLabelFont(rf)
           }
         }
       }
+
       #if os(Windows)
         if !usesWinUILabels {
           let effectiveTracking = request.tracking != 0

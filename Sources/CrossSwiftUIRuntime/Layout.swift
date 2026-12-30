@@ -625,6 +625,7 @@ public struct LayoutEngine {
       && a.lineSpacing == b.lineSpacing && a.truncationMode == b.truncationMode
       && a.tracking == b.tracking && sameTextRunsLayout(a.textRuns, b.textRuns)
       && a.placeholder == b.placeholder && a.plainTextField == b.plainTextField
+      && a.hasDesktopFieldChrome == b.hasDesktopFieldChrome
       && a.secure == b.secure
       && a.frameWidth == b.frameWidth && a.frameHeight == b.frameHeight && a.minWidth == b.minWidth
       && a.minHeight == b.minHeight && a.maxWidth == b.maxWidth && a.maxHeight == b.maxHeight
@@ -633,7 +634,10 @@ public struct LayoutEngine {
       && a.fillWidth == b.fillWidth && a.fillHeight == b.fillHeight && a.padding == b.padding
       && a.spacing == b.spacing && a.flex == b.flex && a.spacerMinLength == b.spacerMinLength
       && a.layoutPriority == b.layoutPriority && a.scrollAxes == b.scrollAxes
-      && a.gridUnsizedAxes == b.gridUnsizedAxes && a.visible == b.visible
+      && a.gridUnsizedAxes == b.gridUnsizedAxes
+      && a.gridColumnSpan == b.gridColumnSpan
+      && a.gridColumnAlignment == b.gridColumnAlignment
+      && a.visible == b.visible
       && a.multiline == b.multiline && a.offsetX == b.offsetX && a.offsetY == b.offsetY
       && a.scrollOffset == b.scrollOffset && a.scrollContentInsets == b.scrollContentInsets
       && a.alignment == b.alignment
@@ -1236,21 +1240,7 @@ public struct LayoutEngine {
       size = Size(width: sizes.map(\.width).max() ?? 0, height: sizes.map(\.height).max() ?? 0)
     case .geometry: size = Size(width: offer.width ?? 10, height: offer.height ?? 10)
     case .grid:
-      let columns = gridColumns(e, proposal: offer)
-      let totalWidth =
-        columns.reduce(0, +) + Double(max(0, columns.count - 1)) * p.padding.leading
-      let heights = e.children.map { row -> Double in
-        if row.kind == .container(.horizontal) && !row.children.isEmpty {
-          return row.children.enumerated().map { i, cell in
-            let colW = i < columns.count ? columns[i] : nil
-            return measure(cell, ProposedViewSize(width: colW.map { CGFloat($0) }, height: nil)).height
-          }.max() ?? 0
-        }
-        return measure(row, ProposedViewSize(width: totalWidth > 0 ? CGFloat(totalWidth) : offer.width, height: nil)).height
-      }
-      size = Size(
-        width: totalWidth,
-        height: heights.reduce(0, +) + Double(max(0, heights.count - 1)) * p.spacing)
+      size = gridLayout(e, width: offer.width).size
     case .customLayout:
       if let layout = e.layout {
         let result = layout.measure(offer, children: e.children, engine: self)
@@ -1805,42 +1795,105 @@ public struct LayoutEngine {
     cache.virtualListMeasure.setValue(result, forKey: cacheKey)
     return result
   }
-  private func gridColumns(_ e: Element, proposal: ProposedViewSize) -> [Double] {
-    let rows = e.children.filter { $0.kind == .container(.horizontal) && !$0.children.isEmpty }
-    let count = rows.map { $0.children.count }.max() ?? 0
-    guard count > 0 else { return [] }
-    let ideal: [Double] = (0..<count).map { i in
-      rows.compactMap { row -> Double? in
-        guard i < row.children.count else { return nil }
-        return measure(row.children[i], ProposedViewSize(width: nil, height: nil)).width
-      }.max() ?? 0
-    }
-    guard let proposedWidth = proposal.width else { return ideal }
-    let spacingTotal = Double(max(0, count - 1)) * e.props.padding.leading
-    let budget = max(0, Double(proposedWidth) - spacingTotal)
-    let totalIdeal = ideal.reduce(0, +)
-    if totalIdeal <= budget + 0.5 || totalIdeal <= 0 {
-      // Match SwiftUI Grid: when a non-GridRow sibling (e.g. Divider) fills horizontally,
-      // expand the Grid to the proposed width and distribute remaining space evenly across columns.
-      let hasFlexibleSpanningRow = e.children.contains { child in
-        child.kind != .container(.horizontal) && fills(child, horizontal: true)
+  private struct GridLayout {
+    let size: Size
+    let rows: [(height: Double, widths: [Double])]
+    let spacing: Double
+  }
+
+  /// A row advances by the column span of each cell. Compute the same
+  /// proposals for both measurement and placement, including internal gaps.
+  private func gridLayout(_ grid: Element, width: CGFloat?) -> GridLayout {
+    let available = width.flatMap { $0.isFinite ? max(0, Double($0)) : nil }
+    let gap = grid.props.padding.leading
+    // Use occupied column boundaries. A large span cannot allocate an
+    // unbounded array of empty tracks or create trailing phantom columns.
+    var starts = Set<Int>()
+    var rows = grid.children.map { row -> [Range<Int>] in
+      guard row.kind == .container(.horizontal) else { return [] }
+      var cursor = 0
+      return row.children.enumerated().map { index, cell in
+        let start = cursor
+        starts.insert(start)
+        let remaining = row.children.count - index - 1
+        cursor += min(max(1, cell.props.gridColumnSpan), Int.max - remaining - cursor)
+        return start..<cursor
       }
-      if hasFlexibleSpanningRow && budget > totalIdeal + 0.5 && proposedWidth.isFinite {
-        let extra = (budget - totalIdeal) / Double(count)
-        return ideal.map { $0 + extra }
+    }
+    let count = starts.count
+    let boundaries = starts.sorted()
+    let indices = Dictionary(uniqueKeysWithValues: boundaries.enumerated().map { ($1, $0) })
+    let spacing = count > 1 ? min(gap, (available ?? .infinity) / Double(count - 1)) : 0
+    var columns = [Double](repeating: 0, count: count)
+    var priorities = columns
+    var flexible = Set<Int>()
+    var spans: [(Range<Int>, Double)] = []
+    var standaloneWidth = 0.0
+    func spanWidth(_ range: Range<Int>) -> Double {
+      columns[range].reduce(0, +) + Double(max(0, range.count - 1)) * spacing
+    }
+    func include(_ cell: Element, in range: Range<Int>) {
+      guard !cell.props.gridUnsizedAxes.contains(.horizontal) else { return }
+      let ideal = measure(cell, .unspecified).width
+      if range.count == 1 {
+        let i = range.lowerBound
+        columns[i] = max(columns[i], ideal)
+        priorities[i] = max(priorities[i], cell.props.layoutPriority)
+      } else {
+        spans.append((range, ideal))
       }
-      return ideal
+      if fills(cell, horizontal: true) { flexible.formUnion(range) }
     }
-    let scale = budget / totalIdeal
-    let allotted = ideal.map { $0 * scale }
-    return (0..<count).map { i in
-      let limit = allotted[i]
-      let measured = rows.compactMap { row -> Double? in
-        guard i < row.children.count else { return nil }
-        return measure(row.children[i], ProposedViewSize(width: CGFloat(limit), height: nil)).width
-      }.max() ?? 0
-      return min(limit, measured)
+    for (i, row) in grid.children.enumerated() {
+      if rows[i].isEmpty {
+        if count > 0 {
+          include(row, in: 0..<count)
+        } else if !row.props.gridUnsizedAxes.contains(.horizontal) {
+          let proposal = ProposedViewSize(width: width, height: nil)
+          standaloneWidth = max(standaloneWidth, measure(row, proposal).width)
+        }
+        continue
+      }
+      for j in row.children.indices {
+        let logical = rows[i][j]
+        let start = indices[logical.lowerBound]!
+        let end = indices[logical.upperBound]
+          ?? boundaries[(start + 1)...].firstIndex(where: { $0 >= logical.upperBound }) ?? count
+        rows[i][j] = start..<end
+        include(row.children[j], in: start..<end)
+      }
     }
+    // Single-column cells set the minimums. A spanning cell only contributes
+    // the width missing from the columns it actually covers.
+    for (range, ideal) in spans.sorted(by: { $0.0.count < $1.0.count }) {
+      let deficit = ideal - spanWidth(range)
+      if deficit > 0 {
+        for i in range { columns[i] += deficit / Double(range.count) }
+      }
+    }
+    if let available, count > 0 {
+      let budget = max(0, available - Double(count - 1) * spacing)
+      let extra = budget - columns.reduce(0, +)
+      if extra < 0 {
+        columns = allocateMainSizes(ideals: columns, priorities: priorities, budget: budget)
+      } else if !flexible.isEmpty {
+        for i in flexible { columns[i] += extra / Double(flexible.count) }
+      }
+    }
+    let total = count > 0 ? spanWidth(0..<count) : standaloneWidth
+    let metrics = grid.children.enumerated().map { i, row -> (Double, [Double]) in
+      let widths = rows[i].map(spanWidth)
+      if widths.isEmpty {
+        return (measure(row, ProposedViewSize(width: total, height: nil)).height, [])
+      }
+      var height = 0.0
+      for (cell, w) in zip(row.children, widths) where !cell.props.gridUnsizedAxes.contains(.vertical) {
+        height = max(height, measure(cell, ProposedViewSize(width: w, height: nil)).height)
+      }
+      return (height, widths)
+    }
+    let height = metrics.reduce(0.0) { $0 + $1.0 } + Double(max(0, rows.count - 1)) * grid.props.spacing
+    return GridLayout(size: Size(width: total, height: height), rows: metrics, spacing: spacing)
   }
   private func fills(_ e: Element, horizontal: Bool) -> Bool {
     if isViewportFillingVirtualList(e) { return true }
@@ -2518,44 +2571,35 @@ public struct LayoutEngine {
         e.hasScopedAnimation = e.hasScopedAnimation || e.children.contains { $0.hasScopedAnimation }
       }
     case .grid:
-      let columns = gridColumns(
-        e, proposal: ProposedViewSize(width: rect.width, height: rect.height))
-      let totalWidth =
-        columns.reduce(0, +) + Double(max(0, columns.count - 1)) * e.props.padding.leading
-      let spanWidth = max(rect.width, totalWidth)
+      let layout = gridLayout(e, width: rect.width)
       var y = rect.minY
-      for row in e.children.indices {
-        // Grid places row children directly, bypassing place(row). Their
-        // proposals can change even when the row's outer frame stays fixed.
-        // Reconcile the row so rebuilt GeometryReader content receives keys
-        // and mounted IDs instead of retaining placeholder IDs.
-        e.children[row].reusesLayout = false
-        if e.children[row].kind == .container(.horizontal) && !e.children[row].children.isEmpty {
-          let height =
-            e.children[row].children.enumerated().map { i, cell in
-              let colW = i < columns.count ? columns[i] : nil
-              return measure(cell, ProposedViewSize(width: colW.map { CGFloat($0) }, height: nil)).height
-            }.max() ?? 0
-          e.children[row].frame = Rect(x: rect.minX, y: y, width: spanWidth, height: height)
-          var x = rect.minX
-          for col in e.children[row].children.indices {
-            let colW = col < columns.count ? columns[col] : 0
-            place(
-              &e.children[row].children[col],
-              in: Rect(x: x, y: y, width: colW, height: height))
-            x += colW + e.props.padding.leading
-          }
-          e.children[row].updateOverflow()
-          y += height + e.props.spacing
+      for (i, row) in layout.rows.enumerated() {
+        // Grid places cells directly. Invalidate reused rows even when their
+        // own frame is unchanged so rebuilt GeometryReaders receive IDs.
+        e.children[i].reusesLayout = false
+        let frame = Rect(x: rect.minX, y: y, width: layout.size.width, height: row.height)
+        if row.widths.isEmpty {
+          place(&e.children[i], in: frame)
         } else {
-          let rowHeight = measure(
-            e.children[row], ProposedViewSize(width: CGFloat(spanWidth), height: nil)
-          ).height
-          place(
-            &e.children[row],
-            in: Rect(x: rect.minX, y: y, width: spanWidth, height: rowHeight))
-          y += rowHeight + e.props.spacing
+          e.children[i].frame = frame
+          var x = rect.minX
+          for (j, width) in row.widths.enumerated() {
+            let cell = e.children[i].children[j]
+            let alignment = cell.props.gridColumnAlignment ?? e.props.alignment.horizontal
+            var cellWidth = width
+            if alignment != .center && !fills(cell, horizontal: true)
+              && !cell.props.gridUnsizedAxes.contains(.horizontal)
+            {
+              cellWidth = min(width, measure(cell, .unspecified).width)
+            }
+            let origin = alignment == .trailing ? x + width - cellWidth : x
+            place(&e.children[i].children[j],
+              in: Rect(x: origin, y: y, width: cellWidth, height: row.height))
+            x += width + layout.spacing
+          }
+          e.children[i].updateOverflow()
         }
+        y += row.height + e.props.spacing
       }
     case .customLayout:
       if let layout = e.layout {

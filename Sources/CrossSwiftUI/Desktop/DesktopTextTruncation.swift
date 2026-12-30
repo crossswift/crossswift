@@ -6,8 +6,8 @@
   import NativeAPI
 
   /// Width-aware single-line ellipsis truncation for desktop `NativeAPI.Label`
-  /// views on Win32 GDI and Linux GTK, where native labels either clip or force
-  /// trailing-only ellipsization.
+  /// views on WinUI 3, Win32 GDI, and Linux GTK, where native labels either clip
+  /// or force trailing-only ellipsization.
   enum DesktopTextTruncation {
     static let ellipsis = "\u{2026}"
 
@@ -216,6 +216,25 @@
       return finalPrefix + ellipsis + suffixStr
     }
 
+    /// WinUI measures a detached TextBlock as ceil(width + 0.5). Remove
+    /// its typical one-DIP cushion for the fit check. Once text overflows,
+    /// keep that space for head/middle to avoid a second, trailing ellipsis.
+    static func truncateWinUI(
+      text: String,
+      mode: CrossSwiftUIRuntime.Text.TruncationMode,
+      font: Font,
+      tracking: Double,
+      availableWidth: Double,
+      measureNativeWidth: ((String) -> Double)? = nil
+    ) -> String {
+      truncateWithNativeMeasure(
+        text: text, mode: mode, font: font, tracking: tracking,
+        availableWidth: availableWidth, cushion: 1,
+        candidateMaxWidth: mode == .tail ? nil : availableWidth - 1,
+        measureNativeWidth: measureNativeWidth
+      )
+    }
+
     private static func truncateWithNativeMeasure(
       text: String,
       mode: CrossSwiftUIRuntime.Text.TruncationMode,
@@ -224,7 +243,8 @@
       tracking: Double,
       availableWidth: Double,
       cushion: Double,
-      candidateMaxWidth: Double? = nil
+      candidateMaxWidth: Double? = nil,
+      measureNativeWidth: ((String) -> Double)? = nil
     ) -> String {
       let family: String? = font.family.isEmpty ? nil : font.family
       let resolvedSize = fontSizeOverride ?? Double(font.size)
@@ -245,7 +265,9 @@
         candidateMaxWidth: candidateMaxWidth,
         measureWidth: { candidate in
           guard !candidate.isEmpty else { return 0 }
-          let measured = NativeAPI.View.measureText(candidate, options: options).width
+          let measured =
+            measureNativeWidth?(candidate)
+            ?? NativeAPI.View.measureText(candidate, options: options).width
           guard measured.isFinite, measured > 0 else { return 0 }
           return max(0.0, measured - cushion)
         }

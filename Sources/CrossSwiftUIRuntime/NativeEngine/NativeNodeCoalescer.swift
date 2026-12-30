@@ -1990,6 +1990,7 @@ enum NativeNodeCoalescer {
     p.multiline = ep.multiline
     p.secure = ep.secure
     p.plainTextField = ep.plainTextField
+    p.hasDesktopFieldChrome = ep.hasDesktopFieldChrome
     p.focusRequested = ep.focusRequested
     p.focusable = ep.focusable
     p.activatesOnPress = ep.activatesOnPress

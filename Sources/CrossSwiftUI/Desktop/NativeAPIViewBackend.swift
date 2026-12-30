@@ -243,9 +243,7 @@
       truncationAccessibleText[id]
     }
     internal var supportsDesktopSingleLineTruncation: Bool {
-      #if os(Windows)
-        return !usesWinUI
-      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
         return true
       #else
         return false
@@ -1168,6 +1166,14 @@
     }
 
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      // Only offset the transparent editor. SwiftUI draws its surrounding frame.
+      // WinUI's password bullets sit lower than its placeholder text.
+      nonisolated static func winUISingleLineTextFieldYOffset(_ props: NativeNodeProps) -> Double {
+        guard props.hasDesktopFieldChrome, props.plainTextField, !props.multiline
+        else { return 0 }
+        return props.secure && !props.text.isEmpty ? -2.5 : -1.25
+      }
+
       /// Pure native-frame resolver for desktop nodes, isolating Win32 GDI label
       /// baseline/height adjustments from WinUI, Linux, and non-text views.
       nonisolated static func resolvedNativeFrame(
@@ -1178,7 +1184,8 @@
         usesWinUI: Bool,
         centersNativeLabels: Bool,
         winUIOverflow: () -> Double = { 0 },
-        gdiAdjustment: () -> NativeAPILeafMeasurer.LabelFrameAdjustment = { .zero }
+        gdiAdjustment: () -> NativeAPILeafMeasurer.LabelFrameAdjustment = { .zero },
+        winUITextFieldYOffset: () -> Double = { 0 }
       ) -> NativeAPI.Rectangle {
         var adjustedRect = logicalRect
         if kind == .text {
@@ -1187,6 +1194,8 @@
           } else if !usesWinUI {
             adjustedRect = gdiAdjustment().applied(to: logicalRect)
           }
+        } else if kind == .textField, usesWinUI {
+          adjustedRect.origin.y += winUITextFieldYOffset()
         }
         return NativeAPI.Rectangle(
           x: adjustedRect.origin.x + offset.x - outset,
@@ -1240,6 +1249,10 @@
             guard let props = propsCache[id] else { return .zero }
             return nativeLeafMeasurer.gdiLabelFrameAdjustment(
               props, height: effectiveRect.height, scale: rasterScale)
+          },
+          winUITextFieldYOffset: {
+            guard let props = propsCache[id] else { return 0 }
+            return Self.winUISingleLineTextFieldYOffset(props)
           }
         )
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
@@ -1577,12 +1590,12 @@
               }
               for (id, _) in redraw { self.pendingInitialCanvasDraws.insert(id) }
               #if os(Windows)
-                if !self.usesWinUI {
-                  for (id, kind) in self.kinds where kind == .text {
-                    if let frame = self.nodeFrames[id] { redraw.append((id, frame)) }
-                    if let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
-                      self.pendingTruncationRefresh.insert(id)
-                    }
+                for (id, kind) in self.kinds where kind == .text {
+                  if !self.usesWinUI, let frame = self.nodeFrames[id] {
+                    redraw.append((id, frame))
+                  }
+                  if let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
+                    self.pendingTruncationRefresh.insert(id)
                   }
                 }
               #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
@@ -2040,7 +2053,7 @@
         return btn
 
       case .textField:
-        guard let tf = NativeAPI.TextField.create(props.text) else { return nil }
+        guard let tf = makeTextField(props) else { return nil }
         viewListeners[id] = tf.addListener { [weak self] event in
           MainActor.assumeIsolated {
             switch event {
@@ -2450,6 +2463,12 @@
               scheduleDeferredFrameUpdate(id: id, rect: rect)
             }
           }
+        } else if kind == .textField, usesWinUI, let previous, let rect = nodeFrames[id],
+          !changed.isDisjoint(with: [.text, .textFieldFlags]),
+          Self.winUISingleLineTextFieldYOffset(previous)
+            != Self.winUISingleLineTextFieldYOffset(props)
+        {
+          scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         // A change of script or font need not change the logical frame.
@@ -2857,7 +2876,15 @@
         hasRuns: false
       )
       #if os(Windows)
-        guard !usesWinUI else { return props.text }
+        if usesWinUI {
+          return DesktopTextTruncation.truncateWinUI(
+            text: props.text,
+            mode: props.truncationMode,
+            font: displayFont,
+            tracking: tracking,
+            availableWidth: availableWidth
+          )
+        }
         return DesktopTextTruncation.truncateWin32GDI(
           text: props.text,
           mode: props.truncationMode,
@@ -3124,7 +3151,7 @@
       {
         if !props.textRuns.isEmpty {
           let runs = props.textRuns.map { run -> NativeAPI.TextRun in
-            let rf = run.font ?? props.font
+            let rf = (run.font ?? props.font).map(nativeLeafMeasurer.resolvedLabelFont)
             let fg = run.foreground ?? props.foreground
             #if os(Linux)
               let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
@@ -3177,6 +3204,18 @@
       }
     }
 
+    func makeTextField(_ props: NativeNodeProps) -> NativeAPI.TextField? {
+      // WinUI discards line breaks assigned before TextBox.AcceptsReturn.
+      // Install the full value after setMultiline, before observing edits.
+      let deferText = props.multiline && hostView.backend == .winUi3
+      guard let tf = NativeAPI.TextField.create(deferText ? "" : props.text) else { return nil }
+      if deferText {
+        tf.setMultiline(true)
+        if !props.text.isEmpty { tf.setText(props.text) }
+      }
+      return tf
+    }
+
     private func applyTextFieldProps(
       _ tf: NativeAPI.TextField,
       changed: NativePropFields,
@@ -3187,7 +3226,7 @@
         if !isInitial || props.secure {
           tf.setSecure(props.secure)
         }
-        if !isInitial || props.multiline {
+        if !isInitial || (props.multiline && tf.backend != .winUi3) {
           tf.setMultiline(props.multiline)
         }
         if !isInitial || props.plainTextField {

@@ -247,6 +247,7 @@ public struct NodeProps: Equatable {
   public var keyboardType: String? = nil
   public var autocapitalization: String? = nil
   package var plainTextField = false
+  package var hasDesktopFieldChrome = false
   public var imagePath = ""
   public var imageData: Data? = nil
   public var imageTemplate = false
@@ -1547,6 +1548,16 @@ extension Element {
     }
     if source.props.fixedWidth { props.fixedWidth = true }
     if source.props.fixedHeight { props.fixedHeight = true }
+    if props.gridColumnSpan <= 1, source.props.gridColumnSpan > 1 {
+      props.gridColumnSpan = source.props.gridColumnSpan
+    }
+    if !source.props.gridUnsizedAxes.isEmpty {
+      props.gridUnsizedAxes.formUnion(source.props.gridUnsizedAxes)
+    }
+    if props.gridColumnAlignment == nil, let align = source.props.gridColumnAlignment {
+      props.gridColumnAlignment = align
+      props.horizontalAlignment = align
+    }
     if source.props.presentationBackgroundEnabled {
       props.presentationBackgroundEnabled = true
     }

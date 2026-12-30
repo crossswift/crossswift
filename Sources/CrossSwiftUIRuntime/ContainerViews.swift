@@ -1622,6 +1622,9 @@ public struct Grid<Content: View>: View, _PrimitiveView {
   }
   public var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
+    let savedAxis = EnvironmentValues.current.enclosingStackAxis
+    EnvironmentValues.current.enclosingStackAxis = .vertical
+    defer { EnvironmentValues.current.enclosingStackAxis = savedAxis }
     var p = NodeProps()
     p.alignment = alignment
     p.spacing = verticalSpacing
