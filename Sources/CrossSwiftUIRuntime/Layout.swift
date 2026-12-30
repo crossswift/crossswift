@@ -46,6 +46,7 @@ public struct LayoutEngine {
       let width: Double?
       let limit: Int?
       let spacing: Double
+      let tracking: Double
       let truncation: Text.TruncationMode
     }
     struct TextLayout {
@@ -748,37 +749,73 @@ public struct LayoutEngine {
     cache.controlMeasure.setValue(measured, forKey: request)
     return measured
   }
-  private func textSizeUncached(_ text: String, _ font: Font?) -> Size {
+  private static func normalizedTracking(_ value: Double) -> Double {
+    (value.isFinite && value != 0) ? value : 0
+  }
+  private static func trackingAdjustment(count: Int, tracking: Double) -> Double {
+    guard tracking.isFinite, tracking != 0 else { return 0 }
+    if tracking > 0 {
+      // Positive tracking budgets trailing letter spacing too so hosts such as
+      // ArkUI that apply letterSpacing to the final glyph do not re-wrap.
+      guard count > 0 else { return 0 }
+      return Double(count) * tracking
+    } else {
+      guard count > 1 else { return 0 }
+      return Double(count - 1) * tracking
+    }
+  }
+  private func applyTracking(_ size: Size, count: Int, tracking: Double) -> Size {
+    let delta = Self.trackingAdjustment(count: count, tracking: tracking)
+    guard delta != 0 else { return size }
+    return Size(width: max(0, size.width + delta), height: size.height)
+  }
+  private func rawTextSizeUncached(_ text: String, _ font: Font?) -> Size {
     textMeasurer?(text, font ?? .body)
       ?? Size(
         width: Double(text.count) * metrics.characterWidth,
         height: font.map { Double($0.size) } ?? metrics.lineHeight)
   }
-  private func textSize(_ text: String, _ font: Font?) -> Size {
+  private func rawTextSize(_ text: String, _ font: Font?) -> Size {
     let key = TextMetricKey(text: text, font: font)
     if let cached = cache.singleLineText.value(forKey: key) {
       return cached
     }
-    let measured = textSizeUncached(text, font)
+    let measured = rawTextSizeUncached(text, font)
     cache.singleLineText.setValue(measured, forKey: key)
     return measured
   }
+  private func textSizeUncached(_ text: String, _ font: Font?, tracking: Double = 0) -> Size {
+    let base = rawTextSizeUncached(text, font)
+    guard tracking != 0 else { return base }
+    return applyTracking(base, count: text.count, tracking: tracking)
+  }
+  private func textSize(_ text: String, _ font: Font?, tracking: Double = 0) -> Size {
+    let base = rawTextSize(text, font)
+    guard tracking != 0 else { return base }
+    return applyTracking(base, count: text.count, tracking: tracking)
+  }
   private func textLayout(_ props: NodeProps, width: Double?) -> Cache.TextLayout {
-    let effectiveWidth = props.fixedWidth ? nil : width
+    let effectiveWidth: Double? =
+      props.fixedWidth
+      ? nil
+      : width.flatMap { ($0.isFinite && $0 >= 0) ? ($0 == 0 ? 0 : $0) : nil }
+    let tracking = Self.normalizedTracking(props.tracking)
+    let lineSpacing = (props.lineSpacing.isFinite && props.lineSpacing != 0) ? props.lineSpacing : 0
     if !props.text.utf8.contains(10) {
-      let natural = textSize(props.text, props.font)
+      let natural = textSize(props.text, props.font, tracking: tracking)
       if effectiveWidth == nil || natural.width <= effectiveWidth! {
         return Cache.TextLayout(text: props.text, size: natural)
       }
     }
     let key = Cache.TextKey(
       text: props.text, font: props.font, width: effectiveWidth,
-      limit: props.lineLimit, spacing: props.lineSpacing, truncation: props.truncationMode)
+      limit: props.lineLimit, spacing: lineSpacing, tracking: tracking,
+      truncation: props.truncationMode)
     if let cached = cache.text.value(forKey: key) { return cached }
-    let wrapped = lines(props, width: key.width)
-    var size = Size(height: Double(max(0, wrapped.count - 1)) * props.lineSpacing)
+    let wrapped = lines(props, width: effectiveWidth, tracking: tracking)
+    var size = Size(height: Double(max(0, wrapped.count - 1)) * lineSpacing)
     for line in wrapped {
-      let measured = textSize(line, props.font)
+      let measured = textSize(line, props.font, tracking: tracking)
       size.width = max(size.width, measured.width)
       size.height += measured.height
     }
@@ -786,7 +823,34 @@ public struct LayoutEngine {
     cache.text.setValue(result, forKey: key)
     return result
   }
-  private func lines(_ p: NodeProps, width: Double?) -> [String] {
+  private func truncateTail(
+    _ line: String, width: Double, font: Font?, tracking: Double, checkFullLine: Bool
+  ) -> String {
+    if checkFullLine {
+      if line.hasSuffix("…") { return line }
+      let appended = line + "…"
+      if textSizeUncached(appended, font, tracking: tracking).width <= width {
+        return appended
+      }
+    }
+    let chars = Array(line)
+    var lo = 0
+    var hi = max(0, chars.count - 1)
+    while lo < hi {
+      let mid = (lo + hi + 1) / 2
+      let candidate = String(chars[..<mid]) + "…"
+      if textSizeUncached(candidate, font, tracking: tracking).width <= width {
+        lo = mid
+      } else {
+        hi = mid - 1
+      }
+    }
+    while lo > 0 && chars[lo - 1] == "…" {
+      lo -= 1
+    }
+    return String(chars[..<lo]) + "…"
+  }
+  private func lines(_ p: NodeProps, width: Double?, tracking: Double) -> [String] {
     var result: [String] = []
     let paragraphs: [String] =
       p.text.utf8.contains(10)
@@ -794,7 +858,7 @@ public struct LayoutEngine {
       : [p.text]
     for paragraph in paragraphs {
       guard let width, width > 0, !p.fixedWidth, p.lineLimit != 1,
-        textSize(paragraph, p.font).width > width
+        textSize(paragraph, p.font, tracking: tracking).width > width
       else {
         result.append(paragraph)
         continue
@@ -804,24 +868,26 @@ public struct LayoutEngine {
       for wordSlice in words {
         let word = String(wordSlice)
         let next = line.isEmpty ? word : line + " " + word
-        if !line.isEmpty && textSize(next, p.font).width > width {
+        if !line.isEmpty && textSize(next, p.font, tracking: tracking).width > width {
           result.append(line)
           line = word
         } else {
           line = next
         }
-        if textMeasurer == nil {
-          if textSize(line, p.font).width > width {
-            wrapUniformWord(&line, width: width, characterWidth: metrics.characterWidth,
-              tracking: 0, into: &result)
+        if textMeasurer == nil, tracking >= 0 {
+          if textSize(line, p.font, tracking: tracking).width > width {
+            wrapUniformWord(
+              &line, width: width, characterWidth: metrics.characterWidth + tracking, tracking: 0,
+              into: &result)
           }
           continue
         }
-        if textSizeUncached(line, p.font).width > width && line.count > 1 {
+        if textSizeUncached(line, p.font, tracking: tracking).width > width && line.count > 1 {
           let chars = Array(line)
           let totalChars = chars.count
           var start = 0
-          var estSpan = max(1, Int((width / max(1.0, metrics.characterWidth)).rounded(.down)))
+          let charStep = max(1.0, metrics.characterWidth + max(0.0, tracking))
+          var estSpan = max(1, Int((width / charStep).rounded(.down)))
           while start < totalChars {
             let remaining = totalChars - start
             if remaining == 1 {
@@ -831,7 +897,7 @@ public struct LayoutEngine {
             }
             if start > 0 {
               let restStr = String(chars[start..<totalChars])
-              if textSizeUncached(restStr, p.font).width <= width {
+              if textSizeUncached(restStr, p.font, tracking: tracking).width <= width {
                 line = restStr
                 start = totalChars
                 break
@@ -839,12 +905,16 @@ public struct LayoutEngine {
             }
             var lo = 1
             var hi = min(remaining - 1, max(1, estSpan))
-            if textSizeUncached(String(chars[start..<(start + hi)]), p.font).width <= width {
+            if textSizeUncached(
+              String(chars[start..<(start + hi)]), p.font, tracking: tracking
+            ).width <= width {
               lo = hi
               var step = max(1, hi)
               while hi < remaining - 1 {
                 let probe = min(remaining - 1, hi + step)
-                if textSizeUncached(String(chars[start..<(start + probe)]), p.font).width <= width {
+                if textSizeUncached(
+                  String(chars[start..<(start + probe)]), p.font, tracking: tracking
+                ).width <= width {
                   lo = probe
                   hi = probe
                   step &*= 2
@@ -858,7 +928,9 @@ public struct LayoutEngine {
             }
             while lo < hi {
               let mid = (lo + hi + 1) / 2
-              if textSizeUncached(String(chars[start..<(start + mid)]), p.font).width <= width {
+              if textSizeUncached(
+                String(chars[start..<(start + mid)]), p.font, tracking: tracking
+              ).width <= width {
                 lo = mid
               } else {
                 hi = mid - 1
@@ -875,39 +947,68 @@ public struct LayoutEngine {
       }
       result.append(line)
     }
-    if let limit = p.lineLimit, result.count > limit {
-      result = Array(result.prefix(max(1, limit)))
+    var truncatedLineOverflow = false
+    if let limit = p.lineLimit {
+      let effectiveLimit = max(1, limit)
+      if result.count > effectiveLimit {
+        result = Array(result.prefix(effectiveLimit))
+        truncatedLineOverflow = true
+      }
     }
     if let width, p.lineLimit != nil, !p.fixedWidth {
-      result = result.map { line in
-        guard textSize(line, p.font).width > width else { return line }
-        let chars = Array(line)
-        var lo = 0
-        var hi = chars.count
-        if p.truncationMode == .head {
-          while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            let candidate = "…" + String(chars[(chars.count - mid)...])
-            if textSizeUncached(candidate, p.font).width <= width {
-              lo = mid
-            } else {
-              hi = mid - 1
+      for i in result.indices {
+        let line = result[i]
+        let isOverflowTailLine =
+          truncatedLineOverflow && p.truncationMode == .tail && i == result.count - 1
+        if textSize(line, p.font, tracking: tracking).width > width {
+          switch p.truncationMode {
+          case .head:
+            let chars = Array(line)
+            var lo = 0
+            var hi = max(0, chars.count - 1)
+            while lo < hi {
+              let mid = (lo + hi + 1) / 2
+              let candidate = "…" + String(chars[(chars.count - mid)...])
+              if textSizeUncached(candidate, p.font, tracking: tracking).width <= width {
+                lo = mid
+              } else {
+                hi = mid - 1
+              }
             }
-          }
-          return "…" + String(chars[(chars.count - lo)...])
-        } else {
-          while lo < hi {
-            let mid = (lo + hi + 1) / 2
-            let candidate = String(chars[..<mid]) + "…"
-            if textSizeUncached(candidate, p.font).width <= width {
-              lo = mid
-            } else {
-              hi = mid - 1
+            result[i] = "…" + String(chars[(chars.count - lo)...])
+          case .middle:
+            let chars = Array(line)
+            var lo = 0
+            var hi = max(0, chars.count - 1)
+            while lo < hi {
+              let mid = (lo + hi + 1) / 2
+              let headCount = (mid + 1) / 2
+              let tailCount = mid / 2
+              let candidate =
+                String(chars[..<headCount]) + "…" + String(chars[(chars.count - tailCount)...])
+              if textSizeUncached(candidate, p.font, tracking: tracking).width <= width {
+                lo = mid
+              } else {
+                hi = mid - 1
+              }
             }
+            let headCount = (lo + 1) / 2
+            let tailCount = lo / 2
+            result[i] =
+              String(chars[..<headCount]) + "…" + String(chars[(chars.count - tailCount)...])
+          case .tail:
+            result[i] = truncateTail(
+              line, width: width, font: p.font, tracking: tracking, checkFullLine: false)
           }
-          return String(chars[..<lo]) + "…"
+        } else if isOverflowTailLine {
+          result[i] = truncateTail(
+            line, width: width, font: p.font, tracking: tracking, checkFullLine: true)
         }
       }
+    } else if truncatedLineOverflow, p.truncationMode == .tail, let lastIndex = result.indices.last,
+      !result[lastIndex].hasSuffix("…")
+    {
+      result[lastIndex] += "…"
     }
     return result
   }
