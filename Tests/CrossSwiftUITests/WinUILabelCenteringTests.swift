@@ -8,6 +8,7 @@ final class WinUILabelCenteringTests: XCTestCase {
     let offset = NativeAPILeafMeasurer.winUIVariableBaselineOffset
     XCTAssertEqual(offset(9), 0)
     XCTAssertLessThan(offset(11), 0)
+    XCTAssertEqual(offset(12), offset(13))
     XCTAssertLessThan(offset(13), offset(11))
     XCTAssertLessThan(offset(15), offset(13))
     XCTAssertEqual(offset(16), 0)
@@ -69,6 +70,53 @@ final class WinUILabelCenteringTests: XCTestCase {
     XCTAssertEqual(measurer.labelOverflow(props, height: 32, isButtonTitle: true), inline)
     measurer.invalidateCaches()
     XCTAssertEqual(measurer.labelOverflow(props, height: 16, isButtonTitle: true), title)
+  }
+
+  func testButtonTitleOpticsRequireTallAscenders() {
+    let measurer = NativeAPILeafMeasurer()
+    measurer.usesWinUILabels = true
+    measurer.rasterScale = 1.5
+    var props = NativeNodeProps()
+    props.font = .system(size: 13)
+    props.text = "Action"
+    let inline = measurer.labelOverflow(props, height: 16)
+    for tall in ["Action", "Submit", "Bordered"] {
+      props.text = tall
+      XCTAssertEqual(measurer.labelOverflow(props, height: 16), inline)
+      let shifted = measurer.labelOverflow(props, height: 16, isButtonTitle: true)
+      XCTAssertEqual(inline - shifted, 1 / 1.5, accuracy: 0.001)
+    }
+    for capOrLower in ["Save", "OK", "Done", "more"] {
+      props.text = capOrLower
+      XCTAssertEqual(measurer.labelOverflow(props, height: 16), inline)
+      XCTAssertEqual(measurer.labelOverflow(props, height: 16, isButtonTitle: true), inline)
+    }
+    for blank in ["   ", ""] {
+      props.text = blank
+      XCTAssertEqual(
+        measurer.labelOverflow(props, height: 16, isButtonTitle: true),
+        measurer.labelOverflow(props, height: 16)
+      )
+    }
+    props.font = .system(size: 11)
+    props.text = "Small"
+    let inlineSmall = measurer.labelOverflow(props, height: 14)
+    XCTAssertEqual(
+      inlineSmall - measurer.labelOverflow(props, height: 14, isButtonTitle: true),
+      1 / 1.5,
+      accuracy: 0.001
+    )
+    props.text = "Save"
+    XCTAssertEqual(measurer.labelOverflow(props, height: 14, isButtonTitle: true), inlineSmall)
+  }
+
+  func testTechnicalSymbolTitleDoesNotMoveFallbackScriptsOrEmoji() {
+    let matches = NativeAPILeafMeasurer.isTechnicalSymbolTitle
+    XCTAssertTrue(matches("Open (⌘O)"))
+    XCTAssertTrue(matches("Remove ⌫"))
+    for title in ["Open", "⌘", "打开 (⌘O)", "Open ⏰", "Cafe\u{301} ⌘"] {
+      XCTAssertFalse(matches(title), title)
+    }
   }
 
   func testEditorFontIsStableDuringEditingAndSkipsOtherControlTypes() {

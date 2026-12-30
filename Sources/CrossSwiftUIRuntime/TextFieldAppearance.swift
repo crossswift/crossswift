@@ -10,7 +10,7 @@ extension EnvironmentValues {
   }
 }
 
-struct DesktopTextFieldMetrics {
+package struct DesktopTextFieldMetrics {
   let horizontalPadding: Double
   let verticalPadding: Double
   let cornerRadius: Double
@@ -29,7 +29,7 @@ struct DesktopTextFieldMetrics {
     }
   }
 
-  static let restingBorderWidth: Double = 1.0
+  package static let restingBorderWidth: Double = 1.0
   static let focusedBorderWidth: Double = 2.0
 }
 

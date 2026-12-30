@@ -362,7 +362,14 @@
             // The system composite fallback sits one raster row below
             // the primary face even after centering its extra leading.
             if usesWinUILabels {
-              return max(0, ((single.height - height) / 2).rounded() + 1 / max(1, rasterScale))
+              let leading = ((single.height - height) / 2).rounded()
+              // Technical symbols in a Latin title extend the ink below
+              // the primary baseline. Keep the measured leading, without
+              // the extra raster shift used for fallback-script text.
+              if isButtonTitle, Self.isTechnicalSymbolTitle(props.text) {
+                return max(0, leading)
+              }
+              return max(0, leading + 1 / max(1, rasterScale))
             }
           #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
             // Center the primary face in the measured fallback line, leaving
@@ -393,10 +400,10 @@
               // smaller text sharing the same first or last baseline.
               if face.size >= 22 { return -1 / max(1, rasterScale) }
               let offset = Self.winUIVariableBaselineOffset(size: Double(face.size))
-              // Only optically center standalone button titles. Inline text
-              // must keep the typographic baseline when its contents change.
+              // Only standalone titles with tall ascenders need the extra
+              // row. Inline text keeps a stable typographic baseline.
               if isButtonTitle, lines == 1, face.size >= 11, face.size < 15,
-                hasNoDescenders(props.text, face: face)
+                needsOpticalButtonShift(props.text, face: face)
               {
                 return offset - 1 / max(1, rasterScale)
               }
@@ -409,38 +416,85 @@
       }
 
       #if os(Windows)
+        static func isTechnicalSymbolTitle(_ text: String) -> Bool {
+          var hasLetter = false
+          var hasSymbol = false
+          for scalar in text.unicodeScalars {
+            switch scalar.value {
+            case 65...90, 97...122: hasLetter = true
+            case 32...126: continue
+            case 0x2300...0x23FF where !scalar.properties.isEmoji: hasSymbol = true
+            default: return false
+            }
+          }
+          return hasLetter && hasSymbol
+        }
+
+        private struct TitleGlyphMetrics {
+          let noDescenders: Set<UInt8>
+          let tallAscenders: Set<UInt8>
+        }
+
         // Query outline metrics only, never GDI text layout or rendering.
         // Cache a printable ASCII repertoire per optical face. For shaping,
         // fallback or missing outlines always keep the standard baseline.
-        private let titleGlyphs = TwoGenerationCache<Font, Set<UInt8>>(generationLimit: 16)
+        private let titleGlyphs = TwoGenerationCache<Font, TitleGlyphMetrics>(generationLimit: 16)
 
-        private func hasNoDescenders(_ text: String, face: Font) -> Bool {
+        private func needsOpticalButtonShift(_ text: String, face: Font) -> Bool {
           guard !text.isEmpty, text.utf8.allSatisfy({ (32...126).contains($0) }) else { return false }
-          if let mask = titleGlyphs.value(forKey: face) { return text.utf8.allSatisfy(mask.contains) }
-          guard let dc = CreateCompatibleDC(nil) else { return false }
+          let metrics: TitleGlyphMetrics
+          if let cached = titleGlyphs.value(forKey: face) {
+            metrics = cached
+          } else {
+            guard let measured = Self.measureTitleGlyphMetrics(face: face) else { return false }
+            titleGlyphs.setValue(measured, forKey: face)
+            metrics = measured
+          }
+          return text.utf8.allSatisfy(metrics.noDescenders.contains)
+            && text.utf8.contains(where: metrics.tallAscenders.contains)
+        }
+
+        private static func measureTitleGlyphMetrics(face: Font) -> TitleGlyphMetrics? {
+          guard let dc = CreateCompatibleDC(nil) else { return nil }
           defer { _ = DeleteDC(dc) }
           var lf = Self.buildGDILogFont(font: face, scale: 1)
-          // A large em keeps small overshoots distinct from descenders.
+          // A large em keeps small overshoots distinct from descenders and ascenders.
           let em = 128
           lf.lfHeight = -LONG(em)
-          guard let font = CreateFontIndirectW(&lf) else { return false }
+          guard let font = CreateFontIndirectW(&lf) else { return nil }
           defer { _ = DeleteObject(font) }
-          guard let old = SelectObject(dc, font) else { return false }
+          guard let old = SelectObject(dc, font) else { return nil }
           defer { _ = SelectObject(dc, old) }
           var transform = MAT2()
           transform.eM11.value = 1
           transform.eM22.value = 1
-          var mask: Set<UInt8> = []
+          var ascents: [UInt8: Int] = [:]
+          var noDescenders: Set<UInt8> = []
+          var capAscent = 0
           for i in 32...126 {
             var gm = GLYPHMETRICS()
             let result = GetGlyphOutlineW(dc, UINT(i), UINT(GGO_METRICS), &gm, 0, nil, &transform)
-            let descent = Int(gm.gmBlackBoxY) - Int(gm.gmptGlyphOrigin.y)
-            if result != UInt32.max, descent < em / 10 {
-              mask.insert(UInt8(i))
+            guard result != UInt32.max else { continue }
+            let byte = UInt8(i)
+            let ascent = Int(gm.gmptGlyphOrigin.y)
+            let descent = Int(gm.gmBlackBoxY) - ascent
+            if descent < em / 10 {
+              noDescenders.insert(byte)
+            }
+            if gm.gmBlackBoxX > 0 && gm.gmBlackBoxY > 0 {
+              ascents[byte] = ascent
+              if (65...90).contains(byte) {
+                capAscent = max(capAscent, ascent)
+              }
             }
           }
-          titleGlyphs.setValue(mask, forKey: face)
-          return text.utf8.allSatisfy(mask.contains)
+          guard capAscent > 0 else { return nil }
+          let tallAscenders = Set(
+            ascents.compactMap { byte, ascent in
+              ascent > capAscent ? byte : nil
+            }
+          )
+          return TitleGlyphMetrics(noDescenders: noDescenders, tallAscenders: tallAscenders)
         }
 
         // UIParity single-line measurements. At 15 pt the SwiftUI line

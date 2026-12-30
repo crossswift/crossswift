@@ -1166,6 +1166,14 @@
     }
 
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      // WinUI Border insets its child canvas by the pixel-rounded stroke.
+      // Keep the editor at its resting origin when the focus ring thickens.
+      nonisolated static func winUIFieldBorderDelta(width: Double, scale: Double) -> Double {
+        let resting = DesktopTextFieldMetrics.restingBorderWidth
+        guard width > resting, width.isFinite, scale.isFinite, scale > 0 else { return 0 }
+        return ((width * scale).rounded() - (resting * scale).rounded()) / scale
+      }
+
       nonisolated static func winUIEditorPointSize(_ props: NativeNodeProps, scale: Double) -> Double {
         let font = props.font ?? .body
         let size = Double(font.size)
@@ -1180,6 +1188,27 @@
         return size - 1.0 / 64
       }
 
+      nonisolated static func winUIEditorPointSizeRefresh(
+        previous: NativeNodeProps?,
+        current: NativeNodeProps,
+        changed: NativePropFields,
+        scale: Double
+      ) -> Double? {
+        guard !changed.contains(.font), changed.contains(.textFieldFlags) else { return nil }
+        let next = winUIEditorPointSize(current, scale: scale)
+        guard let previous else { return next }
+        return winUIEditorPointSize(previous, scale: scale) != next ? next : nil
+      }
+
+      nonisolated static func winUIEditorPointSizeOnScaleChange(
+        _ props: NativeNodeProps,
+        from previousScale: Double,
+        to scale: Double
+      ) -> Double? {
+        let next = winUIEditorPointSize(props, scale: scale)
+        return winUIEditorPointSize(props, scale: previousScale) != next ? next : nil
+      }
+
       // Only offset the transparent editor. SwiftUI draws its surrounding frame.
       // WinUI's password bullets sit lower than its placeholder text.
       nonisolated static func winUISingleLineTextFieldYOffset(
@@ -1187,10 +1216,25 @@
       ) -> Double {
         guard props.hasDesktopFieldChrome, props.plainTextField, !props.multiline
         else { return 0 }
-        if props.text.isEmpty, winUIEditorPointSize(props, scale: scale) != Double((props.font ?? .body).size) {
+        if props.text.isEmpty, !props.placeholder.isEmpty,
+          winUIEditorPointSize(props, scale: scale) != Double((props.font ?? .body).size)
+        {
           return -1.25 - 1 / scale
         }
         return props.secure && !props.text.isEmpty ? -2.5 : -1.25
+      }
+
+      nonisolated static func needsDeferredWinUITextFieldFrameUpdate(
+        previous: NativeNodeProps,
+        current: NativeNodeProps,
+        changed: NativePropFields,
+        scale: Double
+      ) -> Bool {
+        guard !changed.isDisjoint(with: [.text, .placeholder, .font, .textFieldFlags]) else {
+          return false
+        }
+        return winUISingleLineTextFieldYOffset(previous, scale: scale)
+          != winUISingleLineTextFieldYOffset(current, scale: scale)
       }
 
       /// Pure native-frame resolver for desktop nodes, isolating Win32 GDI label
@@ -1271,10 +1315,18 @@
       }
       let outset = kinds[id] == .shape ? propsCache[id].map(canvasOutset) ?? 0 : 0
       #if os(Windows)
+        var nativeOffset = offset
+        if usesWinUI, kinds[id] == .textField, propsCache[id]?.hasDesktopFieldChrome == true,
+          let parent = parentMap[id], let chrome = propsCache[parent]
+        {
+          let delta = Self.winUIFieldBorderDelta(width: chrome.borderWidth, scale: rasterScale)
+          nativeOffset.x -= delta
+          nativeOffset.y -= delta
+        }
         return Self.resolvedNativeFrame(
           kind: kinds[id] ?? .container,
           logicalRect: effectiveRect,
-          offset: offset,
+          offset: nativeOffset,
           outset: outset,
           usesWinUI: usesWinUI,
           centersNativeLabels: centersNativeLabels,
@@ -1604,6 +1656,9 @@
           } else if case .resized = event {
             self?.syncSize()
           } else if case .scaleFactorChanged(_, let scale) = event {
+            #if os(Windows)
+              let previousScale = self?.rasterScale ?? 1
+            #endif
             let scaleChanged: Bool
             if let self, scale > 0, self.rasterScale != scale {
               scaleChanged = true
@@ -1631,9 +1686,10 @@
                 // Refresh native baselines and editor rounding at the new DPI.
                 for (id, kind) in self.kinds where kind == .text || (self.usesWinUI && kind == .textField) {
                   if kind == .textField, let props = self.propsCache[id],
-                    let field = self.views[id] as? NativeAPI.TextField
+                    let field = self.views[id] as? NativeAPI.TextField,
+                    let size = Self.winUIEditorPointSizeOnScaleChange(props, from: previousScale, to: scale)
                   {
-                    field.setFontSize(Self.winUIEditorPointSize(props, scale: scale))
+                    field.setFontSize(size)
                   }
                   if let frame = self.nodeFrames[id] {
                     redraw.append((id, frame))
@@ -2278,7 +2334,15 @@
       insertNode(id: id, parent: parent, index: index)
       if changedParent {
         invalidateBackdrop(id)
-        #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        #if os(Windows)
+          // Reparenting can switch between inline and button-title optics
+          // without a text or layout mutation. Reapply the new parent's offset.
+          if centersNativeLabels, kinds[id] == .text, let frame = nodeFrames[id],
+            oldParent.flatMap({ kinds[$0] }) == .button || parent.flatMap({ kinds[$0] }) == .button
+          {
+            scheduleDeferredFrameUpdate(id: id, rect: frame)
+          }
+        #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
           if let frame = nodeFrames[id] { scheduleDeferredFrameUpdate(id: id, rect: frame) }
         #endif
       }
@@ -2501,6 +2565,15 @@
         for child in childOrder[id] ?? [] { invalidateBackdrop(child) }
       }
       #if os(Windows)
+        // The focus ring belongs to the parent. The child's logical frame
+        // stays unchanged, so layout alone will not send a new native origin.
+        if changed.contains(.border), usesWinUI, previous?.borderWidth != props.borderWidth {
+          for child in childOrder[id] ?? [] where kinds[child] == .textField {
+            if propsCache[child]?.hasDesktopFieldChrome == true, let frame = nodeFrames[child] {
+              scheduleDeferredFrameUpdate(id: child, rect: frame)
+            }
+          }
+        }
         // A change of script, font, or background need not change the logical frame.
         if kind == .text, let previous, let rect = nodeFrames[id] {
           if centersNativeLabels {
@@ -2521,9 +2594,8 @@
             }
           }
         } else if kind == .textField, usesWinUI, let previous, let rect = nodeFrames[id],
-          !changed.isDisjoint(with: [.text, .font, .textFieldFlags]),
-          Self.winUISingleLineTextFieldYOffset(previous, scale: rasterScale)
-            != Self.winUISingleLineTextFieldYOffset(props, scale: rasterScale)
+          Self.needsDeferredWinUITextFieldFrameUpdate(
+            previous: previous, current: props, changed: changed, scale: rasterScale)
         {
           scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
@@ -2649,7 +2721,7 @@
         }
       case .textField:
         if let tf = view as? NativeAPI.TextField {
-          applyTextFieldProps(tf, changed: changed, props: props, isInitial: isInitial)
+          applyTextFieldProps(tf, changed: changed, props: props, previous: previous, isInitial: isInitial)
         }
       case .toggle:
         if let toggle = view as? NativeAPI.Toggle {
@@ -3283,9 +3355,20 @@
       _ tf: NativeAPI.TextField,
       changed: NativePropFields,
       props: NativeNodeProps,
-      isInitial: Bool = false
+      previous: NativeNodeProps?,
+      isInitial: Bool
     ) {
-      if changed.contains(.textFieldFlags) {
+      // Focus requests share this mask. Reapplying WinUI's multiline mode
+      // also resets vertical alignment and invalidates the native measure.
+      var updateStyle = changed.contains(.textFieldFlags)
+      #if os(Windows)
+        if usesWinUI, let previous, !isInitial {
+          updateStyle = updateStyle && (previous.secure != props.secure
+            || previous.multiline != props.multiline || previous.plainTextField != props.plainTextField
+            || previous.hasDesktopFieldChrome != props.hasDesktopFieldChrome)
+        }
+      #endif
+      if updateStyle {
         if !isInitial || props.secure {
           tf.setSecure(props.secure)
         }
@@ -3310,11 +3393,7 @@
       if changed.contains(.placeholder), (!isInitial || !props.placeholder.isEmpty) {
         tf.setPlaceholder(props.placeholder.isEmpty ? nil : props.placeholder)
       }
-      var refreshFont = changed.contains(.font)
-      #if os(Windows)
-        if usesWinUI && changed.contains(.textFieldFlags) { refreshFont = true }
-      #endif
-      if refreshFont {
+      if changed.contains(.font) {
         let font = props.font ?? .body
         if !isInitial || !font.family.isEmpty {
           tf.setFontFamily(font.family.isEmpty ? nil : font.family)
@@ -3328,6 +3407,15 @@
         if !isInitial || weight != 400 {
           tf.setFontWeight(weight)
         }
+      } else {
+        #if os(Windows)
+          if usesWinUI,
+            let adjustedSize = Self.winUIEditorPointSizeRefresh(
+              previous: previous, current: props, changed: changed, scale: rasterScale)
+          {
+            tf.setFontSize(adjustedSize)
+          }
+        #endif
       }
       if changed.contains(.foreground) || changed.contains(.colorScheme) || changed.contains(.enabled) {
         if let fg = props.foreground {
