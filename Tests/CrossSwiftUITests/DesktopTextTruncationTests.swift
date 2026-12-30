@@ -1,0 +1,420 @@
+#if (os(Windows) || os(Linux)) && !CROSS_SWIFTUI_HARMONY
+@testable import CrossSwiftUI
+import CrossSwiftUIRuntime
+import Foundation
+import NativeAPI
+import XCTest
+
+final class DesktopTextTruncationTests: XCTestCase {
+  private static func proportionalWidth(_ text: String, scale: Double = 1.0, tracking: Double = 0.0) -> Double {
+    guard !text.isEmpty else { return 0 }
+    var total = 0.0
+    for ch in text {
+      let base: Double
+      switch ch {
+      case "i", "l", "1", ".", ",", ":", " ":
+        base = 4.0
+      case "W", "M", "m", "w", "\u{2026}":
+        base = 11.0
+      default:
+        base = 7.0
+      }
+      total += base * scale
+    }
+    if text.count > 1 && tracking != 0 {
+      total += Double(text.count - 1) * tracking
+    }
+    return max(0, total)
+  }
+
+  func testHeadMiddleTailSemanticsExactFitAndNarrowBounds() {
+    let sample = "Quick brown fox jumps over lazy dog 42"
+    let measure: (String) -> Double = { Self.proportionalWidth($0) }
+    let fullWidth = measure(sample)
+
+    // Sufficient width leaves the original string completely untouched.
+    XCTAssertEqual(
+      DesktopTextTruncation.truncate(sample, mode: .tail, maxWidth: fullWidth, measureWidth: measure),
+      sample
+    )
+    XCTAssertEqual(
+      DesktopTextTruncation.truncate(sample, mode: .head, maxWidth: fullWidth + 20, measureWidth: measure),
+      sample
+    )
+    XCTAssertEqual(
+      DesktopTextTruncation.truncate(sample, mode: .middle, maxWidth: fullWidth, measureWidth: measure),
+      sample
+    )
+
+    // Non-positive width leaves text untouched.
+    XCTAssertEqual(
+      DesktopTextTruncation.truncate(sample, mode: .tail, maxWidth: 0, measureWidth: measure),
+      sample
+    )
+    XCTAssertEqual(
+      DesktopTextTruncation.truncate(sample, mode: .head, maxWidth: -12, measureWidth: measure),
+      sample
+    )
+
+    // Overflow produces distinct .head, .middle, and .tail strings that fit within maxWidth.
+    let constrained = 115.0
+    let tail = DesktopTextTruncation.truncate(sample, mode: .tail, maxWidth: constrained, measureWidth: measure)
+    let head = DesktopTextTruncation.truncate(sample, mode: .head, maxWidth: constrained, measureWidth: measure)
+    let middle = DesktopTextTruncation.truncate(sample, mode: .middle, maxWidth: constrained, measureWidth: measure)
+
+    XCTAssertTrue(tail.hasSuffix("\u{2026}"), "Tail truncation must end with ellipsis: \(tail)")
+    XCTAssertTrue(tail.hasPrefix("Quick"), "Tail truncation must preserve leading text: \(tail)")
+    XCTAssertFalse(tail.hasSuffix(" \u{2026}"), "Tail truncation should trim trailing space before ellipsis")
+
+    XCTAssertTrue(head.hasPrefix("\u{2026}"), "Head truncation must start with ellipsis: \(head)")
+    XCTAssertTrue(head.hasSuffix("42"), "Head truncation must preserve trailing text: \(head)")
+    XCTAssertFalse(head.hasPrefix("\u{2026} "), "Head truncation should trim leading space after ellipsis")
+
+    XCTAssertTrue(middle.contains("\u{2026}"), "Middle truncation must contain ellipsis: \(middle)")
+    XCTAssertFalse(middle.hasPrefix("\u{2026}"), "Middle truncation should retain prefix: \(middle)")
+    XCTAssertFalse(middle.hasSuffix("\u{2026}"), "Middle truncation should retain suffix: \(middle)")
+    XCTAssertTrue(middle.hasPrefix("Quick"), "Middle truncation should retain leading chars: \(middle)")
+    XCTAssertTrue(middle.hasSuffix("42"), "Middle truncation should retain trailing chars: \(middle)")
+
+    XCTAssertEqual(Set([head, middle, tail]).count, 3)
+    XCTAssertLessThanOrEqual(measure(tail), constrained)
+    XCTAssertLessThanOrEqual(measure(head), constrained)
+    XCTAssertLessThanOrEqual(measure(middle), constrained)
+
+    // Proportional middle truncation balances visual width rather than raw character count.
+    let lopsided = "WWWWWWWWWWiiiiiiiiii"
+    let balanced = DesktopTextTruncation.truncate(lopsided, mode: .middle, maxWidth: 60, measureWidth: measure)
+    XCTAssertLessThanOrEqual(measure(balanced), 60)
+    let parts = balanced.split(separator: "\u{2026}", omittingEmptySubsequences: false)
+    XCTAssertEqual(parts.count, 2)
+    XCTAssertGreaterThan(parts[1].count, parts[0].count)
+
+    // Very narrow box falls back cleanly to a single ellipsis.
+    XCTAssertEqual(
+      DesktopTextTruncation.truncate(sample, mode: .middle, maxWidth: 5, measureWidth: measure),
+      "\u{2026}"
+    )
+  }
+
+  func testPreservesCompleteSwiftCharactersAcrossGraphemeClusters() {
+    let text = "A\u{0301}e\u{0301}👨‍👩‍👧‍👦🇺🇸👍🏽中文字"
+    let originalChars = Array(text)
+    let charWidth: (String) -> Double = { Double($0.count) * 10.0 }
+
+    for mode in [CrossSwiftUIRuntime.Text.TruncationMode.head, .middle, .tail] {
+      for width in stride(from: 10.0, through: Double(originalChars.count + 1) * 10.0, by: 10.0) {
+        let result = DesktopTextTruncation.truncate(text, mode: mode, maxWidth: width, measureWidth: charWidth)
+        XCTAssertLessThanOrEqual(charWidth(result), width)
+        let kept = Array(result).filter { $0 != "\u{2026}" }
+        for ch in kept {
+          XCTAssertTrue(
+            originalChars.contains(ch),
+            "Grapheme cluster broken in \(mode) at width \(width): \(result)"
+          )
+        }
+        if width >= charWidth(text) {
+          XCTAssertEqual(result, text)
+        } else {
+          XCTAssertTrue(result.contains("\u{2026}"))
+        }
+      }
+    }
+  }
+
+  func testWideningAndFontOrTrackingChangesRestoreOriginalText() {
+    let text = "Status indicator for workspace synchronization"
+
+    let narrow = DesktopTextTruncation.truncate(
+      text,
+      mode: .middle,
+      maxWidth: 110,
+      measureWidth: { Self.proportionalWidth($0, scale: 1.0, tracking: 0.0) }
+    )
+    XCTAssertNotEqual(narrow, text)
+    XCTAssertTrue(narrow.contains("\u{2026}"))
+
+    // Widening restores the full original string.
+    let widened = DesktopTextTruncation.truncate(
+      text,
+      mode: .middle,
+      maxWidth: 400,
+      measureWidth: { Self.proportionalWidth($0, scale: 1.0, tracking: 0.0) }
+    )
+    XCTAssertEqual(widened, text)
+
+    // Larger font size triggers truncation at a width where smaller font fits.
+    let fitAt1x = DesktopTextTruncation.truncate(
+      text,
+      mode: .tail,
+      maxWidth: 320,
+      measureWidth: { Self.proportionalWidth($0, scale: 1.0, tracking: 0.0) }
+    )
+    let overflowAt15x = DesktopTextTruncation.truncate(
+      text,
+      mode: .tail,
+      maxWidth: 320,
+      measureWidth: { Self.proportionalWidth($0, scale: 1.5, tracking: 0.0) }
+    )
+    XCTAssertEqual(fitAt1x, text)
+    XCTAssertNotEqual(overflowAt15x, text)
+    XCTAssertTrue(overflowAt15x.hasSuffix("\u{2026}"))
+
+    // Positive tracking can push a tight string into overflow; zero tracking restores it.
+    let tightWidth = Self.proportionalWidth(text, scale: 1.0, tracking: 0.0)
+    let withTracking = DesktopTextTruncation.truncate(
+      text,
+      mode: .head,
+      maxWidth: tightWidth,
+      measureWidth: { Self.proportionalWidth($0, scale: 1.0, tracking: 1.0) }
+    )
+    let withoutTracking = DesktopTextTruncation.truncate(
+      text,
+      mode: .head,
+      maxWidth: tightWidth,
+      measureWidth: { Self.proportionalWidth($0, scale: 1.0, tracking: 0.0) }
+    )
+    XCTAssertTrue(withTracking.hasPrefix("\u{2026}"))
+    XCTAssertEqual(withoutTracking, text)
+  }
+
+  func testEligibilityFastPathAndGDIFrameAdjustmentPreserved() {
+    var props = NativeNodeProps()
+    props.text = "Single line label"
+    props.lineLimit = 1
+    XCTAssertTrue(DesktopTextTruncation.isEligible(props))
+
+    var unbounded = props
+    unbounded.lineLimit = nil
+    XCTAssertFalse(DesktopTextTruncation.isEligible(unbounded))
+
+    var twoLines = props
+    twoLines.lineLimit = 2
+    XCTAssertFalse(DesktopTextTruncation.isEligible(twoLines))
+
+    var rich = props
+    rich.textRuns = [NativeTextRun(text: "Rich")]
+    XCTAssertFalse(DesktopTextTruncation.isEligible(rich))
+
+    var multilineString = props
+    multilineString.text = "First\nSecond"
+    XCTAssertFalse(DesktopTextTruncation.isEligible(multilineString))
+
+    var empty = props
+    empty.text = ""
+    XCTAssertFalse(DesktopTextTruncation.isEligible(empty))
+
+    XCTAssertTrue(DesktopTextTruncation.propsAffectTruncation([.text]))
+    XCTAssertTrue(DesktopTextTruncation.propsAffectTruncation([.font]))
+    XCTAssertFalse(DesktopTextTruncation.propsAffectTruncation([.foreground, .opacity]))
+
+    // Plain-text fast path remains active for same-mode text replacement,
+    // and yields to full label update when truncationMode changes.
+    var nextSameMode = props
+    nextSameMode.text = "Updated label"
+    XCTAssertTrue(
+      NativeAPIViewBackend.canUsePlainTextFastPath(
+        previous: props,
+        current: nextSameMode,
+        changed: [.text]
+      )
+    )
+
+    var nextDifferentMode = nextSameMode
+    nextDifferentMode.truncationMode = .head
+    XCTAssertFalse(
+      NativeAPIViewBackend.canUsePlainTextFastPath(
+        previous: props,
+        current: nextDifferentMode,
+        changed: [.text]
+      )
+    )
+
+    var modeOnlyChange = props
+    modeOnlyChange.truncationMode = .middle
+    XCTAssertFalse(
+      NativeAPIViewBackend.canUsePlainTextFastPath(
+        previous: props,
+        current: modeOnlyChange,
+        changed: [.text]
+      )
+    )
+
+    // Win32 GDI vertical label frame adjustment stays intact alongside single-line truncation.
+    let logicalRect = CrossSwiftUIRuntime.Rect(x: 8, y: 12, width: 124, height: 16)
+    let gdiRect = NativeAPIViewBackend.resolvedNativeFrame(
+      kind: .text,
+      logicalRect: logicalRect,
+      usesWinUI: false,
+      centersNativeLabels: false,
+      gdiAdjustment: { NativeAPILeafMeasurer.LabelFrameAdjustment(yOffset: -2, heightExpansion: 4) }
+    )
+    XCTAssertEqual(gdiRect.x, 8)
+    XCTAssertEqual(gdiRect.y, 10)
+    XCTAssertEqual(gdiRect.width, 124)
+    XCTAssertEqual(gdiRect.height, 20)
+  }
+
+  @MainActor
+  func testLiveBackendTruncatesRefreshesRestoresAndRecyclesLabels() async throws {
+    NativeAPIViewBackend.prepareApplication()
+    guard let window = NativeAPI.Window.create() else {
+      throw XCTSkip("Native desktop display unavailable")
+    }
+    defer { _ = window.close() }
+    window.setContentSize(NativeAPI.Size(width: 520, height: 260))
+    guard let backend = NativeAPIViewBackend(window: window) else {
+      throw XCTSkip("NativeAPI.Window.contentView unavailable")
+    }
+    guard backend.supportsDesktopSingleLineTruncation else {
+      throw XCTSkip("Single-line desktop truncation applies to Win32 GDI and Linux GTK")
+    }
+
+    let rootID = NativeNodeID(rawValue: 1)
+    let singleID = NativeNodeID(rawValue: 2)
+    let richID = NativeNodeID(rawValue: 3)
+    let multiID = NativeNodeID(rawValue: 4)
+    let unboundedID = NativeNodeID(rawValue: 5)
+
+    let original = "One two three four five six seven eight 99"
+    var singleProps = NativeNodeProps()
+    singleProps.text = original
+    singleProps.font = .system(size: 13)
+    singleProps.lineLimit = 1
+    singleProps.truncationMode = .tail
+
+    var richProps = NativeNodeProps()
+    richProps.text = "Leading run trailing run overflow check"
+    richProps.textRuns = [
+      NativeTextRun(text: "Leading run "),
+      NativeTextRun(text: "trailing run overflow check"),
+    ]
+    richProps.font = .system(size: 13)
+    richProps.lineLimit = 1
+    richProps.truncationMode = .head
+
+    var multiProps = NativeNodeProps()
+    multiProps.text = original
+    multiProps.font = .system(size: 13)
+    multiProps.lineLimit = 2
+    multiProps.truncationMode = .head
+
+    var unboundedProps = NativeNodeProps()
+    unboundedProps.text = original
+    unboundedProps.font = .system(size: 13)
+    unboundedProps.lineLimit = nil
+    unboundedProps.truncationMode = .middle
+
+    backend.beginCommit()
+    backend.apply([
+      .create(id: rootID, kind: .container, props: NativeNodeProps()),
+      .setRoot(id: rootID),
+      .create(id: singleID, kind: .text, props: singleProps),
+      .insert(id: singleID, parent: rootID, index: 0),
+      .create(id: richID, kind: .text, props: richProps),
+      .insert(id: richID, parent: rootID, index: 1),
+      .create(id: multiID, kind: .text, props: multiProps),
+      .insert(id: multiID, parent: rootID, index: 2),
+      .create(id: unboundedID, kind: .text, props: unboundedProps),
+      .insert(id: unboundedID, parent: rootID, index: 3),
+    ])
+    backend.batchSetFrames([
+      (rootID, CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 520, height: 260)),
+      (singleID, CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 120, height: 20)),
+      (richID, CrossSwiftUIRuntime.Rect(x: 0, y: 24, width: 120, height: 20)),
+      (multiID, CrossSwiftUIRuntime.Rect(x: 0, y: 48, width: 120, height: 40)),
+      (unboundedID, CrossSwiftUIRuntime.Rect(x: 0, y: 92, width: 120, height: 40)),
+    ])
+    backend.endCommit()
+
+    let tailDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
+    XCTAssertTrue(tailDisplayed.hasSuffix("\u{2026}"), "Expected tail ellipsis, got \(tailDisplayed)")
+    XCTAssertEqual(backend.truncationAccessibilityFallback(for: singleID), original)
+
+    // Rich text, multi-line, and unbounded labels stay untouched.
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: richID), richProps.text)
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: multiID), original)
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: unboundedID), original)
+
+    // Switching only truncationMode updates the displayed text cleanly.
+    var headProps = singleProps
+    headProps.truncationMode = .head
+    backend.apply([.updateProps(id: singleID, changed: [.text], props: headProps)])
+    let headDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
+    XCTAssertTrue(headDisplayed.hasPrefix("\u{2026}"), "Expected head ellipsis, got \(headDisplayed)")
+
+    var middleProps = headProps
+    middleProps.truncationMode = .middle
+    backend.apply([.updateProps(id: singleID, changed: [.text], props: middleProps)])
+    let middleDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
+    XCTAssertTrue(middleDisplayed.contains("\u{2026}"))
+    XCTAssertEqual(Set([tailDisplayed, headDisplayed, middleDisplayed]).count, 3)
+
+    // Widening restores the full original string without altering logical props.
+    backend.batchSetFrames([
+      (singleID, CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 480, height: 20)),
+    ])
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: singleID), original)
+
+    // Transitioning a previously-truncated (now widened) label to unbounded
+    // lineLimit with new text keeps the accessibility fallback in sync.
+    var unboundedReplacedProps = middleProps
+    unboundedReplacedProps.lineLimit = nil
+    unboundedReplacedProps.text = "Unbounded replacement text after widening"
+    backend.apply([.updateProps(id: singleID, changed: [.text], props: unboundedReplacedProps)])
+    XCTAssertEqual(
+      backend.effectiveLabelDisplayText(for: singleID),
+      unboundedReplacedProps.text
+    )
+    #if os(Linux)
+      XCTAssertEqual(
+        backend.truncationAccessibilityFallback(for: singleID),
+        unboundedReplacedProps.text
+      )
+    #else
+      XCTAssertNil(backend.truncationAccessibilityFallback(for: singleID))
+    #endif
+
+    // Restore single-line mode and test increasing font size at a mid-size width.
+    backend.apply([.updateProps(id: singleID, changed: [.text], props: middleProps)])
+    backend.batchSetFrames([
+      (singleID, CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 220, height: 28)),
+    ])
+    var largerFontProps = middleProps
+    largerFontProps.font = .system(size: 24)
+    backend.apply([.updateProps(id: singleID, changed: [.font], props: largerFontProps)])
+    let largerDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
+    XCTAssertNotEqual(largerDisplayed, original)
+    XCTAssertTrue(largerDisplayed.contains("\u{2026}"))
+
+    // Plain-text replacement refreshes truncation and updates accessibility fallback.
+    var replacedProps = largerFontProps
+    replacedProps.text = "Another long string for fast-path truncation check 88"
+    backend.apply([.updateProps(id: singleID, changed: [.text], props: replacedProps)])
+    let replacedDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
+    XCTAssertTrue(replacedDisplayed.contains("\u{2026}"))
+    XCTAssertEqual(backend.truncationAccessibilityFallback(for: singleID), replacedProps.text)
+
+    // Recycling a truncated label clears prior truncation and accessibility state.
+    backend.apply([.remove(id: singleID)])
+    XCTAssertNil(backend.effectiveLabelDisplayText(for: singleID))
+    XCTAssertNil(backend.truncationAccessibilityFallback(for: singleID))
+
+    let recycledID = NativeNodeID(rawValue: 6)
+    var shortProps = NativeNodeProps()
+    shortProps.text = "Short"
+    shortProps.font = .system(size: 13)
+    shortProps.lineLimit = 1
+    backend.beginCommit()
+    backend.apply([
+      .create(id: recycledID, kind: .text, props: shortProps),
+      .insert(id: recycledID, parent: rootID, index: 0),
+    ])
+    backend.batchSetFrames([
+      (recycledID, CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 120, height: 20)),
+    ])
+    backend.endCommit()
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: recycledID), "Short")
+    XCTAssertNil(backend.truncationAccessibilityFallback(for: recycledID))
+  }
+}
+#endif

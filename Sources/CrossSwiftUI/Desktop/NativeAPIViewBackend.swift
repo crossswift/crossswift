@@ -203,6 +203,10 @@
     private var unmonitoredScrollViews: Set<NativeNodeID> = []
     private var lastSyncedScrollOffsets: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
     private var appliedLabelTracking: [NativeNodeID: Double] = [:]
+    private var appliedLabelDisplayText: [NativeNodeID: String] = [:]
+    private var truncationAccessibleText: [NativeNodeID: String] = [:]
+    private var pendingTruncationRefresh: Set<NativeNodeID> = []
+    private var deferredLabelTextWrite: Set<NativeNodeID> = []
     private var pendingDeferredFrames: [NativeNodeID: CrossSwiftUIRuntime.Rect] = [:]
     private var virtualSlotParents: [NativeNodeID: (listID: NativeNodeID, slotID: Int64)] = [:]
     private var hostedMounts: [NativeNodeID: any _HostedViewMount] = [:]
@@ -231,6 +235,22 @@
     }
     internal func activePopupIsNonInteractive(_ id: NativeNodeID) -> Bool {
       activePopups[id]?.nonInteractive ?? false
+    }
+    internal func effectiveLabelDisplayText(for id: NativeNodeID) -> String? {
+      guard kinds[id] == .text, let props = propsCache[id] else { return nil }
+      return appliedLabelDisplayText[id] ?? props.text
+    }
+    internal func truncationAccessibilityFallback(for id: NativeNodeID) -> String? {
+      truncationAccessibleText[id]
+    }
+    internal var supportsDesktopSingleLineTruncation: Bool {
+      #if os(Windows)
+        return !usesWinUI
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        return true
+      #else
+        return false
+      #endif
     }
 
     private enum PooledViewBucket: Hashable {
@@ -1064,6 +1084,7 @@
       commitDepth -= 1
       if commitDepth == 0 {
         flushPendingDeferredFrames()
+        flushPendingLabelTruncations()
         flushPendingCanvasInitialDraws()
         NativeAPI.View.endUpdates(true)
       }
@@ -1414,6 +1435,14 @@
         let prevFrame = nodeFrames[id]
         nodeFrames[id] = rect
         guard let view = views[id] else { continue }
+        if supportsDesktopSingleLineTruncation,
+          kinds[id] == .text,
+          let props = propsCache[id],
+          DesktopTextTruncation.isEligible(props),
+          prevFrame == nil || prevFrame?.width != rect.width
+        {
+          pendingTruncationRefresh.insert(id)
+        }
         if overlayRootIDs.contains(id), (propsCache[id]?.popupStyle ?? 0) > 0 {
           popupRefreshIDs.append(id)
           continue
@@ -1555,10 +1584,20 @@
                 if !self.usesWinUI {
                   for (id, kind) in self.kinds where kind == .text {
                     if let frame = self.nodeFrames[id] { redraw.append((id, frame)) }
+                    if let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
+                      self.pendingTruncationRefresh.insert(id)
+                    }
+                  }
+                }
+              #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+                for (id, kind) in self.kinds where kind == .text {
+                  if let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
+                    self.pendingTruncationRefresh.insert(id)
                   }
                 }
               #endif
               self.batchSetFrames(redraw)
+              self.flushPendingLabelTruncations()
             }
           } else if case .closed = event {
             DesktopPerfLogger.shared?.flush()
@@ -1796,8 +1835,15 @@
       prevProps: NativeNodeProps?,
       hadListener: Bool,
       wasOverlay: Bool,
-      wasVirtualSlotRoot: Bool
+      wasVirtualSlotRoot: Bool,
+      hadTruncatedDisplayText: Bool = false,
+      hadTruncationAccessibility: Bool = false
     ) -> Bool {
+      #if os(Linux)
+        if hadTruncationAccessibility {
+          return false
+        }
+      #endif
       guard !hadListener, !wasOverlay, !wasVirtualSlotRoot,
         pooledViewCount < Self.maxPooledViewsTotal,
         let bucket = pooledBucket(for: view, kind: kind),
@@ -1852,7 +1898,9 @@
       if prevProps == nil || !(prevProps?.tooltip.isEmpty ?? true) {
         view.setTooltip(nil)
       }
-      if prevProps == nil || !(prevProps?.accessibilityLabel.isEmpty ?? true) {
+      if prevProps == nil || !(prevProps?.accessibilityLabel.isEmpty ?? true)
+        || hadTruncationAccessibility
+      {
         view.setAccessibilityLabel(nil)
       }
       view.setFrame(NativeAPI.Rectangle(x: 0, y: 0, width: 0, height: 0))
@@ -1871,7 +1919,9 @@
           if hadRuns {
             label.clearTextRuns()
           }
-          if prevProps == nil || !(prevProps?.text.isEmpty ?? true) || hadRuns {
+          if prevProps == nil || !(prevProps?.text.isEmpty ?? true) || hadRuns
+            || hadTruncatedDisplayText
+          {
             label.setText("")
           }
           if prevProps == nil || !(prevProps?.font?.family.isEmpty ?? true) {
@@ -2221,6 +2271,10 @@
       unmonitoredScrollViews.remove(id)
       lastSyncedScrollOffsets.removeValue(forKey: id)
       appliedLabelTracking.removeValue(forKey: id)
+      let hadTruncatedDisplayText = appliedLabelDisplayText.removeValue(forKey: id) != nil
+      let hadTruncationAccessibility = truncationAccessibleText.removeValue(forKey: id) != nil
+      pendingTruncationRefresh.remove(id)
+      deferredLabelTextWrite.remove(id)
       pendingDeferredFrames.removeValue(forKey: id)
       let wasVirtualSlotRoot = virtualSlotParents.removeValue(forKey: id) != nil
       hostedBridges.removeValue(forKey: id)
@@ -2266,7 +2320,9 @@
           prevProps: prevProps,
           hadListener: listener != nil,
           wasOverlay: wasOverlay,
-          wasVirtualSlotRoot: wasVirtualSlotRoot
+          wasVirtualSlotRoot: wasVirtualSlotRoot,
+          hadTruncatedDisplayText: hadTruncatedDisplayText,
+          hadTruncationAccessibility: hadTruncationAccessibility
         ) {
           view.dispose()
         }
@@ -2305,27 +2361,45 @@
 
     // MARK: - Property synchronization
 
+    nonisolated static func canUsePlainTextFastPath(
+      previous: NativeNodeProps,
+      current: NativeNodeProps,
+      changed: NativePropFields
+    ) -> Bool {
+      changed == .text
+        && previous.text != current.text
+        && previous.textRuns.isEmpty
+        && current.textRuns.isEmpty
+        && !previous.underline
+        && !current.underline
+        && !previous.strikethrough
+        && !current.strikethrough
+        && current.font?.isItalic != true
+        && previous.font?.isItalic != true
+        && previous.lineLimit == current.lineLimit
+        && previous.textAlignment == current.textAlignment
+        && previous.truncationMode == current.truncationMode
+        && previous.lineSpacing == current.lineSpacing
+        && previous.tracking == current.tracking
+        // Fallback faces may differ in ascent even for two one-line
+        // strings of the same logical height. Recheck the native frame.
+        && TextMeasureRequest.usesDesktopMetrics(previous.text)
+        && TextMeasureRequest.usesDesktopMetrics(current.text)
+        && TextMeasureRequest.isDesktopParagraph(previous.text, font: previous.font ?? .body)
+          == TextMeasureRequest.isDesktopParagraph(current.text, font: current.font ?? .body)
+        && previous.fixedWidth == current.fixedWidth
+    }
+
     private func updateNodeProps(id: NativeNodeID, changed: NativePropFields, props: NativeNodeProps) {
       let previous = propsCache.updateValue(props, forKey: id)
       guard let view = views[id], let kind = kinds[id] else { return }
-      // The text mask also covers alignment, line limits, tracking and runs.
-      // A plain string replacement needs just one native call. Keep the full
-      // path for rich text, synthesized runs and all style transitions.
-      if kind == .text, changed == .text, let label = view as? NativeAPI.Label,
-        let previous, previous.text != props.text,
-        previous.textRuns.isEmpty, props.textRuns.isEmpty,
-        !previous.underline, !props.underline, !previous.strikethrough, !props.strikethrough,
-        props.font?.isItalic != true, previous.font?.isItalic != true,
-        previous.lineLimit == props.lineLimit, previous.textAlignment == props.textAlignment,
-        previous.lineSpacing == props.lineSpacing, previous.tracking == props.tracking,
-        // Fallback faces may differ in ascent even for two one-line
-        // strings of the same logical height. Recheck the native frame.
-        TextMeasureRequest.usesDesktopMetrics(previous.text),
-        TextMeasureRequest.usesDesktopMetrics(props.text),
-        TextMeasureRequest.isDesktopParagraph(previous.text, font: previous.font ?? .body)
-          == TextMeasureRequest.isDesktopParagraph(props.text, font: props.font ?? .body),
-        previous.fixedWidth == props.fixedWidth {
-        label.setText(props.text)
+      // The text mask also covers alignment, line limits, truncation mode,
+      // tracking and runs. A plain string replacement needs just one native
+      // call. Keep the full path for rich text, synthesized runs and all
+      // style transitions.
+      if kind == .text, let label = view as? NativeAPI.Label,
+        let previous, Self.canUsePlainTextFastPath(previous: previous, current: props, changed: changed)
+      {
         #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
           // Equal fonts and line classes can still need different tracking.
           let tracking = nativeLeafMeasurer.desktopTracking(
@@ -2335,7 +2409,18 @@
             label.setTracking(tracking)
             appliedLabelTracking[id] = tracking
           }
+          if supportsDesktopSingleLineTruncation, DesktopTextTruncation.isEligible(props) {
+            scheduleLabelTruncationRefresh(id: id, deferTextWrite: true)
+            return
+          }
+          pendingTruncationRefresh.remove(id)
+          deferredLabelTextWrite.remove(id)
+          appliedLabelDisplayText.removeValue(forKey: id)
+          if truncationAccessibleText[id] != nil {
+            clearTruncationAccessibilityFallback(id: id, view: label, props: props)
+          }
         #endif
+        label.setText(props.text)
         return
       }
       applyProps(id: id, view: view, kind: kind, changed: changed, props: props, previous: previous)
@@ -2477,7 +2562,14 @@
       switch kind {
       case .text:
         if let label = view as? NativeAPI.Label {
-          applyLabelProps(id: id, label, changed: changed, props: props, isInitial: isInitial)
+          applyLabelProps(
+            id: id,
+            label,
+            changed: changed,
+            props: props,
+            previous: previous,
+            isInitial: isInitial
+          )
         }
       case .button:
         if let button = view as? NativeAPI.Button {
@@ -2663,11 +2755,228 @@
       }
     }
 
+    private func scheduleLabelTruncationRefresh(id: NativeNodeID, deferTextWrite: Bool) {
+      if deferTextWrite {
+        deferredLabelTextWrite.insert(id)
+      }
+      if commitDepth > 0 {
+        pendingTruncationRefresh.insert(id)
+      } else {
+        syncLabelTruncation(id: id)
+      }
+    }
+
+    private func flushPendingLabelTruncations() {
+      guard !pendingTruncationRefresh.isEmpty else { return }
+      let pending = pendingTruncationRefresh
+      pendingTruncationRefresh.removeAll(keepingCapacity: true)
+      for id in pending {
+        syncLabelTruncation(id: id)
+      }
+    }
+
+    private func syncLabelTruncation(id: NativeNodeID) {
+      let forceWrite = deferredLabelTextWrite.remove(id) != nil
+      guard kinds[id] == .text,
+        let label = views[id] as? NativeAPI.Label,
+        let props = propsCache[id]
+      else {
+        appliedLabelDisplayText.removeValue(forKey: id)
+        truncationAccessibleText.removeValue(forKey: id)
+        return
+      }
+
+      let needsSyntheticRun =
+        props.textRuns.isEmpty && !props.text.isEmpty
+        && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
+
+      guard supportsDesktopSingleLineTruncation, DesktopTextTruncation.isEligible(props) else {
+        let wasTruncated = appliedLabelDisplayText.removeValue(forKey: id) != nil
+        if truncationAccessibleText[id] != nil {
+          clearTruncationAccessibilityFallback(id: id, view: label, props: props)
+        }
+        if forceWrite || wasTruncated {
+          if needsSyntheticRun {
+            applySyntheticLabelRun(label, text: props.text, props: props)
+          } else if props.textRuns.isEmpty {
+            label.setText(props.text)
+          }
+        }
+        return
+      }
+
+      let availableWidth = nodeFrames[id]?.width ?? 0
+      let displayText: String
+      if availableWidth.isFinite && availableWidth > 0 {
+        displayText = computeTruncatedLabelText(
+          id: id,
+          props: props,
+          availableWidth: availableWidth,
+          usesSyntheticRun: needsSyntheticRun
+        )
+      } else {
+        displayText = props.text
+      }
+
+      let currentDisplayed: String? = forceWrite ? nil : (appliedLabelDisplayText[id] ?? props.text)
+      let isTruncated = displayText != props.text
+      if isTruncated {
+        appliedLabelDisplayText[id] = displayText
+      } else {
+        appliedLabelDisplayText.removeValue(forKey: id)
+      }
+
+      if currentDisplayed != displayText {
+        if needsSyntheticRun {
+          applySyntheticLabelRun(label, text: displayText, props: props)
+        } else {
+          label.setText(displayText)
+        }
+      }
+
+      syncTruncationAccessibilityFallback(
+        id: id,
+        view: label,
+        props: props,
+        isTruncated: isTruncated
+      )
+    }
+
+    private func computeTruncatedLabelText(
+      id: NativeNodeID,
+      props: NativeNodeProps,
+      availableWidth: Double,
+      usesSyntheticRun: Bool
+    ) -> String {
+      let displayFont = nativeLeafMeasurer.displayFont(
+        text: props.text,
+        font: props.font,
+        tracking: props.tracking,
+        hasRuns: false
+      )
+      let tracking = appliedLabelTracking[id] ?? nativeLeafMeasurer.desktopTracking(
+        text: props.text,
+        font: props.font,
+        tracking: props.tracking,
+        hasRuns: false
+      )
+      #if os(Windows)
+        guard !usesWinUI else { return props.text }
+        return DesktopTextTruncation.truncateWin32GDI(
+          text: props.text,
+          mode: props.truncationMode,
+          font: displayFont,
+          tracking: tracking,
+          underline: props.underline,
+          strikethrough: props.strikethrough,
+          usesSyntheticRun: usesSyntheticRun,
+          lineSpacing: props.lineSpacing,
+          availableWidth: availableWidth,
+          scale: rasterScale
+        )
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        return DesktopTextTruncation.truncateLinuxGTK(
+          text: props.text,
+          mode: props.truncationMode,
+          font: displayFont,
+          tracking: tracking,
+          availableWidth: availableWidth
+        )
+      #else
+        return props.text
+      #endif
+    }
+
+    private func syncTruncationAccessibilityFallback(
+      id: NativeNodeID,
+      view: NativeAPI.View,
+      props: NativeNodeProps,
+      isTruncated: Bool
+    ) {
+      guard props.accessibilityLabel.isEmpty else {
+        truncationAccessibleText.removeValue(forKey: id)
+        return
+      }
+      if isTruncated {
+        if truncationAccessibleText[id] != props.text {
+          view.setAccessibilityLabel(props.text)
+          truncationAccessibleText[id] = props.text
+        }
+      } else {
+        clearTruncationAccessibilityFallback(id: id, view: view, props: props)
+      }
+    }
+
+    private func clearTruncationAccessibilityFallback(
+      id: NativeNodeID,
+      view: NativeAPI.View,
+      props: NativeNodeProps
+    ) {
+      guard truncationAccessibleText[id] != nil else { return }
+      guard props.accessibilityLabel.isEmpty else {
+        truncationAccessibleText.removeValue(forKey: id)
+        return
+      }
+      #if os(Linux)
+        let logicalText: String
+        if !props.text.isEmpty || props.textRuns.isEmpty {
+          logicalText = props.text
+        } else {
+          logicalText = props.textRuns.map(\.text).joined()
+        }
+        if truncationAccessibleText[id] != logicalText {
+          view.setAccessibilityLabel(logicalText)
+          truncationAccessibleText[id] = logicalText
+        }
+      #else
+        view.setAccessibilityLabel(nil)
+        truncationAccessibleText.removeValue(forKey: id)
+      #endif
+    }
+
+    private func applySyntheticLabelRun(
+      _ label: NativeAPI.Label,
+      text: String,
+      props: NativeNodeProps,
+      displayFont: Font? = nil
+    ) {
+      let rf = displayFont ?? nativeLeafMeasurer.displayFont(
+        text: props.text,
+        font: props.font,
+        tracking: props.tracking,
+        hasRuns: false
+      )
+      let fg = props.foreground
+      #if os(Linux)
+        let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
+        let hasFg = true
+      #else
+        let resolvedColor = fg.map(Self.nativeColor) ?? .black
+        let hasFg = fg != nil
+      #endif
+      label.setTextRuns([
+        NativeAPI.TextRun(
+          text: text,
+          fontFamily: rf.family.isEmpty ? nil : rf.family,
+          fontSize: Double(rf.size),
+          fontWeight: CInt(rf.weight.value.rounded()),
+          italic: rf.isItalic,
+          underline: props.underline,
+          strikethrough: props.strikethrough,
+          hasForeground: hasFg,
+          foreground: resolvedColor,
+          tracking: props.tracking,
+          linkIndex: -1
+        )
+      ])
+    }
+
     private func applyLabelProps(
       id: NativeNodeID,
       _ label: NativeAPI.Label,
       changed: NativePropFields,
       props: NativeNodeProps,
+      previous: NativeNodeProps? = nil,
       isInitial: Bool = false
     ) {
       let displayFont = nativeLeafMeasurer.displayFont(
@@ -2702,6 +3011,38 @@
       let needsSyntheticRun =
         props.textRuns.isEmpty && !props.text.isEmpty
         && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
+      let hadSyntheticRun =
+        previous != nil && (previous?.textRuns.isEmpty ?? false) && !(previous?.text.isEmpty ?? true)
+        && (previous?.underline == true || previous?.strikethrough == true
+          || (previous?.font?.isItalic ?? false))
+      let eligibleForTruncation =
+        supportsDesktopSingleLineTruncation && DesktopTextTruncation.isEligible(props)
+      var deferPlainTextWrite = false
+      var deferredSyntheticRun = false
+
+      if changed.contains(.accessibility) {
+        if !props.accessibilityLabel.isEmpty {
+          truncationAccessibleText.removeValue(forKey: id)
+        } else if appliedLabelDisplayText[id] != nil {
+          // `applyProps` just cleared the native accessibility label with `nil`;
+          // re-apply the logical text fallback immediately.
+          truncationAccessibleText.removeValue(forKey: id)
+          syncTruncationAccessibilityFallback(
+            id: id,
+            view: label,
+            props: props,
+            isTruncated: true
+          )
+        } else if truncationAccessibleText[id] != nil {
+          #if os(Linux)
+            truncationAccessibleText[id] = ""
+            clearTruncationAccessibilityFallback(id: id, view: label, props: props)
+          #else
+            truncationAccessibleText.removeValue(forKey: id)
+          #endif
+        }
+      }
+
       if changed.contains(.text) {
         if !isInitial || props.textAlignment != .leading {
           label.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
@@ -2711,7 +3052,30 @@
           label.setLineLimit(limit)
         }
         if !isInitial && props.textRuns.isEmpty && !needsSyntheticRun {
-          label.clearTextRuns()
+          let hadRuns =
+            previous == nil
+            || !(previous?.textRuns.isEmpty ?? true)
+            || hadSyntheticRun
+          if hadRuns {
+            label.clearTextRuns()
+          }
+          if eligibleForTruncation {
+            deferPlainTextWrite = hadRuns || previous?.text != props.text
+          } else {
+            appliedLabelDisplayText.removeValue(forKey: id)
+            pendingTruncationRefresh.remove(id)
+            deferredLabelTextWrite.remove(id)
+            if truncationAccessibleText[id] != nil {
+              clearTruncationAccessibilityFallback(id: id, view: label, props: props)
+            }
+            label.setText(props.text)
+          }
+        }
+      } else if !isInitial && hadSyntheticRun && !needsSyntheticRun && props.textRuns.isEmpty {
+        label.clearTextRuns()
+        if eligibleForTruncation {
+          deferPlainTextWrite = true
+        } else {
           label.setText(props.text)
         }
       }
@@ -2734,12 +3098,36 @@
         }
         appliedLabelTracking[id] = tracking
       }
-      if (!props.textRuns.isEmpty || needsSyntheticRun)
+      if eligibleForTruncation {
+        if !isInitial && DesktopTextTruncation.propsAffectTruncation(changed) {
+          if needsSyntheticRun {
+            let mustRewriteRun =
+              !hadSyntheticRun
+              || previous?.text != props.text
+              || changed.contains(.font)
+              || changed.contains(.foreground)
+              || previous?.underline != props.underline
+              || previous?.strikethrough != props.strikethrough
+              || previous?.tracking != props.tracking
+            scheduleLabelTruncationRefresh(id: id, deferTextWrite: mustRewriteRun)
+            deferredSyntheticRun = true
+          } else {
+            scheduleLabelTruncationRefresh(id: id, deferTextWrite: deferPlainTextWrite)
+          }
+        }
+      } else if !isInitial {
+        pendingTruncationRefresh.remove(id)
+        deferredLabelTextWrite.remove(id)
+        appliedLabelDisplayText.removeValue(forKey: id)
+        if truncationAccessibleText[id] != nil {
+          clearTruncationAccessibilityFallback(id: id, view: label, props: props)
+        }
+      }
+      if (!props.textRuns.isEmpty || (needsSyntheticRun && !deferredSyntheticRun))
         && (changed.contains(.text) || changed.contains(.font) || changed.contains(.foreground))
       {
-        let runs: [NativeAPI.TextRun]
         if !props.textRuns.isEmpty {
-          runs = props.textRuns.map { run -> NativeAPI.TextRun in
+          let runs = props.textRuns.map { run -> NativeAPI.TextRun in
             let rf = run.font ?? props.font
             let fg = run.foreground ?? props.foreground
             #if os(Linux)
@@ -2763,33 +3151,11 @@
               linkIndex: CInt(run.linkIndex ?? -1)
             )
           }
+          label.setTextRuns(runs)
         } else {
-          let rf = displayFont
-          let fg = props.foreground
-          #if os(Linux)
-            let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
-            let hasFg = true
-          #else
-            let resolvedColor = fg.map(Self.nativeColor) ?? .black
-            let hasFg = fg != nil
-          #endif
-          runs = [
-            NativeAPI.TextRun(
-              text: props.text,
-              fontFamily: rf.family.isEmpty ? nil : rf.family,
-              fontSize: Double(rf.size),
-              fontWeight: CInt(rf.weight.value.rounded()),
-              italic: rf.isItalic,
-              underline: props.underline,
-              strikethrough: props.strikethrough,
-              hasForeground: hasFg,
-              foreground: resolvedColor,
-              tracking: props.tracking,
-              linkIndex: -1
-            )
-          ]
+          let runText = eligibleForTruncation ? (appliedLabelDisplayText[id] ?? props.text) : props.text
+          applySyntheticLabelRun(label, text: runText, props: props, displayFont: displayFont)
         }
-        label.setTextRuns(runs)
       }
     }
 

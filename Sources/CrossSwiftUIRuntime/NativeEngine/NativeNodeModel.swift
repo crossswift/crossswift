@@ -116,6 +116,7 @@ public struct NativeNodeProps: Equatable {
   public var placeholder: String = ""
   public var font: Font? = nil
   public var textAlignment: TextAlignment = .leading
+  public var truncationMode: Text.TruncationMode = .tail
   public var lineLimit: Int? = nil
   public var lineSpacing: Double = 0
   public var tracking: Double = 0
@@ -218,7 +219,8 @@ public struct NativeNodeProps: Equatable {
     if self == other { return [] }
     var mask: NativePropFields = []
     if text != other.text || textRuns != other.textRuns || lineLimit != other.lineLimit
-      || textAlignment != other.textAlignment || lineSpacing != other.lineSpacing
+      || textAlignment != other.textAlignment || truncationMode != other.truncationMode
+      || lineSpacing != other.lineSpacing
       || tracking != other.tracking || underline != other.underline
       || strikethrough != other.strikethrough || fixedWidth != other.fixedWidth
     {

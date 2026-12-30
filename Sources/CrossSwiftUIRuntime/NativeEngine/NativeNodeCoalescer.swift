@@ -230,6 +230,7 @@ enum NativeNodeCoalescer {
       let heightMilli: Int
       let colorScheme: ColorScheme
       let usesNativeMenuPicker: Bool
+      let truncationMode: Text.TruncationMode
       let nodes: [CoalescedNativeNode]
 
       func matches(
@@ -238,7 +239,8 @@ enum NativeNodeCoalescer {
         widthMilli: Int,
         heightMilli: Int,
         colorScheme: ColorScheme,
-        usesNativeMenuPicker: Bool
+        usesNativeMenuPicker: Bool,
+        truncationMode: Text.TruncationMode
       ) -> Bool {
         self.localXMilli == localXMilli
           && self.localYMilli == localYMilli
@@ -246,6 +248,7 @@ enum NativeNodeCoalescer {
           && self.heightMilli == heightMilli
           && self.colorScheme == colorScheme
           && self.usesNativeMenuPicker == usesNativeMenuPicker
+          && self.truncationMode == truncationMode
       }
     }
 
@@ -285,7 +288,8 @@ enum NativeNodeCoalescer {
       elementID: NodeID,
       localFrame: Rect,
       colorScheme: ColorScheme,
-      usesNativeMenuPicker: Bool
+      usesNativeMenuPicker: Bool,
+      truncationMode: Text.TruncationMode = .tail
     ) -> [CoalescedNativeNode]? {
       guard isRootSubtreeCacheActive, elementID.rawValue != 0 else { return nil }
       let xMilli = Int((localFrame.minX * 1000).rounded())
@@ -299,7 +303,8 @@ enum NativeNodeCoalescer {
           widthMilli: wMilli,
           heightMilli: hMilli,
           colorScheme: colorScheme,
-          usesNativeMenuPicker: usesNativeMenuPicker
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: truncationMode
         ) else {
           return nil
         }
@@ -312,7 +317,8 @@ enum NativeNodeCoalescer {
           widthMilli: wMilli,
           heightMilli: hMilli,
           colorScheme: colorScheme,
-          usesNativeMenuPicker: usesNativeMenuPicker
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: truncationMode
         )
       else {
         return nil
@@ -331,7 +337,8 @@ enum NativeNodeCoalescer {
       elementID: NodeID,
       localFrame: Rect,
       colorScheme: ColorScheme,
-      usesNativeMenuPicker: Bool
+      usesNativeMenuPicker: Bool,
+      truncationMode: Text.TruncationMode = .tail
     ) {
       guard isRootSubtreeCacheActive, elementID.rawValue != 0 else { return }
       if currentSubtrees.count >= Self.subtreeGenerationLimit && currentSubtrees[elementID] == nil {
@@ -346,6 +353,7 @@ enum NativeNodeCoalescer {
         heightMilli: Int((localFrame.height * 1000).rounded()),
         colorScheme: colorScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: truncationMode,
         nodes: nodes
       )
     }
@@ -452,6 +460,7 @@ enum NativeNodeCoalescer {
     }
     var hoistedOverlays: [CoalescedNativeNode] = []
     let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
+    let effectiveTruncationMode = element.props.truncationMode
     let slotFrame = Rect(origin: .zero, size: slotSize)
 
     if isEngineLayoutContainerKind(element.kind) && element.props.semanticControl == nil {
@@ -462,6 +471,7 @@ enum NativeNodeCoalescer {
         viewportSize: slotSize,
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: effectiveTruncationMode,
         cache: cache,
         ancestorReusesLayout: element.reusesLayout && !element.hasLayoutAnimation && !element.hasPresentation,
         hoistedOverlays: &hoistedOverlays,
@@ -473,7 +483,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: .container,
         frame: slotFrame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       applyHandlerFlags(handlers, onto: &props)
       var slotRoot = CoalescedNativeNode(
@@ -841,11 +852,14 @@ enum NativeNodeCoalescer {
     viewportSize: Size,
     colorScheme: ColorScheme,
     usesNativeMenuPicker: Bool,
+    truncationMode: Text.TruncationMode = .tail,
     cache: CoalesceCache?,
     hoistedOverlays: inout [CoalescedNativeNode]
   ) -> CoalescedNativeNode {
     if isEngineLayoutContainerKind(element.kind) && element.props.semanticControl == nil {
       let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
+      let effectiveTruncationMode =
+        element.props.truncationMode == .tail ? truncationMode : element.props.truncationMode
       let frame = localFrame(element.frame, relativeTo: parentOrigin)
       var children: [CoalescedNativeNode] = []
       collectEngineChildren(
@@ -854,6 +868,7 @@ enum NativeNodeCoalescer {
         viewportSize: viewportSize,
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: effectiveTruncationMode,
         cache: cache,
         ancestorReusesLayout: element.reusesLayout && !element.hasLayoutAnimation && !element.hasPresentation,
         hoistedOverlays: &hoistedOverlays,
@@ -865,7 +880,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: .container,
         frame: frame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       inheritRoundedShadowRadius(into: &props, frame: frame, children: children)
       applyHandlerFlags(handlers, onto: &props)
@@ -889,6 +905,7 @@ enum NativeNodeCoalescer {
       viewportSize: viewportSize,
       colorScheme: colorScheme,
       usesNativeMenuPicker: usesNativeMenuPicker,
+      truncationMode: truncationMode,
       cache: cache,
       hoistedOverlays: &hoistedOverlays,
       into: &emitted
@@ -927,6 +944,7 @@ enum NativeNodeCoalescer {
     viewportSize: Size,
     colorScheme: ColorScheme,
     usesNativeMenuPicker: Bool,
+    truncationMode: Text.TruncationMode = .tail,
     cache: CoalesceCache?,
     ancestorReusesLayout: Bool = false,
     hoistedOverlays: inout [CoalescedNativeNode],
@@ -945,6 +963,7 @@ enum NativeNodeCoalescer {
           viewportSize: viewportSize,
           colorScheme: colorScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: truncationMode,
           cache: cache,
           ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
@@ -988,6 +1007,7 @@ enum NativeNodeCoalescer {
           viewportSize: viewportSize,
           colorScheme: colorScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: truncationMode,
           cache: cache,
           ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
@@ -1039,6 +1059,7 @@ enum NativeNodeCoalescer {
         viewportSize: viewportSize,
         colorScheme: colorScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: truncationMode,
         cache: cache,
         ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
@@ -1053,6 +1074,7 @@ enum NativeNodeCoalescer {
     viewportSize: Size,
     colorScheme: ColorScheme,
     usesNativeMenuPicker: Bool,
+    truncationMode: Text.TruncationMode = .tail,
     cache: CoalesceCache?,
     ancestorReusesLayout: Bool = false,
     hoistedOverlays: inout [CoalescedNativeNode],
@@ -1075,7 +1097,8 @@ enum NativeNodeCoalescer {
         elementID: element.id,
         localFrame: localRect,
         colorScheme: colorScheme,
-        usesNativeMenuPicker: usesNativeMenuPicker
+        usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: truncationMode
       )
     {
       result.append(contentsOf: cachedNodes)
@@ -1091,6 +1114,7 @@ enum NativeNodeCoalescer {
       viewportSize: viewportSize,
       colorScheme: colorScheme,
       usesNativeMenuPicker: usesNativeMenuPicker,
+      truncationMode: truncationMode,
       cache: cache,
       ancestorReusesLayout: childAncestorReusesLayout,
       hoistedOverlays: &hoistedOverlays,
@@ -1125,7 +1149,8 @@ enum NativeNodeCoalescer {
           elementID: element.id,
           localFrame: localRect,
           colorScheme: colorScheme,
-          usesNativeMenuPicker: usesNativeMenuPicker
+          usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: truncationMode
         )
       } else {
         cache!.removeSubtree(elementID: element.id)
@@ -1141,12 +1166,15 @@ enum NativeNodeCoalescer {
     viewportSize: Size,
     colorScheme: ColorScheme,
     usesNativeMenuPicker: Bool,
+    truncationMode: Text.TruncationMode = .tail,
     cache: CoalesceCache?,
     ancestorReusesLayout: Bool = false,
     hoistedOverlays: inout [CoalescedNativeNode],
     into result: inout [CoalescedNativeNode]
   ) {
     let effectiveScheme = element.props.colorSchemeOverride ?? colorScheme
+    let effectiveTruncationMode =
+      element.props.truncationMode == .tail ? truncationMode : element.props.truncationMode
 
     if element.kind == .empty {
       return
@@ -1187,6 +1215,7 @@ enum NativeNodeCoalescer {
         viewportSize: viewportSize,
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: effectiveTruncationMode,
         cache: cache,
         ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
@@ -1217,6 +1246,7 @@ enum NativeNodeCoalescer {
             viewportSize: viewportSize,
             colorScheme: effectiveScheme,
             usesNativeMenuPicker: usesNativeMenuPicker,
+            truncationMode: effectiveTruncationMode,
             cache: cache,
             ancestorReusesLayout: ancestorReusesLayout,
             hoistedOverlays: &hoistedOverlays,
@@ -1252,6 +1282,7 @@ enum NativeNodeCoalescer {
           viewportSize: viewportSize,
           colorScheme: effectiveScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: effectiveTruncationMode,
           cache: cache,
           hoistedOverlays: &hoistedOverlays
         )
@@ -1379,7 +1410,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: kind,
         frame: frame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       props.boolValue = semantic.boolValue
       props.doubleValue = semantic.doubleValue
@@ -1423,6 +1455,7 @@ enum NativeNodeCoalescer {
           viewportSize: viewportSize,
           colorScheme: effectiveScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: effectiveTruncationMode,
           cache: cache,
           ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
@@ -1453,6 +1486,7 @@ enum NativeNodeCoalescer {
         viewportSize: viewportSize,
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: effectiveTruncationMode,
         cache: cache,
         ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
@@ -1464,7 +1498,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: .container,
         frame: frame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       // Propagate alpha-mask gradients from a scroll wrapper onto its `.scrollView` child
       // (e.g. `ScrollView { ... }.mask(GeometryReader { LinearGradient })`).
@@ -1506,7 +1541,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: .scrollView,
         frame: frame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       applyHandlerFlags(handlers, onto: &props)
 
@@ -1527,6 +1563,7 @@ enum NativeNodeCoalescer {
           viewportSize: viewportSize,
           colorScheme: effectiveScheme,
           usesNativeMenuPicker: usesNativeMenuPicker,
+          truncationMode: effectiveTruncationMode,
           cache: cache,
           ancestorReusesLayout: ancestorReusesLayout,
           hoistedOverlays: &hoistedOverlays,
@@ -1633,7 +1670,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: .virtualList,
         frame: frame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       applyHandlerFlags(handlers, onto: &props)
       result.append(
@@ -1661,6 +1699,7 @@ enum NativeNodeCoalescer {
         viewportSize: viewportSize,
         colorScheme: effectiveScheme,
         usesNativeMenuPicker: usesNativeMenuPicker,
+        truncationMode: effectiveTruncationMode,
         cache: cache,
         ancestorReusesLayout: ancestorReusesLayout,
         hoistedOverlays: &hoistedOverlays,
@@ -1672,7 +1711,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: .button,
         frame: frame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       props.isStyledButton = true
       if let semantic = element.props.semanticControl, semantic.usesComposedContent, semantic.kind == "button" {
@@ -1763,7 +1803,8 @@ enum NativeNodeCoalescer {
         from: element,
         kind: .path,
         frame: frame,
-        colorScheme: effectiveScheme
+        colorScheme: effectiveScheme,
+        inheritedTruncationMode: effectiveTruncationMode
       )
       let tint = (props.foreground ?? .primary).resolved(in: effectiveScheme)
       props.pathCommands = combined
@@ -1809,7 +1850,8 @@ enum NativeNodeCoalescer {
           from: element,
           kind: .path,
           frame: frame,
-          colorScheme: effectiveScheme
+          colorScheme: effectiveScheme,
+          inheritedTruncationMode: effectiveTruncationMode
         )
         props.pathCommands = clipPath.commands
         props.pathFillRule = element.props.isEOFilled ? 0 : 1
@@ -1843,7 +1885,8 @@ enum NativeNodeCoalescer {
       from: element,
       kind: kind,
       frame: frame,
-      colorScheme: effectiveScheme
+      colorScheme: effectiveScheme,
+      inheritedTruncationMode: effectiveTruncationMode
     )
     applyHandlerFlags(handlers, onto: &props)
     result.append(
@@ -1924,7 +1967,8 @@ enum NativeNodeCoalescer {
     from element: Element,
     kind: NativeNodeKind,
     frame: Rect,
-    colorScheme: ColorScheme
+    colorScheme: ColorScheme,
+    inheritedTruncationMode: Text.TruncationMode = .tail
   ) -> NativeNodeProps {
     let ep = element.props
     var p = NativeNodeProps()
@@ -1934,6 +1978,9 @@ enum NativeNodeCoalescer {
     p.placeholder = ep.placeholder
     p.font = ep.font
     p.textAlignment = ep.textAlignment
+    let resolvedTruncationMode =
+      ep.truncationMode == .tail ? inheritedTruncationMode : ep.truncationMode
+    p.truncationMode = kind == .text ? resolvedTruncationMode : ep.truncationMode
     p.lineLimit = ep.lineLimit
     p.lineSpacing = ep.lineSpacing
     p.tracking = ep.tracking
