@@ -39,6 +39,8 @@ enum GalleryCatalog {
     all.append(contentsOf: GalleryLaunchCasesGroup.templates)
     all.append(contentsOf: GalleryButtonBackdropsGroup.templates)
     all.append(contentsOf: GalleryButtonTintsGroup.templates)
+    all.append(contentsOf: GalleryTextMetricsGroup.templates)
+    all.append(contentsOf: GalleryTextAlignmentGroup.templates)
     return all
   }()
 
