@@ -1,3 +1,5 @@
+import CrossSwiftUI
+import CrossSwiftUIRuntime
 import Foundation
 import NativeAPI
 
@@ -10,7 +12,10 @@ extension DesktopShapeProbe {
     case "native": backend = .native
     default: throw CaptureError.invalidArguments("PARITY_VIEW_BACKEND must be winui3 or native")
     }
-    guard NativeAPI.View.setDefaultBackend(backend) else {
+    // Initialize the requested XAML provider before creating the application.
+    guard NativeAPI.View.isBackendSupported(backend),
+      NativeAPI.View.setDefaultBackend(backend)
+    else {
       throw CaptureError.invalidArguments("Requested backend is unavailable: " + value)
     }
   }
@@ -40,7 +45,21 @@ extension DesktopShapeProbe {
     _ = view.cancelFrameNotification(request)
   }
 
-  static func snapshot(_ window: NativeAPI.Window, canvas: CGSize, name: String) throws {
+  static func writeControlDiagnostics(
+    _ report: NativeAPIControlDiagnosticsReport,
+    to path: String
+  ) throws {
+    let data = try report.jsonData(prettyPrinted: true) + Data([0x0A])
+    try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+  }
+
+  static func snapshot(
+    _ window: NativeAPI.Window,
+    canvas: CGSize,
+    name: String,
+    controlDiagnostics: NativeAPIControlDiagnosticsReport? = nil,
+    controlDiagnosticsFile: String? = nil
+  ) throws {
     guard let view = window.contentView else { throw CaptureError.noContent }
     let diagnostics = view.diagnostics
     let backend = view.backend
@@ -54,6 +73,7 @@ extension DesktopShapeProbe {
     let region = NativeAPI.Rectangle(
       x: inset, y: inset, width: Double(canvas.width), height: Double(canvas.height))
     var source = "platform"
+    var fallbackReason: String?
     if NativeAPI.ScreenCapturer.isViewCaptureSupportedForBackend(backend, method: .directSnapshot) {
       waitForFrame(view)
       var result: NativeAPI.ViewCaptureResult?
@@ -61,12 +81,12 @@ extension DesktopShapeProbe {
         method: .directSnapshot, clipToAncestors: true, preserveTransparency: false,
         includeCursor: false, regionEnabled: true, region: region)) { result = $0 }
       for _ in 0..<200 {
-        if result != nil { break }
+        if request == 0 || result != nil { break }
         pump(milliseconds: 5)
       }
-      if result == nil {
+      if request != 0 && result == nil {
         _ = NativeAPI.ScreenCapturer.cancelViewCapture(request)
-        throw CaptureError.captureFailed
+        fallbackReason = "timeout"
       }
       if let shot = result, shot.status == .succeeded {
         guard shot.method == .directSnapshot, shot.viewBackend == backend,
@@ -77,9 +97,18 @@ extension DesktopShapeProbe {
         guard let image = shot.image, image.saveToFile(name + ".png") else {
           throw CaptureError.encodingFailed
         }
-        source = "directSnapshot"
-      } else if result?.status != .unsupported && request != 0 {
-        throw CaptureError.captureFailed
+        if try acceptsDirectSnapshot(at: name + ".png") {
+          source = "directSnapshot"
+        } else {
+          fallbackReason = "empty or diagnostic frame"
+        }
+      } else if let shot = result {
+        guard shot.status == .unsupported || shot.status == .failed else {
+          throw CaptureError.invalidArguments("View capture \(shot.status): \(shot.errorMessage ?? "")")
+        }
+        fallbackReason = shot.errorMessage ?? String(describing: shot.status)
+      } else if request == 0 {
+        fallbackReason = "unavailable"
       }
     }
     if source == "platform" {
@@ -88,11 +117,39 @@ extension DesktopShapeProbe {
     }
     guard try hostScale(window) == scale else { throw CaptureError.wrongSize }
     var metadata: [String: Any] = [
+      "pid": Int(ProcessInfo.processInfo.processIdentifier),
       "backend": String(describing: backend), "capture": source, "scaleFactor": scale,
       "requestedBackend": String(describing: requested),
       "backendFellBack": diagnostics.backendFellBack, "diagnosticsValid": diagnostics.valid,
       "hostWindowFocused": window.isFocused,
+      "featureSupport": NativeAPIViewDiagnostics.featureSupportMap(for: view),
+      "backendFeatureSupport": NativeAPIViewDiagnostics.backendFeatureSupportMap(for: backend),
     ]
+    if let backendName = diagnostics.backendName, !backendName.isEmpty {
+      metadata["backendName"] = backendName
+    }
+    if let controlDiagnosticsFile {
+      metadata["controlDiagnosticsFile"] = controlDiagnosticsFile
+    }
+    if let summary = controlDiagnostics?.summary {
+      metadata["controlDiagnosticsSummary"] = [
+        "totalNodes": summary.totalNodes,
+        "validDiagnosticsNodes": summary.validDiagnosticsNodes,
+        "invalidDiagnosticsNodes": summary.invalidDiagnosticsNodes,
+        "backendFallbackNodes": summary.backendFallbackNodes,
+        "clippedByParentNodes": summary.clippedByParentNodes,
+        "clippedByScrollViewportNodes": summary.clippedByScrollViewportNodes,
+        "clippedBySelfOverflowNodes": summary.clippedBySelfOverflowNodes,
+        "overflowingNodes": summary.overflowingNodes,
+        "textControlNodes": summary.textControlNodes,
+        "fontFallbackNodes": summary.fontFallbackNodes,
+        "truncatedTextNodes": summary.truncatedTextNodes,
+        "secureTextNodes": summary.secureTextNodes,
+        "geometryMismatchNodes": summary.geometryMismatchNodes,
+        "maxFrameDeltaPt": summary.maxFrameDeltaPt,
+      ]
+    }
+    metadata["captureFallbackReason"] = fallbackReason
     let colors = NativeAPI.SystemColors.shared.getWindowSnapshot(
       window, backend: backend == .winUi3 ? .winUi3 : .native)
     if colors.valid {

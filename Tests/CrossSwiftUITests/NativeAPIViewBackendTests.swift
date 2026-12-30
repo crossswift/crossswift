@@ -180,5 +180,545 @@ final class NativeAPIViewBackendTests: XCTestCase {
     XCTAssertNil(CrossAppKit.NSImage(systemSymbolName: "CustomBrandAssetName", accessibilityDescription: nil))
     XCTAssertEqual(String(localized: "Found \(5) apps"), "Found 5 apps")
   }
+
+  // MARK: - Interaction state adoption, dedup & reuse hygiene
+
+  func testInteractionStateMapsFourValuedNativeStatesWithoutFabricatingUnsupported() {
+    var state = DesktopInteractionState(
+      hovered: true,
+      pressed: false,
+      focused: true,
+      windowFocused: true,
+      disabled: false,
+      checked: true,
+      selected: false
+    )
+
+    let native = NativeAPI.ViewInteractionState(
+      hovered: .unsupported,
+      pressed: .active,
+      disabled: .inactive,
+      focused: .notApplicable,
+      windowFocused: .inactive,
+      checked: .unsupported,
+      selected: .notApplicable
+    )
+    state.applyNative(native)
+
+    XCTAssertTrue(state.hovered, ".unsupported must preserve existing fallback state")
+    XCTAssertTrue(state.pressed, ".active must set true")
+    XCTAssertFalse(state.disabled, ".inactive must set false")
+    XCTAssertFalse(state.focused, ".notApplicable must clear boolean state")
+    XCTAssertFalse(state.windowFocused, ".inactive must set false")
+    XCTAssertEqual(state.checked, true, ".unsupported must preserve existing optional state")
+    XCTAssertNil(state.selected, ".notApplicable must clear optional checked/selected state")
+  }
+
+  func testInteractionStateDeduplicatesFocusAndNativeButtonClicks() {
+    var tracker = DesktopInteractionStateTracker()
+    let id = NativeNodeID(rawValue: 42)
+    var props = NativeNodeProps()
+    props.enabled = true
+    props.visible = true
+    props.hitTesting = true
+    props.isStyledButton = false
+
+    tracker.registerNode(id: id, kind: .button, props: props, windowActive: true)
+
+    // Explicit .focused event triggers focus transition once.
+    XCTAssertEqual(tracker.applyFocusEvent(id: id, focused: true, props: props), true)
+    // Subsequent .interactionStateChanged with focused == .active must NOT double-fire.
+    let dupFocus = tracker.applyNativeInteractionState(
+      id: id,
+      nativeState: NativeAPI.ViewInteractionState(
+        hovered: .inactive,
+        pressed: .active,
+        disabled: .inactive,
+        focused: .active,
+        windowFocused: .active,
+        checked: .notApplicable,
+        selected: .notApplicable
+      ),
+      props: props,
+      isNativeControl: true,
+      rawPointerCoversNode: false
+    )
+    XCTAssertNil(dupFocus.focusChanged, "Duplicate focused notification must be suppressed")
+    XCTAssertEqual(dupFocus.pressedChanged, true)
+
+    // Raw pointer .down -> .buttonClicked -> trailing .up ordering must keep .up suppressed
+    // so PointerGestureArbiter never fires a duplicate tap after .buttonClicked.
+    XCTAssertTrue(tracker.shouldSuppressRawPointerForNativeButton(kind: .down, hitNativeButtonID: id))
+    XCTAssertTrue(tracker.acceptNativeButtonClick(id: id, props: props, timestamp: 10.0))
+    XCTAssertTrue(
+      tracker.shouldSuppressRawPointerForNativeButton(kind: .up, hitNativeButtonID: id),
+      "Trailing .up after .buttonClicked must remain suppressed"
+    )
+    // Subsequent click outside native button passes through normally.
+    XCTAssertFalse(tracker.shouldSuppressRawPointerForNativeButton(kind: .down, hitNativeButtonID: nil))
+    XCTAssertFalse(tracker.shouldSuppressRawPointerForNativeButton(kind: .up, hitNativeButtonID: nil))
+
+    // Native button click deduplicates rapid burst and rejects disabled/hidden buttons.
+    XCTAssertFalse(tracker.acceptNativeButtonClick(id: id, props: props, timestamp: 10.002))
+    XCTAssertTrue(tracker.acceptNativeButtonClick(id: id, props: props, timestamp: 10.05))
+
+    var disabledProps = props
+    disabledProps.enabled = false
+    XCTAssertFalse(tracker.acceptNativeButtonClick(id: id, props: disabledProps, timestamp: 11.0))
+  }
+
+  func testInteractionStateAvoidsDuplicateHoverAndClearsStaleStateOnDisableDeactivateAndReuse() {
+    var tracker = DesktopInteractionStateTracker()
+    let id = NativeNodeID(rawValue: 7)
+    var props = NativeNodeProps()
+    props.enabled = true
+    props.visible = true
+    props.hitTesting = true
+    props.hasHoverAction = true
+
+    tracker.registerNode(id: id, kind: .checkbox, props: props, windowActive: true)
+
+    // When hostView raw pointer already covers the node, PointerGestureArbiter owns hover.
+    let coveredHover = tracker.applyNativeInteractionState(
+      id: id,
+      nativeState: NativeAPI.ViewInteractionState(
+        hovered: .active,
+        pressed: .inactive,
+        disabled: .inactive,
+        focused: .inactive,
+        windowFocused: .active,
+        checked: .active,
+        selected: .notApplicable
+      ),
+      props: props,
+      isNativeControl: true,
+      rawPointerCoversNode: true
+    )
+    XCTAssertNil(coveredHover.hoverChanged)
+    XCTAssertTrue(coveredHover.state.hovered)
+    XCTAssertEqual(coveredHover.state.checked, true)
+
+    // When native control swallows pointer events (rawPointerCoversNode == false), emit hover once.
+    let nativeHover = tracker.applyNativeInteractionState(
+      id: id,
+      nativeState: NativeAPI.ViewInteractionState(
+        hovered: .active,
+        pressed: .active,
+        disabled: .inactive,
+        focused: .active,
+        windowFocused: .active,
+        checked: .active,
+        selected: .notApplicable
+      ),
+      props: props,
+      isNativeControl: true,
+      rawPointerCoversNode: false
+    )
+    XCTAssertEqual(nativeHover.hoverChanged, true)
+    XCTAssertEqual(nativeHover.focusChanged, true)
+
+    // Disabling clears hovered, pressed, and focused cleanly with exit notifications.
+    var disabledProps = props
+    disabledProps.enabled = false
+    let disabledTransition = tracker.syncProps(id: id, kind: .checkbox, props: disabledProps)
+    XCTAssertEqual(disabledTransition.hoverChanged, false)
+    XCTAssertEqual(disabledTransition.pressedChanged, false)
+    XCTAssertEqual(disabledTransition.focusChanged, false)
+    XCTAssertFalse(disabledTransition.state.hovered)
+    XCTAssertFalse(disabledTransition.state.pressed)
+    XCTAssertFalse(disabledTransition.state.focused)
+    XCTAssertTrue(disabledTransition.state.disabled)
+
+    // Re-enable, hover natively, then deactivate window -> clears transient hover & press.
+    _ = tracker.syncProps(id: id, kind: .checkbox, props: props)
+    _ = tracker.applyNativeInteractionState(
+      id: id,
+      nativeState: NativeAPI.ViewInteractionState(
+        hovered: .active,
+        pressed: .active,
+        disabled: .inactive,
+        focused: .inactive,
+        windowFocused: .active,
+        checked: .inactive,
+        selected: .notApplicable
+      ),
+      props: props,
+      isNativeControl: true,
+      rawPointerCoversNode: false
+    )
+    let clearedOnDeactivate = tracker.updateWindowActivation(false)
+    XCTAssertEqual(clearedOnDeactivate, [id])
+    XCTAssertFalse(tracker.state(for: id).hovered)
+    XCTAssertFalse(tracker.state(for: id).pressed)
+    XCTAssertFalse(tracker.state(for: id).windowFocused)
+
+    // Remove and reuse node ID -> must start clean with zero stale state.
+    tracker.removeNode(id: id)
+    tracker.registerNode(id: id, kind: .button, props: props, windowActive: true)
+    let reused = tracker.state(for: id)
+    XCTAssertFalse(reused.hovered)
+    XCTAssertFalse(reused.pressed)
+    XCTAssertFalse(reused.focused)
+    XCTAssertNil(reused.checked)
+  }
+
+  // MARK: - Label textVerticalAlignment & measured baselines (zero double-adjustment)
+
+  private func makeTextLayoutMetrics(
+    valid: Bool = true,
+    backend: NativeAPI.ViewBackend = .native,
+    width: Double = 80,
+    height: Double = 16,
+    firstBaseline: Double = 12.5,
+    insetTop: Double = 0,
+    insetBottom: Double = 0,
+    lineCount: CInt = 1
+  ) -> NativeAPI.TextLayoutMetrics {
+    NativeAPI.TextLayoutMetrics(
+      valid: valid,
+      backend: backend,
+      scaleFactor: 1.5,
+      size: NativeAPI.Size(width: width, height: height),
+      lineCount: lineCount,
+      firstBaseline: firstBaseline,
+      lastBaseline: firstBaseline,
+      logicalBounds: NativeAPI.Rectangle(x: 0, y: 0, width: width, height: height),
+      inkBounds: NativeAPI.Rectangle(x: 0, y: 2, width: max(0, width - 2), height: height - 2),
+      contentInsets: NativeAPI.EdgeInsets(top: insetTop, right: 0, bottom: insetBottom, left: 0),
+      clipMargins: NativeAPI.EdgeInsets(top: 0, right: 0, bottom: 0, left: 0)
+    )
+  }
+
+  func testLabelVerticalPlacementNeverDoubleAdjustsAcrossWinUIWin32AndGTK() {
+    let tallMetrics = makeTextLayoutMetrics(backend: .winUi3, height: 16, firstBaseline: 12.5)
+
+    // WinUI optical overflow active: MUST enforce native .top and keep exact manual yOffset.
+    let winUIManual = DesktopLabelAlignmentPolicy.resolve(
+      logicalHeight: 32,
+      manualYOffset: 0.8,
+      measuredLayout: tallMetrics,
+      expectedBackend: .winUi3
+    )
+    XCTAssertEqual(winUIManual, .manualOffset(yOffset: 0.8, heightExpansion: 0))
+    XCTAssertEqual(winUIManual.nativeAlignment, .top)
+    XCTAssertEqual(winUIManual.frameYOffset, 0.8, accuracy: 1e-9)
+
+    // Win32 GDI baseline + descender expansion active: MUST enforce native .top (no double shift).
+    let gdiManual = DesktopLabelAlignmentPolicy.resolve(
+      logicalHeight: 16,
+      manualYOffset: -2.33,
+      manualHeightExpansion: 3.33,
+      measuredLayout: makeTextLayoutMetrics(backend: .native, height: 14),
+      expectedBackend: .native
+    )
+    XCTAssertEqual(gdiManual.nativeAlignment, .top)
+    XCTAssertEqual(gdiManual.frameYOffset, -2.33, accuracy: 1e-9)
+    XCTAssertEqual(gdiManual.frameHeightExpansion, 3.33, accuracy: 1e-9)
+
+    // No manual offset + explicit vertical box slack + valid metrics -> native .center with ZERO frame offset.
+    let nativeCentered = DesktopLabelAlignmentPolicy.resolve(
+      logicalHeight: 32,
+      manualYOffset: 0,
+      measuredLayout: tallMetrics,
+      expectedBackend: .winUi3
+    )
+    XCTAssertEqual(nativeCentered, .native(.center))
+    XCTAssertEqual(nativeCentered.nativeAlignment, .center)
+    XCTAssertEqual(nativeCentered.frameYOffset, 0)
+    XCTAssertEqual(nativeCentered.frameHeightExpansion, 0)
+
+    // Tight box without vertical slack -> stays native .top.
+    let tightBox = DesktopLabelAlignmentPolicy.resolve(
+      logicalHeight: 16.2,
+      manualYOffset: 0,
+      measuredLayout: tallMetrics,
+      expectedBackend: .winUi3
+    )
+    XCTAssertEqual(tightBox, .native(.top))
+
+    // Invalid metrics or mismatched backend -> safe fallback to .top.
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.resolve(
+        logicalHeight: 32,
+        manualYOffset: 0,
+        measuredLayout: makeTextLayoutMetrics(valid: false, backend: .native),
+        expectedBackend: .native
+      ),
+      .native(.top)
+    )
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.resolve(
+        logicalHeight: 32,
+        manualYOffset: 0,
+        measuredLayout: makeTextLayoutMetrics(valid: true, backend: .native),
+        expectedBackend: .winUi3
+      ),
+      .native(.top)
+    )
+
+    // Unconstrained initial-mount measurement (nativeFrameWidth == 0) of a multi-line wrapped
+    // label whose unconstrained width exceeds logicalWidth must stay .native(.top) rather than
+    // mistaking its 2-line logicalHeight for vertical slack over a 1-line unconstrained measure.
+    let unconstrainedWrapped = makeTextLayoutMetrics(backend: .native, width: 180, height: 16)
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.resolve(
+        logicalHeight: 32,
+        manualYOffset: 0,
+        measuredLayout: unconstrainedWrapped,
+        expectedBackend: .native,
+        logicalWidth: 90,
+        nativeFrameWidth: 0,
+        isSingleLine: false
+      ),
+      .native(.top)
+    )
+    // Width shrink where committed nativeFrameWidth is stale (still 200) -> also stays .top.
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.resolve(
+        logicalHeight: 32,
+        manualYOffset: 0,
+        measuredLayout: unconstrainedWrapped,
+        expectedBackend: .native,
+        logicalWidth: 90,
+        nativeFrameWidth: 200,
+        isSingleLine: false
+      ),
+      .native(.top)
+    )
+    // Single-line (lineLimit == 1) or short text that fits within logicalWidth can still center.
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.resolve(
+        logicalHeight: 32,
+        manualYOffset: 0,
+        measuredLayout: unconstrainedWrapped,
+        expectedBackend: .native,
+        logicalWidth: 90,
+        nativeFrameWidth: 0,
+        isSingleLine: true
+      ),
+      .native(.center)
+    )
+    let shortUnconstrained = makeTextLayoutMetrics(backend: .native, width: 60, height: 16)
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.resolve(
+        logicalHeight: 32,
+        manualYOffset: 0,
+        measuredLayout: shortUnconstrained,
+        expectedBackend: .native,
+        logicalWidth: 90,
+        nativeFrameWidth: 0,
+        isSingleLine: false
+      ),
+      .native(.center)
+    )
+  }
+
+  func testMeasuredBaselineOffsetAppliesOnlyWithoutManualOffset() {
+    let metrics = makeTextLayoutMetrics(valid: true, backend: .native, height: 16, firstBaseline: 12.25)
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.measuredBaselineOffset(
+        targetFirstBaseline: 13.0,
+        metrics: metrics,
+        expectedBackend: .native,
+        hasManualOffset: false
+      ),
+      0.75,
+      accuracy: 1e-9
+    )
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.measuredBaselineOffset(
+        targetFirstBaseline: 13.0,
+        metrics: metrics,
+        expectedBackend: .native,
+        hasManualOffset: true
+      ),
+      0
+    )
+    XCTAssertEqual(
+      DesktopLabelAlignmentPolicy.measuredBaselineOffset(
+        targetFirstBaseline: 13.0,
+        metrics: metrics,
+        expectedBackend: .winUi3,
+        hasManualOffset: false
+      ),
+      0
+    )
+  }
+
+  // MARK: - Scale-aware pixel rounding & clip/transform/opacity capability fallbacks
+
+  func testDesktopPixelRoundingEliminatesAdjacentGapsAndOverlapsAcrossScales() {
+    for scale in [1.0, 1.25, 1.5, 1.75, 2.0] {
+      for step in -20...20 {
+        let split = Double(step) * 0.33 + 0.5
+        let left = CrossSwiftUIRuntime.Rect(x: split - 10.33, y: -3.5, width: 10.33, height: 7.25)
+        let right = CrossSwiftUIRuntime.Rect(x: split, y: -3.5, width: 12.67, height: 7.25)
+        let snappedLeft = DesktopPixelRounding.snapLogicalRect(left, scale: scale)
+        let snappedRight = DesktopPixelRounding.snapLogicalRect(right, scale: scale)
+        XCTAssertEqual(
+          snappedLeft.maxX,
+          snappedRight.minX,
+          accuracy: 1e-9,
+          "Adjacent rects must meet at identical physical boundary at scale \(scale)"
+        )
+      }
+      let padded = DesktopPixelRounding.ceilToPixel(20.1, scale: scale)
+      XCTAssertGreaterThanOrEqual(padded, 20.1 - 1e-9)
+      XCTAssertEqual((padded * scale).rounded(), padded * scale, accuracy: 1e-9)
+    }
+    XCTAssertEqual(DesktopPixelRounding.safeScale(0), 1.0)
+    XCTAssertEqual(DesktopPixelRounding.safeScale(.nan), 1.0)
+  }
+
+  func testVisualCapabilityFallbacksHandleWinUIWin32GTK4AndGTK3() {
+    var props = NativeNodeProps()
+    props.cornerRadius = 12
+    props.clipped = true
+    props.opacity = 1.4
+    props.scaleX = 1.5
+    props.scaleY = 0.75
+    props.rotationDegrees = 90
+
+    // WinUI 3 preserves native transforms and falls back to safe bounds clipping.
+    let winUICanvasCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .winUi3,
+      roundedCornerClipping: .approximate,
+      antialiasing: .native,
+      isCanvas: true,
+      isWindows: true,
+      isLinux: false
+    )
+    let winUICanvasPlan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: true, capabilities: winUICanvasCaps)
+    XCTAssertEqual(winUICanvasPlan.opacity, 1.0)
+    XCTAssertEqual(winUICanvasPlan.cornerRadius, 0)
+    XCTAssertTrue(winUICanvasPlan.clipToBounds)
+    XCTAssertFalse(winUICanvasPlan.applyCornerRadiusNatively)
+    XCTAssertTrue(winUICanvasPlan.applyTransformNatively)
+    XCTAssertFalse(winUICanvasPlan.applyCanvasPathTransformFallback)
+    XCTAssertTrue(winUICanvasPlan.roundedClipFallbackUsed)
+    let native = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .winUi3, roundedCornerClipping: .native, antialiasing: .native,
+      isCanvas: false, isWindows: true, isLinux: false)
+    XCTAssertEqual(DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: false, capabilities: native).cornerRadius, 12)
+    let approximate = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .winUi3, roundedCornerClipping: .approximate, antialiasing: .native,
+      isCanvas: false, isWindows: true, isLinux: false)
+    XCTAssertEqual(DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: false, capabilities: approximate).cornerRadius, 0)
+
+    // Unclipped CanvasView must NOT apply cornerRadius natively (vector paths paint corners).
+    var unclippedCanvasProps = props
+    unclippedCanvasProps.clipped = false
+    let unclippedCanvasPlan = DesktopVisualCapabilityResolver.plan(
+      props: unclippedCanvasProps, isCanvas: true, capabilities: winUICanvasCaps)
+    XCTAssertEqual(unclippedCanvasPlan.cornerRadius, 0)
+    XCTAssertFalse(unclippedCanvasPlan.applyCornerRadiusNatively)
+
+    // Classic Win32 GDI: View.setTransform is StoredOnly -> canvas uses path transform fallback.
+    let win32CanvasCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .native,
+      roundedCornerClipping: .approximate,
+      antialiasing: .native,
+      isCanvas: true,
+      isWindows: true,
+      isLinux: false
+    )
+    let win32CanvasPlan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: true, capabilities: win32CanvasCaps)
+    XCTAssertFalse(win32CanvasPlan.applyTransformNatively)
+    XCTAssertTrue(win32CanvasPlan.applyCanvasPathTransformFallback)
+
+    // Classic Win32 container: transparent, borderless, unclipped container skips SetWindowRgn cornerRadius.
+    let win32ContainerCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .native,
+      roundedCornerClipping: .approximate,
+      antialiasing: .approximate,
+      isCanvas: false,
+      isWindows: true,
+      isLinux: false
+    )
+    var transparentContainer = NativeNodeProps()
+    transparentContainer.cornerRadius = 10
+    transparentContainer.clipped = false
+    transparentContainer.opacity = .nan
+    let win32TransparentPlan = DesktopVisualCapabilityResolver.plan(
+      props: transparentContainer, isCanvas: false, capabilities: win32ContainerCaps)
+    XCTAssertEqual(win32TransparentPlan.opacity, 1.0)
+    XCTAssertEqual(win32TransparentPlan.cornerRadius, 0)
+    XCTAssertFalse(win32TransparentPlan.applyCornerRadiusNatively)
+
+    transparentContainer.clipped = true
+    let win32ClippedPlan = DesktopVisualCapabilityResolver.plan(
+      props: transparentContainer, isCanvas: false, capabilities: win32ContainerCaps)
+    XCTAssertEqual(win32ClippedPlan.cornerRadius, 10)
+    XCTAssertTrue(win32ClippedPlan.applyCornerRadiusNatively)
+
+    // Linux GTK 4 vs GTK 3 container & canvas transform/clip capability separation.
+    let gtk4Caps = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .native,
+      roundedCornerClipping: .native,
+      antialiasing: .native,
+      isCanvas: false,
+      isWindows: false,
+      isLinux: true,
+      hostRoundedCornerClipping: .native
+    )
+    let gtk4Plan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: false, capabilities: gtk4Caps)
+    XCTAssertTrue(gtk4Plan.applyTransformNatively)
+    XCTAssertFalse(gtk4Plan.roundedClipFallbackUsed)
+
+    let gtk3ContainerCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .native,
+      roundedCornerClipping: .storedOnly,
+      antialiasing: .native,
+      isCanvas: false,
+      isWindows: false,
+      isLinux: true,
+      hostRoundedCornerClipping: .storedOnly
+    )
+    let gtk3ContainerPlan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: false, capabilities: gtk3ContainerCaps)
+    XCTAssertFalse(gtk3ContainerPlan.applyTransformNatively)
+    XCTAssertTrue(gtk3ContainerPlan.roundedClipFallbackUsed)
+
+    let gtk3CanvasCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .native,
+      roundedCornerClipping: .native,
+      antialiasing: .native,
+      isCanvas: true,
+      isWindows: false,
+      isLinux: true,
+      hostRoundedCornerClipping: .storedOnly
+    )
+    let gtk3CanvasPlan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: true, capabilities: gtk3CanvasCaps)
+    XCTAssertFalse(gtk3CanvasPlan.applyTransformNatively)
+    XCTAssertTrue(gtk3CanvasPlan.applyCanvasPathTransformFallback)
+  }
+
+  func testCanvasPathTransformFallbackRotatesAndScalesAroundCenter() {
+    // Line from (15, 10) to (20, 10) inside a 20x20 box (center 10, 10).
+    // Scaling by (2, 1) -> (20, 10) to (30, 10), then +90 deg clockwise -> (10, 20) to (10, 30).
+    let raw: [Double] = [0, 15, 10, 1, 20, 10, 3]
+    let transformed = DesktopVisualCapabilityResolver.transformPathCommands(
+      raw,
+      width: 20,
+      height: 20,
+      scaleX: 2.0,
+      scaleY: 1.0,
+      rotationDegrees: 90.0
+    )
+    XCTAssertEqual(transformed.count, raw.count)
+    XCTAssertEqual(transformed[0], 0)
+    XCTAssertEqual(transformed[1], 10, accuracy: 1e-6)
+    XCTAssertEqual(transformed[2], 20, accuracy: 1e-6)
+    XCTAssertEqual(transformed[3], 1)
+    XCTAssertEqual(transformed[4], 10, accuracy: 1e-6)
+    XCTAssertEqual(transformed[5], 30, accuracy: 1e-6)
+    XCTAssertEqual(transformed[6], 3)
+  }
 }
 #endif

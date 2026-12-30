@@ -92,7 +92,10 @@
     var onWindowEnvironmentChanged: (() -> Void)?
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
     private lazy var baseHostingEnvironment: EnvironmentValues = {
-      var env = EnvironmentValues.hosting(window)
+      var env = EnvironmentValues.hosting(
+        window,
+        backend: NativeAPISystemAppearance.preferredBackend(for: hostView)
+      )
       env.usesNativeVirtualization = true
       env.supportsNativeVirtualGrid = false
       env.usesNativeScroll = true
@@ -100,7 +103,6 @@
         default: .macOS27,
         processEnvironment: ProcessInfo.processInfo.environment
       )
-      env.desktopWindowActive = NativeAPI.Window.isKeyWindowSupported() ? window.isKeyWindow : window.isFocused
       return env
     }()
     public var environment: EnvironmentValues {
@@ -161,6 +163,7 @@
     }()
     private var hostListener: NativeAPI.ListenerId?
     private var windowListener: NativeAPI.ListenerId?
+    private var systemAppearanceObserver: NativeAPISystemAppearanceObserver?
     private var pendingRender: (() -> Void)?
     private var renderScheduled = false
     private var animationTick: (() -> Bool)?
@@ -206,6 +209,7 @@
     private var lastSyncedScrollOffsets: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
     private var appliedLabelTracking: [NativeNodeID: Double] = [:]
     private var appliedLabelDisplayText: [NativeNodeID: String] = [:]
+    private var appliedLabelVerticalAlignment: [NativeNodeID: NativeAPI.TextVerticalAlignment] = [:]
     private var truncationAccessibleText: [NativeNodeID: String] = [:]
     private var pendingTruncationRefresh: Set<NativeNodeID> = []
     private var deferredLabelTextWrite: Set<NativeNodeID> = []
@@ -219,10 +223,48 @@
     private var pendingInitialCanvasDraws: Set<NativeNodeID> = []
     private var recycledCanvasIDs: Set<NativeNodeID> = []
     private var intrinsicChromeCache: [ControlMeasureKind: CrossSwiftUIRuntime.Size] = [:]
+    private var interactionTracker = DesktopInteractionStateTracker()
+    private var lastRawPointerRootPoint: CrossSwiftUIRuntime.Point?
+    private var nodeCapabilitiesCache: [NativeNodeID: DesktopVisualCapabilities] = [:]
+    private lazy var hostRoundedCornerClippingSupport =
+      hostView.getFeatureSupport(.roundedCornerClipping)
+    private lazy var hostAntialiasingSupport = hostView.getFeatureSupport(.antialiasing)
     private var commitDepth = 0
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       private var commitUsesConfiguredIOS27Appearance = false
     #endif
+
+    internal var diagnosticHostView: NativeAPI.View { hostView }
+    internal var diagnosticWindow: NativeAPI.Window { window }
+    internal var diagnosticRootNodeID: NativeNodeID? { rootNodeID }
+    internal var diagnosticOverlayRootIDs: [NativeNodeID] { Array(overlayRootIDs) }
+    internal var diagnosticAllNodeIDs: [NativeNodeID] { Array(views.keys) }
+    internal func nativeView(for id: NativeNodeID) -> NativeAPI.View? { views[id] }
+    internal func diagnosticNodeKind(for id: NativeNodeID) -> NativeNodeKind? { kinds[id] }
+    internal func diagnosticNodeProps(for id: NativeNodeID) -> NativeNodeProps? { propsCache[id] }
+    internal func diagnosticNodeFrame(for id: NativeNodeID) -> CrossSwiftUIRuntime.Rect? {
+      nodeFrames[id]
+    }
+    internal func diagnosticParentID(for id: NativeNodeID) -> NativeNodeID? { parentMap[id] }
+    internal func diagnosticChildOrder(for id: NativeNodeID) -> [NativeNodeID] {
+      childOrder[id] ?? []
+    }
+    internal var currentRasterScale: Double { rasterScale }
+    internal func nodeInteractionState(for id: NativeNodeID) -> DesktopInteractionState {
+      var state = interactionTracker.state(for: id)
+      if let view = views[id] {
+        state.applyNative(view.interactionState)
+      }
+      return state
+    }
+    internal func nodeVisualCapabilities(for id: NativeNodeID) -> DesktopVisualCapabilities? {
+      if let cached = nodeCapabilitiesCache[id] {
+        return cached
+      }
+      guard let view = views[id], let kind = kinds[id] else { return nil }
+      let isCanvas = (kind == .shape || kind == .path || kind == .gradient)
+      return resolveVisualCapabilities(id: id, view: view, isCanvas: isCanvas)
+    }
 
     internal var orderedModalOverlayIDs: [NativeNodeID] { modalOverlayOrder }
     internal func hasScrollHandlerAttached(for id: NativeNodeID) -> Bool {
@@ -274,6 +316,9 @@
       var fillColor: CrossSwiftUIRuntime.Color?
       var strokeColor: CrossSwiftUIRuntime.Color?
       var strokeWidth: Double
+      var fallbackScaleX: Double = 1.0
+      var fallbackScaleY: Double = 1.0
+      var fallbackRotationDegrees: Double = 0.0
     }
     private var rootNodeID: NativeNodeID?
     private var colorSchemeOverride: ColorScheme?
@@ -303,6 +348,7 @@
 
     deinit {
       DesktopPerfLogger.shared?.flush()
+      systemAppearanceObserver?.stop()
       for bucketViews in viewPool.values {
         for view in bucketViews {
           view.dispose()
@@ -680,7 +726,7 @@
       }
       visit(nodeID, depth: 0)
       if maxSpread > 0 {
-        return min(64.0, max(20.0, maxSpread))
+        return DesktopPixelRounding.ceilToPixel(min(64.0, max(20.0, maxSpread)), scale: rasterScale)
       }
       return nonInteractive ? 24.0 : 48.0
     }
@@ -742,7 +788,52 @@
       #endif
     }
 
+    private func refreshRasterScaleIfNeeded() {
+      let scale = window.scaleFactor
+      guard scale.isFinite, scale > 0, rasterScale != scale else { return }
+      #if os(Windows)
+        let previousScale = rasterScale
+      #endif
+      rasterScale = scale
+      #if os(Windows)
+        nativeLeafMeasurer.rasterScale = scale
+        refreshScrollOrigins()
+      #endif
+      invalidateMeasurementCaches()
+      var redraw: [(NativeNodeID, CrossSwiftUIRuntime.Rect)] = []
+      for (id, state) in canvasDrawCache
+      where state.antialiasing.needsRedrawOnScaleChange(stroke: state.drawing.stroke) {
+        if let frame = nodeFrames[id] { redraw.append((id, frame)) }
+      }
+      for (id, _) in redraw { pendingInitialCanvasDraws.insert(id) }
+      #if os(Windows)
+        for (id, kind) in kinds where kind == .text || (usesWinUI && kind == .textField) {
+          if kind == .textField, let props = propsCache[id],
+            let field = views[id] as? NativeAPI.TextField,
+            let size = Self.winUIEditorPointSizeOnScaleChange(props, from: previousScale, to: scale)
+          {
+            field.setFontSize(size)
+          }
+          if let frame = nodeFrames[id] {
+            redraw.append((id, frame))
+          }
+          if kind == .text, let props = propsCache[id], DesktopTextTruncation.isEligible(props) {
+            pendingTruncationRefresh.insert(id)
+          }
+        }
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        for (id, kind) in kinds where kind == .text {
+          if let props = propsCache[id], DesktopTextTruncation.isEligible(props) {
+            pendingTruncationRefresh.insert(id)
+          }
+        }
+      #endif
+      batchSetFrames(redraw)
+      flushPendingLabelTruncations()
+    }
+
     public func syncSize() {
+      refreshRasterScaleIfNeeded()
       refreshFrameInsets()
       let cs = window.contentSize
       if cs.width > 0 && cs.height > 0 {
@@ -884,37 +975,47 @@
           let events = self.pendingFocusEvents
           self.pendingFocusEvents.removeAll()
           for (nodeID, isFocused) in events {
+            guard self.views[nodeID] != nil else { continue }
             self.onFocusChanged?(nodeID, isFocused)
           }
         }
       }
 
       private func defaultLinuxPrimaryColor(for scheme: ColorScheme? = nil) -> NativeAPI.Color {
-        if (scheme ?? colorSchemeOverride) == .dark {
-          return NativeAPI.Color(r: 245, g: 245, b: 247, a: 255)
-        }
-        return NativeAPI.Color(r: 29, g: 29, b: 31, a: 255)
+        NativeAPISystemAppearance.defaultPrimaryTextColor(
+          appearance: baseHostingEnvironment.crossSwiftUIAppearance,
+          scheme: scheme ?? colorSchemeOverride,
+          snapshot: baseHostingEnvironment.nativeSystemAppearance
+        )
       }
 
       private func defaultLinuxTextFieldColor(props: NativeNodeProps) -> NativeAPI.Color {
-        let base = defaultLinuxPrimaryColor(for: props.colorSchemeOverride)
-        if !props.enabled {
-          return NativeAPI.Color(r: base.r, g: base.g, b: base.b, a: 92)
-        }
-        return base
+        NativeAPISystemAppearance.defaultTextFieldTextColor(
+          appearance: baseHostingEnvironment.crossSwiftUIAppearance,
+          scheme: props.colorSchemeOverride ?? colorSchemeOverride,
+          enabled: props.enabled,
+          snapshot: baseHostingEnvironment.nativeSystemAppearance
+        )
       }
     #endif
 
     public func setColorScheme(_ scheme: ColorScheme?) {
       colorSchemeOverride = scheme
       #if os(Windows)
-        let brightness: NativeAPI.Brightness
-        switch scheme {
-        case .dark: brightness = .dark
-        case .light: brightness = .light
-        case nil: brightness = .system
-        }
+        let brightness = NativeAPISystemAppearance.nativeBrightness(
+          for: scheme,
+          defaultToLightWhenNil: false
+        )
         _ = NativeAPI.Application.shared.setBrightness(brightness)
+        if NativeAPI.Window.isBrightnessSupported() {
+          _ = window.setBrightness(brightness)
+        }
+        if let refreshed = systemAppearanceObserver?.refresh() {
+          _ = baseHostingEnvironment.applySystemAppearanceSnapshot(
+            refreshed,
+            preservesColorSchemeOverride: colorSchemeOverride != nil
+          )
+        }
         if window.backgroundColor.a < 255 {
           // Preserve transparent backdrop on frameless/overlay windows so
           // .preferredColorScheme() updates WinUI control theme without
@@ -922,22 +1023,40 @@
           hostView.setBackgroundColor(.transparent)
         } else if let scheme {
           hostView.setBackgroundColor(
-            scheme == .dark
-              ? NativeAPI.Color(r: 30, g: 30, b: 30, a: 255)
-              : NativeAPI.Color(r: 255, g: 255, b: 255, a: 255)
+            NativeAPISystemAppearance.defaultWindowBackgroundColor(
+              appearance: baseHostingEnvironment.crossSwiftUIAppearance,
+              scheme: scheme,
+              snapshot: baseHostingEnvironment.nativeSystemAppearance
+            )
           )
         }
       #elseif os(Linux)
-        let brightness: NativeAPI.Brightness = (scheme == .dark) ? .dark : .light
+        let brightness = NativeAPISystemAppearance.nativeBrightness(
+          for: scheme,
+          defaultToLightWhenNil: true
+        )
         _ = NativeAPI.Application.shared.setBrightness(brightness)
+        if NativeAPI.Window.isBrightnessSupported() {
+          _ = window.setBrightness(brightness)
+        }
+        if let refreshed = systemAppearanceObserver?.refresh() {
+          _ = baseHostingEnvironment.applySystemAppearanceSnapshot(
+            refreshed,
+            preservesColorSchemeOverride: colorSchemeOverride != nil
+          )
+        }
         let primary = defaultLinuxPrimaryColor()
         #if !CROSS_SWIFTUI_HARMONY
           // GTK supplies its own header. Keep the native drag, system menu
           // and window controls when the app explicitly requests an appearance.
           if window.titleBarStyle == .normal {
             if let scheme {
-              let surface = CrossSwiftUIRuntime.Color.desktopToolbarBackground.resolved(in: scheme)
-              _ = window.setTitleBarColors(Self.nativeColor(surface), foreground: primary)
+              let colors = NativeAPISystemAppearance.defaultTitleBarColors(
+                appearance: baseHostingEnvironment.crossSwiftUIAppearance,
+                scheme: scheme,
+                snapshot: baseHostingEnvironment.nativeSystemAppearance
+              )
+              _ = window.setTitleBarColors(colors.background, foreground: colors.foreground)
             } else {
               _ = window.resetTitleBarColors()
             }
@@ -1334,6 +1453,65 @@
       }
     #endif
 
+    private func applyLabelVerticalAlignment(
+      _ id: NativeNodeID,
+      placement: DesktopLabelVerticalPlacement
+    ) {
+      guard let label = views[id] as? NativeAPI.Label else { return }
+      let desired = placement.nativeAlignment
+      let previous = appliedLabelVerticalAlignment[id] ?? .top
+      guard previous != desired else { return }
+      label.setTextVerticalAlignment(desired)
+      appliedLabelVerticalAlignment[id] = (desired == .top) ? nil : desired
+    }
+
+    private func resolveLabelPlacement(
+      _ id: NativeNodeID,
+      props: NativeNodeProps,
+      logicalWidth: Double,
+      logicalHeight: Double,
+      manualYOffset: Double,
+      manualHeightExpansion: Double = 0,
+      expectedBackend: NativeAPI.ViewBackend? = nil
+    ) -> DesktopLabelVerticalPlacement {
+      if manualYOffset != 0 || manualHeightExpansion > 0 {
+        return DesktopLabelAlignmentPolicy.resolve(
+          logicalHeight: logicalHeight,
+          manualYOffset: manualYOffset,
+          manualHeightExpansion: manualHeightExpansion,
+          measuredLayout: nil,
+          expectedBackend: expectedBackend,
+          allowNativeCentering: false
+        )
+      }
+      // Only query `label.textLayoutMetrics` when the logical box is taller than
+      // the font size by more than the centering threshold, avoiding per-frame
+      // layout queries for tight single-line labels.
+      let baseFontSize = Double((props.font ?? .body).size)
+      let measured: NativeAPI.TextLayoutMetrics?
+      let committedFrameWidth: Double?
+      if logicalHeight > baseFontSize + DesktopLabelAlignmentPolicy.verticalCenterSlackThreshold,
+        let label = views[id] as? NativeAPI.Label
+      {
+        committedFrameWidth = label.frame.width
+        measured = label.textLayoutMetrics
+      } else {
+        committedFrameWidth = nil
+        measured = nil
+      }
+      return DesktopLabelAlignmentPolicy.resolve(
+        logicalHeight: logicalHeight,
+        manualYOffset: 0,
+        manualHeightExpansion: 0,
+        measuredLayout: measured,
+        expectedBackend: expectedBackend,
+        allowNativeCentering: true,
+        logicalWidth: logicalWidth,
+        nativeFrameWidth: committedFrameWidth,
+        isSingleLine: props.lineLimit == 1
+      )
+    }
+
     private func nativeFrame(
       _ id: NativeNodeID, _ rect: CrossSwiftUIRuntime.Rect, offset: CrossSwiftUIRuntime.Point = .zero
     ) -> NativeAPI.Rectangle {
@@ -1341,7 +1519,10 @@
       if kinds[id] == .image, propsCache[id]?.aspectFit == true,
         let natural = imageNaturalSizes[id], natural.width > 0 && natural.height > 0
       {
-        effectiveRect = Self.aspectFitRect(natural: natural, inside: rect)
+        effectiveRect = DesktopPixelRounding.snapLogicalRect(
+          Self.aspectFitRect(natural: natural, inside: rect),
+          scale: rasterScale
+        )
       } else {
         effectiveRect = rect
       }
@@ -1355,6 +1536,39 @@
           nativeOffset.x -= delta
           nativeOffset.y -= delta
         }
+        if kinds[id] == .text, let props = propsCache[id] {
+          let placement: DesktopLabelVerticalPlacement
+          if centersNativeLabels {
+            let overflow = winUILabelOverflow(id, props: props, height: effectiveRect.height)
+            placement = resolveLabelPlacement(
+              id,
+              props: props,
+              logicalWidth: effectiveRect.width,
+              logicalHeight: effectiveRect.height,
+              manualYOffset: -overflow,
+              expectedBackend: usesWinUI ? .winUi3 : .native
+            )
+          } else {
+            let gdi = nativeLeafMeasurer.gdiLabelFrameAdjustment(
+              props, height: effectiveRect.height, scale: rasterScale)
+            placement = resolveLabelPlacement(
+              id,
+              props: props,
+              logicalWidth: effectiveRect.width,
+              logicalHeight: effectiveRect.height,
+              manualYOffset: gdi.yOffset,
+              manualHeightExpansion: gdi.heightExpansion,
+              expectedBackend: .native
+            )
+          }
+          applyLabelVerticalAlignment(id, placement: placement)
+          return NativeAPI.Rectangle(
+            x: effectiveRect.origin.x + nativeOffset.x - outset,
+            y: effectiveRect.origin.y + placement.frameYOffset + nativeOffset.y - outset,
+            width: max(0, effectiveRect.width + 2 * outset),
+            height: max(0, effectiveRect.height + placement.frameHeightExpansion + 2 * outset)
+          )
+        }
         return Self.resolvedNativeFrame(
           kind: kinds[id] ?? .container,
           logicalRect: effectiveRect,
@@ -1362,15 +1576,8 @@
           outset: outset,
           usesWinUI: usesWinUI,
           centersNativeLabels: centersNativeLabels,
-          winUIOverflow: {
-            guard let props = propsCache[id] else { return 0 }
-            return winUILabelOverflow(id, props: props, height: effectiveRect.height)
-          },
-          gdiAdjustment: {
-            guard let props = propsCache[id] else { return .zero }
-            return nativeLeafMeasurer.gdiLabelFrameAdjustment(
-              props, height: effectiveRect.height, scale: rasterScale)
-          },
+          winUIOverflow: { 0 },
+          gdiAdjustment: { .zero },
           winUITextFieldYOffset: {
             guard let props = propsCache[id] else { return 0 }
             return Self.winUISingleLineTextFieldYOffset(props, scale: rasterScale)
@@ -1378,8 +1585,20 @@
         )
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         var nativeY = effectiveRect.origin.y
-        if kinds[id] == .text, centersNativeLabels, let props = propsCache[id] {
-          nativeY -= nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
+        if kinds[id] == .text, let props = propsCache[id] {
+          let overflow = centersNativeLabels
+            ? nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
+            : 0
+          let placement = resolveLabelPlacement(
+            id,
+            props: props,
+            logicalWidth: effectiveRect.width,
+            logicalHeight: effectiveRect.height,
+            manualYOffset: -overflow,
+            expectedBackend: .native
+          )
+          applyLabelVerticalAlignment(id, placement: placement)
+          nativeY += placement.frameYOffset
         }
         return NativeAPI.Rectangle(
           x: effectiveRect.origin.x + offset.x - outset,
@@ -1713,6 +1932,18 @@
           self?.handleHostViewEvent(event)
         }
       }
+      systemAppearanceObserver = NativeAPISystemAppearanceObserver(
+        window: window,
+        backend: NativeAPISystemAppearance.preferredBackend(for: hostView)
+      ) { [weak self] snapshot, _ in
+        guard let self else { return }
+        if self.baseHostingEnvironment.applySystemAppearanceSnapshot(
+          snapshot,
+          preservesColorSchemeOverride: self.colorSchemeOverride != nil
+        ) {
+          self.onWindowEnvironmentChanged?()
+        }
+      }
       windowListener = window.addListener { [weak self] event in
         MainActor.assumeIsolated {
           if case .becameKey = event {
@@ -1780,6 +2011,8 @@
             }
           } else if case .closed = event {
             DesktopPerfLogger.shared?.flush()
+            self?.systemAppearanceObserver?.invalidate()
+            self?.systemAppearanceObserver = nil
             self?.drainViewPool()
             self?.imageCache.removeAll(keepingCapacity: false)
             NativeAPI.View.releaseControlMeasureResources()
@@ -1790,9 +2023,152 @@
 
     private func updateWindowActivation(_ active: Bool) {
       refreshFrameInsets()
+      let clearedHovers = interactionTracker.updateWindowActivation(active)
+      for id in clearedHovers {
+        onHover?(id, false)
+      }
+      _ = systemAppearanceObserver?.reconcileWindowActive(active)
+      if var snapshot = baseHostingEnvironment.nativeSystemAppearance, snapshot.windowActive != active {
+        snapshot.windowActive = active
+        baseHostingEnvironment.nativeSystemAppearance = snapshot
+      }
       guard baseHostingEnvironment.desktopWindowActive != active else { return }
       baseHostingEnvironment.desktopWindowActive = active
       onWindowEnvironmentChanged?()
+    }
+
+    private func hitNativeOSButton(at rootPoint: CrossSwiftUIRuntime.Point) -> NativeNodeID? {
+      for (id, kind) in kinds where kind == .button {
+        guard let props = propsCache[id], !props.isStyledButton,
+          props.enabled, props.visible, props.hitTesting,
+          views[id] is NativeAPI.Button
+        else { continue }
+        let bounds = rootCGRect(for: id)
+        if rootPoint.x >= Double(bounds.minX) && rootPoint.x < Double(bounds.maxX)
+          && rootPoint.y >= Double(bounds.minY) && rootPoint.y < Double(bounds.maxY)
+        {
+          return id
+        }
+      }
+      return nil
+    }
+
+    private func rawPointerCoversNode(_ id: NativeNodeID) -> Bool {
+      guard let pt = lastRawPointerRootPoint else { return false }
+      let bounds = rootCGRect(for: id)
+      return pt.x >= Double(bounds.minX) && pt.x < Double(bounds.maxX)
+        && pt.y >= Double(bounds.minY) && pt.y < Double(bounds.maxY)
+    }
+
+    private func isNativeInteractiveControl(kind: NativeNodeKind, props: NativeNodeProps) -> Bool {
+      switch kind {
+      case .button: return !props.isStyledButton
+      case .textField, .toggle, .checkbox, .slider, .picker: return true
+      default: return false
+      }
+    }
+
+    private func dispatchInteractionFocus(_ id: NativeNodeID, focused: Bool) {
+      #if os(Linux)
+        enqueueLinuxFocus(id, focused: focused)
+      #else
+        onFocusChanged?(id, focused)
+      #endif
+    }
+
+    private func handleNativeControlEvent(
+      id: NativeNodeID,
+      kind: NativeNodeKind,
+      event: NativeAPI.ViewEvent
+    ) {
+      guard views[id] != nil else { return }
+      switch event {
+      case .interactionStateChanged(_, let nativeState):
+        let props = propsCache[id]
+        let isNativeCtrl = props.map { isNativeInteractiveControl(kind: kind, props: $0) } ?? false
+        let transition = interactionTracker.applyNativeInteractionState(
+          id: id,
+          nativeState: nativeState,
+          props: props,
+          isNativeControl: isNativeCtrl,
+          rawPointerCoversNode: rawPointerCoversNode(id)
+        )
+        if let hovered = transition.hoverChanged {
+          onHover?(id, hovered)
+        }
+        if let focused = transition.focusChanged {
+          dispatchInteractionFocus(id, focused: focused)
+        }
+      case .focused:
+        if let focused = interactionTracker.applyFocusEvent(
+          id: id, focused: true, props: propsCache[id])
+        {
+          dispatchInteractionFocus(id, focused: focused)
+        }
+      case .blurred:
+        if let focused = interactionTracker.applyFocusEvent(
+          id: id, focused: false, props: propsCache[id])
+        {
+          dispatchInteractionFocus(id, focused: focused)
+        }
+      case .buttonClicked where kind == .button:
+        if interactionTracker.acceptNativeButtonClick(
+          id: id,
+          props: propsCache[id],
+          timestamp: Date.timeIntervalSinceReferenceDate
+        ) {
+          onTap?(id)
+        }
+      case .textFieldChanged(_, let text) where kind == .textField:
+        onTextChanged?(id, text ?? "")
+      case .textFieldSubmitted where kind == .textField:
+        onSubmit?(id)
+      default:
+        break
+      }
+    }
+
+    private func installNativeControlListener(
+      id: NativeNodeID,
+      view: NativeAPI.View,
+      kind: NativeNodeKind
+    ) {
+      viewListeners[id] = view.addListener { [weak self] event in
+        MainActor.assumeIsolated {
+          self?.handleNativeControlEvent(id: id, kind: kind, event: event)
+        }
+      }
+    }
+
+    private func resolveVisualCapabilities(
+      id: NativeNodeID,
+      view: NativeAPI.View,
+      isCanvas: Bool
+    ) -> DesktopVisualCapabilities {
+      if let cached = nodeCapabilitiesCache[id] {
+        return cached
+      }
+      #if os(Windows)
+        let isWindows = true
+        let isLinux = false
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        let isWindows = false
+        let isLinux = true
+      #else
+        let isWindows = false
+        let isLinux = false
+      #endif
+      let capabilities = DesktopVisualCapabilityResolver.resolveCapabilities(
+        backend: view.backend,
+        roundedCornerClipping: view.getFeatureSupport(.roundedCornerClipping),
+        antialiasing: isCanvas ? view.getFeatureSupport(.antialiasing) : hostAntialiasingSupport,
+        isCanvas: isCanvas,
+        isWindows: isWindows,
+        isLinux: isLinux,
+        hostRoundedCornerClipping: hostRoundedCornerClippingSupport
+      )
+      nodeCapabilitiesCache[id] = capabilities
+      return capabilities
     }
 
     private func handleHostViewEvent(_ event: NativeAPI.ViewEvent) {
@@ -1813,6 +2189,14 @@
           )
         }
       case .pointer(_, let kind, let rootX, let rootY, let modifiers, clickCount: _):
+        if kind == .leave {
+          lastRawPointerRootPoint = nil
+          for clearedID in interactionTracker.handleRawPointerHoverLeave() {
+            onHover?(clearedID, false)
+          }
+        } else {
+          lastRawPointerRootPoint = CrossSwiftUIRuntime.Point(x: rootX, y: rootY)
+        }
         if !inWindowPopupOrder.isEmpty {
           var hasInteractivePopup = false
           for popupID in inWindowPopupOrder.reversed() {
@@ -1864,6 +2248,16 @@
           }
         }
         syncUnmonitoredScrollOffsetsIfNeeded()
+        if kind == .down || kind == .up || kind == .cancel || kind == .leave {
+          let hitButtonID = (kind == .down || kind == .up)
+            ? hitNativeOSButton(at: CrossSwiftUIRuntime.Point(x: rootX, y: rootY))
+            : nil
+          if interactionTracker.shouldSuppressRawPointerForNativeButton(
+            kind: kind, hitNativeButtonID: hitButtonID)
+          {
+            return
+          }
+        }
         if kind == .move, let perf = DesktopPerfLogger.shared {
           let t0 = perf.nowNs()
           dispatchRawPointer(kind: kind, rootX: rootX, rootY: rootY, modifiers: modifiers)
@@ -1982,6 +2376,15 @@
       #endif
       propsCache[id] = props
       childOrder[id] = []
+      let initialNativeState = isNativeInteractiveControl(kind: kind, props: props)
+        ? view.interactionState : nil
+      interactionTracker.registerNode(
+        id: id,
+        kind: kind,
+        props: props,
+        windowActive: baseHostingEnvironment.desktopWindowActive,
+        nativeState: initialNativeState
+      )
       applyProps(id: id, view: view, kind: kind, changed: .all, props: props, isInitial: true)
     }
 
@@ -2017,7 +2420,8 @@
       wasOverlay: Bool,
       wasVirtualSlotRoot: Bool,
       hadTruncatedDisplayText: Bool = false,
-      hadTruncationAccessibility: Bool = false
+      hadTruncationAccessibility: Bool = false,
+      hadNonTopVerticalAlignment: Bool = false
     ) -> Bool {
       #if os(Linux)
         if hadTruncationAccessibility {
@@ -2063,6 +2467,8 @@
         if prevProps == nil || (prevProps?.cornerRadius ?? 0) > 0 {
           view.setCornerRadius(0)
         }
+      } else if prevProps == nil || (prevProps?.clipped == true && (prevProps?.cornerRadius ?? 0) > 0) {
+        view.setCornerRadius(0)
       }
       if prevProps == nil || prevProps?.clipped == true {
         view.setClipToBounds(false)
@@ -2126,6 +2532,9 @@
           }
           if prevProps == nil || prevProps?.textAlignment != .leading {
             label.setTextAlignment(.start)
+          }
+          if hadNonTopVerticalAlignment {
+            label.setTextVerticalAlignment(.top)
           }
           if prevProps == nil || (prevProps?.lineLimit ?? 0) > 0 {
             label.setLineLimit(0)
@@ -2226,45 +2635,17 @@
           return v
         }
         guard let btn = NativeAPI.Button.create(props.text) else { return nil }
-        viewListeners[id] = btn.addListener { [weak self] event in
-          MainActor.assumeIsolated {
-            if case .buttonClicked = event {
-              self?.onTap?(id)
-            }
-          }
-        }
+        installNativeControlListener(id: id, view: btn, kind: .button)
         return btn
 
       case .textField:
         guard let tf = makeTextField(props) else { return nil }
-        viewListeners[id] = tf.addListener { [weak self] event in
-          MainActor.assumeIsolated {
-            switch event {
-            case .textFieldChanged(_, let text):
-              self?.onTextChanged?(id, text ?? "")
-            case .textFieldSubmitted:
-              self?.onSubmit?(id)
-            case .focused:
-              #if os(Linux)
-                self?.enqueueLinuxFocus(id, focused: true)
-              #else
-                self?.onFocusChanged?(id, true)
-              #endif
-            case .blurred:
-              #if os(Linux)
-                self?.enqueueLinuxFocus(id, focused: false)
-              #else
-                self?.onFocusChanged?(id, false)
-              #endif
-            default:
-              break
-            }
-          }
-        }
+        installNativeControlListener(id: id, view: tf, kind: .textField)
         return tf
 
       case .toggle:
         guard let toggle = NativeAPI.Toggle.create(props.boolValue) else { return nil }
+        installNativeControlListener(id: id, view: toggle, kind: .toggle)
         toggle.setChangedHandler { [weak self] isOn in
           MainActor.assumeIsolated {
             self?.onBoolChanged?(id, isOn)
@@ -2274,6 +2655,7 @@
 
       case .checkbox:
         guard let cb = NativeAPI.Checkbox.create(props.text, isChecked: props.boolValue) else { return nil }
+        installNativeControlListener(id: id, view: cb, kind: .checkbox)
         cb.setChangedHandler { [weak self] isChecked in
           MainActor.assumeIsolated {
             self?.onBoolChanged?(id, isChecked)
@@ -2284,6 +2666,7 @@
       case .slider:
         guard let slider = NativeAPI.Slider.create(props.minValue, maxValue: props.maxValue, value: props.doubleValue)
         else { return nil }
+        installNativeControlListener(id: id, view: slider, kind: .slider)
         slider.setValueChangedHandler { [weak self] newValue in
           MainActor.assumeIsolated {
             self?.onDoubleChanged?(id, newValue)
@@ -2293,6 +2676,7 @@
 
       case .picker:
         guard let picker = NativeAPI.Picker.create() else { return nil }
+        installNativeControlListener(id: id, view: picker, kind: .picker)
         picker.setSelectionChangedHandler { [weak self] newIndex in
           MainActor.assumeIsolated {
             self?.onIntChanged?(id, Int(newIndex))
@@ -2477,6 +2861,7 @@
       lastSyncedScrollOffsets.removeValue(forKey: id)
       appliedLabelTracking.removeValue(forKey: id)
       let hadTruncatedDisplayText = appliedLabelDisplayText.removeValue(forKey: id) != nil
+      let hadNonTopVerticalAlignment = appliedLabelVerticalAlignment.removeValue(forKey: id) != nil
       let hadTruncationAccessibility = truncationAccessibleText.removeValue(forKey: id) != nil
       pendingTruncationRefresh.remove(id)
       deferredLabelTextWrite.remove(id)
@@ -2486,6 +2871,11 @@
       hostedMounts.removeValue(forKey: id)?.dismantle()
       imageNaturalSizes.removeValue(forKey: id)
       scrollContentSizes.removeValue(forKey: id)
+      interactionTracker.removeNode(id: id)
+      nodeCapabilitiesCache.removeValue(forKey: id)
+      #if os(Linux)
+        pendingFocusEvents.removeAll { $0.0 == id }
+      #endif
       #if os(Windows)
         titleSnaps.removeValue(forKey: id)
         scrollResiduals.removeValue(forKey: id)
@@ -2528,7 +2918,8 @@
           wasOverlay: wasOverlay,
           wasVirtualSlotRoot: wasVirtualSlotRoot,
           hadTruncatedDisplayText: hadTruncatedDisplayText,
-          hadTruncationAccessibility: hadTruncationAccessibility
+          hadTruncationAccessibility: hadTruncationAccessibility,
+          hadNonTopVerticalAlignment: hadNonTopVerticalAlignment
         ) {
           view.dispose()
         }
@@ -2634,9 +3025,21 @@
           }
         #endif
         label.setText(props.text)
+        if appliedLabelVerticalAlignment[id] != nil, let rect = nodeFrames[id] {
+          scheduleDeferredFrameUpdate(id: id, rect: rect)
+        }
         return
       }
       applyProps(id: id, view: view, kind: kind, changed: changed, props: props, previous: previous)
+      if !changed.isDisjoint(with: [.visibility, .enabled, .controlValue, .pickerItems]) {
+        let transition = interactionTracker.syncProps(id: id, kind: kind, props: props)
+        if let hovered = transition.hoverChanged {
+          onHover?(id, hovered)
+        }
+        if let focused = transition.focusChanged {
+          dispatchInteractionFocus(id, focused: focused)
+        }
+      }
       if kind == .shape, let previous, let frame = nodeFrames[id],
         canvasOutset(previous) != canvasOutset(props) {
         scheduleDeferredFrameUpdate(id: id, rect: frame)
@@ -2689,6 +3092,12 @@
           scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
       #endif
+      if kind == .text, appliedLabelVerticalAlignment[id] != nil,
+        !changed.isDisjoint(with: [.text, .font, .clip]),
+        let rect = nodeFrames[id]
+      {
+        scheduleDeferredFrameUpdate(id: id, rect: rect)
+      }
       if changed.contains(.popup), overlayRootIDs.contains(id) {
         if props.popupStyle > 0 {
           unmountModalOverlay(id: id, view: view)
@@ -2730,8 +3139,17 @@
           view.setHitTestVisible(hitVisible)
         }
       }
-      if changed.contains(.opacity), (!isInitial || props.opacity != 1.0) {
-        view.setOpacity(props.opacity)
+      let capabilities = resolveVisualCapabilities(id: id, view: view, isCanvas: isCanvas)
+      let visualPlan = DesktopVisualCapabilityResolver.plan(
+        props: props,
+        isCanvas: isCanvas,
+        capabilities: capabilities
+      )
+      // Drop the old rectangular clip before restoring a nonzero radius.
+      let removeClip = changed.contains(.clip) && !isInitial && !visualPlan.clipToBounds
+      if removeClip { view.setClipToBounds(false) }
+      if changed.contains(.opacity), (!isInitial || visualPlan.opacity != 1.0) {
+        view.setOpacity(visualPlan.opacity)
       }
       if !isCanvas {
         if changed.contains(.background) {
@@ -2748,12 +3166,21 @@
             view.setBorder(.transparent, width: 0)
           }
         }
-        if changed.contains(.cornerRadius), (!isInitial || props.cornerRadius > 0) {
-          view.setCornerRadius(props.cornerRadius)
+        let cornerRadiusNeedsSync =
+          changed.contains(.cornerRadius)
+          || (capabilities.backend == .winUi3 && changed.contains(.clip))
+          || (capabilities.cornerRadiusImplicitlyClipsChildren
+            && !changed.isDisjoint(with: [.clip, .background, .border]))
+        if cornerRadiusNeedsSync, (!isInitial || visualPlan.cornerRadius > 0) {
+          view.setCornerRadius(visualPlan.cornerRadius)
+        }
+      } else if changed.contains(.cornerRadius) || changed.contains(.clip) {
+        if !isInitial || visualPlan.cornerRadius > 0 {
+          view.setCornerRadius(visualPlan.cornerRadius)
         }
       }
-      if changed.contains(.clip), (!isInitial || props.clipped) {
-        view.setClipToBounds(props.clipped)
+      if changed.contains(.clip), visualPlan.clipToBounds {
+        view.setClipToBounds(true)
       }
       if changed.contains(.shadow) {
         if let sc = props.shadowColor, props.shadowRadius > 0 {
@@ -2768,9 +3195,13 @@
         }
       }
       if changed.contains(.layout) {
-        if props.scaleX != 1 || props.scaleY != 1 || props.rotationDegrees != 0 {
-          view.setTransform(props.scaleX, scaleY: props.scaleY, rotationDegrees: props.rotationDegrees)
-        } else if !isInitial {
+        if visualPlan.applyTransformNatively {
+          view.setTransform(
+            visualPlan.scaleX,
+            scaleY: visualPlan.scaleY,
+            rotationDegrees: visualPlan.rotationDegrees
+          )
+        } else if !isInitial, capabilities.supportsNativeTransform {
           view.resetTransform()
         }
       }
@@ -2967,6 +3398,7 @@
           changed.contains(.path) || changed.contains(.gradient) || changed.contains(.background)
             || changed.contains(.foreground) || changed.contains(.border)
             || changed.contains(.cornerRadius) || changed.contains(.clip)
+            || (!capabilities.supportsNativeTransform && changed.contains(.layout))
         {
           if nodeFrames[id] == nil && (isInitial || commitDepth > 0) {
             pendingInitialCanvasDraws.insert(id)
@@ -3599,6 +4031,18 @@
         wasRecycled: wasRecycled,
         rasterScale: rasterScale
       )
+      let capabilities = resolveVisualCapabilities(id: id, view: canvas, isCanvas: true)
+      let visualPlan = DesktopVisualCapabilityResolver.plan(
+        props: props,
+        isCanvas: true,
+        capabilities: capabilities
+      )
+      let fallbackScaleX = visualPlan.applyCanvasPathTransformFallback ? visualPlan.scaleX : 1.0
+      let fallbackScaleY = visualPlan.applyCanvasPathTransformFallback ? visualPlan.scaleY : 1.0
+      let fallbackRotation = visualPlan.applyCanvasPathTransformFallback ? visualPlan.rotationDegrees : 0.0
+      let canvasWidth = w + 2 * outset
+      let canvasHeight = h + 2 * outset
+
       let commands = NativeAPICanvasAntialiasing.preparePathCommands(
         props.pathCommands,
         drawing: drawing,
@@ -3617,7 +4061,10 @@
         gradient: emptyPath ? nil : props.gradient,
         fillColor: fill,
         strokeColor: strokeColor,
-        strokeWidth: strokeWidth
+        strokeWidth: strokeWidth,
+        fallbackScaleX: fallbackScaleX,
+        fallbackScaleY: fallbackScaleY,
+        fallbackRotationDegrees: fallbackRotation
       )
       if !wasRecycled && prev == next {
         return
@@ -3626,11 +4073,16 @@
       let hadPriorDrawing = prev != nil || wasRecycled
 
       let sizeChanged = prev == nil || prev?.width != w || prev?.height != h
+      let fallbackTransformChanged = prev == nil
+        || prev?.fallbackScaleX != fallbackScaleX
+        || prev?.fallbackScaleY != fallbackScaleY
+        || prev?.fallbackRotationDegrees != fallbackRotation
       let pathChanged: Bool = {
         guard let prev else { return true }
         if prev.pathCommands != next.pathCommands || prev.pathFillRule != next.pathFillRule
           || prev.drawing != next.drawing || prev.antialiasing != next.antialiasing
-          || prev.outset != outset || prev.outlineWidth != outlineWidth {
+          || prev.outset != outset || prev.outlineWidth != outlineWidth
+          || fallbackTransformChanged {
           return true
         }
         if next.pathCommands.isEmpty {
@@ -3655,10 +4107,23 @@
           || prev.drawing.strokeStyle != next.drawing.strokeStyle
       }()
 
+      func finalizePathCommands(_ raw: [Double]) -> [NativeAPI.PathCommand] {
+        let transformed = visualPlan.applyCanvasPathTransformFallback
+          ? DesktopVisualCapabilityResolver.transformPathCommands(
+            raw,
+            width: canvasWidth,
+            height: canvasHeight,
+            scaleX: fallbackScaleX,
+            scaleY: fallbackScaleY,
+            rotationDegrees: fallbackRotation
+          )
+          : raw
+        return Self.decodePathCommands(transformed)
+      }
+
       if pathChanged {
         if !commands.isEmpty {
-          let cmds = Self.decodePathCommands(commands)
-          canvas.setPath(cmds, evenOdd: props.pathFillRule == 0)
+          canvas.setPath(finalizePathCommands(commands), evenOdd: props.pathFillRule == 0)
         } else if box && w > 0 && h > 0 {
           let inset = pen != nil && drawing.stroke == .inside ? strokeWidth / 2 : 0
           let frame = CGRect(x: outset, y: outset, width: w, height: h).insetBy(dx: inset, dy: inset)
@@ -3669,7 +4134,7 @@
             drawing: drawing,
             antialiasing: antialiasing
           )
-          canvas.setPath(Self.decodePathCommands(raw), evenOdd: ring)
+          canvas.setPath(finalizePathCommands(raw), evenOdd: ring)
         } else if !emptyPath && w > 0 && h > 0 {
           // Inset stroked box shapes by half the stroke width so strokes drawn
           // centered on the path lie completely within the canvas bounds instead
@@ -3688,7 +4153,7 @@
             drawing: drawing,
             antialiasing: antialiasing
           )
-          canvas.setPath(Self.decodePathCommands(raw), evenOdd: false)
+          canvas.setPath(finalizePathCommands(raw), evenOdd: false)
         } else if hadPriorDrawing {
           canvas.setPath([], evenOdd: false)
         }

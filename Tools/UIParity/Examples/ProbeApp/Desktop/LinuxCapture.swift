@@ -24,6 +24,26 @@ extension DesktopShapeProbe {
     return (canvas, content)
   }
 
+  // GSK's Cairo renderer may paint an unsupported transform as a solid pink
+  // texture even when the native request succeeded. A chart always has ink.
+  static func acceptsDirectSnapshot(at path: String) throws -> Bool {
+    guard let file = g_file_new_for_path(path) else { throw CaptureError.encodingFailed }
+    defer { g_object_unref(UnsafeMutableRawPointer(file)) }
+    guard let texture = gdk_texture_new_from_file(file, nil) else {
+      throw CaptureError.encodingFailed
+    }
+    defer { g_object_unref(UnsafeMutableRawPointer(texture)) }
+    let width = Int(gdk_texture_get_width(texture))
+    let height = Int(gdk_texture_get_height(texture))
+    guard width > 0, height > 0 else { throw CaptureError.wrongSize }
+    var pixels = [UInt32](repeating: 0, count: width * height)
+    return pixels.withUnsafeMutableBytes { bytes in
+      gdk_texture_download(texture, bytes.baseAddress!.assumingMemoryBound(to: UInt8.self), UInt(width * 4))
+      let words = bytes.bindMemory(to: UInt32.self)
+      return words.contains { $0 != words[0] }
+    }
+  }
+
   static let padding = 0.0
 
   static func pump(milliseconds: Int) {

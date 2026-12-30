@@ -4,6 +4,15 @@ import NativeAPI
 import WinSDK
 
 extension DesktopShapeProbe {
+  static func acceptsDirectSnapshot(at path: String) throws -> Bool {
+    let data = try Data(contentsOf: URL(fileURLWithPath: path))
+    guard let frame = CrossImageCodec.decodePNG(data) else { throw CaptureError.encodingFailed }
+    return frame.rgba.withUnsafeBytes { bytes in
+      let words = bytes.bindMemory(to: UInt32.self)
+      return words.contains { $0 != words[0] }
+    }
+  }
+
   static let padding: CGFloat = 12
   @MainActor
   static func configure(_ window: NativeAPI.Window, canvas: CGSize, content: AnyView) -> (CGSize, AnyView) {
@@ -29,7 +38,7 @@ extension DesktopShapeProbe {
     }
   }
 
-  // Capture our own client surface, without reading any pixels from the desktop.
+  // Read only the verified, visible client rectangle from the composited desktop.
   static func platformSnapshot(_ window: NativeAPI.Window, canvas: CGSize, name: String) throws {
     guard let raw = window.nativeObject else { throw CaptureError.noWindow }
     let hwnd = raw.assumingMemoryBound(to: HWND__.self)
@@ -59,7 +68,7 @@ extension DesktopShapeProbe {
     defer { _ = DeleteObject(bitmap) }
     let previous = SelectObject(dc, bitmap)
     defer { _ = SelectObject(dc, previous) }
-    // PrintWindow can omit WS_EX_LAYERED child canvases. Reject obscured or
+    // A WinUI island can be black in GetDC(hwnd). Reject obscured or
     // partly off-screen clients and include the composited child windows.
     func verifyClient() throws {
       var outside: [String] = []
@@ -77,9 +86,11 @@ extension DesktopShapeProbe {
       }
     }
     try verifyClient()
-    guard let client = GetDC(hwnd) else { throw CaptureError.captureFailed }
-    defer { _ = ReleaseDC(hwnd, client) }
-    guard BitBlt(dc, 0, 0, width, height, client, inset, inset, DWORD(SRCCOPY | CAPTUREBLT)) else {
+    var origin = POINT(x: inset, y: inset)
+    guard ClientToScreen(hwnd, &origin) else { throw CaptureError.noContent }
+    guard let client = GetDC(nil) else { throw CaptureError.captureFailed }
+    defer { _ = ReleaseDC(nil, client) }
+    guard BitBlt(dc, 0, 0, width, height, client, origin.x, origin.y, DWORD(SRCCOPY | CAPTUREBLT)) else {
       throw CaptureError.captureFailed
     }
     _ = GdiFlush()
@@ -87,7 +98,13 @@ extension DesktopShapeProbe {
     // A top-down BI_RGB bitmap stores opaque BGRX. Do not interpret the X byte as alpha.
     let length = Int(width) * Int(height) * 4
     var bgra = Array(UnsafeRawBufferPointer(start: pixels, count: length))
-    for i in stride(from: 3, to: length, by: 4) { bgra[i] = 255 }
+    // Reject black frames even when their three hashes match.
+    var hasColor = false
+    for i in stride(from: 0, to: length, by: 4) {
+      hasColor = hasColor || bgra[i] != 0 || bgra[i + 1] != 0 || bgra[i + 2] != 0
+      bgra[i + 3] = 255
+    }
+    guard hasColor else { throw CaptureError.captureFailed }
     let data = CrossImageCodec.encodePNG(bgra: bgra, width: Int(width), height: Int(height))
     guard !data.isEmpty else { throw CaptureError.encodingFailed }
     try data.write(to: URL(fileURLWithPath: name + ".png"), options: .atomic)

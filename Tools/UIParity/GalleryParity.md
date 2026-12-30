@@ -13,7 +13,21 @@
 
 ProbeApp 在开窗前请求指定后端，并在采集时核对挂载结果。后端不符时停止本次采集。每个 PNG 旁的 `*-host.json` 记录请求后端、实际后端、焦点、缩放和截图来源。系统颜色快照可用时还会记录窗口激活状态、高对比度和实际明暗模式。与 Gallery 清单中的模拟激活状态分开核对。
 
-优先使用 NativeAPI 直接截图并检查像素尺寸。后端不支持或无调度器时使用原有平台采集方法，来源记为 `platform`。对照时应单独标明不同来源的结果。
+优先使用 NativeAPI 直接截图，校验后端、倍率、尺寸与画面内容。后端不支持、调度器不可用、快照失败、超时或返回纯色时，探针可以改用平台采集，`capture` 记为 `platform`，并在有具体原因时写入 `captureFallbackReason`。权限拒绝、尺寸或后端不匹配会中止采集。Windows 只读经过遮挡检查的可见客户区，GTK 复用挂载窗口的 GSK 渲染器。截图路径回退与渲染后端回退是两个独立指标。
+
+### 逐控件诊断
+
+每张图表在第一帧前导出一份 `<page>-diagnostics.json`。交互小样分别输出 `*-before-diagnostics.json` 和 `*-after-diagnostics.json`。从对应 `*-host.json` 的 `controlDiagnosticsFile` 找到报告，用 `pid` 核对测试进程。诊断只描述采样时刻，三帧稳定性仍需用原始 PNG 验证。
+
+```swift
+let report = try ControlDiagnosticsReport.decode(from: Data(contentsOf: url))
+try report.validate()
+print(report.summary)
+```
+
+- 先检查后端回退和诊断有效性，再按 `nodeID` 查看请求与实际位置、可见区域、裁切和字体匹配。节点 ID 用于同次挂载，跨平台配对仍使用 Gallery 的样本 ID。
+- 安全输入框省略敏感文字几何。系统报告的字重可能被合并到可用字体，需配合相同字号的实际像素核对。文字截断标记是排查线索，需回看图像。
+- 在 Windows App SDK 1.6 上，WinUI 3 报告圆角裁切为 `approximate` 时，叠加 XAML 矩形裁切与合成层圆角裁切可能导致进程退出。CrossSwift 对该组合保留矩形边界裁切。Canvas 绘制自身的圆角路径，子内容边缘仍可能呈直角。复测应包含 `desktop-text-inputs-light`、`desktop-layout-interactive-light` 和 `desktop-composition-light`。
 
 ## 先选状态，再选主机
 

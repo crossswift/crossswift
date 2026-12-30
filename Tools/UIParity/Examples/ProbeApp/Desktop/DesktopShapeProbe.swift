@@ -57,14 +57,17 @@ struct DesktopShapeProbe {
         guard let page = ShapePage(rawValue: name) else {
           throw CaptureError.expectedPaintOrCorners
         }
+        try configureCaptureBackend()
         NativeAPIViewBackend.prepareApplication()
         try capture(page)
       case .gallery(let page, let windowActivity):
         try GalleryCatalog.validate()
+        try configureCaptureBackend()
         NativeAPIViewBackend.prepareApplication()
         try captureGallery(page, requestedActivity: windowActivity)
       case .specimen(let specimen, let appearance, let windowActivity):
         try GalleryCatalog.validate()
+        try configureCaptureBackend()
         NativeAPIViewBackend.prepareApplication()
         try captureSpecimen(specimen, appearance: appearance, requestedActivity: windowActivity)
       case .galleryList:
@@ -257,7 +260,6 @@ struct DesktopShapeProbe {
     let windowTitle =
       "UI Parity Interactive · \(specimen.id) · \(appearance.rawValue) · pid=\(pid)"
 
-    try configureCaptureBackend()
     guard let window = NativeAPI.Window.create() else { throw CaptureError.noWindow }
     let state = InteractiveSessionState()
     let windowListener = window.addListener { event in
@@ -397,13 +399,23 @@ struct DesktopShapeProbe {
       options: .atomic
     )
 
+    let beforeDiagnostics = backend.captureControlDiagnostics(orderedNodeIDs: nodes.map(\.id))
+    let beforeDiagnosticsFile = "\(stem)-before-diagnostics.json"
+    try writeControlDiagnostics(beforeDiagnostics, to: beforeDiagnosticsFile)
+
     let settledScale = (try? hostScale(window)) ?? initialScale
     let metadata = ["displayScale": settledScale, "geometryScale": 1.0]
     try JSONEncoder().encode(metadata).write(
       to: URL(fileURLWithPath: "\(stem)-scale.json"),
       options: .atomic
     )
-    try snapshot(window, canvas: currentSnapshotCanvas(), name: "\(stem)-before")
+    try snapshot(
+      window,
+      canvas: currentSnapshotCanvas(),
+      name: "\(stem)-before",
+      controlDiagnostics: beforeDiagnostics,
+      controlDiagnosticsFile: beforeDiagnosticsFile
+    )
 
     state.readyToEmit = true
     if !state.didEmitInitial {
@@ -451,7 +463,17 @@ struct DesktopShapeProbe {
         guard !state.isWindowClosed else { break }
         let targetVersion = state.lastEventVersion
         do {
-          try snapshot(window, canvas: currentSnapshotCanvas(), name: "\(stem)-after")
+          let afterNodes = renderer.encodeTreeDelta(forceFull: true).upserts
+          let afterDiagnostics = backend.captureControlDiagnostics(orderedNodeIDs: afterNodes.map(\.id))
+          let afterDiagnosticsFile = "\(stem)-after-diagnostics.json"
+          try snapshot(
+            window,
+            canvas: currentSnapshotCanvas(),
+            name: "\(stem)-after",
+            controlDiagnostics: afterDiagnostics,
+            controlDiagnosticsFile: afterDiagnosticsFile
+          )
+          try writeControlDiagnostics(afterDiagnostics, to: afterDiagnosticsFile)
           state.lastSnapshotVersion = targetVersion
           state.hasCapturedAfterSnapshot = true
         } catch {
@@ -467,10 +489,27 @@ struct DesktopShapeProbe {
       renderer.renderIfNeeded()
       settleAnimations(maxMilliseconds: 300)
       if !state.isWindowClosed {
+        let afterNodes = renderer.encodeTreeDelta(forceFull: true).upserts
+        let afterDiagnostics = backend.captureControlDiagnostics(orderedNodeIDs: afterNodes.map(\.id))
+        let afterDiagnosticsFile = "\(stem)-after-diagnostics.json"
         if state.hasCapturedAfterSnapshot && state.lastEventVersion == state.lastSnapshotVersion {
-          try? snapshot(window, canvas: currentSnapshotCanvas(), name: "\(stem)-after")
+          try? snapshot(
+            window,
+            canvas: currentSnapshotCanvas(),
+            name: "\(stem)-after",
+            controlDiagnostics: afterDiagnostics,
+            controlDiagnosticsFile: afterDiagnosticsFile
+          )
+          try? writeControlDiagnostics(afterDiagnostics, to: afterDiagnosticsFile)
         } else {
-          try snapshot(window, canvas: currentSnapshotCanvas(), name: "\(stem)-after")
+          try snapshot(
+            window,
+            canvas: currentSnapshotCanvas(),
+            name: "\(stem)-after",
+            controlDiagnostics: afterDiagnostics,
+            controlDiagnosticsFile: afterDiagnosticsFile
+          )
+          try writeControlDiagnostics(afterDiagnostics, to: afterDiagnosticsFile)
           state.hasCapturedAfterSnapshot = true
         }
       }
@@ -485,7 +524,6 @@ struct DesktopShapeProbe {
     geometryScale factor: Double,
     makeContent: (Double) -> AnyView
   ) throws -> CanvasCaptureResult {
-    try configureCaptureBackend()
     guard let window = NativeAPI.Window.create() else { throw CaptureError.noWindow }
     defer { _ = window.close() }
     _ = window.setFrameless(true)
@@ -503,6 +541,8 @@ struct DesktopShapeProbe {
     window.showInactive()
     backend.syncSize()
     var hostWindowFocused = window.isFocused
+    var controlDiagnostics: NativeAPIControlDiagnosticsReport?
+    var controlDiagnosticsFile: String?
     for index in 0..<3 {
       pump(milliseconds: index == 0 ? 800 : 140)
       renderer.renderIfNeeded()
@@ -513,9 +553,20 @@ struct DesktopShapeProbe {
           "\(node.kind) \(node.frame) r=\(node.props.cornerRadius) w=\(node.props.borderWidth)"
         }.joined(separator: "\n")
         try Data(data.utf8).write(to: URL(fileURLWithPath: "\(name)-nodes.txt"))
+        let report = backend.captureControlDiagnostics(orderedNodeIDs: nodes.map(\.id))
+        let reportFile = "\(name)-diagnostics.json"
+        try writeControlDiagnostics(report, to: reportFile)
+        controlDiagnostics = report
+        controlDiagnosticsFile = reportFile
       }
       guard try hostScale(window) == scale else { throw CaptureError.wrongSize }
-      try snapshot(window, canvas: canvas, name: "\(name)-screen-\(index)")
+      try snapshot(
+        window,
+        canvas: canvas,
+        name: "\(name)-screen-\(index)",
+        controlDiagnostics: index == 0 ? controlDiagnostics : nil,
+        controlDiagnosticsFile: index == 0 ? controlDiagnosticsFile : nil
+      )
     }
     let metadata = ["displayScale": scale, "geometryScale": factor]
     try JSONEncoder().encode(metadata).write(to: URL(fileURLWithPath: "\(name)-scale.json"))

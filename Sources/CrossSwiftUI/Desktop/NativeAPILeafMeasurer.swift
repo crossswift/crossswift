@@ -17,6 +17,24 @@
     private let fallbackLines = TwoGenerationCache<TextMeasureRequest, CrossSwiftUIRuntime.Size>(
       generationLimit: 128
     )
+    private let runsLayoutCache = TwoGenerationCache<TextMeasureRequest, NativeAPI.TextLayoutMetrics>(
+      generationLimit: 512
+    )
+    private struct FontMatchCacheKey: Hashable {
+      let font: Font
+      let sampleText: String?
+    }
+    private let fontMatchCache = TwoGenerationCache<FontMatchCacheKey, NativeAPI.FontMatchResult>(
+      generationLimit: 256
+    )
+    private struct FeatureSupportCacheKey: Hashable {
+      let backendRaw: CInt
+      let featureRaw: CInt
+    }
+    private var featureSupportCache: [FeatureSupportCacheKey: NativeAPI.ViewFeatureSupport] = [:]
+    #if os(Windows)
+      private var opticalFamilyAvailability: [String: Bool] = [:]
+    #endif
     #if os(Windows)
       var usesWinUILabels = false {
         didSet {
@@ -69,6 +87,16 @@
     private let fallbackMeasurer: DeterministicLeafMeasurer
     private let controlMeasurer: ((ControlMeasureRequest) -> CrossSwiftUIRuntime.Size?)?
     private let nativeTextMeasurer: (String, NativeAPI.TextMeasureOptions) -> NativeAPI.Size
+    private let nativeTextRunsLayoutMeasurer:
+      (([NativeAPI.TextRun], NativeAPI.TextLayoutOptions) -> NativeAPI.TextLayoutMetrics)?
+    private let nativeTextLayoutMeasurer:
+      ((String, NativeAPI.TextLayoutOptions) -> NativeAPI.TextLayoutMetrics)?
+    private let nativeFontMetricsMeasurer:
+      ((NativeAPI.FontMetricsOptions) -> NativeAPI.FontMetrics)?
+    private let nativeFontMatcherSupported: () -> Bool
+    private let nativeFontResolver: (NativeAPI.FontMatchOptions) -> NativeAPI.FontMatchResult
+    private let nativeFeatureSupportQuery:
+      (NativeAPI.ViewBackend, NativeAPI.ViewFeature) -> NativeAPI.ViewFeatureSupport
 
     public convenience init(
       metrics: CrossSwiftUIRuntime.TextMetrics = .default,
@@ -77,17 +105,59 @@
       self.init(
         metrics: metrics,
         controlMeasurer: controlMeasurer,
-        nativeTextMeasurer: { NativeAPI.View.measureText($0, options: $1) }
+        nativeTextMeasurer: { NativeAPI.View.measureText($0, options: $1) },
+        nativeTextRunsLayoutMeasurer: { NativeAPI.View.measureTextRunsLayout($0, options: $1) },
+        nativeTextLayoutMeasurer: { NativeAPI.View.measureTextLayout($0, options: $1) },
+        nativeFontMetricsMeasurer: { NativeAPI.View.measureFontMetrics($0) },
+        nativeFontMatcherSupported: { NativeAPI.FontManager.shared.isFontMatchingSupported() },
+        nativeFontResolver: { NativeAPI.FontManager.shared.resolveFont($0) },
+        nativeFeatureSupportQuery: { NativeAPI.View.getBackendFeatureSupport($0, feature: $1) }
       )
     }
 
     init(
       metrics: CrossSwiftUIRuntime.TextMetrics = .default,
       controlMeasurer: ((ControlMeasureRequest) -> CrossSwiftUIRuntime.Size?)? = nil,
-      nativeTextMeasurer: @escaping (String, NativeAPI.TextMeasureOptions) -> NativeAPI.Size
+      nativeTextMeasurer: @escaping (String, NativeAPI.TextMeasureOptions) -> NativeAPI.Size,
+      nativeTextRunsLayoutMeasurer: (([NativeAPI.TextRun], NativeAPI.TextLayoutOptions) -> NativeAPI.TextLayoutMetrics)? = nil,
+      nativeTextLayoutMeasurer: ((String, NativeAPI.TextLayoutOptions) -> NativeAPI.TextLayoutMetrics)? = nil,
+      nativeFontMetricsMeasurer: ((NativeAPI.FontMetricsOptions) -> NativeAPI.FontMetrics)? = nil,
+      nativeFontMatcherSupported: @escaping () -> Bool = { false },
+      nativeFontResolver: @escaping (NativeAPI.FontMatchOptions) -> NativeAPI.FontMatchResult = {
+        NativeAPI.FontMatchResult(
+          status: .unavailable,
+          isAvailable: false,
+          backend: nil,
+          requestedFamily: $0.fontFamily,
+          resolvedFamily: nil,
+          resolvedFace: nil,
+          postscriptName: nil,
+          fontSize: $0.fontSize,
+          requestedWeight: $0.fontWeight,
+          resolvedWeight: 0,
+          requestedItalic: $0.italic,
+          resolvedItalic: false,
+          isVariableFont: false,
+          isSyntheticBold: false,
+          isSyntheticItalic: false,
+          isFamilyFallback: false,
+          isWeightApproximated: false,
+          isGlyphFallback: false,
+          isFallback: false,
+          fallbackGranularity: .unavailable,
+          glyphFallbackFamilies: []
+        )
+      },
+      nativeFeatureSupportQuery: @escaping (NativeAPI.ViewBackend, NativeAPI.ViewFeature) -> NativeAPI.ViewFeatureSupport = { _, _ in .unknown }
     ) {
       self.controlMeasurer = controlMeasurer
       self.nativeTextMeasurer = nativeTextMeasurer
+      self.nativeTextRunsLayoutMeasurer = nativeTextRunsLayoutMeasurer
+      self.nativeTextLayoutMeasurer = nativeTextLayoutMeasurer
+      self.nativeFontMetricsMeasurer = nativeFontMetricsMeasurer
+      self.nativeFontMatcherSupported = nativeFontMatcherSupported
+      self.nativeFontResolver = nativeFontResolver
+      self.nativeFeatureSupportQuery = nativeFeatureSupportQuery
       self.fallbackMeasurer = DeterministicLeafMeasurer(
         metrics: metrics,
         singleLineTextMeasurer: { text, font in
@@ -103,6 +173,50 @@
             )
         }
       )
+    }
+
+    var expectedTextBackend: NativeAPI.ViewBackend {
+      #if os(Windows)
+        return usesWinUILabels ? .winUi3 : .native
+      #else
+        return .native
+      #endif
+    }
+
+    func backendFeatureSupport(_ feature: NativeAPI.ViewFeature) -> NativeAPI.ViewFeatureSupport {
+      let backend = expectedTextBackend
+      let key = FeatureSupportCacheKey(backendRaw: backend.rawValue, featureRaw: feature.rawValue)
+      if let cached = featureSupportCache[key] {
+        return cached
+      }
+      let support = nativeFeatureSupportQuery(backend, feature)
+      featureSupportCache[key] = support
+      return support
+    }
+
+    /// Queries `NativeAPI.FontManager` for the platform-resolved face, weight,
+    /// variable-axis state, and fallback flags of `font`, returning `nil` when
+    /// native font matching is unsupported or unavailable.
+    func resolveNativeFont(_ font: Font, sampleText: String? = nil) -> NativeAPI.FontMatchResult? {
+      guard nativeFontMatcherSupported() else { return nil }
+      let key = FontMatchCacheKey(font: font, sampleText: sampleText)
+      if let cached = fontMatchCache.value(forKey: key) {
+        return cached
+      }
+      let result = nativeFontResolver(
+        NativeAPI.FontMatchOptions(
+          fontFamily: font.family.isEmpty ? nil : font.family,
+          fontSize: Double(font.size),
+          fontWeight: CInt(font.weight.value.rounded()),
+          italic: font.isItalic,
+          sampleText: sampleText
+        )
+      )
+      guard result.status == .resolved, result.isAvailable else {
+        return nil
+      }
+      fontMatchCache.setValue(result, forKey: key)
+      return result
     }
 
     #if os(Windows)
@@ -160,7 +274,12 @@
           tracking: request.tracking, hasRuns: !request.runs.isEmpty)
         nativeRequest.tracking = calibrated.tracking
         var raw: CrossSwiftUIRuntime.Size
-        if let rawSize = calibrated.rawSize,
+        var runsLineCount: Int? = nil
+        if !request.runs.isEmpty {
+          let result = computeRunsSize(request)
+          raw = result.size
+          runsLineCount = result.lineCount
+        } else if let rawSize = calibrated.rawSize,
           nativeRequest.tracking == 0,
           nativeRequest.runs.isEmpty,
           nativeRequest.maxWidth == nil,
@@ -191,6 +310,12 @@
           let single = fallbackLine(request), let line = request.fallbackLineBox(for: raw, single: single)
         {
           measured = line
+        } else if let line = request.desktopLineHeight,
+          let count = runsLineCount, count >= 1,
+          request.lineSpacing == 0,
+          request.lineLimit.map({ count <= $0 }) ?? true
+        {
+          measured = CrossSwiftUIRuntime.Size(width: raw.width, height: line * Double(count))
         } else {
           measured = request.desktopLineBox(
             for: raw, nativeLineHeight: nativeLineHeight(nativeRequest.font ?? .body))
@@ -231,10 +356,14 @@
 
     public func invalidateCaches() {
       lineHeights.removeAll()
+      runsLayoutCache.removeAll()
+      fontMatchCache.removeAll()
+      featureSupportCache.removeAll()
       #if os(Windows)
         gdiFontMetricsCache.removeAll()
         titleGlyphs.removeAll()
         capitalAscents.removeAll()
+        opticalFamilyAvailability.removeAll()
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         baselineOffsets.removeAll()
       #endif
@@ -277,7 +406,8 @@
 
         private func baselineOffsetFromCenter(_ font: Font) -> Double? {
           if let cached = baselineOffsets.value(forKey: font) { return cached }
-          let metrics = NativeAPI.View.measureFontMetrics(.init(
+          guard let measureFont = nativeFontMetricsMeasurer else { return nil }
+          let metrics = measureFont(.init(
             fontFamily: font.family.isEmpty ? nil : font.family,
             fontSize: Double(font.size), fontWeight: CInt(font.weight.value.rounded()),
             italic: font.isItalic))
@@ -289,9 +419,9 @@
           return offset
         }
 
-        private lazy var supportsFixedHeight =
-          NativeAPI.View.getBackendFeatureSupport(
-            NativeAPI.View.getDefaultBackend(), feature: .fixedLineHeight) == .native
+        private var supportsFixedHeight: Bool {
+          backendFeatureSupport(.fixedLineHeight) == .native
+        }
       #endif
 
       func labelLineHeight(_ props: NativeNodeProps) -> Double {
@@ -381,6 +511,21 @@
         guard height >= line else { return 0 }
         let lines = (height + props.lineSpacing) / (line + props.lineSpacing)
         guard lines.isFinite, lines.rounded() == lines else { return 0 }
+        if !props.textRuns.isEmpty,
+          let runsMetrics = measureTextRunsLayoutMetrics(request),
+          runsMetrics.firstBaseline > 0,
+          let target = TextMeasureRequest.desktopBaseline(font: props.font, height: line, last: false)
+        {
+          #if os(Windows)
+            if usesWinUILabels {
+              return runsMetrics.firstBaseline - target
+            }
+          #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+            // GTK allocates the label in whole logical coordinates. Round once
+            // to the nearest baseline so a fractional ascent is not lost.
+            return max(0, (runsMetrics.firstBaseline - target).rounded())
+          #endif
+        }
         // Explicit line stacking changes the baseline distance, not
         // the first ascent. Center only the natural leading once.
         let face = displayFont(
@@ -718,30 +863,33 @@
           if let cached = gdiFontMetricsCache.value(forKey: key) {
             return cached
           }
-          let measured = Self.measureGDIFontMetrics(font: font, scale: scale)
-            ?? Self.measureFallbackFontMetrics(font: font)
+          let measured = measureGDIFontMetrics(font: font, scale: scale)
+            ?? measureFallbackFontMetrics(font: font)
           guard let measured, measured.isValid else { return nil }
           gdiFontMetricsCache.setValue(measured, forKey: key)
           return measured
         }
 
-        private static func measureGDIFontMetrics(font: Font, scale: Double) -> GDIFontMetrics? {
-          let layout = NativeAPI.View.measureTextLayout(
+        private func measureGDIFontMetrics(font: Font, scale: Double) -> GDIFontMetrics? {
+          guard let measureLayout = nativeTextLayoutMeasurer else { return nil }
+          let layout = measureLayout(
             "Hg",
-            options: .init(
+            .init(
               fontFamily: font.family.isEmpty ? nil : font.family,
               fontSize: Double(font.size), fontWeight: CInt(font.weight.value.rounded()),
               italic: font.isItalic, maxWidth: 0, lineLimit: 1, lineHeight: 0, lineSpacing: 0,
               tracking: 0, scaleFactor: scale, textAlignment: .start))
           guard layout.valid, layout.backend == .native, layout.lineCount == 1,
-            layout.firstBaseline > 0, layout.size.height >= layout.firstBaseline
+            layout.firstBaseline.isFinite, layout.firstBaseline > 0,
+            layout.size.height.isFinite, layout.size.height >= layout.firstBaseline
           else { return nil }
           return GDIFontMetrics(
             ascent: layout.firstBaseline, descent: layout.size.height - layout.firstBaseline)
         }
 
-        private static func measureFallbackFontMetrics(font: Font) -> GDIFontMetrics? {
-          let metrics = NativeAPI.View.measureFontMetrics(.init(
+        private func measureFallbackFontMetrics(font: Font) -> GDIFontMetrics? {
+          guard let measureFont = nativeFontMetricsMeasurer else { return nil }
+          let metrics = measureFont(.init(
             fontFamily: font.family.isEmpty ? nil : font.family,
             fontSize: Double(font.size),
             fontWeight: CInt(font.weight.value.rounded()),
@@ -751,7 +899,9 @@
             metrics.ascent.isFinite, metrics.ascent > 0,
             metrics.descent.isFinite, metrics.descent >= 0
           else { return nil }
-          return GDIFontMetrics(ascent: metrics.ascent, descent: metrics.descent)
+          let leading = (metrics.leading.isFinite && metrics.leading >= 0) ? metrics.leading : 0
+          return GDIFontMetrics(
+            ascent: metrics.ascent, descent: metrics.descent, externalLeading: leading)
         }
       #endif
     #endif
@@ -762,6 +912,9 @@
         guard usesWinUILabels,
           font.family.isEmpty || font.family == Font.body.family || font.family == "system-ui"
         else { return font }
+        if backendFeatureSupport(.fontWeightResolution) == .unavailable {
+          return font
+        }
         // Keep WinUI's composite family for fallback scripts and mixed text.
         if let text, !TextMeasureRequest.usesDesktopMetrics(text) { return font }
 
@@ -783,7 +936,45 @@
         var resolved = font
         resolved.family = target.family
         resolved.weight = target.weight
+        if nativeFontMatcherSupported() {
+          let familyAvailable: Bool
+          if let cached = opticalFamilyAvailability[target.family] {
+            familyAvailable = cached
+          } else if let match = resolveNativeFont(resolved) {
+            let available = !match.isFamilyFallback
+            opticalFamilyAvailability[target.family] = available
+            familyAvailable = available
+          } else {
+            familyAvailable = true
+          }
+          guard familyAvailable else { return font }
+          if let text, !text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
+            let textMatch = resolveNativeFont(resolved, sampleText: text),
+            textMatch.isGlyphFallback
+          {
+            return font
+          }
+        }
         return resolved
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        guard font.family.isEmpty || font.family == Font.body.family || font.family == "system-ui"
+        else { return font }
+        // Promote collapsed discrete `.medium` (500 -> <=400) to `.semibold`
+        // only when native Pango FontManager resolution proves the active
+        // family is non-variable and has a distinct heavier non-synthetic face.
+        guard font.weight == .medium,
+          backendFeatureSupport(.fontWeightResolution) != .unavailable,
+          let match = resolveNativeFont(font),
+          !match.isVariableFont,
+          match.isWeightApproximated,
+          match.resolvedWeight <= 400
+        else { return font }
+        let heavier = font.weight(.semibold)
+        guard let heavierMatch = resolveNativeFont(heavier),
+          !heavierMatch.isSyntheticBold,
+          heavierMatch.resolvedWeight > match.resolvedWeight
+        else { return font }
+        return heavier
       #else
         return font
       #endif
@@ -800,7 +991,7 @@
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         guard !hasRuns, tracking == 0, TextMeasureRequest.usesDesktopMetrics(text),
           !MobileTextAdvances.supports(text, font: face, environment: environment)
-        else { return face }
+        else { return resolvedLabelFont(face, text: text) }
         let prose = TextMeasureRequest.isDesktopParagraph(text, font: face)
         if let cached = prose ? paragraphFonts[face] : fittedFonts[face]?.font { return cached }
         let samples = prose ? TextMeasureRequest.paragraphSamples : TextMeasureRequest.desktopWidthSamples
@@ -1007,7 +1198,7 @@
 
     private func computeTextSize(_ request: TextMeasureRequest) -> CrossSwiftUIRuntime.Size {
       if !request.runs.isEmpty {
-        return computeRunsSize(request)
+        return computeRunsSize(request).size
       }
       if request.text.isEmpty {
         let fallbackHeight = Double((request.font ?? .body).size)
@@ -1019,7 +1210,7 @@
           tracking: request.tracking
         )
         let native = nativeTextMeasurer(" ", options)
-        let height = native.height > 0 ? native.height : fallbackHeight
+        let height = (native.height.isFinite && native.height > 0) ? native.height : fallbackHeight
         return CrossSwiftUIRuntime.Size(width: 0, height: height)
       }
 
@@ -1031,13 +1222,232 @@
         tracking: request.tracking
       )
       let native = nativeTextMeasurer(request.text, options)
-      if native.width > 0 && native.height > 0 {
+      if native.width.isFinite, native.height.isFinite, native.width > 0, native.height > 0 {
         return CrossSwiftUIRuntime.Size(width: native.width, height: native.height)
       }
       return fallbackMeasurer.measureText(request)
     }
 
-    private func computeRunsSize(_ request: TextMeasureRequest) -> CrossSwiftUIRuntime.Size {
+    /// Validates `NativeAPI.TextLayoutMetrics` returned by `measureTextRunsLayout`
+    /// or `measureTextLayout`, rejecting invalid flags, mismatched/unsupported backends,
+    /// non-finite values, negative dimensions, and zero extents or line count on non-empty text.
+    static func isValidTextLayoutMetrics(
+      _ metrics: NativeAPI.TextLayoutMetrics,
+      expectedBackend: NativeAPI.ViewBackend,
+      isEmpty: Bool
+    ) -> Bool {
+      guard metrics.valid else { return false }
+      guard metrics.backend == expectedBackend else { return false }
+      guard metrics.size.width.isFinite, metrics.size.height.isFinite,
+        metrics.size.width >= 0, metrics.size.height >= 0
+      else { return false }
+      guard metrics.firstBaseline.isFinite, metrics.lastBaseline.isFinite,
+        metrics.firstBaseline >= 0, metrics.lastBaseline >= 0
+      else { return false }
+      if metrics.firstBaseline > 0, metrics.lastBaseline > 0,
+        metrics.lastBaseline + 1e-6 < metrics.firstBaseline
+      {
+        return false
+      }
+      if isEmpty {
+        return metrics.lineCount >= 0
+      }
+      return metrics.lineCount > 0 && metrics.size.width > 0 && metrics.size.height > 0
+    }
+
+    /// Applies each desktop backend's single-layout rounding/overhang cushion
+    /// to validated `TextLayoutMetrics` so `measureTextRunsLayout` matches
+    /// `View.measureText` without double-counting per-run cushions.
+    static func normalizedRunsLayoutSize(
+      from metrics: NativeAPI.TextLayoutMetrics,
+      maxWidth: Double?,
+      usesWinUILabels: Bool
+    ) -> CrossSwiftUIRuntime.Size {
+      let rawWidth = metrics.size.width
+      let rawHeight = metrics.size.height
+      var finalWidth: Double
+      let finalHeight: Double
+      #if os(Windows)
+        if usesWinUILabels {
+          finalWidth = rawWidth > 0 ? (rawWidth + 0.5).rounded(.up) : 0
+          finalHeight = rawHeight > 0 ? rawHeight.rounded(.up) : 0
+        } else {
+          finalWidth = rawWidth > 0 ? rawWidth.rounded(.up) + 2.0 : 0
+          finalHeight = rawHeight > 0 ? rawHeight.rounded(.up) + 1.0 : 0
+        }
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        finalWidth = rawWidth > 0 ? rawWidth.rounded(.up) + 3.0 : 0
+        finalHeight = rawHeight > 0 ? rawHeight.rounded(.up) : 0
+      #else
+        finalWidth = rawWidth
+        finalHeight = rawHeight
+      #endif
+      if let maxWidth, maxWidth.isFinite, maxWidth > 0, finalWidth > maxWidth {
+        finalWidth = maxWidth
+      }
+      return CrossSwiftUIRuntime.Size(width: max(0, finalWidth), height: max(0, finalHeight))
+    }
+
+    func makeTextRuns(for request: TextMeasureRequest) -> [NativeAPI.TextRun] {
+      let baseFont = request.font ?? .body
+      return request.runs.map { run in
+        let resolved = resolvedLabelFont(run.font ?? baseFont, text: run.text)
+        let rawTracking = run.tracking != 0 ? run.tracking : request.tracking
+        let clampedTracking = rawTracking.isFinite ? rawTracking : 0.0
+        return NativeAPI.TextRun(
+          text: run.text,
+          fontFamily: resolved.family.isEmpty ? nil : resolved.family,
+          fontSize: Double(resolved.size),
+          fontWeight: CInt(resolved.weight.value.rounded()),
+          italic: resolved.isItalic,
+          underline: false,
+          strikethrough: false,
+          hasForeground: false,
+          foreground: .black,
+          tracking: clampedTracking,
+          linkIndex: -1
+        )
+      }
+    }
+
+    func makeTextLayoutOptions(
+      for request: TextMeasureRequest,
+      lineHeight: Double = 0,
+      textAlignment: NativeAPI.TextAlignment = .start
+    ) -> NativeAPI.TextLayoutOptions {
+      let combinedText = request.runs.isEmpty ? request.text : request.runs.map(\.text).joined()
+      let rawBaseFont = request.font ?? .body
+      let baseFont = resolvedLabelFont(rawBaseFont, text: combinedText)
+      let family: String? = baseFont.family.isEmpty ? nil : baseFont.family
+      let clampedMaxWidth = request.maxWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? 0.0
+      let clampedLimit = request.lineLimit.flatMap { $0 > 0 ? CInt($0) : nil } ?? 0
+      let clampedLineHeight = (lineHeight.isFinite && lineHeight > 0) ? lineHeight : 0.0
+      let clampedSpacing = request.lineSpacing.isFinite ? request.lineSpacing : 0.0
+      let clampedTracking = request.tracking.isFinite ? request.tracking : 0.0
+      #if os(Windows)
+        let effectiveScale = (rasterScale.isFinite && rasterScale > 0) ? rasterScale : 1.0
+      #else
+        let effectiveScale = 1.0
+      #endif
+      let baseItalic: Bool
+      if request.runs.isEmpty {
+        baseItalic = baseFont.isItalic
+      } else {
+        baseItalic = request.runs.allSatisfy { ($0.font ?? rawBaseFont).isItalic }
+      }
+      return NativeAPI.TextLayoutOptions(
+        fontFamily: family,
+        fontSize: Double(baseFont.size),
+        fontWeight: CInt(baseFont.weight.value.rounded()),
+        italic: baseItalic,
+        maxWidth: clampedMaxWidth,
+        lineLimit: clampedLimit,
+        lineHeight: clampedLineHeight,
+        lineSpacing: clampedSpacing,
+        tracking: clampedTracking,
+        scaleFactor: effectiveScale,
+        textAlignment: textAlignment
+      )
+    }
+
+    func measureTextRunsLayoutMetrics(_ request: TextMeasureRequest) -> NativeAPI.TextLayoutMetrics? {
+      guard !request.runs.isEmpty, let measureRuns = nativeTextRunsLayoutMeasurer else {
+        return nil
+      }
+      if let cached = runsLayoutCache.value(forKey: request) {
+        return cached
+      }
+      let isEmpty = request.runs.allSatisfy { $0.text.isEmpty }
+      guard !isEmpty else { return nil }
+      let nativeRuns = makeTextRuns(for: request)
+      let options = makeTextLayoutOptions(for: request)
+      let metrics = measureRuns(nativeRuns, options)
+      guard Self.isValidTextLayoutMetrics(
+        metrics,
+        expectedBackend: expectedTextBackend,
+        isEmpty: false
+      ) else {
+        return nil
+      }
+      runsLayoutCache.setValue(metrics, forKey: request)
+      return metrics
+    }
+
+    /// Queries native layout baseline (`firstBaseline` or `lastBaseline`) for
+    /// mixed styled text runs or plain text, validating backend and numeric bounds
+    /// before falling back to font ascent metrics.
+    func measuredTextBaseline(_ request: TextMeasureRequest, last: Bool = false) -> Double? {
+      if !request.runs.isEmpty {
+        if let metrics = measureTextRunsLayoutMetrics(request) {
+          let baseline = last ? metrics.lastBaseline : metrics.firstBaseline
+          if baseline.isFinite, baseline > 0 {
+            return baseline
+          }
+        }
+      } else if !request.text.isEmpty, let measureLayout = nativeTextLayoutMeasurer {
+        let options = makeTextLayoutOptions(for: request)
+        let metrics = measureLayout(request.text, options)
+        if Self.isValidTextLayoutMetrics(
+          metrics,
+          expectedBackend: expectedTextBackend,
+          isEmpty: false
+        ) {
+          let baseline = last ? metrics.lastBaseline : metrics.firstBaseline
+          if baseline.isFinite, baseline > 0 {
+            return baseline
+          }
+        }
+      }
+      if !last, let measureFont = nativeFontMetricsMeasurer {
+        let face = resolvedLabelFont(
+          request.font ?? .body,
+          text: request.runs.isEmpty ? request.text : nil
+        )
+        let metrics = measureFont(.init(
+          fontFamily: face.family.isEmpty ? nil : face.family,
+          fontSize: Double(face.size),
+          fontWeight: CInt(face.weight.value.rounded()),
+          italic: face.isItalic
+        ))
+        if metrics.valid, metrics.ascent.isFinite, metrics.ascent > 0 {
+          return metrics.ascent
+        }
+      }
+      return nil
+    }
+
+    private func computeRunsSize(_ request: TextMeasureRequest) -> (
+      size: CrossSwiftUIRuntime.Size,
+      lineCount: Int?
+    ) {
+      let isEmpty = request.runs.allSatisfy { $0.text.isEmpty }
+      if isEmpty {
+        var emptyRequest = request
+        emptyRequest.runs = []
+        emptyRequest.text = ""
+        return (computeTextSize(emptyRequest), 1)
+      }
+
+      if let layout = measureTextRunsLayoutMetrics(request) {
+        #if os(Windows)
+          let useWinUI = usesWinUILabels
+        #else
+          let useWinUI = false
+        #endif
+        let size = Self.normalizedRunsLayoutSize(
+          from: layout,
+          maxWidth: request.maxWidth,
+          usesWinUILabels: useWinUI
+        )
+        if size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0 {
+          return (size, Int(layout.lineCount))
+        }
+      }
+
+      return (computeRunsSizeFallback(request), nil)
+    }
+
+    private func computeRunsSizeFallback(_ request: TextMeasureRequest) -> CrossSwiftUIRuntime.Size {
       let hasNewline = request.runs.contains { $0.text.utf8.contains(10) }
       if !hasNewline {
         var totalWidth = 0.0
@@ -1123,7 +1533,7 @@
         tracking: effectiveTracking
       )
       let native = nativeTextMeasurer(joined, options)
-      if native.width > 0 && native.height > 0 {
+      if native.width.isFinite, native.height.isFinite, native.width > 0, native.height > 0 {
         return CrossSwiftUIRuntime.Size(width: native.width, height: native.height)
       }
       return fallbackMeasurer.measureText(request)
@@ -1153,7 +1563,7 @@
           " ",
           makeOptions(font: font, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
         )
-        guard space.height > 0 else { return nil }
+        guard space.height.isFinite, space.height > 0 else { return nil }
         return CrossSwiftUIRuntime.Size(width: 0, height: space.height)
       }
       let options = makeOptions(
@@ -1164,7 +1574,9 @@
         tracking: tracking
       )
       let native = measure(text, options)
-      guard native.width > 0 && native.height > 0 else { return nil }
+      guard native.width.isFinite, native.height.isFinite, native.width > 0, native.height > 0 else {
+        return nil
+      }
       return CrossSwiftUIRuntime.Size(width: native.width, height: native.height)
     }
 
