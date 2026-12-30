@@ -248,6 +248,7 @@ public struct NodeProps: Equatable {
   public var autocapitalization: String? = nil
   package var plainTextField = false
   package var hasDesktopFieldChrome = false
+  package var autoGrowsMultiline = false
   public var imagePath = ""
   public var imageData: Data? = nil
   public var imageTemplate = false
@@ -268,6 +269,7 @@ public struct NodeProps: Equatable {
   public var font: Font? = nil
   public var controlSize: ControlSize = .regular
   public var lineLimit: Int? = nil
+  package var minLineLimit: Int? = nil
   public var lineSpacing: Double = 0
   public var minWidth: Double? = nil
   public var minHeight: Double? = nil
@@ -1522,8 +1524,13 @@ extension Element {
     if !source.props.ignoredSafeAreaEdges.isEmpty {
       props.ignoredSafeAreaEdges.formUnion(source.props.ignoredSafeAreaEdges)
     }
-    if props.lineLimit == nil, let limit = source.props.lineLimit {
-      props.lineLimit = limit
+    if props.lineLimit == nil && props.minLineLimit == nil {
+      if let limit = source.props.lineLimit {
+        props.lineLimit = limit
+      }
+      if let minLimit = source.props.minLineLimit {
+        props.minLineLimit = minLimit
+      }
     }
     if props.lineSpacing == 0, source.props.lineSpacing != 0 {
       props.lineSpacing = source.props.lineSpacing
@@ -1919,7 +1926,8 @@ func resolveEnvironment(
   inheritedLineSpacing: Double = 0,
   previous: Element? = nil,
   previousInput: Element? = nil,
-  inheritedHitTesting: Bool = true
+  inheritedHitTesting: Bool = true,
+  inheritedMinLineLimit: Int? = nil
 ) {
   // Capture this on the resolved copy, before dynamic providers are replaced
   // by their current values. The input box must still match on a later pass.
@@ -1991,8 +1999,14 @@ func resolveEnvironment(
   #endif
   if inheritedOpacity != 1 { element.props.opacity *= inheritedOpacity }
   if inheritedBlurRadius > element.props.blurRadius { element.props.blurRadius = inheritedBlurRadius }
-  if element.props.lineLimit == nil, let inheritedLineLimit {
-    element.props.lineLimit = inheritedLineLimit
+  let hasExplicitLineLimit = element.props.lineLimit != nil || element.props.minLineLimit != nil
+  if !hasExplicitLineLimit {
+    if let inheritedLineLimit {
+      element.props.lineLimit = inheritedLineLimit
+    }
+    if let inheritedMinLineLimit {
+      element.props.minLineLimit = inheritedMinLineLimit
+    }
   }
   if element.props.lineSpacing == 0 && inheritedLineSpacing != 0 {
     element.props.lineSpacing = inheritedLineSpacing
@@ -2065,6 +2079,7 @@ func resolveEnvironment(
       && $0.props.foreground == foreground && $0.props.enabled == !disabled
       && $0.props.opacity == element.props.opacity && $0.props.blurRadius == element.props.blurRadius
       && $0.props.visible == element.props.visible && $0.props.lineLimit == element.props.lineLimit
+      && $0.props.minLineLimit == element.props.minLineLimit
       && $0.props.lineSpacing == element.props.lineSpacing && !$0.hasLayoutAnimation
   } ?? false
   // Work from the mounted buffer when the scopes align. A clean sibling
@@ -2092,7 +2107,8 @@ func resolveEnvironment(
         inheritedLineSpacing: element.props.lineSpacing,
         previous: counterpart,
         previousInput: index < inputs.count ? inputs[index] : nil,
-        inheritedHitTesting: element.props.hitTesting
+        inheritedHitTesting: element.props.hitTesting,
+        inheritedMinLineLimit: element.props.minLineLimit
       )
     }
     if element.children[index].hasPresentation {

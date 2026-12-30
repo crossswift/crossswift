@@ -343,19 +343,34 @@ extension View {
   }
   public func font(_ font: Font?) -> some View { environment(\.font, font) }
   public func lineLimit(_ limit: Int?) -> some View {
-    TransformView(content: self) { $0.props.lineLimit = limit }
+    TransformView(content: self) {
+      $0.props.lineLimit = limit
+      $0.props.minLineLimit = nil
+    }
   }
   public func lineLimit(_ limit: Int, reservesSpace: Bool) -> some View {
-    lineLimit(limit)
+    TransformView(content: self) {
+      $0.props.lineLimit = limit
+      $0.props.minLineLimit = reservesSpace ? max(1, limit) : nil
+    }
   }
   public func lineLimit(_ limit: ClosedRange<Int>) -> some View {
-    lineLimit(limit.upperBound)
+    TransformView(content: self) {
+      $0.props.lineLimit = limit.upperBound
+      $0.props.minLineLimit = max(1, limit.lowerBound)
+    }
   }
   public func lineLimit(_ limit: PartialRangeFrom<Int>) -> some View {
-    self
+    TransformView(content: self) {
+      $0.props.lineLimit = nil
+      $0.props.minLineLimit = max(1, limit.lowerBound)
+    }
   }
   public func lineLimit(_ limit: PartialRangeThrough<Int>) -> some View {
-    lineLimit(limit.upperBound)
+    TransformView(content: self) {
+      $0.props.lineLimit = limit.upperBound
+      $0.props.minLineLimit = nil
+    }
   }
   public func imageScale(_ scale: Image.Scale) -> some View {
     self

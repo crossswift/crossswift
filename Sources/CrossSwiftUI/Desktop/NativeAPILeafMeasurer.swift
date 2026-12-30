@@ -89,11 +89,44 @@
       )
     }
 
+    #if os(Windows)
+      // A hard break is a layout boundary, not a change of script. Use the
+      // same face and baseline interval on both sides of it.
+      private func winUIParagraphLine(_ request: TextMeasureRequest) -> Double? {
+        guard usesWinUILabels, request.runs.isEmpty, request.tracking == 0,
+          request.lineSpacing.isFinite, request.lineSpacing >= 0,
+          request.text.utf8.contains(10) || request.text.utf8.contains(13)
+        else { return nil }
+        var sample = request
+        sample.text = String(request.text.map { $0.isNewline ? " " : $0 })
+        return sample.desktopLineHeight
+      }
+    #endif
+
     public func measureText(_ request: TextMeasureRequest) -> CrossSwiftUIRuntime.Size {
       if let cached = textCache.value(forKey: request) {
         return cached
       }
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        #if os(Windows)
+          if let line = winUIParagraphLine(request) {
+            var native = request
+            native.font = resolvedLabelFont(request.font ?? .body)
+            native.lineSpacing = 0
+            let raw = computeTextSize(native)
+            if let unit = nativeLineHeight(native.font ?? .body), unit.isFinite, unit > 0,
+              raw.height.isFinite, raw.height > 0
+            {
+              let explicit = request.text.reduce(1) { $0 + ($1.isNewline ? 1 : 0) }
+              let count = min(Double(max(1, request.lineLimit ?? Int.max)),
+                max(Double(explicit), (raw.height / unit).rounded()))
+              let size = CrossSwiftUIRuntime.Size(
+                width: raw.width, height: line * count + request.lineSpacing * (count - 1))
+              textCache.setValue(size, forKey: request)
+              return size
+            }
+          }
+        #endif
         if request.lineSpacing > 0, request.desktopLineHeight != nil {
           var plain = request
           plain.lineSpacing = 0
@@ -182,7 +215,13 @@
         let sample = request.label.isEmpty ? request.placeholder : request.label
         let text = computeTextSize(TextMeasureRequest(
           text: sample, font: request.font, maxWidth: width))
-        measured = CrossSwiftUIRuntime.Size(width: width, height: text.height)
+        // WinUI's transparent editor still needs a point above and below
+        // its glyphs. Count these insets once, independent of line count.
+        var height = text.height
+        #if os(Windows)
+          if usesWinUILabels { height += 2 }
+        #endif
+        measured = CrossSwiftUIRuntime.Size(width: width, height: height)
       } else {
         measured = fallbackMeasurer.measureControl(request)
       }
@@ -194,6 +233,7 @@
       lineHeights.removeAll()
       #if os(Windows)
         gdiFontMetricsCache.removeAll()
+        titleGlyphs.removeAll()
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         baselineOffsets.removeAll()
       #endif
@@ -225,7 +265,7 @@
         let key = TextMeasureRequest(text: request.text, font: request.font)
         if let cached = fallbackLines.value(forKey: key) { return cached }
         guard let size = Self.measureSingleLineNative(
-          text: request.text, font: resolvedLabelFont(request.font ?? .body), tracking: 0)
+          text: request.text, font: request.font ?? .body, tracking: 0)
         else { return nil }
         fallbackLines.setValue(size, forKey: key)
         return size
@@ -263,6 +303,14 @@
       #endif
 
       func labelLineHeight(_ props: NativeNodeProps) -> Double {
+        #if os(Windows)
+          if props.textRuns.isEmpty, props.tracking == 0,
+            let line = winUIParagraphLine(.init(
+              text: props.text, font: props.font, lineSpacing: props.lineSpacing))
+          {
+            return props.lineLimit == 1 ? 0 : line
+          }
+        #endif
         guard props.lineSpacing >= 0, props.textRuns.isEmpty, props.tracking == 0,
           let line = TextMeasureRequest(text: props.text, font: props.font).desktopLineHeight
         else { return 0 }
@@ -293,7 +341,9 @@
 
       // WinUI's fixed baseline interval preserves the first line's natural
       // ascent. Pango's fixed height already centers each line in its box.
-      func labelOverflow(_ props: NativeNodeProps, height: Double) -> Double {
+      func labelOverflow(
+        _ props: NativeNodeProps, height: Double, isButtonTitle: Bool = false
+      ) -> Double {
         guard height > 0, props.tracking == 0, props.lineSpacing >= 0 else { return 0 }
         #if os(Linux) && !CROSS_SWIFTUI_HARMONY
           if labelLineHeight(props) > 0 { return 0 }
@@ -301,9 +351,20 @@
         let request = TextMeasureRequest(
           text: props.text, runs: props.textRuns.map(TextMeasureRun.init), font: props.font,
           lineSpacing: props.lineSpacing)
-        guard let line = request.desktopLineHeight else {
+        #if os(Windows)
+          let lineHeight = request.desktopLineHeight ?? winUIParagraphLine(request)
+        #else
+          let lineHeight = request.desktopLineHeight
+        #endif
+        guard let line = lineHeight else {
           guard request.fallbackLineHeight == height, let single = fallbackLine(request) else { return 0 }
-          #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+          #if os(Windows)
+            // The system composite fallback sits one raster row below
+            // the primary face even after centering its extra leading.
+            if usesWinUILabels {
+              return max(0, ((single.height - height) / 2).rounded() + 1 / max(1, rasterScale))
+            }
+          #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
             // Center the primary face in the measured fallback line, leaving
             // any odd pixel of extra leading below the baseline.
             if let offset = baselineOffsetFromCenter(props.font ?? .body),
@@ -324,17 +385,74 @@
         guard let natural = nativeLineHeight(face), natural.isFinite else { return 0 }
         let leading = max(0, ((natural - line) / 2).rounded())
         #if os(Windows)
-          if usesWinUILabels, lines == 1, props.textRuns.isEmpty {
-            return leading + Self.winUIBaselineCorrection(face)
+          if usesWinUILabels, props.textRuns.isEmpty {
+            // The variable faces already include their own leading in
+            // the first baseline. Keep it stable across text changes.
+            if face.family == "Segoe UI Variable Small" || face.family == "Segoe UI Variable Display" {
+              // Large display faces otherwise sit one raster row above
+              // smaller text sharing the same first or last baseline.
+              if face.size >= 22 { return -1 / max(1, rasterScale) }
+              let offset = Self.winUIVariableBaselineOffset(size: Double(face.size))
+              // Only optically center standalone button titles. Inline text
+              // must keep the typographic baseline when its contents change.
+              if isButtonTitle, lines == 1, face.size >= 11, face.size < 15,
+                hasNoDescenders(props.text, face: face)
+              {
+                return offset - 1 / max(1, rasterScale)
+              }
+              return offset
+            }
+            if lines == 1 { return leading + Self.winUIBaselineCorrection(face) }
           }
         #endif
         return leading
       }
 
       #if os(Windows)
-        // Residual after centering the natural line box, measured against
-        // SwiftUI's two optical size ranges. Small controls and the explicit
-        // Segoe Variable faces already sit higher than the default composite.
+        // Query outline metrics only, never GDI text layout or rendering.
+        // Cache a printable ASCII repertoire per optical face. For shaping,
+        // fallback or missing outlines always keep the standard baseline.
+        private let titleGlyphs = TwoGenerationCache<Font, Set<UInt8>>(generationLimit: 16)
+
+        private func hasNoDescenders(_ text: String, face: Font) -> Bool {
+          guard !text.isEmpty, text.utf8.allSatisfy({ (32...126).contains($0) }) else { return false }
+          if let mask = titleGlyphs.value(forKey: face) { return text.utf8.allSatisfy(mask.contains) }
+          guard let dc = CreateCompatibleDC(nil) else { return false }
+          defer { _ = DeleteDC(dc) }
+          var lf = Self.buildGDILogFont(font: face, scale: 1)
+          // A large em keeps small overshoots distinct from descenders.
+          let em = 128
+          lf.lfHeight = -LONG(em)
+          guard let font = CreateFontIndirectW(&lf) else { return false }
+          defer { _ = DeleteObject(font) }
+          guard let old = SelectObject(dc, font) else { return false }
+          defer { _ = SelectObject(dc, old) }
+          var transform = MAT2()
+          transform.eM11.value = 1
+          transform.eM22.value = 1
+          var mask: Set<UInt8> = []
+          for i in 32...126 {
+            var gm = GLYPHMETRICS()
+            let result = GetGlyphOutlineW(dc, UINT(i), UINT(GGO_METRICS), &gm, 0, nil, &transform)
+            let descent = Int(gm.gmBlackBoxY) - Int(gm.gmptGlyphOrigin.y)
+            if result != UInt32.max, descent < em / 10 {
+              mask.insert(UInt8(i))
+            }
+          }
+          titleGlyphs.setValue(mask, forKey: face)
+          return text.utf8.allSatisfy(mask.contains)
+        }
+
+        // UIParity single-line measurements. At 15 pt the SwiftUI line
+        // box grows by two points before the display range starts at 16.
+        static func winUIVariableBaselineOffset(size: Double) -> Double {
+          guard size >= 11 && size < 16 else { return 0 }
+          // The compact control font needs less leading than body text.
+          if size < 12 { return -0.5 }
+          return size < 15 ? -0.8 : -1.25
+        }
+
+        // Residual after centering the default composite's natural line box.
         static func winUIBaselineCorrection(_ face: Font) -> Double {
           guard face.family == Font.body.family, !face.isItalic, face.size >= 12 else { return 0 }
           return face.size < 16 ? 0.65 : 1.25
@@ -926,33 +1044,32 @@
     #endif
 
     // Resolve each logical font once, before measuring or drawing it.
-    func resolvedLabelFont(_ font: Font) -> Font {
+    func resolvedLabelFont(_ font: Font, text: String? = nil) -> Font {
       #if os(Windows)
         guard usesWinUILabels,
           font.family.isEmpty || font.family == Font.body.family || font.family == "system-ui"
         else { return font }
-        // The default composite collapses the three light weights, as well
-        // as regular/medium and bold/heavy. Use real Segoe optical faces
-        // for the missing steps, retaining the composite for body text.
-        var resolved = font
+        // Keep WinUI's composite family for fallback scripts and mixed text.
+        if let text, !TextMeasureRequest.usesDesktopMetrics(text) { return font }
+
+        // UIParity ink-area calibration at the requested point size. WinUI
+        // rounds several standard weights to the same glyphs. Use the two
+        // optical faces with distinct axes, retaining the composite for black.
+        let target: (family: String, weight: Font.Weight)
         switch font.weight {
-        case .ultraLight:
-          resolved.family = "Segoe UI Variable Display"
-          resolved.weight = .light
-        case .thin:
-          resolved.family = "Segoe UI Variable Display"
-          resolved.weight = Font.Weight(350)
-        case .light:
-          resolved.family = "Segoe UI Variable Small"
-          resolved.weight = Font.Weight(350)
-        case .medium:
-          resolved.family = "Segoe UI Variable Small"
-        case .heavy:
-          resolved.family = "Segoe UI Variable Small"
-          resolved.weight = .black
-        default:
-          break
+        case .ultraLight: target = ("Segoe UI Variable Display", .init(325))
+        case .thin: target = ("Segoe UI Variable Display", .init(360))
+        case .light: target = ("Segoe UI Variable Small", .init(385))
+        case .regular: target = ("Segoe UI Variable Small", .init(510))
+        case .medium: target = ("Segoe UI Variable Small", .init(625))
+        case .semibold: target = ("Segoe UI Variable Small", .init(675))
+        case .bold: target = ("Segoe UI Variable Small", .bold)
+        case .heavy: target = ("Segoe UI Variable Display", .black)
+        default: return font
         }
+        var resolved = font
+        resolved.family = target.family
+        resolved.weight = target.weight
         return resolved
       #else
         return font
@@ -963,7 +1080,10 @@
     func displayFont(text: String, font: Font?, tracking: Double, hasRuns: Bool) -> Font {
       let face = font ?? .body
       #if os(Windows)
-        return resolvedLabelFont(face)
+        if !hasRuns, tracking == 0, winUIParagraphLine(.init(text: text, font: font)) != nil {
+          return resolvedLabelFont(face)
+        }
+        return resolvedLabelFont(face, text: text)
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         guard !hasRuns, tracking == 0, TextMeasureRequest.usesDesktopMetrics(text),
           !MobileTextAdvances.supports(text, font: face, environment: environment)
@@ -1219,7 +1339,7 @@
         var maxHeight = 0.0
         var anyNativeHit = false
         for (index, run) in request.runs.enumerated() {
-          let runFont = run.font.map(resolvedLabelFont) ?? request.font ?? .body
+          let runFont = resolvedLabelFont(run.font ?? request.font ?? .body, text: run.text)
           let runTracking = run.tracking != 0 ? run.tracking : request.tracking
           let runRequest = TextMeasureRequest(
             text: run.text,
@@ -1282,7 +1402,7 @@
       for run in request.runs {
         if let rf = run.font {
           if rf.size > dominantFont.size || rf.weight.value > dominantFont.weight.value {
-            dominantFont = resolvedLabelFont(rf)
+            dominantFont = resolvedLabelFont(rf, text: run.text)
           }
         }
       }

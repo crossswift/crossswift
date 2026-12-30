@@ -208,6 +208,7 @@ public struct TextField: View, _PrimitiveView {
   let text: Binding<String>
   let axis: Axis
   var secure = false
+  var isTextEditor = false
   public init(
     _ titleKey: LocalizedStringKey,
     text: Binding<String>,
@@ -305,6 +306,7 @@ public struct TextField: View, _PrimitiveView {
       p.accessibilityLabel = accessibilityTitle
     }
     p.multiline = axis == .vertical
+    p.autoGrowsMultiline = desktop && p.multiline && !isTextEditor
     p.secure = secure
     p.submitLabel = env.submitLabel?.wireName
     p.keyboardType = env.keyboardTypeName

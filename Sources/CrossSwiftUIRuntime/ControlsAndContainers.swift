@@ -5745,15 +5745,21 @@ public struct TextEditor: View {
     self.text = text
   }
 
+  private func editorField() -> TextField {
+    var field = TextField("", text: text, axis: .vertical)
+    field.isTextEditor = true
+    return field
+  }
+
   public var body: some View {
     let env = EnvironmentValues.current
     let hideBackground = env.scrollContentBackgroundHidden
     return Group {
       if hideBackground {
-        TextField("", text: text, axis: .vertical)
+        editorField()
           .textFieldStyle(.plain)
       } else if env.drawsDesktopControls {
-        TextField("", text: text, axis: .vertical)
+        editorField()
           .textFieldStyle(.plain)
           .padding(1)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -5762,13 +5768,13 @@ public struct TextEditor: View {
             in: RoundedRectangle(cornerRadius: 6)
           )
       } else if env.usesComposedIOS27TextField {
-        TextField("", text: text, axis: .vertical)
+        editorField()
           .textFieldStyle(.plain)
           .padding(IOS27TextFieldMetrics.editorContentInsets)
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
           .background(IOS27TextFieldPalette.editorBackground)
       } else {
-        TextField("", text: text, axis: .vertical)
+        editorField()
       }
     }
     .frame(minWidth: 0, maxWidth: .infinity, idealHeight: 180, maxHeight: .infinity)

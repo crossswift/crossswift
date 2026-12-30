@@ -621,11 +621,12 @@ public struct LayoutEngine {
   }
   private func sameSizingIgnoringText(_ a: NodeProps, _ b: NodeProps) -> Bool {
     a.font == b.font && a.controlSize == b.controlSize
-      && a.lineLimit == b.lineLimit
+      && a.lineLimit == b.lineLimit && a.minLineLimit == b.minLineLimit
       && a.lineSpacing == b.lineSpacing && a.truncationMode == b.truncationMode
       && a.tracking == b.tracking && sameTextRunsLayout(a.textRuns, b.textRuns)
       && a.placeholder == b.placeholder && a.plainTextField == b.plainTextField
       && a.hasDesktopFieldChrome == b.hasDesktopFieldChrome
+      && a.autoGrowsMultiline == b.autoGrowsMultiline
       && a.secure == b.secure
       && a.frameWidth == b.frameWidth && a.frameHeight == b.frameHeight && a.minWidth == b.minWidth
       && a.minHeight == b.minHeight && a.maxWidth == b.maxWidth && a.maxHeight == b.maxHeight
@@ -1143,7 +1144,9 @@ public struct LayoutEngine {
         }
       }
     case .textField:
-      if let leafMeasurer {
+      if p.autoGrowsMultiline {
+        size = measureVerticalTextField(props: p, offer: offer)
+      } else if let leafMeasurer {
         let kind: ControlMeasureKind = p.multiline ? .textEditor : (p.secure ? .secureField : .textField)
         let request = ControlMeasureRequest(
           kind: kind,
@@ -1495,6 +1498,54 @@ public struct LayoutEngine {
       width: size.width.isFinite ? max(0, size.width) : 0,
       height: size.height.isFinite ? max(0, size.height) : 0)
   }
+  // A vertical TextField grows with its contents. A TextEditor instead owns
+  // a viewport and continues to accept the full proposed height.
+  private func measureVerticalTextField(props p: NodeProps, offer: ProposedViewSize) -> Size {
+    var sample = p.text.isEmpty ? p.placeholder : p.text
+    if sample.utf8.contains(13) {
+      // A CRLF pair is one Swift Character.
+      sample = String(sample.map { $0.isNewline ? "\n" : $0 })
+    }
+    // Keep the insertion line even when a native measurer trims empty lines.
+    if sample.isEmpty || sample.hasSuffix("\n") { sample.append("A") }
+    let width = offer.width.flatMap { $0.isFinite ? max(0, Double($0)) : nil }
+      ?? max(80, textSize(sample, p.font).width)
+
+    func editorHeight(_ text: String, width: Double) -> Double {
+      if let leafMeasurer {
+        let request = ControlMeasureRequest(
+          kind: .textEditor, label: text, placeholder: "", font: p.font,
+          controlSize: p.controlSize, maxWidth: width, isPlain: true)
+        return measureControlCached(request, using: leafMeasurer).height
+      }
+      var props = p
+      props.text = text
+      props.lineLimit = nil
+      props.lineSpacing = 0
+      return textLayout(props, width: width).size.height
+    }
+
+    let probeWidth = max(width, 2 * Double((p.font ?? .body).size))
+    let first = editorHeight("A", width: probeWidth)
+    var height = max(first, editorHeight(sample, width: width))
+    let spacing = p.lineSpacing.isFinite ? max(0, p.lineSpacing) : 0
+    if p.minLineLimit != nil || p.lineLimit != nil || spacing > 0 {
+      // Measure the line advance separately so fixed editor insets count once.
+      let advance = editorHeight("A\nA", width: probeWidth) - first
+      let step = advance > 0 ? advance : max(1, first)
+      func heightForLines(_ count: Int) -> Double {
+        first + Double(max(1, count) - 1) * step
+      }
+      if let minimum = p.minLineLimit { height = max(height, heightForLines(minimum)) }
+      if let maximum = p.lineLimit { height = min(height, heightForLines(maximum)) }
+      if spacing > 0 { height += ((height - first) / step).rounded() * spacing }
+    }
+    if let h = offer.height, h.isFinite {
+      height = p.fillHeight ? max(height, Double(h)) : min(height, max(0, Double(h)))
+    }
+    return Size(width: width, height: max(0, height))
+  }
+
   private func measureSemanticControl(
     _ semantic: SemanticControl,
     props p: NodeProps,
@@ -2388,7 +2439,9 @@ public struct LayoutEngine {
           targetSize = rect.size
         }
         var placedSize = fit(child, in: targetSize)
-        if child.kind == .textField, e.props.fillHeight || e.props.frameHeight != nil {
+        if child.kind == .textField,
+          e.props.frameHeight != nil || (e.props.fillHeight && !child.props.autoGrowsMultiline)
+        {
           placedSize.height = max(placedSize.height, targetSize.height)
         }
         place(
@@ -2551,7 +2604,8 @@ public struct LayoutEngine {
             &child, inheritedForeground: e.props.foreground, inheritedDisabled: !e.props.enabled,
             inheritedOpacity: e.props.opacity, inheritedVisible: e.props.visible,
             inheritedLineLimit: e.props.lineLimit, inheritedLineSpacing: e.props.lineSpacing,
-            previous: priorMountedChild, inheritedHitTesting: e.props.hitTesting)
+            previous: priorMountedChild, inheritedHitTesting: e.props.hitTesting,
+            inheritedMinLineLimit: e.props.minLineLimit)
           if let pass, let animator = pass.animator {
             animator.applyGeometryChild(
               &child,

@@ -1166,11 +1166,30 @@
     }
 
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      nonisolated static func winUIEditorPointSize(_ props: NativeNodeProps, scale: Double) -> Double {
+        let font = props.font ?? .body
+        let size = Double(font.size)
+        guard props.hasDesktopFieldChrome, props.plainTextField, !props.multiline, !props.secure,
+          font.family == Font.body.family, !font.isItalic, font.weight == .regular,
+          size >= 12, size < 16, scale.isFinite, scale >= 1,
+          (size * scale).truncatingRemainder(dividingBy: 1) == 0.5
+        else { return size }
+        // At an exact half-pixel, text and placeholder baselines diverge.
+        // Bias the native font by 1/64 DIP only at that tie. Keep both the
+        // SwiftUI layout size and the editor font stable while typing.
+        return size - 1.0 / 64
+      }
+
       // Only offset the transparent editor. SwiftUI draws its surrounding frame.
       // WinUI's password bullets sit lower than its placeholder text.
-      nonisolated static func winUISingleLineTextFieldYOffset(_ props: NativeNodeProps) -> Double {
+      nonisolated static func winUISingleLineTextFieldYOffset(
+        _ props: NativeNodeProps, scale: Double = 1
+      ) -> Double {
         guard props.hasDesktopFieldChrome, props.plainTextField, !props.multiline
         else { return 0 }
+        if props.text.isEmpty, winUIEditorPointSize(props, scale: scale) != Double((props.font ?? .body).size) {
+          return -1.25 - 1 / scale
+        }
         return props.secure && !props.text.isEmpty ? -2.5 : -1.25
       }
 
@@ -1221,6 +1240,24 @@
       }
     #endif
 
+    #if os(Windows)
+      private func winUILabelOverflow(_ id: NativeNodeID, props: NativeNodeProps, height: Double) -> Double {
+        let title = parentMap[id].flatMap { kinds[$0] } == .button
+        return nativeLeafMeasurer.labelOverflow(props, height: height, isButtonTitle: title)
+      }
+
+      private func updateLabelOriginIfNeeded(
+        _ id: NativeNodeID, previous: NativeNodeProps, current: NativeNodeProps
+      ) {
+        guard centersNativeLabels, let rect = nodeFrames[id] else { return }
+        if winUILabelOverflow(id, props: previous, height: rect.height)
+          != winUILabelOverflow(id, props: current, height: rect.height)
+        {
+          scheduleDeferredFrameUpdate(id: id, rect: rect)
+        }
+      }
+    #endif
+
     private func nativeFrame(
       _ id: NativeNodeID, _ rect: CrossSwiftUIRuntime.Rect, offset: CrossSwiftUIRuntime.Point = .zero
     ) -> NativeAPI.Rectangle {
@@ -1243,7 +1280,7 @@
           centersNativeLabels: centersNativeLabels,
           winUIOverflow: {
             guard let props = propsCache[id] else { return 0 }
-            return nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
+            return winUILabelOverflow(id, props: props, height: effectiveRect.height)
           },
           gdiAdjustment: {
             guard let props = propsCache[id] else { return .zero }
@@ -1252,7 +1289,7 @@
           },
           winUITextFieldYOffset: {
             guard let props = propsCache[id] else { return 0 }
-            return Self.winUISingleLineTextFieldYOffset(props)
+            return Self.winUISingleLineTextFieldYOffset(props, scale: rasterScale)
           }
         )
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
@@ -1590,11 +1627,18 @@
               }
               for (id, _) in redraw { self.pendingInitialCanvasDraws.insert(id) }
               #if os(Windows)
-                for (id, kind) in self.kinds where kind == .text {
-                  if !self.usesWinUI, let frame = self.nodeFrames[id] {
+                // The logical rect may not change when switching displays.
+                // Refresh native baselines and editor rounding at the new DPI.
+                for (id, kind) in self.kinds where kind == .text || (self.usesWinUI && kind == .textField) {
+                  if kind == .textField, let props = self.propsCache[id],
+                    let field = self.views[id] as? NativeAPI.TextField
+                  {
+                    field.setFontSize(Self.winUIEditorPointSize(props, scale: scale))
+                  }
+                  if let frame = self.nodeFrames[id] {
                     redraw.append((id, frame))
                   }
-                  if let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
+                  if kind == .text, let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
                     self.pendingTruncationRefresh.insert(id)
                   }
                 }
@@ -1933,10 +1977,20 @@
           {
             label.setText("")
           }
-          if prevProps == nil || !(prevProps?.font?.family.isEmpty ?? true) {
+          // A nominal regular system label can use a non-400 optical
+          // face. Clear the actual native properties before reusing it.
+          var previousFace = prevProps?.font
+          #if os(Windows)
+            if usesWinUI, let prevProps {
+              previousFace = nativeLeafMeasurer.displayFont(
+                text: prevProps.text, font: prevProps.font, tracking: prevProps.tracking,
+                hasRuns: !prevProps.textRuns.isEmpty)
+            }
+          #endif
+          if prevProps == nil || !(previousFace?.family.isEmpty ?? true) {
             label.setFontFamily(nil)
           }
-          let prevWeight = Int((prevProps?.font?.weight.value ?? 400).rounded())
+          let prevWeight = Int((previousFace?.weight.value ?? 400).rounded())
           if prevProps == nil || prevWeight != 400 {
             label.setFontWeight(400)
           }
@@ -2410,6 +2464,12 @@
         let previous, Self.canUsePlainTextFastPath(previous: previous, current: props, changed: changed)
       {
         #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+          #if os(Windows)
+            // A title can switch ink bounds without changing its logical size.
+            if let parent = parentMap[id], kinds[parent] == .button {
+              updateLabelOriginIfNeeded(id, previous: previous, current: props)
+            }
+          #endif
           // Equal fonts and line classes can still need different tracking.
           let tracking = nativeLeafMeasurer.desktopTracking(
             text: props.text, font: props.font, tracking: props.tracking, hasRuns: false)
@@ -2444,11 +2504,8 @@
         // A change of script, font, or background need not change the logical frame.
         if kind == .text, let previous, let rect = nodeFrames[id] {
           if centersNativeLabels {
-            if !changed.isDisjoint(with: [.font, .text, .clip]),
-              nativeLeafMeasurer.labelOverflow(previous, height: rect.height)
-                != nativeLeafMeasurer.labelOverflow(props, height: rect.height)
-            {
-              scheduleDeferredFrameUpdate(id: id, rect: rect)
+            if !changed.isDisjoint(with: [.font, .text, .clip]) {
+              updateLabelOriginIfNeeded(id, previous: previous, current: props)
             }
           } else {
             if Self.needsDeferredGDILabelFrameUpdate(
@@ -2464,9 +2521,9 @@
             }
           }
         } else if kind == .textField, usesWinUI, let previous, let rect = nodeFrames[id],
-          !changed.isDisjoint(with: [.text, .textFieldFlags]),
-          Self.winUISingleLineTextFieldYOffset(previous)
-            != Self.winUISingleLineTextFieldYOffset(props)
+          !changed.isDisjoint(with: [.text, .font, .textFieldFlags]),
+          Self.winUISingleLineTextFieldYOffset(previous, scale: rasterScale)
+            != Self.winUISingleLineTextFieldYOffset(props, scale: rasterScale)
         {
           scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
@@ -3004,15 +3061,19 @@
     ) {
       let displayFont = nativeLeafMeasurer.displayFont(
         text: props.text, font: props.font, tracking: props.tracking, hasRuns: !props.textRuns.isEmpty)
-      if changed.contains(.font) {
-        let font = displayFont
-        if !isInitial || !font.family.isEmpty {
-          label.setFontFamily(font.family.isEmpty ? nil : font.family)
+      // A text-only change can switch between a calibrated Latin face and
+      // the system composite. Refresh both family and weight together.
+      let changedFace = changed.contains(.text) && previous.map {
+        nativeLeafMeasurer.displayFont(
+          text: $0.text, font: $0.font, tracking: $0.tracking, hasRuns: !$0.textRuns.isEmpty)
+          != displayFont
+      } == true
+      if changed.contains(.font) || changedFace {
+        if !isInitial || !displayFont.family.isEmpty {
+          label.setFontFamily(displayFont.family.isEmpty ? nil : displayFont.family)
         }
       }
-      // A content update can move a system label between fitted Latin
-      // text and a fallback script without changing its nominal font.
-      if changed.contains(.font) || (changed.contains(.text) && props.font?.weight == .medium) {
+      if changed.contains(.font) || changedFace || (changed.contains(.text) && props.font?.weight == .medium) {
         let weight = CInt(displayFont.weight.value.rounded())
         if !isInitial || weight != 400 {
           label.setFontWeight(weight)
@@ -3151,7 +3212,9 @@
       {
         if !props.textRuns.isEmpty {
           let runs = props.textRuns.map { run -> NativeAPI.TextRun in
-            let rf = (run.font ?? props.font).map(nativeLeafMeasurer.resolvedLabelFont)
+            let rf = (run.font ?? props.font).map {
+              nativeLeafMeasurer.resolvedLabelFont($0, text: run.text)
+            }
             let fg = run.foreground ?? props.foreground
             #if os(Linux)
               let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
@@ -3247,12 +3310,20 @@
       if changed.contains(.placeholder), (!isInitial || !props.placeholder.isEmpty) {
         tf.setPlaceholder(props.placeholder.isEmpty ? nil : props.placeholder)
       }
-      if changed.contains(.font) {
+      var refreshFont = changed.contains(.font)
+      #if os(Windows)
+        if usesWinUI && changed.contains(.textFieldFlags) { refreshFont = true }
+      #endif
+      if refreshFont {
         let font = props.font ?? .body
         if !isInitial || !font.family.isEmpty {
           tf.setFontFamily(font.family.isEmpty ? nil : font.family)
         }
-        tf.setFontSize(Double(font.size))
+        #if os(Windows)
+          tf.setFontSize(usesWinUI ? Self.winUIEditorPointSize(props, scale: rasterScale) : Double(font.size))
+        #else
+          tf.setFontSize(Double(font.size))
+        #endif
         let weight = CInt(font.weight.value.rounded())
         if !isInitial || weight != 400 {
           tf.setFontWeight(weight)
