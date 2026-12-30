@@ -19,15 +19,12 @@ extension DesktopShapeProbe {
   }
 
   @MainActor
-  static func configure(_ window: NativeAPI.Window, canvas: CGSize, content: AnyView) -> (CGSize, AnyView) {
+  static func configure(_ window: NativeAPI.Window, canvas: Foundation.CGSize, content: AnyView) -> (Foundation.CGSize, AnyView) {
     window.setContentSize(.init(width: canvas.width, height: canvas.height))
     return (canvas, content)
   }
 
-  static func hostScale(_ window: NativeAPI.Window) throws -> Double {
-    guard let raw = window.nativeObject else { throw CaptureError.noWindow }
-    return Double(gtk_widget_get_scale_factor(raw.assumingMemoryBound(to: GtkWidget.self)))
-  }
+  static let padding = 0.0
 
   static func pump(milliseconds: Int) {
     let until = g_get_monotonic_time() + milliseconds * 1000
@@ -37,7 +34,7 @@ extension DesktopShapeProbe {
   }
 
   // Reuse the mounted widget's GSK renderer. The widget is the only capture source.
-  static func snapshot(_ window: NativeAPI.Window, canvas: CGSize, name: String) throws {
+  static func platformSnapshot(_ window: NativeAPI.Window, canvas: Foundation.CGSize, name: String) throws {
     guard window.nativeObject != nil else { throw CaptureError.noWindow }
     guard let raw = window.contentView?.nativeObject else { throw CaptureError.noContent }
     let widget = raw.assumingMemoryBound(to: GtkWidget.self)

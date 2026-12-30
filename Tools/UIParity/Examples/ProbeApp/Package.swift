@@ -45,7 +45,7 @@ case "windows", "linux":
           "Portable", "GalleryPlatform/iOS", "Desktop/\(unused)Capture.swift",
         ],
         sources: [
-          "Desktop/DesktopShapeProbe.swift", "Desktop/\(adapter)Capture.swift",
+          "Desktop/DesktopShapeProbe.swift", "Desktop/NativeCapture.swift", "Desktop/\(adapter)Capture.swift",
           "Shapes", "Gallery", "GalleryPlatform/Desktop",
         ],
         resources: [

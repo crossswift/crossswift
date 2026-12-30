@@ -16,11 +16,6 @@ extension DesktopShapeProbe {
     return (size, AnyView(content.padding(padding)))
   }
 
-  static func hostScale(_ window: NativeAPI.Window) throws -> Double {
-    guard let raw = window.nativeObject else { throw CaptureError.noWindow }
-    return Double(GetDpiForWindow(raw.assumingMemoryBound(to: HWND__.self))) / 96
-  }
-
   static func pump(milliseconds: Int) {
     let until = GetTickCount64() + UInt64(milliseconds)
     var message = MSG()
@@ -35,7 +30,7 @@ extension DesktopShapeProbe {
   }
 
   // Capture our own client surface, without reading any pixels from the desktop.
-  static func snapshot(_ window: NativeAPI.Window, canvas: CGSize, name: String) throws {
+  static func platformSnapshot(_ window: NativeAPI.Window, canvas: CGSize, name: String) throws {
     guard let raw = window.nativeObject else { throw CaptureError.noWindow }
     let hwnd = raw.assumingMemoryBound(to: HWND__.self)
     var rect = RECT()
@@ -44,7 +39,7 @@ extension DesktopShapeProbe {
     let inset = Int32((padding * scale).rounded())
     let width = rect.right - 2 * inset
     let height = rect.bottom - 2 * inset
-    print("\(name) Win32 \(width)×\(height) px at \(scale)×")
+    print("\(name) GDI screen fallback \(width)×\(height) px at \(scale)×")
     guard width == Int32((canvas.width * scale).rounded()),
       height == Int32((canvas.height * scale).rounded())
     else { throw CaptureError.wrongSize }

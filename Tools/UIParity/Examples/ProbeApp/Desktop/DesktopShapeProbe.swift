@@ -257,6 +257,7 @@ struct DesktopShapeProbe {
     let windowTitle =
       "UI Parity Interactive · \(specimen.id) · \(appearance.rawValue) · pid=\(pid)"
 
+    try configureCaptureBackend()
     guard let window = NativeAPI.Window.create() else { throw CaptureError.noWindow }
     let state = InteractiveSessionState()
     let windowListener = window.addListener { event in
@@ -484,6 +485,7 @@ struct DesktopShapeProbe {
     geometryScale factor: Double,
     makeContent: (Double) -> AnyView
   ) throws -> CanvasCaptureResult {
+    try configureCaptureBackend()
     guard let window = NativeAPI.Window.create() else { throw CaptureError.noWindow }
     defer { _ = window.close() }
     _ = window.setFrameless(true)

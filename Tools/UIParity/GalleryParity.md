@@ -7,6 +7,14 @@
 | 系统 SwiftUI 的 DesktopUIGallery，macOS 27 | Windows、Linux、鸿蒙 PC | 外观、几何、绘制、交互均要求一致。平台限制逐项举证 |
 | 系统 SwiftUI 的 MobileUIGallery，iOS 27 | Linux、鸿蒙手机 | 主要布局、视觉层级、状态与交互。排除液态玻璃，其余效果仍需验证 |
 
+## 桌面采集后端
+
+使用带有 NativeAPI 新版 Swift 绑定的工作区（nativeapi 160ac8b1 或包含相同接口的版本）。Windows 验收 WinUI 3 时，在运行 ProbeApp 的 PowerShell 中设置 `$env:PARITY_VIEW_BACKEND = "winui3"`。构建时也需启用 WinUI 3 并安装对应 SDK。单独复现 Win32 用 `native`，Linux 的 `native` 对应 GTK。未指定时沿用 NativeAPI 默认设置。
+
+ProbeApp 在开窗前请求指定后端，并在采集时核对挂载结果。后端不符时停止本次采集。每个 PNG 旁的 `*-host.json` 记录请求后端、实际后端、焦点、缩放和截图来源。系统颜色快照可用时还会记录窗口激活状态、高对比度和实际明暗模式。与 Gallery 清单中的模拟激活状态分开核对。
+
+优先使用 NativeAPI 直接截图并检查像素尺寸。后端不支持或无调度器时使用原有平台采集方法，来源记为 `platform`。对照时应单独标明不同来源的结果。
+
 ## 先选状态，再选主机
 
 [GalleryInventory.standard](Sources/UIParity/GalleryInventory.swift) 记录源码文件、View、初始状态、交互步骤、目标与排除项。计划项和小样是多对多的关系。一个 Picker 可以拆成多个选中值和禁用状态。即便它们都能截图，也不能由此证明弹出菜单、选择写回或键盘操作正确。
