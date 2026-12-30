@@ -266,7 +266,7 @@ final class DesktopTextTruncationTests: XCTestCase {
       throw XCTSkip("NativeAPI.Window.contentView unavailable")
     }
     guard backend.supportsDesktopSingleLineTruncation else {
-      throw XCTSkip("Single-line desktop truncation applies to Win32 GDI and Linux GTK")
+      throw XCTSkip("Desktop truncation unavailable")
     }
 
     let rootID = NativeNodeID(rawValue: 1)
@@ -326,9 +326,22 @@ final class DesktopTextTruncationTests: XCTestCase {
     ])
     backend.endCommit()
 
+    let label = try XCTUnwrap(backend.nativeLabel(for: singleID))
+    let native = label.getFeatureSupport(.textTruncation) == .native
+    func checkNative(_ mode: NativeAPI.TextTruncationMode, _ text: String) {
+      XCTAssertEqual(label.truncationMode, mode)
+      XCTAssertEqual(label.lineLimit, 1)
+      XCTAssertEqual(label.text, text)
+      XCTAssertEqual(backend.effectiveLabelDisplayText(for: singleID), text)
+      XCTAssertNil(backend.truncationAccessibilityFallback(for: singleID))
+    }
     let tailDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
-    XCTAssertTrue(tailDisplayed.hasSuffix("\u{2026}"), "Expected tail ellipsis, got \(tailDisplayed)")
-    XCTAssertEqual(backend.truncationAccessibilityFallback(for: singleID), original)
+    if native {
+      checkNative(.tail, original)
+    } else {
+      XCTAssertTrue(tailDisplayed.hasSuffix("\u{2026}"), "Expected tail ellipsis, got \(tailDisplayed)")
+      XCTAssertEqual(backend.truncationAccessibilityFallback(for: singleID), original)
+    }
 
     // Rich text, multi-line, and unbounded labels stay untouched.
     XCTAssertEqual(backend.effectiveLabelDisplayText(for: richID), richProps.text)
@@ -340,14 +353,22 @@ final class DesktopTextTruncationTests: XCTestCase {
     headProps.truncationMode = .head
     backend.apply([.updateProps(id: singleID, changed: [.text], props: headProps)])
     let headDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
-    XCTAssertTrue(headDisplayed.hasPrefix("\u{2026}"), "Expected head ellipsis, got \(headDisplayed)")
+    if native {
+      checkNative(.head, original)
+    } else {
+      XCTAssertTrue(headDisplayed.hasPrefix("\u{2026}"), "Expected head ellipsis, got \(headDisplayed)")
+    }
 
     var middleProps = headProps
     middleProps.truncationMode = .middle
     backend.apply([.updateProps(id: singleID, changed: [.text], props: middleProps)])
     let middleDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
-    XCTAssertTrue(middleDisplayed.contains("\u{2026}"))
-    XCTAssertEqual(Set([tailDisplayed, headDisplayed, middleDisplayed]).count, 3)
+    if native {
+      checkNative(.middle, original)
+    } else {
+      XCTAssertTrue(middleDisplayed.contains("\u{2026}"))
+      XCTAssertEqual(Set([tailDisplayed, headDisplayed, middleDisplayed]).count, 3)
+    }
 
     // Widening restores the full original string without altering logical props.
     backend.batchSetFrames([
@@ -368,7 +389,7 @@ final class DesktopTextTruncationTests: XCTestCase {
     #if os(Linux)
       XCTAssertEqual(
         backend.truncationAccessibilityFallback(for: singleID),
-        unboundedReplacedProps.text
+        native ? nil : unboundedReplacedProps.text
       )
     #else
       XCTAssertNil(backend.truncationAccessibilityFallback(for: singleID))
@@ -383,16 +404,24 @@ final class DesktopTextTruncationTests: XCTestCase {
     largerFontProps.font = .system(size: 24)
     backend.apply([.updateProps(id: singleID, changed: [.font], props: largerFontProps)])
     let largerDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
-    XCTAssertNotEqual(largerDisplayed, original)
-    XCTAssertTrue(largerDisplayed.contains("\u{2026}"))
+    if native {
+      checkNative(.middle, original)
+    } else {
+      XCTAssertNotEqual(largerDisplayed, original)
+      XCTAssertTrue(largerDisplayed.contains("\u{2026}"))
+    }
 
     // Plain-text replacement refreshes truncation and updates accessibility fallback.
     var replacedProps = largerFontProps
     replacedProps.text = "Another long string for fast-path truncation check 88"
     backend.apply([.updateProps(id: singleID, changed: [.text], props: replacedProps)])
     let replacedDisplayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: singleID))
-    XCTAssertTrue(replacedDisplayed.contains("\u{2026}"))
-    XCTAssertEqual(backend.truncationAccessibilityFallback(for: singleID), replacedProps.text)
+    if native {
+      checkNative(.middle, replacedProps.text)
+    } else {
+      XCTAssertTrue(replacedDisplayed.contains("\u{2026}"))
+      XCTAssertEqual(backend.truncationAccessibilityFallback(for: singleID), replacedProps.text)
+    }
 
     // Recycling a truncated label clears prior truncation and accessibility state.
     backend.apply([.remove(id: singleID)])
@@ -413,6 +442,7 @@ final class DesktopTextTruncationTests: XCTestCase {
       (recycledID, CrossSwiftUIRuntime.Rect(x: 0, y: 0, width: 120, height: 20)),
     ])
     backend.endCommit()
+    XCTAssertEqual(backend.nativeLabel(for: recycledID)?.truncationMode, .tail)
     XCTAssertEqual(backend.effectiveLabelDisplayText(for: recycledID), "Short")
     XCTAssertNil(backend.truncationAccessibilityFallback(for: recycledID))
   }

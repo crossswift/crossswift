@@ -19,6 +19,7 @@ package struct ShapeDrawing: Equatable, Sendable {
   package var box: Box?
   package var stroke: Stroke?
   package var antialiased = true
+  package var strokeStyle: StrokeStyle?
 
   /// Keep the logical frame unchanged. Only the backing canvas needs extra
   /// space, rounded out to the host's allocation grid.

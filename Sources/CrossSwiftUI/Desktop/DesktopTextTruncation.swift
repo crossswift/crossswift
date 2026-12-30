@@ -256,7 +256,7 @@
         maxWidth: 0.0,
         lineLimit: 1,
         lineSpacing: 0.0,
-        tracking: tracking
+        tracking: tracking, truncationMode: .tail
       )
       return truncate(
         text,

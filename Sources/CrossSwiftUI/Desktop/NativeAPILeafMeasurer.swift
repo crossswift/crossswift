@@ -1,7 +1,4 @@
 #if !os(macOS)
-  #if os(Windows)
-    import WinSDK
-  #endif
   import CrossSwiftUIRuntime
   import NativeAPI
 
@@ -71,16 +68,35 @@
     private var trackingByFont: [Font: Double] = [:]
     private let fallbackMeasurer: DeterministicLeafMeasurer
     private let controlMeasurer: ((ControlMeasureRequest) -> CrossSwiftUIRuntime.Size?)?
+    private let nativeTextMeasurer: (String, NativeAPI.TextMeasureOptions) -> NativeAPI.Size
 
-    public init(
-      metrics: TextMetrics = .default,
+    public convenience init(
+      metrics: CrossSwiftUIRuntime.TextMetrics = .default,
       controlMeasurer: ((ControlMeasureRequest) -> CrossSwiftUIRuntime.Size?)? = nil
     ) {
+      self.init(
+        metrics: metrics,
+        controlMeasurer: controlMeasurer,
+        nativeTextMeasurer: { NativeAPI.View.measureText($0, options: $1) }
+      )
+    }
+
+    init(
+      metrics: CrossSwiftUIRuntime.TextMetrics = .default,
+      controlMeasurer: ((ControlMeasureRequest) -> CrossSwiftUIRuntime.Size?)? = nil,
+      nativeTextMeasurer: @escaping (String, NativeAPI.TextMeasureOptions) -> NativeAPI.Size
+    ) {
       self.controlMeasurer = controlMeasurer
+      self.nativeTextMeasurer = nativeTextMeasurer
       self.fallbackMeasurer = DeterministicLeafMeasurer(
         metrics: metrics,
         singleLineTextMeasurer: { text, font in
-          Self.measureSingleLineNative(text: text, font: font, tracking: 0)
+          Self.measureSingleLineNative(
+            text: text,
+            font: font,
+            tracking: 0,
+            measure: nativeTextMeasurer
+          )
             ?? CrossSwiftUIRuntime.Size(
               width: Double(text.count) * metrics.characterWidth,
               height: Double(font.size)
@@ -143,22 +159,6 @@
           text: request.text, font: request.font, fittedFont: fitted,
           tracking: request.tracking, hasRuns: !request.runs.isEmpty)
         nativeRequest.tracking = calibrated.tracking
-        #if os(Windows)
-          // Restrict the early GDI desktop-box return to explicit caller tracking so internally
-          // auto-calibrated default text still flows through computeTextSize and existing normalization.
-          if !usesWinUILabels,
-            nativeRequest.runs.isEmpty,
-            !nativeRequest.text.isEmpty,
-            request.tracking != 0,
-            nativeRequest.tracking != 0,
-            let tracked = measureGDITrackedTextLayout(nativeRequest),
-            tracked.size.height > 0
-          {
-            let measured = Self.normalizedGDITrackedDesktopBox(for: request, layout: tracked)
-            textCache.setValue(measured, forKey: request)
-            return measured
-          }
-        #endif
         var raw: CrossSwiftUIRuntime.Size
         if let rawSize = calibrated.rawSize,
           nativeRequest.tracking == 0,
@@ -234,6 +234,7 @@
       #if os(Windows)
         gdiFontMetricsCache.removeAll()
         titleGlyphs.removeAll()
+        capitalAscents.removeAll()
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         baselineOffsets.removeAll()
       #endif
@@ -253,7 +254,7 @@
 
     private func nativeLineHeight(_ font: Font) -> Double? {
       if let cached = lineHeights.value(forKey: font) { return cached }
-      guard let height = Self.measureSingleLineNative(text: "Hgj", font: font, tracking: 0)?.height
+      guard let height = measureSingleLineNative(text: "Hgj", font: font, tracking: 0)?.height
       else { return nil }
       lineHeights.setValue(height, forKey: font)
       return height
@@ -264,7 +265,7 @@
         guard request.fallbackLineHeight != nil else { return nil }
         let key = TextMeasureRequest(text: request.text, font: request.font)
         if let cached = fallbackLines.value(forKey: key) { return cached }
-        guard let size = Self.measureSingleLineNative(
+        guard let size = measureSingleLineNative(
           text: request.text, font: request.font ?? .body, tracking: 0)
         else { return nil }
         fallbackLines.setValue(size, forKey: key)
@@ -288,18 +289,9 @@
           return offset
         }
 
-        // Older Pango versions store the request but cannot apply it.
-        // Check a detached label once, without assuming a toolkit version.
-        private lazy var supportsFixedHeight: Bool = {
-          // A detached wrapping label can report more than one line
-          // at its minimum width. Keep the probe to a single glyph.
-          guard let probe = NativeAPI.Label.create("H") else { return false }
-          defer { probe.dispose() }
-          probe.setFontSize(13)
-          probe.setLineLimit(1)
-          probe.setLineHeight(40)
-          return abs(probe.intrinsicSize.height - 40) < 1
-        }()
+        private lazy var supportsFixedHeight =
+          NativeAPI.View.getBackendFeatureSupport(
+            NativeAPI.View.getDefaultBackend(), feature: .fixedLineHeight) == .native
       #endif
 
       func labelLineHeight(_ props: NativeNodeProps) -> Double {
@@ -442,71 +434,45 @@
           return hasLetter && hasSymbol
         }
 
-        private struct TitleGlyphMetrics {
-          let noDescenders: Set<UInt8>
-          let tallAscenders: Set<UInt8>
+        private struct TitleInkKey: Hashable {
+          let face: Font
+          let text: String
         }
 
-        // Query outline metrics only, never GDI text layout or rendering.
-        // Cache a printable ASCII repertoire per optical face. For shaping,
-        // fallback or missing outlines always keep the standard baseline.
-        private let titleGlyphs = TwoGenerationCache<Font, TitleGlyphMetrics>(generationLimit: 16)
+        private let titleGlyphs = TwoGenerationCache<TitleInkKey, Bool>(generationLimit: 256)
+        private let capitalAscents = TwoGenerationCache<Font, Double>(generationLimit: 16)
 
+        // Measure the shaped title on its actual backend. A large em keeps small
+        // overshoots distinct from descenders without drawing a second label.
         private func needsOpticalButtonShift(_ text: String, face: Font) -> Bool {
           guard !text.isEmpty, text.utf8.allSatisfy({ (32...126).contains($0) }) else { return false }
-          let metrics: TitleGlyphMetrics
-          if let cached = titleGlyphs.value(forKey: face) {
-            metrics = cached
+          let key = TitleInkKey(face: face, text: text)
+          if let cached = titleGlyphs.value(forKey: key) { return cached }
+          let em = 128.0
+          let options = NativeAPI.TextMeasureOptions(
+            fontFamily: face.family.isEmpty ? nil : face.family,
+            fontSize: em, fontWeight: CInt(face.weight.value.rounded()), italic: face.isItalic,
+            maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: 0, truncationMode: .tail)
+          func ink(_ sample: String) -> (ascent: Double, descent: Double)? {
+            let metrics = NativeAPI.View.measureTextMetrics(sample, options: options)
+            guard metrics.valid, metrics.backend == .winUi3, metrics.hasInk,
+              metrics.inkSource == .nativeGlyphBounds, metrics.firstBaseline > 0
+            else { return nil }
+            let ascent = metrics.firstBaseline - metrics.inkBounds.y
+            return (ascent, metrics.inkBounds.height - ascent)
+          }
+          guard let title = ink(text) else { return false }
+          let cap: Double
+          if let cached = capitalAscents.value(forKey: face) {
+            cap = cached
           } else {
-            guard let measured = Self.measureTitleGlyphMetrics(face: face) else { return false }
-            titleGlyphs.setValue(measured, forKey: face)
-            metrics = measured
+            guard let sample = ink("ABCDEFGHIJKLMNOPQRSTUVWXYZ"), sample.ascent > 0 else { return false }
+            cap = sample.ascent
+            capitalAscents.setValue(cap, forKey: face)
           }
-          return text.utf8.allSatisfy(metrics.noDescenders.contains)
-            && text.utf8.contains(where: metrics.tallAscenders.contains)
-        }
-
-        private static func measureTitleGlyphMetrics(face: Font) -> TitleGlyphMetrics? {
-          guard let dc = CreateCompatibleDC(nil) else { return nil }
-          defer { _ = DeleteDC(dc) }
-          var lf = Self.buildGDILogFont(font: face, scale: 1)
-          // A large em keeps small overshoots distinct from descenders and ascenders.
-          let em = 128
-          lf.lfHeight = -LONG(em)
-          guard let font = CreateFontIndirectW(&lf) else { return nil }
-          defer { _ = DeleteObject(font) }
-          guard let old = SelectObject(dc, font) else { return nil }
-          defer { _ = SelectObject(dc, old) }
-          var transform = MAT2()
-          transform.eM11.value = 1
-          transform.eM22.value = 1
-          var ascents: [UInt8: Int] = [:]
-          var noDescenders: Set<UInt8> = []
-          var capAscent = 0
-          for i in 32...126 {
-            var gm = GLYPHMETRICS()
-            let result = GetGlyphOutlineW(dc, UINT(i), UINT(GGO_METRICS), &gm, 0, nil, &transform)
-            guard result != UInt32.max else { continue }
-            let byte = UInt8(i)
-            let ascent = Int(gm.gmptGlyphOrigin.y)
-            let descent = Int(gm.gmBlackBoxY) - ascent
-            if descent < em / 10 {
-              noDescenders.insert(byte)
-            }
-            if gm.gmBlackBoxX > 0 && gm.gmBlackBoxY > 0 {
-              ascents[byte] = ascent
-              if (65...90).contains(byte) {
-                capAscent = max(capAscent, ascent)
-              }
-            }
-          }
-          guard capAscent > 0 else { return nil }
-          let tallAscenders = Set(
-            ascents.compactMap { byte, ascent in
-              ascent > capAscent ? byte : nil
-            }
-          )
-          return TitleGlyphMetrics(noDescenders: noDescenders, tallAscenders: tallAscenders)
+          let shift = title.descent < em / 10 && title.ascent.rounded() > cap.rounded()
+          titleGlyphs.setValue(shift, forKey: key)
+          return shift
         }
 
         // UIParity single-line measurements. At 15 pt the SwiftUI line
@@ -717,213 +683,6 @@
         return LabelFrameAdjustment(yOffset: -topShift, heightExpansion: heightExpansion)
       }
 
-      /// Rounds logical DIPs to Win32 GDI physical pixels using the same
-      /// nearest-away-from-zero rule as `ToPixels(value, scale)` in `view_windows.cpp`,
-      /// clamping overflowed values to 32-bit GDI pixel bounds.
-      static func gdiPixels(_ value: Double, scale: Double) -> Int {
-        guard value.isFinite, scale.isFinite, scale > 0 else { return 0 }
-        let scaled = value * scale
-        guard !scaled.isNaN else { return 0 }
-        let rounded = scaled.rounded()
-        if rounded >= Double(Int32.max) { return Int(Int32.max) }
-        if rounded <= Double(Int32.min) { return Int(Int32.min) }
-        return Int(rounded)
-      }
-
-      /// Result of Win32 GDI tracked-text layout measurement, pairing the raw GDI
-      /// box in logical DIPs with the exact laid-out line count.
-      struct GDITrackedTextLayout: Equatable {
-        let size: CrossSwiftUIRuntime.Size
-        let lineCount: Int
-      }
-
-      /// Normalizes a Win32 GDI tracked-text layout box to SwiftUI's desktop system
-      /// line box using GDI's actual line count when the request qualifies for
-      /// `desktopLineHeight`, avoiding DPI mismatch with `NativeAPI` single-line probes.
-      static func normalizedGDITrackedDesktopBox(
-        for request: TextMeasureRequest,
-        layout: GDITrackedTextLayout
-      ) -> CrossSwiftUIRuntime.Size {
-        guard let lineHeight = request.desktopLineHeight,
-          layout.size.height.isFinite, layout.size.height > 0
-        else {
-          return layout.size
-        }
-        if request.maxWidth == nil || request.lineLimit == 1 {
-          return CrossSwiftUIRuntime.Size(width: layout.size.width, height: lineHeight)
-        }
-        guard request.lineSpacing == 0,
-          layout.lineCount >= 1,
-          request.lineLimit.map({ layout.lineCount <= $0 }) ?? true
-        else {
-          return layout.size
-        }
-        return CrossSwiftUIRuntime.Size(
-          width: layout.size.width,
-          height: lineHeight * Double(layout.lineCount)
-        )
-      }
-
-      /// Pure Win32 GDI tracked-text layout measurer mirroring `LabelPaintSubclassProc`
-      /// (`view_windows.cpp`).
-      ///
-      /// `MeasureTextWithGdi` measures `tracking != 0` with a single `GetTextExtentPoint32W`
-      /// call that ignores explicit `\n`/`\r\n` breaks and estimates wrapping via
-      /// `ceil(singleLineWidth / maxWidth)`. At fractional DPI scales (e.g. 1.5x) with
-      /// negative tracking (e.g. `-0.5`, which rounds to `-1px` per character), that
-      /// single-line width can fall below `maxWidth`, under-reporting 2+ lines as 1 line
-      /// and causing `LabelPaintSubclassProc` (`ETO_CLIPPED`) to clip lines below line 1.
-      static func gdiTrackedTextLayout(
-        text: String,
-        maxWidth: Double?,
-        lineLimit: Int?,
-        lineSpacing: Double,
-        tracking: Double,
-        scale: Double,
-        lineHeightPx: Int,
-        measurePiecePx: (_ piece: String, _ extraPx: Int) -> Int
-      ) -> GDITrackedTextLayout {
-        let safeScale = (scale.isFinite && scale > 0) ? scale : 1.0
-        let safeLineHPx = max(1, lineHeightPx)
-        let extraPx = tracking != 0 ? gdiPixels(tracking, scale: safeScale) : 0
-        let clampedMaxWidth = maxWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil }
-        let availWPx = clampedMaxWidth.map { max(1, gdiPixels($0, scale: safeScale)) }
-        let safeLineSpacing = (lineSpacing.isFinite && lineSpacing > 0) ? lineSpacing : 0.0
-
-        // Single-line fast path matches `LabelPaintSubclassProc` when `lineLimit == 1`
-        // so overflowing single-line labels keep their full available width instead of
-        // shrinking to the first wrapped word.
-        if lineLimit == 1 {
-          var filtered = String.UnicodeScalarView()
-          filtered.reserveCapacity(text.unicodeScalars.count)
-          for scalar in text.unicodeScalars {
-            if scalar == "\r" { continue }
-            if scalar == "\n" {
-              if safeLineSpacing > 0 { break }
-              continue
-            }
-            filtered.append(scalar)
-          }
-          let singleLine = String(filtered)
-          let widthPx = singleLine.isEmpty ? 0 : max(0, measurePiecePx(singleLine, extraPx))
-          let rawWidthDips = Double(widthPx) / safeScale
-          var finalWidth = rawWidthDips > 0 ? rawWidthDips.rounded(.up) + 2.0 : 0.0
-          if let maxW = clampedMaxWidth, finalWidth > maxW {
-            finalWidth = maxW
-          }
-          let lineHDips = Double(safeLineHPx) / safeScale
-          let finalHeight = lineHDips > 0 ? lineHDips.rounded(.up) + 1.0 : 0.0
-          return GDITrackedTextLayout(
-            size: CrossSwiftUIRuntime.Size(width: max(0, finalWidth), height: max(0, finalHeight)),
-            lineCount: 1
-          )
-        }
-
-        struct LineState {
-          var totalWidthPx: Int = 0
-          var hasSpans: Bool = false
-        }
-
-        var lines: [LineState] = [LineState()]
-        let scalars = text.unicodeScalars
-        var index = scalars.startIndex
-        while index < scalars.endIndex {
-          let scalar = scalars[index]
-          if scalar == "\r" {
-            index = scalars.index(after: index)
-            continue
-          }
-          if scalar == "\n" {
-            lines.append(LineState())
-            index = scalars.index(after: index)
-            continue
-          }
-          let isSpace = (scalar == " " || scalar == "\t")
-          let start = index
-          index = scalars.index(after: index)
-          while index < scalars.endIndex {
-            let next = scalars[index]
-            if next == "\r" || next == "\n" { break }
-            if (next == " " || next == "\t") != isSpace { break }
-            index = scalars.index(after: index)
-          }
-          let piece = String(text[start..<index])
-          let pieceWidthPx = measurePiecePx(piece, extraPx)
-          if let availWPx,
-            lines[lines.count - 1].hasSpans,
-            !isSpace,
-            lines[lines.count - 1].totalWidthPx + pieceWidthPx > availWPx
-          {
-            lines.append(LineState())
-          }
-          if !lines[lines.count - 1].hasSpans, isSpace, lines.count > 1 {
-            continue
-          }
-          lines[lines.count - 1].hasSpans = true
-          lines[lines.count - 1].totalWidthPx += pieceWidthPx
-        }
-
-        let effectiveLines: Int
-        if let limit = lineLimit, limit > 0, lines.count > limit {
-          effectiveLines = limit
-        } else {
-          effectiveLines = lines.count
-        }
-
-        var maxLineWidthPx = 0
-        for i in 0..<effectiveLines {
-          maxLineWidthPx = max(maxLineWidthPx, max(0, lines[i].totalWidthPx))
-        }
-        if effectiveLines < lines.count, effectiveLines > 0 {
-          let ellW = max(0, measurePiecePx("\u{2026}", extraPx))
-          let lastW = max(0, lines[effectiveLines - 1].totalWidthPx) + ellW
-          let cappedLastW = availWPx.map { min($0, lastW) } ?? lastW
-          maxLineWidthPx = max(maxLineWidthPx, cappedLastW)
-        }
-
-        let rawWidthDips = Double(maxLineWidthPx) / safeScale
-        var finalWidth = rawWidthDips > 0 ? rawWidthDips.rounded(.up) + 2.0 : 0.0
-        if let maxW = clampedMaxWidth, finalWidth > maxW {
-          finalWidth = maxW
-        }
-
-        let lineHDips = Double(safeLineHPx) / safeScale
-        let spacingPx = safeLineSpacing > 0 ? gdiPixels(safeLineSpacing, scale: safeScale) : 0
-        let spacingDips = safeLineSpacing > 0
-          ? max(safeLineSpacing, Double(spacingPx) / safeScale)
-          : 0.0
-        let rawHeightDips =
-          Double(effectiveLines) * lineHDips
-          + Double(max(0, effectiveLines - 1)) * spacingDips
-        let finalHeight = rawHeightDips > 0 ? rawHeightDips.rounded(.up) + 1.0 : 0.0
-        return GDITrackedTextLayout(
-          size: CrossSwiftUIRuntime.Size(width: max(0, finalWidth), height: max(0, finalHeight)),
-          lineCount: effectiveLines
-        )
-      }
-
-      static func gdiTrackedTextSize(
-        text: String,
-        maxWidth: Double?,
-        lineLimit: Int?,
-        lineSpacing: Double,
-        tracking: Double,
-        scale: Double,
-        lineHeightPx: Int,
-        measurePiecePx: (_ piece: String, _ extraPx: Int) -> Int
-      ) -> CrossSwiftUIRuntime.Size {
-        gdiTrackedTextLayout(
-          text: text,
-          maxWidth: maxWidth,
-          lineLimit: lineLimit,
-          lineSpacing: lineSpacing,
-          tracking: tracking,
-          scale: scale,
-          lineHeightPx: lineHeightPx,
-          measurePiecePx: measurePiecePx
-        ).size
-      }
-
       #if os(Windows)
         func gdiLabelFrameAdjustment(
           _ props: NativeNodeProps,
@@ -960,156 +719,28 @@
             return cached
           }
           let measured = Self.measureGDIFontMetrics(font: font, scale: scale)
-            ?? Self.measureDirectWriteFallbackMetrics(font: font)
+            ?? Self.measureFallbackFontMetrics(font: font)
           guard let measured, measured.isValid else { return nil }
           gdiFontMetricsCache.setValue(measured, forKey: key)
           return measured
         }
 
-        private static let systemMessageLogFont: LOGFONTW = {
-          var ncm = NONCLIENTMETRICSW()
-          ncm.cbSize = UINT(MemoryLayout<NONCLIENTMETRICSW>.size)
-          if SystemParametersInfoW(
-            UINT(SPI_GETNONCLIENTMETRICS),
-            ncm.cbSize,
-            &ncm,
-            0
-          ) != false {
-            return ncm.lfMessageFont
-          }
-          var lf = LOGFONTW()
-          if let stock = GetStockObject(DEFAULT_GUI_FONT) {
-            _ = GetObjectW(stock, Int32(MemoryLayout<LOGFONTW>.size), &lf)
-          }
-          return lf
-        }()
-
-        private static func buildGDILogFont(font: Font, scale: Double) -> LOGFONTW {
-          var lf = systemMessageLogFont
-          let safeScale = scale > 0 ? scale : 1.0
-          let size = Double(font.size)
-          if size.isFinite, size > 0 {
-            lf.lfHeight = -LONG(max(1.0, (size * safeScale).rounded()))
-          }
-          let weight = Int(font.weight.value.rounded())
-          if weight > 0 {
-            lf.lfWeight = LONG(min(900, max(100, weight)))
-          }
-          lf.lfItalic = font.isItalic ? 1 : 0
-          lf.lfUnderline = 0
-          lf.lfStrikeOut = 0
-          if !font.family.isEmpty && font.family != "system-ui" {
-            let face: String
-            if font.family == "monospace" || font.family == "ui-monospace" {
-              face = "Consolas"
-            } else if font.family == "serif" || font.family == "ui-serif" {
-              face = "Georgia"
-            } else if font.family == "sans-serif" {
-              face = "Segoe UI"
-            } else {
-              face = font.family
-            }
-            let utf16 = Array(face.utf16)
-            withUnsafeMutablePointer(to: &lf.lfFaceName) { ptr in
-              ptr.withMemoryRebound(to: WCHAR.self, capacity: Int(LF_FACESIZE)) { dst in
-                let maxChars = max(0, Int(LF_FACESIZE) - 1)
-                let count = min(utf16.count, maxChars)
-                for i in 0..<count {
-                  dst[i] = utf16[i]
-                }
-                dst[count] = 0
-              }
-            }
-          }
-          return lf
-        }
-
         private static func measureGDIFontMetrics(font: Font, scale: Double) -> GDIFontMetrics? {
-          guard scale.isFinite, scale > 0 else { return nil }
-          guard let hdc = CreateCompatibleDC(nil) else { return nil }
-          defer { _ = DeleteDC(hdc) }
-          var lf = buildGDILogFont(font: font, scale: scale)
-          guard let hfont = CreateFontIndirectW(&lf) else { return nil }
-          let fontObject = UnsafeMutableRawPointer(hfont)
-          defer { _ = DeleteObject(fontObject) }
-          let previous = SelectObject(hdc, fontObject)
-          defer {
-            if let previous {
-              _ = SelectObject(hdc, previous)
-            }
-          }
-          var tm = TEXTMETRICW()
-          guard GetTextMetricsW(hdc, &tm) != false else { return nil }
-          return GDIFontMetrics.fromPixels(
-            ascent: Int(tm.tmAscent),
-            descent: Int(tm.tmDescent),
-            externalLeading: Int(tm.tmExternalLeading),
-            scale: scale
-          )
+          let layout = NativeAPI.View.measureTextLayout(
+            "Hg",
+            options: .init(
+              fontFamily: font.family.isEmpty ? nil : font.family,
+              fontSize: Double(font.size), fontWeight: CInt(font.weight.value.rounded()),
+              italic: font.isItalic, maxWidth: 0, lineLimit: 1, lineHeight: 0, lineSpacing: 0,
+              tracking: 0, scaleFactor: scale, textAlignment: .start))
+          guard layout.valid, layout.backend == .native, layout.lineCount == 1,
+            layout.firstBaseline > 0, layout.size.height >= layout.firstBaseline
+          else { return nil }
+          return GDIFontMetrics(
+            ascent: layout.firstBaseline, descent: layout.size.height - layout.firstBaseline)
         }
 
-        private func measureGDITrackedTextLayout(
-          _ request: TextMeasureRequest
-        ) -> GDITrackedTextLayout? {
-          let effectiveScale = (rasterScale.isFinite && rasterScale > 0) ? rasterScale : 1.0
-          let font = request.font ?? .body
-          guard let hdc = CreateCompatibleDC(nil) else { return nil }
-          defer { _ = DeleteDC(hdc) }
-          var lf = Self.buildGDILogFont(font: font, scale: effectiveScale)
-          guard let hfont = CreateFontIndirectW(&lf) else { return nil }
-          let fontObject = UnsafeMutableRawPointer(hfont)
-          defer { _ = DeleteObject(fontObject) }
-          let previousFont = SelectObject(hdc, fontObject)
-          defer {
-            if let previousFont {
-              _ = SelectObject(hdc, previousFont)
-            }
-          }
-          var tm = TEXTMETRICW()
-          let lineHeightPx: Int
-          if GetTextMetricsW(hdc, &tm) != false {
-            lineHeightPx = max(1, Int(tm.tmHeight) + Int(tm.tmExternalLeading))
-          } else {
-            let fallbackSize = Double(font.size) > 0 ? Double(font.size) : 13.0
-            lineHeightPx = max(1, Self.gdiPixels(fallbackSize, scale: effectiveScale))
-          }
-          let previousExtra = GetTextCharacterExtra(hdc)
-          defer {
-            _ = SetTextCharacterExtra(hdc, previousExtra)
-          }
-          var activeExtra = previousExtra
-          return Self.gdiTrackedTextLayout(
-            text: request.text,
-            maxWidth: request.maxWidth,
-            lineLimit: request.lineLimit,
-            lineSpacing: request.lineSpacing,
-            tracking: request.tracking,
-            scale: effectiveScale,
-            lineHeightPx: lineHeightPx,
-            measurePiecePx: { piece, extraPx in
-              let utf16 = Array(piece.utf16)
-              guard !utf16.isEmpty else { return 0 }
-              let targetExtra = Int32(clamping: extraPx)
-              if activeExtra != targetExtra {
-                _ = SetTextCharacterExtra(hdc, targetExtra)
-                activeExtra = targetExtra
-              }
-              var ext = WinSDK.SIZE(cx: 0, cy: 0)
-              let ok = utf16.withUnsafeBufferPointer { buf in
-                GetTextExtentPoint32W(hdc, buf.baseAddress, Int32(utf16.count), &ext)
-              }
-              return ok != false ? Int(ext.cx) : 0
-            }
-          )
-        }
-
-        private func measureGDITrackedText(
-          _ request: TextMeasureRequest
-        ) -> CrossSwiftUIRuntime.Size? {
-          measureGDITrackedTextLayout(request)?.size
-        }
-
-        private static func measureDirectWriteFallbackMetrics(font: Font) -> GDIFontMetrics? {
+        private static func measureFallbackFontMetrics(font: Font) -> GDIFontMetrics? {
           let metrics = NativeAPI.View.measureFontMetrics(.init(
             fontFamily: font.family.isEmpty ? nil : font.family,
             fontSize: Double(font.size),
@@ -1176,7 +807,7 @@
         func width(_ candidate: Font) -> Double? {
           var sum = 0.0
           for sample in samples {
-            guard let size = Self.measureSingleLineNative(text: sample, font: candidate, tracking: 0)
+            guard let size = measureSingleLineNative(text: sample, font: candidate, tracking: 0)
             else { return nil }
             sum += size.width
           }
@@ -1226,7 +857,7 @@
         let resolved = fittedFont ?? displayFont(text: text, font: face, tracking: 0, hasRuns: false)
         let options = Self.makeOptions(
           font: resolved, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
-        let width = NativeAPI.View.measureText(sample, options: options).width
+        let width = nativeTextMeasurer(sample, options).width
         guard width.isFinite, width > 0 else { return (tracking, nil) }
         let delta = (target - width) / Double(sample.utf8.count - 1)
         let limit = Double(face.size) * 0.06
@@ -1273,7 +904,7 @@
         var large = resolvedLabelFont(face)
         large.size *= 8
         func advance(_ sample: String) -> Double? {
-          guard let width = Self.measureSingleLineNative(text: sample, font: large, tracking: 0)?.width
+          guard let width = measureSingleLineNative(text: sample, font: large, tracking: 0)?.width
           else { return nil }
           #if os(Windows)
             return (width - 1.5) / 8
@@ -1288,7 +919,7 @@
         }
         let fitted = fittedFont ?? displayFont(text: text, font: face, tracking: 0, hasRuns: false)
         guard let estimate = advances[fitKey], let width = advance(text),
-          let raw = Self.measureSingleLineNative(text: text, font: fitted, tracking: 0)
+          let raw = measureSingleLineNative(text: text, font: fitted, tracking: 0)
         else { return nil }
         #if os(Windows)
           guard let ideal = estimate.idealWidth(text, face: face, advance: width) else { return nil }
@@ -1324,7 +955,7 @@
           guard let reference = MobileTextAdvances.referenceWidth(
             text, font: face, environment: environment
           ),
-            let raw = Self.measureSingleLineNative(text: text, font: face, tracking: 0),
+            let raw = measureSingleLineNative(text: text, font: face, tracking: 0),
             raw.width.isFinite, raw.width > 3
           else { return nil }
           let tracking = Self.mobileTracking(
@@ -1387,18 +1018,10 @@
           lineSpacing: request.lineSpacing,
           tracking: request.tracking
         )
-        let native = NativeAPI.View.measureText(" ", options: options)
+        let native = nativeTextMeasurer(" ", options)
         let height = native.height > 0 ? native.height : fallbackHeight
         return CrossSwiftUIRuntime.Size(width: 0, height: height)
       }
-
-      #if os(Windows)
-        if !usesWinUILabels, request.tracking != 0,
-          let tracked = measureGDITrackedText(request), tracked.height > 0
-        {
-          return tracked
-        }
-      #endif
 
       let options = Self.makeOptions(
         font: request.font,
@@ -1407,7 +1030,7 @@
         lineSpacing: request.lineSpacing,
         tracking: request.tracking
       )
-      let native = NativeAPI.View.measureText(request.text, options: options)
+      let native = nativeTextMeasurer(request.text, options)
       if native.width > 0 && native.height > 0 {
         return CrossSwiftUIRuntime.Size(width: native.width, height: native.height)
       }
@@ -1433,7 +1056,7 @@
           )
           // Rich text uses unadjusted host metrics. Do not share entries
           // with standalone labels whose tracking and line boxes may differ.
-          if let size = Self.measureSingleLineNative(
+          if let size = measureSingleLineNative(
             text: run.text, font: runFont, tracking: runTracking
           ) {
             var advance = size.width
@@ -1443,8 +1066,8 @@
               // a neutral sentinel and remove its advance, keeping the
               // host width when it already accounts for the whitespace.
               if index + 1 < request.runs.count, run.text.last == " ",
-                let suffix = Self.measureSingleLineNative(text: "|", font: runFont, tracking: runTracking),
-                let padded = Self.measureSingleLineNative(
+                let suffix = measureSingleLineNative(text: "|", font: runFont, tracking: runTracking),
+                let padded = measureSingleLineNative(
                   text: run.text + "|", font: runFont, tracking: runTracking)
               {
                 advance = max(advance, padded.width - suffix.width)
@@ -1489,49 +1112,46 @@
         }
       }
 
-      #if os(Windows)
-        if !usesWinUILabels {
-          let effectiveTracking = request.tracking != 0
-            ? request.tracking
-            : (request.runs.first(where: { $0.tracking != 0 })?.tracking ?? 0)
-          if effectiveTracking != 0 {
-            let joinedRequest = TextMeasureRequest(
-              text: joined,
-              font: dominantFont,
-              maxWidth: request.maxWidth,
-              lineLimit: request.lineLimit,
-              lineSpacing: request.lineSpacing,
-              tracking: effectiveTracking
-            )
-            if let tracked = measureGDITrackedText(joinedRequest), tracked.height > 0 {
-              return tracked
-            }
-          }
-        }
-      #endif
+      let effectiveTracking = request.tracking != 0
+        ? request.tracking
+        : (request.runs.first(where: { $0.tracking != 0 })?.tracking ?? 0)
       let options = Self.makeOptions(
         font: dominantFont,
         maxWidth: request.maxWidth,
         lineLimit: request.lineLimit,
         lineSpacing: request.lineSpacing,
-        tracking: request.tracking
+        tracking: effectiveTracking
       )
-      let native = NativeAPI.View.measureText(joined, options: options)
+      let native = nativeTextMeasurer(joined, options)
       if native.width > 0 && native.height > 0 {
         return CrossSwiftUIRuntime.Size(width: native.width, height: native.height)
       }
       return fallbackMeasurer.measureText(request)
     }
 
-    private static func measureSingleLineNative(
+    private func measureSingleLineNative(
       text: String,
       font: Font,
       tracking: Double
     ) -> CrossSwiftUIRuntime.Size? {
+      Self.measureSingleLineNative(
+        text: text,
+        font: font,
+        tracking: tracking,
+        measure: nativeTextMeasurer
+      )
+    }
+
+    private static func measureSingleLineNative(
+      text: String,
+      font: Font,
+      tracking: Double,
+      measure: (String, NativeAPI.TextMeasureOptions) -> NativeAPI.Size
+    ) -> CrossSwiftUIRuntime.Size? {
       if text.isEmpty {
-        let space = NativeAPI.View.measureText(
+        let space = measure(
           " ",
-          options: makeOptions(font: font, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
+          makeOptions(font: font, maxWidth: nil, lineLimit: 1, lineSpacing: 0, tracking: 0)
         )
         guard space.height > 0 else { return nil }
         return CrossSwiftUIRuntime.Size(width: 0, height: space.height)
@@ -1543,12 +1163,12 @@
         lineSpacing: 0,
         tracking: tracking
       )
-      let native = NativeAPI.View.measureText(text, options: options)
+      let native = measure(text, options)
       guard native.width > 0 && native.height > 0 else { return nil }
       return CrossSwiftUIRuntime.Size(width: native.width, height: native.height)
     }
 
-    private static func makeOptions(
+    static func makeOptions(
       font: Font?,
       maxWidth: Double?,
       lineLimit: Int?,
@@ -1559,6 +1179,8 @@
       let family: String? = resolved.family.isEmpty ? nil : resolved.family
       let clampedMaxWidth = maxWidth.flatMap { ($0.isFinite && $0 > 0) ? $0 : nil } ?? 0.0
       let clampedLimit = lineLimit.flatMap { $0 > 0 ? CInt($0) : nil } ?? 0
+      let clampedSpacing = lineSpacing.isFinite ? lineSpacing : 0.0
+      let clampedTracking = tracking.isFinite ? tracking : 0.0
       return NativeAPI.TextMeasureOptions(
         fontFamily: family,
         fontSize: Double(resolved.size),
@@ -1566,8 +1188,8 @@
         italic: resolved.isItalic,
         maxWidth: clampedMaxWidth,
         lineLimit: clampedLimit,
-        lineSpacing: lineSpacing,
-        tracking: tracking
+        lineSpacing: clampedSpacing,
+        tracking: clampedTracking, truncationMode: .tail
       )
     }
   }

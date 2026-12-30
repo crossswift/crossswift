@@ -77,6 +77,25 @@ final class ShapeDrawingTests: XCTestCase {
     XCTAssertEqual(Color.black.opacity(0.3).desktopFill(over: .white).opacity, 76.0 / 255)
   }
 
+  func testNativeStrokeStyleSurvivesCoalescingAndInvalidatesPath() {
+    MainActor.assumeIsolated {
+      let style = StrokeStyle(
+        lineWidth: 2, lineCap: .round, lineJoin: .bevel, miterLimit: 4, dash: [6, 3], dashPhase: 1)
+      let backend = FakeNativeBackend()
+      let renderer = NativeRenderer(
+        backend: backend, root: AnyView(Rectangle().stroke(.black, style: style).frame(width: 56, height: 40)))
+      renderer.resize(to: Size(width: 100, height: 80))
+      renderer.mount()
+      guard let node = backend.liveNodes.values.first(where: { $0.kind == .shape }) else {
+        return XCTFail("Missing rectangle")
+      }
+      XCTAssertEqual(node.props.shapeDrawing.strokeStyle, style)
+      var changed = node.props
+      changed.shapeDrawing.strokeStyle?.dashPhase = 2
+      XCTAssertTrue(changed.changedFields(from: node.props).contains(.path))
+    }
+  }
+
   func testNativeShapesRetainPaintOptionsAndInvalidatePaths() {
     MainActor.assumeIsolated {
       let backend = FakeNativeBackend()

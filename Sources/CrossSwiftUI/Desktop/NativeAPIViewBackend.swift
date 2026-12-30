@@ -10,7 +10,8 @@
   ///
   /// - Layout authority lives exclusively in Layer 3 (`LayoutEngine` via ``NativeRenderer``).
   /// - Leaf measurements flow through ``NativeAPILeafMeasurer`` backed by
-  ///   `NativeAPI.View.measureText(_:options:)` and real native `intrinsicSize`.
+  ///   `NativeAPI.View.measureText(_:options:)`,
+  ///   `NativeAPI.View.measureControl(_:items:window:)`, and real native `intrinsicSize`.
   /// - Geometry placement commits in a single batch call via `NativeAPI.View.setFrames`.
   /// - Root-content-relative raw pointer events forward to ``onRawPointer`` for
   ///   Layer 3 ``PointerGestureArbiter`` arbitration.
@@ -99,7 +100,7 @@
         default: .macOS27,
         processEnvironment: ProcessInfo.processInfo.environment
       )
-      env.desktopWindowActive = window.isFocused
+      env.desktopWindowActive = NativeAPI.Window.isKeyWindowSupported() ? window.isKeyWindow : window.isFocused
       return env
     }()
     public var environment: EnvironmentValues {
@@ -150,14 +151,14 @@
       private var titleSnaps: [NativeNodeID: Double] = [:]
       private var scrollResiduals: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
       private var scrollPositions: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
-      private lazy var rasterScale = windowRasterScale()
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
       private let centersNativeLabels = true
-      private lazy var rasterScale = NativeAPI.DisplayManager.shared.getPrimary()?.scaleFactor ?? 1
       private var gtkRemainders: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
-    #else
-      private var rasterScale = 1.0
     #endif
+    private lazy var rasterScale: Double = {
+      let scale = window.scaleFactor
+      return scale.isFinite && scale > 0 ? scale : 1
+    }()
     private var hostListener: NativeAPI.ListenerId?
     private var windowListener: NativeAPI.ListenerId?
     private var pendingRender: (() -> Void)?
@@ -218,12 +219,6 @@
     private var pendingInitialCanvasDraws: Set<NativeNodeID> = []
     private var recycledCanvasIDs: Set<NativeNodeID> = []
     private var intrinsicChromeCache: [ControlMeasureKind: CrossSwiftUIRuntime.Size] = [:]
-    #if os(Linux)
-      // Off-tree GTK sizing probes per backend, never attached to a window or
-      // listener. Disposed on measurement invalidation and backend teardown.
-      private var sizingCheckbox: NativeAPI.Checkbox?
-      private var sizingPicker: NativeAPI.Picker?
-    #endif
     private var commitDepth = 0
     #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
       private var commitUsesConfiguredIOS27Appearance = false
@@ -242,6 +237,10 @@
     }
     internal func truncationAccessibilityFallback(for id: NativeNodeID) -> String? {
       truncationAccessibleText[id]
+    }
+    private lazy var usesNativeTruncation = hostView.getFeatureSupport(.textTruncation) == .native
+    internal func nativeLabel(for id: NativeNodeID) -> NativeAPI.Label? {
+      views[id] as? NativeAPI.Label
     }
     internal var supportsDesktopSingleLineTruncation: Bool {
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
@@ -265,7 +264,7 @@
       var width: Double
       var height: Double
       var drawing: ShapeDrawing
-      var snapScale: Double?
+      var antialiasing: CanvasAntialiasingState
       var outset: Double
       var outlineWidth: Double
       var pathCommands: [Double]
@@ -304,10 +303,6 @@
 
     deinit {
       DesktopPerfLogger.shared?.flush()
-      #if os(Linux)
-        sizingCheckbox?.dispose()
-        sizingPicker?.dispose()
-      #endif
       for bucketViews in viewPool.values {
         for view in bucketViews {
           view.dispose()
@@ -420,12 +415,7 @@
     }
 
     public func invalidateMeasurementCaches() {
-      #if os(Linux)
-        sizingCheckbox?.dispose()
-        sizingCheckbox = nil
-        sizingPicker?.dispose()
-        sizingPicker = nil
-      #endif
+      NativeAPI.View.releaseControlMeasureResources()
       intrinsicChromeCache.removeAll()
       nativeLeafMeasurer.invalidateCaches()
     }
@@ -1408,16 +1398,6 @@
     }
 
     #if os(Windows)
-      private func windowRasterScale() -> Double {
-        typealias DpiForWindow = @convention(c) (HWND?) -> UINT
-        guard let pointer = window.nativeObject,
-          let module = (Array("user32.dll".utf16) + [0]).withUnsafeBufferPointer({ GetModuleHandleW($0.baseAddress) }),
-          let proc = "GetDpiForWindow".withCString({ GetProcAddress(module, $0) })
-        else { return 1 }
-        let dpi = unsafeBitCast(proc, to: DpiForWindow.self)(pointer.assumingMemoryBound(to: HWND__.self))
-        return dpi > 0 ? Double(dpi) / 96 : 1
-      }
-
       static func scrollResidual(_ position: Double, scale: Double) -> Double {
         guard scale > 0, scale.isFinite else { return 0 }
         let pixels = position * scale
@@ -1608,7 +1588,7 @@
         let prevFrame = nodeFrames[id]
         nodeFrames[id] = rect
         guard let view = views[id] else { continue }
-        if supportsDesktopSingleLineTruncation,
+        if supportsDesktopSingleLineTruncation, !usesNativeTruncation,
           kinds[id] == .text,
           let props = propsCache[id],
           DesktopTextTruncation.isEligible(props),
@@ -1735,9 +1715,13 @@
       }
       windowListener = window.addListener { [weak self] event in
         MainActor.assumeIsolated {
-          if case .focused = event {
+          if case .becameKey = event {
             self?.updateWindowActivation(true)
-          } else if case .blurred = event {
+          } else if case .resignedKey = event {
+            self?.updateWindowActivation(false)
+          } else if case .focused = event, !NativeAPI.Window.isKeyWindowSupported() {
+            self?.updateWindowActivation(true)
+          } else if case .blurred = event, !NativeAPI.Window.isKeyWindowSupported() {
             self?.updateWindowActivation(false)
           } else if case .resized = event {
             self?.syncSize()
@@ -1746,7 +1730,7 @@
               let previousScale = self?.rasterScale ?? 1
             #endif
             let scaleChanged: Bool
-            if let self, scale > 0, self.rasterScale != scale {
+            if let self, scale.isFinite, scale > 0, self.rasterScale != scale {
               scaleChanged = true
               self.rasterScale = scale
               #if os(Windows)
@@ -1763,7 +1747,7 @@
               #endif
               var redraw: [(NativeNodeID, CrossSwiftUIRuntime.Rect)] = []
               for (id, state) in self.canvasDrawCache
-              where !state.drawing.antialiased || state.drawing.stroke == .center {
+              where state.antialiasing.needsRedrawOnScaleChange(stroke: state.drawing.stroke) {
                 if let frame = self.nodeFrames[id] { redraw.append((id, frame)) }
               }
               for (id, _) in redraw { self.pendingInitialCanvasDraws.insert(id) }
@@ -1798,6 +1782,7 @@
             DesktopPerfLogger.shared?.flush()
             self?.drainViewPool()
             self?.imageCache.removeAll(keepingCapacity: false)
+            NativeAPI.View.releaseControlMeasureResources()
           }
         }
       }
@@ -2145,6 +2130,7 @@
           if prevProps == nil || (prevProps?.lineLimit ?? 0) > 0 {
             label.setLineLimit(0)
           }
+          if prevProps?.truncationMode != .tail { label.setTruncationMode(.tail) }
           // A zero SwiftUI spacing can still require negative Pango
           // spacing to compensate for the host's extra leading.
           label.setLineHeight(0)
@@ -2154,8 +2140,9 @@
       case .canvas:
         // Avoid calling `clearDrawing()` while detached in the pool: that queues a
         // blank native `canvasPaint` on `endCommit()` for every unused pooled canvas
-        // and during teardown. Recycled canvases instead clear any absent path/fill/
-        // stroke on first reuse via `recycledCanvasIDs` in `applyCanvasDrawing`.
+        // and during teardown. Recycled canvases instead synchronize antialiasing and
+        // clear any absent path/fill/stroke on first reuse via `recycledCanvasIDs` in
+        // `applyCanvasDrawing`.
         break
       }
 
@@ -2635,7 +2622,7 @@
             label.setTracking(tracking)
             appliedLabelTracking[id] = tracking
           }
-          if supportsDesktopSingleLineTruncation, DesktopTextTruncation.isEligible(props) {
+          if supportsDesktopSingleLineTruncation, !usesNativeTruncation, DesktopTextTruncation.isEligible(props) {
             scheduleLabelTruncationRefresh(id: id, deferTextWrite: true)
             return
           }
@@ -3027,7 +3014,7 @@
         props.textRuns.isEmpty && !props.text.isEmpty
         && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
 
-      guard supportsDesktopSingleLineTruncation, DesktopTextTruncation.isEligible(props) else {
+      guard supportsDesktopSingleLineTruncation, !usesNativeTruncation, DesktopTextTruncation.isEligible(props) else {
         let wasTruncated = appliedLabelDisplayText.removeValue(forKey: id) != nil
         if truncationAccessibleText[id] != nil {
           clearTruncationAccessibilityFallback(id: id, view: label, props: props)
@@ -3265,7 +3252,7 @@
         && (previous?.underline == true || previous?.strikethrough == true
           || (previous?.font?.isItalic ?? false))
       let eligibleForTruncation =
-        supportsDesktopSingleLineTruncation && DesktopTextTruncation.isEligible(props)
+        supportsDesktopSingleLineTruncation && !usesNativeTruncation && DesktopTextTruncation.isEligible(props)
       var deferPlainTextWrite = false
       var deferredSyntheticRun = false
 
@@ -3295,6 +3282,13 @@
       if changed.contains(.text) {
         if !isInitial || props.textAlignment != .leading {
           label.setTextAlignment(Self.nativeTextAlignment(props.textAlignment))
+        }
+        if usesNativeTruncation && (!isInitial || props.truncationMode != .tail) {
+          switch props.truncationMode {
+          case .head: label.setTruncationMode(.head)
+          case .middle: label.setTruncationMode(.middle)
+          case .tail: label.setTruncationMode(.tail)
+          }
         }
         let limit = CInt(max(0, props.lineLimit ?? 0))
         if !isInitial || limit > 0 {
@@ -3589,19 +3583,32 @@
       let emptyPath = kind == .path && props.pathCommands.isEmpty
       let drawing = props.shapeDrawing
       let box = kind == .shape && drawing.box != nil && props.gradient == nil
-      let ring = box && drawing.stroke != nil && props.borderWidth > 0 && props.borderColor != nil
+      let pen = drawing.strokeStyle
+      let ring = pen == nil && box && drawing.stroke != nil && props.borderWidth > 0 && props.borderColor != nil
       let fill = ring ? props.borderColor : (emptyPath ? nil : canvasFill(id: id, kind: kind, props: props))
       let strokeColor: CrossSwiftUIRuntime.Color? =
         (!ring && !emptyPath && props.borderWidth > 0) ? props.borderColor : nil
       let strokeWidth: Double = (strokeColor != nil) ? props.borderWidth : 0
-      let outset = ring ? canvasOutset(props) : 0
+      let outset = box ? canvasOutset(props) : 0
       let outlineWidth = ring ? props.borderWidth : 0
-      let commands = drawing.fillCommands(props.pathCommands, scale: rasterScale)
+      let prev = canvasDrawCache[id]
+      let antialiasing = NativeAPICanvasAntialiasing.resolveAndApply(
+        on: canvas,
+        desired: drawing.antialiased,
+        previous: prev?.antialiasing,
+        wasRecycled: wasRecycled,
+        rasterScale: rasterScale
+      )
+      let commands = NativeAPICanvasAntialiasing.preparePathCommands(
+        props.pathCommands,
+        drawing: drawing,
+        antialiasing: antialiasing
+      )
       let next = CanvasDrawState(
         width: w,
         height: h,
         drawing: drawing,
-        snapScale: drawing.antialiased ? nil : rasterScale,
+        antialiasing: antialiasing,
         outset: outset,
         outlineWidth: outlineWidth,
         pathCommands: commands,
@@ -3612,7 +3619,6 @@
         strokeColor: strokeColor,
         strokeWidth: strokeWidth
       )
-      let prev = canvasDrawCache[id]
       if !wasRecycled && prev == next {
         return
       }
@@ -3623,7 +3629,7 @@
       let pathChanged: Bool = {
         guard let prev else { return true }
         if prev.pathCommands != next.pathCommands || prev.pathFillRule != next.pathFillRule
-          || prev.drawing != next.drawing || prev.snapScale != next.snapScale
+          || prev.drawing != next.drawing || prev.antialiasing != next.antialiasing
           || prev.outset != outset || prev.outlineWidth != outlineWidth {
           return true
         }
@@ -3646,6 +3652,7 @@
       let strokeChanged: Bool = {
         guard let prev else { return true }
         return prev.strokeColor != next.strokeColor || prev.strokeWidth != next.strokeWidth
+          || prev.drawing.strokeStyle != next.drawing.strokeStyle
       }()
 
       if pathChanged {
@@ -3653,9 +3660,15 @@
           let cmds = Self.decodePathCommands(commands)
           canvas.setPath(cmds, evenOdd: props.pathFillRule == 0)
         } else if box && w > 0 && h > 0 {
-          let frame = CGRect(x: outset, y: outset, width: w, height: h)
-          let outline = drawing.outline(in: frame, radius: props.cornerRadius, lineWidth: outlineWidth)
-          let raw = drawing.fillCommands(outline.commands, scale: rasterScale)
+          let inset = pen != nil && drawing.stroke == .inside ? strokeWidth / 2 : 0
+          let frame = CGRect(x: outset, y: outset, width: w, height: h).insetBy(dx: inset, dy: inset)
+          let outline = drawing.outline(
+            in: frame, radius: max(0, props.cornerRadius - inset), lineWidth: outlineWidth)
+          let raw = NativeAPICanvasAntialiasing.preparePathCommands(
+            outline.commands,
+            drawing: drawing,
+            antialiasing: antialiasing
+          )
           canvas.setPath(Self.decodePathCommands(raw), evenOdd: ring)
         } else if !emptyPath && w > 0 && h > 0 {
           // Inset stroked box shapes by half the stroke width so strokes drawn
@@ -3670,7 +3683,12 @@
           )
           let radius = props.cornerRadius > 0 ? max(0, props.cornerRadius - inset) : 0
           let rectPath = Path(roundedRect: rect, cornerRadius: radius)
-          canvas.setPath(Self.decodePathCommands(rectPath.commands), evenOdd: false)
+          let raw = NativeAPICanvasAntialiasing.preparePathCommands(
+            rectPath.commands,
+            drawing: drawing,
+            antialiasing: antialiasing
+          )
+          canvas.setPath(Self.decodePathCommands(raw), evenOdd: false)
         } else if hadPriorDrawing {
           canvas.setPath([], evenOdd: false)
         }
@@ -3710,7 +3728,18 @@
 
       if strokeChanged {
         if let strokeColor, strokeWidth > 0 {
-          canvas.setStroke(Self.nativeColor(strokeColor), width: strokeWidth)
+          if let pen {
+            let style = NativeAPI.CanvasStrokeStyle(
+              width: strokeWidth,
+              lineCap: .init(rawValue: CInt(pen.lineCap.rawValue)) ?? .butt,
+              lineJoin: .init(rawValue: CInt(pen.lineJoin.rawValue)) ?? .miter,
+              miterLimit: Double(pen.miterLimit), dashPhase: Double(pen.dashPhase))
+            canvas.setStrokeStyle(
+              Self.nativeColor(strokeColor), style: style,
+              dashes: pen.dash.map { NativeAPI.StrokeDash(length: Double($0)) })
+          } else {
+            canvas.setStroke(Self.nativeColor(strokeColor), width: strokeWidth)
+          }
         } else if hadPriorDrawing {
           canvas.clearStroke()
         }
@@ -3718,6 +3747,97 @@
     }
 
     // MARK: - Native control intrinsic measurement
+
+    nonisolated static func controlMeasureSpec(
+      for request: ControlMeasureRequest
+    ) -> (options: NativeAPI.ControlMeasureOptions, items: [String])? {
+      let fontFamily = request.font.flatMap { $0.family.isEmpty ? nil : $0.family }
+      let fontSize: Double = request.font.flatMap {
+        let size = Double($0.size)
+        return (size.isFinite && size > 0) ? size : nil
+      } ?? 0
+      let fontWeight: CInt = request.font.map { CInt($0.weight.value.rounded()) } ?? 0
+      let italic = request.font?.isItalic ?? false
+
+      switch request.kind {
+      case .button where !request.isPlain:
+        return (
+          NativeAPI.ControlMeasureOptions(
+            kind: .button,
+            text: request.label,
+            fontFamily: fontFamily,
+            fontSize: fontSize,
+            fontWeight: fontWeight,
+            italic: italic,
+            checked: false,
+            selectedIndex: -1
+          ),
+          []
+        )
+
+      case .checkbox:
+        return (
+          NativeAPI.ControlMeasureOptions(
+            kind: .checkbox,
+            text: request.label,
+            fontFamily: fontFamily,
+            fontSize: fontSize,
+            fontWeight: fontWeight,
+            italic: italic,
+            checked: false,
+            selectedIndex: -1
+          ),
+          []
+        )
+
+      case .picker:
+        let sample = request.label.isEmpty ? request.placeholder : request.label
+        let items = sample.isEmpty ? [] : [sample]
+        let selectedIndex: CInt = sample.isEmpty ? -1 : 0
+        return (
+          NativeAPI.ControlMeasureOptions(
+            kind: .picker,
+            text: sample.isEmpty ? nil : sample,
+            fontFamily: fontFamily,
+            fontSize: fontSize,
+            fontWeight: fontWeight,
+            italic: italic,
+            checked: false,
+            selectedIndex: selectedIndex
+          ),
+          items
+        )
+
+      default:
+        return nil
+      }
+    }
+
+    nonisolated static func validatedControlMeasureSize(
+      _ result: NativeAPI.ControlMeasureResult
+    ) -> CrossSwiftUIRuntime.Size? {
+      guard result.valid else { return nil }
+      var width = result.naturalSize.width.isFinite ? result.naturalSize.width : 0
+      var height = result.naturalSize.height.isFinite ? result.naturalSize.height : 0
+      if result.hasMinimumSize {
+        if result.minimumSize.width.isFinite {
+          width = max(width, result.minimumSize.width)
+        }
+        if result.minimumSize.height.isFinite {
+          height = max(height, result.minimumSize.height)
+        }
+      }
+      guard width > 0 && height > 0 else { return nil }
+      return CrossSwiftUIRuntime.Size(width: width, height: height)
+    }
+
+    private func measureNativeControl(
+      for request: ControlMeasureRequest
+    ) -> CrossSwiftUIRuntime.Size? {
+      guard let spec = Self.controlMeasureSpec(for: request) else { return nil }
+      let result = NativeAPI.View.measureControl(spec.options, items: spec.items, window: window)
+      return Self.validatedControlMeasureSize(result)
+    }
 
     private func measureNativeControlIntrinsicSize(
       _ request: ControlMeasureRequest
@@ -3736,60 +3856,15 @@
         return request.label.isEmpty ? size : nil
 
       case .checkbox:
-        if request.label.isEmpty {
-          if let cached = intrinsicChromeCache[.checkbox] {
-            return cached
-          }
-          #if os(Windows)
-            let size = CrossSwiftUIRuntime.Size(width: 20.0, height: 24.0)
-            intrinsicChromeCache[.checkbox] = size
-            return size
-          #else
-            guard let cb = NativeAPI.Checkbox.create("", isChecked: false) else { return nil }
-            defer { cb.dispose() }
-            let s = cb.intrinsicSize
-            guard s.width > 0 && s.height > 0 else { return nil }
-            let size = CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
-            intrinsicChromeCache[.checkbox] = size
-            return size
-          #endif
+        let cacheEmptyChrome = request.label.isEmpty && request.font == nil
+        if cacheEmptyChrome, let cached = intrinsicChromeCache[.checkbox] {
+          return cached
         }
-        #if os(Windows)
-          let font = request.font ?? .body
-          let opts = NativeAPI.TextMeasureOptions(
-            fontFamily: font.family.isEmpty ? nil : font.family,
-            fontSize: Double(font.size) > 0 ? Double(font.size) : 14.0,
-            fontWeight: CInt(font.weight.value.rounded()),
-            italic: font.isItalic,
-            maxWidth: 0,
-            lineLimit: 1,
-            lineSpacing: 0,
-            tracking: 0
-          )
-          let m = NativeAPI.View.measureText(request.label, options: opts)
-          return CrossSwiftUIRuntime.Size(
-            width: max(20.0, ceil(m.width) + 28.0),
-            height: max(24.0, ceil(m.height) + 4.0)
-          )
-        #else
-          #if os(Linux)
-            let cb: NativeAPI.Checkbox
-            if let probe = sizingCheckbox {
-              cb = probe
-              cb.setText(request.label)
-            } else {
-              guard let fresh = NativeAPI.Checkbox.create(request.label, isChecked: false) else { return nil }
-              sizingCheckbox = fresh
-              cb = fresh
-            }
-          #else
-            guard let cb = NativeAPI.Checkbox.create(request.label, isChecked: false) else { return nil }
-            defer { cb.dispose() }
-          #endif
-          let s = cb.intrinsicSize
-          guard s.width > 0 && s.height > 0 else { return nil }
-          return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
-        #endif
+        guard let size = measureNativeControl(for: request) else { return nil }
+        if cacheEmptyChrome {
+          intrinsicChromeCache[.checkbox] = size
+        }
+        return size
 
       case .slider:
         if let cached = intrinsicChromeCache[.slider] {
@@ -3816,88 +3891,10 @@
         return CrossSwiftUIRuntime.Size(width: request.maxWidth ?? size.width, height: size.height)
 
       case .button where !request.isPlain:
-        #if os(Windows)
-          if !request.label.isEmpty {
-            let font = request.font
-            let fontSize = font.map { Double($0.size) } ?? 14.0
-            let opts = NativeAPI.TextMeasureOptions(
-              fontFamily: font.flatMap { $0.family.isEmpty ? nil : $0.family },
-              fontSize: fontSize > 0 ? fontSize : 14.0,
-              fontWeight: font.map { CInt($0.weight.value.rounded()) } ?? 400,
-              italic: font?.isItalic ?? false,
-              maxWidth: 0,
-              lineLimit: 1,
-              lineSpacing: 0,
-              tracking: 0
-            )
-            let m = NativeAPI.View.measureText(request.label, options: opts)
-            let w = m.width > 0 ? max(44.0, ceil(m.width) + 24.0) : 80.0
-            let h = m.height > 0 ? max(30.0, ceil(m.height) + 12.0) : 32.0
-            return CrossSwiftUIRuntime.Size(width: w, height: h)
-          }
-          return CrossSwiftUIRuntime.Size(width: 80.0, height: 32.0)
-        #else
-          // Always measure a fresh NativeAPI.Button on controlCache misses.
-          // Reusing a detached GTK button across GetNativeIntrinsicSize()
-          // probe-window attach/detach cycles and gtk_button_set_label()
-          // leaves stale GTK/Pango sizing state (notably under GDK_SCALE=2)
-          // that diverges from newly constructed buttons.
-          guard let btn = NativeAPI.Button.create(request.label) else { return nil }
-          defer { btn.dispose() }
-          if let font = request.font {
-            btn.setFontFamily(font.family.isEmpty ? nil : font.family)
-            btn.setFontSize(Double(font.size))
-            btn.setFontWeight(CInt(font.weight.value.rounded()))
-          }
-          let s = btn.intrinsicSize
-          guard s.width > 0 && s.height > 0 else { return nil }
-          return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
-        #endif
+        return measureNativeControl(for: request)
 
       case .picker:
-        #if os(Windows)
-          let sample = request.label.isEmpty ? request.placeholder : request.label
-          if !sample.isEmpty {
-            let opts = NativeAPI.TextMeasureOptions(
-              fontFamily: nil,
-              fontSize: 14.0,
-              fontWeight: 400,
-              italic: false,
-              maxWidth: 0,
-              lineLimit: 1,
-              lineSpacing: 0,
-              tracking: 0
-            )
-            let m = NativeAPI.View.measureText(sample, options: opts)
-            let w = m.width > 0 ? (ceil(m.width) + 54.0) : 100.0
-            return CrossSwiftUIRuntime.Size(width: w, height: 32.0)
-          }
-          return CrossSwiftUIRuntime.Size(width: 100.0, height: 32.0)
-        #else
-          #if os(Linux)
-            let picker: NativeAPI.Picker
-            if let probe = sizingPicker {
-              picker = probe
-            } else {
-              guard let fresh = NativeAPI.Picker.create() else { return nil }
-              sizingPicker = fresh
-              picker = fresh
-            }
-          #else
-            guard let picker = NativeAPI.Picker.create() else { return nil }
-            defer { picker.dispose() }
-          #endif
-          let sample = request.label.isEmpty ? request.placeholder : request.label
-          if !sample.isEmpty {
-            picker.setItems([sample])
-            picker.setSelectedIndex(0)
-          } else {
-            picker.setItems([])
-          }
-          let s = picker.intrinsicSize
-          guard s.width > 0 && s.height > 0 else { return nil }
-          return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
-        #endif
+        return measureNativeControl(for: request)
 
       default:
         return nil

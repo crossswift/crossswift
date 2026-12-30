@@ -1005,7 +1005,12 @@ public struct GraphicsContext {
     p.borderColor = resolveSolidColor(shading)
     let scaleMag = max(0.01, hypot(ma, mb))
     p.borderWidth = Double(style.lineWidth) * scaleMag
-    p.dash = style.dash.map { Double($0) * scaleMag }
+    var pen = style
+    pen.lineWidth *= scaleMag
+    pen.dashPhase *= scaleMag
+    pen.dash = style.dash.map { $0 * scaleMag }
+    p.dash = pen.dash.map { Double($0) }
+    p.shapeDrawing.strokeStyle = pen
     p.fillWidth = true
     p.fillHeight = true
     elements.append(Element(kind: .path, props: p))

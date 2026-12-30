@@ -195,7 +195,7 @@ final class DesktopPerformanceBenchmarks: XCTestCase {
         #else
         let options = NativeAPI.TextMeasureOptions(
           fontFamily: nil, fontSize: 14, fontWeight: 400, italic: false,
-          maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: 0)
+          maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: 0, truncationMode: .tail)
         let text = NativeAPI.View.measureText(title, options: options)
         let size = NativeAPI.Size(
           width: text.width > 0 ? max(44, ceil(text.width) + 24) : 80,

@@ -420,7 +420,10 @@ extension View {
   }
   public func tint(_ color: Color) -> some View { environment(\.tint, color) }
 }
-public struct StrokeStyle {
+public struct StrokeStyle: Equatable, Sendable {
+  public var lineCap: CGLineCap
+  public var lineJoin: CGLineJoin
+  public var miterLimit: CGFloat
   public var lineWidth: CGFloat, dash: [CGFloat], dashPhase: CGFloat
   public init(
     lineWidth: CGFloat = 1,
@@ -431,6 +434,9 @@ public struct StrokeStyle {
     dashPhase: CGFloat = 0
   ) {
     self.lineWidth = lineWidth
+    self.lineCap = lineCap
+    self.lineJoin = lineJoin
+    self.miterLimit = miterLimit
     self.dash = dash
     self.dashPhase = dashPhase
   }
