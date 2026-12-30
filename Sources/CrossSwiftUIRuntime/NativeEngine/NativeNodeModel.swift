@@ -123,6 +123,7 @@ public struct NativeNodeProps: Equatable {
   public var underline: Bool = false
   public var strikethrough: Bool = false
   public var fixedWidth: Bool = false
+  package var isMixedSizeBaselineText: Bool = false
   public var multiline: Bool = false
   public var secure: Bool = false
   public var plainTextField: Bool = false
@@ -225,6 +226,7 @@ public struct NativeNodeProps: Equatable {
       || lineSpacing != other.lineSpacing
       || tracking != other.tracking || underline != other.underline
       || strikethrough != other.strikethrough || fixedWidth != other.fixedWidth
+      || isMixedSizeBaselineText != other.isMixedSizeBaselineText
     {
       mask.insert(.text)
     }

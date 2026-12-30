@@ -72,6 +72,27 @@ final class WinUILabelCenteringTests: XCTestCase {
     XCTAssertEqual(measurer.labelOverflow(props, height: 16, isButtonTitle: true), title)
   }
 
+  func testPaddedTitleCompensatesOnlyForDownwardRounding() {
+    let snap = NativeAPIViewBackend.winUITitleSnap
+    XCTAssertEqual(snap(1, 1.5), 1.0 / 3, accuracy: 0.001)
+    XCTAssertEqual(snap(2, 1.5), 0)
+    XCTAssertEqual(snap(1, 1.25), 0)
+    XCTAssertEqual(snap(1, 2), 0)
+    let measurer = NativeAPILeafMeasurer()
+    measurer.usesWinUILabels = true
+    measurer.rasterScale = 1.5
+    var props = NativeNodeProps()
+    props.font = .system(size: 13)
+    for title in ["Automatic", "Bordered", "Prominent", "Save", "Apply"] {
+      props.text = title
+      let base = measurer.labelOverflow(props, height: 16, isButtonTitle: true)
+      let adjusted = measurer.labelOverflow(
+        props, height: 16, isButtonTitle: true, titleSnap: snap(1, 1.5))
+      let hasShift = base != measurer.labelOverflow(props, height: 16)
+      XCTAssertEqual(adjusted - base, hasShift ? 1.0 / 3 : 0, accuracy: 0.001)
+    }
+  }
+
   func testButtonTitleOpticsRequireTallAscenders() {
     let measurer = NativeAPILeafMeasurer()
     measurer.usesWinUILabels = true

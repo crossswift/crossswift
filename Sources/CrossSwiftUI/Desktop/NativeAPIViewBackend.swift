@@ -147,6 +147,7 @@
     #if os(Windows)
       private lazy var usesWinUI = hostView.backend == .winUi3
       private var centersNativeLabels: Bool { usesWinUI }
+      private var titleSnaps: [NativeNodeID: Double] = [:]
       private var scrollResiduals: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
       private var scrollPositions: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
       private lazy var rasterScale = windowRasterScale()
@@ -1285,9 +1286,50 @@
     #endif
 
     #if os(Windows)
+      nonisolated static func hasButtonAncestor(
+        of id: NativeNodeID,
+        parentMap: [NativeNodeID: NativeNodeID],
+        kinds: [NativeNodeID: NativeNodeKind]
+      ) -> Bool {
+        var current = parentMap[id]
+        var remaining = parentMap.count
+        while let parent = current, remaining > 0 {
+          if kinds[parent] == .button { return true }
+          current = parentMap[parent]
+          remaining -= 1
+        }
+        return false
+      }
+
+      nonisolated static func winUIMixedBaselineRowShift(
+        _ props: NativeNodeProps,
+        height: Double,
+        isButtonTitle: Bool,
+        scale: Double
+      ) -> Double {
+        guard props.isMixedSizeBaselineText,
+          !isButtonTitle,
+          props.textRuns.isEmpty,
+          props.tracking == 0,
+          props.lineSpacing >= 0,
+          height.isFinite, height > 0,
+          let lineHeight = TextMeasureRequest(
+            text: props.text, font: props.font, lineSpacing: props.lineSpacing
+          ).desktopLineHeight,
+          abs(height - lineHeight) < 0.01
+        else { return 0 }
+        return 1 / max(1, scale.isFinite ? scale : 1)
+      }
+
       private func winUILabelOverflow(_ id: NativeNodeID, props: NativeNodeProps, height: Double) -> Double {
         let title = parentMap[id].flatMap { kinds[$0] } == .button
-        return nativeLeafMeasurer.labelOverflow(props, height: height, isButtonTitle: title)
+        let isControlTitle = title || Self.hasButtonAncestor(of: id, parentMap: parentMap, kinds: kinds)
+        let base = nativeLeafMeasurer.labelOverflow(
+          props, height: height, isButtonTitle: title, isControlTitle: isControlTitle,
+          titleSnap: titleSnaps[id] ?? 0)
+        guard usesWinUI else { return base }
+        return base + Self.winUIMixedBaselineRowShift(
+          props, height: height, isButtonTitle: isControlTitle, scale: rasterScale)
       }
 
       private func updateLabelOriginIfNeeded(
@@ -1380,6 +1422,39 @@
         guard scale > 0, scale.isFinite else { return 0 }
         let pixels = position * scale
         return (pixels - pixels.rounded()) / scale
+      }
+
+      // A padded button can round downwards on the pixel grid. Its title
+      // already has a downward optical shift. Deduct the part contributed
+      // by the button, preserving the common baseline of titles in a row.
+      nonisolated static func winUITitleSnap(y: Double, scale: Double) -> Double {
+        guard y.isFinite, scale.isFinite, scale > 0 else { return 0 }
+        let pixels = y * scale
+        return max(0, pixels.rounded() - pixels) / scale
+      }
+
+      // Only track padded direct titles. Finish after the frame batch, as
+      // the parent or a retained ancestor can move without a label update.
+      private func compensateTitleOrigins(
+        _ updates: inout [NativeAPI.ViewFrameUpdate], indices: [NativeNodeID: Int]
+      ) {
+        for (id, previous) in titleSnaps {
+          var y = 0.0
+          var current = parentMap[id]
+          while let parent = current {
+            y += nodeFrames[parent]?.origin.y ?? 0
+            current = parentMap[parent]
+          }
+          let snap = Self.winUITitleSnap(y: y, scale: rasterScale)
+          guard snap != previous, let rect = nodeFrames[id], let view = views[id] else { continue }
+          titleSnaps[id] = snap
+          let frame = nativeFrame(id, rect)
+          if let index = indices[id] {
+            updates[index].frame = frame
+          } else {
+            updates.append(.init(viewId: view.id, frame: frame))
+          }
+        }
       }
 
       // ScrollContentPresenter snaps the content visual to physical pixels after
@@ -1523,7 +1598,7 @@
       var popupRefreshIDs: [NativeNodeID] = []
       var hostedRefreshIDs: [NativeNodeID] = []
       #if os(Windows)
-        var scrollIndices: [NativeNodeID: Int] = [:]
+        var originIndices: [NativeNodeID: Int] = [:]
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         var gtkIDs: [NativeNodeID] = []
         gtkIDs.reserveCapacity(mergedUpdates.count)
@@ -1557,10 +1632,20 @@
           }
           continue
         }
+        #if os(Windows)
+          if usesWinUI, kinds[id] == .text {
+            if rect.minY > 0, let parent = parentMap[id], kinds[parent] == .button {
+              if titleSnaps[id] == nil { titleSnaps[id] = 0 }
+              originIndices[id] = nativeUpdates.count
+            } else {
+              titleSnaps[id] = nil
+            }
+          }
+        #endif
         let nativeRect = nativeFrame(id, rect)
         #if os(Windows)
           if let parent = parentMap[id], scrollResiduals[parent] != nil {
-            scrollIndices[id] = nativeUpdates.count
+            originIndices[id] = nativeUpdates.count
           }
         #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
           gtkIDs.append(id)
@@ -1579,7 +1664,8 @@
       }
 
       #if os(Windows)
-        compensateScrollOrigins(&nativeUpdates, indices: scrollIndices)
+        compensateTitleOrigins(&nativeUpdates, indices: originIndices)
+        compensateScrollOrigins(&nativeUpdates, indices: originIndices)
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         snapGtkOrigins(&nativeUpdates, ids: gtkIDs)
       #endif
@@ -2322,6 +2408,10 @@
 
     private func moveNode(id: NativeNodeID, parent: NativeNodeID?, index: Int) {
       guard let child = views[id] else { return }
+      #if os(Windows)
+        let hadButtonAncestor =
+          kinds[id] == .text && Self.hasButtonAncestor(of: id, parentMap: parentMap, kinds: kinds)
+      #endif
       let oldParent = parentMap[id]
       if let oldParent, let oldContainer = containerHostView(for: oldParent) {
         _ = oldContainer.removeSubview(child)
@@ -2339,6 +2429,7 @@
           // without a text or layout mutation. Reapply the new parent's offset.
           if centersNativeLabels, kinds[id] == .text, let frame = nodeFrames[id],
             oldParent.flatMap({ kinds[$0] }) == .button || parent.flatMap({ kinds[$0] }) == .button
+              || hadButtonAncestor != Self.hasButtonAncestor(of: id, parentMap: parentMap, kinds: kinds)
           {
             scheduleDeferredFrameUpdate(id: id, rect: frame)
           }
@@ -2409,6 +2500,7 @@
       imageNaturalSizes.removeValue(forKey: id)
       scrollContentSizes.removeValue(forKey: id)
       #if os(Windows)
+        titleSnaps.removeValue(forKey: id)
         scrollResiduals.removeValue(forKey: id)
         scrollPositions.removeValue(forKey: id)
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
@@ -2515,6 +2607,7 @@
         && TextMeasureRequest.isDesktopParagraph(previous.text, font: previous.font ?? .body)
           == TextMeasureRequest.isDesktopParagraph(current.text, font: current.font ?? .body)
         && previous.fixedWidth == current.fixedWidth
+        && previous.isMixedSizeBaselineText == current.isMixedSizeBaselineText
     }
 
     private func updateNodeProps(id: NativeNodeID, changed: NativePropFields, props: NativeNodeProps) {

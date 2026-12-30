@@ -938,6 +938,35 @@ enum NativeNodeCoalescer {
     )
   }
 
+  // Identify the whole baseline group while the stack and its guides are
+  // still available. A flattened host tree cannot distinguish it from a
+  // center-aligned row. Do not change layout, hit testing or custom guides.
+  private static func isMixedBaselineRow(_ row: Element) -> Bool {
+    guard row.kind == .container(.horizontal) else { return false }
+    let guide = row.props.verticalAlignment
+    guard guide == .firstTextBaseline || guide == .lastTextBaseline else { return false }
+    var firstSize: Int?
+    var mixed = false
+    for child in row.children {
+      if child.kind == .spacer || child.kind == .empty { continue }
+      var node = child
+      while node.kind == .frame || node.kind == .padding || node.kind == .fragment {
+        guard node.verticalGuides[guide] == nil, node.children.count == 1 else { return false }
+        node = node.children[0]
+      }
+      let props = node.props
+      guard node.kind == .text, node.verticalGuides[guide] == nil,
+        props.textRuns.isEmpty, props.tracking == 0, props.lineSpacing >= 0,
+        !props.text.contains(where: { $0.isNewline }),
+        let line = TextMeasureRequest(text: props.text, font: props.font).desktopLineHeight,
+        abs(node.frame.height - line) < 0.01
+      else { return false }
+      let size = Int((props.font ?? .body).size)
+      if let firstSize { mixed = mixed || firstSize != size } else { firstSize = size }
+    }
+    return mixed
+  }
+
   private static func collectEngineChildren(
     of element: Element,
     parentOrigin: Point,
@@ -950,6 +979,19 @@ enum NativeNodeCoalescer {
     hoistedOverlays: inout [CoalescedNativeNode],
     into result: inout [CoalescedNativeNode]
   ) {
+    let start = result.count
+    defer {
+      // Annotate the copies emitted for this row, after any cache lookup.
+      // Leave independent child snapshots reusable in other contexts.
+      if isMixedBaselineRow(element),
+        result[start...].allSatisfy({ $0.kind == .text || $0.children.isEmpty && $0.kind == .container })
+      {
+        for i in start..<result.count where result[i].kind == .text {
+          result[i].props.isMixedSizeBaselineText = true
+          result[i].coalescedToken = 0
+        }
+      }
+    }
     if element.kind == .layer && element.children.count == 2 {
       let ordered: [(isLayer: Bool, child: Element)] = element.props.layerBehind
         ? [(true, element.children[1]), (false, element.children[0])]

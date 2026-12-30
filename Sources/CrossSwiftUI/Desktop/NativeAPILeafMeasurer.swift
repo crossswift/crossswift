@@ -342,7 +342,11 @@
       // WinUI's fixed baseline interval preserves the first line's natural
       // ascent. Pango's fixed height already centers each line in its box.
       func labelOverflow(
-        _ props: NativeNodeProps, height: Double, isButtonTitle: Bool = false
+        _ props: NativeNodeProps,
+        height: Double,
+        isButtonTitle: Bool = false,
+        isControlTitle: Bool = false,
+        titleSnap: Double = 0
       ) -> Double {
         guard height > 0, props.tracking == 0, props.lineSpacing >= 0 else { return 0 }
         #if os(Linux) && !CROSS_SWIFTUI_HARMONY
@@ -399,13 +403,21 @@
               // Large display faces otherwise sit one raster row above
               // smaller text sharing the same first or last baseline.
               if face.size >= 22 { return -1 / max(1, rasterScale) }
-              let offset = Self.winUIVariableBaselineOffset(size: Double(face.size))
+              let preserveBaseline = isButtonTitle || isControlTitle || props.isMixedSizeBaselineText
+              let logicalFont = props.font ?? .body
+              let offset = Self.winUIVariableLabelBaselineOffset(
+                size: Double(face.size),
+                weight: logicalFont.weight,
+                isItalic: face.isItalic,
+                lines: lines,
+                preserveBaseline: preserveBaseline
+              )
               // Only standalone titles with tall ascenders need the extra
               // row. Inline text keeps a stable typographic baseline.
               if isButtonTitle, lines == 1, face.size >= 11, face.size < 15,
                 needsOpticalButtonShift(props.text, face: face)
               {
-                return offset - 1 / max(1, rasterScale)
+                return offset - 1 / max(1, rasterScale) + titleSnap
               }
               return offset
             }
@@ -504,6 +516,22 @@
           // The compact control font needs less leading than body text.
           if size < 12 { return -0.5 }
           return size < 15 ? -0.8 : -1.25
+        }
+
+        // Standalone compact text needs less downward compensation
+        // than composed control titles (such as menu pickers and buttons), which
+        // retain the standard compact control offset.
+        static func winUIVariableLabelBaselineOffset(
+          size: Double,
+          weight: Font.Weight,
+          isItalic: Bool,
+          lines: Double,
+          preserveBaseline: Bool
+        ) -> Double {
+          if !preserveBaseline, lines == 1, size >= 12, size < 13, weight == .regular, !isItalic {
+            return -0.4
+          }
+          return winUIVariableBaselineOffset(size: size)
         }
 
         // Residual after centering the default composite's natural line box.
