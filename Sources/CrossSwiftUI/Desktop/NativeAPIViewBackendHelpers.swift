@@ -702,11 +702,14 @@
         effectiveCornerRadius = rawCornerRadius
       }
 
-      // WinAppSDK 1.6 can fail fast during layout when both a XAML clip
-      // and a composition geometric clip are applied to the same visual.
-      // Retain the bounds clip and let Canvas draw its own rounded paths.
+      // Older upstream nativeapi-core builds (and WinUI 3 views without XAML
+      // Border.CornerRadius child clipping) report non-`.native` support for
+      // `.roundedCornerClipping` because attaching a Composition geometric clip
+      // alongside `UIElement.Clip` triggers failfast 0xc000027b on WinAppSDK 1.6.
+      // Keep the radius-0 bounds-clip guard unless the view reports `.native`
+      // XAML rounded clipping.
       let rectangularClip = props.clipped && capabilities.backend == .winUi3
-        && capabilities.roundedCornerClipping == .approximate
+        && capabilities.roundedCornerClipping != .native
       let roundedClipFallbackUsed = props.clipped && rawCornerRadius > 0
         && (rectangularClip || !capabilities.supportsRoundedClipping)
 

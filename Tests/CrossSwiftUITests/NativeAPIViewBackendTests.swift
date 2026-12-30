@@ -579,8 +579,10 @@ final class NativeAPIViewBackendTests: XCTestCase {
     props.scaleY = 0.75
     props.rotationDegrees = 90
 
-    // WinUI 3 preserves native transforms and falls back to safe bounds clipping.
-    let winUICanvasCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+    // WinUI 3 preserves native transforms and keeps the radius-0 bounds-clip guard
+    // whenever RoundedCornerClipping is non-`.native` (older upstream builds or
+    // WinUI 3 views without XAML Border.CornerRadius child clipping).
+    let winUICanvasApproxCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
       backend: .winUi3,
       roundedCornerClipping: .approximate,
       antialiasing: .native,
@@ -588,33 +590,72 @@ final class NativeAPIViewBackendTests: XCTestCase {
       isWindows: true,
       isLinux: false
     )
-    let winUICanvasPlan = DesktopVisualCapabilityResolver.plan(
-      props: props, isCanvas: true, capabilities: winUICanvasCaps)
-    XCTAssertEqual(winUICanvasPlan.opacity, 1.0)
-    XCTAssertEqual(winUICanvasPlan.cornerRadius, 0)
-    XCTAssertTrue(winUICanvasPlan.clipToBounds)
-    XCTAssertFalse(winUICanvasPlan.applyCornerRadiusNatively)
-    XCTAssertTrue(winUICanvasPlan.applyTransformNatively)
-    XCTAssertFalse(winUICanvasPlan.applyCanvasPathTransformFallback)
-    XCTAssertTrue(winUICanvasPlan.roundedClipFallbackUsed)
-    let native = DesktopVisualCapabilityResolver.resolveCapabilities(
+    let winUICanvasApproxPlan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: true, capabilities: winUICanvasApproxCaps)
+    XCTAssertEqual(winUICanvasApproxPlan.opacity, 1.0)
+    XCTAssertEqual(winUICanvasApproxPlan.cornerRadius, 0)
+    XCTAssertTrue(winUICanvasApproxPlan.clipToBounds)
+    XCTAssertFalse(winUICanvasApproxPlan.applyCornerRadiusNatively)
+    XCTAssertTrue(winUICanvasApproxPlan.applyTransformNatively)
+    XCTAssertFalse(winUICanvasApproxPlan.applyCanvasPathTransformFallback)
+    XCTAssertTrue(winUICanvasApproxPlan.roundedClipFallbackUsed)
+
+    // Fixed WinUI 3 Border-clipped views report `.native`, lifting the radius-0 guard
+    // cleanly for both containers and clipped CanvasViews.
+    let winUINativeContainerCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
       backend: .winUi3, roundedCornerClipping: .native, antialiasing: .native,
       isCanvas: false, isWindows: true, isLinux: false)
-    XCTAssertEqual(DesktopVisualCapabilityResolver.plan(
-      props: props, isCanvas: false, capabilities: native).cornerRadius, 12)
-    let approximate = DesktopVisualCapabilityResolver.resolveCapabilities(
-      backend: .winUi3, roundedCornerClipping: .approximate, antialiasing: .native,
-      isCanvas: false, isWindows: true, isLinux: false)
-    XCTAssertEqual(DesktopVisualCapabilityResolver.plan(
-      props: props, isCanvas: false, capabilities: approximate).cornerRadius, 0)
+    let winUINativeContainerPlan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: false, capabilities: winUINativeContainerCaps)
+    XCTAssertEqual(winUINativeContainerPlan.cornerRadius, 12)
+    XCTAssertTrue(winUINativeContainerPlan.applyCornerRadiusNatively)
+    XCTAssertTrue(winUINativeContainerPlan.clipToBounds)
+    XCTAssertFalse(winUINativeContainerPlan.roundedClipFallbackUsed)
 
-    // Unclipped CanvasView must NOT apply cornerRadius natively (vector paths paint corners).
+    let winUINativeCanvasCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+      backend: .winUi3, roundedCornerClipping: .native, antialiasing: .native,
+      isCanvas: true, isWindows: true, isLinux: false)
+    let winUINativeCanvasPlan = DesktopVisualCapabilityResolver.plan(
+      props: props, isCanvas: true, capabilities: winUINativeCanvasCaps)
+    XCTAssertEqual(winUINativeCanvasPlan.cornerRadius, 12)
+    XCTAssertTrue(winUINativeCanvasPlan.applyCornerRadiusNatively)
+    XCTAssertTrue(winUINativeCanvasPlan.clipToBounds)
+    XCTAssertFalse(winUINativeCanvasPlan.roundedClipFallbackUsed)
+
+    // Non-`.native` WinUI 3 views (`.approximate`, `.unknown`, `.storedOnly`) remain
+    // guarded to radius 0 when clipped, while preserving cornerRadius when unclipped.
+    for guardedSupport: NativeAPI.ViewFeatureSupport in [.approximate, .unknown, .storedOnly] {
+      let guardedCaps = DesktopVisualCapabilityResolver.resolveCapabilities(
+        backend: .winUi3, roundedCornerClipping: guardedSupport, antialiasing: .native,
+        isCanvas: false, isWindows: true, isLinux: false)
+      let clippedPlan = DesktopVisualCapabilityResolver.plan(
+        props: props, isCanvas: false, capabilities: guardedCaps)
+      XCTAssertEqual(clippedPlan.cornerRadius, 0)
+      XCTAssertFalse(clippedPlan.applyCornerRadiusNatively)
+      XCTAssertTrue(clippedPlan.clipToBounds)
+      XCTAssertTrue(clippedPlan.roundedClipFallbackUsed)
+
+      var unclippedProps = props
+      unclippedProps.clipped = false
+      let unclippedPlan = DesktopVisualCapabilityResolver.plan(
+        props: unclippedProps, isCanvas: false, capabilities: guardedCaps)
+      XCTAssertEqual(unclippedPlan.cornerRadius, 12)
+      XCTAssertTrue(unclippedPlan.applyCornerRadiusNatively)
+      XCTAssertFalse(unclippedPlan.clipToBounds)
+      XCTAssertFalse(unclippedPlan.roundedClipFallbackUsed)
+    }
+
+    // Unclipped CanvasView must NOT apply cornerRadius natively (vector paths paint corners),
+    // even when `.native` rounded clipping is available.
     var unclippedCanvasProps = props
     unclippedCanvasProps.clipped = false
-    let unclippedCanvasPlan = DesktopVisualCapabilityResolver.plan(
-      props: unclippedCanvasProps, isCanvas: true, capabilities: winUICanvasCaps)
-    XCTAssertEqual(unclippedCanvasPlan.cornerRadius, 0)
-    XCTAssertFalse(unclippedCanvasPlan.applyCornerRadiusNatively)
+    for canvasCaps in [winUICanvasApproxCaps, winUINativeCanvasCaps] {
+      let unclippedCanvasPlan = DesktopVisualCapabilityResolver.plan(
+        props: unclippedCanvasProps, isCanvas: true, capabilities: canvasCaps)
+      XCTAssertEqual(unclippedCanvasPlan.cornerRadius, 0)
+      XCTAssertFalse(unclippedCanvasPlan.applyCornerRadiusNatively)
+      XCTAssertFalse(unclippedCanvasPlan.roundedClipFallbackUsed)
+    }
 
     // Classic Win32 GDI: View.setTransform is StoredOnly -> canvas uses path transform fallback.
     let win32CanvasCaps = DesktopVisualCapabilityResolver.resolveCapabilities(

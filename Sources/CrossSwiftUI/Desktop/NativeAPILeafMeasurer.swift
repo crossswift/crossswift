@@ -27,6 +27,9 @@
     private let fontMatchCache = TwoGenerationCache<FontMatchCacheKey, NativeAPI.FontMatchResult>(
       generationLimit: 256
     )
+    private var familyCapabilitiesCache: [String: NativeAPI.FontFamilyCapabilities] = [:]
+    private var fontManagerListenerId: NativeAPI.ListenerId?
+    private let nativeFontListUnregister: ((NativeAPI.ListenerId) -> Void)?
     private struct FeatureSupportCacheKey: Hashable {
       let backendRaw: CInt
       let featureRaw: CInt
@@ -57,6 +60,43 @@
       private let gdiFontMetricsCache = TwoGenerationCache<GDIMetricsCacheKey, GDIFontMetrics>(
         generationLimit: 128)
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+      private struct LinuxVariableSystemFamily: Equatable {
+        let family: String
+        let minWeight: Int
+        let maxWeight: Int
+        let remapHeavyBlackOnly: Bool
+
+        func mappedWeight(for weight: Font.Weight) -> Font.Weight {
+          // Fit the light end to desktop ink coverage. The Ubuntu Sans axis
+          // has a much thinner lower range than the macOS system font.
+          if family == "Ubuntu Sans", !remapHeavyBlackOnly {
+            switch weight {
+            case .ultraLight: return .init(150)
+            case .thin: return .init(255)
+            case .light: return .init(350)
+            default: break
+            }
+          }
+          guard maxWeight < 900 else { return weight }
+          if weight == .heavy {
+            return .init(Double(min(maxWeight, 750)))
+          }
+          if weight == .black {
+            return .init(Double(maxWeight))
+          }
+          return weight
+        }
+      }
+
+      private static let linuxVariableSystemFamilyCandidates = [
+        "Ubuntu Sans",
+        "Inter",
+        "Cantarell",
+        "Noto Sans",
+      ]
+
+      private var linuxVariableSystemFamilyResolved = false
+      private var linuxVariableSystemFamily: LinuxVariableSystemFamily?
       var environment = EnvironmentValues() {
         didSet { invalidateCaches() }
       }
@@ -95,6 +135,7 @@
       ((NativeAPI.FontMetricsOptions) -> NativeAPI.FontMetrics)?
     private let nativeFontMatcherSupported: () -> Bool
     private let nativeFontResolver: (NativeAPI.FontMatchOptions) -> NativeAPI.FontMatchResult
+    private let nativeFontFamilyCapabilities: (String) -> NativeAPI.FontFamilyCapabilities
     private let nativeFeatureSupportQuery:
       (NativeAPI.ViewBackend, NativeAPI.ViewFeature) -> NativeAPI.ViewFeatureSupport
 
@@ -102,6 +143,24 @@
       metrics: CrossSwiftUIRuntime.TextMetrics = .default,
       controlMeasurer: ((ControlMeasureRequest) -> CrossSwiftUIRuntime.Size?)? = nil
     ) {
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        let fontListObserver:
+          ((@escaping (NativeAPI.FontManagerEvent) -> Void) -> NativeAPI.ListenerId)? = {
+            callback in
+            NativeAPI.FontManager.shared.isSupported()
+              ? NativeAPI.FontManager.shared.addListener(callback)
+              : 0
+          }
+        let fontListUnregister: ((NativeAPI.ListenerId) -> Void)? = { id in
+          if id != 0 {
+            _ = NativeAPI.FontManager.shared.removeListener(id)
+          }
+        }
+      #else
+        let fontListObserver:
+          ((@escaping (NativeAPI.FontManagerEvent) -> Void) -> NativeAPI.ListenerId)? = nil
+        let fontListUnregister: ((NativeAPI.ListenerId) -> Void)? = nil
+      #endif
       self.init(
         metrics: metrics,
         controlMeasurer: controlMeasurer,
@@ -111,6 +170,9 @@
         nativeFontMetricsMeasurer: { NativeAPI.View.measureFontMetrics($0) },
         nativeFontMatcherSupported: { NativeAPI.FontManager.shared.isFontMatchingSupported() },
         nativeFontResolver: { NativeAPI.FontManager.shared.resolveFont($0) },
+        nativeFontFamilyCapabilities: { NativeAPI.FontManager.shared.getFamilyCapabilities($0) },
+        nativeFontListObserver: fontListObserver,
+        nativeFontListUnregister: fontListUnregister,
         nativeFeatureSupportQuery: { NativeAPI.View.getBackendFeatureSupport($0, feature: $1) }
       )
     }
@@ -148,6 +210,25 @@
           glyphFallbackFamilies: []
         )
       },
+      nativeFontFamilyCapabilities: @escaping (String) -> NativeAPI.FontFamilyCapabilities = {
+        NativeAPI.FontFamilyCapabilities(
+          isAvailable: false,
+          backend: nil,
+          requestedFamily: $0,
+          resolvedFamily: nil,
+          weightMatchingMode: .unavailable,
+          isVariableWeight: false,
+          minWeight: 0,
+          maxWeight: 0,
+          supportsItalic: false,
+          fallbackGranularity: .unavailable,
+          faceCount: 0,
+          faceNames: []
+        )
+      },
+      nativeFontListObserver:
+        ((@escaping (NativeAPI.FontManagerEvent) -> Void) -> NativeAPI.ListenerId)? = nil,
+      nativeFontListUnregister: ((NativeAPI.ListenerId) -> Void)? = nil,
       nativeFeatureSupportQuery: @escaping (NativeAPI.ViewBackend, NativeAPI.ViewFeature) -> NativeAPI.ViewFeatureSupport = { _, _ in .unknown }
     ) {
       self.controlMeasurer = controlMeasurer
@@ -157,6 +238,8 @@
       self.nativeFontMetricsMeasurer = nativeFontMetricsMeasurer
       self.nativeFontMatcherSupported = nativeFontMatcherSupported
       self.nativeFontResolver = nativeFontResolver
+      self.nativeFontFamilyCapabilities = nativeFontFamilyCapabilities
+      self.nativeFontListUnregister = nativeFontListUnregister
       self.nativeFeatureSupportQuery = nativeFeatureSupportQuery
       self.fallbackMeasurer = DeterministicLeafMeasurer(
         metrics: metrics,
@@ -173,6 +256,18 @@
             )
         }
       )
+      if let observer = nativeFontListObserver {
+        let id = observer { [weak self] _ in
+          self?.invalidateCaches()
+        }
+        self.fontManagerListenerId = id != 0 ? id : nil
+      }
+    }
+
+    deinit {
+      if let listenerId = fontManagerListenerId {
+        nativeFontListUnregister?(listenerId)
+      }
     }
 
     var expectedTextBackend: NativeAPI.ViewBackend {
@@ -218,6 +313,106 @@
       fontMatchCache.setValue(result, forKey: key)
       return result
     }
+
+    /// Queries `NativeAPI.FontManager` for a family's variable-weight and face
+    /// capabilities, caching both positive and negative lookups until refresh.
+    func familyCapabilities(_ familyName: String) -> NativeAPI.FontFamilyCapabilities? {
+      guard nativeFontMatcherSupported() else { return nil }
+      if let cached = familyCapabilitiesCache[familyName] {
+        return cached.isAvailable ? cached : nil
+      }
+      let result = nativeFontFamilyCapabilities(familyName)
+      if familyCapabilitiesCache.count >= 64 {
+        familyCapabilitiesCache.removeAll(keepingCapacity: true)
+      }
+      familyCapabilitiesCache[familyName] = result
+      return result.isAvailable ? result : nil
+    }
+
+    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      private static func hasCollapsedSystemWeights(
+        _ capabilities: NativeAPI.FontFamilyCapabilities
+      ) -> Bool {
+        guard capabilities.isAvailable else { return false }
+        let minWeight = Int(capabilities.minWeight)
+        let maxWeight = Int(capabilities.maxWeight)
+        if capabilities.isVariableWeight || capabilities.weightMatchingMode == .variableAxis {
+          if minWeight > 0 && maxWeight > 0 {
+            return minWeight > 100 || maxWeight < 800
+          }
+          return false
+        }
+        guard capabilities.faceCount > 0 || (minWeight > 0 && maxWeight > 0) else {
+          return false
+        }
+        if minWeight > 0 && maxWeight > 0 && (minWeight > 100 || maxWeight < 800) {
+          return true
+        }
+        // Discrete families need at least 9 distinct upright faces to cover
+        // ultraLight (100) through black (900) without collapsing weights.
+        let uprightFaces = capabilities.supportsItalic
+          ? capabilities.faceCount / 2
+          : capabilities.faceCount
+        return uprightFaces < 9
+      }
+
+      private func resolvedLinuxVariableSystemFamily() -> LinuxVariableSystemFamily? {
+        if linuxVariableSystemFamilyResolved {
+          return linuxVariableSystemFamily
+        }
+        linuxVariableSystemFamilyResolved = true
+        guard let defaultCaps = familyCapabilities("") else {
+          linuxVariableSystemFamily = nil
+          return nil
+        }
+        if !Self.hasCollapsedSystemWeights(defaultCaps) {
+          let isVariable =
+            defaultCaps.isVariableWeight || defaultCaps.weightMatchingMode == .variableAxis
+          let minWeight = Int(defaultCaps.minWeight)
+          let maxWeight = Int(defaultCaps.maxWeight)
+          if isVariable, maxWeight >= 800, maxWeight < 900,
+            let resolvedFamily = defaultCaps.resolvedFamily, !resolvedFamily.isEmpty
+          {
+            let result = LinuxVariableSystemFamily(
+              family: resolvedFamily,
+              minWeight: minWeight > 0 ? minWeight : 100,
+              maxWeight: maxWeight,
+              remapHeavyBlackOnly: true
+            )
+            linuxVariableSystemFamily = result
+            return result
+          }
+          linuxVariableSystemFamily = nil
+          return nil
+        }
+        for candidate in Self.linuxVariableSystemFamilyCandidates {
+          guard let caps = familyCapabilities(candidate),
+            caps.isVariableWeight || caps.weightMatchingMode == .variableAxis
+          else { continue }
+          let minWeight = Int(caps.minWeight)
+          let maxWeight = Int(caps.maxWeight)
+          guard minWeight > 0, minWeight <= 100, maxWeight >= 800 else { continue }
+          if let resolvedFamily = caps.resolvedFamily, !resolvedFamily.isEmpty,
+            resolvedFamily.lowercased() != candidate.lowercased()
+          {
+            continue
+          }
+          let familyName = (caps.resolvedFamily?.isEmpty == false)
+            ? caps.resolvedFamily!
+            : candidate
+          let result = LinuxVariableSystemFamily(
+            family: familyName,
+            minWeight: minWeight,
+            maxWeight: maxWeight,
+            remapHeavyBlackOnly: false
+          )
+          linuxVariableSystemFamily = result
+          return result
+        }
+        linuxVariableSystemFamily = nil
+        return nil
+      }
+    #endif
 
     #if os(Windows)
       // A hard break is a layout boundary, not a change of script. Use the
@@ -294,7 +489,13 @@
         }
         #if os(Linux) && !CROSS_SWIFTUI_HARMONY
           let face = request.font ?? .body
+          let usedVariableFallback =
+            !request.text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 })
+            && !environment.usesConfiguredIOS27Appearance
+            && resolvedLabelFont(face) != face
+            && fitted == face
           if request.runs.isEmpty, request.tracking == 0,
+            !usedVariableFallback,
             !MobileTextAdvances.supports(request.text, font: face, environment: environment),
             TextMeasureRequest.usesDesktopMetrics(request.text),
             !TextMeasureRequest.isDesktopParagraph(request.text, font: face),
@@ -345,6 +546,14 @@
         var height = text.height
         #if os(Windows)
           if usesWinUILabels { height += 2 }
+        #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+          // GTK places editors at whole logical coordinates. Keep multi-line
+          // bounds symmetric around the center without rounding each line.
+          if !environment.usesConfiguredIOS27Appearance, height.isFinite, height > 0,
+            let single = nativeLineHeight(request.font ?? .body), height > single
+          {
+            height = (height / 2).rounded(.up) * 2
+          }
         #endif
         measured = CrossSwiftUIRuntime.Size(width: width, height: height)
       } else {
@@ -358,6 +567,7 @@
       lineHeights.removeAll()
       runsLayoutCache.removeAll()
       fontMatchCache.removeAll()
+      familyCapabilitiesCache.removeAll()
       featureSupportCache.removeAll()
       #if os(Windows)
         gdiFontMetricsCache.removeAll()
@@ -366,6 +576,8 @@
         opticalFamilyAvailability.removeAll()
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         baselineOffsets.removeAll()
+        linuxVariableSystemFamilyResolved = false
+        linuxVariableSystemFamily = nil
       #endif
       fallbackLines.removeAll()
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
@@ -959,11 +1171,36 @@
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         guard font.family.isEmpty || font.family == Font.body.family || font.family == "system-ui"
         else { return font }
+        // macOS-style desktop only: leave mobile appearance intact.
+        guard !environment.usesConfiguredIOS27Appearance else { return font }
+        // Keep the system composite family for fallback scripts and mixed text.
+        if let text, !TextMeasureRequest.usesDesktopMetrics(text) { return font }
+        guard backendFeatureSupport(.fontWeightResolution) != .unavailable else { return font }
+
+        // Opt into an installed variable sans family (e.g. Ubuntu Sans 100...800)
+        // only when the default system family has collapsed weights.
+        if let variable = resolvedLinuxVariableSystemFamily() {
+          // Preserve the desktop's regular face and its calibrated wrap widths.
+          if font.weight == .regular { return font }
+          if variable.remapHeavyBlackOnly, font.weight != .heavy, font.weight != .black {
+            return font
+          }
+          var resolved = font
+          resolved.family = variable.family
+          resolved.weight = variable.mappedWeight(for: font.weight)
+          if let text, !text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
+            let textMatch = resolveNativeFont(resolved, sampleText: text),
+            textMatch.isGlyphFallback
+          {
+            return font
+          }
+          return resolved
+        }
+
         // Promote collapsed discrete `.medium` (500 -> <=400) to `.semibold`
         // only when native Pango FontManager resolution proves the active
         // family is non-variable and has a distinct heavier non-synthetic face.
         guard font.weight == .medium,
-          backendFeatureSupport(.fontWeightResolution) != .unavailable,
           let match = resolveNativeFont(font),
           !match.isVariableFont,
           match.isWeightApproximated,
@@ -992,13 +1229,23 @@
         guard !hasRuns, tracking == 0, TextMeasureRequest.usesDesktopMetrics(text),
           !MobileTextAdvances.supports(text, font: face, environment: environment)
         else { return resolvedLabelFont(face, text: text) }
+        if !text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
+          !environment.usesConfiguredIOS27Appearance,
+          resolvedLabelFont(face) != face,
+          resolvedLabelFont(face, text: text) == face
+        {
+          return face
+        }
         let prose = TextMeasureRequest.isDesktopParagraph(text, font: face)
-        if let cached = prose ? paragraphFonts[face] : fittedFonts[face]?.font { return cached }
+        if let cached = prose ? paragraphFonts[face] : fittedFonts[face]?.font {
+          return resolvedLabelFont(cached, text: text)
+        }
         let samples = prose ? TextMeasureRequest.paragraphSamples : TextMeasureRequest.desktopWidthSamples
         func width(_ candidate: Font) -> Double? {
           var sum = 0.0
           for sample in samples {
-            guard let size = measureSingleLineNative(text: sample, font: candidate, tracking: 0)
+            guard let size = measureSingleLineNative(
+              text: sample, font: resolvedLabelFont(candidate, text: sample), tracking: 0)
             else { return nil }
             sum += size.width
           }
@@ -1008,12 +1255,12 @@
           let result = TextMeasureRequest.fittedParagraphFont(face, width: width)
           if paragraphFonts.count >= 64 { paragraphFonts.removeAll(keepingCapacity: true) }
           paragraphFonts[face] = result
-          return result
+          return resolvedLabelFont(result, text: text)
         }
         let result = TextMeasureRequest.fittedSystemFont(face, removablePadding: 2, width: width)
         if fittedFonts.count >= 64 { fittedFonts.removeAll(keepingCapacity: true) }
         fittedFonts[face] = result
-        return result.font
+        return resolvedLabelFont(result.font, text: text)
       #else
         return face
       #endif

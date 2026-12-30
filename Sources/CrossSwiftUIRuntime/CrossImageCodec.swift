@@ -347,17 +347,13 @@ public enum ZlibInflater {
         if distance == 1 {
           let byte = output[output.count - 1]
           output.append(contentsOf: repeatElement(byte, count: length))
-        } else if distance >= length {
-          let start = output.count - distance
-          output.append(contentsOf: output[start..<(start + length)])
         } else {
-          // Overlapping copy: copy in doubling/distance-sized chunks.
-          var remaining = length
-          while remaining > 0 {
-            let chunk = min(remaining, distance)
-            let start = output.count - distance
-            output.append(contentsOf: output[start..<(start + chunk)])
-            remaining -= chunk
+          // Appending a slice of output to itself forces a copy of the entire
+          // prefix for every match. Read each byte before appending instead.
+          // Overlapping matches intentionally consume bytes just written.
+          for _ in 0..<length {
+            let byte = output[output.count - distance]
+            output.append(byte)
           }
         }
       }

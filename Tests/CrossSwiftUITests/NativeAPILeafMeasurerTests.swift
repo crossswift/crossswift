@@ -83,6 +83,35 @@ final class NativeAPILeafMeasurerTests: XCTestCase {
     )
   }
 
+  private static func makeFamilyCapabilities(
+    isAvailable: Bool = true,
+    requestedFamily: String? = nil,
+    resolvedFamily: String? = "System Sans",
+    weightMatchingMode: NativeAPI.FontWeightMatchingMode = .discreteFaces,
+    isVariableWeight: Bool = false,
+    minWeight: CInt = 400,
+    maxWeight: CInt = 700,
+    supportsItalic: Bool = true,
+    fallbackGranularity: NativeAPI.FontFallbackGranularity = .glyphRun,
+    faceCount: CUnsignedLong = 4,
+    faceNames: [String] = []
+  ) -> NativeAPI.FontFamilyCapabilities {
+    NativeAPI.FontFamilyCapabilities(
+      isAvailable: isAvailable,
+      backend: "stub",
+      requestedFamily: requestedFamily,
+      resolvedFamily: resolvedFamily,
+      weightMatchingMode: weightMatchingMode,
+      isVariableWeight: isVariableWeight,
+      minWeight: minWeight,
+      maxWeight: maxWeight,
+      supportsItalic: supportsItalic,
+      fallbackGranularity: fallbackGranularity,
+      faceCount: faceCount,
+      faceNames: faceNames
+    )
+  }
+
   private static func makeFontMetrics(
     valid: Bool = true,
     ascent: Double = 14.0,
@@ -586,6 +615,498 @@ final class NativeAPILeafMeasurerTests: XCTestCase {
         nativeFeatureSupportQuery: { _, _ in .native }
       )
       XCTAssertEqual(variableMeasurer.resolvedLabelFont(medium).weight, .medium)
+    }
+
+    func testLinuxVariableSystemFamilyAllNineWeightsAndIdempotence() {
+      var queriedFamilies: [String] = []
+      let measurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+        nativeFontMatcherSupported: { true },
+        nativeFontFamilyCapabilities: { family in
+          queriedFamilies.append(family)
+          if family.isEmpty {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: "",
+              resolvedFamily: "DejaVu Sans",
+              weightMatchingMode: .discreteFaces,
+              isVariableWeight: false,
+              minWeight: 400,
+              maxWeight: 700,
+              faceCount: 4
+            )
+          }
+          if family == "Ubuntu Sans" {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: family,
+              resolvedFamily: "Ubuntu Sans",
+              weightMatchingMode: .variableAxis,
+              isVariableWeight: true,
+              minWeight: 100,
+              maxWeight: 800,
+              faceCount: 2
+            )
+          }
+          return Self.makeFamilyCapabilities(
+            isAvailable: false,
+            requestedFamily: family,
+            resolvedFamily: nil,
+            weightMatchingMode: .unavailable,
+            minWeight: 0,
+            maxWeight: 0,
+            faceCount: 0
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+
+      let expected: [(CrossSwiftUIRuntime.Font.Weight, Double)] = [
+        (.ultraLight, 150),
+        (.thin, 255),
+        (.light, 350),
+        (.regular, 400),
+        (.medium, 500),
+        (.semibold, 600),
+        (.bold, 700),
+        (.heavy, 750),
+        (.black, 800),
+      ]
+      for (logicalWeight, expectedValue) in expected {
+        let logical = CrossSwiftUIRuntime.Font.system(size: 13, weight: logicalWeight)
+        let resolved = measurer.resolvedLabelFont(logical, text: "Hello")
+        XCTAssertEqual(resolved.family, logicalWeight == .regular ? logical.family : "Ubuntu Sans")
+        XCTAssertEqual(resolved.weight.value, expectedValue, accuracy: 1e-6)
+        // Idempotent when resolved a second time, and logical input remains untouched.
+        XCTAssertEqual(measurer.resolvedLabelFont(resolved, text: "Hello"), resolved)
+        XCTAssertEqual(logical.weight, logicalWeight)
+      }
+      // Capabilities are cached across all weight queries.
+      XCTAssertEqual(queriedFamilies, ["", "Ubuntu Sans"])
+
+      // Full 100...900 variable candidate preserves 800/900 without compressing heavy/black.
+      let fullRangeMeasurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+        nativeFontMatcherSupported: { true },
+        nativeFontFamilyCapabilities: { family in
+          if family.isEmpty {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: "",
+              resolvedFamily: "DejaVu Sans",
+              weightMatchingMode: .discreteFaces,
+              isVariableWeight: false,
+              minWeight: 400,
+              maxWeight: 700,
+              faceCount: 4
+            )
+          }
+          if family == "Inter" {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: family,
+              resolvedFamily: "Inter",
+              weightMatchingMode: .variableAxis,
+              isVariableWeight: true,
+              minWeight: 100,
+              maxWeight: 900,
+              faceCount: 2
+            )
+          }
+          return Self.makeFamilyCapabilities(
+            isAvailable: false,
+            requestedFamily: family,
+            resolvedFamily: nil,
+            weightMatchingMode: .unavailable,
+            minWeight: 0,
+            maxWeight: 0,
+            faceCount: 0
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+      let heavy = CrossSwiftUIRuntime.Font.system(size: 13, weight: .heavy)
+      let black = CrossSwiftUIRuntime.Font.system(size: 13, weight: .black)
+      XCTAssertEqual(fullRangeMeasurer.resolvedLabelFont(heavy, text: "Hello").family, "Inter")
+      XCTAssertEqual(fullRangeMeasurer.resolvedLabelFont(heavy, text: "Hello").weight, .heavy)
+      XCTAssertEqual(fullRangeMeasurer.resolvedLabelFont(black, text: "Hello").family, "Inter")
+      XCTAssertEqual(fullRangeMeasurer.resolvedLabelFont(black, text: "Hello").weight, .black)
+    }
+
+    func testLinuxVariableSystemFamilyOptInConditionsAndRefreshInvalidation() {
+      // 1. Default system family already supports variable 100...900 -> do not switch.
+      var fullDefaultQueries: [String] = []
+      let fullDefaultMeasurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+        nativeFontMatcherSupported: { true },
+        nativeFontFamilyCapabilities: { family in
+          fullDefaultQueries.append(family)
+          if family.isEmpty {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: "",
+              resolvedFamily: "Inter Variable",
+              weightMatchingMode: .variableAxis,
+              isVariableWeight: true,
+              minWeight: 100,
+              maxWeight: 900,
+              faceCount: 2
+            )
+          }
+          return Self.makeFamilyCapabilities(
+            requestedFamily: family,
+            resolvedFamily: "Ubuntu Sans",
+            weightMatchingMode: .variableAxis,
+            isVariableWeight: true,
+            minWeight: 100,
+            maxWeight: 800,
+            faceCount: 2
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+      let regular = CrossSwiftUIRuntime.Font.system(size: 13, weight: .regular)
+      let heavy = CrossSwiftUIRuntime.Font.system(size: 13, weight: .heavy)
+      let black = CrossSwiftUIRuntime.Font.system(size: 13, weight: .black)
+      XCTAssertEqual(fullDefaultMeasurer.resolvedLabelFont(regular, text: "Hello"), regular)
+      XCTAssertEqual(fullDefaultMeasurer.resolvedLabelFont(heavy, text: "Hello"), heavy)
+      XCTAssertEqual(fullDefaultMeasurer.resolvedLabelFont(black, text: "Hello"), black)
+      XCTAssertEqual(fullDefaultQueries, [""])
+
+      // 2. Default system family is already variable 100...800 (e.g. Ubuntu Sans default):
+      // keep regular..bold untouched, separate heavy (750) and black (800) on that family.
+      var cappedDefaultQueries: [String] = []
+      let cappedDefaultMeasurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+        nativeFontMatcherSupported: { true },
+        nativeFontFamilyCapabilities: { family in
+          cappedDefaultQueries.append(family)
+          return Self.makeFamilyCapabilities(
+            requestedFamily: family,
+            resolvedFamily: "Ubuntu Sans",
+            weightMatchingMode: .variableAxis,
+            isVariableWeight: true,
+            minWeight: 100,
+            maxWeight: 800,
+            faceCount: 2
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+      XCTAssertEqual(cappedDefaultMeasurer.resolvedLabelFont(regular, text: "Hello"), regular)
+      XCTAssertEqual(
+        cappedDefaultMeasurer.resolvedLabelFont(heavy, text: "Hello").weight.value, 750,
+        accuracy: 1e-6)
+      XCTAssertEqual(
+        cappedDefaultMeasurer.resolvedLabelFont(black, text: "Hello").weight.value, 800,
+        accuracy: 1e-6)
+      XCTAssertEqual(cappedDefaultQueries, [""])
+
+      // 3. Complete 9-weight discrete default family -> do not switch.
+      let fullDiscreteMeasurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+        nativeFontMatcherSupported: { true },
+        nativeFontFamilyCapabilities: { family in
+          if family.isEmpty {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: "",
+              resolvedFamily: "Complete Sans",
+              weightMatchingMode: .discreteFaces,
+              isVariableWeight: false,
+              minWeight: 100,
+              maxWeight: 900,
+              supportsItalic: true,
+              faceCount: 18
+            )
+          }
+          return Self.makeFamilyCapabilities(
+            requestedFamily: family,
+            resolvedFamily: "Ubuntu Sans",
+            weightMatchingMode: .variableAxis,
+            isVariableWeight: true,
+            minWeight: 100,
+            maxWeight: 800,
+            faceCount: 2
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+      XCTAssertEqual(fullDiscreteMeasurer.resolvedLabelFont(heavy, text: "Hello"), heavy)
+
+      // 4. Refresh invalidation via invalidateCaches() and FontManager fontListChanged listener.
+      var ubuntuInstalled = false
+      var capabilityCalls = 0
+      var listener: ((NativeAPI.FontManagerEvent) -> Void)?
+      var unregisteredIds: [NativeAPI.ListenerId] = []
+      do {
+        let measurer = NativeAPILeafMeasurer(
+          nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+          nativeFontMatcherSupported: { true },
+          nativeFontFamilyCapabilities: { family in
+            capabilityCalls += 1
+            if family.isEmpty {
+              return Self.makeFamilyCapabilities(
+                requestedFamily: "",
+                resolvedFamily: "DejaVu Sans",
+                weightMatchingMode: .discreteFaces,
+                isVariableWeight: false,
+                minWeight: 400,
+                maxWeight: 700,
+                faceCount: 4
+              )
+            }
+            if family == "Ubuntu Sans", ubuntuInstalled {
+              return Self.makeFamilyCapabilities(
+                requestedFamily: family,
+                resolvedFamily: "Ubuntu Sans",
+                weightMatchingMode: .variableAxis,
+                isVariableWeight: true,
+                minWeight: 100,
+                maxWeight: 800,
+                faceCount: 2
+              )
+            }
+            return Self.makeFamilyCapabilities(
+              isAvailable: false,
+              requestedFamily: family,
+              resolvedFamily: nil,
+              weightMatchingMode: .unavailable,
+              minWeight: 0,
+              maxWeight: 0,
+              faceCount: 0
+            )
+          },
+          nativeFontListObserver: { callback in
+            listener = callback
+            return 42
+          },
+          nativeFontListUnregister: { id in
+            unregisteredIds.append(id)
+          },
+          nativeFeatureSupportQuery: { _, _ in .native }
+        )
+
+        XCTAssertEqual(measurer.resolvedLabelFont(heavy, text: "Hello"), heavy)
+        let callsAfterMiss = capabilityCalls
+        XCTAssertEqual(measurer.resolvedLabelFont(black, text: "Hello"), black)
+        XCTAssertEqual(capabilityCalls, callsAfterMiss, "negative lookup should be cached")
+
+        ubuntuInstalled = true
+        measurer.invalidateCaches()
+        let resolvedHeavy = measurer.resolvedLabelFont(heavy, text: "Hello")
+        XCTAssertEqual(resolvedHeavy.family, "Ubuntu Sans")
+        XCTAssertEqual(resolvedHeavy.weight.value, 750, accuracy: 1e-6)
+        XCTAssertGreaterThan(capabilityCalls, callsAfterMiss)
+
+        ubuntuInstalled = false
+        listener?(.fontListChanged(addedFamilies: [], removedFamilies: ["Ubuntu Sans"]))
+        XCTAssertEqual(measurer.resolvedLabelFont(heavy, text: "Hello"), heavy)
+      }
+      XCTAssertEqual(unregisteredIds, [42])
+    }
+
+    func testLinuxVariableSystemFamilyExcludesMobileExplicitAndFallbackScripts() {
+      let measurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+        nativeFontMatcherSupported: { true },
+        nativeFontResolver: { options in
+          let fallback = options.sampleText?.contains("°") ?? false
+          return Self.makeFontMatch(
+            requestedFamily: options.fontFamily,
+            resolvedFamily: options.fontFamily ?? "DejaVu Sans",
+            fontSize: options.fontSize,
+            requestedWeight: options.fontWeight,
+            resolvedWeight: options.fontWeight,
+            isVariableFont: options.fontFamily == "Ubuntu Sans",
+            isGlyphFallback: fallback
+          )
+        },
+        nativeFontFamilyCapabilities: { family in
+          if family.isEmpty {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: "",
+              resolvedFamily: "DejaVu Sans",
+              weightMatchingMode: .discreteFaces,
+              isVariableWeight: false,
+              minWeight: 400,
+              maxWeight: 700,
+              faceCount: 4
+            )
+          }
+          if family == "Ubuntu Sans" {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: family,
+              resolvedFamily: "Ubuntu Sans",
+              weightMatchingMode: .variableAxis,
+              isVariableWeight: true,
+              minWeight: 100,
+              maxWeight: 800,
+              faceCount: 2
+            )
+          }
+          return Self.makeFamilyCapabilities(
+            isAvailable: false,
+            requestedFamily: family,
+            resolvedFamily: nil,
+            weightMatchingMode: .unavailable,
+            minWeight: 0,
+            maxWeight: 0,
+            faceCount: 0
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+
+      let heavy = CrossSwiftUIRuntime.Font.system(size: 13, weight: .heavy)
+      let medium = CrossSwiftUIRuntime.Font.system(size: 13, weight: .medium)
+
+      // Explicit families remain untouched.
+      let custom = CrossSwiftUIRuntime.Font.custom("Georgia", size: 13).weight(.heavy)
+      let mono = CrossSwiftUIRuntime.Font.system(size: 13, weight: .black, design: .monospaced)
+      let serif = CrossSwiftUIRuntime.Font.system(size: 13, weight: .heavy, design: .serif)
+      let explicitUbuntu = CrossSwiftUIRuntime.Font.custom("Ubuntu Sans", size: 13).weight(.black)
+      XCTAssertEqual(measurer.resolvedLabelFont(custom, text: "Hello"), custom)
+      XCTAssertEqual(measurer.resolvedLabelFont(mono, text: "Hello"), mono)
+      XCTAssertEqual(measurer.resolvedLabelFont(serif, text: "Hello"), serif)
+      XCTAssertEqual(measurer.resolvedLabelFont(explicitUbuntu, text: "Hello"), explicitUbuntu)
+
+      // Fallback and mixed scripts remain untouched.
+      for fallbackText in ["你好", "Hello 世界", "Hello 🚀", "Line 1\nLine 2"] {
+        XCTAssertEqual(measurer.resolvedLabelFont(heavy, text: fallbackText), heavy)
+        XCTAssertEqual(
+          measurer.displayFont(text: fallbackText, font: heavy, tracking: 0, hasRuns: false),
+          heavy)
+      }
+
+      // Extended Latin with glyph fallback stays on the system composite; covered Latin uses Ubuntu Sans.
+      XCTAssertEqual(measurer.resolvedLabelFont(heavy, text: "72°"), heavy)
+      XCTAssertEqual(
+        measurer.displayFont(text: "72°", font: heavy, tracking: 0, hasRuns: false), heavy)
+      XCTAssertEqual(measurer.resolvedLabelFont(heavy, text: "Café").family, "Ubuntu Sans")
+
+      // Mobile appearance (.iOS27) leaves system labels completely intact.
+      var mobileEnv = EnvironmentValues()
+      mobileEnv.configureAppearance(.iOS27)
+      measurer.environment = mobileEnv
+      XCTAssertEqual(measurer.resolvedLabelFont(heavy, text: "Hello"), heavy)
+      XCTAssertEqual(measurer.resolvedLabelFont(medium, text: "Hello"), medium)
+      XCTAssertEqual(
+        measurer.displayFont(text: "Hello", font: heavy, tracking: 0, hasRuns: false), heavy)
+
+      // Switching back to macOS-style desktop restores variable family selection.
+      var desktopEnv = EnvironmentValues()
+      desktopEnv.configureAppearance(.macOS27)
+      measurer.environment = desktopEnv
+      let desktopHeavy = measurer.resolvedLabelFont(heavy, text: "Hello")
+      XCTAssertEqual(desktopHeavy.family, "Ubuntu Sans")
+      XCTAssertEqual(desktopHeavy.weight.value, 750, accuracy: 1e-6)
+    }
+
+    func testLinuxDisplayFontCalibrationAndLogicalWeightPreservation() {
+      var measuredOptions: [(text: String, options: NativeAPI.TextMeasureOptions)] = []
+      let measurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: { text, options in
+          measuredOptions.append((text, options))
+          // Produce width proportional to character count, size, and slight weight scaling
+          // so desktop size-fitting and 8x advance calibration exercise real fitting steps.
+          let weightFactor = 1.0 + Double(options.fontWeight - 400) * 0.0004
+          let width = Double(text.utf8.count) * options.fontSize * 0.56 * weightFactor + 3.0
+          return NativeAPI.Size(width: width, height: options.fontSize * 1.3)
+        },
+        nativeFontMatcherSupported: { true },
+        nativeFontFamilyCapabilities: { family in
+          if family.isEmpty {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: "",
+              resolvedFamily: "DejaVu Sans",
+              weightMatchingMode: .discreteFaces,
+              isVariableWeight: false,
+              minWeight: 400,
+              maxWeight: 700,
+              faceCount: 4
+            )
+          }
+          if family == "Ubuntu Sans" {
+            return Self.makeFamilyCapabilities(
+              requestedFamily: family,
+              resolvedFamily: "Ubuntu Sans",
+              weightMatchingMode: .variableAxis,
+              isVariableWeight: true,
+              minWeight: 100,
+              maxWeight: 800,
+              faceCount: 2
+            )
+          }
+          return Self.makeFamilyCapabilities(
+            isAvailable: false,
+            requestedFamily: family,
+            resolvedFamily: nil,
+            weightMatchingMode: .unavailable,
+            minWeight: 0,
+            maxWeight: 0,
+            faceCount: 0
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+
+      // 1. Fitted ASCII label: calibration probes and both initial + cached displayFont
+      // use "Ubuntu Sans" consistently.
+      let medium = CrossSwiftUIRuntime.Font.system(size: 13, weight: .medium)
+      let firstDisplay = measurer.displayFont(text: "Hello", font: medium, tracking: 0, hasRuns: false)
+      XCTAssertEqual(firstDisplay.family, "Ubuntu Sans")
+      XCTAssertEqual(firstDisplay.weight, .medium)
+      XCTAssertFalse(measuredOptions.isEmpty)
+      // Width fitting probes the regular face as a control for medium collisions.
+      XCTAssertTrue(measuredOptions.contains { $0.options.fontWeight == 500 })
+      XCTAssertTrue(measuredOptions.allSatisfy {
+        $0.options.fontFamily == ($0.options.fontWeight == 400 ? medium.family : "Ubuntu Sans")
+      })
+
+      let cachedDisplay = measurer.displayFont(text: "World", font: medium, tracking: 0, hasRuns: false)
+      XCTAssertEqual(cachedDisplay, firstDisplay)
+
+      // 2. Paragraph prose keeps the regular system face for fitting and wrapping.
+      measuredOptions.removeAll()
+      let regular = CrossSwiftUIRuntime.Font.system(size: 13, weight: .regular)
+      let proseText =
+        "This is a longer desktop paragraph of ASCII prose that triggers paragraph font fitting."
+      let firstProse = measurer.displayFont(text: proseText, font: regular, tracking: 0, hasRuns: false)
+      XCTAssertEqual(firstProse.family, regular.family)
+      XCTAssertEqual(firstProse.weight, .regular)
+      XCTAssertTrue(measuredOptions.allSatisfy { $0.options.fontFamily == regular.family })
+      let cachedProse = measurer.displayFont(text: proseText, font: regular, tracking: 0, hasRuns: false)
+      XCTAssertEqual(cachedProse, firstProse)
+
+      // 3. Calibrated tracking & measureText measure consistently with "Ubuntu Sans"
+      // while preserving original logical weights on requests.
+      measuredOptions.removeAll()
+      let mediumRequest = TextMeasureRequest(text: "Settings", font: medium)
+      let measuredMedium = measurer.measureText(mediumRequest)
+      XCTAssertGreaterThan(measuredMedium.width, 0)
+      XCTAssertEqual(mediumRequest.font?.weight, .medium)
+      XCTAssertTrue(
+        measuredOptions.allSatisfy {
+          $0.options.fontFamily == "Ubuntu Sans" && $0.options.fontWeight == 500
+        }
+      )
+
+      measuredOptions.removeAll()
+      let heavy = CrossSwiftUIRuntime.Font.system(size: 13, weight: .heavy)
+      let black = CrossSwiftUIRuntime.Font.system(size: 13, weight: .black)
+      let heavyRequest = TextMeasureRequest(text: "Heavy", font: heavy)
+      let blackRequest = TextMeasureRequest(text: "Black", font: black)
+      _ = measurer.measureText(heavyRequest)
+      _ = measurer.measureText(blackRequest)
+      // Logical request fonts preserve .heavy (800) and .black (900).
+      XCTAssertEqual(heavyRequest.font?.weight, .heavy)
+      XCTAssertEqual(blackRequest.font?.weight, .black)
+      // Native measurement calls receive the real variable-axis weights (750 and 800) on Ubuntu Sans.
+      XCTAssertTrue(
+        measuredOptions.contains {
+          $0.text == "Heavy" && $0.options.fontFamily == "Ubuntu Sans" && $0.options.fontWeight == 750
+        }
+      )
+      XCTAssertTrue(
+        measuredOptions.contains {
+          $0.text == "Black" && $0.options.fontFamily == "Ubuntu Sans" && $0.options.fontWeight == 800
+        }
+      )
     }
   #endif
 }
