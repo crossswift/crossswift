@@ -220,7 +220,6 @@
     #if os(Linux)
       // Off-tree GTK sizing probes per backend, never attached to a window or
       // listener. Disposed on measurement invalidation and backend teardown.
-      private var sizingButton: (button: NativeAPI.Button, font: CrossSwiftUIRuntime.Font?)?
       private var sizingCheckbox: NativeAPI.Checkbox?
       private var sizingPicker: NativeAPI.Picker?
     #endif
@@ -307,7 +306,6 @@
     deinit {
       DesktopPerfLogger.shared?.flush()
       #if os(Linux)
-        sizingButton?.button.dispose()
         sizingCheckbox?.dispose()
         sizingPicker?.dispose()
       #endif
@@ -424,8 +422,6 @@
 
     public func invalidateMeasurementCaches() {
       #if os(Linux)
-        sizingButton?.button.dispose()
-        sizingButton = nil
         sizingCheckbox?.dispose()
         sizingCheckbox = nil
         sizingPicker?.dispose()
@@ -3550,31 +3546,18 @@
           }
           return CrossSwiftUIRuntime.Size(width: 80.0, height: 32.0)
         #else
-          #if os(Linux)
-            let btn: NativeAPI.Button
-            if let probe = sizingButton, probe.font == request.font {
-              btn = probe.button
-              btn.setText(request.label)
-            } else {
-              guard let fresh = NativeAPI.Button.create(request.label) else { return nil }
-              sizingButton?.button.dispose()
-              sizingButton = (fresh, request.font)
-              btn = fresh
-              if let font = request.font {
-                btn.setFontFamily(font.family.isEmpty ? nil : font.family)
-                btn.setFontSize(Double(font.size))
-                btn.setFontWeight(CInt(font.weight.value.rounded()))
-              }
-            }
-          #else
-            guard let btn = NativeAPI.Button.create(request.label) else { return nil }
-            defer { btn.dispose() }
-            if let font = request.font {
-              btn.setFontFamily(font.family.isEmpty ? nil : font.family)
-              btn.setFontSize(Double(font.size))
-              btn.setFontWeight(CInt(font.weight.value.rounded()))
-            }
-          #endif
+          // Always measure a fresh NativeAPI.Button on controlCache misses.
+          // Reusing a detached GTK button across GetNativeIntrinsicSize()
+          // probe-window attach/detach cycles and gtk_button_set_label()
+          // leaves stale GTK/Pango sizing state (notably under GDK_SCALE=2)
+          // that diverges from newly constructed buttons.
+          guard let btn = NativeAPI.Button.create(request.label) else { return nil }
+          defer { btn.dispose() }
+          if let font = request.font {
+            btn.setFontFamily(font.family.isEmpty ? nil : font.family)
+            btn.setFontSize(Double(font.size))
+            btn.setFontWeight(CInt(font.weight.value.rounded()))
+          }
           let s = btn.intrinsicSize
           guard s.width > 0 && s.height > 0 else { return nil }
           return CrossSwiftUIRuntime.Size(width: s.width, height: s.height)
