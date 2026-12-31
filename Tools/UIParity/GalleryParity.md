@@ -9,7 +9,7 @@
 
 ## 桌面采集后端
 
-本轮验证使用同级目录 `../nativeapi` 的 [NativeAPI 4a084eda](https://github.com/libnativeapi/nativeapi/commit/4a084edac2eff3e5daa80bc1195bb5064b561bc6)，其中 `core` 子模块为 [585719a9](https://github.com/libnativeapi/nativeapi-core/commit/585719a9191dba45bf5fcbf10cbf4199fe414059)。更新 NativeAPI 后运行 `git -C ../nativeapi submodule update --init core`。仅更新 Swift 绑定会漏掉 WinUI 3 和 GTK 4 的渲染与截图修复。
+本轮验证使用同级目录 `../nativeapi` 的 [NativeAPI ec155f5d](https://github.com/libnativeapi/nativeapi/commit/ec155f5dbe8282adad855ac921faf5c5c4990413)，其中 `core` 子模块为 [75e7d264](https://github.com/libnativeapi/nativeapi-core/commit/75e7d264d041ea2fe5b439f04cf8c7f19dd64ece)。更新 NativeAPI 后运行 `git -C ../nativeapi submodule update --init core`。仅更新 Swift 绑定会漏掉 WinUI 3 和 GTK 4 的渲染与截图修复。
 
 Windows 验收 WinUI 3 时，在运行 ProbeApp 的 PowerShell 中设置 `$env:PARITY_VIEW_BACKEND = "winui3"`。构建时也需启用 WinUI 3 并安装对应 SDK。单独复现 Win32 用 `native`，Linux 的 `native` 对应 GTK。未指定时沿用 NativeAPI 默认设置。
 
