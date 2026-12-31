@@ -970,7 +970,9 @@
             face.family == Font.body.family
               || face.family == Font.system(size: face.size, design: .monospaced).family
           else { return 0 }
-          if face.isItalic || request.runs.contains(where: { $0.font?.isItalic == true }) { return 0 }
+          // Only the trailing run can overhang the right edge. Counting
+          // interior italic spans shifts the entire centered label.
+          if face.isItalic || request.runs.last?.font?.isItalic == true { return 0 }
           let hardBreak = request.text.utf8.contains(10) || request.text.utf8.contains(13)
             || request.runs.contains { $0.text.utf8.contains(10) || $0.text.utf8.contains(13) }
           if request.tracking > 0 || (hardBreak && tracking > 0) { return 0 }
