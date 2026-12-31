@@ -712,10 +712,22 @@ public enum PackageDependencyAdapter {
         extension Foundation.Bundle {
           static var module: Foundation.Bundle {
             #if CROSS_SWIFTUI_HARMONY || os(Android)
+              if let envDir = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_RESOURCES_DIR"],
+                 !envDir.isEmpty,
+                 let bundle = Foundation.Bundle(path: envDir)
+              {
+                return bundle
+              }
+              let mainBundle = Foundation.Bundle.main
+              if let resURL = mainBundle.resourceURL,
+                 FileManager.default.fileExists(atPath: resURL.path)
+              {
+                return mainBundle
+              }
               for path in [
+                "/data/storage/el1/bundle",
                 FileManager.default.currentDirectoryPath,
                 FileManager.default.temporaryDirectory.path,
-                "/data/storage/el1/bundle",
                 "/",
               ] {
                 if let bundle = Foundation.Bundle(path: path) { return bundle }

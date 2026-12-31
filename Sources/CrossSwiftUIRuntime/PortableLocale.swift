@@ -1,4 +1,4 @@
-#if CROSS_SWIFTUI_ZERO_FOUNDATION || (CROSS_SWIFTUI_ESSENTIALS && (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)))
+#if CROSS_SWIFTUI_ZERO_FOUNDATION || (CROSS_SWIFTUI_ESSENTIALS && (os(Windows) || os(WASI) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)))
 #if os(Windows)
   import WinSDK
 #elseif os(Linux)
@@ -20,6 +20,23 @@ public struct Locale: Equatable, Hashable, Codable, Sendable {
     }
   }
 
+  private static let hostLanguagesLock = NSLock()
+  nonisolated(unsafe) private static var _hostPreferredLanguagesProvider: (@Sendable () -> [String])?
+
+  /// Platform host hook (e.g. WASI `navigator.languages`) supplying OS preferred languages.
+  public static var hostPreferredLanguagesProvider: (@Sendable () -> [String])? {
+    get {
+      hostLanguagesLock.lock()
+      defer { hostLanguagesLock.unlock() }
+      return _hostPreferredLanguagesProvider
+    }
+    set {
+      hostLanguagesLock.lock()
+      _hostPreferredLanguagesProvider = newValue
+      hostLanguagesLock.unlock()
+    }
+  }
+
   public let identifier: String
   public static var current: Locale {
     #if os(Windows)
@@ -27,6 +44,10 @@ public struct Locale: Equatable, Hashable, Codable, Sendable {
       let count = GetUserDefaultLocaleName(&name, Int32(name.count))
       if count > 1 {
         return Locale(identifier: String(decoding: name.prefix(Int(count) - 1), as: UTF16.self))
+      }
+    #elseif os(WASI)
+      if let hostFirst = hostPreferredLanguagesProvider?().first, !hostFirst.isEmpty {
+        return Locale(identifier: hostFirst)
       }
     #elseif os(Linux)
       let environment = ProcessInfo.processInfo.environment
@@ -45,7 +66,11 @@ public struct Locale: Equatable, Hashable, Codable, Sendable {
     if let saved = UserDefaults.standard.stringArray(forKey: "AppleLanguages"), !saved.isEmpty {
       return saved
     }
-    #if os(Linux)
+    #if os(WASI)
+      if let hostLangs = hostPreferredLanguagesProvider?(), !hostLangs.isEmpty {
+        return hostLangs
+      }
+    #elseif os(Linux)
       let environment = ProcessInfo.processInfo.environment
       for key in ["LANGUAGE", "LC_ALL", "LC_MESSAGES", "LANG"] {
         guard let value = environment[key], !value.isEmpty else { continue }

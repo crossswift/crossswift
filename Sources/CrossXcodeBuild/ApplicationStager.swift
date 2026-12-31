@@ -701,8 +701,32 @@ public final class ApplicationStager {
     let fm = FileManager.default
     var images: [String: String] = [:]
     var xcstrings: [String] = []
+    var lprojTables: [String: [String: [String: String]]] = [:]
     let webAssetsDir = resourcesDestURL.appendingPathComponent("_web_assets")
     var keptWebAssets = Set<String>()
+
+    func registerLprojDirectory(_ lprojURL: URL, overwriteExisting: Bool) {
+      let lang = lprojURL.deletingPathExtension().lastPathComponent
+      guard !lang.isEmpty,
+            let entries = try? fm.contentsOfDirectory(atPath: lprojURL.path)
+      else { return }
+      for entry in entries.sorted() where entry.lowercased().hasSuffix(".strings") {
+        let tableName = String(entry.dropLast(".strings".count))
+        guard !tableName.isEmpty else { continue }
+        let fileURL = lprojURL.appendingPathComponent(entry)
+        guard let data = try? Data(contentsOf: fileURL),
+              let pairs = StringsFileParser.parse(data: data),
+              !pairs.isEmpty
+        else { continue }
+        var table = lprojTables[lang]?[tableName] ?? [:]
+        for (k, v) in pairs {
+          if overwriteExisting || table[k] == nil {
+            table[k] = v
+          }
+        }
+        lprojTables[lang, default: [:]][tableName] = table
+      }
+    }
 
     func relativeResourceURL(for url: URL) -> String? {
       let base = resourcesDestURL.standardizedFileURL.path
@@ -767,6 +791,10 @@ public final class ApplicationStager {
           }
           return .descend
         }
+        if lower.hasSuffix(".lproj") {
+          registerLprojDirectory(url, overwriteExisting: isInsideResources)
+          return .skipDescendants
+        }
         if lower.hasSuffix(".imageset") {
           let assetName = String(name.dropLast(".imageset".count))
           guard !assetName.isEmpty, images[assetName] == nil else { return .skipDescendants }
@@ -830,10 +858,13 @@ public final class ApplicationStager {
       IncrementalFileWriter.pruneStaleEntries(under: webAssetsDir, keeping: keptWebAssets)
     }
 
-    let payload: [String: Any] = [
+    var payload: [String: Any] = [
       "images": images,
       "xcstrings": xcstrings,
     ]
+    if !lprojTables.isEmpty {
+      payload["lproj"] = lprojTables
+    }
     let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     let manifestURL = resourcesDestURL.appendingPathComponent("web-manifest.json")
     try IncrementalFileWriter.writeIfChanged(data: jsonData, to: manifestURL)

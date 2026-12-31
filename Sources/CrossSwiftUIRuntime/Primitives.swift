@@ -423,7 +423,12 @@ extension Button: _PrimitiveView {
       return el
     }
     if !env.drawsDesktopControls && !env.usesConfiguredIOS27Appearance && env.usesNativeDefaultButton {
-      if Label.self == Text.self, !title.isEmpty { return nativeButton(title) }
+      if let textLabel = label as? Text {
+        let resolvedTitle = textLabel._resolveText(in: env)
+        if !resolvedTitle.isEmpty { return nativeButton(resolvedTitle) }
+      } else if Label.self == Text.self, !title.isEmpty {
+        return nativeButton(title)
+      }
       let renderedLabel = _render(label, path: path.appending(index: 0))
       let resolvedTitle = title.isEmpty ? renderedLabel.joinedText : title
       if renderedLabel.hasOnlyTextContentForNativeButton && !resolvedTitle.isEmpty {
@@ -592,8 +597,14 @@ extension Text {
 
   nonisolated func resolvedContent(in environment: EnvironmentValues) -> String {
     guard let localizedKey else { return content }
-    return XCStringsCatalog.shared.resolveText(localizedKey, tableName: localizedTableName,
-      locale: environment.locale, previousFallback: missingTranslation ? content : nil).content
+    let explicit = environment.explicitLocale
+    return XCStringsCatalog.shared.resolveText(
+      localizedKey,
+      tableName: localizedTableName,
+      locale: explicit ?? environment.locale,
+      forceLocale: explicit != nil,
+      previousFallback: missingTranslation ? content : nil
+    ).content
   }
 
   public struct Layout: RandomAccessCollection, Sendable {

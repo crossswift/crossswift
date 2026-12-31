@@ -347,13 +347,17 @@ public enum SwiftArkUIBuilder {
     let entryElemDir = destinationDir.appendingPathComponent("entry/src/main/resources/base/element")
     let entryMediaDir = destinationDir.appendingPathComponent("entry/src/main/resources/base/media")
     let entryProfileDir = destinationDir.appendingPathComponent("entry/src/main/resources/base/profile")
+    let rawfileResDir = destinationDir.appendingPathComponent("entry/src/main/resources/rawfile/Resources")
 
     for dir in [
       appScopeElemDir, appScopeMediaDir, hvigorDir, cppDir, typesDir,
       etsAbilityDir, etsPagesDir, entryElemDir, entryMediaDir, entryProfileDir,
+      rawfileResDir.deletingLastPathComponent(),
     ] {
       try fm.createDirectory(at: dir, withIntermediateDirectories: true)
     }
+
+    try IncrementalFileWriter.syncDirectory(from: compiledAssets.resourcesDirectory, to: rawfileResDir)
 
     try HarmonyBuilder.stageAppIcon(
       from: compiledAssets.resourcesDirectory, in: [appScopeMediaDir, entryMediaDir]
@@ -546,6 +550,7 @@ public enum SwiftArkUIBuilder {
     )
     try IncrementalFileWriter.writeIfChanged(
       text: """
+      export const configureResources: (directory: string, language: string) => void;
       export const getSwiftSchemaJson: () => string;
       export const mount: (hostSchemaJson: string, onBatch: (batchJson: string) => void) => string;
       export const dispatchEvent: (eventJson: string) => number;
@@ -740,12 +745,68 @@ public enum SwiftArkUIBuilder {
     return """
     import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
     import { BusinessError } from '@kit.BasicServicesKit';
+    import { fileIo as fs } from '@kit.CoreFileKit';
+    import { i18n } from '@kit.LocalizationKit';
     import { hilog } from '@kit.PerformanceAnalysisKit';
     import { window } from '@kit.ArkUI';
+    import nativeArkUI from '\(nativeLibraryName)';
 
     export default class EntryAbility extends UIAbility {
+      private extractRawResources(): string {
+        const destRoot = `${this.context.filesDir}/CrossSwiftResources`;
+        try {
+          if (!fs.accessSync(destRoot)) {
+            fs.mkdirSync(destRoot, true);
+          }
+          const rm = this.context.resourceManager;
+          const copyTree = (rawRel: string, dstDir: string) => {
+            let entries: string[] = [];
+            try {
+              entries = rm.getRawFileListSync(rawRel);
+            } catch {
+              return;
+            }
+            if (!fs.accessSync(dstDir)) {
+              fs.mkdirSync(dstDir, true);
+            }
+            for (const name of entries) {
+              const childRaw = rawRel.length > 0 ? `${rawRel}/${name}` : name;
+              const childDst = `${dstDir}/${name}`;
+              try {
+                const data = rm.getRawFileContentSync(childRaw);
+                const file = fs.openSync(childDst, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+                fs.writeSync(file.fd, data.buffer);
+                fs.closeSync(file.fd);
+              } catch {
+                copyTree(childRaw, childDst);
+              }
+            }
+          };
+          const contentsDir = `${destRoot}/Contents`;
+          const resourcesDir = `${contentsDir}/Resources`;
+          copyTree('Resources', resourcesDir);
+          try {
+            const infoData = rm.getRawFileContentSync('Resources/Info.plist');
+            const infoFile = fs.openSync(`${contentsDir}/Info.plist`, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC);
+            fs.writeSync(infoFile.fd, infoData.buffer);
+            fs.closeSync(infoFile.fd);
+          } catch {}
+        } catch (error) {
+          hilog.warn(0x0000, '\(escapedTag)', 'Resource staging note: %{public}s', String(error));
+        }
+        return destRoot;
+      }
+
       onCreate(_want: Want, _launchParam: AbilityConstant.LaunchParam): void {
         hilog.info(0x0000, '\(escapedTag)', 'EntryAbility onCreate');
+        const resourcesDir = this.extractRawResources();
+        let language = 'en';
+        try {
+          language = i18n.System.getSystemLocale();
+        } catch {
+          language = 'en';
+        }
+        nativeArkUI.configureResources(resourcesDir, language);
       }
 
       onWindowStageCreate(windowStage: window.WindowStage): void {

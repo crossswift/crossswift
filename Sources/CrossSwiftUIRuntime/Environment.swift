@@ -235,6 +235,9 @@ public struct EnvironmentValues {
     get { self[LocaleKey.self] }
     set { self[LocaleKey.self] = newValue }
   }
+  package var explicitLocale: Locale? {
+    values[ObjectIdentifier(LocaleKey.self)] as? Locale
+  }
   public var openURL: OpenURLAction {
     get { self[OpenURLKey.self] }
     set { self[OpenURLKey.self] = newValue }

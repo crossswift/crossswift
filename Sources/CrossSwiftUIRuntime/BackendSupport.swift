@@ -96,12 +96,16 @@ public enum BundleResourceLoader {
     "svg", "pdf", "png", "jpg", "jpeg", "webp",
   ]
 
+  @MainActor public private(set) static var resourcesDirectory: String?
+
   @MainActor
   public static func configureResources(
     directory: String,
     preferredLanguage: String? = nil,
     supportedImageExtensions: Set<String> = defaultSupportedImageExtensions
   ) {
+    resourcesDirectory = directory
+    BundleLocalizationResolver.shared.configureMainBundle(directory: directory)
     if let preferredLanguage, !preferredLanguage.isEmpty {
       XCStringsCatalog.shared.preferredLanguage = preferredLanguage
     }
@@ -131,6 +135,24 @@ public enum BundleResourceLoader {
         if ext == "xcstrings" {
           if let data = try? Data(contentsOf: fileURL) {
             _ = XCStringsCatalog.shared.load(data: data, merge: true)
+          }
+        } else if ext == "lproj" && isDirectory {
+          let lang = fileURL.deletingPathExtension().lastPathComponent
+          if !lang.isEmpty, let lprojEntries = try? fm.contentsOfDirectory(atPath: fileURL.path) {
+            for entry in lprojEntries where entry.lowercased().hasSuffix(".strings") {
+              let tableName = String(entry.dropLast(".strings".count))
+              let stringsURL = fileURL.appendingPathComponent(entry)
+              if let data = try? Data(contentsOf: stringsURL),
+                 let pairs = StringsFileParser.parse(data: data),
+                 !pairs.isEmpty
+              {
+                XCStringsCatalog.shared.loadStringsTable(
+                  pairs,
+                  tableName: tableName,
+                  language: lang
+                )
+              }
+            }
           }
         } else if ext == "imageset" {
           let assetName = fileURL.deletingPathExtension().lastPathComponent

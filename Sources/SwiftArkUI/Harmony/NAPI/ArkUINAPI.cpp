@@ -3,8 +3,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <spawn.h>
 #include <string>
+#include <sys/stat.h>
 #include <napi/native_api.h>
 
 extern "C" {
@@ -45,6 +47,7 @@ int32_t swift_arkui_on_keyboard_height_change(
 int32_t swift_arkui_render_if_needed(void);
 int32_t swift_arkui_dispatch_event(const char* eventJson);
 int32_t swift_arkui_begin_new_epoch(void);
+void swift_arkui_configure_resources(const char* directory, const char* language);
 void swift_arkui_unmount(void);
 void swift_arkui_free_string(char* ptr);
 
@@ -306,6 +309,54 @@ napi_value NapiBeginNewEpoch(napi_env env, napi_callback_info) {
   return result;
 }
 
+napi_value NapiConfigureResources(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value argv[2] = {nullptr, nullptr};
+  if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 2) {
+    napi_throw_type_error(env, nullptr, "Expected resource directory and language strings");
+    return nullptr;
+  }
+  std::string dir;
+  std::string lang;
+  if (!ReadUtf8String(env, argv[0], dir) || !ReadUtf8String(env, argv[1], lang)) {
+    napi_throw_type_error(env, nullptr, "Expected UTF-8 strings for configureResources");
+    return nullptr;
+  }
+  std::string resDir = dir;
+  while (resDir.size() > 1 && resDir.back() == '/') resDir.pop_back();
+  if (!resDir.empty() && resDir[0] == '/') {
+    std::string contentsDir = resDir + "/Contents";
+    mkdir(contentsDir.c_str(), 0755);
+    std::string fakeExe = resDir + "/swiftarkui";
+    struct stat st{};
+    if (stat(fakeExe.c_str(), &st) != 0) {
+      std::ofstream marker(fakeExe, std::ios::binary | std::ios::trunc);
+    }
+    std::string infoPlistDst = contentsDir + "/Info.plist";
+    std::string infoPlistRes = contentsDir + "/Resources/Info.plist";
+    std::string infoPlistRoot = resDir + "/Info.plist";
+    if (stat(infoPlistDst.c_str(), &st) != 0) {
+      std::string srcPath;
+      if (stat(infoPlistRes.c_str(), &st) == 0) srcPath = infoPlistRes;
+      else if (stat(infoPlistRoot.c_str(), &st) == 0) srcPath = infoPlistRoot;
+      if (!srcPath.empty()) {
+        std::ifstream src(srcPath, std::ios::binary);
+        std::ofstream dst(infoPlistDst, std::ios::binary | std::ios::trunc);
+        if (src && dst) dst << src.rdbuf();
+      }
+    }
+    setenv("CFProcessPath", fakeExe.c_str(), 1);
+    setenv("CROSS_SWIFTUI_RESOURCES_DIR", resDir.c_str(), 1);
+  }
+  if (!lang.empty()) {
+    setenv("CROSSSWIFT_PREFERRED_LANGUAGE", lang.c_str(), 1);
+  }
+  swift_arkui_configure_resources(resDir.c_str(), lang.c_str());
+  napi_value result = nullptr;
+  napi_get_undefined(env, &result);
+  return result;
+}
+
 napi_value NapiUnmount(napi_env env, napi_callback_info) {
   ReleaseSlot();
   napi_value result = nullptr;
@@ -366,6 +417,7 @@ napi_value NapiSetDismissKeyboardCallback(napi_env env, napi_callback_info info)
 
 napi_value InitModule(napi_env env, napi_value exports) {
   napi_property_descriptor desc[] = {
+      {"configureResources", nullptr, NapiConfigureResources, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"getSwiftSchemaJson", nullptr, NapiGetSwiftSchemaJson, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"mount", nullptr, NapiMount, nullptr, nullptr, nullptr, napi_default, nullptr},
       {"dispatchEvent", nullptr, NapiDispatchEvent, nullptr, nullptr, nullptr, napi_default, nullptr},

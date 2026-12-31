@@ -1551,25 +1551,37 @@ public final class SwiftPMBackend {
   }
 
   public static func rewriteFoundationImport(_ source: String, mode: FoundationMode) -> String {
-    guard mode != .full, let importRegex = Self.foundationAnyImportRegex else {
+    guard mode != .full else {
       return source
     }
-    let replacement: String
-    switch mode {
-    case .none:
-      let hasRuntime = source.contains("import SwiftUI") || source.contains("import CrossSwiftUIRuntime")
-      replacement = hasRuntime ? "$1// zero-Foundation$2" : "$1import CrossSwiftUIRuntime$2"
-    case .essentials:
-      replacement = "$1import FoundationEssentials$2"
-    case .full:
-      return source
+    var result = source
+    if let importRegex = Self.foundationAnyImportRegex {
+      let replacement: String
+      switch mode {
+      case .none:
+        let hasRuntime = result.contains("import SwiftUI") || result.contains("import CrossSwiftUIRuntime")
+        replacement = hasRuntime ? "$1// zero-Foundation$2" : "$1import CrossSwiftUIRuntime$2"
+      case .essentials:
+        replacement = "$1import FoundationEssentials$2"
+      case .full:
+        return source
+      }
+      let ns = result as NSString
+      result = importRegex.stringByReplacingMatches(
+        in: result,
+        range: NSRange(location: 0, length: ns.length),
+        withTemplate: replacement
+      )
     }
-    let ns = source as NSString
-    return importRegex.stringByReplacingMatches(
-      in: source,
-      range: NSRange(location: 0, length: ns.length),
-      withTemplate: replacement
-    )
+    if mode == .essentials {
+      // SwiftUI and FoundationEssentials both export Locale. Select CrossSwiftUIRuntime's
+      // PortableLocale so explicit Locale(identifier:) values survive on WASI too.
+      let localeImport = "import struct CrossSwiftUIRuntime.Locale"
+      if result.contains("Locale") && !result.contains(localeImport) {
+        result = localeImport + "\n" + result
+      }
+    }
+    return result
   }
 
   // These facades pull in AppKit or corelibs Foundation. An explicit lightweight

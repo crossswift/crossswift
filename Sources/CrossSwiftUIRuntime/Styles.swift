@@ -451,10 +451,19 @@ extension View {
     TransformView(content: self) { $0.props.help = text }
   }
   public func help(_ text: Text) -> some View {
-    help(text.content)
+    TransformView(content: self) {
+      $0.props.help = text._resolveText(in: EnvironmentValues.current)
+    }
   }
   public func help(_ textKey: LocalizedStringKey) -> some View {
-    help(textKey.resolved())
+    TransformView(content: self) {
+      let env = EnvironmentValues.current
+      let explicit = env.explicitLocale
+      $0.props.help = textKey.resolved(
+        locale: explicit ?? env.locale,
+        forceLocale: explicit != nil
+      )
+    }
   }
   public func onScrollVisibilityChange(
     threshold: Double = 0.5, _ action: @escaping (Bool) -> Void

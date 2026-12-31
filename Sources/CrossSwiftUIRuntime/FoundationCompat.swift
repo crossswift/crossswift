@@ -831,7 +831,11 @@ public final class UserDefaults: @unchecked Sendable {
       )
       do {
         let data = try JSONSerialization.data(withJSONObject: storage)
-        try data.write(to: url, options: .atomic)
+        #if os(WASI)
+          try data.write(to: url)
+        #else
+          try data.write(to: url, options: .atomic)
+        #endif
         return true
       } catch {
         return false
@@ -952,9 +956,9 @@ public final class UserDefaults: @unchecked Sendable {
 // MARK: - Bundle
 
 public final class Bundle: NSObject, @unchecked Sendable {
-  public static let main: Bundle = {
+  private static let defaultMainBundleURL: URL = {
     #if os(WASI)
-      return Bundle(resolvedURL: URL(fileURLWithPath: "/"))
+      return URL(fileURLWithPath: "/")
     #else
       // A desktop launcher can provide just the program name in argv[0].
       // The preferences domain must still follow the executable's Info.plist.
@@ -970,25 +974,72 @@ public final class Bundle: NSObject, @unchecked Sendable {
           exePath = String(decoding: buffer.prefix(Int(count)), as: UTF16.self)
         }
       #endif
-      let exeDir = URL(fileURLWithPath: exePath).deletingLastPathComponent()
-      return Bundle(resolvedURL: exeDir)
+      return URL(fileURLWithPath: exePath).deletingLastPathComponent()
     #endif
   }()
 
-  public let bundleURL: URL
+  public static let main = Bundle(isMain: true)
+
+  private let isMainBundle: Bool
+  private let fixedBundleURL: URL
+  private let fixedInfoDictionary: [String: Any]?
+
+  public var bundleURL: URL {
+    if isMainBundle, let configured = BundleLocalizationResolver.shared.configuredMainBundleURL {
+      return configured
+    }
+    return fixedBundleURL
+  }
+
   public var bundlePath: String { bundleURL.path }
 
   public var resourceURL: URL? {
-    let res = bundleURL.appendingPathComponent("Resources", isDirectory: true)
-    if FileManager.default.fileExists(atPath: res.path) {
-      return res
-    }
-    return bundleURL
+    #if os(WASI)
+      if isMainBundle && BundleLocalizationResolver.shared.configuredMainBundleURL == nil {
+        let res = bundleURL.appendingPathComponent("Resources", isDirectory: true)
+        if FileManager.default.fileExists(atPath: res.path) {
+          return res
+        }
+        return res
+      }
+    #endif
+    return BundleLocalizationResolver.resolveResourceURL(for: bundleURL)
   }
 
   public var resourcePath: String? { resourceURL?.path }
   public var bundleIdentifier: String? { infoDictionary?["CFBundleIdentifier"] as? String }
-  public let infoDictionary: [String: Any]?
+  public var developmentLocalization: String? {
+    infoDictionary?["CFBundleDevelopmentRegion"] as? String
+  }
+
+  public var infoDictionary: [String: Any]? {
+    if isMainBundle, let configured = BundleLocalizationResolver.shared.configuredMainBundleURL {
+      return Self.readInfo(at: configured) ?? fixedInfoDictionary
+    }
+    return fixedInfoDictionary
+  }
+
+  public var localizations: [String] {
+    BundleLocalizationResolver.shared.localizations(inBundleURL: bundleURL, resourceURL: resourceURL)
+  }
+
+  public var preferredLocalizations: [String] {
+    BundleLocalizationResolver.preferredLocalizations(
+      from: localizations,
+      forPreferences: nil,
+      developmentRegion: developmentLocalization
+    )
+  }
+
+  public static func preferredLocalizations(
+    from localizationsArray: [String],
+    forPreferences preferencesArray: [String]? = nil
+  ) -> [String] {
+    BundleLocalizationResolver.preferredLocalizations(
+      from: localizationsArray,
+      forPreferences: preferencesArray
+    )
+  }
 
   public func object(forInfoDictionaryKey key: String) -> Any? {
     infoDictionary?[key]
@@ -996,7 +1047,7 @@ public final class Bundle: NSObject, @unchecked Sendable {
 
   private static func readInfo(at root: URL) -> [String: Any]? {
     #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
-      for name in ["Resources/Info.plist", "Info.plist"] {
+      for name in ["Contents/Info.plist", "Contents/Resources/Info.plist", "Resources/Info.plist", "Info.plist"] {
         let url = root.appendingPathComponent(name)
         if let data = try? Data(contentsOf: url),
           let info = try? PropertyListDecoder().decode([String: PlistValue].self, from: data)
@@ -1008,22 +1059,25 @@ public final class Bundle: NSObject, @unchecked Sendable {
     return nil
   }
 
-  private init(resolvedURL: URL) {
-    self.bundleURL = resolvedURL
-    self.infoDictionary = Self.readInfo(at: bundleURL)
+  private init(isMain: Bool) {
+    self.isMainBundle = isMain
+    self.fixedBundleURL = Self.defaultMainBundleURL
+    self.fixedInfoDictionary = Self.readInfo(at: Self.defaultMainBundleURL)
     super.init()
   }
 
   public init?(path: String) {
     guard !path.isEmpty else { return nil }
-    self.bundleURL = URL(fileURLWithPath: path)
-    self.infoDictionary = Self.readInfo(at: bundleURL)
+    self.isMainBundle = false
+    self.fixedBundleURL = URL(fileURLWithPath: path)
+    self.fixedInfoDictionary = Self.readInfo(at: fixedBundleURL)
     super.init()
   }
 
   public init?(url: URL) {
-    self.bundleURL = url
-    self.infoDictionary = Self.readInfo(at: bundleURL)
+    self.isMainBundle = false
+    self.fixedBundleURL = url
+    self.fixedInfoDictionary = Self.readInfo(at: fixedBundleURL)
     super.init()
   }
 
@@ -1032,16 +1086,89 @@ public final class Bundle: NSObject, @unchecked Sendable {
     withExtension ext: String?,
     subdirectory subpath: String? = nil
   ) -> URL? {
+    url(forResource: name, withExtension: ext, subdirectory: subpath, localization: nil)
+  }
+
+  public func url(
+    forResource name: String?,
+    withExtension ext: String?,
+    subdirectory subpath: String?,
+    localization localizationName: String?
+  ) -> URL? {
     guard let name, !name.isEmpty else { return nil }
+    let extLower = ext?.lowercased() ?? ""
     let fileName = (ext?.isEmpty == false) ? "\(name).\(ext!)" : name
-    let roots = [resourceURL, bundleURL].compactMap { $0 }
+    let fm = FileManager.default
+
+    var roots: [URL] = []
+    if let res = resourceURL { roots.append(res) }
+    let contentsRes = bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+    if !roots.contains(contentsRes) { roots.append(contentsRes) }
+    let directRes = bundleURL.appendingPathComponent("Resources", isDirectory: true)
+    if !roots.contains(directRes) { roots.append(directRes) }
+    if !roots.contains(bundleURL) { roots.append(bundleURL) }
+
+    if let localizationName, !localizationName.isEmpty {
+      let lprojSub = "\(localizationName).lproj"
+      for root in roots {
+        let lprojBase = root.appendingPathComponent(lprojSub, isDirectory: true)
+        let base = (subpath?.isEmpty == false)
+          ? lprojBase.appendingPathComponent(subpath!, isDirectory: true)
+          : lprojBase
+        let candidate = base.appendingPathComponent(fileName)
+        if fm.fileExists(atPath: candidate.path) {
+          return candidate
+        }
+      }
+      if extLower == "strings",
+         let virtualURL = BundleLocalizationResolver.shared.virtualStringsURL(
+           tableName: name,
+           language: localizationName,
+           bundleURL: bundleURL
+         )
+      {
+        return virtualURL
+      }
+    }
+
     for root in roots {
       let base = (subpath?.isEmpty == false)
         ? root.appendingPathComponent(subpath!, isDirectory: true)
         : root
       let candidate = base.appendingPathComponent(fileName)
-      if FileManager.default.fileExists(atPath: candidate.path) {
+      if fm.fileExists(atPath: candidate.path) {
         return candidate
+      }
+      // Case-insensitive match for `.lproj` directories on case-sensitive filesystems.
+      if extLower == "lproj",
+         let entries = try? fm.contentsOfDirectory(atPath: base.path)
+      {
+        let targetNorm = BundleLocalizationResolver.normalizeLanguageTag(name)
+        for entry in entries where entry.lowercased().hasSuffix(".lproj") {
+          let lang = String(entry.dropLast(".lproj".count))
+          if BundleLocalizationResolver.normalizeLanguageTag(lang) == targetNorm {
+            return base.appendingPathComponent(entry, isDirectory: true)
+          }
+        }
+      }
+    }
+
+    // Virtual in-memory `.lproj` / `.strings` lookup (used on WASI Web).
+    if extLower == "lproj", subpath == nil || subpath?.isEmpty == true {
+      if let virtualURL = BundleLocalizationResolver.shared.virtualLprojURL(
+        forLanguage: name,
+        bundleRoot: bundleURL.path
+      ) {
+        return virtualURL
+      }
+    }
+    if extLower == "strings", subpath == nil || subpath?.isEmpty == true {
+      if let virtualURL = BundleLocalizationResolver.shared.virtualStringsURL(
+        tableName: name,
+        language: localizationName,
+        bundleURL: bundleURL
+      ) {
+        return virtualURL
       }
     }
     return nil
@@ -1055,9 +1182,40 @@ public final class Bundle: NSObject, @unchecked Sendable {
     url(forResource: name, withExtension: ext, subdirectory: subpath)?.path
   }
 
-  public func localizedString(forKey key: String, value: String?, table tableName: String?) -> String {
-    value ?? key
+  public func path(
+    forResource name: String?,
+    ofType ext: String?,
+    inDirectory subpath: String?,
+    forLocalization localizationName: String?
+  ) -> String? {
+    url(
+      forResource: name,
+      withExtension: ext,
+      subdirectory: subpath,
+      localization: localizationName
+    )?.path
   }
+
+  public func localizedString(forKey key: String, value: String?, table tableName: String?) -> String {
+    BundleLocalizationResolver.shared.localizedString(
+      forKey: key,
+      value: value,
+      table: tableName,
+      bundleURL: bundleURL,
+      resourceURL: resourceURL,
+      developmentRegion: developmentLocalization
+    )
+  }
+}
+
+public func NSLocalizedString(
+  _ key: String,
+  tableName: String? = nil,
+  bundle: Bundle = .main,
+  value: String = "",
+  comment: String
+) -> String {
+  bundle.localizedString(forKey: key, value: value, table: tableName)
 }
 
 // MARK: - Formatter & NumberFormatter
