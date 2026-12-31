@@ -105,6 +105,7 @@ public enum ProjectChangeClassifier {
       || fileName == "project.xcproj"
       || fileName == "Package.swift"
       || fileName == "Package.resolved"
+      || fileName == "crossswift.overrides.json"
       || ext == "xcconfig"
     {
       return .projectConfig

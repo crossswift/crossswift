@@ -25,35 +25,66 @@ export async function fetchManifest(version) {
 
 // Packages using .wasm.zst ship the fzstd ES module next to the WASI shim.
 // Feed blocks straight to compileStreaming instead of buffering the entire app.
-async function decodeZstd(body) {
-  const { Decompress } = await import("./app/fzstd.mjs");
+export async function decodeZstdStream(body, zstdModulePath = "./app/fzstd.mjs") {
+  const { Decompress } = await import(zstdModulePath);
   let decoder;
   return body.pipeThrough(new TransformStream({
-    start(controller) { decoder = new Decompress(block => controller.enqueue(block)); },
-    transform(chunk) { decoder.push(chunk); },
-    flush() { decoder.push(new Uint8Array(), true); },
+    start(controller) {
+      decoder = new Decompress(block => controller.enqueue(block));
+    },
+    transform(chunk, controller) {
+      try {
+        decoder.push(chunk);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
+    flush(controller) {
+      try {
+        decoder.push(new Uint8Array(), true);
+      } catch (error) {
+        controller.error(error);
+      }
+    },
   }));
 }
 
+// Wrap a fetched Response with streaming gzip or zstd decompression when the host
+// serves compressed .wasm.gz / .wasm.zst artifacts as raw bytes.
+export async function decompressWasmResponse(response, sourceURL, { decompress } = {}) {
+  const url = sourceURL instanceof URL ? sourceURL : new URL(sourceURL, import.meta.url);
+  const encoding = (response.headers.get("Content-Encoding") ?? "").toLowerCase();
+  let body = response.body;
+  if (!body && (url.pathname.endsWith(".gz") || url.pathname.endsWith(".zst"))) {
+    body = new Response(await response.arrayBuffer()).body;
+  }
+  let transformed = body;
+  if (url.pathname.endsWith(".gz") && !encoding.includes("gzip")) {
+    transformed = decompress
+      ? await decompress("gzip", body, url)
+      : body.pipeThrough(new DecompressionStream("gzip"));
+  } else if (url.pathname.endsWith(".zst") && !encoding.includes("zstd")) {
+    transformed = decompress
+      ? await decompress("zstd", body, url)
+      : await decodeZstdStream(body);
+  }
+  if (transformed !== response.body) {
+    return new Response(transformed, { headers: { "Content-Type": "application/wasm" } });
+  }
+  return response;
+}
+
 // Compile before replacing a live app so a bad rebuild leaves it running.
-async function compileModule(source, version, signal) {
+export async function compileModule(source, version, signal, options = {}) {
   if (source instanceof WebAssembly.Module) return source;
   const url = new URL(source, import.meta.url);
   if (version != null) url.searchParams.set("t", version);
   let response = await fetch(url, { signal, cache: version == null ? "default" : "no-store" });
   if (!response.ok) throw new Error(`Failed to fetch ${url.pathname}: HTTP ${response.status}`);
   // Static hosts may serve compressed files as opaque bytes or via Content-Encoding.
-  const encoding = response.headers.get("Content-Encoding");
-  let body = response.body;
-  if (url.pathname.endsWith(".gz") && !encoding?.includes("gzip")) {
-    body = body.pipeThrough(new DecompressionStream("gzip"));
-  } else if (url.pathname.endsWith(".zst") && !encoding?.includes("zstd")) {
-    body = await decodeZstd(body);
-  }
-  if (body !== response.body) {
-    response = new Response(body, { headers: { "Content-Type": "application/wasm" } });
-  }
-  if (WebAssembly.compileStreaming && response.headers.get("Content-Type") === "application/wasm") {
+  response = await decompressWasmResponse(response, url, options);
+  const contentType = response.headers.get("Content-Type")?.split(";")[0].trim().toLowerCase();
+  if (WebAssembly.compileStreaming && contentType === "application/wasm") {
     return WebAssembly.compileStreaming(response);
   }
   return WebAssembly.compile(await response.arrayBuffer());
@@ -84,13 +115,14 @@ async function loadWindowHost() {
 }
 
 // Only prepare reusable resources. Each mount gets a new WASI instance and window host.
-export async function prepareApp({ module, windowMode = "auto", version, signal } = {}) {
+export async function prepareApp({ module, windowMode = "auto", version, signal, decompress } = {}) {
   signal?.throwIfAborted();
   const loader = import("./app/instantiate.js");
+  const compileOptions = decompress ? { decompress } : undefined;
   const [compiled, manifest, { defaultBrowserSetup }, { instantiate }, hostFactory] = await Promise.all([
     module != null
-      ? compileModule(module, version, signal)
-      : loader.then(({ MODULE_PATH }) => compileModule(`./app/${MODULE_PATH}`, version, signal)),
+      ? compileModule(module, version, signal, compileOptions)
+      : loader.then(({ MODULE_PATH }) => compileModule(`./app/${MODULE_PATH}`, version, signal, compileOptions)),
     fetchManifest(version),
     import("./app/platforms/browser.js"),
     loader,

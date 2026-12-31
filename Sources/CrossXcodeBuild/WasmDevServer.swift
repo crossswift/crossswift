@@ -500,6 +500,9 @@ public final class WasmDevServer: @unchecked Sendable {
       let rootIndexURL = rootDirectory.appendingPathComponent("index.html").standardizedFileURL
       let willInjectHMR = configuration.injectHMR && fileURL.standardizedFileURL == rootIndexURL
       let isImmutableVendor = relative.contains("node_modules/")
+        || relative.contains("wasi-shim/")
+        || relative.hasSuffix(".wasm.gz")
+        || relative.hasSuffix(".wasm.zst")
       let cacheControl = isImmutableVendor
         ? "public, max-age=31536000, immutable"
         : "no-cache"

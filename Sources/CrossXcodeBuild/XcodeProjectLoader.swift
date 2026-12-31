@@ -168,11 +168,17 @@ public final class XcodeProjectLoader {
     configuration: BuildConfiguration = .release,
     targetName: String? = nil,
     schemeName: String? = nil,
-    buildSettingOverrides: [String: String] = [:]
+    buildSettingOverrides: [String: String] = [:],
+    destinationOverrides: ResolvedDestinationOverrides? = nil
   ) throws -> ResolvedXcodeProject {
     let projectURL = try Self.resolveProjectBundleURL(from: inputURL)
     let projectRootURL = projectURL.deletingLastPathComponent().standardizedFileURL
     let projectName = projectURL.deletingPathExtension().lastPathComponent
+
+    var mergedBuildSettings = destinationOverrides?.buildSettings ?? [:]
+    for (key, value) in buildSettingOverrides {
+      mergedBuildSettings[key] = value
+    }
 
     switch try Self.locateProjectDescriptor(in: projectURL) {
     case .xcproj(let xcprojURL):
@@ -184,7 +190,8 @@ public final class XcodeProjectLoader {
         configuration: configuration,
         targetName: targetName,
         schemeName: schemeName,
-        buildSettingOverrides: buildSettingOverrides
+        buildSettingOverrides: mergedBuildSettings,
+        destinationOverrides: destinationOverrides
       )
     case .pbxproj(let pbxprojURL):
       return try loadPbxproj(
@@ -195,7 +202,8 @@ public final class XcodeProjectLoader {
         configuration: configuration,
         targetName: targetName,
         schemeName: schemeName,
-        buildSettingOverrides: buildSettingOverrides
+        buildSettingOverrides: mergedBuildSettings,
+        destinationOverrides: destinationOverrides
       )
     }
   }
@@ -208,7 +216,8 @@ public final class XcodeProjectLoader {
     configuration: BuildConfiguration,
     targetName: String?,
     schemeName: String?,
-    buildSettingOverrides: [String: String]
+    buildSettingOverrides: [String: String],
+    destinationOverrides: ResolvedDestinationOverrides?
   ) throws -> ResolvedXcodeProject {
     let rawRoot = try OpenStepPlistParser.parse(fileAt: pbxprojURL)
     guard let plist = rawRoot as? [String: Any],
@@ -308,7 +317,7 @@ public final class XcodeProjectLoader {
       pins: resolvedPins
     )
 
-    return Self.finalizeResolvedProject(
+    return try Self.finalizeResolvedProject(
       projectURL: projectURL,
       projectRootURL: projectRootURL,
       projectName: projectName,
@@ -318,7 +327,8 @@ public final class XcodeProjectLoader {
       remotePackages: remotePackages,
       localPackages: localPackages,
       productDependencies: productDependencies,
-      resolvedPins: resolvedPins
+      resolvedPins: resolvedPins,
+      destinationOverrides: destinationOverrides
     )
   }
 
@@ -332,9 +342,39 @@ public final class XcodeProjectLoader {
     remotePackages: [RemotePackageDependency],
     localPackages: [LocalPackageDependency],
     productDependencies: [PackageProductDependency],
-    resolvedPins: [PackageResolvedPin]
-  ) -> ResolvedXcodeProject {
-    let allTargets = internalTargets + [mainTarget]
+    resolvedPins: [PackageResolvedPin],
+    destinationOverrides: ResolvedDestinationOverrides? = nil
+  ) throws -> ResolvedXcodeProject {
+    let effectiveMainTarget: ResolvedTarget
+    let effectiveInternalTargets: [ResolvedTarget]
+    let effectiveRemotePackages: [RemotePackageDependency]
+    let effectiveLocalPackages: [LocalPackageDependency]
+    let effectiveProductDependencies: [PackageProductDependency]
+
+    if let destinationOverrides, !destinationOverrides.isEmpty {
+      let applied = try DestinationOverrideApplier.apply(
+        destinationOverrides,
+        mainTarget: mainTarget,
+        internalTargets: internalTargets,
+        remotePackages: remotePackages,
+        localPackages: localPackages,
+        productDependencies: productDependencies,
+        projectRootURL: projectRootURL
+      )
+      effectiveMainTarget = applied.mainTarget
+      effectiveInternalTargets = applied.internalTargets
+      effectiveRemotePackages = applied.remotePackages
+      effectiveLocalPackages = applied.localPackages
+      effectiveProductDependencies = applied.productDependencies
+    } else {
+      effectiveMainTarget = mainTarget
+      effectiveInternalTargets = internalTargets
+      effectiveRemotePackages = remotePackages
+      effectiveLocalPackages = localPackages
+      effectiveProductDependencies = productDependencies
+    }
+
+    let allTargets = effectiveInternalTargets + [effectiveMainTarget]
     let allSwiftSources = allTargets.flatMap(\.swiftSources)
     let importAnalysis = Self.analyzeSwiftImports(in: allSwiftSources)
 
@@ -356,10 +396,10 @@ public final class XcodeProjectLoader {
     var filteredProducts: [PackageProductDependency] = []
     var skippedDarwinProducts: [String] = []
 
-    let remoteByName = Dictionary(uniqueKeysWithValues: remotePackages.map { ($0.packageName.lowercased(), $0) })
-    let localByName = Dictionary(uniqueKeysWithValues: localPackages.map { ($0.name.lowercased(), $0) })
+    let remoteByName = Dictionary(uniqueKeysWithValues: effectiveRemotePackages.map { ($0.packageName.lowercased(), $0) })
+    let localByName = Dictionary(uniqueKeysWithValues: effectiveLocalPackages.map { ($0.name.lowercased(), $0) })
 
-    for dep in productDependencies {
+    for dep in effectiveProductDependencies {
       let pkgNameLower = dep.packageName?.lowercased()
       let localPkg = pkgNameLower.flatMap { localByName[$0] }
       let isDarwinOnlyLocal = localPkg.map { Self.isPackageDarwinOnly($0.path) } ?? false
@@ -478,8 +518,8 @@ public final class XcodeProjectLoader {
       projectRootURL: projectRootURL,
       projectName: projectName,
       configuration: configuration,
-      mainTarget: mainTarget,
-      internalTargets: internalTargets,
+      mainTarget: effectiveMainTarget,
+      internalTargets: effectiveInternalTargets,
       remotePackages: filteredRemotes,
       localPackages: filteredLocals,
       productDependencies: filteredProducts,

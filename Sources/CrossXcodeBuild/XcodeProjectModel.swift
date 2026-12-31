@@ -197,6 +197,12 @@ public struct XcodeBuildOptions: Sendable {
   public var watch: Bool
   public var devPort: UInt16
   public var devHost: String
+  public var wasmCompression: WasmCompression?
+  public var overridesPath: URL?
+  public var packagePathOverrides: [String: URL]
+  public var excludedSourcePatterns: [String]
+  public var includedSourcePaths: [URL]
+  public var replacementEntryFile: URL?
 
   public init(
     projectPath: URL? = nil,
@@ -219,7 +225,13 @@ public struct XcodeBuildOptions: Sendable {
     consoleSubsystem: Bool = false,
     watch: Bool = false,
     devPort: UInt16 = 8000,
-    devHost: String = "127.0.0.1"
+    devHost: String = "127.0.0.1",
+    wasmCompression: WasmCompression? = nil,
+    overridesPath: URL? = nil,
+    packagePathOverrides: [String: URL] = [:],
+    excludedSourcePatterns: [String] = [],
+    includedSourcePaths: [URL] = [],
+    replacementEntryFile: URL? = nil
   ) {
     self.projectPath = projectPath
     self.workspacePath = workspacePath
@@ -242,5 +254,11 @@ public struct XcodeBuildOptions: Sendable {
     self.watch = watch
     self.devPort = devPort
     self.devHost = devHost
+    self.wasmCompression = wasmCompression
+    self.overridesPath = overridesPath
+    self.packagePathOverrides = packagePathOverrides
+    self.excludedSourcePatterns = excludedSourcePatterns
+    self.includedSourcePaths = includedSourcePaths
+    self.replacementEntryFile = replacementEntryFile
   }
 }

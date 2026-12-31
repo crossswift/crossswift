@@ -160,15 +160,12 @@ swift run crossxcodebuild \
 
 ### 嵌入网页
 
-保留 `crossswift.js`、`app/node_modules` 和 `Resources`，让 import map 指向部署目录。启动前先初始化其他依赖，确保空容器宽高大于零。
+保留 `crossswift.js`、`app/` 和 `Resources/` 目录即可。`crossxcodebuild` 默认已将 WASI shim 打包为 `app/wasi-shim/` 下的相对路径 ES 模块，无需额外的打包器或 `<script type="importmap">`。启动前先初始化其他依赖，确保空容器宽高大于零。
 
 每个页面运行一个 Swift 应用。所有窗口在容器内共享同一个 Wasm 实例。
 
 ```html
 <div id="app" style="position:relative;height:480px;overflow:hidden"></div>
-<script type="importmap">
-  {"imports":{"@bjorn3/browser_wasi_shim":"./app/node_modules/@bjorn3/browser_wasi_shim/dist/index.js"}}
-</script>
 <script type="module">
   import { startApp } from "./crossswift.js"
   const app = await startApp({ root: document.getElementById("app"), embedded: true })
@@ -180,7 +177,7 @@ swift run crossxcodebuild \
 
 | 选项 | 用途 |
 | --- | --- |
-| `module` | 传入 Wasm 地址（含 `.wasm.gz`）或 `WebAssembly.Module`。资源路径相对 `crossswift.js` 解析 |
+| `module` | 传入 Wasm 地址（含 `.wasm.gz` / `.wasm.zst`）或 `WebAssembly.Module`。资源路径相对 `crossswift.js` 解析 |
 | `windowMode` | 默认 `"auto"`。指定 `"desktop"` 或 `"single"` 会校验构建是否匹配 |
 | `initialWindow` | 指定启动场景。之后用 `app.openWindow(id)` 打开或激活窗口 |
 | `onEmpty` | 最后一个窗口关闭时触发，可在回调里卸载应用 |
@@ -189,7 +186,9 @@ swift run crossxcodebuild \
 
 **重复启动**　从 `crossswift.js` 导入 `prepareApp`，保存 `const prepared = await prepareApp({ module, windowMode, signal })`。每次先卸载旧实例，再调用 `await prepared.mount({ root, embedded: true, initialWindow, signal })`，即可复用编译后的模块和清单。每次挂载都会创建新的 WASI 状态和窗口。构建或资源变化后需重新准备。
 
-**压缩**　`.wasm.gz` 可直接使用。`.wasm.zst` 需按原始字节提供，并随应用分发 `app/fzstd.mjs` 和许可证。
+**压缩**　传入 `--compress gzip` 或 `--compress zstd`（或设置 `CROSS_SWIFTUI_WASM_COMPRESS=zstd`）可生成内容哈希命名的 `.wasm.gz` / `.wasm.zst` 产物并自动更新 `app/instantiate.js`。`crossswift.js` 内建流式解压，使用 `--compress zstd` 时会自动随应用打包 `app/fzstd.mjs` 及其许可证。
+
+**目标平台覆盖**　可在 `.xcodeproj` 同级放置 `crossswift.overrides.json`（或传入 `--overrides <file>`、`--override-package <name>=<path>`、`--exclude-source <pattern>`、`--include-source <path>`、`--replace-entry <file>`），按目标平台声明式覆盖 SwiftPM 包路径、排除原生源文件或替换 `@main` 入口，无需克隆和修改 `project.pbxproj`。
 
 安装 Playwright 和 Chrome 后，用 `node Tests/WebBackend/embed.cjs <WindowScenes产物目录>`
 验证自定义挂载和多窗口。

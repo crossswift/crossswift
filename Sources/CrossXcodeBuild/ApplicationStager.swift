@@ -26,6 +26,7 @@ public final class ApplicationStager {
     project: ResolvedXcodeProject,
     built: BuiltTargetArtifacts,
     builtProductsDirectory: URL? = nil,
+    wasmCompression: WasmCompression = .none,
     quiet: Bool = false
   ) throws -> StagedApplication {
     let fm = FileManager.default
@@ -123,33 +124,25 @@ public final class ApplicationStager {
         throw BuildBackendError.binaryMissing(built.executableURL.path)
       }
       let webAppDir = appDir.appendingPathComponent("app")
-      // Incrementally sync PackageToJS outputs while preserving node_modules and package-lock.json
-      // so incremental rebuilds avoid wiping and re-running npm install.
-      var preserved: Set<String> = ["node_modules", "package-lock.json", ".crossswift-npm-stamp"]
-      let hostFiles = built.wasmWindowHostDirectory.map { SwiftPMBackend.webHostFiles(in: $0) } ?? []
-      preserved.formUnion(hostFiles)
-      try IncrementalFileWriter.syncDirectory(from: wasmPkgDir, to: webAppDir, excluding: preserved)
-      if let host = built.wasmWindowHostDirectory {
-        for name in hostFiles {
-          try IncrementalFileWriter.copyFileIfChanged(
-            from: host.appendingPathComponent(name), to: webAppDir.appendingPathComponent(name))
-        }
-      }
+      let npmCacheDir = built.buildDirectory.appendingPathComponent("WasmNpmCache")
+      _ = try WasmBundler.stageSelfContainedWasmApp(
+        wasmPackageDirectory: wasmPkgDir,
+        webAppDirectory: webAppDir,
+        npmCacheDirectory: npmCacheDir,
+        executableName: target.executableName,
+        projectRootURL: project.projectRootURL,
+        crossSwiftRoot: built.crossSwiftRoot,
+        windowHostDirectory: built.wasmWindowHostDirectory,
+        configuration: project.configuration,
+        compression: wasmCompression,
+        quiet: quiet
+      )
       try stageWasmResourcesOnly(
         project: project,
         compiledAssets: built.compiledAssets,
         adaptedPackageDirectories: built.adaptedRemotePackageDirectories,
         resourcesDestURL: resourcesDestURL
       )
-
-      try ensureWasmNodeModules(in: webAppDir, appDir: appDir, quiet: quiet)
-      if project.configuration == .release {
-        let stagedWasm = webAppDir.appendingPathComponent("\(target.executableName).wasm")
-        if fm.fileExists(atPath: stagedWasm.path) {
-          optimizeReleaseWasmIfPossible(wasmURL: stagedWasm, quiet: quiet)
-        }
-        pruneWasmNodeModulesDevFiles(in: webAppDir.appendingPathComponent("node_modules"))
-      }
 
       let displayName = target.infoPlistKeys["CFBundleDisplayName"] ?? target.productName
       let templateIndexHTML = built.crossSwiftRoot.appendingPathComponent("Web/index.html")
@@ -213,70 +206,6 @@ public final class ApplicationStager {
       desktopEntryURL: desktopURL,
       linuxIconsDirectory: linuxIconsDir
     )
-  }
-
-  private func optimizeReleaseWasmIfPossible(wasmURL: URL, quiet: Bool) {
-    let extraDirs = [
-      URL(fileURLWithPath: "/opt/homebrew/bin"),
-      URL(fileURLWithPath: "/usr/local/bin"),
-    ]
-    guard let wasmOpt = ProcessRunner.findExecutable(
-      named: ["wasm-opt"],
-      extraDirectories: extraDirs
-    ) else { return }
-    let tmpOut = wasmURL.appendingPathExtension("opt")
-    let args = [
-      "-Oz",
-      "--converge",
-      "--low-memory-unused",
-      "--zero-filled-memory",
-      // Restrict optimization to browser-supported features. With all features
-      // enabled, Binaryen 134 can introduce experimental exact heap types.
-      "--enable-bulk-memory",
-      "--enable-nontrapping-float-to-int",
-      "--enable-sign-ext",
-      "--enable-mutable-globals",
-      "--enable-reference-types",
-      "--enable-multivalue",
-      "--enable-simd",
-      "--strip-debug",
-      "--strip-producers",
-      "--strip-dwarf",
-      wasmURL.path,
-      "-o",
-      tmpOut.path,
-    ]
-    if !quiet {
-      ProcessRunner.writeStdoutLine("Optimizing WebAssembly binary with wasm-opt -Oz...")
-    }
-    if let res = try? ProcessRunner.run(executable: wasmOpt, arguments: args),
-       res.exitCode == 0,
-       FileManager.default.fileExists(atPath: tmpOut.path)
-    {
-      try? FileManager.default.removeItem(at: wasmURL)
-      try? FileManager.default.moveItem(at: tmpOut, to: wasmURL)
-    } else {
-      try? FileManager.default.removeItem(at: tmpOut)
-    }
-  }
-
-  private func pruneWasmNodeModulesDevFiles(in nodeModulesDir: URL) {
-    let fm = FileManager.default
-    guard fm.fileExists(atPath: nodeModulesDir.path),
-          let enumerator = fm.enumerator(at: nodeModulesDir, includingPropertiesForKeys: [.isRegularFileKey])
-    else { return }
-    for case let fileURL as URL in enumerator {
-      let name = fileURL.lastPathComponent
-      if name.hasSuffix(".tsbuildinfo")
-        || name.hasSuffix(".d.ts")
-        || name.hasSuffix(".map")
-        || name == "tsconfig.json"
-        || name.hasPrefix("LICENSE")
-        || name.hasPrefix("README")
-      {
-        try? fm.removeItem(at: fileURL)
-      }
-    }
   }
 
   private func stripReleaseBinaryIfPossible(
@@ -633,64 +562,6 @@ public final class ApplicationStager {
       adaptedPackageDirectories: adaptedPackageDirectories,
       resourcesDestURL: resourcesDestURL
     )
-  }
-
-  private func ensureWasmNodeModules(in webAppDir: URL, appDir: URL, quiet: Bool) throws {
-    let fm = FileManager.default
-    let packageJSONURL = webAppDir.appendingPathComponent("package.json")
-    let stampURL = webAppDir.appendingPathComponent(".crossswift-npm-stamp")
-    let nodeModulesDir = webAppDir.appendingPathComponent("node_modules")
-    let expectedShim = nodeModulesDir.appendingPathComponent("@bjorn3/browser_wasi_shim/dist/index.js")
-    let packageJSONText = (try? String(contentsOf: packageJSONURL, encoding: .utf8)) ?? ""
-
-    if let existingStamp = try? String(contentsOf: stampURL, encoding: .utf8),
-       existingStamp == packageJSONText,
-       fm.fileExists(atPath: nodeModulesDir.path),
-       (fm.fileExists(atPath: expectedShim.path)
-         || ((try? fm.contentsOfDirectory(atPath: nodeModulesDir.path).isEmpty) == false))
-    {
-      return
-    }
-
-    let home = fm.homeDirectoryForCurrentUser
-    #if os(Windows)
-      let npmCandidates = ["npm.cmd", "npm"]
-    #else
-      let npmCandidates = ["npm"]
-    #endif
-    if let npmURL = ProcessRunner.findExecutable(
-      named: npmCandidates,
-      extraDirectories: [
-        home.appendingPathComponent(".vite-plus/bin"),
-        URL(fileURLWithPath: "/opt/homebrew/bin"),
-        URL(fileURLWithPath: "/usr/local/bin"),
-      ]
-    ) {
-      if !quiet {
-        ProcessRunner.writeStdoutLine("Installing WebAssembly runtime dependencies (npm)...")
-      }
-      let npmResult = try ProcessRunner.run(
-        executable: npmURL,
-        arguments: [
-          "install",
-          "--prefix", webAppDir.path,
-          "--ignore-scripts",
-          "--omit=dev",
-          "--no-audit",
-          "--no-fund",
-        ],
-        workingDirectory: appDir,
-        echoOutput: !quiet
-      )
-      if npmResult.exitCode != 0 {
-        throw ProcessRunnerError.commandFailed(
-          command: "\(npmURL.path) install --prefix \(webAppDir.path)",
-          exitCode: npmResult.exitCode,
-          output: npmResult.stdout + "\n" + npmResult.stderr
-        )
-      }
-      try IncrementalFileWriter.writeIfChanged(text: packageJSONText, to: stampURL)
-    }
   }
 
   private func stageWasmWebManifest(
