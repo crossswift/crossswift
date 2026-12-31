@@ -100,6 +100,74 @@ let match = regex.firstMatch(in: sample, range: NSRange(location: 0, length: sam
 precondition(match != nil && match?.numberOfRanges == 4)
 precondition(NSMaxRange(match!.range) == sample.utf16.count)
 
+// Verify ICU lookbehind assertions (negative, positive, alternation-branch,
+// mid-pattern, multi-scalar, case-insensitive, and backreference remapping).
+do {
+  let payload = try! NSRegularExpression(
+    pattern:
+      #"(?im)(?:(?<![a-z0-9])WIFI:(?=[TSPH]:)[^\r\n]*|BEGIN:VCARD[\s\S]*?END:VCARD)"#
+  )
+  let wifiLine = "myWIFI:T:WPA; WIFI:T:WPA;S:Lab;P:secret;;"
+  let wifiMatches = payload.matches(
+    in: wifiLine, range: NSRange(location: 0, length: wifiLine.utf16.count))
+  precondition(wifiMatches.count == 1)
+  precondition(wifiMatches[0].numberOfRanges == 1)
+  precondition(
+    String(wifiLine[Range(wifiMatches[0].range, in: wifiLine)!]) == "WIFI:T:WPA;S:Lab;P:secret;;")
+
+  let vcard = "BEGIN:VCARD\nFN:Demo\nEND:VCARD"
+  let vcardMatch = payload.firstMatch(
+    in: vcard, range: NSRange(location: 0, length: vcard.utf16.count))
+  precondition(vcardMatch != nil && vcardMatch?.range.length == vcard.utf16.count)
+
+  let reverseOtp = try! NSRegularExpression(
+    pattern: #"(?i)(?<!\d)([0-9]{4,8})(?!\d)\s*(?:is\s+your\s+code)"#)
+  let nineDigits = "123456789 is your code"
+  precondition(
+    reverseOtp.firstMatch(
+      in: nineDigits, range: NSRange(location: 0, length: nineDigits.utf16.count)) == nil)
+  let goodOtp = "Hi 839201 is your code"
+  let otpMatch = reverseOtp.firstMatch(
+    in: goodOtp, range: NSRange(location: 0, length: goodOtp.utf16.count))
+  precondition(otpMatch != nil && otpMatch?.numberOfRanges == 2)
+  precondition(String(goodOtp[Range(otpMatch!.range(at: 1), in: goodOtp)!]) == "839201")
+
+  let email = try! NSRegularExpression(
+    pattern: #"(?<![a-zA-Z0-9_.+\-])[a-zA-Z0-9_.+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}\b"#)
+  let emailsText = "a@b.com,c@d.com"
+  let emailMatches = email.matches(
+    in: emailsText, range: NSRange(location: 0, length: emailsText.utf16.count))
+  precondition(
+    emailMatches.map { String(emailsText[Range($0.range, in: emailsText)!]) }
+      == ["a@b.com", "c@d.com"])
+
+  let unit = try! NSRegularExpression(
+    pattern: #"(?i)(?<![\p{Latin}0-9.])(\d+)\s*(km/h|°\s*[fc])(?![a-z0-9])"#)
+  let unitText = "abc86°F and 86°F"
+  let unitMatches = unit.matches(
+    in: unitText, range: NSRange(location: 0, length: unitText.utf16.count))
+  precondition(unitMatches.count == 1)
+  precondition(unitMatches[0].numberOfRanges == 3)
+  precondition(String(unitText[Range(unitMatches[0].range, in: unitText)!]) == "86°F")
+
+  let positive = try! NSRegularExpression(pattern: #"(?<=foo|bar)baz"#)
+  let posText = "baz foobaz barbaz"
+  let posMatches = positive.matches(
+    in: posText, range: NSRange(location: 0, length: posText.utf16.count))
+  precondition(posMatches.count == 2)
+  precondition(posMatches.map { $0.range.location } == [7, 14])
+
+  let backref = try! NSRegularExpression(pattern: #"(?<!x)([a-z]+)-\1"#)
+  let brText = "xa-a bb-bb"
+  let brMatch = backref.firstMatch(
+    in: brText, range: NSRange(location: 0, length: brText.utf16.count))
+  precondition(brMatch != nil && brMatch?.numberOfRanges == 2)
+  precondition(String(brText[Range(brMatch!.range, in: brText)!]) == "bb-bb")
+
+  let rangeFound = "foo123 bar456".range(of: #"(?<=bar)\d+"#, options: .regularExpression)
+  precondition(rangeFound != nil && String("foo123 bar456"[rangeFound!]) == "456")
+}
+
 let occupied = NSMutableIndexSet()
 occupied.add(in: NSRange(location: 2, length: 4))
 precondition(occupied.intersects(in: NSRange(location: 5, length: 2)))

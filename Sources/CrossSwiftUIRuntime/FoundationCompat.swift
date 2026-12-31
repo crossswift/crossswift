@@ -576,12 +576,22 @@ extension String {
     guard !aString.isEmpty else { return nil }
     #if !CROSS_SWIFTUI_ZERO_FOUNDATION && !os(WASI)
       if mask.contains(.regularExpression) {
-        guard let expression = try? Regex(aString) else { return nil }
-        var regex = expression.matchingSemantics(.unicodeScalar)
-        if mask.contains(.caseInsensitive) { regex = regex.ignoresCase() }
-        let text = self[bounds]
-        if mask.contains(.backwards) { return text.matches(of: regex).last?.range }
-        return text.firstMatch(of: regex)?.range
+        var regexOptions: NSRegularExpression.Options = []
+        if mask.contains(.caseInsensitive) { regexOptions.insert(.caseInsensitive) }
+        guard let regex = try? NSRegularExpression(pattern: aString, options: regexOptions) else {
+          return nil
+        }
+        let nsBounds = NSRange(bounds, in: self)
+        let matchOptions: NSRegularExpression.MatchingOptions =
+          mask.contains(.anchored) ? [.anchored] : []
+        if mask.contains(.backwards) {
+          guard let last = regex.matches(in: self, options: matchOptions, range: nsBounds).last
+          else { return nil }
+          return Range(last.range, in: self)
+        }
+        guard let first = regex.firstMatch(in: self, options: matchOptions, range: nsBounds)
+        else { return nil }
+        return Range(first.range, in: self)
       }
     #endif
     let ci = mask.contains(.caseInsensitive)
@@ -1787,9 +1797,47 @@ public final class NSRegularExpression: @unchecked Sendable {
     public static let internalError = MatchingFlags(rawValue: 1 << 4)
   }
 
+  private struct PatternFlags {
+    var caseInsensitive: Bool
+    var dotMatchesNewlines: Bool
+    var anchorsMatchLineEndings: Bool
+  }
+
+  private struct LookbehindCheck: @unchecked Sendable {
+    enum Mode: @unchecked Sendable {
+      case alwaysMatch
+      case singleScalar(Regex<AnyRegexOutput>)
+      case endAnchored(Regex<AnyRegexOutput>)
+    }
+
+    let syntheticGroupIndex: Int
+    let positive: Bool
+    let mode: Mode
+
+    func matches(at position: String.Index, in string: String) -> Bool {
+      let matched: Bool
+      switch mode {
+      case .alwaysMatch:
+        matched = true
+      case .singleScalar(let atomRegex):
+        if position == string.startIndex {
+          matched = false
+        } else {
+          let prev = string.unicodeScalars.index(before: position)
+          matched = string[prev..<position].wholeMatch(of: atomRegex) != nil
+        }
+      case .endAnchored(let suffixRegex):
+        matched = string[string.startIndex..<position].firstMatch(of: suffixRegex) != nil
+      }
+      return matched == positive
+    }
+  }
+
   public let pattern: String
   public let options: Options
   private let regex: Regex<AnyRegexOutput>
+  private let lookbehinds: [LookbehindCheck]
+  private let syntheticGroupIndices: Set<Int>
 
   public init(pattern: String, options: Options = []) throws {
     self.pattern = pattern
@@ -1800,7 +1848,20 @@ public final class NSRegularExpression: @unchecked Sendable {
     if options.contains(.allowCommentsAndWhitespace) {
       effectivePattern = "(?x)" + effectivePattern
     }
-    var compiled = try Regex(effectivePattern).matchingSemantics(.unicodeScalar)
+    let extracted: (pattern: String, checks: [LookbehindCheck])
+    if options.contains(.ignoreMetacharacters) {
+      extracted = (effectivePattern, [])
+    } else {
+      extracted = try Self.extractLookbehinds(
+        from: effectivePattern,
+        initialFlags: PatternFlags(
+          caseInsensitive: options.contains(.caseInsensitive),
+          dotMatchesNewlines: options.contains(.dotMatchesLineSeparators),
+          anchorsMatchLineEndings: options.contains(.anchorsMatchLines)
+        )
+      )
+    }
+    var compiled = try Regex(extracted.pattern).matchingSemantics(.unicodeScalar)
     if options.contains(.caseInsensitive) {
       compiled = compiled.ignoresCase()
     }
@@ -1814,6 +1875,8 @@ public final class NSRegularExpression: @unchecked Sendable {
       compiled = compiled.wordBoundaryKind(.default)
     }
     self.regex = compiled
+    self.lookbehinds = extracted.checks
+    self.syntheticGroupIndices = Set(extracted.checks.map(\.syntheticGroupIndex))
   }
 
   public func matches(
@@ -1821,17 +1884,7 @@ public final class NSRegularExpression: @unchecked Sendable {
     options: MatchingOptions = [],
     range: NSRange
   ) -> [NSTextCheckingResult] {
-    guard let bounds = Range(range, in: string) else { return [] }
-    let slice = string[bounds]
-    var results: [NSTextCheckingResult] = []
-    for match in slice.matches(of: regex) {
-      if options.contains(.anchored), match.range.lowerBound != bounds.lowerBound {
-        break
-      }
-      results.append(Self.makeResult(match, in: string))
-      if options.contains(.anchored) { break }
-    }
-    return results
+    collectMatches(in: string, options: options, range: range, firstOnly: false)
   }
 
   public func firstMatch(
@@ -1839,14 +1892,79 @@ public final class NSRegularExpression: @unchecked Sendable {
     options: MatchingOptions = [],
     range: NSRange
   ) -> NSTextCheckingResult? {
-    guard let bounds = Range(range, in: string) else { return nil }
-    let slice = string[bounds]
-    if options.contains(.anchored) {
-      guard let match = slice.prefixMatch(of: regex) else { return nil }
-      return Self.makeResult(match, in: string)
+    collectMatches(in: string, options: options, range: range, firstOnly: true).first
+  }
+
+  private func collectMatches(
+    in string: String,
+    options: MatchingOptions,
+    range: NSRange,
+    firstOnly: Bool
+  ) -> [NSTextCheckingResult] {
+    guard let bounds = Range(range, in: string) else { return [] }
+    let anchored = options.contains(.anchored)
+    if lookbehinds.isEmpty {
+      let slice = string[bounds]
+      if anchored {
+        guard let match = slice.prefixMatch(of: regex) else { return [] }
+        return [makeResult(match, in: string)]
+      }
+      if firstOnly {
+        guard let match = slice.firstMatch(of: regex) else { return [] }
+        return [makeResult(match, in: string)]
+      }
+      return slice.matches(of: regex).map { makeResult($0, in: string) }
     }
-    guard let match = slice.firstMatch(of: regex) else { return nil }
-    return Self.makeResult(match, in: string)
+
+    if anchored {
+      let slice = string[bounds]
+      guard let match = slice.prefixMatch(of: regex),
+            evaluateLookbehinds(for: match, in: string)
+      else { return [] }
+      return [makeResult(match, in: string)]
+    }
+
+    var results: [NSTextCheckingResult] = []
+    var cursor = bounds.lowerBound
+    while cursor <= bounds.upperBound {
+      let slice = string[cursor..<bounds.upperBound]
+      var restartAt: String.Index?
+      for match in slice.matches(of: regex) {
+        if evaluateLookbehinds(for: match, in: string) {
+          results.append(makeResult(match, in: string))
+          if firstOnly { return results }
+        } else if match.range.lowerBound < bounds.upperBound {
+          let nextStart = string.unicodeScalars.index(after: match.range.lowerBound)
+          if nextStart < match.range.upperBound {
+            // A multi-scalar rejected match may contain a valid match starting
+            // at a later offset inside its span; resume scanning right after
+            // its start instead of skipping to its end.
+            restartAt = nextStart
+            break
+          }
+        }
+      }
+      guard let nextCursor = restartAt else { break }
+      cursor = nextCursor
+    }
+    return results
+  }
+
+  private func evaluateLookbehinds(
+    for match: Regex<AnyRegexOutput>.Match,
+    in string: String
+  ) -> Bool {
+    for check in lookbehinds {
+      guard check.syntheticGroupIndex < match.output.count else { continue }
+      guard let captured = match.output[check.syntheticGroupIndex].range else {
+        // Lookbehind was inside an alternation branch that did not participate.
+        continue
+      }
+      if !check.matches(at: captured.lowerBound, in: string) {
+        return false
+      }
+    }
+    return true
   }
 
   public func numberOfMatches(
@@ -1927,13 +2045,16 @@ public final class NSRegularExpression: @unchecked Sendable {
     return out
   }
 
-  private static func makeResult(
+  private func makeResult(
     _ match: Regex<AnyRegexOutput>.Match,
     in string: String
   ) -> NSTextCheckingResult {
     var ranges: [NSRange] = []
-    ranges.reserveCapacity(match.output.count)
+    ranges.reserveCapacity(match.output.count - syntheticGroupIndices.count)
     for i in 0..<match.output.count {
+      if !syntheticGroupIndices.isEmpty, syntheticGroupIndices.contains(i) {
+        continue
+      }
       if let subRange = match.output[i].range {
         ranges.append(NSRange(subRange, in: string))
       } else {
@@ -1981,6 +2102,426 @@ public final class NSRegularExpression: @unchecked Sendable {
       }
       out.append(ch)
       i = template.index(after: i)
+    }
+    return out
+  }
+
+  /// Rewrites ICU lookbehind assertions (`(?<=...)` / `(?<!...)`), which Swift
+  /// `Regex` does not yet support, into zero-width synthetic capture groups
+  /// verified against the input string at match time. Original capture group
+  /// numbering and numeric backreferences are preserved.
+  private static func extractLookbehinds(
+    from pattern: String,
+    initialFlags: PatternFlags
+  ) throws -> (pattern: String, checks: [LookbehindCheck]) {
+    guard pattern.contains("(?<=") || pattern.contains("(?<!") else {
+      return (pattern, [])
+    }
+
+    let chars = Array(pattern)
+    var out = ""
+    out.reserveCapacity(pattern.count)
+    var checks: [LookbehindCheck] = []
+    var scopeFlags = [initialFlags]
+    var origGroupCount = 0
+    var rewrittenGroupCount = 0
+    var origToRewritten: [Int: Int] = [:]
+
+    var i = 0
+    while i < chars.count {
+      let ch = chars[i]
+      if ch == "\\" {
+        let next = skipEscape(chars, from: i)
+        out.append(contentsOf: chars[i..<next])
+        i = next
+        continue
+      }
+      if ch == "[" {
+        let next = skipCharClass(chars, from: i)
+        out.append(contentsOf: chars[i..<next])
+        i = next
+        continue
+      }
+      if ch == ")" {
+        if scopeFlags.count > 1 { scopeFlags.removeLast() }
+        out.append(ch)
+        i += 1
+        continue
+      }
+      if ch == "(" {
+        if i + 1 < chars.count, chars[i + 1] == "?" {
+          // Comment `(?#...)`
+          if i + 2 < chars.count, chars[i + 2] == "#" {
+            let next = skipComment(chars, from: i)
+            out.append(contentsOf: chars[i..<next])
+            i = next
+            continue
+          }
+          // Lookbehind `(?<=...)` or `(?<!...)`
+          if i + 3 < chars.count,
+             chars[i + 2] == "<",
+             chars[i + 3] == "=" || chars[i + 3] == "!"
+          {
+            let positive = chars[i + 3] == "="
+            if let close = findMatchingParen(chars, from: i + 4) {
+              let sub = String(chars[(i + 4)..<close])
+              rewrittenGroupCount += 1
+              let check = try compileLookbehind(
+                subpattern: sub,
+                positive: positive,
+                syntheticGroupIndex: rewrittenGroupCount,
+                flags: scopeFlags[scopeFlags.count - 1]
+              )
+              checks.append(check)
+              out.append("()")
+              i = close + 1
+              continue
+            }
+          }
+          // Inline flags `(?im)` or scoped flags `(?im:...)`
+          if let (nextFlags, terminator, nextIndex) = parseFlagModifier(
+            chars,
+            from: i + 2,
+            current: scopeFlags[scopeFlags.count - 1]
+          ) {
+            out.append(contentsOf: chars[i..<nextIndex])
+            if terminator == ")" {
+              scopeFlags[scopeFlags.count - 1] = nextFlags
+            } else {
+              scopeFlags.append(nextFlags)
+            }
+            i = nextIndex
+            continue
+          }
+          // Named capturing group `(?<name>...)`, `(?'name'...)`, `(?P<name>...)`
+          if isNamedCaptureStart(chars, at: i) {
+            origGroupCount += 1
+            rewrittenGroupCount += 1
+            origToRewritten[origGroupCount] = rewrittenGroupCount
+          }
+          scopeFlags.append(scopeFlags[scopeFlags.count - 1])
+          out.append("(")
+          i += 1
+          continue
+        }
+        // Standard capturing group `(...)`
+        origGroupCount += 1
+        rewrittenGroupCount += 1
+        origToRewritten[origGroupCount] = rewrittenGroupCount
+        scopeFlags.append(scopeFlags[scopeFlags.count - 1])
+        out.append("(")
+        i += 1
+        continue
+      }
+      out.append(ch)
+      i += 1
+    }
+
+    guard !checks.isEmpty else {
+      return (pattern, [])
+    }
+
+    let remapped = origToRewritten.contains { $0.key != $0.value }
+      ? remapBackreferences(out, origGroupCount: origGroupCount, mapping: origToRewritten)
+      : out
+    return (remapped, checks)
+  }
+
+  private static func compileLookbehind(
+    subpattern: String,
+    positive: Bool,
+    syntheticGroupIndex: Int,
+    flags: PatternFlags
+  ) throws -> LookbehindCheck {
+    if subpattern.isEmpty {
+      return LookbehindCheck(
+        syntheticGroupIndex: syntheticGroupIndex,
+        positive: positive,
+        mode: .alwaysMatch
+      )
+    }
+    func applyFlags(_ base: Regex<AnyRegexOutput>) -> Regex<AnyRegexOutput> {
+      var r = base.matchingSemantics(.unicodeScalar)
+      if flags.caseInsensitive { r = r.ignoresCase() }
+      if flags.dotMatchesNewlines { r = r.dotMatchesNewlines() }
+      if flags.anchorsMatchLineEndings { r = r.anchorsMatchLineEndings() }
+      return r
+    }
+    if isSingleScalarAtom(subpattern),
+       let atomRegex = try? Regex(subpattern)
+    {
+      return LookbehindCheck(
+        syntheticGroupIndex: syntheticGroupIndex,
+        positive: positive,
+        mode: .singleScalar(applyFlags(atomRegex))
+      )
+    }
+    let suffixRegex = try Regex("(?:" + subpattern + ")\\z")
+    return LookbehindCheck(
+      syntheticGroupIndex: syntheticGroupIndex,
+      positive: positive,
+      mode: .endAnchored(applyFlags(suffixRegex))
+    )
+  }
+
+  /// Returns true when `sub` is guaranteed to match at most one Unicode scalar,
+  /// allowing O(1) single-scalar verification instead of scanning the prefix.
+  private static func isSingleScalarAtom(_ sub: String) -> Bool {
+    let chars = Array(sub)
+    guard !chars.isEmpty else { return false }
+    if chars.count == 1 {
+      let forbidden: Set<Character> = ["\\", "^", "$", "*", "+", "?", "(", ")", "[", "]", "{", "}", "|"]
+      return !forbidden.contains(chars[0])
+    }
+    if chars[0] == "[" {
+      let end = skipCharClass(chars, from: 0)
+      return end == chars.count && !sub.contains("\\q{")
+    }
+    if chars[0] == "\\" {
+      let second = chars[1]
+      if chars.count == 2 {
+        let singleScalarEscapes: Set<Character> = [
+          "d", "D", "w", "W", "s", "S", "h", "H", "v", "V", "t", "n", "r", "f", "a", "e",
+        ]
+        if singleScalarEscapes.contains(second) { return true }
+        return !second.isLetter && !second.isNumber
+      }
+      if (second == "p" || second == "P"),
+         chars.count >= 4,
+         chars[2] == "{",
+         chars[chars.count - 1] == "}",
+         !chars[3..<(chars.count - 1)].contains("}")
+      {
+        return true
+      }
+      if second == "u",
+         chars.count >= 4,
+         chars[2] == "{",
+         chars[chars.count - 1] == "}",
+         chars[3..<(chars.count - 1)].allSatisfy(\.isHexDigit)
+      {
+        return true
+      }
+      if second == "x",
+         chars.count == 4,
+         chars[2].isHexDigit,
+         chars[3].isHexDigit
+      {
+        return true
+      }
+    }
+    return false
+  }
+
+  private static func skipEscape(_ chars: [Character], from start: Int) -> Int {
+    guard start + 1 < chars.count else { return chars.count }
+    if chars[start + 1] == "Q" {
+      var j = start + 2
+      while j + 1 < chars.count {
+        if chars[j] == "\\" && chars[j + 1] == "E" { return j + 2 }
+        j += 1
+      }
+      return chars.count
+    }
+    return start + 2
+  }
+
+  private static func skipCharClass(_ chars: [Character], from start: Int) -> Int {
+    var j = start + 1
+    if j < chars.count, chars[j] == "^" { j += 1 }
+    if j < chars.count, chars[j] == "]" { j += 1 }
+    while j < chars.count {
+      if chars[j] == "\\" {
+        j = min(chars.count, j + 2)
+        continue
+      }
+      if chars[j] == "[", j + 1 < chars.count,
+         chars[j + 1] == ":" || chars[j + 1] == "." || chars[j + 1] == "="
+      {
+        let delim = chars[j + 1]
+        j += 2
+        while j + 1 < chars.count {
+          if chars[j] == delim && chars[j + 1] == "]" {
+            j += 2
+            break
+          }
+          j += 1
+        }
+        continue
+      }
+      if chars[j] == "]" { return j + 1 }
+      j += 1
+    }
+    return chars.count
+  }
+
+  private static func skipComment(_ chars: [Character], from start: Int) -> Int {
+    var j = start + 3
+    while j < chars.count {
+      if chars[j] == "\\" {
+        j = min(chars.count, j + 2)
+        continue
+      }
+      if chars[j] == ")" { return j + 1 }
+      j += 1
+    }
+    return chars.count
+  }
+
+  private static func findMatchingParen(_ chars: [Character], from start: Int) -> Int? {
+    var depth = 1
+    var j = start
+    while j < chars.count {
+      let ch = chars[j]
+      if ch == "\\" {
+        j = skipEscape(chars, from: j)
+        continue
+      }
+      if ch == "[" {
+        j = skipCharClass(chars, from: j)
+        continue
+      }
+      if ch == "(", j + 2 < chars.count, chars[j + 1] == "?", chars[j + 2] == "#" {
+        j = skipComment(chars, from: j)
+        continue
+      }
+      if ch == "(" {
+        depth += 1
+      } else if ch == ")" {
+        depth -= 1
+        if depth == 0 { return j }
+      }
+      j += 1
+    }
+    return nil
+  }
+
+  private static func parseFlagModifier(
+    _ chars: [Character],
+    from start: Int,
+    current: PatternFlags
+  ) -> (PatternFlags, Character, Int)? {
+    var flags = current
+    var j = start
+    var negating = false
+    var sawFlag = false
+    while j < chars.count {
+      let ch = chars[j]
+      if ch == ")" || ch == ":" {
+        guard sawFlag else { return nil }
+        return (flags, ch, j + 1)
+      }
+      if ch == "-" {
+        guard !negating else { return nil }
+        negating = true
+        j += 1
+        continue
+      }
+      switch ch {
+      case "i":
+        flags.caseInsensitive = !negating
+        sawFlag = true
+      case "s":
+        flags.dotMatchesNewlines = !negating
+        sawFlag = true
+      case "m":
+        flags.anchorsMatchLineEndings = !negating
+        sawFlag = true
+      case "x", "u", "w", "U":
+        sawFlag = true
+      default:
+        return nil
+      }
+      j += 1
+    }
+    return nil
+  }
+
+  private static func isNamedCaptureStart(_ chars: [Character], at start: Int) -> Bool {
+    guard start + 2 < chars.count, chars[start] == "(", chars[start + 1] == "?" else {
+      return false
+    }
+    let c2 = chars[start + 2]
+    if c2 == "<" {
+      guard start + 3 < chars.count else { return false }
+      let c3 = chars[start + 3]
+      return c3 != "=" && c3 != "!"
+    }
+    if c2 == "'" { return true }
+    if c2 == "P", start + 3 < chars.count, chars[start + 3] == "<" { return true }
+    return false
+  }
+
+  private static func remapBackreferences(
+    _ pattern: String,
+    origGroupCount: Int,
+    mapping: [Int: Int]
+  ) -> String {
+    let chars = Array(pattern)
+    var out = ""
+    out.reserveCapacity(pattern.count)
+    var i = 0
+    while i < chars.count {
+      let ch = chars[i]
+      if ch == "[" {
+        let next = skipCharClass(chars, from: i)
+        out.append(contentsOf: chars[i..<next])
+        i = next
+        continue
+      }
+      if ch == "(", i + 2 < chars.count, chars[i + 1] == "?", chars[i + 2] == "#" {
+        let next = skipComment(chars, from: i)
+        out.append(contentsOf: chars[i..<next])
+        i = next
+        continue
+      }
+      if ch == "\\", i + 1 < chars.count {
+        let nextChar = chars[i + 1]
+        if nextChar == "Q" {
+          let next = skipEscape(chars, from: i)
+          out.append(contentsOf: chars[i..<next])
+          i = next
+          continue
+        }
+        if nextChar >= "1" && nextChar <= "9" {
+          var end = i + 1
+          while end < chars.count, chars[end].isASCII, chars[end].isNumber {
+            end += 1
+          }
+          var bestLen = 0
+          var bestNum = 0
+          var acc = 0
+          for k in (i + 1)..<end {
+            guard let d = chars[k].wholeNumberValue else { break }
+            acc = acc * 10 + d
+            if acc <= origGroupCount {
+              bestLen = k - i
+              bestNum = acc
+            } else {
+              break
+            }
+          }
+          if bestLen > 0, let mapped = mapping[bestNum] {
+            let afterRef = i + 1 + bestLen
+            if afterRef < chars.count, chars[afterRef].isASCII, chars[afterRef].isNumber {
+              out.append("(?:\\")
+              out.append(String(mapped))
+              out.append(")")
+            } else {
+              out.append("\\")
+              out.append(String(mapped))
+            }
+            i = afterRef
+            continue
+          }
+        }
+        out.append("\\")
+        out.append(nextChar)
+        i += 2
+        continue
+      }
+      out.append(ch)
+      i += 1
     }
     return out
   }
