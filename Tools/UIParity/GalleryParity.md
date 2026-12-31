@@ -15,6 +15,41 @@ Windows 验收 WinUI 3 时，在运行 ProbeApp 的 PowerShell 中设置 `$env:P
 
 ProbeApp 在开窗前请求指定后端，并在采集时核对挂载结果。后端不符时停止本次采集。每个 PNG 旁的 `*-host.json` 记录请求后端、实际后端、焦点、缩放和截图来源。系统颜色快照可用时还会记录窗口激活状态、高对比度和实际明暗模式。与 Gallery 清单中的模拟激活状态分开核对。
 
+### 桌面真实窗口焦点与激活态采集
+
+`DesktopShapeProbe` 默认保持非激活窗口行为（`showInactive()`）：未设置 `PARITY_REAL_FOCUS=1` 时，`--window-activity inactive`（或省略）输出真实非激活态（`host-inactive-window`，`isSimulated: false`），`--window-activity active` 仍沿用旧版模拟模式（注入 `.environment(\.controlActiveState, .key)`，清单记为 `simulated-control-active-state`、`isSimulated: true`）。
+
+- **真实原生激活态采集**：显式设置 `PARITY_REAL_FOCUS=1` 并配合 `--window-activity active`（或 `PARITY_WINDOW_ACTIVITY=active`）。探针允许窗口激活、调用原生显示与聚焦方法并等待 `window.isFocused == true`，在每帧 `directSnapshot` 前后持续校验 `window.isFocused == true`（不允许静默回退到平台截屏），不注入 `controlActiveState` 覆盖，清单写入 `mode: "host-foreground"`、`effective: "active"`、`isSimulated: false`。
+- **真实原生非激活态校验**：设置 `PARITY_REAL_FOCUS=1` 且 `--window-activity inactive`（或省略）时，同样要求每帧走 `directSnapshot` 并保持 `window.isFocused == false`，清单写入 `mode: "host-inactive-window"`、`effective: "inactive"`、`isSimulated: false`。
+- **同窗口焦点循环测试（`inactive -> active -> inactive`）**：设置 `PARITY_FOCUS_CYCLE=1` 对单个真实原生窗口依次采集 `inactive`、`active` 与 `inactive-after` 三阶段各三帧 `directSnapshot`、清单与诊断（若单窗口桌面环境中 `window.blur()` 无法释放焦点，自动创建不重叠的临时辅助焦点窗口承接焦点并在结束后关闭），并输出 `<stem>-focus-cycle.json` 记录三阶段焦点、运行时 `desktopWindowActive` 与逐像素变化数。不可与 `PARITY_INTERACTION_SECONDS` 同时使用。
+
+```powershell
+# Windows (WinUI 3) 真实激活态 / 真实非激活态 / 同窗口焦点循环
+$env:PARITY_VIEW_BACKEND = "winui3"
+$env:CROSS_SWIFTUI_APPEARANCE = "macOS27"
+
+$env:PARITY_REAL_FOCUS = "1"
+& $probe gallery desktop-buttons-light --window-activity active
+& $probe gallery desktop-buttons-light --window-activity inactive
+Remove-Item Env:PARITY_REAL_FOCUS
+
+$env:PARITY_FOCUS_CYCLE = "1"
+& $probe gallery desktop-buttons-light
+Remove-Item Env:PARITY_FOCUS_CYCLE
+```
+
+```sh
+# Linux (GTK4) 真实激活态 / 真实非激活态 / 同窗口焦点循环
+PARITY_VIEW_BACKEND=native CROSS_SWIFTUI_APPEARANCE=macOS27 PARITY_REAL_FOCUS=1 \
+  "$probe" gallery desktop-buttons-light --window-activity active
+
+PARITY_VIEW_BACKEND=native CROSS_SWIFTUI_APPEARANCE=macOS27 PARITY_REAL_FOCUS=1 \
+  "$probe" gallery desktop-buttons-light --window-activity inactive
+
+PARITY_VIEW_BACKEND=native CROSS_SWIFTUI_APPEARANCE=macOS27 PARITY_FOCUS_CYCLE=1 \
+  "$probe" gallery desktop-buttons-light
+```
+
 优先使用 NativeAPI 直接截图，校验后端、倍率、尺寸与画面内容。后端不支持、调度器不可用、快照失败、超时或返回纯色时，探针可以改用平台采集，`capture` 记为 `platform`，并在有具体原因时写入 `captureFallbackReason`。权限拒绝、尺寸或后端不匹配会中止采集。Windows 只读经过遮挡检查的可见客户区，GTK 复用挂载窗口的 GSK 渲染器。截图路径回退与渲染后端回退是两个独立指标。
 
 ### 逐控件诊断

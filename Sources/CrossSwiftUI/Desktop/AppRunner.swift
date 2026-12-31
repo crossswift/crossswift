@@ -272,9 +272,6 @@ private final class DesktopSceneCoordinator {
       backend: nativeBackend,
       root: rootView
     )
-    nativeBackend.onWindowEnvironmentChanged = { [weak nativeRenderer] in
-      nativeRenderer?.setNeedsRender()
-    }
     nativeBackend.onResize = { [weak nativeRenderer] size in
       nativeRenderer?.resize(to: size)
     }

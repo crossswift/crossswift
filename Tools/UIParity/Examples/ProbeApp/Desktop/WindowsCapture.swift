@@ -15,14 +15,32 @@ extension DesktopShapeProbe {
 
   static let padding: CGFloat = 12
   @MainActor
-  static func configure(_ window: NativeAPI.Window, canvas: CGSize, content: AnyView) -> (CGSize, AnyView) {
+  static func configure(
+    _ window: NativeAPI.Window,
+    canvas: CGSize,
+    content: AnyView,
+    allowsActivation: Bool = false
+  ) -> (CGSize, AnyView) {
     // Leave room for non-client rounding on a borderless HWND.
     let size = CGSize(width: canvas.width + 2 * padding, height: canvas.height + 2 * padding)
     window.setContentSize(.init(width: size.width, height: size.height))
     _ = window.setCornerPreference(.doNotRound)
-    window.setNonActivating(true)
+    window.setNonActivating(!allowsActivation)
     window.center()
     return (size, AnyView(content.padding(padding)))
+  }
+
+  @MainActor
+  static func activateWindow(_ window: NativeAPI.Window) {
+    window.setNonActivating(false)
+    if window.isMinimized { window.restore() }
+    window.show()
+    window.focus()
+  }
+
+  @MainActor
+  static func deactivateWindow(_ window: NativeAPI.Window) {
+    window.blur()
   }
 
   static func pump(milliseconds: Int) {

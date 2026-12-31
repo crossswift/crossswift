@@ -404,6 +404,9 @@ public protocol NativeNodeBackend: AnyObject {
   var onDoubleChanged: ((NativeNodeID, Double) -> Void)? { get set }
   var onIntChanged: ((NativeNodeID, Int) -> Void)? { get set }
   var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)? { get set }
+  /// Invoked when the host environment changes (such as window activation, frame insets,
+  /// or system appearance) so the renderer invalidates and re-evaluates views.
+  var onEnvironmentChanged: (() -> Void)? { get set }
 
   /// Pull-based virtual list lifecycle callbacks invoked by `VirtualList`.
   var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)? { get set }
@@ -481,6 +484,10 @@ extension NativeNodeBackend {
     get { nil }
     set {}
   }
+  public var onEnvironmentChanged: (() -> Void)? {
+    get { nil }
+    set {}
+  }
   public func requestRender(_ render: @escaping () -> Void) -> Bool { false }
   public func setColorScheme(_ scheme: ColorScheme?) {}
   public func syncHostedView(id: NativeNodeID, adapter: AnyObject?) {}
@@ -533,6 +540,7 @@ public final class FakeNativeBackend: NativeNodeBackend {
   public var onDoubleChanged: ((NativeNodeID, Double) -> Void)?
   public var onIntChanged: ((NativeNodeID, Int) -> Void)?
   public var onScrollGeometryChanged: ((NativeNodeID, Point, Size, Size) -> Void)?
+  public var onEnvironmentChanged: (() -> Void)?
   public var onBindVirtualRow: ((NativeNodeID, UInt64, Int) -> NativeNodeID?)?
   public var onRecycleVirtualRow: ((NativeNodeID, UInt64) -> Void)?
   public var onTeardownVirtualRow: ((NativeNodeID, UInt64) -> Void)?

@@ -100,41 +100,37 @@ struct DesktopShapeProbe {
     let hostWindowFocused: Bool
   }
 
-  /// Maps requested gallery/specimen capture activity to manifest metadata while preserving the
-  /// non-activating `showInactive()` host window behavior. Non-interactive `--window-activity active`
-  /// injects `.environment(\.controlActiveState, .key)` and reports `simulatedControlActiveState`;
-  /// default/inactive captures probe `window.isFocused` to report the real host state honestly.
-  private static func desktopWindowActivityInfo(
-    requested: GalleryWindowActivity?,
-    hostFocused: Bool
-  ) -> GalleryWindowActivityInfo {
-    switch requested {
-    case .active:
-      GalleryWindowActivityInfo(
-        requested: .active,
-        effective: .active,
-        mode: .simulatedControlActiveState,
-        isSimulated: true)
-    case .inactive, nil:
-      GalleryWindowActivityInfo(
-        requested: .inactive,
-        effective: hostFocused ? .active : .inactive,
-        mode: hostFocused ? .hostForeground : .hostInactiveWindow,
-        isSimulated: false)
-    }
+  private struct FocusCyclePhaseSummary: Encodable {
+    let phase: String
+    let prefix: String
+    let expectedFocused: Bool
+    let hostWindowFocused: Bool
+    let environmentDesktopWindowActive: Bool
+    let windowActivity: GalleryWindowActivityInfo
+  }
+
+  private struct FocusCycleSummary: Encodable {
+    let schemaVersion: Int
+    let targetID: String
+    let pid: Int
+    let windowID: String
+    let displayScale: Double
+    let usedAuxiliaryFocusSink: Bool
+    let phases: [FocusCyclePhaseSummary]
+    let inactiveToActiveChangedPixels: Int?
+    let activeToInactiveAfterChangedPixels: Int?
+    let inactiveRoundTripChangedPixels: Int?
   }
 
   @MainActor
-  private static func applyingRequestedWindowActivity<Content: CrossSwiftUIRuntime.View>(
-    _ requested: GalleryWindowActivity?,
+  private static func applyingFocusStrategy<Content: CrossSwiftUIRuntime.View>(
+    _ strategy: GalleryDesktopFocusStrategy,
     to content: Content
   ) -> AnyView {
-    switch requested {
-    case .active:
-      AnyView(content.environment(\.controlActiveState, .key))
-    case .inactive, nil:
-      AnyView(content)
+    if strategy.appliesSimulatedControlActiveOverride {
+      return AnyView(content.environment(\.controlActiveState, .key))
     }
+    return AnyView(content)
   }
 
   @MainActor
@@ -148,7 +144,8 @@ struct DesktopShapeProbe {
       name: page.rawValue,
       isDark: false,
       canvas: canvas,
-      geometryScale: factor
+      geometryScale: factor,
+      strategy: .legacyInactive
     ) { scale in
       AnyView(ShapeChart(page: page, hostScale: scale, geometryScale: factor))
     }
@@ -159,26 +156,47 @@ struct DesktopShapeProbe {
     _ page: GalleryPage,
     requestedActivity: GalleryWindowActivity?
   ) throws {
-    let factor = Double(ProcessInfo.processInfo.environment["PARITY_GEOMETRY_SCALE"] ?? "1")
+    let environment = ProcessInfo.processInfo.environment
+    let factor = Double(environment["PARITY_GEOMETRY_SCALE"] ?? "1")
     guard factor == 1 else { throw CaptureError.wrongSize }
+    let focusOptions = try GalleryDesktopFocusOptions.parse(environment: environment)
+    let strategy = focusOptions.strategy(for: requestedActivity)
+    if strategy == .focusCycle {
+      try captureFocusCycle(
+        stem: page.id,
+        isDark: page.appearance == .dark,
+        canvas: GalleryLayout.canvasSize,
+        makeContent: {
+          AnyView(
+            GalleryChart(page: page)
+              .preferredColorScheme(page.appearance.colorScheme)
+          )
+        },
+        writeManifest: { prefix, scale, activity in
+          try page.manifestJSONData(displayScale: scale, windowActivity: activity).write(
+            to: URL(fileURLWithPath: "\(prefix)-manifest.json"),
+            options: .atomic
+          )
+        }
+      )
+      return
+    }
     let capture = try captureCanvas(
       name: page.id,
       isDark: page.appearance == .dark,
       canvas: GalleryLayout.canvasSize,
-      geometryScale: 1
+      geometryScale: 1,
+      strategy: strategy
     ) { _ in
       AnyView(
-        applyingRequestedWindowActivity(
-          requestedActivity,
+        applyingFocusStrategy(
+          strategy,
           to: GalleryChart(page: page)
         )
         .preferredColorScheme(page.appearance.colorScheme)
       )
     }
-    let activityInfo = desktopWindowActivityInfo(
-      requested: requestedActivity,
-      hostFocused: capture.hostWindowFocused
-    )
+    let activityInfo = strategy.windowActivityInfo(hostFocused: capture.hostWindowFocused)
     try page.manifestJSONData(displayScale: capture.displayScale, windowActivity: activityInfo).write(
       to: URL(fileURLWithPath: "\(page.id)-manifest.json"),
       options: .atomic
@@ -194,7 +212,14 @@ struct DesktopShapeProbe {
     let environment = ProcessInfo.processInfo.environment
     let factor = Double(environment["PARITY_GEOMETRY_SCALE"] ?? "1")
     guard factor == 1 else { throw CaptureError.wrongSize }
+    let focusOptions = try GalleryDesktopFocusOptions.parse(environment: environment)
+    let strategy = focusOptions.strategy(for: requestedActivity)
     if let interactionSeconds = try parseInteractionSeconds(from: environment) {
+      if strategy == .focusCycle {
+        throw GalleryProbeArgumentError.incompatibleOptions(
+          "PARITY_FOCUS_CYCLE=1 cannot be combined with PARITY_INTERACTION_SECONDS."
+        )
+      }
       try runInteractiveSpecimen(
         specimen,
         appearance: appearance,
@@ -203,24 +228,46 @@ struct DesktopShapeProbe {
       return
     }
     let stem = "\(specimen.id)-\(appearance.rawValue)"
+    if strategy == .focusCycle {
+      try captureFocusCycle(
+        stem: stem,
+        isDark: appearance == .dark,
+        canvas: GalleryLayout.cellSize,
+        makeContent: {
+          AnyView(
+            GallerySingleSpecimenCanvas(specimen: specimen, appearance: appearance)
+              .preferredColorScheme(appearance.colorScheme)
+          )
+        },
+        writeManifest: { prefix, scale, activity in
+          try specimen.manifestJSONData(
+            appearance: appearance,
+            displayScale: scale,
+            windowActivity: activity
+          ).write(
+            to: URL(fileURLWithPath: "\(prefix)-manifest.json"),
+            options: .atomic
+          )
+        }
+      )
+      return
+    }
     let capture = try captureCanvas(
       name: stem,
       isDark: appearance == .dark,
       canvas: GalleryLayout.cellSize,
-      geometryScale: 1
+      geometryScale: 1,
+      strategy: strategy
     ) { _ in
       AnyView(
-        applyingRequestedWindowActivity(
-          requestedActivity,
+        applyingFocusStrategy(
+          strategy,
           to: GallerySingleSpecimenCanvas(specimen: specimen, appearance: appearance)
         )
         .preferredColorScheme(appearance.colorScheme)
       )
     }
-    let activityInfo = desktopWindowActivityInfo(
-      requested: requestedActivity,
-      hostFocused: capture.hostWindowFocused
-    )
+    let activityInfo = strategy.windowActivityInfo(hostFocused: capture.hostWindowFocused)
     try specimen.manifestJSONData(
       appearance: appearance,
       displayScale: capture.displayScale,
@@ -517,42 +564,112 @@ struct DesktopShapeProbe {
   }
 
   @MainActor
-  private static func captureCanvas(
-    name: String,
-    isDark: Bool,
+  private static func awaitWindowFocus(
+    _ window: NativeAPI.Window,
+    renderer: NativeRenderer,
+    expected: Bool,
+    timeoutMs: Int,
+    phase: String
+  ) throws {
+    var elapsed = 0
+    let stepMs = 20
+    while elapsed <= timeoutMs {
+      renderer.renderIfNeeded()
+      if window.isFocused == expected {
+        pump(milliseconds: 60)
+        renderer.renderIfNeeded()
+        if window.isFocused == expected {
+          return
+        }
+      }
+      pump(milliseconds: stepMs)
+      elapsed += stepMs
+    }
+    throw CaptureError.focusNotSatisfied(
+      expected: expected,
+      actual: window.isFocused,
+      phase: "\(phase) (after \(timeoutMs)ms)"
+    )
+  }
+
+  @MainActor
+  private static func ensureWindowUnfocused(
+    _ window: NativeAPI.Window,
+    renderer: NativeRenderer,
+    focusSink: inout NativeAPI.Window?,
+    usedFocusSink: inout Bool,
+    phase: String
+  ) throws {
+    deactivateWindow(window)
+    var elapsed = 0
+    while elapsed < 350 {
+      pump(milliseconds: 20)
+      renderer.renderIfNeeded()
+      if !window.isFocused {
+        return
+      }
+      elapsed += 20
+    }
+    if focusSink == nil {
+      guard let aux = NativeAPI.Window.create() else {
+        throw CaptureError.focusNotSatisfied(
+          expected: false,
+          actual: window.isFocused,
+          phase: "\(phase) (failed to create auxiliary focus sink)"
+        )
+      }
+      aux.setTitle("UI Parity · focus-sink")
+      aux.setContentSize(.init(width: 120, height: 60))
+      aux.setPosition(.init(x: 0, y: 0))
+      aux.setNonActivating(false)
+      focusSink = aux
+      usedFocusSink = true
+    }
+    if let aux = focusSink {
+      activateWindow(aux)
+      try awaitWindowFocus(
+        window,
+        renderer: renderer,
+        expected: false,
+        timeoutMs: 2500,
+        phase: phase
+      )
+    }
+  }
+
+  @MainActor
+  private static func captureThreeFrames(
+    window: NativeAPI.Window,
+    backend: NativeAPIViewBackend,
+    renderer: NativeRenderer,
     canvas: CGSize,
+    scale: Double,
+    name: String,
     geometryScale factor: Double,
-    makeContent: (Double) -> AnyView
-  ) throws -> CanvasCaptureResult {
-    guard let window = NativeAPI.Window.create() else { throw CaptureError.noWindow }
-    defer { _ = window.close() }
-    _ = window.setFrameless(true)
-    window.setVisibleInTaskbar(false)
-    window.setTitle("UI Parity · \(name)")
-    window.setBackgroundColor(isDark ? .black : .white)
-    let scale = try hostScale(window)
-    let (size, chart) = configure(window, canvas: canvas, content: makeContent(scale))
-    guard let backend = NativeAPIViewBackend(window: window) else { throw CaptureError.noContent }
-    backend.setBackgroundColor(isDark ? .black : .white)
-    let renderer = NativeRenderer(backend: backend, root: chart)
-    defer { renderer.unmount() }
-    renderer.resize(to: .init(width: size.width, height: size.height))
-    renderer.mount()
-    window.showInactive()
-    backend.syncSize()
+    requireDirectSnapshot: Bool,
+    requiredHostFocus: Bool?,
+    initialSettleMs: Int = 800
+  ) throws -> Bool {
     var hostWindowFocused = window.isFocused
     var controlDiagnostics: NativeAPIControlDiagnosticsReport?
     var controlDiagnosticsFile: String?
     for index in 0..<3 {
-      pump(milliseconds: index == 0 ? 800 : 140)
+      pump(milliseconds: index == 0 ? initialSettleMs : 140)
       renderer.renderIfNeeded()
       hostWindowFocused = window.isFocused
+      if let expectedFocus = requiredHostFocus, hostWindowFocused != expectedFocus {
+        throw CaptureError.focusNotSatisfied(
+          expected: expectedFocus,
+          actual: hostWindowFocused,
+          phase: "frame \(index) (\(name))"
+        )
+      }
       if index == 0 {
         let nodes = renderer.encodeTreeDelta(forceFull: true).upserts
         let data = nodes.map { node in
           "\(node.kind) \(node.frame) r=\(node.props.cornerRadius) w=\(node.props.borderWidth)"
         }.joined(separator: "\n")
-        try Data(data.utf8).write(to: URL(fileURLWithPath: "\(name)-nodes.txt"))
+        try Data(data.utf8).write(to: URL(fileURLWithPath: "\(name)-nodes.txt"), options: .atomic)
         let report = backend.captureControlDiagnostics(orderedNodeIDs: nodes.map(\.id))
         let reportFile = "\(name)-diagnostics.json"
         try writeControlDiagnostics(report, to: reportFile)
@@ -565,11 +682,211 @@ struct DesktopShapeProbe {
         canvas: canvas,
         name: "\(name)-screen-\(index)",
         controlDiagnostics: index == 0 ? controlDiagnostics : nil,
-        controlDiagnosticsFile: index == 0 ? controlDiagnosticsFile : nil
+        controlDiagnosticsFile: index == 0 ? controlDiagnosticsFile : nil,
+        requireDirectSnapshot: requireDirectSnapshot,
+        requiredHostFocus: requiredHostFocus
       )
+      hostWindowFocused = window.isFocused
     }
     let metadata = ["displayScale": scale, "geometryScale": factor]
-    try JSONEncoder().encode(metadata).write(to: URL(fileURLWithPath: "\(name)-scale.json"))
+    try JSONEncoder().encode(metadata).write(
+      to: URL(fileURLWithPath: "\(name)-scale.json"),
+      options: .atomic
+    )
+    return hostWindowFocused
+  }
+
+  private static func changedPNGPixels(pathA: String, pathB: String) -> Int? {
+    guard let dataA = try? Data(contentsOf: URL(fileURLWithPath: pathA)),
+      let dataB = try? Data(contentsOf: URL(fileURLWithPath: pathB)),
+      let pngA = CrossImageCodec.decodePNG(dataA),
+      let pngB = CrossImageCodec.decodePNG(dataB),
+      pngA.width == pngB.width,
+      pngA.height == pngB.height,
+      pngA.rgba.count == pngB.rgba.count
+    else {
+      return nil
+    }
+    var changed = 0
+    for offset in stride(from: 0, to: pngA.rgba.count, by: 4) {
+      if pngA.rgba[offset] != pngB.rgba[offset]
+        || pngA.rgba[offset + 1] != pngB.rgba[offset + 1]
+        || pngA.rgba[offset + 2] != pngB.rgba[offset + 2]
+        || pngA.rgba[offset + 3] != pngB.rgba[offset + 3]
+      {
+        changed += 1
+      }
+    }
+    return changed
+  }
+
+  @MainActor
+  private static func captureFocusCycle(
+    stem: String,
+    isDark: Bool,
+    canvas: CGSize,
+    makeContent: () -> AnyView,
+    writeManifest: (String, Double, GalleryWindowActivityInfo) throws -> Void
+  ) throws {
+    guard let window = NativeAPI.Window.create() else { throw CaptureError.noWindow }
+    var focusSink: NativeAPI.Window?
+    var usedFocusSink = false
+    defer {
+      if let aux = focusSink {
+        _ = aux.close()
+      }
+      _ = window.close()
+    }
+    _ = window.setFrameless(true)
+    window.setVisibleInTaskbar(true)
+    window.setTitle("UI Parity Focus Cycle · \(stem)")
+    window.setBackgroundColor(isDark ? .black : .white)
+    let scale = try hostScale(window)
+    let (size, chart) = configure(window, canvas: canvas, content: makeContent(), allowsActivation: true)
+    guard let backend = NativeAPIViewBackend(window: window) else { throw CaptureError.noContent }
+    backend.setBackgroundColor(isDark ? .black : .white)
+    let renderer = NativeRenderer(backend: backend, root: chart)
+    defer { renderer.unmount() }
+    renderer.resize(to: .init(width: size.width, height: size.height))
+    renderer.mount()
+
+    // Keep one mounted renderer. Only native window events may invalidate its
+    // appearance. A forced controlActiveState would hide a broken subscription.
+    func record(_ phase: String, active: Bool) throws -> FocusCyclePhaseSummary {
+      let prefix = "\(stem)-cycle-\(phase)"
+      let focused = try captureThreeFrames(
+        window: window, backend: backend, renderer: renderer,
+        canvas: canvas, scale: scale, name: prefix, geometryScale: 1,
+        requireDirectSnapshot: true, requiredHostFocus: active
+      )
+      let environmentActive = backend.environment.controlActiveState != .inactive
+      guard environmentActive == focused else {
+        throw CaptureError.focusNotSatisfied(
+          expected: focused, actual: environmentActive, phase: "\(phase) renderer environment"
+        )
+      }
+      let strategy: GalleryDesktopFocusStrategy = active ? .realActive : .realInactive
+      let info = strategy.windowActivityInfo(hostFocused: focused)
+      try writeManifest(prefix, scale, info)
+      return FocusCyclePhaseSummary(
+        phase: phase, prefix: prefix, expectedFocused: active, hostWindowFocused: focused,
+        environmentDesktopWindowActive: environmentActive, windowActivity: info
+      )
+    }
+
+    window.showInactive()
+    backend.syncSize()
+    if window.isFocused {
+      try ensureWindowUnfocused(
+        window, renderer: renderer, focusSink: &focusSink, usedFocusSink: &usedFocusSink,
+        phase: "initial inactive"
+      )
+    }
+    let inactivePhase = try record("inactive", active: false)
+    activateWindow(window)
+    backend.syncSize()
+    try awaitWindowFocus(window, renderer: renderer, expected: true,
+                         timeoutMs: 2500, phase: "active")
+    let activePhase = try record("active", active: true)
+    try ensureWindowUnfocused(
+      window, renderer: renderer, focusSink: &focusSink, usedFocusSink: &usedFocusSink,
+      phase: "return to inactive"
+    )
+    let inactiveAfterPhase = try record("inactive-after", active: false)
+    let summary = FocusCycleSummary(
+      schemaVersion: 1,
+      targetID: stem,
+      pid: Int(ProcessInfo.processInfo.processIdentifier),
+      windowID: String(describing: window.id),
+      displayScale: scale,
+      usedAuxiliaryFocusSink: usedFocusSink,
+      phases: [inactivePhase, activePhase, inactiveAfterPhase],
+      inactiveToActiveChangedPixels: changedPNGPixels(
+        pathA: "\(inactivePhase.prefix)-screen-0.png",
+        pathB: "\(activePhase.prefix)-screen-0.png"
+      ),
+      activeToInactiveAfterChangedPixels: changedPNGPixels(
+        pathA: "\(activePhase.prefix)-screen-0.png",
+        pathB: "\(inactiveAfterPhase.prefix)-screen-0.png"
+      ),
+      inactiveRoundTripChangedPixels: changedPNGPixels(
+        pathA: "\(inactivePhase.prefix)-screen-0.png",
+        pathB: "\(inactiveAfterPhase.prefix)-screen-0.png"
+      )
+    )
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+    let summaryData = try encoder.encode(summary) + Data([0x0A])
+    try summaryData.write(
+      to: URL(fileURLWithPath: "\(stem)-focus-cycle.json"),
+      options: .atomic
+    )
+  }
+
+  @MainActor
+  private static func captureCanvas(
+    name: String,
+    isDark: Bool,
+    canvas: CGSize,
+    geometryScale factor: Double,
+    strategy: GalleryDesktopFocusStrategy,
+    makeContent: (Double) -> AnyView
+  ) throws -> CanvasCaptureResult {
+    guard let window = NativeAPI.Window.create() else { throw CaptureError.noWindow }
+    defer { _ = window.close() }
+    _ = window.setFrameless(true)
+    window.setVisibleInTaskbar(strategy.allowsWindowActivation)
+    window.setTitle("UI Parity · \(name)")
+    window.setBackgroundColor(isDark ? .black : .white)
+    let scale = try hostScale(window)
+    let (size, chart) = configure(
+      window,
+      canvas: canvas,
+      content: makeContent(scale),
+      allowsActivation: strategy.allowsWindowActivation
+    )
+    guard let backend = NativeAPIViewBackend(window: window) else { throw CaptureError.noContent }
+    backend.setBackgroundColor(isDark ? .black : .white)
+    let renderer = NativeRenderer(backend: backend, root: chart)
+    defer { renderer.unmount() }
+    renderer.resize(to: .init(width: size.width, height: size.height))
+    renderer.mount()
+    switch strategy {
+    case .realActive:
+      activateWindow(window)
+      backend.syncSize()
+      try awaitWindowFocus(
+        window,
+        renderer: renderer,
+        expected: true,
+        timeoutMs: 2500,
+        phase: "await real active focus"
+      )
+    case .realInactive:
+      window.showInactive()
+      backend.syncSize()
+      try awaitWindowFocus(
+        window,
+        renderer: renderer,
+        expected: false,
+        timeoutMs: 1500,
+        phase: "await real inactive focus"
+      )
+    case .legacyInactive, .simulatedActive, .focusCycle:
+      window.showInactive()
+      backend.syncSize()
+    }
+    let hostWindowFocused = try captureThreeFrames(
+      window: window,
+      backend: backend,
+      renderer: renderer,
+      canvas: canvas,
+      scale: scale,
+      name: name,
+      geometryScale: factor,
+      requireDirectSnapshot: strategy.requiresDirectSnapshot,
+      requiredHostFocus: strategy.requiredHostFocusDuringCapture
+    )
     return CanvasCaptureResult(displayScale: scale, hostWindowFocused: hostWindowFocused)
   }
 
@@ -578,5 +895,7 @@ struct DesktopShapeProbe {
     case obscured([String])
     case invalidArguments(String)
     case unknownGalleryPage(String)
+    case focusNotSatisfied(expected: Bool, actual: Bool, phase: String)
+    case directSnapshotRequired(reason: String)
   }
 }

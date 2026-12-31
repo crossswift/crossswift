@@ -459,6 +459,117 @@ final class GalleryCaptureTests: XCTestCase {
     )
   }
 
+  func testDesktopFocusOptionsAndStrategyMapping() throws {
+    // Default environment preserves legacy simulated active and legacy inactive modes.
+    let defaultOptions = try GalleryDesktopFocusOptions.parse(environment: [:])
+    XCTAssertEqual(defaultOptions, GalleryDesktopFocusOptions(realFocus: false, focusCycle: false))
+
+    let legacyInactive = defaultOptions.strategy(for: nil)
+    XCTAssertEqual(legacyInactive, .legacyInactive)
+    XCTAssertFalse(legacyInactive.appliesSimulatedControlActiveOverride)
+    XCTAssertFalse(legacyInactive.allowsWindowActivation)
+    XCTAssertFalse(legacyInactive.requiresDirectSnapshot)
+    XCTAssertNil(legacyInactive.requiredHostFocusDuringCapture)
+    XCTAssertEqual(
+      legacyInactive.windowActivityInfo(hostFocused: false),
+      GalleryWindowActivityInfo(
+        requested: .inactive,
+        effective: .inactive,
+        mode: .hostInactiveWindow,
+        isSimulated: false
+      )
+    )
+    XCTAssertEqual(
+      legacyInactive.windowActivityInfo(hostFocused: true),
+      GalleryWindowActivityInfo(
+        requested: .inactive,
+        effective: .active,
+        mode: .hostForeground,
+        isSimulated: false
+      )
+    )
+
+    let simulatedActive = defaultOptions.strategy(for: .active)
+    XCTAssertEqual(simulatedActive, .simulatedActive)
+    XCTAssertTrue(simulatedActive.appliesSimulatedControlActiveOverride)
+    XCTAssertFalse(simulatedActive.allowsWindowActivation)
+    XCTAssertFalse(simulatedActive.requiresDirectSnapshot)
+    XCTAssertNil(simulatedActive.requiredHostFocusDuringCapture)
+    XCTAssertEqual(
+      simulatedActive.windowActivityInfo(hostFocused: false),
+      GalleryWindowActivityInfo(
+        requested: .active,
+        effective: .active,
+        mode: .simulatedControlActiveState,
+        isSimulated: true
+      )
+    )
+
+    // Explicit opt-in: PARITY_REAL_FOCUS=1 + --window-activity active -> real hostForeground, no override.
+    let realFocusOptions = try GalleryDesktopFocusOptions.parse(
+      environment: ["PARITY_REAL_FOCUS": "1", "PARITY_FOCUS_CYCLE": "0"]
+    )
+    XCTAssertEqual(realFocusOptions, GalleryDesktopFocusOptions(realFocus: true, focusCycle: false))
+
+    let realActive = realFocusOptions.strategy(for: .active)
+    XCTAssertEqual(realActive, .realActive)
+    XCTAssertFalse(realActive.appliesSimulatedControlActiveOverride)
+    XCTAssertTrue(realActive.allowsWindowActivation)
+    XCTAssertTrue(realActive.requiresDirectSnapshot)
+    XCTAssertEqual(realActive.requiredHostFocusDuringCapture, true)
+    XCTAssertEqual(
+      realActive.windowActivityInfo(hostFocused: true),
+      GalleryWindowActivityInfo(
+        requested: .active,
+        effective: .active,
+        mode: .hostForeground,
+        isSimulated: false
+      )
+    )
+
+    // Explicit opt-in: PARITY_REAL_FOCUS=1 + --window-activity inactive (or omitted) -> real hostInactiveWindow.
+    let realInactive = realFocusOptions.strategy(for: .inactive)
+    XCTAssertEqual(realInactive, .realInactive)
+    XCTAssertEqual(realFocusOptions.strategy(for: nil), .realInactive)
+    XCTAssertFalse(realInactive.appliesSimulatedControlActiveOverride)
+    XCTAssertFalse(realInactive.allowsWindowActivation)
+    XCTAssertTrue(realInactive.requiresDirectSnapshot)
+    XCTAssertEqual(realInactive.requiredHostFocusDuringCapture, false)
+    XCTAssertEqual(
+      realInactive.windowActivityInfo(hostFocused: false),
+      GalleryWindowActivityInfo(
+        requested: .inactive,
+        effective: .inactive,
+        mode: .hostInactiveWindow,
+        isSimulated: false
+      )
+    )
+
+    // Same-window focus cycle: PARITY_FOCUS_CYCLE=1 -> no override, real activation + directSnapshot.
+    let cycleOptions = try GalleryDesktopFocusOptions.parse(
+      environment: ["PARITY_FOCUS_CYCLE": " 1 "]
+    )
+    XCTAssertEqual(cycleOptions, GalleryDesktopFocusOptions(realFocus: false, focusCycle: true))
+    let cycleStrategy = cycleOptions.strategy(for: nil)
+    XCTAssertEqual(cycleStrategy, .focusCycle)
+    XCTAssertEqual(cycleOptions.strategy(for: .active), .focusCycle)
+    XCTAssertFalse(cycleStrategy.appliesSimulatedControlActiveOverride)
+    XCTAssertTrue(cycleStrategy.allowsWindowActivation)
+    XCTAssertTrue(cycleStrategy.requiresDirectSnapshot)
+
+    // Invalid boolean flag values must fail loudly.
+    XCTAssertThrowsError(
+      try GalleryDesktopFocusOptions.parse(environment: ["PARITY_REAL_FOCUS": "true"])
+    ) { error in
+      XCTAssertEqual(error as? GalleryProbeArgumentError, .invalidRealFocus("true"))
+    }
+    XCTAssertThrowsError(
+      try GalleryDesktopFocusOptions.parse(environment: ["PARITY_FOCUS_CYCLE": "2"])
+    ) { error in
+      XCTAssertEqual(error as? GalleryProbeArgumentError, .invalidFocusCycle("2"))
+    }
+  }
+
   func testGalleryPages() async throws {
     try GalleryCatalog.validate()
     let env = ProcessInfo.processInfo.environment

@@ -19,9 +19,28 @@ extension DesktopShapeProbe {
   }
 
   @MainActor
-  static func configure(_ window: NativeAPI.Window, canvas: Foundation.CGSize, content: AnyView) -> (Foundation.CGSize, AnyView) {
+  static func configure(
+    _ window: NativeAPI.Window,
+    canvas: Foundation.CGSize,
+    content: AnyView,
+    allowsActivation: Bool = false
+  ) -> (Foundation.CGSize, AnyView) {
     window.setContentSize(.init(width: canvas.width, height: canvas.height))
+    window.setNonActivating(!allowsActivation)
     return (canvas, content)
+  }
+
+  @MainActor
+  static func activateWindow(_ window: NativeAPI.Window) {
+    window.setNonActivating(false)
+    if window.isMinimized { window.restore() }
+    window.show()
+    window.focus()
+  }
+
+  @MainActor
+  static func deactivateWindow(_ window: NativeAPI.Window) {
+    window.blur()
   }
 
   // GSK's Cairo renderer may paint an unsupported transform as a solid pink

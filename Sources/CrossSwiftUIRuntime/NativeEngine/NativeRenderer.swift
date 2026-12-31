@@ -339,6 +339,9 @@ public final class NativeRenderer {
     backend.onTeardownVirtualRow = { [weak self] listID, slotID in
       self?.teardownVirtualRow(listID: listID, slotID: slotID)
     }
+    backend.onEnvironmentChanged = { [weak self] in
+      self?.setNeedsRender()
+    }
   }
 
   public func unmount() {
@@ -377,6 +380,7 @@ public final class NativeRenderer {
     backend.onBindVirtualRow = nil
     backend.onRecycleVirtualRow = nil
     backend.onTeardownVirtualRow = nil
+    backend.onEnvironmentChanged = nil
     var removals: [NativeMutation] = session.overlayIDs.map { .remove(id: $0) }
     if let rootID = session.rootID {
       removals.append(.remove(id: rootID))

@@ -691,4 +691,84 @@ final class DesktopActivityParityTests: XCTestCase {
     assertPickerVisual(id: "picker-forced-inactive", in: forcedInactiveRenderer.tree!, expectActive: false)
     assertPickerVisual(id: "picker-active-sibling", in: forcedInactiveRenderer.tree!, expectActive: true)
   }
+
+  @MainActor
+  func testNativeRendererOnEnvironmentChangedUpdatesControlStylingThroughFocusCycle() async {
+    let backend = FakeNativeBackend()
+    backend.environment.configureDesktopControls()
+    backend.environment.colorScheme = .light
+    backend.environment.desktopWindowActive = false
+
+    let desktopEnv = desktopLightEnvironment(active: true)
+    let activeBlueFill = Color(hex: 0x007AFF)
+    let activeLabelInk = Color.white
+    let inactiveFill = Color(
+      DesktopButtonMetrics.background(enabled: true, pressed: false).resolve(in: desktopEnv)
+    )
+    let inactiveLabelInk = Color(Color.primary.resolve(in: desktopEnv))
+
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(
+        VStack(spacing: 8) {
+          ActivityReadoutView(prefix: "cycle")
+          Button("Confirm") {}
+            .buttonStyle(.borderedProminent)
+        }
+      )
+    )
+    XCTAssertNotNil(
+      backend.onEnvironmentChanged,
+      "NativeRenderer.init must wire backend.onEnvironmentChanged automatically"
+    )
+    renderer.resize(to: Size(width: 360, height: 140))
+    renderer.mount()
+
+    func liveTexts() -> [String] {
+      backend.liveNodes.values.filter { $0.kind == .text }.map(\.props.text)
+    }
+
+    func labelForeground(named title: String) -> Color? {
+      backend.liveNodes.values.first { $0.kind == .text && $0.props.text == title }?.props.foreground
+    }
+
+    func liveBackgroundColors() -> [Color] {
+      backend.liveNodes.values.compactMap { entry -> Color? in
+        guard let bg = entry.props.background, bg.opacity > 0.001 else { return nil }
+        return bg
+      }
+    }
+
+    // Phase 1: initial inactive window state.
+    assertContainsText("cycle:inactive:false:true", in: liveTexts())
+    assertColorEqual(labelForeground(named: "Confirm"), inactiveLabelInk, "initial inactive label")
+    XCTAssertTrue(containsColor(inactiveFill, in: liveBackgroundColors()))
+    XCTAssertFalse(containsColor(activeBlueFill, in: liveBackgroundColors()))
+
+    // Phase 2: window activates -> backend notifies onEnvironmentChanged (no manual setNeedsRender).
+    backend.environment.desktopWindowActive = true
+    backend.onEnvironmentChanged?()
+    renderer.renderIfNeeded()
+
+    assertContainsText("cycle:key:true:false", in: liveTexts())
+    assertColorEqual(labelForeground(named: "Confirm"), activeLabelInk, "active label")
+    XCTAssertTrue(containsColor(activeBlueFill, in: liveBackgroundColors()))
+    XCTAssertFalse(containsColor(inactiveFill, in: liveBackgroundColors()))
+
+    // Phase 3: window deactivates -> backend notifies onEnvironmentChanged back to inactive styling.
+    backend.environment.desktopWindowActive = false
+    backend.onEnvironmentChanged?()
+    renderer.renderIfNeeded()
+
+    assertContainsText("cycle:inactive:false:true", in: liveTexts())
+    assertColorEqual(labelForeground(named: "Confirm"), inactiveLabelInk, "returned inactive label")
+    XCTAssertTrue(containsColor(inactiveFill, in: liveBackgroundColors()))
+    XCTAssertFalse(containsColor(activeBlueFill, in: liveBackgroundColors()))
+
+    renderer.unmount()
+    XCTAssertNil(
+      backend.onEnvironmentChanged,
+      "NativeRenderer.unmount must clear backend.onEnvironmentChanged"
+    )
+  }
 }

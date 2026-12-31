@@ -89,8 +89,9 @@
     public var onPreKeyDown: ((Int, EventModifiers) -> Bool)?
     public var onResize: ((CrossSwiftUIRuntime.Size) -> Void)?
 
-    var onWindowEnvironmentChanged: (() -> Void)?
+    public var onEnvironmentChanged: (() -> Void)?
     public var environmentTransform: ((inout EnvironmentValues) -> Void)?
+
     private lazy var baseHostingEnvironment: EnvironmentValues = {
       var env = EnvironmentValues.hosting(
         window,
@@ -783,7 +784,7 @@
         // A GTK window maps after the first mount. Its content size may
         // already be current, so resize alone need not re-evaluate the split.
         if previous != baseHostingEnvironment.desktopFrameInsets {
-          onWindowEnvironmentChanged?()
+          onEnvironmentChanged?()
         }
       #endif
     }
@@ -835,6 +836,7 @@
     public func syncSize() {
       refreshRasterScaleIfNeeded()
       refreshFrameInsets()
+      updateWindowActivation(NativeAPISystemAppearance.fallbackWindowActive(for: window))
       let cs = window.contentSize
       if cs.width > 0 && cs.height > 0 {
         onResize?(CrossSwiftUIRuntime.Size(width: cs.width, height: cs.height))
@@ -1010,11 +1012,13 @@
         if NativeAPI.Window.isBrightnessSupported() {
           _ = window.setBrightness(brightness)
         }
-        if let refreshed = systemAppearanceObserver?.refresh() {
-          _ = baseHostingEnvironment.applySystemAppearanceSnapshot(
+        if let refreshed = systemAppearanceObserver?.refresh(),
+          baseHostingEnvironment.applySystemAppearanceSnapshot(
             refreshed,
             preservesColorSchemeOverride: colorSchemeOverride != nil
           )
+        {
+          onEnvironmentChanged?()
         }
         if window.backgroundColor.a < 255 {
           // Preserve transparent backdrop on frameless/overlay windows so
@@ -1039,11 +1043,13 @@
         if NativeAPI.Window.isBrightnessSupported() {
           _ = window.setBrightness(brightness)
         }
-        if let refreshed = systemAppearanceObserver?.refresh() {
-          _ = baseHostingEnvironment.applySystemAppearanceSnapshot(
+        if let refreshed = systemAppearanceObserver?.refresh(),
+          baseHostingEnvironment.applySystemAppearanceSnapshot(
             refreshed,
             preservesColorSchemeOverride: colorSchemeOverride != nil
           )
+        {
+          onEnvironmentChanged?()
         }
         let primary = defaultLinuxPrimaryColor()
         #if !CROSS_SWIFTUI_HARMONY
@@ -1941,7 +1947,7 @@
           snapshot,
           preservesColorSchemeOverride: self.colorSchemeOverride != nil
         ) {
-          self.onWindowEnvironmentChanged?()
+          self.onEnvironmentChanged?()
         }
       }
       windowListener = window.addListener { [weak self] event in
@@ -2034,7 +2040,7 @@
       }
       guard baseHostingEnvironment.desktopWindowActive != active else { return }
       baseHostingEnvironment.desktopWindowActive = active
-      onWindowEnvironmentChanged?()
+      onEnvironmentChanged?()
     }
 
     private func hitNativeOSButton(at rootPoint: CrossSwiftUIRuntime.Point) -> NativeNodeID? {

@@ -761,5 +761,42 @@ final class NativeAPIViewBackendTests: XCTestCase {
     XCTAssertEqual(transformed[5], 30, accuracy: 1e-6)
     XCTAssertEqual(transformed[6], 3)
   }
+
+  @MainActor
+  func testNativeRendererSubscribesToNativeAPIViewBackendEnvironmentChanges() async throws {
+    NativeAPIViewBackend.prepareApplication()
+    guard let window = NativeAPI.Window.create() else {
+      throw XCTSkip("Native desktop display unavailable for NativeAPI.Window.create()")
+    }
+    defer { _ = window.close() }
+    window.setContentSize(NativeAPI.Size(width: 320, height: 180))
+    guard let backend = NativeAPIViewBackend(window: window) else {
+      throw XCTSkip("NativeAPI.Window.contentView unavailable on this host")
+    }
+    XCTAssertNil(backend.onEnvironmentChanged)
+
+    let renderer = NativeRenderer(
+      backend: backend,
+      root: AnyView(
+        Button("Primary") {}
+          .buttonStyle(.borderedProminent)
+      )
+    )
+    XCTAssertNotNil(
+      backend.onEnvironmentChanged,
+      "NativeRenderer must bind NativeAPIViewBackend.onEnvironmentChanged automatically"
+    )
+    renderer.resize(to: CrossSwiftUIRuntime.Size(width: 320, height: 180))
+    renderer.mount()
+    window.showInactive()
+    backend.syncSize()
+    renderer.renderIfNeeded()
+
+    let expectedActive = NativeAPISystemAppearance.fallbackWindowActive(for: window)
+    XCTAssertEqual(backend.environment.desktopWindowActive, expectedActive)
+
+    renderer.unmount()
+    XCTAssertNil(backend.onEnvironmentChanged)
+  }
 }
 #endif

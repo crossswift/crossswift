@@ -13,6 +13,9 @@ enum GalleryProbeArgumentError: Error, Equatable, CustomStringConvertible, Senda
   case unknownSpecimen(String)
   case invalidAppearance(String)
   case invalidWindowActivity(String)
+  case invalidRealFocus(String)
+  case invalidFocusCycle(String)
+  case incompatibleOptions(String)
 
   var description: String {
     switch self {
@@ -40,6 +43,120 @@ enum GalleryProbeArgumentError: Error, Equatable, CustomStringConvertible, Senda
       "Invalid appearance '\(raw)'. Expected light or dark."
     case .invalidWindowActivity(let raw):
       "Invalid window activity '\(raw)'. Expected active or inactive."
+    case .invalidRealFocus(let raw):
+      "Invalid PARITY_REAL_FOCUS '\(raw)'. Expected 0 or 1."
+    case .invalidFocusCycle(let raw):
+      "Invalid PARITY_FOCUS_CYCLE '\(raw)'. Expected 0 or 1."
+    case .incompatibleOptions(let message):
+      message
+    }
+  }
+}
+
+enum GalleryDesktopFocusStrategy: String, Equatable, Hashable, Sendable {
+  /// Default non-activating host capture; reports actual host window state without overrides.
+  case legacyInactive
+  /// Legacy simulated active capture (`showInactive()` + `.environment(\.controlActiveState, .key)`).
+  case simulatedActive
+  /// Opt-in real native active capture (`PARITY_REAL_FOCUS=1` + `--window-activity active`).
+  case realActive
+  /// Opt-in real native inactive capture (`PARITY_REAL_FOCUS=1` + `--window-activity inactive` or default).
+  case realInactive
+  /// Same-window inactive -> active -> inactive verification cycle (`PARITY_FOCUS_CYCLE=1`).
+  case focusCycle
+
+  var appliesSimulatedControlActiveOverride: Bool {
+    self == .simulatedActive
+  }
+
+  var allowsWindowActivation: Bool {
+    self == .realActive || self == .focusCycle
+  }
+
+  var requiresDirectSnapshot: Bool {
+    switch self {
+    case .realActive, .realInactive, .focusCycle:
+      true
+    case .legacyInactive, .simulatedActive:
+      false
+    }
+  }
+
+  var requiredHostFocusDuringCapture: Bool? {
+    switch self {
+    case .realActive:
+      true
+    case .realInactive:
+      false
+    case .legacyInactive, .simulatedActive, .focusCycle:
+      nil
+    }
+  }
+
+  func windowActivityInfo(hostFocused: Bool) -> GalleryWindowActivityInfo {
+    switch self {
+    case .simulatedActive:
+      GalleryWindowActivityInfo(
+        requested: .active,
+        effective: .active,
+        mode: .simulatedControlActiveState,
+        isSimulated: true
+      )
+    case .realActive:
+      GalleryWindowActivityInfo(
+        requested: .active,
+        effective: hostFocused ? .active : .inactive,
+        mode: hostFocused ? .hostForeground : .hostInactiveWindow,
+        isSimulated: false
+      )
+    case .realInactive, .legacyInactive, .focusCycle:
+      GalleryWindowActivityInfo(
+        requested: .inactive,
+        effective: hostFocused ? .active : .inactive,
+        mode: hostFocused ? .hostForeground : .hostInactiveWindow,
+        isSimulated: false
+      )
+    }
+  }
+}
+
+struct GalleryDesktopFocusOptions: Equatable, Hashable, Sendable {
+  let realFocus: Bool
+  let focusCycle: Bool
+
+  static func parse(environment: [String: String]) throws -> GalleryDesktopFocusOptions {
+    let realFocus = try parseBooleanFlag(
+      environment["PARITY_REAL_FOCUS"],
+      makeError: GalleryProbeArgumentError.invalidRealFocus
+    )
+    let focusCycle = try parseBooleanFlag(
+      environment["PARITY_FOCUS_CYCLE"],
+      makeError: GalleryProbeArgumentError.invalidFocusCycle
+    )
+    return GalleryDesktopFocusOptions(realFocus: realFocus, focusCycle: focusCycle)
+  }
+
+  func strategy(for requestedActivity: GalleryWindowActivity?) -> GalleryDesktopFocusStrategy {
+    if focusCycle {
+      return .focusCycle
+    }
+    if realFocus {
+      return requestedActivity == .active ? .realActive : .realInactive
+    }
+    return requestedActivity == .active ? .simulatedActive : .legacyInactive
+  }
+
+  private static func parseBooleanFlag(
+    _ raw: String?,
+    makeError: (String) -> GalleryProbeArgumentError
+  ) throws -> Bool {
+    guard let raw else { return false }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return false }
+    switch trimmed {
+    case "0": return false
+    case "1": return true
+    default: throw makeError(raw)
     }
   }
 }

@@ -58,9 +58,18 @@ extension DesktopShapeProbe {
     canvas: CGSize,
     name: String,
     controlDiagnostics: NativeAPIControlDiagnosticsReport? = nil,
-    controlDiagnosticsFile: String? = nil
+    controlDiagnosticsFile: String? = nil,
+    requireDirectSnapshot: Bool = false,
+    requiredHostFocus: Bool? = nil
   ) throws {
     guard let view = window.contentView else { throw CaptureError.noContent }
+    if let expectedFocus = requiredHostFocus, window.isFocused != expectedFocus {
+      throw CaptureError.focusNotSatisfied(
+        expected: expectedFocus,
+        actual: window.isFocused,
+        phase: "before directSnapshot (\(name))"
+      )
+    }
     let diagnostics = view.diagnostics
     let backend = view.backend
     let requested = NativeAPI.View.getDefaultBackend()
@@ -111,17 +120,30 @@ extension DesktopShapeProbe {
         fallbackReason = "unavailable"
       }
     }
+    if requireDirectSnapshot && source != "directSnapshot" {
+      throw CaptureError.directSnapshotRequired(
+        reason: fallbackReason ?? "directSnapshot unsupported for backend \(backend)"
+      )
+    }
     if source == "platform" {
       // A standalone host may not have installed NativeAPI's dispatcher yet.
       try platformSnapshot(window, canvas: canvas, name: name)
     }
     guard try hostScale(window) == scale else { throw CaptureError.wrongSize }
+    let hostWindowFocused = window.isFocused
+    if let expectedFocus = requiredHostFocus, hostWindowFocused != expectedFocus {
+      throw CaptureError.focusNotSatisfied(
+        expected: expectedFocus,
+        actual: hostWindowFocused,
+        phase: "after directSnapshot (\(name))"
+      )
+    }
     var metadata: [String: Any] = [
       "pid": Int(ProcessInfo.processInfo.processIdentifier),
       "backend": String(describing: backend), "capture": source, "scaleFactor": scale,
       "requestedBackend": String(describing: requested),
       "backendFellBack": diagnostics.backendFellBack, "diagnosticsValid": diagnostics.valid,
-      "hostWindowFocused": window.isFocused,
+      "hostWindowFocused": hostWindowFocused,
       "featureSupport": NativeAPIViewDiagnostics.featureSupportMap(for: view),
       "backendFeatureSupport": NativeAPIViewDiagnostics.backendFeatureSupportMap(for: backend),
     ]

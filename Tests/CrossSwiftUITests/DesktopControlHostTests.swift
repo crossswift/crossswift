@@ -280,7 +280,6 @@ extension DesktopControlHostTests {
     }))
     defer { renderer.unmount() }
     backend.onResize = { [weak renderer] in renderer?.resize(to: $0) }
-    backend.onWindowEnvironmentChanged = { [weak renderer] in renderer?.setNeedsRender() }
     renderer.resize(to: .init(width: 800, height: 600))
     renderer.mount()
     window.show()
