@@ -8,10 +8,10 @@ on:
 permissions:
   contents: read
 
-# Match the pointer click count, key request, and VirtualList scroll/slot-frame APIs consumed by the desktop backend.
+# Keep this NativeAPI revision in sync with size-check.yml and Tools/UIParity/GalleryParity.md.
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: da0b9ebe60bc66958015890afef215765c438f9f
+  NATIVEAPI_REF: 4a084edac2eff3e5daa80bc1195bb5064b561bc6
 
 jobs:
   runtime-macos:
@@ -369,18 +369,19 @@ jobs:
         working-directory: nativeapi
         run: git submodule update --init core
 
-      # The Swift binding reaches the core through a symlink. Git on Windows
-      # cannot always create it; turn a checked-out link file into a junction.
+      # The Swift binding reaches the core through symlinks. Git on Windows
+      # may check these out as files. Use junctions in that case.
       - name: Ensure the nativeapi core link is a directory
         run: |
-          $link = "..\nativeapi\bindings\swift\Sources\CNativeAPI\core"
-          if (Test-Path $link -PathType Leaf) {
-            Write-Host "Core link was checked out as a file; creating a junction."
-            Remove-Item $link -Force
-            $target = (Resolve-Path "..\nativeapi\core").Path
-            cmd /c mklink /J "$link" "$target"
+          $target = (Resolve-Path "..\nativeapi\core").Path
+          foreach ($module in 'CNativeAPI', 'CNativeAPIPlatformWindows') {
+            $link = "..\nativeapi\bindings\swift\Sources\$module\core"
+            if (Test-Path $link -PathType Leaf) {
+              Remove-Item -LiteralPath $link -Force
+              New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+            }
+            if (!(Test-Path $link -PathType Container)) { throw "Missing NativeAPI core at $link" }
           }
-          Get-Item $link | Format-List FullName,Attributes,LinkType,Target
 
       # Swift 6.3.1 cannot link AttributedString.runs on Windows (swift#88132).
       # Use the toolchain verified by desktop consumers; language mode stays 5.

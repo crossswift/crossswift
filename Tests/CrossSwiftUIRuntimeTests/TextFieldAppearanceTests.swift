@@ -972,6 +972,7 @@ final class TextFieldAppearanceTests: XCTestCase {
     // Typing in Project Name hides its placeholder without affecting Owner Email's NativeNodeID.
     backend.simulateText(projectTF, "CrossSwift")
     XCTAssertEqual(projectName, "CrossSwift")
+    XCTAssertEqual(ownerEmail, "", "Editing sibling fields must leave the owner email empty")
     XCTAssertNil(placeholderOverlay(for: projectTF, in: backend))
     XCTAssertNotNil(backend.liveNodes[emailTF])
     XCTAssertNotNil(placeholderOverlay(for: emailTF, in: backend))

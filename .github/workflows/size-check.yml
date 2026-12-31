@@ -20,7 +20,7 @@ concurrency:
 
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: da0b9ebe60bc66958015890afef215765c438f9f
+  NATIVEAPI_REF: 4a084edac2eff3e5daa80bc1195bb5064b561bc6
 
 jobs:
   measure-web:
@@ -193,11 +193,14 @@ jobs:
       - name: Ensure nativeapi core link is a directory
         shell: pwsh
         run: |
-          $link = "nativeapi\bindings\swift\Sources\CNativeAPI\core"
-          if (Test-Path $link -PathType Leaf) {
-            Remove-Item $link -Force
-            $target = (Resolve-Path "nativeapi\core").Path
-            cmd /c mklink /J "$link" "$target"
+          $target = (Resolve-Path "nativeapi\core").Path
+          foreach ($module in 'CNativeAPI', 'CNativeAPIPlatformWindows') {
+            $link = "nativeapi\bindings\swift\Sources\$module\core"
+            if (Test-Path $link -PathType Leaf) {
+              Remove-Item -LiteralPath $link -Force
+              New-Item -ItemType Junction -Path $link -Target $target | Out-Null
+            }
+            if (!(Test-Path $link -PathType Container)) { throw "Missing NativeAPI core at $link" }
           }
 
       - name: Set up Python
