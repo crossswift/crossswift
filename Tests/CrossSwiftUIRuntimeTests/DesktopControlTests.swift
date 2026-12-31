@@ -1287,6 +1287,22 @@ extension DesktopControlTests {
 }
 
 extension DesktopControlTests {
+  func testHardBreakAdvancesUseTheWidestLineAndRespectFontDesign() throws {
+    typealias Fit = TextMeasureRequest.DesktopTextAdvances
+    let mono = Font.system(size: 13, design: .monospaced)
+    let sample = "iiiiiiiiii\r\nWWWWW"
+    let fixed = try XCTUnwrap(Fit.widestLine(sample, face: mono))
+    XCTAssertEqual(fixed.count, 10)
+    XCTAssertEqual(fixed.width, 80.36, accuracy: 0.02)
+    let body = Font.system(size: 13)
+    XCTAssertEqual(Fit.widestLine(sample, face: body)?.count, 5)
+    for text in ["", "word", "中文\nAB", "e\u{301}\nAB", "\n", String(repeating: "a\n", count: 130)] {
+      XCTAssertNil(Fit.widestLine(text, face: body))
+    }
+    XCTAssertNil(Fit.widestLine(sample, face: .custom("Other", size: 13)))
+    XCTAssertNil(Fit.widestLine(sample, face: .system(size: 13, weight: .bold)))
+  }
+
   func testAdvanceCalibrationSkipsFallbackAndNonStandardLabels() throws {
     typealias Fit = TextMeasureRequest.DesktopTextAdvances
     let body = Font.body

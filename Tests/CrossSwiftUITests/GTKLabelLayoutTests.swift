@@ -271,6 +271,91 @@ final class GTKLabelLayoutTests: XCTestCase {
     XCTAssertEqual(adj.heightExpansion, 3.0, accuracy: 1e-6)
   }
 
+  func testFallbackScriptUsesActualPangoFirstBaselineAcrossMixedSizes() {
+    let samples: [(point: Int, line: Double, target: Double)] = [
+      (11, 14, 11), (12, 15, 12), (13, 16, 13), (14, 17, 14),
+      (15, 19, 15), (16, 19, 15), (20, 24, 19),
+    ]
+    for sample in samples {
+      let pt = Double(sample.point)
+      let firstBaseline = pt * 1.16
+      let naturalHeight = pt * 1.448
+      let props = makeLabelProps(
+        text: "Hgj 山川 한 🚀",
+        font: .system(size: Double(sample.point)),
+        lineLimit: nil
+      )
+      let adj = NativeAPILeafMeasurer.linuxLabelFrameAdjustment(
+        props: props,
+        logicalHeight: sample.line,
+        fixedLineHeight: 0,
+        fallbackSingleHeight: naturalHeight.rounded(.up),
+        fallbackBaselineOffsetFromCenter: pt * 0.388,
+        fallbackFirstBaseline: firstBaseline
+      )
+      XCTAssertEqual(adj.yOffset, sample.target - firstBaseline, accuracy: 1e-6, "pt=\(sample.point)")
+      XCTAssertEqual(
+        adj.heightExpansion,
+        max(0, naturalHeight.rounded(.up) - sample.line),
+        accuracy: 1e-6,
+        "pt=\(sample.point)"
+      )
+      for origin in [34.0, 33.5] {
+        let snappedY = (origin + adj.yOffset + 0.5).rounded(.down)
+        let renderedBaseline = snappedY - origin + firstBaseline
+        XCTAssertEqual(renderedBaseline, sample.target, accuracy: 0.5, "pt=\(sample.point) origin=\(origin)")
+      }
+    }
+  }
+
+  func testFallbackScriptLowAscentShiftsDownwardAndRestoresOnHardBreak() {
+    // Low-ascent / missing-glyph hexbox fallback at 11pt (firstBaseline = 9.0 vs target = 11.0).
+    let chineseProps = makeLabelProps(text: "文字", font: .system(size: 11), lineLimit: nil)
+    let adj = NativeAPILeafMeasurer.linuxLabelFrameAdjustment(
+      props: chineseProps,
+      logicalHeight: 14,
+      fixedLineHeight: 0,
+      fallbackSingleHeight: 11,
+      fallbackBaselineOffsetFromCenter: 4.27,
+      fallbackFirstBaseline: 9.0
+    )
+    XCTAssertEqual(adj.yOffset, 2.0, accuracy: 1e-6)
+    XCTAssertEqual(adj.heightExpansion, 0.0, accuracy: 1e-6)
+    let snappedY = (10.0 + adj.yOffset + 0.5).rounded(.down)
+    XCTAssertEqual(snappedY - 10.0 + 9.0, 11.0, accuracy: 1e-6)
+
+    // Script switch from fixed-line-height Latin (.zero) to low-ascent fallback triggers deferred update.
+    XCTAssertTrue(
+      NativeAPIViewBackend.needsDeferredLinuxLabelFrameUpdate(
+        kind: .text,
+        centersNativeLabels: true,
+        changed: .text,
+        previousAdjustment: .zero,
+        currentAdjustment: adj
+      )
+    )
+
+    // Hard newline clears fallbackLineHeight and restores zero adjustment.
+    let multilineProps = makeLabelProps(text: "文字\n文字", font: .system(size: 11), lineLimit: nil)
+    let cleared = NativeAPILeafMeasurer.linuxLabelFrameAdjustment(
+      props: multilineProps,
+      logicalHeight: 14,
+      fixedLineHeight: 0,
+      fallbackSingleHeight: 11,
+      fallbackFirstBaseline: 9.0
+    )
+    XCTAssertEqual(cleared, .zero)
+    XCTAssertTrue(
+      NativeAPIViewBackend.needsDeferredLinuxLabelFrameUpdate(
+        kind: .text,
+        centersNativeLabels: true,
+        changed: .text,
+        previousAdjustment: adj,
+        currentAdjustment: cleared
+      )
+    )
+  }
+
   func testDeferredLinuxFrameUpdateTriggersOnClipBackgroundBorderAndFontChanges() {
     let unclipped = LabelFrameAdjustment(yOffset: -2.66, heightExpansion: 5.0)
     let clipped = LabelFrameAdjustment(yOffset: -2.66, heightExpansion: 0.0)
@@ -362,6 +447,91 @@ final class GTKLabelLayoutTests: XCTestCase {
   }
 
   #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+    private static func makeLinuxLayoutMetrics(
+      width: Double,
+      height: Double,
+      lineCount: CInt,
+      firstBaseline: Double = 13.0,
+      lastBaseline: Double? = nil
+    ) -> NativeAPI.TextLayoutMetrics {
+      let bounds = NativeAPI.Rectangle(x: 0, y: 0, width: width, height: height)
+      let zero = NativeAPI.EdgeInsets(top: 0, right: 0, bottom: 0, left: 0)
+      return NativeAPI.TextLayoutMetrics(
+        valid: true,
+        backend: .native,
+        scaleFactor: 1.0,
+        size: NativeAPI.Size(width: width, height: height),
+        lineCount: lineCount,
+        firstBaseline: firstBaseline,
+        lastBaseline: lastBaseline ?? firstBaseline,
+        logicalBounds: bounds,
+        inkBounds: bounds,
+        contentInsets: zero,
+        clipMargins: zero
+      )
+    }
+
+    func testLinuxWrapped12ptThreeLinesNormalizesToDesktopLineHeightsAcrossSpacings() {
+      // Simulate real Linux Pango Noto Sans metrics where 11.75pt (fitted 12pt) has
+      // unrounded line height 16.003549 (ceil(1 * H) = 17, ceil(3 * H) = 49).
+      // Previously desktopLineBox compared 49 against 3 * 17 = 51 (delta 2 > 1) and
+      // leaked 49 / 53 / 59 instead of 45 / 49 / 55.
+      let ratioPerPt = 17.7060546875 / 13.0
+      let lineHeightForSize: (Double) -> Double = { size in
+        size <= 12.25 ? 16.003549 : size * ratioPerPt
+      }
+      let measureText: (String, NativeAPI.TextMeasureOptions) -> NativeAPI.Size = { text, options in
+        let unroundedLine = lineHeightForSize(options.fontSize)
+        let charW = options.fontSize * 0.56
+        let singleWidth = Double(text.utf8.count) * charW + 3.0
+        let lines: Int
+        if options.lineLimit == 1 || options.maxWidth <= 0 || singleWidth <= options.maxWidth {
+          lines = 1
+        } else {
+          let words = text.split(separator: " ")
+          lines = max(1, words.count)
+        }
+        let limited = options.lineLimit > 0 ? min(lines, Int(options.lineLimit)) : lines
+        let width = options.maxWidth > 0 ? min(singleWidth, options.maxWidth) : singleWidth
+        let totalHeight =
+          (Double(limited) * unroundedLine).rounded(.up)
+          + Double(max(0, limited - 1)) * max(0, options.lineSpacing)
+        return NativeAPI.Size(width: width, height: totalHeight)
+      }
+
+      let layoutMeasurer = NativeAPILeafMeasurer(
+        nativeTextMeasurer: measureText,
+        nativeTextLayoutMeasurer: { text, options in
+          let unroundedLine = lineHeightForSize(options.fontSize)
+          let words = text.split(separator: " ")
+          let lines: Int
+          if options.lineLimit == 1 || options.maxWidth <= 0 || words.count <= 1 {
+            lines = 1
+          } else {
+            lines = words.count
+          }
+          let limited = options.lineLimit > 0 ? min(lines, Int(options.lineLimit)) : lines
+          return Self.makeLinuxLayoutMetrics(
+            width: options.maxWidth > 0 ? min(56.0, options.maxWidth) : 40.0,
+            height: Double(limited) * unroundedLine,
+            lineCount: CInt(limited)
+          )
+        },
+        nativeFeatureSupportQuery: { _, _ in .native }
+      )
+
+      let font12 = CrossSwiftUIRuntime.Font.system(size: 12)
+      for (extra, expectedHeight) in [(0.0, 45.0), (2.0, 49.0), (5.0, 55.0)] {
+        let req = TextMeasureRequest(
+          text: "Morning Morning Morning",
+          font: font12,
+          maxWidth: 60,
+          lineSpacing: extra
+        )
+        let size = layoutMeasurer.measureText(req)
+        XCTAssertEqual(size.height, expectedHeight, accuracy: 1e-6, "extra \(extra)")
+      }
+    }
     func testNativeAPILeafMeasurerLinuxIntegrationForMixedBaselineLargeTitleAndFallback() {
       let measurer = NativeAPILeafMeasurer(
         nativeTextMeasurer: { _, options in

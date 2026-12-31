@@ -1564,6 +1564,15 @@
           nativeOffset.y -= delta
         }
         if kinds[id] == .text, let props = propsCache[id] {
+          if usesWinUI, props.lineLimit == 1, props.truncationMode == .tail,
+            let label = views[id] as? NativeAPI.Label
+          {
+            let tracking = nativeLeafMeasurer.labelTracking(props, width: effectiveRect.width)
+            if tracking != (appliedLabelTracking[id] ?? 0) {
+              label.setTracking(tracking)
+              appliedLabelTracking[id] = tracking
+            }
+          }
           let placement: DesktopLabelVerticalPlacement
           if centersNativeLabels {
             let overflow = winUILabelOverflow(
@@ -1619,7 +1628,8 @@
         var nativeHeight = effectiveRect.height
         if kinds[id] == .text, let props = propsCache[id] {
           let adjustment = centersNativeLabels
-            ? nativeLeafMeasurer.linuxLabelFrameAdjustment(props, height: effectiveRect.height)
+            ? nativeLeafMeasurer.linuxLabelFrameAdjustment(
+              props, height: effectiveRect.height, width: effectiveRect.width)
             : .zero
           let placement = resolveLabelPlacement(
             id,
@@ -3040,8 +3050,7 @@
             }
           #endif
           // Equal fonts and line classes can still need different tracking.
-          let tracking = nativeLeafMeasurer.desktopTracking(
-            text: props.text, font: props.font, tracking: props.tracking, hasRuns: false)
+          let tracking = nativeLeafMeasurer.labelTracking(props, width: nodeFrames[id]?.width)
           let old = appliedLabelTracking[id] ?? 0
           if tracking != old {
             label.setTracking(tracking)
@@ -3125,9 +3134,9 @@
             centersNativeLabels: centersNativeLabels,
             changed: changed,
             previousAdjustment: nativeLeafMeasurer.linuxLabelFrameAdjustment(
-              previous, height: rect.height),
+              previous, height: rect.height, width: rect.width),
             currentAdjustment: nativeLeafMeasurer.linuxLabelFrameAdjustment(
-              props, height: rect.height)
+              props, height: rect.height, width: rect.width)
           )
         {
           scheduleDeferredFrameUpdate(id: id, rect: rect)
@@ -3806,9 +3815,7 @@
           }
         #endif
         if !isInitial || spacing != 0 { label.setLineSpacing(spacing) }
-        let tracking = nativeLeafMeasurer.desktopTracking(
-          text: props.text, font: props.font, tracking: props.tracking,
-          hasRuns: !props.textRuns.isEmpty)
+        let tracking = nativeLeafMeasurer.labelTracking(props, width: nodeFrames[id]?.width)
         if !isInitial || tracking != 0 {
           label.setTracking(tracking)
         }

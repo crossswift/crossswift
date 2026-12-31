@@ -141,13 +141,17 @@ final class WinUITextVerticalOffsetTests: XCTestCase {
     props.tracking = .infinity
     XCTAssertEqual(measurer.labelOverflow(props, height: line12), 0.0, accuracy: 1e-6)
 
-    // Explicit-newline tracked text remains unnormalized (0 overflow).
+    // Hard breaks use the same line box and optical offset as regular
+    // text. Changing the spacing between glyphs must not move the baseline.
     props.text = "First line\nSecond line"
     props.font = .system(size: 13)
-    props.tracking = -0.5
-    XCTAssertEqual(measurer.labelOverflow(props, height: 32), 0.0, accuracy: 1e-6)
-    props.tracking = 2.0
-    XCTAssertEqual(measurer.labelOverflow(props, height: 32), 0.0, accuracy: 1e-6)
+    for tracking in [-0.5, 0, 2] {
+      props.tracking = tracking
+      let request = TextMeasureRequest(text: props.text, font: props.font, tracking: tracking)
+      XCTAssertEqual(measurer.measureText(request).height, 32)
+      XCTAssertEqual(measurer.labelLineHeight(props), 16)
+      XCTAssertEqual(measurer.labelOverflow(props, height: 32), -0.8, accuracy: 1e-6)
+    }
 
     // Fallback script with explicit tracking remains 0.
     props.text = "中文排版"

@@ -500,9 +500,8 @@ final class TrackedMultilineTests: XCTestCase {
       XCTAssertNotEqual(gdiCall.options.fontFamily, "Segoe UI Variable Small")
 
       // WinUI3 (`usesWinUILabels == true`): invalidates caches on toggle, resolves optical
-      // Segoe UI Variable face for eligible Latin text and untracked explicit-newline paragraphs
-      // (`winUIParagraphLine`), and keeps explicit negative tracking on newline text unnormalized
-      // on the raw View.measureText path.
+      // Segoe UI Variable face for eligible Latin text and explicit-newline paragraphs
+      // (`winUIParagraphLine`), including when explicit kerning/tracking is requested.
       calls.removeAll()
       measurer.usesWinUILabels = true
       let winUISingleTracked = measurer.measureText(
@@ -523,10 +522,14 @@ final class TrackedMultilineTests: XCTestCase {
       let winUITracked = measurer.measureText(
         TextMeasureRequest(text: twoLine, font: font, maxWidth: 220, tracking: -0.5)
       )
+      let winUIPositiveTracked = measurer.measureText(
+        TextMeasureRequest(text: twoLine, font: font, maxWidth: 220, tracking: 2.0)
+      )
       XCTAssertEqual(winUISingleTracked.height, 16.0, accuracy: 1e-6)
       XCTAssertEqual(winUIUntracked.height, 32.0, accuracy: 1e-6)
       XCTAssertEqual(winUISpaced.height, 36.0, accuracy: 1e-6)
-      XCTAssertEqual(winUITracked.height, 40.0, accuracy: 1e-6)
+      XCTAssertEqual(winUITracked.height, 32.0, accuracy: 1e-6)
+      XCTAssertEqual(winUIPositiveTracked.height, 32.0, accuracy: 1e-6)
 
       let winUISingleCall = try XCTUnwrap(
         calls.first { $0.text == "First line" && $0.options.tracking == -0.5 }
@@ -544,7 +547,8 @@ final class TrackedMultilineTests: XCTestCase {
         calls.first { $0.text == twoLine && $0.options.tracking == -0.5 }
       )
       XCTAssertEqual(winUITrackedNewlineCall.options.tracking, -0.5, accuracy: 1e-6)
-      XCTAssertNotEqual(winUITrackedNewlineCall.options.fontFamily, "Segoe UI Variable Small")
+      XCTAssertEqual(winUITrackedNewlineCall.options.fontFamily, "Segoe UI Variable Small")
+      XCTAssertEqual(winUITrackedNewlineCall.options.fontWeight, 510)
 
       // WinUI3 auto-calibrated tracking remains clamped non-negative.
       XCTAssertEqual(
