@@ -3299,6 +3299,7 @@ public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySec
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 20)
                 .padding(.top, 8)
+                ._applyMinListHeaderHeight(EnvironmentValues.current.defaultMinListHeaderHeight)
             }
             GroupedSectionRows(content: content)
               .background(
@@ -3326,6 +3327,7 @@ public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySec
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(.primary)
                 .padding(.horizontal, desktop ? 10 : 4)
+                ._applyMinListHeaderHeight(EnvironmentValues.current.defaultMinListHeaderHeight)
             }
             GroupedSectionRows(content: content)
               .background(
@@ -3396,6 +3398,7 @@ public struct Section<Parent: View, Content: View, Footer: View>: View, _LazySec
               .padding(.horizontal, 8)
               .padding(.top, hasCustomSectionSpacing ? 0 : 10)
               .padding(.bottom, 2)
+              ._applyMinListHeaderHeight(EnvironmentValues.current.defaultMinListHeaderHeight)
           }
           content
           if Footer.self != EmptyView.self {
@@ -4582,6 +4585,29 @@ public struct ToolbarItemPlacement: Equatable, Hashable, Sendable {
   public static let navigationBarTrailing = ToolbarItemPlacement(kind: .navigationBarTrailing)
 }
 
+public struct ToolbarPlacement: Equatable, Hashable, Sendable {
+  enum Kind: Int, Equatable, Hashable, Sendable {
+    case automatic = 0
+    case bottomBar = 1
+    case navigationBar = 2
+    case tabBar = 3
+    case windowToolbar = 4
+  }
+
+  let kind: Kind
+
+  public static let automatic = ToolbarPlacement(kind: .automatic)
+  public static let bottomBar = ToolbarPlacement(kind: .bottomBar)
+  public static let navigationBar = ToolbarPlacement(kind: .navigationBar)
+  public static let tabBar = ToolbarPlacement(kind: .tabBar)
+  public static let windowToolbar = ToolbarPlacement(kind: .windowToolbar)
+}
+
+public enum SpacerSizing: Equatable, Hashable, Sendable {
+  case flexible
+  case fixed
+}
+
 public struct ToolbarRemoving: Equatable, Hashable, Sendable {
   private let rawValue: Int
   private init(rawValue: Int) { self.rawValue = rawValue }
@@ -4593,17 +4619,19 @@ public struct ToolbarTitleDisplayMode: Equatable, Hashable, Sendable {
     case automatic = 0
     case inline = 1
     case large = 2
+    case inlineLarge = 3
   }
   let kind: Kind
   public static let automatic = ToolbarTitleDisplayMode(kind: .automatic)
   public static let inline = ToolbarTitleDisplayMode(kind: .inline)
   public static let large = ToolbarTitleDisplayMode(kind: .large)
+  public static let inlineLarge = ToolbarTitleDisplayMode(kind: .inlineLarge)
 
   var navDisplayMode: NavigationBarItem.TitleDisplayMode {
     switch kind {
     case .automatic: return .automatic
     case .inline: return .inline
-    case .large: return .large
+    case .large, .inlineLarge: return .large
     }
   }
 }
@@ -4672,9 +4700,35 @@ final class _ToolbarSlotExtractor {
 final class _NavigationChromeCollector {
   var title: String? = nil
   var titleDisplayMode: NavigationBarItem.TitleDisplayMode? = nil
+  var toolbarTitleDisplayMode: ToolbarTitleDisplayMode? = nil
   var toolbarSlots = _CollectedToolbarSlots()
   var toolbarSearchView: AnyView? = nil
   var keepsSearchDrawerVisible = false
+  var barVisibilities: [ToolbarPlacement: Visibility] = [:]
+
+  func resolvedVisibility(for bar: ToolbarPlacement) -> Visibility {
+    barVisibilities[bar] ?? barVisibilities[.automatic] ?? .automatic
+  }
+}
+
+final class _TabBarVisibilityCollector {
+  var explicitTabBarVisibility: Visibility? = nil
+  var automaticBarVisibility: Visibility? = nil
+
+  var resolvedVisibility: Visibility {
+    explicitTabBarVisibility ?? automaticBarVisibility ?? .automatic
+  }
+
+  func record(_ visibility: Visibility, for bar: ToolbarPlacement) {
+    switch bar.kind {
+    case .tabBar:
+      explicitTabBarVisibility = visibility
+    case .automatic:
+      automaticBarVisibility = visibility
+    default:
+      break
+    }
+  }
 }
 
 private enum _ActiveToolbarSlotExtractorKey: EnvironmentKey {
@@ -4685,8 +4739,24 @@ private enum _NavigationChromeCollectorKey: EnvironmentKey {
   static let defaultValue: _NavigationChromeCollector? = nil
 }
 
+private enum _TabBarVisibilityCollectorKey: EnvironmentKey {
+  static let defaultValue: _TabBarVisibilityCollector? = nil
+}
+
+private enum _ToolbarBarVisibilitiesKey: EnvironmentKey {
+  static let defaultValue: [ToolbarPlacement: Visibility] = [:]
+}
+
+private enum _ToolbarSharedBackgroundVisibilityKey: EnvironmentKey {
+  static let defaultValue: Visibility = .automatic
+}
+
 private enum _NavigationTitleDisplayModeOverrideKey: EnvironmentKey {
   static let defaultValue: NavigationBarItem.TitleDisplayMode? = nil
+}
+
+private enum _ToolbarTitleDisplayModeOverrideKey: EnvironmentKey {
+  static let defaultValue: ToolbarTitleDisplayMode? = nil
 }
 
 private enum _InSplitSidebarKey: EnvironmentKey {
@@ -4712,9 +4782,29 @@ extension EnvironmentValues {
     set { self[_NavigationChromeCollectorKey.self] = newValue }
   }
 
+  var _tabBarVisibilityCollector: _TabBarVisibilityCollector? {
+    get { self[_TabBarVisibilityCollectorKey.self] }
+    set { self[_TabBarVisibilityCollectorKey.self] = newValue }
+  }
+
+  package var toolbarBarVisibilities: [ToolbarPlacement: Visibility] {
+    get { self[_ToolbarBarVisibilitiesKey.self] }
+    set { self[_ToolbarBarVisibilitiesKey.self] = newValue }
+  }
+
+  package var toolbarSharedBackgroundVisibility: Visibility {
+    get { self[_ToolbarSharedBackgroundVisibilityKey.self] }
+    set { self[_ToolbarSharedBackgroundVisibilityKey.self] = newValue }
+  }
+
   var _navigationTitleDisplayModeOverride: NavigationBarItem.TitleDisplayMode? {
     get { self[_NavigationTitleDisplayModeOverrideKey.self] }
     set { self[_NavigationTitleDisplayModeOverrideKey.self] = newValue }
+  }
+
+  package var _toolbarTitleDisplayModeOverride: ToolbarTitleDisplayMode? {
+    get { self[_ToolbarTitleDisplayModeOverrideKey.self] }
+    set { self[_ToolbarTitleDisplayModeOverrideKey.self] = newValue }
   }
 
   var _inSplitSidebar: Bool {
@@ -4814,6 +4904,8 @@ public enum ToolbarContentBuilder {
 public struct ToolbarItem<ID, Content: View>: ToolbarContent {
   let placement: ToolbarItemPlacement
   let content: Content
+  package var sharedBackgroundVisibilityValue: Visibility = .automatic
+
   public init(placement: ToolbarItemPlacement = .automatic, @ViewBuilder content: () -> Content)
   where ID == Void {
     self.placement = placement
@@ -4823,8 +4915,59 @@ public struct ToolbarItem<ID, Content: View>: ToolbarContent {
     self.placement = placement
     self.content = content()
   }
+
+  /// Controls whether this toolbar item shares a grouped background capsule with adjacent items.
+  public func sharedBackgroundVisibility(_ visibility: Visibility) -> ToolbarItem<ID, Content> {
+    var copy = self
+    copy.sharedBackgroundVisibilityValue = visibility
+    return copy
+  }
+
   public var body: some View {
-    _ToolbarItemPrimitiveView(placement: placement, content: content)
+    _ToolbarItemPrimitiveView(
+      placement: placement,
+      content: content.environment(\.toolbarSharedBackgroundVisibility, sharedBackgroundVisibilityValue)
+    )
+  }
+}
+
+public struct ToolbarSpacer: ToolbarContent {
+  public let sizing: SpacerSizing
+  public let placement: ToolbarItemPlacement
+
+  public init(_ sizing: SpacerSizing = .flexible, placement: ToolbarItemPlacement = .automatic) {
+    self.sizing = sizing
+    self.placement = placement
+  }
+
+  public var body: some View {
+    _ToolbarItemPrimitiveView(
+      placement: placement,
+      content: Group {
+        switch sizing {
+        case .fixed:
+          Color.clear.frame(width: 8, height: 1).accessibilityHidden(true)
+        case .flexible:
+          Spacer(minLength: 0)
+        }
+      }
+    )
+  }
+}
+
+public struct _ToolbarSharedBackgroundVisibilityContent<Content: ToolbarContent>: ToolbarContent {
+  let content: Content
+  let visibility: Visibility
+
+  public var body: some View {
+    content.environment(\.toolbarSharedBackgroundVisibility, visibility)
+  }
+}
+
+extension ToolbarContent {
+  /// Controls whether items inside this toolbar content share a grouped background capsule.
+  public func sharedBackgroundVisibility(_ visibility: Visibility) -> some ToolbarContent {
+    _ToolbarSharedBackgroundVisibilityContent(content: self, visibility: visibility)
   }
 }
 
@@ -5078,17 +5221,63 @@ private struct _NavigationTitleDisplayModeModifier<Content: View>: View, _Primit
   typealias Body = Never
   let content: Content
   let displayMode: NavigationBarItem.TitleDisplayMode
+  let toolbarDisplayMode: ToolbarTitleDisplayMode?
+
+  init(
+    content: Content,
+    displayMode: NavigationBarItem.TitleDisplayMode,
+    toolbarDisplayMode: ToolbarTitleDisplayMode? = nil
+  ) {
+    self.content = content
+    self.displayMode = displayMode
+    self.toolbarDisplayMode = toolbarDisplayMode
+  }
 
   var body: Never { fatalError("_NavigationTitleDisplayModeModifier is primitive") }
 
   func _makeElement(path: ViewPath) -> Element {
     if let collector = EnvironmentValues.current._navigationChromeCollector {
       collector.titleDisplayMode = displayMode
+      if let toolbarDisplayMode {
+        collector.toolbarTitleDisplayMode = toolbarDisplayMode
+      }
     }
     return _render(
       content
         .preference(key: _NavigationTitleDisplayModePreferenceKey.self, value: displayMode)
-        .environment(\._navigationTitleDisplayModeOverride, displayMode),
+        .environment(\._navigationTitleDisplayModeOverride, displayMode)
+        .environment(\._toolbarTitleDisplayModeOverride, toolbarDisplayMode),
+      path: path
+    )
+  }
+}
+
+private struct _ToolbarVisibilityModifier<Content: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let content: Content
+  let visibility: Visibility
+  let bars: [ToolbarPlacement]
+
+  var body: Never { fatalError("_ToolbarVisibilityModifier is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let resolvedBars = bars.isEmpty ? [.automatic] : bars
+    if let collector = EnvironmentValues.current._navigationChromeCollector {
+      for bar in resolvedBars {
+        collector.barVisibilities[bar] = visibility
+      }
+    }
+    if let tabCollector = EnvironmentValues.current._tabBarVisibilityCollector {
+      for bar in resolvedBars {
+        tabCollector.record(visibility, for: bar)
+      }
+    }
+    return _render(
+      content.transformEnvironment(\.toolbarBarVisibilities) { map in
+        for bar in resolvedBars {
+          map[bar] = visibility
+        }
+      },
       path: path
     )
   }
@@ -5304,8 +5493,17 @@ extension View {
 
   public func toolbar(removing: ToolbarRemoving?) -> some View { self }
 
+  public func toolbar(_ visibility: Visibility, for bars: ToolbarPlacement...) -> some View {
+    _ToolbarVisibilityModifier(content: self, visibility: visibility, bars: bars)
+  }
+
+  public func toolbarVisibility(_ visibility: Visibility, for bars: ToolbarPlacement...) -> some View {
+    _ToolbarVisibilityModifier(content: self, visibility: visibility, bars: bars)
+  }
+
   public func toolbarTitleDisplayMode(_ mode: ToolbarTitleDisplayMode) -> some View {
-    _NavigationTitleDisplayModeModifier(content: self, displayMode: mode.navDisplayMode)
+    _NavigationTitleDisplayModeModifier(
+      content: self, displayMode: mode.navDisplayMode, toolbarDisplayMode: mode)
   }
 
   public func navigationBarTitleDisplayMode(
@@ -5314,6 +5512,11 @@ extension View {
     _NavigationTitleDisplayModeModifier(content: self, displayMode: displayMode)
   }
 
+  public func toolbarBackground(_ visibility: Visibility, for bars: ToolbarPlacement...) -> some View {
+    self
+  }
+
+  @_disfavoredOverload
   public func toolbarBackground(_ visibility: Visibility, for bars: Any...) -> some View { self }
 
   public func searchable(
@@ -6056,8 +6259,9 @@ struct MobileTabPage<Page: View>: View, _PrimitiveView {
 }
 
 // Reserve space for the bar. The host extends the scroll surface under it.
-// Keep the same page identity when the keyboard hides the bar.
-struct MobileTabLayout<Page: View, Bar: View>: View {
+// Keep the same page identity when the keyboard or `.toolbar(.hidden, for: .tabBar)` hides the bar.
+struct MobileTabLayout<Page: View, Bar: View>: View, _PrimitiveView {
+  typealias Body = Never
   let activeIndex: Int
   let showsBar: Bool
   var barHeight: CGFloat = 72
@@ -6066,23 +6270,48 @@ struct MobileTabLayout<Page: View, Bar: View>: View {
   let page: Page
   @ViewBuilder let bar: () -> Bar
 
-  var body: some View {
-    let spacing: CGFloat = showsBar ? barSpacing : 0
-    VStack(spacing: Double(spacing)) {
-      SemanticControlWrapper(
-        semantic: SemanticControl(
-          kind: "tabContent",
-          doubleValue: showsBar ? Double(barHeight + spacing) : 0,
-          intValue: activeIndex
-        ),
-        content: page.frame(maxWidth: .infinity, maxHeight: .infinity),
-        usesComposedContentOverride: usesComposedContentOverride
-      )
-      if showsBar {
-        bar().frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight)
-      }
+  var body: Never { fatalError("MobileTabLayout is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let tabCollector = _TabBarVisibilityCollector()
+    let savedCollector = EnvironmentValues.current._tabBarVisibilityCollector
+    EnvironmentValues.current._tabBarVisibilityCollector = tabCollector
+    let renderedPage = _render(
+      page.frame(maxWidth: .infinity, maxHeight: .infinity),
+      path: path.appending(index: 0)
+    )
+    EnvironmentValues.current._tabBarVisibilityCollector = savedCollector
+
+    let effectiveShowsBar = showsBar && tabCollector.resolvedVisibility != .hidden
+    let spacing: CGFloat = effectiveShowsBar ? barSpacing : 0
+    var tabContentSemantic = SemanticControl(
+      kind: "tabContent",
+      doubleValue: effectiveShowsBar ? Double(barHeight + spacing) : 0,
+      intValue: activeIndex
+    )
+    if let override = usesComposedContentOverride {
+      tabContentSemantic.usesComposedContent = override
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    var pageWrapperProps = NodeProps()
+    pageWrapperProps.semanticControl = tabContentSemantic
+    pageWrapperProps.fillWidth = true
+    pageWrapperProps.fillHeight = true
+    let pageContainer = Element(kind: .frame, props: pageWrapperProps, children: [renderedPage])
+
+    var children: [Element] = [pageContainer]
+    if effectiveShowsBar {
+      let renderedBar = _render(
+        bar().frame(maxWidth: .infinity, minHeight: barHeight, maxHeight: barHeight),
+        path: path.appending(index: 1)
+      )
+      children.append(renderedBar)
+    }
+
+    var vp = NodeProps()
+    vp.spacing = Double(spacing)
+    vp.fillWidth = true
+    vp.fillHeight = true
+    return Element(kind: .container(.vertical), props: vp, children: children)
   }
 }
 
@@ -6287,40 +6516,42 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
     env: EnvironmentValues,
     selectTab: @escaping (Int) -> Void
   ) -> some View {
-    ZStack(alignment: .top) {
-      Group {
-        if !tabs.isEmpty {
-          tabs[activeIndex].content
-        } else {
-          content
+    _DesktopTabLayout(
+      hasTabs: !tabs.isEmpty,
+      page: {
+        Group {
+          if !tabs.isEmpty {
+            tabs[activeIndex].content
+          } else {
+            content
+          }
         }
-      }
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .padding(
-        tabs.isEmpty
-          ? EdgeInsets.zero
-          : EdgeInsets(top: 16, leading: 4, bottom: 4, trailing: 4)
-      )
-      .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(
-        tabs.isEmpty
-          ? Color.clear
-          : Color { s in s == .dark ? (1, 1, 1, 0.04) : (0, 0, 0, 0.03) },
-        in: RoundedRectangle(cornerRadius: 6, style: .continuous)
-      )
-      .overlay {
-        if !tabs.isEmpty {
-          RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .strokeBorder(
-              Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.09) },
-              lineWidth: 1
-            )
-            .allowsHitTesting(false)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(
+          tabs.isEmpty
+            ? EdgeInsets.zero
+            : EdgeInsets(top: 16, leading: 4, bottom: 4, trailing: 4)
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(
+          tabs.isEmpty
+            ? Color.clear
+            : Color { s in s == .dark ? (1, 1, 1, 0.04) : (0, 0, 0, 0.03) },
+          in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+        )
+        .overlay {
+          if !tabs.isEmpty {
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+              .strokeBorder(
+                Color { s in s == .dark ? (1, 1, 1, 0.12) : (0, 0, 0, 0.09) },
+                lineWidth: 1
+              )
+              .allowsHitTesting(false)
+          }
         }
-      }
-      .padding(.top, tabs.isEmpty ? 0 : 12)
-
-      if !tabs.isEmpty {
+        .padding(.top, tabs.isEmpty ? 0 : 12)
+      },
+      bar: {
         let iconVectors: [VectorImage?] =
           tabs.contains(where: { $0.iconVector != nil }) ? tabs.map(\.iconVector) : []
         SemanticControlWrapper(
@@ -6406,7 +6637,34 @@ public struct TabView<SelectionValue: Hashable, Content: View>: View {
           intAction: selectTab
         )
       }
-    }
+    )
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
+private struct _DesktopTabLayout<Page: View, Bar: View>: View, _PrimitiveView {
+  typealias Body = Never
+  let hasTabs: Bool
+  @ViewBuilder let page: () -> Page
+  @ViewBuilder let bar: () -> Bar
+
+  var body: Never { fatalError("_DesktopTabLayout is primitive") }
+
+  func _makeElement(path: ViewPath) -> Element {
+    let tabCollector = _TabBarVisibilityCollector()
+    let savedCollector = EnvironmentValues.current._tabBarVisibilityCollector
+    EnvironmentValues.current._tabBarVisibilityCollector = tabCollector
+    let renderedPage = _render(page(), path: path.appending(index: 0))
+    EnvironmentValues.current._tabBarVisibilityCollector = savedCollector
+
+    var children = [renderedPage]
+    if hasTabs && tabCollector.resolvedVisibility != .hidden {
+      children.append(_render(bar(), path: path.appending(index: 1)))
+    }
+    var zp = NodeProps()
+    zp.alignment = .top
+    zp.fillWidth = true
+    zp.fillHeight = true
+    return Element(kind: .zStack, props: zp, children: children)
   }
 }

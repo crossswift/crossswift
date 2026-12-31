@@ -12,6 +12,7 @@ typedef JNIEnv *SwiftComposeJNIEnv;
 typedef jobject SwiftComposeJObject;
 typedef jstring SwiftComposeJString;
 typedef jlong SwiftComposeJLong;
+typedef jdouble SwiftComposeJDouble;
 typedef jboolean SwiftComposeJBoolean;
 
 static inline SwiftComposeJString sc_jni_new_string_utf16(
@@ -56,6 +57,7 @@ typedef void *SwiftComposeJNIEnv;
 typedef void *SwiftComposeJObject;
 typedef void *SwiftComposeJString;
 typedef int64_t SwiftComposeJLong;
+typedef double SwiftComposeJDouble;
 typedef uint8_t SwiftComposeJBoolean;
 
 static inline SwiftComposeJString sc_jni_new_string_utf16(

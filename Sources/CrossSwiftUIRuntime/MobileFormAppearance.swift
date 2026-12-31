@@ -1072,6 +1072,7 @@ struct IOS27GroupedFormSectionView<Header: View, Content: View, Footer: View>: V
           .font(MobileFormMetrics.resolvedSectionHeaderFont(in: env))
           .foregroundStyle(MobileListPalette.sectionHeaderForeground)
           .padding(.horizontal, MobileFormMetrics.sectionHeaderHorizontalInset)
+          ._applyMinListHeaderHeight(env.defaultMinListHeaderHeight)
       }
       IOS27GroupedFormSectionRows(content: content)
       if Footer.self != EmptyView.self {

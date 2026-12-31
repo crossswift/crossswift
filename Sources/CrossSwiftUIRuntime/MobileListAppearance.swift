@@ -213,6 +213,7 @@ struct IOS27InsetGroupedSectionView<Header: View, Content: View, Footer: View>: 
           .foregroundStyle(MobileListPalette.sectionHeaderForeground)
           .padding(.horizontal, MobileListMetrics.sectionHeaderHorizontalInset)
           .padding(.top, MobileListMetrics.sectionHeaderTopPadding)
+          ._applyMinListHeaderHeight(EnvironmentValues.current.defaultMinListHeaderHeight)
       }
       IOS27InsetGroupedSectionRows(content: content)
         .background(MobileListPalette.cardBackground, in: cardShape)

@@ -910,4 +910,40 @@ final class SwiftComposeDSLTests: XCTestCase {
     try host.applyBatchJSON(session.encodeBatchJSON(delta))
     XCTAssertEqual(host.root, session.currentRoot)
   }
+
+  func testComposeKeyboardControllerDismissAndHeightNotifications() {
+    let controller = ComposeKeyboardController.shared
+    controller.reset()
+    defer { controller.reset() }
+
+    final class Box: @unchecked Sendable {
+      var dismissCalls = 0
+      var events: [ComposeKeyboardEvent] = []
+    }
+    let box = Box()
+
+    controller.setDismissHandler { box.dismissCalls += 1 }
+    let token = controller.addObserver { box.events.append($0) }
+    defer { controller.removeObserver(token) }
+
+    XCTAssertTrue(controller.reportKeyboardHeight(304, viewportWidthDp: 412, viewportHeightDp: 915))
+    XCTAssertTrue(controller.isVisible)
+    XCTAssertEqual(controller.heightDp, 304)
+    XCTAssertFalse(controller.reportKeyboardHeight(304, viewportWidthDp: 412, viewportHeightDp: 915))
+
+    controller.dismissKeyboard()
+    XCTAssertEqual(box.dismissCalls, 1)
+    XCTAssertEqual(controller.dismissRequestCount, 1)
+
+    XCTAssertTrue(controller.reportKeyboardHeight(0, viewportWidthDp: 412, viewportHeightDp: 915))
+    XCTAssertFalse(controller.isVisible)
+    XCTAssertEqual(controller.heightDp, 0)
+    XCTAssertEqual(
+      box.events,
+      [
+        ComposeKeyboardEvent(isVisible: true, heightDp: 304, viewportWidthDp: 412, viewportHeightDp: 915),
+        ComposeKeyboardEvent(isVisible: false, heightDp: 0, viewportWidthDp: 412, viewportHeightDp: 915),
+      ]
+    )
+  }
 }

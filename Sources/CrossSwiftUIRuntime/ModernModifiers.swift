@@ -798,7 +798,7 @@ internal struct _ModalDialogActionButtonStyle: ButtonStyle {
       switch role {
       case .destructive:
         return Color.red.opacity(accentOpacity)
-      case .cancel:
+      case .cancel, .close:
         return Color { scheme in
           if isPressed {
             return scheme == .dark ? (1, 1, 1, 0.24) : (0, 0, 0, 0.18)
@@ -808,7 +808,7 @@ internal struct _ModalDialogActionButtonStyle: ButtonStyle {
             return scheme == .dark ? (1, 1, 1, 0.10) : (0, 0, 0, 0.07)
           }
         }
-      case nil:
+      case .confirm, nil:
         return Color.blue.opacity(accentOpacity)
       }
     }
@@ -822,8 +822,8 @@ internal struct _ModalDialogActionButtonStyle: ButtonStyle {
     private var labelColor: Color {
       switch role {
       case .destructive: return .red
-      case .cancel: return .secondary
-      case nil: return .blue
+      case .cancel, .close: return .secondary
+      case .confirm, nil: return .blue
       }
     }
   }

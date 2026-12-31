@@ -44,6 +44,7 @@ struct SwiftUIAndroidBridge {
   jmethodID openURLMethod;
   jmethodID setOrientationMethod;
   jmethodID setSystemBarsHiddenMethod;
+  jmethodID hideSoftKeyboardMethod;
   bool alive;
 };
 
@@ -63,6 +64,7 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
   jmethodID openURLMethod = NULL;
   jmethodID setOrientationMethod = NULL;
   jmethodID setSystemBarsHiddenMethod = NULL;
+  jmethodID hideSoftKeyboardMethod = NULL;
   if (hostClass) {
     scheduleMethod = (*env)->GetMethodID(env, hostClass, "scheduleAsyncRender", "()V");
     if ((*env)->ExceptionCheck(env)) {
@@ -84,6 +86,11 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
       (*env)->ExceptionClear(env);
       setSystemBarsHiddenMethod = NULL;
     }
+    hideSoftKeyboardMethod = (*env)->GetMethodID(env, hostClass, "hideSoftKeyboard", "()V");
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+      hideSoftKeyboardMethod = NULL;
+    }
     (*env)->DeleteLocalRef(env, hostClass);
   }
 
@@ -100,6 +107,7 @@ SwiftUIAndroidBridge *swiftui_android_bridge_create(JNIEnv *env, jobject host) {
   bridge->openURLMethod = openURLMethod;
   bridge->setOrientationMethod = setOrientationMethod;
   bridge->setSystemBarsHiddenMethod = setSystemBarsHiddenMethod;
+  bridge->hideSoftKeyboardMethod = hideSoftKeyboardMethod;
   bridge->alive = true;
   return bridge;
 }
@@ -127,6 +135,7 @@ void swiftui_android_bridge_destroy(JNIEnv *env, SwiftUIAndroidBridge *bridge) {
   bridge->openURLMethod = NULL;
   bridge->setOrientationMethod = NULL;
   bridge->setSystemBarsHiddenMethod = NULL;
+  bridge->hideSoftKeyboardMethod = NULL;
   pthread_mutex_unlock(&bridge->lock);
 
   if (env && ref) {
@@ -244,6 +253,31 @@ void swiftui_android_bridge_set_system_bars_hidden(SwiftUIAndroidBridge *bridge,
   bool didAttach = false;
   if (attach_env(vm, &env, &didAttach)) {
     (*env)->CallVoidMethod(env, host, method, hidden);
+    if ((*env)->ExceptionCheck(env)) {
+      (*env)->ExceptionClear(env);
+    }
+    if (didAttach) {
+      (*vm)->DetachCurrentThread(vm);
+    }
+  }
+  pthread_mutex_unlock(&bridge->lock);
+}
+
+void swiftui_android_bridge_hide_keyboard(SwiftUIAndroidBridge *bridge) {
+  if (!bridge) return;
+  pthread_mutex_lock(&bridge->lock);
+  if (!bridge->alive || !bridge->vm || !bridge->hostGlobalRef || !bridge->hideSoftKeyboardMethod) {
+    pthread_mutex_unlock(&bridge->lock);
+    return;
+  }
+  JavaVM *vm = bridge->vm;
+  jobject host = bridge->hostGlobalRef;
+  jmethodID method = bridge->hideSoftKeyboardMethod;
+
+  JNIEnv *env = NULL;
+  bool didAttach = false;
+  if (attach_env(vm, &env, &didAttach)) {
+    (*env)->CallVoidMethod(env, host, method);
     if ((*env)->ExceptionCheck(env)) {
       (*env)->ExceptionClear(env);
     }

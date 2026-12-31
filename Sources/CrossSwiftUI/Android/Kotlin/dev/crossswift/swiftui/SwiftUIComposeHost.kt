@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -127,7 +128,9 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.hideFromAccessibility
 import androidx.compose.ui.semantics.semantics
@@ -441,6 +444,19 @@ class SwiftUIComposeHost(
         }
     }
 
+    /** Called from Swift (`@FocusState = false`, `UIResponder.resignFirstResponder`, or scroll dismissal) to hide the IME. */
+    @Keep
+    fun hideSoftKeyboard() {
+        mainHandler.post {
+            val activity = hostContext as? Activity ?: return@post
+            val window = activity.window ?: return@post
+            val decorView = window.decorView
+            decorView.findFocus()?.clearFocus()
+            WindowCompat.getInsetsController(window, decorView)
+                .hide(WindowInsetsCompat.Type.ime())
+        }
+    }
+
     private inner class NativeSurfaceHolder(val token: Int) {
         var surface: Surface? = null
         var active: Boolean = true
@@ -664,6 +680,21 @@ class SwiftUIComposeHost(
         LaunchedEffect(this, dark, metrics) {
             if (handle != 0L && textMetrics != null && viewport.width > 0 && viewport.height > 0) {
                 update(nativeSetColorScheme(handle, dark))
+            }
+        }
+
+        // Report IME height transitions to Swift so UIKeyboardWillShow/WillHide notifications fire.
+        val imeBottomDp = with(density) { WindowInsets.ime.getBottom(density).toDp().value.toDouble() }
+        LaunchedEffect(this, imeBottomDp, viewport, metrics) {
+            if (handle != 0L && textMetrics != null && viewport.width > 0 && viewport.height > 0) {
+                update(
+                    nativeKeyboardHeightChanged(
+                        handle,
+                        imeBottomDp,
+                        viewport.width / density.density.toDouble(),
+                        viewport.height / density.density.toDouble(),
+                    )
+                )
             }
         }
 
@@ -1032,6 +1063,26 @@ class SwiftUIComposeHost(
                 }
                 // A sheet disables input on the underlying page. Keep the scroll
                 // layout mounted so its content and navigation title stay in sync.
+                val dismissMode = control.scrollDismissesKeyboard
+                if (dismissMode == "immediately" || dismissMode == "interactively") {
+                    val focusManager = LocalFocusManager.current
+                    val keyboardController = LocalSoftwareKeyboardController.current
+                    val dismissConnection = remember(focusManager, keyboardController, this) {
+                        object : NestedScrollConnection {
+                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                if (source == NestedScrollSource.UserInput &&
+                                    (kotlin.math.abs(available.x) > 0.5f || kotlin.math.abs(available.y) > 0.5f)
+                                ) {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    hideSoftKeyboard()
+                                }
+                                return Offset.Zero
+                            }
+                        }
+                    }
+                    scrollMod = scrollMod.nestedScroll(dismissConnection)
+                }
                 if (control.scrollVertical) {
                     if (drawerPull != null) scrollMod = scrollMod.nestedScroll(drawerPull)
                     scrollMod = scrollMod.verticalScroll(vScroll, enabled = control.enabled)
@@ -2555,6 +2606,7 @@ class SwiftUIComposeHost(
         val scrollHorizontal: Boolean,
         val scrollOffsetX: Double,
         val scrollOffsetY: Double,
+        val scrollDismissesKeyboard: String?,
         val contentWidth: Double,
         val contentHeight: Double,
         val children: List<Control>,
@@ -2656,6 +2708,7 @@ class SwiftUIComposeHost(
             scrollHorizontal = node.optBoolean("scrollHorizontal", false),
             scrollOffsetX = node.optDouble("scrollOffsetX", 0.0),
             scrollOffsetY = node.optDouble("scrollOffsetY", 0.0),
+            scrollDismissesKeyboard = if (node.has("scrollDismissesKeyboard") && !node.isNull("scrollDismissesKeyboard")) node.getString("scrollDismissesKeyboard") else null,
             contentWidth = node.optDouble("contentWidth", 0.0),
             contentHeight = node.optDouble("contentHeight", 0.0),
             children = node.optJSONArray("children")?.let { arr ->
@@ -2762,6 +2815,9 @@ class SwiftUIComposeHost(
     private external fun nativeSurfaceDestroyed(handle: Long, token: Int)
     private external fun nativeSurfaceFrame(handle: Long, token: Int): Int
     private external fun nativeFocus(handle: Long, id: Long, focused: Boolean): String?
+    private external fun nativeKeyboardHeightChanged(
+        handle: Long, heightDp: Double, viewportWidthDp: Double, viewportHeightDp: Double,
+    ): String?
     private external fun nativeSubmit(handle: Long, id: Long): String?
     private external fun nativeImageBytes(handle: Long, path: String): ByteArray?
     private external fun nativeDestroy(handle: Long)

@@ -326,7 +326,12 @@ private struct InlineTextLayout: _LayoutBridge {
   }
 }
 
-public enum ButtonRole { case cancel, destructive }
+public enum ButtonRole: Equatable, Hashable, Sendable {
+  case cancel
+  case destructive
+  case close
+  case confirm
+}
 
 public struct Button<Label: View>: View {
   public typealias Body = Never
@@ -378,6 +383,31 @@ public struct Button<Label: View>: View {
     self.label = label()
   }
 
+  public init(role: ButtonRole, action: @escaping () -> Void) where Label == AnyView {
+    switch role {
+    case .close:
+      self.title = "Close"
+      self.role = role
+      self.action = action
+      self.label = AnyView(Image(systemName: "xmark").accessibilityLabel("Close"))
+    case .confirm:
+      self.title = "Confirm"
+      self.role = role
+      self.action = action
+      self.label = AnyView(Image(systemName: "checkmark").accessibilityLabel("Confirm"))
+    case .cancel:
+      self.title = "Cancel"
+      self.role = role
+      self.action = action
+      self.label = AnyView(Text("Cancel"))
+    case .destructive:
+      self.title = "Delete"
+      self.role = role
+      self.action = action
+      self.label = AnyView(Text("Delete"))
+    }
+  }
+
   public var body: Never { fatalError("Button is a primitive view") }
 }
 extension Button: _PrimitiveView {
@@ -385,8 +415,10 @@ extension Button: _PrimitiveView {
     let env = EnvironmentValues.current
     if let inherited = env.inheritedButtonStyle {
       var el = inherited(AnyView(label), role, path.appending(index: 0), action)
-      if role == .cancel && el.props.keyboardShortcut == nil {
+      if (role == .cancel || role == .close) && el.props.keyboardShortcut == nil {
         el.props.keyboardShortcut = .cancelAction
+      } else if role == .confirm && el.props.keyboardShortcut == nil {
+        el.props.keyboardShortcut = .defaultAction
       }
       return el
     }
@@ -402,14 +434,22 @@ extension Button: _PrimitiveView {
       StyledButton(button: self, style: DefaultButtonStyle()),
       path: path.appending(index: 1)
     )
-    if role == .cancel { styled.props.keyboardShortcut = .cancelAction }
+    if role == .cancel || role == .close {
+      styled.props.keyboardShortcut = .cancelAction
+    } else if role == .confirm && styled.props.keyboardShortcut == nil {
+      styled.props.keyboardShortcut = .defaultAction
+    }
     return styled
   }
 
   private func nativeButton(_ resolvedTitle: String) -> Element {
     let env = EnvironmentValues.current
     var props = NodeProps()
-    if role == .cancel { props.keyboardShortcut = .cancelAction }
+    if role == .cancel || role == .close {
+      props.keyboardShortcut = .cancelAction
+    } else if role == .confirm {
+      props.keyboardShortcut = .defaultAction
+    }
     if role == .destructive {
       props.foreground = Color.red._resolvePrimaryColor(in: env)
     } else {

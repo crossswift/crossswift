@@ -736,4 +736,40 @@ final class SwiftArkUIDSLTests: XCTestCase {
     try host.applyBatchJSON(session.encodeBatchJSON(delta))
     XCTAssertEqual(host.root, session.currentRoot)
   }
+
+  func testArkUIKeyboardControllerDismissAndHeightNotifications() {
+    let controller = ArkUIKeyboardController.shared
+    controller.reset()
+    defer { controller.reset() }
+
+    final class Box: @unchecked Sendable {
+      var dismissCalls = 0
+      var events: [ArkUIKeyboardEvent] = []
+    }
+    let box = Box()
+
+    controller.setDismissHandler { box.dismissCalls += 1 }
+    let token = controller.addObserver { box.events.append($0) }
+    defer { controller.removeObserver(token) }
+
+    XCTAssertTrue(controller.reportKeyboardHeight(296, viewportWidthVp: 384, viewportHeightVp: 854))
+    XCTAssertTrue(controller.isVisible)
+    XCTAssertEqual(controller.heightVp, 296)
+    XCTAssertFalse(controller.reportKeyboardHeight(296, viewportWidthVp: 384, viewportHeightVp: 854))
+
+    controller.dismissKeyboard()
+    XCTAssertEqual(box.dismissCalls, 1)
+    XCTAssertEqual(controller.dismissRequestCount, 1)
+
+    XCTAssertTrue(controller.reportKeyboardHeight(0, viewportWidthVp: 384, viewportHeightVp: 854))
+    XCTAssertFalse(controller.isVisible)
+    XCTAssertEqual(controller.heightVp, 0)
+    XCTAssertEqual(
+      box.events,
+      [
+        ArkUIKeyboardEvent(isVisible: true, heightVp: 296, viewportWidthVp: 384, viewportHeightVp: 854),
+        ArkUIKeyboardEvent(isVisible: false, heightVp: 0, viewportWidthVp: 384, viewportHeightVp: 854),
+      ]
+    )
+  }
 }

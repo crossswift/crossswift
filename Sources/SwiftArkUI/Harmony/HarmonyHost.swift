@@ -27,6 +27,8 @@ public enum SwiftArkUIHarmonyHost {
   private static var onBatch: SwiftArkUIBatchCallback?
   private static var refreshContext: UnsafeMutableRawPointer?
   private static var onRefresh: SwiftArkUIRefreshCallback?
+  private static var dismissContext: UnsafeMutableRawPointer?
+  private static var onDismissKeyboard: SwiftArkUIRefreshCallback?
 
   /// Each mount receives a fresh session and its own application state.
   public static func registerSession(_ factory: @escaping () -> ArkUISession) {
@@ -124,6 +126,47 @@ public enum SwiftArkUIHarmonyHost {
     }
   }
 
+  fileprivate static func setDismissKeyboardCallback(
+    context: UnsafeMutableRawPointer?,
+    callback: SwiftArkUIRefreshCallback?
+  ) {
+    refreshLock.withLock {
+      dismissContext = context
+      onDismissKeyboard = callback
+    }
+    if callback != nil {
+      ArkUIKeyboardController.shared.setDismissHandler {
+        notifyDismissKeyboardRequested()
+      }
+    } else {
+      ArkUIKeyboardController.shared.setDismissHandler(nil)
+    }
+  }
+
+  private static func notifyDismissKeyboardRequested() {
+    refreshLock.withLock {
+      if let onDismissKeyboard {
+        onDismissKeyboard(dismissContext)
+      }
+    }
+  }
+
+  fileprivate static func reportKeyboardHeight(
+    heightVp: Double,
+    viewportWidthVp: Double,
+    viewportHeightVp: Double
+  ) -> Int32 {
+    let changed = ArkUIKeyboardController.shared.reportKeyboardHeight(
+      heightVp,
+      viewportWidthVp: viewportWidthVp,
+      viewportHeightVp: viewportHeightVp
+    )
+    if changed {
+      return renderIfNeeded()
+    }
+    return 0
+  }
+
   fileprivate static func renderIfNeeded() -> Int32 {
     let activeSession = stateLock.withLock { session }
     guard let activeSession, !activeSession.terminated else { return 0 }
@@ -162,9 +205,12 @@ public enum SwiftArkUIHarmonyHost {
       return old
     }
     previous?.setRefreshHandler(nil)
+    ArkUIKeyboardController.shared.setDismissHandler(nil)
     refreshLock.withLock {
       refreshContext = nil
       onRefresh = nil
+      dismissContext = nil
+      onDismissKeyboard = nil
     }
     previous?.close()
   }
@@ -207,6 +253,27 @@ public func swiftArkUISetRefreshCallback(
   _ onRefresh: SwiftArkUIRefreshCallback?
 ) {
   SwiftArkUIHarmonyHost.setRefreshCallback(context: context, callback: onRefresh)
+}
+
+@_cdecl("swift_arkui_set_dismiss_keyboard_callback")
+public func swiftArkUISetDismissKeyboardCallback(
+  _ context: UnsafeMutableRawPointer?,
+  _ onDismiss: SwiftArkUIRefreshCallback?
+) {
+  SwiftArkUIHarmonyHost.setDismissKeyboardCallback(context: context, callback: onDismiss)
+}
+
+@_cdecl("swift_arkui_on_keyboard_height_change")
+public func swiftArkUIOnKeyboardHeightChange(
+  _ heightVp: Double,
+  _ viewportWidthVp: Double,
+  _ viewportHeightVp: Double
+) -> Int32 {
+  SwiftArkUIHarmonyHost.reportKeyboardHeight(
+    heightVp: heightVp,
+    viewportWidthVp: viewportWidthVp,
+    viewportHeightVp: viewportHeightVp
+  )
 }
 
 @_cdecl("swift_arkui_render_if_needed")

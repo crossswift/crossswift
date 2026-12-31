@@ -1,8 +1,13 @@
 package dev.crossswift.compose
 
+import android.app.Activity
 import android.content.Context
 import android.content.res.Configuration
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
@@ -64,6 +69,33 @@ object ComposeBridge {
 
     @JvmStatic
     external fun nativeSetRefreshCallback(handle: Long, callback: Runnable?)
+
+    @JvmStatic
+    external fun nativeSetDismissKeyboardCallback(handle: Long, callback: Runnable?)
+
+    @JvmStatic
+    external fun nativeOnKeyboardHeightChanged(
+        handle: Long,
+        heightDp: Double,
+        viewportWidthDp: Double,
+        viewportHeightDp: Double,
+    ): String?
+
+    /** Clears view focus and hides the soft keyboard via `WindowInsetsControllerCompat`. */
+    fun hideSoftKeyboard(activity: Activity) {
+        Handler(Looper.getMainLooper()).post {
+            val window = activity.window ?: return@post
+            val decorView = window.decorView
+            decorView.findFocus()?.clearFocus()
+            WindowCompat.getInsetsController(window, decorView)
+                .hide(WindowInsetsCompat.Type.ime())
+        }
+    }
+
+    /** Installs the default Android IME dismissal hook for a `SwiftCompose` session handle. */
+    fun installDismissKeyboardHandler(handle: Long, activity: Activity) {
+        nativeSetDismissKeyboardCallback(handle, Runnable { hideSoftKeyboard(activity) })
+    }
 
     @JvmStatic
     external fun nativeRender(handle: Long, forceFull: Boolean): String
