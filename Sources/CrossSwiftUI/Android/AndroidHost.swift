@@ -125,6 +125,7 @@ private struct RenderNode: Equatable, Encodable {
   let scrollHorizontal: Bool
   let scrollOffsetX: Double
   let scrollOffsetY: Double
+  let scrollDismissesKeyboard: String?
   let contentWidth: Double
   let contentHeight: Double
   // Gradient properties
@@ -161,7 +162,7 @@ private struct RenderNode: Equatable, Encodable {
     case clipCommands, shadowColor, shadowRadius, shadowX, shadowY
     case foreground, background, borderColor, borderWidth, cornerRadius
     case accessibilityLabel, accessibilityHidden, draggable, magnifiable
-    case scrollVertical, scrollHorizontal, scrollOffsetX, scrollOffsetY
+    case scrollVertical, scrollHorizontal, scrollOffsetX, scrollOffsetY, scrollDismissesKeyboard
     case contentWidth, contentHeight
     case gradientKind, gradientColors, gradientStops
     case gradientStartX, gradientStartY, gradientEndX, gradientEndY
@@ -225,6 +226,7 @@ private struct RenderNode: Equatable, Encodable {
     if scrollHorizontal { try c.encode(true, forKey: .scrollHorizontal) }
     if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
     if scrollOffsetY != 0 { try c.encode(scrollOffsetY, forKey: .scrollOffsetY) }
+    try c.encodeIfPresent(scrollDismissesKeyboard, forKey: .scrollDismissesKeyboard)
     if contentWidth != 0 { try c.encode(contentWidth, forKey: .contentWidth) }
     if contentHeight != 0 { try c.encode(contentHeight, forKey: .contentHeight) }
     try c.encodeIfPresent(gradientKind, forKey: .gradientKind)
@@ -481,6 +483,7 @@ private struct RenderNode: Equatable, Encodable {
     scrollHorizontal = resolvedKind == "scroll" && props.scrollAxes.contains(.horizontal)
     scrollOffsetX = resolvedKind == "scroll" ? finiteDouble(props.scrollOffset.x) : 0
     scrollOffsetY = resolvedKind == "scroll" ? finiteDouble(props.scrollOffset.y) : 0
+    scrollDismissesKeyboard = resolvedKind == "scroll" ? props.scrollDismissesKeyboard : nil
     self.contentWidth = finiteDouble(contentWidth)
     self.contentHeight = finiteDouble(contentHeight)
 
@@ -1897,6 +1900,9 @@ public final class AndroidHost {
       } != nil
       return handled ? .handled : .discarded
     }
+    CrossSoftKeyboard.shared.registerDismissHandler { [weak self] in
+      self?.withRetainedBridge { swiftui_android_bridge_hide_keyboard($0) }
+    }
   }
 
   /// Clears cached text and control measurements (for density or font-scale changes).
@@ -1951,6 +1957,7 @@ public final class AndroidHost {
   fileprivate func destroyBridge(env: SwiftUIJNIEnvironment) {
     if Self.activeHost === self {
       Self.activeHost = nil
+      CrossSoftKeyboard.shared.registerDismissHandler(nil)
     }
     bridgeLock.lock()
     let ptr = _bridge
@@ -2411,6 +2418,22 @@ public func androidFocus(
   guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
   return hostRef.takeUnretainedValue().update(env: env, host: host) {
     $0.interact(NodeID(rawValue: Int(id)), .focus(focused != 0))
+  }
+}
+
+@MainActor @_cdecl("Java_dev_crossswift_swiftui_SwiftUIComposeHost_nativeKeyboardHeightChanged")
+public func androidKeyboardHeightChanged(
+  _ env: SwiftUIJNIEnvironment, _ host: jobject, _ handle: jlong,
+  _ heightDp: jdouble, _ viewportWidthDp: jdouble, _ viewportHeightDp: jdouble
+) -> jstring? {
+  guard let hostRef = AndroidHost.fromHandle(handle) else { return nil }
+  return hostRef.takeUnretainedValue().update(env: env, host: host) { renderer in
+    CrossSoftKeyboard.shared.updateKeyboardHeight(
+      heightDp,
+      viewportWidth: viewportWidthDp,
+      viewportHeight: viewportHeightDp
+    )
+    renderer.renderIfNeeded()
   }
 }
 

@@ -9,6 +9,7 @@ public final class SwiftComposeAndroidHost: @unchecked Sendable {
   public let session: ComposeSession
   private let refreshLock = CoreLock()
   private var jniRefreshListener: OpaquePointer?
+  private var jniDismissKeyboardListener: OpaquePointer?
 
   public init(session: ComposeSession) {
     self.session = session
@@ -112,16 +113,51 @@ public final class SwiftComposeAndroidHost: @unchecked Sendable {
     }
   }
 
-  fileprivate func destroy(env: SwiftComposeJNIEnv?) {
-    session.setRefreshHandler(nil)
-    session.close()
+  fileprivate func installJNIDismissKeyboardListener(
+    env: SwiftComposeJNIEnv?,
+    runnable: SwiftComposeJObject?
+  ) {
+    let nextListener = runnable.flatMap { sc_jni_create_refresh_listener(env, $0) }
+    ComposeKeyboardController.shared.setDismissHandler(nil)
     let previous = refreshLock.withLock { () -> OpaquePointer? in
-      let old = jniRefreshListener
-      jniRefreshListener = nil
+      let old = jniDismissKeyboardListener
+      jniDismissKeyboardListener = nextListener
       return old
     }
     if let previous {
       sc_jni_destroy_refresh_listener(env, previous)
+    }
+    if nextListener != nil {
+      ComposeKeyboardController.shared.setDismissHandler { [weak self] in
+        self?.invokeJNIDismissKeyboardListener()
+      }
+    }
+  }
+
+  private func invokeJNIDismissKeyboardListener() {
+    refreshLock.withLock {
+      if let listener = jniDismissKeyboardListener {
+        sc_jni_invoke_refresh_listener(listener)
+      }
+    }
+  }
+
+  fileprivate func destroy(env: SwiftComposeJNIEnv?) {
+    session.setRefreshHandler(nil)
+    ComposeKeyboardController.shared.setDismissHandler(nil)
+    session.close()
+    let (previousRefresh, previousDismiss) = refreshLock.withLock { () -> (OpaquePointer?, OpaquePointer?) in
+      let oldRefresh = jniRefreshListener
+      let oldDismiss = jniDismissKeyboardListener
+      jniRefreshListener = nil
+      jniDismissKeyboardListener = nil
+      return (oldRefresh, oldDismiss)
+    }
+    if let previousRefresh {
+      sc_jni_destroy_refresh_listener(env, previousRefresh)
+    }
+    if let previousDismiss {
+      sc_jni_destroy_refresh_listener(env, previousDismiss)
     }
   }
 }
@@ -188,6 +224,38 @@ public func swiftComposeNativeSetRefreshCallback(
   _ = clazz
   guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return }
   ref.takeUnretainedValue().installJNIRefreshListener(env: env, runnable: runnable)
+}
+
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeSetDismissKeyboardCallback")
+public func swiftComposeNativeSetDismissKeyboardCallback(
+  _ env: SwiftComposeJNIEnv?,
+  _ clazz: SwiftComposeJObject?,
+  _ handle: SwiftComposeJLong,
+  _ runnable: SwiftComposeJObject?
+) {
+  _ = clazz
+  guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return }
+  ref.takeUnretainedValue().installJNIDismissKeyboardListener(env: env, runnable: runnable)
+}
+
+@_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeOnKeyboardHeightChanged")
+public func swiftComposeNativeOnKeyboardHeightChanged(
+  _ env: SwiftComposeJNIEnv?,
+  _ clazz: SwiftComposeJObject?,
+  _ handle: SwiftComposeJLong,
+  _ heightDp: SwiftComposeJDouble,
+  _ viewportWidthDp: SwiftComposeJDouble,
+  _ viewportHeightDp: SwiftComposeJDouble
+) -> SwiftComposeJString? {
+  _ = clazz
+  guard let ref = SwiftComposeAndroidHost.fromHandle(handle) else { return nil }
+  let changed = ComposeKeyboardController.shared.reportKeyboardHeight(
+    heightDp,
+    viewportWidthDp: viewportWidthDp,
+    viewportHeightDp: viewportHeightDp
+  )
+  guard changed, let json = ref.takeUnretainedValue().renderIfNeededJSON() else { return nil }
+  return makeJNIString(env, json)
 }
 
 @_cdecl("Java_dev_crossswift_compose_ComposeBridge_nativeSetSystemTheme")

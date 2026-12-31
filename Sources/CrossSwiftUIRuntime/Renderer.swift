@@ -40,6 +40,7 @@
   private var contentSize: Size
   private var hoveredNodeIDs: [NodeID] = []
   private var focused: NodeID?
+  private var hadBoundFocusedEditor = false
   private var dragging: (
     id: NodeID, isHighPriority: Bool, start: CGPoint, origins: [NodeID: CGPoint],
     namedOrigins: [AnyHashable: CGPoint],
@@ -163,6 +164,8 @@
     continuousHoverActions.removeAll()
     lastContinuousHoverPoints.removeAll()
     focused = nil
+    hadBoundFocusedEditor = false
+    CrossSoftKeyboard.shared.unregisterRenderer(self)
     dragging = nil
     scrollDrag = nil
     pointerDown = nil
@@ -273,6 +276,7 @@
     if !isAttached {
       attachObservers()
     }
+    CrossSoftKeyboard.shared.registerRenderer(self)
     guard mounted == nil else {
       renderIfNeeded()
       return
@@ -292,6 +296,7 @@
     )
     mounted = mountedTree
     tree = mountedTree
+    hadBoundFocusedEditor = Self.containsBoundFocusedEditor(mountedTree)
     LifecycleRegistry.shared.commit(root: rootPath)
     isRendering = false
 
@@ -653,6 +658,46 @@
       chain.forEach { $0.focusAction?(value) }
     case .pressed(let value): node.pressedAction?(value && node.props.enabled)
     }
+  }
+
+  /// Clears the currently focused editor (invoking `@FocusState` bindings) and optionally
+  /// notifies the platform host to dismiss the software keyboard.
+  public func clearFocus(notifyKeyboardHost: Bool = true) {
+    let previous = focused
+    focused = nil
+    if let previous {
+      var chain: [Element] = []
+      if ancestry(previous, in: tree, into: &chain) {
+        if chain.first?.kind == .textField && !backend.environment.drawsDesktopControls {
+          setNeedsRender()
+        }
+        chain.forEach { $0.focusAction?(false) }
+      }
+    }
+    if notifyKeyboardHost {
+      CrossSoftKeyboard.shared.requestHostDismiss()
+    }
+  }
+
+  private static func containsBoundFocusedEditor(_ element: Element) -> Bool {
+    if element.kind == .textField && element.boundFocus == true {
+      return true
+    }
+    for child in element.children {
+      if containsBoundFocusedEditor(child) { return true }
+    }
+    return false
+  }
+
+  private func syncBoundFocusDismissal(in root: Element) {
+    let hasBoundFocus = Self.containsBoundFocusedEditor(root)
+    let lostBoundFocus = hadBoundFocusedEditor && !hasBoundFocus
+    hadBoundFocusedEditor = hasBoundFocus
+    guard lostBoundFocus else { return }
+    if let focusedID = focused, let node = find(focusedID, in: root), node.boundFocus == false {
+      focused = nil
+    }
+    CrossSoftKeyboard.shared.requestHostDismiss()
   }
   private func updateHover(_ chain: [Element], point: CGPoint? = nil) {
     let ids = chain.map(\.id)
@@ -1595,6 +1640,7 @@
     }
     mounted = mountedTree
     tree = mountedTree
+    syncBoundFocusDismissal(in: mountedTree)
     refreshMountedGeometryChildren(mountedTree)
     layoutAnimations.finishPass(mounted: mountedTree, structureChanged: allocator.structureChanged)
     refreshHoverActions()

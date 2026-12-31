@@ -1986,11 +1986,21 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
     )
 
     let env = EnvironmentValues.current
+    if let tabCollector = env._tabBarVisibilityCollector {
+      if let tabVis = collector.barVisibilities[.tabBar] {
+        tabCollector.record(tabVis, for: .tabBar)
+      } else if let autoVis = collector.barVisibilities[.automatic] {
+        tabCollector.record(autoVis, for: .automatic)
+      }
+    }
     let desktop = env.drawsDesktopControls
     let activeTitle = (collector.title?.isEmpty == false ? collector.title : nil) ?? fallbackTitle
     let explicitMode = collector.titleDisplayMode ?? .automatic
     let slots = collector.toolbarSlots
-    let hasNavBar = !activeTitle.isEmpty || totalDepth > 0 || slots.hasTopBarItems || collector.toolbarSearchView != nil
+    let navBarVisibility = collector.resolvedVisibility(for: .navigationBar)
+    let bottomBarVisibility = collector.resolvedVisibility(for: .bottomBar)
+    let hasNavBar = navBarVisibility != .hidden
+      && (!activeTitle.isEmpty || totalDepth > 0 || slots.hasTopBarItems || collector.toolbarSearchView != nil)
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     // The mobile hosts pin the drawer below the title while the title scrolls away.
     let scrollsAboveDrawer = collector.keepsSearchDrawerVisible
@@ -2188,7 +2198,7 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
     }
     stackChildren.append(pageContentEl)
 
-    if slots.hasBottomBarItems {
+    if slots.hasBottomBarItems && bottomBarVisibility != .hidden {
       stackChildren.append(
         _render(
           _ToolbarBottomBarView(bottomItems: slots.bottom, statusItems: slots.status),

@@ -16,6 +16,7 @@ void swiftui_android_bridge_schedule_render(SwiftUIAndroidBridge *bridge);
 void swiftui_android_bridge_open_url(SwiftUIAndroidBridge *bridge, const char *url);
 void swiftui_android_bridge_set_orientation(SwiftUIAndroidBridge *bridge, jint mode);
 void swiftui_android_bridge_set_system_bars_hidden(SwiftUIAndroidBridge *bridge, jboolean hidden);
+void swiftui_android_bridge_hide_keyboard(SwiftUIAndroidBridge *bridge);
 uint64_t swiftui_android_window_from_surface(JNIEnv *env, jobject surface);
 
 static inline jstring swiftui_android_string(JNIEnv *env, const jchar *text, jsize length) {

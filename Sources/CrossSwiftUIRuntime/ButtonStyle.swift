@@ -110,6 +110,8 @@ struct StyledButton<Label: View, Style: ButtonStyle>: View, _PrimitiveView {
           switch button.role {
           case .destructive: roleStr = "destructive"
           case .cancel: roleStr = "cancel"
+          case .close: roleStr = "close"
+          case .confirm: roleStr = "confirm"
           case nil: roleStr = ""
           }
           let resolvedTint = env.usesConfiguredIOS27Appearance

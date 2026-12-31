@@ -239,6 +239,7 @@ public struct NodeProps: Equatable {
   public var scrollAxes: Axis.Set = .vertical
   public var scrollOffset = Point.zero
   public var scrollContentInsets: EdgeInsets = .zero
+  public var scrollDismissesKeyboard: String? = nil
   var scrollTargetBox: ScrollTargetBox? = nil
   package var isLazyContainer = false
   public var placeholder = ""

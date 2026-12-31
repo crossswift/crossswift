@@ -1,5 +1,8 @@
 package dev.crossswift.swiftui
 
+import android.app.Activity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -109,6 +112,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -837,10 +841,20 @@ internal fun RenderTextField(
     val resolvedCap = resolveComposeCapitalization(autocapitalization, keyboardType, secure && !multiline)
     val requester = remember { FocusRequester() }
     val manager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val hostContext = LocalContext.current
     var focused by remember { mutableStateOf(false) }
     LaunchedEffect(boundFocus, enabled) {
         if (boundFocus == true && enabled && !focused) requester.requestFocus()
-        if (boundFocus == false && focused) manager.clearFocus()
+        if (boundFocus == false && focused) {
+            manager.clearFocus()
+            keyboardController?.hide()
+            val window = (hostContext as? Activity)?.window
+            if (window != null) {
+                WindowCompat.getInsetsController(window, window.decorView)
+                    .hide(WindowInsetsCompat.Type.ime())
+            }
+        }
     }
     // An unbound editor otherwise keeps Swift's keyboard accessory mounted after Back.
     if (focused && boundFocus == null) {
@@ -870,7 +884,6 @@ internal fun RenderTextField(
         keyboardType = resolvedKbType,
         imeAction = action,
     )
-    val keyboardController = LocalSoftwareKeyboardController.current
     val keyboardActions = KeyboardActions(
         onNext = {
             onSubmit?.invoke()

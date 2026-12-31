@@ -199,6 +199,74 @@ public struct Ellipse: Shape {
   }
 }
 
+/// A rounded rectangle whose corners align concentrically with its container's corner geometry.
+public struct ConcentricRectangle: Shape, Equatable, Hashable, Sendable {
+  public var topLeadingCorner: Edge.Corner.Style
+  public var topTrailingCorner: Edge.Corner.Style
+  public var bottomLeadingCorner: Edge.Corner.Style
+  public var bottomTrailingCorner: Edge.Corner.Style
+  public var isUniform: Bool
+  private var insetAmount: CGFloat = 0
+
+  nonisolated public init(
+    corners: Edge.Corner.Style = .concentric,
+    isUniform: Bool = false
+  ) {
+    self.topLeadingCorner = corners
+    self.topTrailingCorner = corners
+    self.bottomLeadingCorner = corners
+    self.bottomTrailingCorner = corners
+    self.isUniform = isUniform
+  }
+
+  nonisolated public init(
+    topLeadingCorner: Edge.Corner.Style? = nil,
+    topTrailingCorner: Edge.Corner.Style? = nil,
+    bottomLeadingCorner: Edge.Corner.Style? = nil,
+    bottomTrailingCorner: Edge.Corner.Style? = nil,
+    isUniform: Bool = false
+  ) {
+    self.topLeadingCorner = topLeadingCorner ?? .concentric
+    self.topTrailingCorner = topTrailingCorner ?? .concentric
+    self.bottomLeadingCorner = bottomLeadingCorner ?? .concentric
+    self.bottomTrailingCorner = bottomTrailingCorner ?? .concentric
+    self.isUniform = isUniform
+  }
+
+  nonisolated public var cornerRadius: CGFloat {
+    let base: CGFloat
+    if isUniform {
+      base = max(
+        topLeadingCorner.resolvedRadius,
+        max(
+          topTrailingCorner.resolvedRadius,
+          max(bottomLeadingCorner.resolvedRadius, bottomTrailingCorner.resolvedRadius)
+        )
+      )
+    } else {
+      base = topLeadingCorner.resolvedRadius
+    }
+    return max(0, base - insetAmount)
+  }
+
+  nonisolated public func inset(by amount: CGFloat) -> ConcentricRectangle {
+    var copy = self
+    copy.insetAmount += amount
+    return copy
+  }
+
+  nonisolated public func path(in rect: CGRect) -> Path {
+    let insetRect = CGRect(
+      x: rect.minX + insetAmount,
+      y: rect.minY + insetAmount,
+      width: max(0, rect.width - insetAmount * 2),
+      height: max(0, rect.height - insetAmount * 2)
+    )
+    let r = min(cornerRadius, min(insetRect.width, insetRect.height) / 2)
+    return Path(roundedRect: insetRect, cornerRadius: r, style: .continuous)
+  }
+}
+
 // MARK: - ShapeStyle Hierarchy
 
 public protocol ShapeStyle {

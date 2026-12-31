@@ -309,4 +309,24 @@ final class CrossUIKitTests: XCTestCase {
     XCTAssertNotNil(pb.string)
     XCTAssertNotNil(pb.color)
   }
+
+  @MainActor
+  func testResponderKeyboardNotificationsAndResignFirstResponderDismissal() {
+    XCTAssertEqual(UIResponder.keyboardWillShowNotification, UIWindow.keyboardWillShowNotification)
+    XCTAssertEqual(UIResponder.keyboardWillHideNotification, UIWindow.keyboardWillHideNotification)
+    XCTAssertEqual(UIResponder.keyboardFrameEndUserInfoKey, UIWindow.keyboardFrameEndUserInfoKey)
+
+    let responder = UIResponder()
+    XCTAssertTrue(responder.resignFirstResponder())
+    #if canImport(ObjectiveC)
+      XCTAssertTrue(
+        UIApplication.shared.sendAction(
+          #selector(UIResponder.resignFirstResponder),
+          to: nil,
+          from: nil,
+          for: nil
+        )
+      )
+    #endif
+  }
 }

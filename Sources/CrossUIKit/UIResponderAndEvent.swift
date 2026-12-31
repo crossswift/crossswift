@@ -1,9 +1,22 @@
+import CrossSwiftUIRuntime
 import Foundation
 
 // MARK: - UIResponder
 
 @MainActor
 open class UIResponder: NSObject {
+  nonisolated public static let keyboardWillShowNotification = CrossSoftKeyboard.willShowNotification
+  nonisolated public static let keyboardDidShowNotification = CrossSoftKeyboard.didShowNotification
+  nonisolated public static let keyboardWillHideNotification = CrossSoftKeyboard.willHideNotification
+  nonisolated public static let keyboardDidHideNotification = CrossSoftKeyboard.didHideNotification
+  nonisolated public static let keyboardWillChangeFrameNotification = CrossSoftKeyboard.willChangeFrameNotification
+  nonisolated public static let keyboardDidChangeFrameNotification = CrossSoftKeyboard.didChangeFrameNotification
+
+  nonisolated public static let keyboardFrameBeginUserInfoKey = CrossSoftKeyboard.frameBeginUserInfoKey
+  nonisolated public static let keyboardFrameEndUserInfoKey = CrossSoftKeyboard.frameEndUserInfoKey
+  nonisolated public static let keyboardAnimationDurationUserInfoKey = CrossSoftKeyboard.animationDurationUserInfoKey
+  nonisolated public static let keyboardAnimationCurveUserInfoKey = CrossSoftKeyboard.animationCurveUserInfoKey
+
   public weak var nextResponderOverride: UIResponder?
   private var isCurrentlyFirstResponder = false
 
@@ -25,6 +38,9 @@ open class UIResponder: NSObject {
     super.init()
   }
 
+  #if canImport(ObjectiveC)
+    @objc
+  #endif
   @discardableResult
   open func becomeFirstResponder() -> Bool {
     guard canBecomeFirstResponder else { return false }
@@ -32,10 +48,14 @@ open class UIResponder: NSObject {
     return true
   }
 
+  #if canImport(ObjectiveC)
+    @objc
+  #endif
   @discardableResult
   open func resignFirstResponder() -> Bool {
     guard canResignFirstResponder else { return false }
     isCurrentlyFirstResponder = false
+    CrossSoftKeyboard.shared.dismiss()
     return true
   }
 

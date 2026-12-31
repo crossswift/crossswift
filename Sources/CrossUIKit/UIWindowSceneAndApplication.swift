@@ -1,4 +1,5 @@
 import CrossAppKit
+import CrossSwiftUIRuntime
 import Foundation
 import NativeAPI
 
@@ -244,17 +245,6 @@ open class UIWindow: UIView {
   public static let didBecomeHiddenNotification = Notification.Name("UIWindowDidBecomeHiddenNotification")
   public static let didBecomeKeyNotification = Notification.Name("UIWindowDidBecomeKeyNotification")
   public static let didResignKeyNotification = Notification.Name("UIWindowDidResignKeyNotification")
-  public static let keyboardWillShowNotification = Notification.Name("UIKeyboardWillShowNotification")
-  public static let keyboardDidShowNotification = Notification.Name("UIKeyboardDidShowNotification")
-  public static let keyboardWillHideNotification = Notification.Name("UIKeyboardWillHideNotification")
-  public static let keyboardDidHideNotification = Notification.Name("UIKeyboardDidHideNotification")
-  public static let keyboardWillChangeFrameNotification = Notification.Name("UIKeyboardWillChangeFrameNotification")
-  public static let keyboardDidChangeFrameNotification = Notification.Name("UIKeyboardDidChangeFrameNotification")
-
-  public static let keyboardFrameBeginUserInfoKey = "UIKeyboardFrameBeginUserInfoKey"
-  public static let keyboardFrameEndUserInfoKey = "UIKeyboardFrameEndUserInfoKey"
-  public static let keyboardAnimationDurationUserInfoKey = "UIKeyboardAnimationDurationUserInfoKey"
-  public static let keyboardAnimationCurveUserInfoKey = "UIKeyboardAnimationCurveUserInfoKey"
 
   public var windowScene: UIWindowScene? {
     didSet {
@@ -670,27 +660,51 @@ open class UIApplication: UIResponder, @unchecked Sendable {
 
   @discardableResult
   public func sendAction(_ action: Selector, to target: Any?, from sender: Any?, for event: UIEvent?) -> Bool {
+    let isResignFirstResponder: Bool
+    #if canImport(ObjectiveC)
+      isResignFirstResponder = action == #selector(UIResponder.resignFirstResponder)
+    #else
+      isResignFirstResponder = String(describing: action).contains("resignFirstResponder")
+    #endif
     if let explicitTarget = target as? any _UIActionInvoking {
-      return explicitTarget._invokeAction(action, sender: sender)
+      let handled = explicitTarget._invokeAction(action, sender: sender)
+      if isResignFirstResponder {
+        CrossSoftKeyboard.shared.dismiss()
+        return true
+      }
+      return handled
     }
     #if canImport(ObjectiveC)
       if let objTarget = target as? NSObject, objTarget.responds(to: action) {
         _ = objTarget.perform(action, with: sender)
+        if isResignFirstResponder {
+          CrossSoftKeyboard.shared.dismiss()
+        }
         return true
       }
     #endif
     var responder: UIResponder? = (target as? UIResponder) ?? (sender as? UIResponder) ?? keyWindow?.rootViewController
     while let r = responder {
       if let invokable = r as? any _UIActionInvoking, invokable._invokeAction(action, sender: sender) {
+        if isResignFirstResponder {
+          CrossSoftKeyboard.shared.dismiss()
+        }
         return true
       }
       #if canImport(ObjectiveC)
         if r.responds(to: action) {
           _ = r.perform(action, with: sender)
+          if isResignFirstResponder {
+            CrossSoftKeyboard.shared.dismiss()
+          }
           return true
         }
       #endif
       responder = r.next
+    }
+    if isResignFirstResponder {
+      CrossSoftKeyboard.shared.dismiss()
+      return true
     }
     return false
   }

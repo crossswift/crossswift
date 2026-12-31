@@ -999,6 +999,8 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
     if EnvironmentValues.current.usesNativeScroll {
       var p = NodeProps()
       p.scrollAxes = axes
+      let dismissMode = EnvironmentValues.current.scrollDismissesKeyboardMode
+      p.scrollDismissesKeyboard = dismissMode == .automatic ? nil : dismissMode.wireName
       p.clipped = true
       p.showsScrollIndicators = showsIndicators
       p.fillWidth = true
@@ -1038,6 +1040,8 @@ public struct ScrollView<Content: View>: View, _PrimitiveView {
     var p = NodeProps()
     p.scrollAxes = axes
     p.scrollOffset = offset
+    let dismissMode = EnvironmentValues.current.scrollDismissesKeyboardMode
+    p.scrollDismissesKeyboard = dismissMode == .automatic ? nil : dismissMode.wireName
     p.clipped = true
     p.showsScrollIndicators = showsIndicators
     p.fillWidth = true

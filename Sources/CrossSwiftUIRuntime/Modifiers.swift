@@ -15,6 +15,39 @@ public enum ScenePadding: Hashable, Sendable {
 
 public enum Edge: Equatable, Hashable, Sendable {
   case top, leading, bottom, trailing
+
+  public enum Corner {
+    public struct Style: Equatable, Hashable, Sendable {
+      enum Kind: Equatable, Hashable, Sendable {
+        case fixed(CGFloat)
+        case concentric(minimum: CGFloat?)
+      }
+
+      let kind: Kind
+
+      nonisolated public static let concentric = Style(kind: .concentric(minimum: nil))
+
+      nonisolated public static func fixed(_ radius: CGFloat) -> Style {
+        Style(kind: .fixed(max(0, radius)))
+      }
+
+      nonisolated public static func fixed(_ size: CGSize) -> Style {
+        Style(kind: .fixed(max(0, min(size.width, size.height))))
+      }
+
+      nonisolated public static func concentric(minimum: Style) -> Style {
+        Style(kind: .concentric(minimum: minimum.resolvedRadius))
+      }
+
+      nonisolated var resolvedRadius: CGFloat {
+        switch kind {
+        case .fixed(let radius): return max(0, radius)
+        case .concentric(let minimum): return max(0, minimum ?? 16)
+        }
+      }
+    }
+  }
+
   public struct Set: OptionSet, Hashable, Sendable {
     public let rawValue: Int
     public init(rawValue: Int) { self.rawValue = rawValue }

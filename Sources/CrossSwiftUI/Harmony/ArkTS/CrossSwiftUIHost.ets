@@ -1,4 +1,5 @@
 import curves from '@ohos.curves';
+import inputMethod from '@ohos.inputMethod';
 import { displaySync } from '@kit.ArkGraphics2D';
 import {
   LengthMetrics,
@@ -313,6 +314,7 @@ interface GalleryNode {
   scrollOffsetX?: number;
   scrollOffsetY?: number;
   scrollBottomInset?: number;
+  scrollDismissesKeyboard?: string;
   selected: boolean;
   enabled: boolean;
   hitTesting: boolean;
@@ -396,6 +398,7 @@ interface RawGalleryNode {
   scrollOffsetX?: number;
   scrollOffsetY?: number;
   scrollBottomInset?: number;
+  scrollDismissesKeyboard?: string;
   selected?: boolean;
   enabled?: boolean;
   hitTesting?: boolean;
@@ -437,6 +440,7 @@ interface HarmonyFrameEnvelope {
   contentWidth?: number;
   contentHeight?: number;
   hasActiveAnimations?: boolean;
+  dismissKeyboardToken?: number;
   upserts?: RawGalleryNode[];
   childOrders?: ChildOrderPatch[];
   removes?: number[];
@@ -502,6 +506,7 @@ function hydrateGalleryNode(raw: RawGalleryNode): GalleryNode {
     scrollOffsetX: raw.scrollOffsetX ?? 0,
     scrollOffsetY: raw.scrollOffsetY ?? 0,
     scrollBottomInset: raw.scrollBottomInset,
+    scrollDismissesKeyboard: raw.scrollDismissesKeyboard,
     selected: raw.selected ?? false,
     enabled: raw.enabled ?? true,
     hitTesting: raw.hitTesting ?? true,
@@ -1085,8 +1090,15 @@ struct GalleryElement {
     this.lastFocusRequest = snap.boundFocus;
     if (snap.boundFocus === undefined || snap.boundFocus === this.editorFocused) return;
     const controller = this.getUIContext().getFocusController();
-    if (snap.boundFocus) controller.requestFocus('swift-editor-' + String(snap.id));
-    else controller.clearFocus();
+    if (snap.boundFocus) {
+      controller.requestFocus('swift-editor-' + String(snap.id));
+    } else {
+      controller.clearFocus();
+      try {
+        inputMethod.getController().stopInputSession().catch(() => {});
+      } catch (_err) {
+      }
+    }
   }
 
   private editorEnterKey(): EnterKeyType {
@@ -2487,6 +2499,16 @@ struct GalleryElement {
       .initialOffset({ xOffset: 0, yOffset: this.savedOffset() })
       .onAreaChange(() => this.updateScrollPosition())
       .onWillScroll((x: number, y: number, state: ScrollState) => {
+        const dismissMode = this.model.snapshot.scrollDismissesKeyboard;
+        if (state === ScrollState.Scroll &&
+          (dismissMode === 'immediately' || dismissMode === 'interactively') &&
+          (Math.abs(x) > 0.5 || Math.abs(y) > 0.5)) {
+          try {
+            this.getUIContext().getFocusController().clearFocus();
+            inputMethod.getController().stopInputSession().catch(() => {});
+          } catch (_err) {
+          }
+        }
         if (this.sheetDrag?.enabled && this.model.snapshot.scrollDirection !== 'horizontal') {
           return this.sheetDrag.consume(x, y, state, this.scroller.currentOffset().yOffset);
         }
@@ -2954,6 +2976,14 @@ struct Index {
   @StorageProp('crossSwiftSafeLeftPx') @Watch('onSafeAreaChange') safeLeftPx: number = 0;
   @StorageProp('crossSwiftSafeRightPx') @Watch('onSafeAreaChange') safeRightPx: number = 0;
   private mounted: boolean = false;
+  private viewportWidth: number = 0;
+  private lastDismissKeyboardToken: number = 0;
+  private keyboardListenerWindow: window.Window | undefined = undefined;
+  private onKeyboardHeightChange: (heightPx: number) => void = (heightPx: number): void => {
+    if (!this.mounted || this.surfaceId !== 0) return;
+    const heightVp = this.pxToVpSafe(heightPx);
+    this.emitEvent(0, 23, `${heightVp}|${this.viewportWidth}|${this.viewportHeight}`);
+  };
   private lastSysBarDark: boolean | undefined = undefined;
   private lastSysBarBg: string = '';
   private modelById: Map<number, GalleryModel> = new Map<number, GalleryModel>();
@@ -2978,6 +3008,55 @@ struct Index {
       this.pxScale = scale;
     }
     this.updateSafeAreaInsets(false);
+    this.attachKeyboardHeightListener();
+  }
+
+  private dismissSoftKeyboard(): void {
+    try {
+      this.getUIContext().getFocusController().clearFocus();
+    } catch (_err) {
+    }
+    try {
+      inputMethod.getController().stopInputSession().catch(() => {});
+    } catch (_err) {
+    }
+  }
+
+  private attachKeyboardHeightListener(): void {
+    if (this.isDesktop || this.surfaceId !== 0 || this.keyboardListenerWindow) return;
+    const bindWindow = (win: window.Window): void => {
+      if (this.keyboardListenerWindow) return;
+      this.keyboardListenerWindow = win;
+      try {
+        win.on('keyboardHeightChange', this.onKeyboardHeightChange);
+      } catch (_err) {
+      }
+    };
+    const stored = AppStorage.get<window.Window>('crossSwiftMainWindow');
+    if (stored) {
+      bindWindow(stored);
+      return;
+    }
+    try {
+      const ctx = this.getUIContext().getHostContext();
+      if (ctx) {
+        window.getLastWindow(ctx).then((win: window.Window) => {
+          bindWindow(win);
+        }).catch(() => {});
+      }
+    } catch (_err) {
+    }
+  }
+
+  private detachKeyboardHeightListener(): void {
+    const win = this.keyboardListenerWindow;
+    this.keyboardListenerWindow = undefined;
+    if (win) {
+      try {
+        win.off('keyboardHeightChange', this.onKeyboardHeightChange);
+      } catch (_err) {
+      }
+    }
   }
 
   private pxToVpSafe(px: number): number {
@@ -3147,6 +3226,11 @@ struct Index {
     this.contentWidth = envelope.contentWidth ?? 0;
     this.contentHeight = contentH;
     this.syncAnimationDriver(Boolean(envelope.hasActiveAnimations));
+    if (envelope.dismissKeyboardToken !== undefined &&
+      envelope.dismissKeyboardToken !== this.lastDismissKeyboardToken) {
+      this.lastDismissKeyboardToken = envelope.dismissKeyboardToken;
+      this.dismissSoftKeyboard();
+    }
 
     const incomingGen = typeof envelope.sessionGeneration === 'number' ? envelope.sessionGeneration : -1;
     const generationMismatch = incomingGen >= 0 &&
@@ -3310,6 +3394,7 @@ struct Index {
   }
 
   aboutToDisappear(): void {
+    this.detachKeyboardHeightListener();
     this.stopAnimationDriver();
     this.modelById.clear();
     this.tree = undefined;
@@ -3374,6 +3459,7 @@ struct Index {
       const width = Number(area.width);
       const height = Number(area.height);
       if (width <= 0 || height <= 0) return;
+      this.viewportWidth = width;
       this.viewportHeight = height;
       const scale = this.getUIContext().vp2px(1);
       if (Number.isFinite(scale) && scale > 0) {

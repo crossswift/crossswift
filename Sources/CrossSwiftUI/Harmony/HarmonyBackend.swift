@@ -60,6 +60,17 @@ public enum HarmonyHost {
         let x = Double(parts[1]), x.isFinite, let y = Double(parts[2]), y.isFinite
       else { return }
       _ = renderer.input(id: nodeID, event: phase, point: CGPoint(x: x, y: y))
+    case 23:
+      let parts = payload.split(separator: "|", omittingEmptySubsequences: false)
+      guard let first = parts.first, let height = Double(first), height.isFinite else { return }
+      let viewportWidth = parts.count >= 2 ? (Double(parts[1]) ?? 0) : 0
+      let viewportHeight = parts.count >= 3 ? (Double(parts[2]) ?? 0) : 0
+      CrossSoftKeyboard.shared.updateKeyboardHeight(
+        max(0, height),
+        viewportWidth: max(0, viewportWidth),
+        viewportHeight: max(0, viewportHeight)
+      )
+      renderer.setNeedsRender()
     default: break
     }
   }
@@ -247,6 +258,7 @@ public final class HarmonyBackend: RenderBackend {
   private var lastRootId: Int = 0
   private var lastHasActiveAnimations = false
   private var lastWindowMeta: WindowMeta?
+  private var lastDismissKeyboardToken: Int = 0
 
   private static func defaultEnvironment(
     processEnvironment: [String: String] = ProcessInfo.processInfo.environment
@@ -287,6 +299,14 @@ public final class HarmonyBackend: RenderBackend {
       measurer.mobileTrackingCalibrationEnabled = true
     #endif
     self.leafMeasurer = measurer
+    if surfaceId == 0 {
+      MainActor.assumeIsolated {
+        self.lastDismissKeyboardToken = CrossSoftKeyboard.shared.resignRequestCount
+        CrossSoftKeyboard.shared.registerDismissHandler { [weak self] in
+          self?.emitDismissKeyboardEnvelopeIfNeeded()
+        }
+      }
+    }
   }
 
   /// Creates a `LayoutEngine` pre-wired with ``leafMeasurer``.
@@ -324,6 +344,34 @@ public final class HarmonyBackend: RenderBackend {
     stopAnimationTimer()
   }
 
+  @MainActor
+  private func emitDismissKeyboardEnvelopeIfNeeded() {
+    let token = CrossSoftKeyboard.shared.resignRequestCount
+    guard token != lastDismissKeyboardToken else { return }
+    lastDismissKeyboardToken = token
+    guard lastRootId != 0 else { return }
+    let meta = lastWindowMeta
+    let envelope = FrameEnvelope(
+      mode: .noop,
+      sessionGeneration: deltaTracker.sessionGeneration,
+      rootId: lastRootId,
+      isDark: meta?.isDark ?? (environment.colorScheme == .dark),
+      windowTransparent: (meta?.transparent ?? false) ? true : nil,
+      windowBleed: meta?.bleed,
+      windowCornerRadius: meta?.cornerRadius,
+      contentWidth: meta?.contentWidth ?? 0,
+      contentHeight: meta?.contentHeight ?? 0,
+      hasActiveAnimations: lastHasActiveAnimations,
+      dismissKeyboardToken: token,
+      upserts: nil,
+      childOrders: nil,
+      removes: nil
+    )
+    if let data = try? jsonEncoder.encode(envelope) {
+      String(decoding: data, as: UTF8.self).withCString { update(context, $0) }
+    }
+  }
+
   public func requestRender(_ render: @escaping () -> Void) -> Bool {
     if !renderScheduled {
       renderScheduled = true
@@ -354,6 +402,7 @@ public final class HarmonyBackend: RenderBackend {
         contentWidth: meta?.contentWidth ?? 0,
         contentHeight: meta?.contentHeight ?? 0,
         hasActiveAnimations: false,
+        dismissKeyboardToken: nil,
         upserts: nil,
         childOrders: nil,
         removes: nil
@@ -440,11 +489,17 @@ public final class HarmonyBackend: RenderBackend {
     let delta = deltaTracker.diff(rootOrder: [rootID], items: items)
     let metaChanged = windowMeta != lastWindowMeta
     let animChanged = hasAnimations != lastHasActiveAnimations
+    let currentDismissToken = MainActor.assumeIsolated { CrossSoftKeyboard.shared.resignRequestCount }
+    let dismissChanged = currentDismissToken != lastDismissKeyboardToken
     lastRootId = rootID
     lastWindowMeta = windowMeta
     lastHasActiveAnimations = hasAnimations
+    if dismissChanged {
+      lastDismissKeyboardToken = currentDismissToken
+    }
+    let dismissTokenOut: Int? = dismissChanged ? currentDismissToken : nil
 
-    if delta.mode == .noop && !metaChanged && !animChanged {
+    if delta.mode == .noop && !metaChanged && !animChanged && !dismissChanged {
       if hasAnimations {
         ensureAnimationTimer()
       } else {
@@ -467,6 +522,7 @@ public final class HarmonyBackend: RenderBackend {
         contentWidth: contentWidth,
         contentHeight: contentHeight,
         hasActiveAnimations: hasAnimations,
+        dismissKeyboardToken: dismissTokenOut,
         upserts: nil,
         childOrders: nil,
         removes: nil
@@ -484,6 +540,7 @@ public final class HarmonyBackend: RenderBackend {
         contentWidth: contentWidth,
         contentHeight: contentHeight,
         hasActiveAnimations: hasAnimations,
+        dismissKeyboardToken: dismissTokenOut,
         upserts: delta.upserts.map(\.payload),
         childOrders: orders.isEmpty ? nil : orders,
         removes: nil
@@ -501,6 +558,7 @@ public final class HarmonyBackend: RenderBackend {
         contentWidth: contentWidth,
         contentHeight: contentHeight,
         hasActiveAnimations: hasAnimations,
+        dismissKeyboardToken: dismissTokenOut,
         upserts: delta.upserts.isEmpty ? nil : delta.upserts.map(\.payload),
         childOrders: orders.isEmpty ? nil : orders,
         removes: delta.removes.isEmpty ? nil : delta.removes
@@ -532,6 +590,7 @@ public final class HarmonyBackend: RenderBackend {
     let contentWidth: Double
     let contentHeight: Double
     let hasActiveAnimations: Bool
+    let dismissKeyboardToken: Int?
     let upserts: [Node]?
     let childOrders: [ChildOrderPatch]?
     let removes: [Int]?
@@ -604,6 +663,7 @@ public final class HarmonyBackend: RenderBackend {
     var scrollOffsetX: Double
     var scrollOffsetY: Double
     var scrollBottomInset: Double
+    var scrollDismissesKeyboard: String?
     var selected: Bool
     var enabled: Bool
     var hitTesting: Bool
@@ -636,7 +696,7 @@ public final class HarmonyBackend: RenderBackend {
       case foreground, background, border, borderWidth, radius, opacity
       case blurRadius, backdropBlurRadius, grayscale
       case shadowColor, shadowRadius, shadowX, shadowY
-      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY, scrollBottomInset
+      case clip, scrollIndicators, scrollDirection, scrollOffsetX, scrollOffsetY, scrollBottomInset, scrollDismissesKeyboard
       case selected, enabled, hitTesting
       case gradientKind, gradientAngle, gradientColors
       case boolValue, doubleValue, dateOffsetSeconds, minValue, maxValue, stepValue, intValue, sheetDragging
@@ -699,6 +759,7 @@ public final class HarmonyBackend: RenderBackend {
       if scrollOffsetX != 0 { try c.encode(scrollOffsetX, forKey: .scrollOffsetX) }
       if scrollOffsetY != 0 { try c.encode(scrollOffsetY, forKey: .scrollOffsetY) }
       if scrollBottomInset != 0 { try c.encode(scrollBottomInset, forKey: .scrollBottomInset) }
+      try c.encodeIfPresent(scrollDismissesKeyboard, forKey: .scrollDismissesKeyboard)
       if selected { try c.encode(true, forKey: .selected) }
       if !enabled { try c.encode(false, forKey: .enabled) }
       if !hitTesting { try c.encode(false, forKey: .hitTesting) }
@@ -989,6 +1050,7 @@ public final class HarmonyBackend: RenderBackend {
       scrollOffsetX: number(props.scrollOffset.x),
       scrollOffsetY: number(props.scrollOffset.y),
       scrollBottomInset: number(props.scrollContentInsets.bottom),
+      scrollDismissesKeyboard: kind == "scroll" ? props.scrollDismissesKeyboard : nil,
       selected: AccessibilityTraits(rawValue: props.accessibilityTraits).contains(.isSelected),
       enabled: props.enabled, hitTesting: props.hitTesting,
       gradientKind: resolvedGradientKind,
