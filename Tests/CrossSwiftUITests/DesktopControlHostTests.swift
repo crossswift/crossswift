@@ -230,7 +230,7 @@ extension DesktopControlHostTests {
       text: parts.joined(), runs: parts.map { TextMeasureRun(text: $0) }, font: face)
     let expected = NativeAPI.View.measureText(rich.text, options: .init(
       fontFamily: face.family, fontSize: Double(face.size), fontWeight: 400, italic: false,
-      maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: 0))
+      maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: 0, truncationMode: .tail))
     XCTAssertEqual(NativeAPILeafMeasurer().measureText(rich).width, expected.width, accuracy: 1)
   }
 
@@ -247,7 +247,7 @@ extension DesktopControlHostTests {
       XCTAssertLessThanOrEqual(abs(tracking), 0.04 * Double(face.size))
       let raw = NativeAPI.View.measureText(sample, options: .init(
         fontFamily: font.family, fontSize: Double(font.size), fontWeight: 600, italic: false,
-        maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: tracking))
+        maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: tracking, truncationMode: .tail))
       XCTAssertGreaterThanOrEqual(first.width, raw.width - 2)
       XCTAssertLessThanOrEqual(first.width, raw.width)
       var repeated = request
@@ -515,7 +515,7 @@ extension DesktopControlHostTests {
       let spacing = measurer.desktopTracking(text: text, font: face, tracking: 0, hasRuns: false)
       let raw = NativeAPI.View.measureText(text, options: .init(
         fontFamily: fitted.family, fontSize: Double(fitted.size), fontWeight: 400, italic: false,
-        maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: spacing))
+        maxWidth: 0, lineLimit: 1, lineSpacing: 0, tracking: spacing, truncationMode: .tail))
       var width: CInt = 0
       lineSize(try XCTUnwrap(layout(retained)), &width, nil)
       XCTAssertEqual(ceil(Double(width) / 1024), raw.width - 3, accuracy: 1, text)

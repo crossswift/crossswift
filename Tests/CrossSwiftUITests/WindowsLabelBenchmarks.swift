@@ -24,7 +24,7 @@ final class WindowsLabelBenchmarks: XCTestCase {
         NativeAPI.View.measureText(text, options: .init(
           fontSize: index == 1 ? 24 : 13, fontWeight: index == 0 ? 400 : 600, italic: false,
           maxWidth: index == 3 ? 75 : 0, lineLimit: index == 3 ? 0 : 1,
-          lineSpacing: 0, tracking: index == 2 ? 1 : 0))
+          lineSpacing: 0, tracking: index == 2 ? 1 : 0, truncationMode: .tail))
       }
     }
     let fallback = metrics()
