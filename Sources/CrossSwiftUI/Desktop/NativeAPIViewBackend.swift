@@ -3603,7 +3603,9 @@
           strikethrough: run.strikethrough || props.strikethrough,
           hasForeground: hasFg,
           foreground: resolvedColor,
-          tracking: nativeLeafMeasurer.runTracking(run.tracking != 0 ? run.tracking : props.tracking, font: rf),
+          tracking: nativeLeafMeasurer.runTracking(
+            run.tracking != 0 ? run.tracking : props.tracking, font: run.font ?? props.font,
+            text: run.text, lineLimit: props.lineLimit, paragraph: text),
           linkIndex: CInt(run.linkIndex ?? -1)
         )
       }
@@ -3644,6 +3646,8 @@
             } else {
               var probe = request
               probe.text = candidate
+              // Inherited runs need the logical face before per-run font resolution.
+              probe.font = props.font
               let runs = candidate == props.text ? props.textRuns
                 : DesktopTextTruncation.displayedRuns(props.textRuns, display: candidate, text: \.text)
               probe.runs = runs.map(TextMeasureRun.init)

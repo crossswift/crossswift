@@ -1287,6 +1287,20 @@ extension DesktopControlTests {
 }
 
 extension DesktopControlTests {
+  func testMixedParagraphUsesOnlySimpleHanAndLatinOnTheWidestLine() throws {
+    typealias Fit = TextMeasureRequest.DesktopTextAdvances
+    let face = Font.system(size: 13)
+    let text = "Hello 世界\r\n字体 ABC 中文\r\nTail"
+    let line = try XCTUnwrap(Fit.mixedParagraphAdvance(text, face: face))
+    XCTAssertEqual(line.count, 9)
+    XCTAssertEqual(line.width, 85.25, accuracy: 0.1)
+    for other in ["中文\nAB", "字 A", "字A\nWWWWWW", "字A\ne\u{301}", "字A\n👩‍💻", "字A\tB\nC"] {
+      XCTAssertNil(Fit.mixedParagraphAdvance(other, face: face))
+    }
+    XCTAssertNil(Fit.mixedParagraphAdvance(text, face: .custom("Other", size: 13)))
+    XCTAssertNil(Fit.mixedParagraphAdvance(text, face: .system(size: 13, weight: .bold)))
+  }
+
   func testHardBreakAdvancesUseTheWidestLineAndRespectFontDesign() throws {
     typealias Fit = TextMeasureRequest.DesktopTextAdvances
     let mono = Font.system(size: 13, design: .monospaced)
