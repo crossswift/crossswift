@@ -357,21 +357,47 @@
         return uprightFaces < 9
       }
 
+      private static let linuxHeavyOpticalCandidates = [
+        "Noto Sans",
+        "Nimbus Sans",
+        "Liberation Sans",
+        "Noto Sans Display",
+      ]
+
+      private func isRealDiscreteBoldFamily(
+        _ family: String,
+        targetWeight: Font.Weight
+      ) -> Bool {
+        guard let caps = familyCapabilities(family), caps.resolvedFamily == family,
+          caps.maxWeight == 700, !caps.isVariableWeight,
+          let boldFace = resolveNativeFont(.custom(family, size: Font.body.size).weight(.bold)),
+          boldFace.resolvedFamily == family, boldFace.resolvedWeight == 700,
+          !boldFace.isFamilyFallback, !boldFace.isSyntheticBold
+        else { return false }
+        guard let targetFace = resolveNativeFont(
+          .custom(family, size: Font.body.size).weight(targetWeight)),
+          targetFace.resolvedFamily == family, targetFace.resolvedWeight >= 700,
+          !targetFace.isFamilyFallback
+        else { return false }
+        return true
+      }
+
       // Some Linux installations have a variable family capped at ExtraBold.
-      // Look for a complete axis first. On Ubuntu, two installed bold faces
-      // have progressively denser strokes than Ubuntu Sans at the axis cap.
+      // Look for a complete axis first. On Ubuntu, discrete bold faces have
+      // progressively denser strokes than Ubuntu Sans at the axis cap; prefer
+      // fuller text-optical bolds for Heavy paired with DejaVu Sans for Black.
       // Use them as a pair only, so a missing Black face cannot invert the ramp.
       private func linuxOpticalWeightPair() -> (heavy: String, black: String)? {
-        let pair = (heavy: "Noto Sans Display", black: "DejaVu Sans")
-        for family in [pair.heavy, pair.black] {
-          guard let caps = familyCapabilities(family), caps.resolvedFamily == family,
-            caps.maxWeight == 700, !caps.isVariableWeight,
-            let face = resolveNativeFont(.custom(family, size: Font.body.size).weight(.bold)),
-            face.resolvedFamily == family, face.resolvedWeight == 700,
-            !face.isFamilyFallback, !face.isSyntheticBold
-          else { return nil }
+        let blackFamily = "DejaVu Sans"
+        guard isRealDiscreteBoldFamily(blackFamily, targetWeight: .black) else {
+          return nil
         }
-        return pair
+        for heavyFamily in Self.linuxHeavyOpticalCandidates {
+          if isRealDiscreteBoldFamily(heavyFamily, targetWeight: .heavy) {
+            return (heavy: heavyFamily, black: blackFamily)
+          }
+        }
+        return nil
       }
 
       private func resolvedLinuxVariableSystemFamily() -> LinuxVariableSystemFamily? {
@@ -1213,7 +1239,10 @@
           var resolved = font
           if let pair = variable.opticalPair, font.weight == .heavy || font.weight == .black {
             resolved.family = font.weight == .heavy ? pair.heavy : pair.black
-            resolved.weight = .bold
+            // Preserve the requested Heavy (800) / Black (900) weight so the
+            // native backend resolves Bold truthfully today and can apply real
+            // emboldening when supported.
+            resolved.weight = font.weight
           } else {
             resolved.family = variable.family
             resolved.weight = variable.mappedWeight(for: font.weight)
