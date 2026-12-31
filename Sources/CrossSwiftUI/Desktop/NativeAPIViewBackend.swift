@@ -1398,6 +1398,21 @@
         else { return false }
         return previousAdjustment() != currentAdjustment()
       }
+
+      /// Returns whether a Linux GTK label requires a deferred native frame update
+      /// after a property mutation that left its logical layout frame unchanged.
+      nonisolated static func needsDeferredLinuxLabelFrameUpdate(
+        kind: NativeNodeKind,
+        centersNativeLabels: Bool,
+        changed: NativePropFields,
+        previousAdjustment: @autoclosure () -> NativeAPILeafMeasurer.LabelFrameAdjustment,
+        currentAdjustment: @autoclosure () -> NativeAPILeafMeasurer.LabelFrameAdjustment
+      ) -> Bool {
+        guard kind == .text, centersNativeLabels,
+          !changed.isDisjoint(with: [.font, .text, .clip, .background, .border])
+        else { return false }
+        return previousAdjustment() != currentAdjustment()
+      }
     #endif
 
     #if os(Windows)
@@ -1436,12 +1451,14 @@
         return 1 / max(1, scale.isFinite ? scale : 1)
       }
 
-      private func winUILabelOverflow(_ id: NativeNodeID, props: NativeNodeProps, height: Double) -> Double {
+      private func winUILabelOverflow(
+        _ id: NativeNodeID, props: NativeNodeProps, height: Double, width: Double? = nil
+      ) -> Double {
         let title = parentMap[id].flatMap { kinds[$0] } == .button
         let isControlTitle = title || Self.hasButtonAncestor(of: id, parentMap: parentMap, kinds: kinds)
         let base = nativeLeafMeasurer.labelOverflow(
           props, height: height, isButtonTitle: title, isControlTitle: isControlTitle,
-          titleSnap: titleSnaps[id] ?? 0)
+          titleSnap: titleSnaps[id] ?? 0, width: width)
         guard usesWinUI else { return base }
         return base + Self.winUIMixedBaselineRowShift(
           props, height: height, isButtonTitle: isControlTitle, scale: rasterScale)
@@ -1451,8 +1468,12 @@
         _ id: NativeNodeID, previous: NativeNodeProps, current: NativeNodeProps
       ) {
         guard centersNativeLabels, let rect = nodeFrames[id] else { return }
-        if winUILabelOverflow(id, props: previous, height: rect.height)
-          != winUILabelOverflow(id, props: current, height: rect.height)
+        if winUILabelOverflow(id, props: previous, height: rect.height, width: rect.width)
+          != winUILabelOverflow(id, props: current, height: rect.height, width: rect.width)
+          || nativeLeafMeasurer.winUILabelHeightExpansion(
+            previous, height: rect.height, width: rect.width)
+            != nativeLeafMeasurer.winUILabelHeightExpansion(
+              current, height: rect.height, width: rect.width)
         {
           scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
@@ -1545,13 +1566,17 @@
         if kinds[id] == .text, let props = propsCache[id] {
           let placement: DesktopLabelVerticalPlacement
           if centersNativeLabels {
-            let overflow = winUILabelOverflow(id, props: props, height: effectiveRect.height)
+            let overflow = winUILabelOverflow(
+              id, props: props, height: effectiveRect.height, width: effectiveRect.width)
+            let heightExpansion = nativeLeafMeasurer.winUILabelHeightExpansion(
+              props, height: effectiveRect.height, width: effectiveRect.width)
             placement = resolveLabelPlacement(
               id,
               props: props,
               logicalWidth: effectiveRect.width,
               logicalHeight: effectiveRect.height,
               manualYOffset: -overflow,
+              manualHeightExpansion: heightExpansion,
               expectedBackend: usesWinUI ? .winUi3 : .native
             )
           } else {
@@ -1591,26 +1616,29 @@
         )
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         var nativeY = effectiveRect.origin.y
+        var nativeHeight = effectiveRect.height
         if kinds[id] == .text, let props = propsCache[id] {
-          let overflow = centersNativeLabels
-            ? nativeLeafMeasurer.labelOverflow(props, height: effectiveRect.height)
-            : 0
+          let adjustment = centersNativeLabels
+            ? nativeLeafMeasurer.linuxLabelFrameAdjustment(props, height: effectiveRect.height)
+            : .zero
           let placement = resolveLabelPlacement(
             id,
             props: props,
             logicalWidth: effectiveRect.width,
             logicalHeight: effectiveRect.height,
-            manualYOffset: -overflow,
+            manualYOffset: adjustment.yOffset,
+            manualHeightExpansion: adjustment.heightExpansion,
             expectedBackend: .native
           )
           applyLabelVerticalAlignment(id, placement: placement)
           nativeY += placement.frameYOffset
+          nativeHeight += placement.frameHeightExpansion
         }
         return NativeAPI.Rectangle(
           x: effectiveRect.origin.x + offset.x - outset,
           y: nativeY + offset.y - outset,
           width: max(0, effectiveRect.width + 2 * outset),
-          height: max(0, effectiveRect.height + 2 * outset)
+          height: max(0, nativeHeight + 2 * outset)
         )
       #else
         return NativeAPI.Rectangle(
@@ -3066,7 +3094,7 @@
         // A change of script, font, or background need not change the logical frame.
         if kind == .text, let previous, let rect = nodeFrames[id] {
           if centersNativeLabels {
-            if !changed.isDisjoint(with: [.font, .text, .clip]) {
+            if !changed.isDisjoint(with: [.font, .text, .clip, .background]) {
               updateLabelOriginIfNeeded(id, previous: previous, current: props)
             }
           } else {
@@ -3089,11 +3117,18 @@
           scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-        // A change of script or font need not change the logical frame.
-        if kind == .text, centersNativeLabels, !changed.isDisjoint(with: [.font, .text, .clip]), let previous,
-          let rect = nodeFrames[id],
-          nativeLeafMeasurer.labelOverflow(previous, height: rect.height)
-            != nativeLeafMeasurer.labelOverflow(props, height: rect.height)
+        // A change of script, font, clipping, background, or border need not
+        // change the logical frame, but can change baseline shift or expansion.
+        if let previous, let rect = nodeFrames[id],
+          Self.needsDeferredLinuxLabelFrameUpdate(
+            kind: kind,
+            centersNativeLabels: centersNativeLabels,
+            changed: changed,
+            previousAdjustment: nativeLeafMeasurer.linuxLabelFrameAdjustment(
+              previous, height: rect.height),
+            currentAdjustment: nativeLeafMeasurer.linuxLabelFrameAdjustment(
+              props, height: rect.height)
+          )
         {
           scheduleDeferredFrameUpdate(id: id, rect: rect)
         }

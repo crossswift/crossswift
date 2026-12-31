@@ -553,15 +553,33 @@
             let fit = fittedFonts[face]
           {
             let key = TextMetricKey(text: request.text, font: face)
+            let effectiveTrim = Self.linuxLabelWidthTrim(
+              fitTrim: fit.trim,
+              labelTrim: labelSpacing.value(forKey: key)?.trim,
+              calibratedTracking: calibrated.tracking
+            )
             raw.width = fit.width(
-              raw.width, limit: request.maxWidth, labelTrim: labelSpacing.value(forKey: key)?.trim)
+              raw.width, limit: request.maxWidth, labelTrim: effectiveTrim)
           }
         #endif
         let measured: CrossSwiftUIRuntime.Size
-        if request.desktopLineHeight == nil,
-          let single = fallbackLine(request), let line = request.fallbackLineBox(for: raw, single: single)
-        {
-          measured = line
+        if request.desktopLineHeight == nil, let single = fallbackLine(request) {
+          if let line = request.fallbackLineBox(for: raw, single: single) {
+            measured = line
+          } else {
+            #if os(Windows)
+              if usesWinUILabels,
+                let multiline = Self.winUIMultilineFallbackLineBox(
+                  request, measured: raw, single: single)
+              {
+                measured = multiline
+              } else {
+                measured = raw
+              }
+            #else
+              measured = raw
+            #endif
+          }
         } else if let line = request.desktopLineHeight,
           let count = runsLineCount, count >= 1,
           request.lineSpacing == 0,
@@ -626,7 +644,7 @@
         capitalAscents.removeAll()
         opticalFamilyAvailability.removeAll()
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-        baselineOffsets.removeAll()
+        linuxFontVerticalMetrics.removeAll()
         linuxVariableSystemFamilyResolved = false
         linuxVariableSystemFamily = nil
       #endif
@@ -665,10 +683,20 @@
       }
 
       #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-        private let baselineOffsets = TwoGenerationCache<Font, Double>(generationLimit: 64)
+        private struct LinuxFontVerticalMetrics {
+          let ascent: Double
+          let descent: Double
 
-        private func baselineOffsetFromCenter(_ font: Font) -> Double? {
-          if let cached = baselineOffsets.value(forKey: font) { return cached }
+          var baselineOffsetFromCenter: Double {
+            (ascent - descent) / 2
+          }
+        }
+
+        private let linuxFontVerticalMetrics = TwoGenerationCache<Font, LinuxFontVerticalMetrics>(
+          generationLimit: 64)
+
+        private func fontVerticalMetrics(_ font: Font) -> LinuxFontVerticalMetrics? {
+          if let cached = linuxFontVerticalMetrics.value(forKey: font) { return cached }
           guard let measureFont = nativeFontMetricsMeasurer else { return nil }
           let metrics = measureFont(.init(
             fontFamily: font.family.isEmpty ? nil : font.family,
@@ -677,13 +705,207 @@
           guard metrics.valid, metrics.ascent.isFinite, metrics.ascent > 0,
             metrics.descent.isFinite, metrics.descent >= 0
           else { return nil }
-          let offset = (metrics.ascent - metrics.descent) / 2
-          baselineOffsets.setValue(offset, forKey: font)
-          return offset
+          let resolved = LinuxFontVerticalMetrics(
+            ascent: metrics.ascent, descent: metrics.descent)
+          linuxFontVerticalMetrics.setValue(resolved, forKey: font)
+          return resolved
+        }
+
+        private func baselineOffsetFromCenter(_ font: Font) -> Double? {
+          fontVerticalMetrics(font)?.baselineOffsetFromCenter
+        }
+
+        private func linuxFontAscent(_ font: Font) -> Double? {
+          fontVerticalMetrics(font)?.ascent
         }
 
         private var supportsFixedHeight: Bool {
           backendFeatureSupport(.fixedLineHeight) == .native
+        }
+      #endif
+
+      /// Resolves how much of GTK's 3pt Pango clipping cushion to trim for a
+      /// fitted desktop label without shrinking positively tracked runs or
+      /// dropping below the 1pt safety allowance.
+      static func linuxLabelWidthTrim(
+        fitTrim: Double,
+        labelTrim: Double?,
+        calibratedTracking: Double
+      ) -> Double {
+        let safeFit = (fitTrim.isFinite && fitTrim > 0) ? fitTrim : 0
+        guard let labelTrim, labelTrim.isFinite, labelTrim >= 0 else { return safeFit }
+        // When advance calibration did not widen glyphs via positive tracking,
+        // avoid re-injecting right-side dead space beyond the face's fitted trim.
+        return calibratedTracking > 0 ? labelTrim : max(safeFit, labelTrim)
+      }
+
+      /// Pure Linux GTK label frame adjustment calculator.
+      ///
+      /// When Pango fixed line-height is disabled (e.g. `lineLimit > 0` or
+      /// `underline`/`strikethrough`), GTK4 sets `GTK_OVERFLOW_HIDDEN` on
+      /// line-limited labels and `NativeApiFixed::snapshot` clips to the
+      /// requested size. Aligning `yOffset` using actual font ascent (rather
+      /// than symmetric `(natural - line) / 2` leading) prevents low-ascent
+      /// faces like `Ubuntu Sans` 28pt bold from shifting upward, while
+      /// expanding `heightExpansion` on unclipped transparent labels prevents
+      /// bottom descenders (e.g. 24pt mixed-baseline or 17pt single-line text)
+      /// from being clipped at `requestedFrame.height`.
+      static func linuxLabelFrameAdjustment(
+        props: NativeNodeProps,
+        logicalHeight: Double,
+        fixedLineHeight: Double,
+        fallbackSingleHeight: Double? = nil,
+        fallbackBaselineOffsetFromCenter: Double? = nil,
+        runsFirstBaseline: Double? = nil,
+        runsNaturalHeight: Double? = nil,
+        naturalLineHeight: Double? = nil,
+        fontAscent: Double? = nil
+      ) -> LabelFrameAdjustment {
+        guard logicalHeight.isFinite, logicalHeight > 0,
+          props.tracking == 0,
+          props.lineSpacing.isFinite, props.lineSpacing >= 0
+        else { return .zero }
+        if fixedLineHeight.isFinite, fixedLineHeight > 0 { return .zero }
+
+        let canExpandHeight = !props.clipped
+          && (props.background?.opacity ?? 0) == 0
+          && !(props.borderWidth.isFinite && props.borderWidth > 0
+            && (props.borderColor?.opacity ?? 0) > 0)
+
+        let request = TextMeasureRequest(
+          text: props.text, runs: props.textRuns.map(TextMeasureRun.init), font: props.font,
+          lineSpacing: props.lineSpacing)
+
+        guard let line = request.desktopLineHeight else {
+          guard request.fallbackLineHeight == logicalHeight,
+            let singleHeight = fallbackSingleHeight,
+            singleHeight.isFinite, singleHeight > 0
+          else { return .zero }
+          let overflow: Double
+          if let offset = fallbackBaselineOffsetFromCenter, offset.isFinite,
+            let target = TextMeasureRequest.desktopBaseline(
+              font: props.font, height: logicalHeight, last: false)
+          {
+            overflow = max(0, (singleHeight / 2 + offset).rounded(.down) - target)
+          } else {
+            overflow = max(0, ((singleHeight - logicalHeight) / 2).rounded())
+          }
+          let expansion = canExpandHeight
+            ? max(0, singleHeight.rounded(.up) - logicalHeight)
+            : 0
+          if overflow == 0 && expansion == 0 { return .zero }
+          return LabelFrameAdjustment(yOffset: -overflow, heightExpansion: expansion)
+        }
+
+        guard logicalHeight >= line else { return .zero }
+        let step = line + props.lineSpacing
+        guard step > 0 else { return .zero }
+        let rawLines = (logicalHeight + props.lineSpacing) / step
+        let roundedLines = rawLines.rounded()
+        guard rawLines.isFinite, roundedLines >= 1, abs(rawLines - roundedLines) <= 1e-6 else {
+          return .zero
+        }
+        if let limit = props.lineLimit, limit > 0, roundedLines > Double(limit) {
+          return .zero
+        }
+
+        if !props.textRuns.isEmpty,
+          let firstBaseline = runsFirstBaseline,
+          firstBaseline.isFinite, firstBaseline > 0,
+          let target = TextMeasureRequest.desktopBaseline(
+            font: props.font, height: line, last: false)
+        {
+          // GTK allocates the label in whole logical coordinates. Round once
+          // to the nearest baseline so a fractional ascent is not lost.
+          let overflow = max(0, (firstBaseline - target).rounded())
+          let expansion: Double
+          if canExpandHeight, let runsHeight = runsNaturalHeight,
+            runsHeight.isFinite, runsHeight > logicalHeight
+          {
+            expansion = max(0, runsHeight.rounded(.up) - logicalHeight)
+          } else if canExpandHeight, let natural = naturalLineHeight,
+            natural.isFinite, natural > line
+          {
+            expansion = max(0, (natural - line).rounded(.up))
+          } else {
+            expansion = 0
+          }
+          if overflow == 0 && expansion == 0 { return .zero }
+          return LabelFrameAdjustment(yOffset: -overflow, heightExpansion: expansion)
+        }
+
+        let overflow: Double
+        if let ascent = fontAscent, ascent.isFinite, ascent > 0,
+          let target = TextMeasureRequest.desktopBaseline(
+            font: props.font, height: line, last: false)
+        {
+          // GTK allocates whole logical points. Round additional leading
+          // outwards once a full point overflows. Keep subpoint adjustments
+          // fractional until the frame origin is snapped.
+          let excess = max(0, ascent - target)
+          overflow = excess >= 1 ? excess.rounded(.up) : excess
+        } else if let natural = naturalLineHeight, natural.isFinite {
+          overflow = max(0, ((natural - line) / 2).rounded())
+        } else {
+          overflow = 0
+        }
+
+        // Single-line labels need the full natural line height (`ceil(natural)`).
+        // Multi-line labels with `fixedLineHeight == 0` use negative `labelLineSpacing`
+        // (`line + lineSpacing - natural`), so lines 1...(N-1) advance by `line + lineSpacing`
+        // and only the last line extends by `natural - line` past `logicalHeight`.
+        let expansion: Double
+        if canExpandHeight, let natural = naturalLineHeight, natural.isFinite, natural > line {
+          expansion = max(0, (natural - line).rounded(.up))
+        } else {
+          expansion = 0
+        }
+
+        if overflow == 0 && expansion == 0 { return .zero }
+        return LabelFrameAdjustment(yOffset: -overflow, heightExpansion: expansion)
+      }
+
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        func linuxLabelFrameAdjustment(
+          _ props: NativeNodeProps,
+          height: Double
+        ) -> LabelFrameAdjustment {
+          let fixedHeight = labelLineHeight(props)
+          guard height.isFinite, height > 0, fixedHeight == 0,
+            props.tracking == 0, props.lineSpacing.isFinite, props.lineSpacing >= 0
+          else { return .zero }
+
+          let request = TextMeasureRequest(
+            text: props.text, runs: props.textRuns.map(TextMeasureRun.init), font: props.font,
+            lineLimit: props.lineLimit, lineSpacing: props.lineSpacing)
+
+          if request.desktopLineHeight == nil {
+            guard request.fallbackLineHeight == height, let single = fallbackLine(request) else {
+              return .zero
+            }
+            return Self.linuxLabelFrameAdjustment(
+              props: props,
+              logicalHeight: height,
+              fixedLineHeight: 0,
+              fallbackSingleHeight: single.height,
+              fallbackBaselineOffsetFromCenter: baselineOffsetFromCenter(props.font ?? .body)
+            )
+          }
+
+          let runsMetrics = props.textRuns.isEmpty ? nil : measureTextRunsLayoutMetrics(request)
+          let face = displayFont(
+            text: props.text, font: props.font, tracking: 0, hasRuns: !props.textRuns.isEmpty)
+          let natural = nativeLineHeight(face)
+          let ascent = props.textRuns.isEmpty ? linuxFontAscent(face) : nil
+          return Self.linuxLabelFrameAdjustment(
+            props: props,
+            logicalHeight: height,
+            fixedLineHeight: 0,
+            runsFirstBaseline: runsMetrics?.firstBaseline,
+            runsNaturalHeight: runsMetrics?.size.height,
+            naturalLineHeight: natural,
+            fontAscent: ascent
+          )
         }
       #endif
 
@@ -731,79 +953,86 @@
         height: Double,
         isButtonTitle: Bool = false,
         isControlTitle: Bool = false,
-        titleSnap: Double = 0
+        titleSnap: Double = 0,
+        width: Double? = nil
       ) -> Double {
-        guard height > 0, props.tracking == 0, props.lineSpacing >= 0 else { return 0 }
         #if os(Linux) && !CROSS_SWIFTUI_HARMONY
-          if labelLineHeight(props) > 0 { return 0 }
-        #endif
-        let request = TextMeasureRequest(
-          text: props.text, runs: props.textRuns.map(TextMeasureRun.init), font: props.font,
-          lineSpacing: props.lineSpacing)
-        #if os(Windows)
-          let lineHeight = request.desktopLineHeight ?? winUIParagraphLine(request)
+          return -linuxLabelFrameAdjustment(props, height: height).yOffset
         #else
-          let lineHeight = request.desktopLineHeight
-        #endif
-        guard let line = lineHeight else {
-          guard request.fallbackLineHeight == height, let single = fallbackLine(request) else { return 0 }
-          #if os(Windows)
-            // The system composite fallback sits one raster row below
-            // the primary face even after centering its extra leading.
-            if usesWinUILabels {
-              let leading = ((single.height - height) / 2).rounded()
-              // Technical symbols in a Latin title extend the ink below
-              // the primary baseline. Keep the measured leading, without
-              // the extra raster shift used for fallback-script text.
-              if isButtonTitle, Self.isTechnicalSymbolTitle(props.text) {
-                return max(0, leading)
+          // Plain WinUI3 Latin labels with explicit tracking still measure with
+          // `desktopLineHeight` and resolve optical variable faces, so they need
+          // the matching variable-face baseline compensation.
+          let allowTrackedWinUI =
+            usesWinUILabels && props.textRuns.isEmpty && props.tracking.isFinite
+          guard height > 0, props.tracking == 0 || allowTrackedWinUI, props.lineSpacing >= 0 else {
+            return 0
+          }
+          let request = TextMeasureRequest(
+            text: props.text, runs: props.textRuns.map(TextMeasureRun.init), font: props.font,
+            lineSpacing: props.lineSpacing, tracking: props.tracking)
+          let lineHeight = request.desktopLineHeight ?? winUIParagraphLine(request)
+          guard let line = lineHeight else {
+            guard let fallback = request.fallbackLineHeight, let single = fallbackLine(request)
+            else {
+              return 0
+            }
+            if height == fallback {
+              // The system composite fallback sits one raster row below
+              // the primary face even after centering its extra leading.
+              if usesWinUILabels {
+                let leading = ((single.height - height) / 2).rounded()
+                // Technical symbols in a Latin title extend the ink below
+                // the primary baseline. Keep the measured leading, without
+                // the extra raster shift used for fallback-script text.
+                if isButtonTitle, Self.isTechnicalSymbolTitle(props.text) {
+                  return max(0, leading)
+                }
+                return max(0, leading + 1 / max(1, rasterScale))
               }
-              return max(0, leading + 1 / max(1, rasterScale))
+              return max(0, ((single.height - height) / 2).rounded())
             }
-          #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-            // Center the primary face in the measured fallback line, leaving
-            // any odd pixel of extra leading below the baseline.
-            if let offset = baselineOffsetFromCenter(props.font ?? .body),
-              let target = TextMeasureRequest.desktopBaseline(font: props.font, height: height, last: false)
+            if usesWinUILabels,
+              Self.winUIMultilineFallbackLineCount(
+                fallbackLineHeight: fallback, height: height, lineLimit: props.lineLimit) != nil,
+              single.height.isFinite, single.height > fallback,
+              Self.winUIIsWrappedFallbackWidth(singleWidth: single.width, logicalWidth: width)
             {
-              return max(0, (single.height / 2 + offset).rounded(.down) - target)
+              return max(0, ((single.height - fallback) / 2).rounded())
             }
-          #endif
-          return max(0, ((single.height - height) / 2).rounded())
-        }
-        guard height >= line else { return 0 }
-        let lines = (height + props.lineSpacing) / (line + props.lineSpacing)
-        guard lines.isFinite, lines.rounded() == lines else { return 0 }
-        if !props.textRuns.isEmpty,
-          let runsMetrics = measureTextRunsLayoutMetrics(request),
-          runsMetrics.firstBaseline > 0,
-          let target = TextMeasureRequest.desktopBaseline(font: props.font, height: line, last: false)
-        {
-          #if os(Windows)
+            return 0
+          }
+          guard height >= line else { return 0 }
+          let lines = (height + props.lineSpacing) / (line + props.lineSpacing)
+          guard lines.isFinite, lines.rounded() == lines else { return 0 }
+          if !props.textRuns.isEmpty,
+            let runsMetrics = measureTextRunsLayoutMetrics(request),
+            runsMetrics.firstBaseline > 0,
+            let target = TextMeasureRequest.desktopBaseline(
+              font: props.font, height: line, last: false)
+          {
             if usesWinUILabels {
               return runsMetrics.firstBaseline - target
             }
-          #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-            // GTK allocates the label in whole logical coordinates. Round once
-            // to the nearest baseline so a fractional ascent is not lost.
-            return max(0, (runsMetrics.firstBaseline - target).rounded())
-          #endif
-        }
-        // Explicit line stacking changes the baseline distance, not
-        // the first ascent. Center only the natural leading once.
-        let face = displayFont(
-          text: props.text, font: props.font, tracking: 0, hasRuns: !props.textRuns.isEmpty)
-        guard let natural = nativeLineHeight(face), natural.isFinite else { return 0 }
-        let leading = max(0, ((natural - line) / 2).rounded())
-        #if os(Windows)
+          }
+          // Explicit line stacking changes the baseline distance, not
+          // the first ascent. Center only the natural leading once.
+          let face = displayFont(
+            text: props.text, font: props.font, tracking: props.tracking,
+            hasRuns: !props.textRuns.isEmpty)
+          guard let natural = nativeLineHeight(face), natural.isFinite else { return 0 }
+          let leading = max(0, ((natural - line) / 2).rounded())
           if usesWinUILabels, props.textRuns.isEmpty {
             // The variable faces already include their own leading in
             // the first baseline. Keep it stable across text changes.
-            if face.family == "Segoe UI Variable Small" || face.family == "Segoe UI Variable Display" {
-              // Large display faces otherwise sit one raster row above
-              // smaller text sharing the same first or last baseline.
-              if face.size >= 22 { return -1 / max(1, rasterScale) }
-              let preserveBaseline = isButtonTitle || isControlTitle || props.isMixedSizeBaselineText
+            if face.family == "Segoe UI Variable Small"
+              || face.family == "Segoe UI Variable Display"
+            {
+              // At 20 pt and above, Segoe UI Variable's 0.9*size firstBaseline falls
+              // at least a full point above SwiftUI's (size - 1) baseline, so large
+              // display faces sit one raster row high without compensation.
+              if face.size >= 20 { return Self.winUIDisplayBaselineRowOffset(scale: rasterScale) }
+              let preserveBaseline =
+                isButtonTitle || isControlTitle || props.isMixedSizeBaselineText
               let logicalFont = props.font ?? .body
               let offset = Self.winUIVariableLabelBaselineOffset(
                 size: Double(face.size),
@@ -823,9 +1052,94 @@
             }
             if lines == 1 { return leading + Self.winUIBaselineCorrection(face) }
           }
+          return leading
         #endif
-        return leading
       }
+
+      #if os(Windows)
+        static func winUIDisplayBaselineRowOffset(scale: Double) -> Double {
+          let effectiveScale = (scale.isFinite && scale > 0) ? scale : 1.0
+          return -1.0 / max(1.0, effectiveScale)
+        }
+
+        static func winUIMultilineFallbackLineCount(
+          fallbackLineHeight: Double,
+          height: Double,
+          lineLimit: Int?
+        ) -> Int? {
+          guard fallbackLineHeight.isFinite, fallbackLineHeight > 0,
+            height.isFinite, height > fallbackLineHeight
+          else { return nil }
+          let rawLines = height / fallbackLineHeight
+          let rounded = rawLines.rounded()
+          guard rawLines.isFinite, rounded >= 2, abs(rawLines - rounded) <= 1e-6 else {
+            return nil
+          }
+          guard let count = Int(exactly: rounded) else { return nil }
+          if let limit = lineLimit, limit > 0, count > limit {
+            return nil
+          }
+          return count
+        }
+
+        static func winUIIsWrappedFallbackWidth(
+          singleWidth: Double,
+          logicalWidth: Double?
+        ) -> Bool {
+          guard singleWidth.isFinite, singleWidth > 0 else { return false }
+          guard let logicalWidth, logicalWidth.isFinite, logicalWidth > 0 else { return true }
+          return singleWidth > logicalWidth
+        }
+
+        static func winUIMultilineFallbackLineBox(
+          _ request: TextMeasureRequest,
+          measured: CrossSwiftUIRuntime.Size,
+          single: CrossSwiftUIRuntime.Size
+        ) -> CrossSwiftUIRuntime.Size? {
+          guard let line = request.fallbackLineHeight,
+            single.width.isFinite, single.width > 0,
+            single.height.isFinite, single.height > line,
+            measured.width.isFinite, measured.width > 0,
+            measured.height.isFinite, measured.height > single.height,
+            let maxWidth = request.maxWidth, maxWidth.isFinite, maxWidth > 0,
+            single.width > maxWidth
+          else { return nil }
+          let lines = (measured.height / single.height).rounded()
+          guard lines >= 2,
+            request.lineLimit.map({ lines <= Double($0) }) ?? true,
+            abs(measured.height - lines * single.height) <= lines
+          else { return nil }
+          return CrossSwiftUIRuntime.Size(width: measured.width, height: line * lines)
+        }
+
+        /// Extra native height needed for wrapped multi-line WinUI3 fallback-script
+        /// labels whose logical height was normalized to `fallbackLineHeight * lines`,
+        /// ensuring native composite CJK/emoji lines are not clipped by the shorter
+        /// SwiftUI logical box.
+        func winUILabelHeightExpansion(
+          _ props: NativeNodeProps,
+          height: Double,
+          width: Double? = nil
+        ) -> Double {
+          guard usesWinUILabels,
+            height.isFinite, height > 0,
+            props.textRuns.isEmpty, props.tracking == 0, props.lineSpacing == 0,
+            (props.background?.opacity ?? 0) == 0
+          else { return 0 }
+          let request = TextMeasureRequest(
+            text: props.text, font: props.font, lineLimit: props.lineLimit,
+            lineSpacing: props.lineSpacing, tracking: props.tracking)
+          guard request.desktopLineHeight == nil,
+            let fallback = request.fallbackLineHeight,
+            let lines = Self.winUIMultilineFallbackLineCount(
+              fallbackLineHeight: fallback, height: height, lineLimit: props.lineLimit),
+            let single = fallbackLine(request),
+            single.height.isFinite, single.height > fallback,
+            Self.winUIIsWrappedFallbackWidth(singleWidth: single.width, logicalWidth: width)
+          else { return 0 }
+          return max(0, Double(lines) * single.height - height)
+        }
+      #endif
 
       #if os(Windows)
         static func isTechnicalSymbolTitle(_ text: String) -> Bool {
@@ -1392,8 +1706,9 @@
         paragraph: Bool = false,
         fittedFont: Font? = nil
       ) -> CalibratedLabelSpacing? {
-        guard TextMeasureRequest.DesktopTextAdvances.supports(text, face: face, paragraph: paragraph)
-        else { return nil }
+        typealias Advances = TextMeasureRequest.DesktopTextAdvances
+        let separated = !paragraph && Advances.supportsSeparatedLabel(text, face: face)
+        guard separated || Advances.supports(text, face: face, paragraph: paragraph) else { return nil }
         let key = TextMetricKey(text: text, font: face)
         if let cached = labelSpacing.value(forKey: key) { return cached }
         // Estimate unrounded advances at 8x. GTK adds a three-point cushion.
@@ -1418,6 +1733,24 @@
         guard let estimate = advances[fitKey], let width = advance(text),
           let raw = measureSingleLineNative(text: text, font: fitted, tracking: 0)
         else { return nil }
+        if separated {
+          guard let ideal = estimate.separatedLabelWidth(
+            text, face: face, advance: width, measure: advance
+          ) else { return nil }
+          // GTK reserves three points for clipping. WinUI reserves one and
+          // applies tracking after the last glyph as well.
+          #if os(Windows)
+            let measured = raw.width - 1
+            let gaps = text.unicodeScalars.count
+          #else
+            let measured = raw.width - 2.5
+            let gaps = text.unicodeScalars.count - 1
+          #endif
+          let tracking = min(Double(face.size) * 0.04, max(0, (ideal - measured) / Double(gaps)))
+          let result = CalibratedLabelSpacing(tracking: tracking, trim: 0, rawSize: raw)
+          labelSpacing.setValue(result, forKey: key)
+          return result
+        }
         #if os(Windows)
           guard let ideal = estimate.idealWidth(text, face: face, advance: width) else { return nil }
           let result = CalibratedLabelSpacing(

@@ -227,13 +227,21 @@ public struct LabeledContent<Label: View, Content: View>: View {
   }
 
   public var body: some View {
+    let env = EnvironmentValues.current
     if labelsHidden {
       content
+    } else if env.drawsDesktopControls, !env.inGroupedForm, env.formStyleKind == nil
+    {
+      // Outside a form the label and value are one intrinsic, baseline-aligned pair.
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        label
+        content
+      }
     } else {
       HStack(alignment: .center, spacing: 12) {
         VStack(alignment: .leading, spacing: 2) {
           #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-          if EnvironmentValues.current.customLabelStyle == nil {
+          if env.customLabelStyle == nil {
             label.labelStyle(_LabeledContentIconStyle())
           } else {
             label

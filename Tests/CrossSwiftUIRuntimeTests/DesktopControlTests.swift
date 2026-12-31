@@ -1509,3 +1509,52 @@ extension DesktopControlTests {
     XCTAssertGreaterThan(translationFrame.height, 30)
   }
 }
+
+extension DesktopControlTests {
+  @MainActor
+  func testStandaloneLabeledContentKeepsItsIntrinsicGapOutsideForms() async throws {
+    for width in [150.0, 300.0] {
+      let (renderer, backend) = mount(
+        VStack {
+          LabeledContent("Format", value: "PNG").frame(maxWidth: .infinity)
+          LabeledContent("Quality", value: "High").environment(\.inGroupedForm, true)
+          LabeledContent("Hidden", value: "Visible").labelsHidden()
+        },
+        size: Size(width: width, height: 160)
+      )
+      defer { renderer.unmount() }
+      func textFrame(_ name: String) throws -> Rect {
+        try frame(XCTUnwrap(backend.liveNodes.first { $0.value.props.text == name }?.key), backend)
+      }
+      let label = try textFrame("Format")
+      let value = try textFrame("PNG")
+      XCTAssertEqual(value.minX - label.maxX, 8, accuracy: 0.01)
+      XCTAssertEqual(label.minX + value.maxX, width, accuracy: 0.01)
+      XCTAssertGreaterThan(try textFrame("High").minX - textFrame("Quality").maxX, 8)
+      XCTAssertFalse(backend.liveNodes.values.contains { $0.props.text == "Hidden" })
+      XCTAssertNotNil(try textFrame("Visible"))
+    }
+  }
+}
+
+extension DesktopControlTests {
+  func testDesktopSeparatorsUseScalarAdvancesAndPreserveFallback() throws {
+    typealias Fit = TextMeasureRequest.DesktopTextAdvances
+    let face = Font.system(size: 12)
+    let fit = try XCTUnwrap(Fit(face: face) { Double($0.count) * 6 })
+    func width(_ text: String, hostDot: Double?) -> Double? {
+      fit.separatedLabelWidth(text, face: face, advance: 80) { _ in hostDot }
+    }
+    // Increasing each native separator advance by 1 pt must subtract 2 pt,
+    // independent of how many UTF-8 bytes each separator occupies.
+    let line = "Red · Blue • Gold"
+    XCTAssertEqual(try XCTUnwrap(width(line, hostDot: 3)) - XCTUnwrap(width(line, hostDot: 4)), 2,
+      accuracy: 0.001)
+    XCTAssertNil(width(line, hostDot: nil))
+    XCTAssertNil(width(line, hostDot: .nan))
+    for unsupported in ["Plain", "A · 世界", "A • 🌍", "A · e\u{301}", "A · B\nC", "··"] {
+      XCTAssertNil(width(unsupported, hostDot: 3))
+    }
+    XCTAssertFalse(Fit.supportsSeparatedLabel(line, face: .custom("Example", size: 12)))
+  }
+}

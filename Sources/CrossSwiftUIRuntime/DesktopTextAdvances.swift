@@ -23,6 +23,42 @@ extension TextMeasureRequest {
       return count <= desktopSample.utf8.count && desktopSampleTotal(face) != nil
     }
 
+    /// A separator and its surrounding spaces participate in a single shaped
+    /// line. Exclude fallback scripts, combining sequences and paragraphs.
+    package static func supportsSeparatedLabel(_ text: String, face: Font) -> Bool {
+      guard text.utf8.count <= 3 * desktopSample.utf8.count,
+        text.utf8.contains(where: { $0 > 127 }), desktopSampleTotal(face) != nil
+      else { return false }
+      let scalars = text.unicodeScalars
+      return (2...desktopSample.utf8.count).contains(scalars.count)
+        && scalars.contains(where: { $0.isASCII && $0.properties.isAlphabetic })
+        && scalars.allSatisfy { (32...126).contains($0.value) || $0 == "·" || $0 == "•" }
+    }
+
+    /// Standalone middle dot and bullet advances from NSFont.systemFont on
+    /// macOS 27, in em. Only the separator is replaced in the host estimate.
+    /// Keep the host kerning of the surrounding words.
+    package func separatedLabelWidth(
+      _ text: String, face: Font, advance: Double, measure: (String) -> Double?
+    ) -> Double? {
+      guard !paragraph, Self.supportsSeparatedLabel(text, face: face),
+        advance.isFinite, advance > 0 else { return nil }
+      var width = advance + 0.5
+      var dots = 0, bullets = 0
+      for scalar in text.unicodeScalars {
+        switch scalar {
+        case "·": dots += 1
+        case "•": bullets += 1
+        default: width += deltas[Int(scalar.value)] + bias
+        }
+      }
+      for (glyph, count, em) in [("·", dots, 0.48), ("•", bullets, 0.46)] where count > 0 {
+        guard let host = measure(glyph), host.isFinite, host > 0 else { return nil }
+        width += Double(count) * (Double(face.size) * em - host)
+      }
+      return width > 0 ? width : nil
+    }
+
     // Aggregate fitting sizes from scripts/gallery/advanceGroups.swift.
     // Interpolate within the text sizes and use a separate display sample.
     package init?(face: Font, paragraph: Bool = false, advance: (String) -> Double?) {

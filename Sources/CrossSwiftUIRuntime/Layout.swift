@@ -706,6 +706,7 @@ public struct LayoutEngine {
     if let cached = cache.textMeasure.value(forKey: request) {
       return cached
     }
+    var unconstrainedWidth: Double? = nil
     if let maxW = request.maxWidth, maxW > 1.0 {
       var unconstrained = request
       unconstrained.maxWidth = nil
@@ -716,11 +717,27 @@ public struct LayoutEngine {
         natural = measurer.measureText(unconstrained)
         cache.textMeasure.setValue(natural, forKey: unconstrained)
       }
+      unconstrainedWidth = natural.width
       if natural.width <= maxW - 0.5 {
         return natural
       }
     }
-    let measured = measurer.measureText(request)
+    var measured = measurer.measureText(request)
+    if request.lineLimit == 1,
+      let maxW = request.maxWidth, maxW > 1.0,
+      let naturalWidth = unconstrainedWidth,
+      naturalWidth.isFinite, naturalWidth > maxW,
+      measured.width.isFinite, measured.width < maxW,
+      !request.text.isEmpty || !request.runs.isEmpty,
+      !request.text.utf8.contains(10), !request.text.utf8.contains(13),
+      !request.runs.contains(where: { $0.text.utf8.contains(10) || $0.text.utf8.contains(13) })
+    {
+      // Single-line overflowing text truncates at character granularity up to
+      // the proposed width. Hosts that word-wrap before clamping to one line
+      // report a shorter first-word-run width, shrinking the label frame and
+      // forcing premature truncation. Preserve the full proposed width budget.
+      measured.width = maxW
+    }
     cache.textMeasure.setValue(measured, forKey: request)
     return measured
   }
