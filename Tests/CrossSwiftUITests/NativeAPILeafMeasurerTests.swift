@@ -670,17 +670,24 @@ final class NativeAPILeafMeasurerTests: XCTestCase {
         (.heavy, 750),
         (.black, 800),
       ]
+      var queryCountAfterFirstWeight: Int?
       for (logicalWeight, expectedValue) in expected {
         let logical = CrossSwiftUIRuntime.Font.system(size: 13, weight: logicalWeight)
         let resolved = measurer.resolvedLabelFont(logical, text: "Hello")
+        if queryCountAfterFirstWeight == nil {
+          queryCountAfterFirstWeight = queriedFamilies.count
+        }
         XCTAssertEqual(resolved.family, logicalWeight == .regular ? logical.family : "Ubuntu Sans")
         XCTAssertEqual(resolved.weight.value, expectedValue, accuracy: 1e-6)
         // Idempotent when resolved a second time, and logical input remains untouched.
         XCTAssertEqual(measurer.resolvedLabelFont(resolved, text: "Hello"), resolved)
         XCTAssertEqual(logical.weight, logicalWeight)
       }
-      // Capabilities are cached across all weight queries.
-      XCTAssertEqual(queriedFamilies, ["", "Ubuntu Sans"])
+      // Capabilities are cached across all weight queries without duplicate family lookups.
+      XCTAssertEqual(queriedFamilies.first, "")
+      XCTAssertTrue(queriedFamilies.contains("Ubuntu Sans"))
+      XCTAssertEqual(queriedFamilies.count, queryCountAfterFirstWeight)
+      XCTAssertEqual(Set(queriedFamilies).count, queriedFamilies.count)
 
       // Full 100...900 variable candidate preserves 800/900 without compressing heavy/black.
       let fullRangeMeasurer = NativeAPILeafMeasurer(
@@ -727,6 +734,41 @@ final class NativeAPILeafMeasurerTests: XCTestCase {
       XCTAssertEqual(fullRangeMeasurer.resolvedLabelFont(heavy, text: "Hello").weight, .heavy)
       XCTAssertEqual(fullRangeMeasurer.resolvedLabelFont(black, text: "Hello").family, "Inter")
       XCTAssertEqual(fullRangeMeasurer.resolvedLabelFont(black, text: "Hello").weight, .black)
+    }
+
+    func testLinuxOpticalPairRequiresTwoRealFacesAndYieldsToFullAxis() {
+      func resolved(_ weight: CrossSwiftUIRuntime.Font.Weight, full: Bool = false,
+        synthetic: Bool = false
+      ) -> CrossSwiftUIRuntime.Font {
+        let measurer = NativeAPILeafMeasurer(
+          nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 80, height: 18) },
+          nativeFontMatcherSupported: { true },
+          nativeFontResolver: { options in
+            Self.makeFontMatch(
+              resolvedFamily: options.fontFamily, requestedWeight: options.fontWeight,
+              resolvedWeight: 700,
+              isSyntheticBold: synthetic && options.fontFamily == "DejaVu Sans")
+          },
+          nativeFontFamilyCapabilities: { family in
+            if family == "Ubuntu Sans" || (full && family == "Inter") {
+              return Self.makeFamilyCapabilities(
+                resolvedFamily: family, weightMatchingMode: .variableAxis, isVariableWeight: true,
+                minWeight: 100, maxWeight: family == "Inter" ? 900 : 800)
+            }
+            return Self.makeFamilyCapabilities(resolvedFamily: family.isEmpty ? "Noto Sans" : family)
+          },
+          nativeFeatureSupportQuery: { _, _ in .native })
+        return measurer.resolvedLabelFont(.system(size: 16, weight: weight), text: "Hello")
+      }
+      XCTAssertEqual(resolved(.heavy).family, "Noto Sans Display")
+      let black = resolved(.black)
+      XCTAssertEqual(black.family, "DejaVu Sans")
+      XCTAssertEqual(black.size, 16)
+      XCTAssertEqual(black.weight, .bold)
+      XCTAssertEqual(resolved(.heavy, synthetic: true).weight.value, 750)
+      XCTAssertEqual(resolved(.black, synthetic: true).weight.value, 800)
+      XCTAssertEqual(resolved(.black, full: true).family, "Inter")
+      XCTAssertEqual(resolved(.black, full: true).weight, .black)
     }
 
     func testLinuxVariableSystemFamilyOptInConditionsAndRefreshInvalidation() {

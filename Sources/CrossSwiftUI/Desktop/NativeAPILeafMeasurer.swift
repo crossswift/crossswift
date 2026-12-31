@@ -60,11 +60,12 @@
       private let gdiFontMetricsCache = TwoGenerationCache<GDIMetricsCacheKey, GDIFontMetrics>(
         generationLimit: 128)
     #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-      private struct LinuxVariableSystemFamily: Equatable {
+      private struct LinuxVariableSystemFamily {
         let family: String
         let minWeight: Int
         let maxWeight: Int
         let remapHeavyBlackOnly: Bool
+        var opticalPair: (heavy: String, black: String)? = nil
 
         func mappedWeight(for weight: Font.Weight) -> Font.Weight {
           // Fit the light end to desktop ink coverage. The Ubuntu Sans axis
@@ -356,6 +357,23 @@
         return uprightFaces < 9
       }
 
+      // Some Linux installations have a variable family capped at ExtraBold.
+      // Look for a complete axis first. On Ubuntu, two installed bold faces
+      // have progressively denser strokes than Ubuntu Sans at the axis cap.
+      // Use them as a pair only, so a missing Black face cannot invert the ramp.
+      private func linuxOpticalWeightPair() -> (heavy: String, black: String)? {
+        let pair = (heavy: "Noto Sans Display", black: "DejaVu Sans")
+        for family in [pair.heavy, pair.black] {
+          guard let caps = familyCapabilities(family), caps.resolvedFamily == family,
+            caps.maxWeight == 700, !caps.isVariableWeight,
+            let face = resolveNativeFont(.custom(family, size: Font.body.size).weight(.bold)),
+            face.resolvedFamily == family, face.resolvedWeight == 700,
+            !face.isFamilyFallback, !face.isSyntheticBold
+          else { return nil }
+        }
+        return pair
+      }
+
       private func resolvedLinuxVariableSystemFamily() -> LinuxVariableSystemFamily? {
         if linuxVariableSystemFamilyResolved {
           return linuxVariableSystemFamily
@@ -385,6 +403,7 @@
           linuxVariableSystemFamily = nil
           return nil
         }
+        var capped: LinuxVariableSystemFamily?
         for candidate in Self.linuxVariableSystemFamilyCandidates {
           guard let caps = familyCapabilities(candidate),
             caps.isVariableWeight || caps.weightMatchingMode == .variableAxis
@@ -406,11 +425,17 @@
             maxWeight: maxWeight,
             remapHeavyBlackOnly: false
           )
-          linuxVariableSystemFamily = result
-          return result
+          if maxWeight >= 900 {
+            linuxVariableSystemFamily = result
+            return result
+          }
+          if capped == nil { capped = result }
         }
-        linuxVariableSystemFamily = nil
-        return nil
+        if capped?.family == "Ubuntu Sans", capped?.maxWeight == 800 {
+          capped?.opticalPair = linuxOpticalWeightPair()
+        }
+        linuxVariableSystemFamily = capped
+        return capped
       }
     #endif
 
@@ -1186,8 +1211,13 @@
             return font
           }
           var resolved = font
-          resolved.family = variable.family
-          resolved.weight = variable.mappedWeight(for: font.weight)
+          if let pair = variable.opticalPair, font.weight == .heavy || font.weight == .black {
+            resolved.family = font.weight == .heavy ? pair.heavy : pair.black
+            resolved.weight = .bold
+          } else {
+            resolved.family = variable.family
+            resolved.weight = variable.mappedWeight(for: font.weight)
+          }
           if let text, !text.utf8.allSatisfy({ $0 >= 32 && $0 < 127 }),
             let textMatch = resolveNativeFont(resolved, sampleText: text),
             textMatch.isGlyphFallback
