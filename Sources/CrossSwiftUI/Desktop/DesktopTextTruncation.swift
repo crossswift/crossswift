@@ -107,6 +107,53 @@
       return idx
     }
 
+    /// Returns the full logical text for `props` (for accessibility and
+    /// comparison against clipped display content), deriving it from `textRuns`
+    /// when `props.text` is empty.
+    static func logicalText(for props: NativeNodeProps) -> String {
+      if !props.text.isEmpty || props.textRuns.isEmpty {
+        return props.text
+      }
+      return props.textRuns.map(\.text).joined()
+    }
+
+    /// Hard breaks delimit paragraphs. A blank last paragraph stays blank.
+    static func paragraphTail(_ text: String, limit: Int) -> String? {
+      guard limit > 1 else { return nil }
+      var lines = 1
+      for index in text.indices where text[index].isNewline {
+        if lines == limit {
+          let prefix = text[..<index]
+          return String(prefix) + (prefix.last?.isNewline == true || prefix.last == "…" ? "" : ellipsis)
+        }
+        lines += 1
+      }
+      return nil
+    }
+
+    /// Slice at the byte boundary determined on the *joined* grapheme stream.
+    /// A combining character or a ZWJ sequence may span several styling runs.
+    static func displayedRuns<Run>(
+      _ runs: [Run], display: String, text: WritableKeyPath<Run, String>
+    ) -> [Run] {
+      guard !runs.isEmpty else { return [] }
+      let suffix = display.hasSuffix(ellipsis) ? ellipsis : ""
+      var remaining = display.utf8.count - suffix.utf8.count
+      var result: [Run] = []
+      for var run in runs {
+        let value = run[keyPath: text]
+        guard !value.isEmpty else { continue }
+        if remaining <= value.utf8.count {
+          run[keyPath: text] = String(decoding: value.utf8.prefix(remaining), as: UTF8.self) + suffix
+          result.append(run)
+          break
+        }
+        remaining -= value.utf8.count
+        result.append(run)
+      }
+      return result
+    }
+
     /// An unavailable measurement must leave native truncation in charge.
     /// Never trim an exact fit, even if appending the ellipsis would overflow.
     static func multilineTail(
@@ -130,11 +177,11 @@
       }
     }
 
-    /// Returns `true` when every scalar in `ch` is Unicode whitespace (ASCII
+    /// Trim only horizontal Unicode whitespace (ASCII
     /// space, tab, NBSP, ideographic space, etc.). Preserves a whitespace base
     /// carrying visible combining marks (e.g. `" \u{0301}"`).
     private static func isTrimmableWhitespace(_ ch: Character) -> Bool {
-      !ch.unicodeScalars.isEmpty && ch.unicodeScalars.allSatisfy { $0.properties.isWhitespace }
+      !ch.isNewline && !ch.unicodeScalars.isEmpty && ch.unicodeScalars.allSatisfy { $0.properties.isWhitespace }
     }
 
     private static func fittingTail(

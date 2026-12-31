@@ -276,7 +276,7 @@
     }
     internal func effectiveLabelDisplayText(for id: NativeNodeID) -> String? {
       guard kinds[id] == .text, let props = propsCache[id] else { return nil }
-      return appliedLabelDisplayText[id] ?? props.text
+      return appliedLabelDisplayText[id] ?? DesktopTextTruncation.logicalText(for: props)
     }
     internal func hasTruncatedDisplayText(for id: NativeNodeID) -> Bool {
       appliedLabelDisplayText[id] != nil
@@ -821,7 +821,7 @@
           if let frame = nodeFrames[id] {
             redraw.append((id, frame))
           }
-          if kind == .text, let props = propsCache[id], DesktopTextTruncation.isEligible(props) {
+          if kind == .text, let props = propsCache[id], usesDisplayTruncation(props) {
             pendingTruncationRefresh.insert(id)
           }
         }
@@ -2041,7 +2041,7 @@
                   if let frame = self.nodeFrames[id] {
                     redraw.append((id, frame))
                   }
-                  if kind == .text, let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
+                  if kind == .text, let props = self.propsCache[id], self.usesDisplayTruncation(props) {
                     self.pendingTruncationRefresh.insert(id)
                   }
                 }
@@ -3464,14 +3464,25 @@
     }
 
     private func usesDisplayTruncation(_ props: NativeNodeProps) -> Bool {
-      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
         if (props.lineLimit ?? 0) > 1 {
-          // Pango keeps the space before an ellipsis at a word boundary.
-          // Leave styled runs and scripts that need fallback shaping native.
-          return props.truncationMode == .tail && props.textRuns.isEmpty
-            && !props.underline && !props.strikethrough && props.font?.isItalic != true
-            && props.text.contains(" ") && TextMeasureRequest.usesDesktopMetrics(props.text)
-            && !nativeLeafMeasurer.environment.usesConfiguredIOS27Appearance
+          guard props.truncationMode == .tail else { return false }
+          #if os(Windows)
+            guard usesWinUI else { return false }
+          #else
+            guard !nativeLeafMeasurer.environment.usesConfiguredIOS27Appearance else { return false }
+          #endif
+          if !props.textRuns.isEmpty { return props.textRuns.contains { !$0.text.isEmpty } }
+          guard !props.text.isEmpty else { return false }
+          if !TextMeasureRequest.usesDesktopMetrics(props.text)
+            || props.underline || props.strikethrough || props.font?.isItalic == true
+          { return true }
+          #if os(Windows)
+            // Keep native XAML tail trimming for plain, single-paragraph text.
+            return false
+          #else
+            return props.text.contains(" ")
+          #endif
         }
       #endif
       return supportsDesktopSingleLineTruncation && !usesNativeTruncation && DesktopTextTruncation.isEligible(props)
@@ -3501,13 +3512,14 @@
       let forceWrite = deferredLabelTextWrite.remove(id) != nil
       guard kinds[id] == .text,
         let label = views[id] as? NativeAPI.Label,
-        let props = propsCache[id]
+        var props = propsCache[id]
       else {
         appliedLabelDisplayText.removeValue(forKey: id)
         truncationAccessibleText.removeValue(forKey: id)
         return
       }
 
+      props.text = DesktopTextTruncation.logicalText(for: props)
       let needsSyntheticRun =
         props.textRuns.isEmpty && !props.text.isEmpty
         && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
@@ -3549,7 +3561,9 @@
       }
 
       if currentDisplayed != displayText {
-        if needsSyntheticRun {
+        if !props.textRuns.isEmpty {
+          applyStyledLabelRuns(label, text: displayText, props: props)
+        } else if needsSyntheticRun {
           applySyntheticLabelRun(label, text: displayText, props: props)
         } else {
           label.setText(displayText)
@@ -3564,6 +3578,38 @@
       )
     }
 
+    private func applyStyledLabelRuns(_ label: NativeAPI.Label, text: String, props: NativeNodeProps) {
+      let source = text == DesktopTextTruncation.logicalText(for: props) ? props.textRuns
+        : DesktopTextTruncation.displayedRuns(props.textRuns, display: text, text: \.text)
+      let runs = source.map { run -> NativeAPI.TextRun in
+        let rf = (run.font ?? props.font).map {
+          nativeLeafMeasurer.resolvedLabelFont($0, text: run.text)
+        }
+        let fg = run.foreground ?? props.foreground
+        #if os(Linux)
+          let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
+          let hasFg = true
+        #else
+          let resolvedColor = fg.map(Self.nativeColor) ?? .black
+          let hasFg = fg != nil
+        #endif
+        return NativeAPI.TextRun(
+          text: run.text,
+          fontFamily: rf.flatMap { $0.family.isEmpty ? nil : $0.family },
+          fontSize: rf.map { Double($0.size) } ?? 0.0,
+          fontWeight: rf.map { CInt($0.weight.value.rounded()) } ?? 400,
+          italic: rf?.isItalic ?? false,
+          underline: run.underline || props.underline,
+          strikethrough: run.strikethrough || props.strikethrough,
+          hasForeground: hasFg,
+          foreground: resolvedColor,
+          tracking: nativeLeafMeasurer.runTracking(run.tracking != 0 ? run.tracking : props.tracking, font: rf),
+          linkIndex: CInt(run.linkIndex ?? -1)
+        )
+      }
+      label.setTextRuns(runs)
+    }
+
     private func computeTruncatedLabelText(
       id: NativeNodeID,
       props: NativeNodeProps,
@@ -3574,10 +3620,58 @@
         text: props.text,
         font: props.font,
         tracking: props.tracking,
-        hasRuns: false
+        hasRuns: !props.textRuns.isEmpty
       )
       let tracking = appliedLabelTracking[id] ?? nativeLeafMeasurer.labelTracking(
         props, width: availableWidth)
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        if let limit = props.lineLimit, limit > 1 {
+          #if os(Windows)
+            let width = availableWidth
+          #else
+            let width = availableWidth.rounded()
+          #endif
+          guard width > 0 else { return props.text }
+          let request = TextMeasureRequest(
+            text: props.text, font: displayFont, maxWidth: width,
+            lineSpacing: props.lineSpacing, tracking: tracking)
+          let options = nativeLeafMeasurer.makeTextLayoutOptions(
+            for: request, textAlignment: Self.nativeTextAlignment(props.textAlignment))
+          func lines(_ candidate: String) -> Int? {
+            let layout: NativeAPI.TextLayoutMetrics
+            if props.textRuns.isEmpty {
+              layout = NativeAPI.View.measureTextLayout(candidate, options: options)
+            } else {
+              var probe = request
+              probe.text = candidate
+              let runs = candidate == props.text ? props.textRuns
+                : DesktopTextTruncation.displayedRuns(props.textRuns, display: candidate, text: \.text)
+              probe.runs = runs.map(TextMeasureRun.init)
+              #if os(Linux)
+                // Keep the same clipping margin as normalizedRunsLayoutSize.
+                let margin = NativeAPILeafMeasurer.gtkRunMargin
+                if candidate.hasSuffix("…"), candidate != props.text, width > margin {
+                  probe.maxWidth = width - margin
+                }
+              #endif
+              guard let measured = nativeLeafMeasurer.measureTextRunsLayoutMetrics(probe) else { return nil }
+              layout = measured
+            }
+            // A blank paragraph can legitimately measure zero points wide.
+            guard layout.valid, layout.backend == nativeLeafMeasurer.expectedTextBackend,
+              layout.lineCount > 0, layout.size.width.isFinite, layout.size.width >= 0,
+              layout.size.height.isFinite, layout.size.height > 0
+            else { return nil }
+            return layout.size.width <= width ? Int(layout.lineCount) : Int.max
+          }
+          if let visible = DesktopTextTruncation.paragraphTail(props.text, limit: limit),
+            let count = lines(visible), count <= limit
+          {
+            return visible
+          }
+          return DesktopTextTruncation.multilineTail(props.text, limit: limit, lineCount: lines)
+        }
+      #endif
       #if os(Windows)
         if usesWinUI {
           return DesktopTextTruncation.truncateWinUI(
@@ -3601,26 +3695,6 @@
           scale: rasterScale
         )
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-        if let limit = props.lineLimit, limit > 1 {
-          // Shape the complete candidate without a line cap. Testing just
-          // the last word would miss changes to earlier line breaks.
-          let allocatedWidth = availableWidth.rounded()
-          guard allocatedWidth > 0 else { return props.text }
-          let request = TextMeasureRequest(
-            text: props.text, font: displayFont, maxWidth: allocatedWidth,
-            lineSpacing: props.lineSpacing, tracking: tracking)
-          let options = nativeLeafMeasurer.makeTextLayoutOptions(
-            for: request, textAlignment: Self.nativeTextAlignment(props.textAlignment))
-          return DesktopTextTruncation.multilineTail(props.text, limit: limit) { candidate in
-            let layout = NativeAPI.View.measureTextLayout(candidate, options: options)
-            guard NativeAPILeafMeasurer.isValidTextLayoutMetrics(
-              layout, expectedBackend: .native, isEmpty: false), layout.lineCount > 0
-            else { return nil }
-            // Reject an over-wide unbreakable run even if it occupies
-            // no more than the requested number of lines.
-            return layout.size.width <= allocatedWidth ? Int(layout.lineCount) : Int.max
-          }
-        }
         return DesktopTextTruncation.truncateLinuxGTK(
           text: props.text,
           mode: props.truncationMode,
@@ -3644,9 +3718,10 @@
         return
       }
       if isTruncated {
-        if truncationAccessibleText[id] != props.text {
-          view.setAccessibilityLabel(props.text)
-          truncationAccessibleText[id] = props.text
+        let logical = DesktopTextTruncation.logicalText(for: props)
+        if truncationAccessibleText[id] != logical {
+          view.setAccessibilityLabel(logical)
+          truncationAccessibleText[id] = logical
         }
       } else {
         clearTruncationAccessibilityFallback(id: id, view: view, props: props)
@@ -3664,12 +3739,7 @@
         return
       }
       #if os(Linux)
-        let logicalText: String
-        if !props.text.isEmpty || props.textRuns.isEmpty {
-          logicalText = props.text
-        } else {
-          logicalText = props.textRuns.map(\.text).joined()
-        }
+        let logicalText = DesktopTextTruncation.logicalText(for: props)
         if truncationAccessibleText[id] != logicalText {
           view.setAccessibilityLabel(logicalText)
           truncationAccessibleText[id] = logicalText
@@ -3866,7 +3936,8 @@
             scheduleLabelTruncationRefresh(id: id, deferTextWrite: mustRewriteRun)
             deferredSyntheticRun = true
           } else {
-            scheduleLabelTruncationRefresh(id: id, deferTextWrite: deferPlainTextWrite)
+            scheduleLabelTruncationRefresh(
+              id: id, deferTextWrite: deferPlainTextWrite || !props.textRuns.isEmpty)
           }
         }
       } else if !isInitial {
@@ -3881,33 +3952,13 @@
         && (changed.contains(.text) || changed.contains(.font) || changed.contains(.foreground))
       {
         if !props.textRuns.isEmpty {
-          let runs = props.textRuns.map { run -> NativeAPI.TextRun in
-            let rf = (run.font ?? props.font).map {
-              nativeLeafMeasurer.resolvedLabelFont($0, text: run.text)
-            }
-            let fg = run.foreground ?? props.foreground
-            #if os(Linux)
-              let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
-              let hasFg = true
-            #else
-              let resolvedColor = fg.map(Self.nativeColor) ?? .black
-              let hasFg = fg != nil
-            #endif
-            return NativeAPI.TextRun(
-              text: run.text,
-              fontFamily: rf.flatMap { $0.family.isEmpty ? nil : $0.family },
-              fontSize: rf.map { Double($0.size) } ?? 0.0,
-              fontWeight: rf.map { CInt($0.weight.value.rounded()) } ?? 400,
-              italic: rf?.isItalic ?? false,
-              underline: run.underline || props.underline,
-              strikethrough: run.strikethrough || props.strikethrough,
-              hasForeground: hasFg,
-              foreground: resolvedColor,
-              tracking: run.tracking != 0 ? run.tracking : props.tracking,
-              linkIndex: CInt(run.linkIndex ?? -1)
-            )
+          // A deferred reflow writes the new runs once their width is known.
+          // Never slice new content using a previous label's cached prefix.
+          if !deferredLabelTextWrite.contains(id) {
+            applyStyledLabelRuns(
+              label, text: appliedLabelDisplayText[id] ?? DesktopTextTruncation.logicalText(for: props),
+              props: props)
           }
-          label.setTextRuns(runs)
         } else {
           let runText = eligibleForTruncation ? (appliedLabelDisplayText[id] ?? props.text) : props.text
           applySyntheticLabelRun(label, text: runText, props: props, displayFont: displayFont)

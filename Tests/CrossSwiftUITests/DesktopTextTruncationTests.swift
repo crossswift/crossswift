@@ -27,6 +27,102 @@ final class DesktopTextTruncationTests: XCTestCase {
     return max(0, total)
   }
 
+  func testHardBreakTailPreservesBlankParagraphsAndCRLF() {
+    for separator in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
+      let first = "Title" + separator
+      XCTAssertEqual(DesktopTextTruncation.paragraphTail(first + separator + "End", limit: 2), first)
+      XCTAssertEqual(DesktopTextTruncation.paragraphTail(first + "Part" + separator + "End", limit: 2),
+        first + "Part…")
+      XCTAssertNil(DesktopTextTruncation.paragraphTail(first + "Part", limit: 2))
+    }
+    XCTAssertEqual(DesktopTextTruncation.paragraphTail("A\nB…\nC", limit: 2), "A\nB…")
+  }
+
+  func testStyledTailUsesJoinedGraphemeBoundariesAndPreservesAttributes() {
+    let a = NativeTextRun(text: "Start\ne", font: .system(size: 11))
+    var b = NativeTextRun(text: "\u{301}👩‍💻继续", font: .system(size: 17, weight: .bold),
+      foreground: .blue, underline: true, tracking: 0.25, linkIndex: 4)
+    let runs = [a, b, NativeTextRun(text: "Other")]
+    let clipped = DesktopTextTruncation.displayedRuns(
+      runs, display: "Start\ne\u{301}👩‍💻…", text: \.text)
+    b.text = "\u{301}👩‍💻…"
+    XCTAssertEqual(clipped, [a, b])
+    b.text = "\u{301}👩‍💻"
+    let boundary = DesktopTextTruncation.displayedRuns(
+      [a, b, NativeTextRun(text: "hidden")], display: "Start\ne\u{301}👩‍💻…", text: \.text)
+    XCTAssertEqual(boundary, clipped)
+    XCTAssertEqual(runs.map(\.text).joined(), "Start\ne\u{301}👩‍💻继续Other")
+  }
+
+  func testTailDoesNotSplitCRLFAcrossRunBoundaries() throws {
+    let heading = NativeTextRun(text: "Header\r", foreground: .blue)
+    let next = NativeTextRun(text: "\nBody\r", font: .system(size: 18))
+    let source = [heading, next, NativeTextRun(text: "\nHidden")]
+    let display = try XCTUnwrap(DesktopTextTruncation.paragraphTail(source.map(\.text).joined(), limit: 2))
+    XCTAssertEqual(display, "Header\r\nBody…")
+    var visible = next
+    visible.text = "\nBody…"
+    XCTAssertEqual(DesktopTextTruncation.displayedRuns(source, display: display, text: \.text),
+      [heading, visible])
+  }
+
+  @MainActor
+  func testRichTailUpdatesAndRestoresOriginalRuns() async throws {
+    #if os(Windows)
+      guard NativeAPI.View.getDefaultBackend() == .winUi3 else { throw XCTSkip("Requires WinUI 3") }
+    #endif
+    NativeAPIViewBackend.prepareApplication()
+    guard let window = NativeAPI.Window.create() else { throw XCTSkip("No display") }
+    defer {
+      #if os(Windows)
+        NativeAPIViewBackend.destroyWindowOnExit(window)
+      #else
+        _ = window.close()
+      #endif
+    }
+    let backend = try XCTUnwrap(NativeAPIViewBackend(window: window))
+    let root = NativeNodeID(rawValue: 1)
+    let id = NativeNodeID(rawValue: 2)
+    var props = NativeNodeProps()
+    props.font = .system(size: 13)
+    props.lineLimit = 2
+    props.textRuns = [
+      NativeTextRun(text: "Top\r\n"),
+      NativeTextRun(text: "Larger", font: .system(size: 18, weight: .bold), foreground: .blue),
+      NativeTextRun(text: "\r\nEnd"),
+    ]
+    let original = props.textRuns.map(\.text).joined()
+    backend.beginCommit()
+    backend.apply([
+      .create(id: root, kind: .container, props: .init()), .setRoot(id: root),
+      .create(id: id, kind: .text, props: props), .insert(id: id, parent: root, index: 0),
+    ])
+    backend.batchSetFrames([
+      (root, .init(x: 0, y: 0, width: 320, height: 140)),
+      (id, .init(x: 0, y: 0, width: 190, height: 42)),
+    ])
+    backend.endCommit()
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: id), "Top\r\nLarger…")
+    XCTAssertEqual(backend.truncationAccessibilityFallback(for: id), original)
+    props.foreground = .red
+    backend.apply([.updateProps(id: id, changed: [.foreground], props: props)])
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: id), "Top\r\nLarger…")
+    backend.batchSetFrames([(id, .init(x: 0, y: 0, width: 48, height: 42))])
+    let narrow = try XCTUnwrap(backend.effectiveLabelDisplayText(for: id))
+    XCTAssertTrue(narrow.hasSuffix("…"))
+    XCTAssertFalse(narrow.contains("Larger"))
+    XCTAssertEqual(backend.truncationAccessibilityFallback(for: id), original)
+    backend.batchSetFrames([(id, .init(x: 0, y: 0, width: 190, height: 42))])
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: id), "Top\r\nLarger…")
+    props.accessibilityLabel = "Summary"
+    backend.apply([.updateProps(id: id, changed: [.accessibility], props: props)])
+    XCTAssertNil(backend.truncationAccessibilityFallback(for: id))
+    props.lineLimit = nil
+    backend.apply([.updateProps(id: id, changed: [.text], props: props)])
+    XCTAssertEqual(backend.effectiveLabelDisplayText(for: id), original)
+    XCTAssertFalse(backend.hasTruncatedDisplayText(for: id))
+  }
+
   func testMultilineTailPreservesGraphemesAndTrimsOnlyTheBreak() {
     let prefix = "  One two e\u{301}👨‍👩‍👧"
     let source = prefix + "  next word"

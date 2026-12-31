@@ -485,6 +485,51 @@
       }
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
         #if os(Windows)
+          let supportsTail = usesWinUILabels
+        #else
+          let supportsTail = !environment.usesConfiguredIOS27Appearance
+        #endif
+        // Layout can reuse an intrinsic measurement without ever proposing a
+        // width. Include the visible paragraph's styled ellipsis at that stage.
+        if supportsTail, request.maxWidth == nil, let limit = request.lineLimit, limit > 1,
+          request.truncationMode == .tail
+        {
+          if let display = DesktopTextTruncation.paragraphTail(request.text, limit: limit) {
+            var visible = request
+            visible.text = display
+            visible.runs = DesktopTextTruncation.displayedRuns(request.runs, display: display, text: \.text)
+            if request.runs.isEmpty {
+              visible.tracking = desktopTracking(
+                text: request.text, font: request.font, tracking: request.tracking, hasRuns: false)
+            }
+            visible.lineLimit = nil
+            visible.maxWidth = nil
+            var natural = measureText(visible)
+            if visible.runs.isEmpty {
+              // Retain the trailing rounding guard for the terminal glyph.
+              natural.width += 1
+            }
+            #if os(Linux)
+              if visible.runs.isEmpty, display.last?.isNewline == true,
+                request.tracking == 0, request.lineSpacing == 0,
+                let line = TextMeasureRequest(
+                  text: String(display.filter { !$0.isNewline }), font: request.font
+                ).desktopLineHeight
+              {
+                // Empty paragraphs carry the base font’s line box, not
+                // another line of fallback glyphs.
+                natural.height = line * Double(limit)
+              }
+              if let metrics = measureTextRunsLayoutMetrics(visible) {
+                natural.width = Self.normalizedRunsLayoutSize(
+                  from: metrics, maxWidth: nil, usesWinUILabels: false).width
+              }
+            #endif
+            textCache.setValue(natural, forKey: request)
+            return natural
+          }
+        }
+        #if os(Windows)
           if let line = winUIParagraphLine(request) {
             var native = request
             native.font = resolvedLabelFont(request.font ?? .body)
@@ -569,6 +614,18 @@
         #else
           let padding = 0.0
         #endif
+        // Shrinking a wrapped, capped label to the widest untrimmed
+        // line causes an extra glyph to disappear on the second layout.
+        if supportsTail, !request.runs.isEmpty, request.truncationMode == .tail,
+          let limit = request.lineLimit, limit > 1,
+          let width = request.maxWidth, width.isFinite, width > raw.width
+        {
+          var full = request
+          full.lineLimit = nil
+          if let metrics = measureTextRunsLayoutMetrics(full), metrics.lineCount > limit {
+            raw.width = width
+          }
+        }
         // A constrained width may already exclude the native safety margin.
         if raw.width > padding, request.maxWidth.map({ raw.width < $0 }) ?? true {
           raw.width -= padding
@@ -913,8 +970,9 @@
             face.family == Font.body.family
               || face.family == Font.system(size: face.size, design: .monospaced).family
           else { return 0 }
-          if face.isItalic || request.runs.last?.font?.isItalic == true { return 0 }
-          let hardBreak = request.text.utf8.contains(10)
+          if face.isItalic || request.runs.contains(where: { $0.font?.isItalic == true }) { return 0 }
+          let hardBreak = request.text.utf8.contains(10) || request.text.utf8.contains(13)
+            || request.runs.contains { $0.text.utf8.contains(10) || $0.text.utf8.contains(13) }
           if request.tracking > 0 || (hardBreak && tracking > 0) { return 0 }
           if request.tracking == 0, request.runs.isEmpty, request.desktopLineHeight != nil,
             fitted.size.rounded() == fitted.size, fitted.weight == .regular
@@ -955,7 +1013,8 @@
 
           let request = TextMeasureRequest(
             text: props.text, runs: props.textRuns.map(TextMeasureRun.init), font: props.font,
-            lineLimit: props.lineLimit, lineSpacing: props.lineSpacing)
+            maxWidth: props.textRuns.isEmpty ? nil : width,
+            lineLimit: props.lineLimit, lineSpacing: props.lineSpacing, truncationMode: props.truncationMode)
 
           if request.desktopLineHeight == nil {
             guard let line = request.fallbackLineHeight, let single = fallbackLine(request)
@@ -2061,6 +2120,10 @@
       return metrics.lineCount > 0 && metrics.size.width > 0 && metrics.size.height > 0
     }
 
+    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      static let gtkRunMargin = 3.0
+    #endif
+
     /// Applies each desktop backend's single-layout rounding/overhang cushion
     /// to validated `TextLayoutMetrics` so `measureTextRunsLayout` matches
     /// `View.measureText` without double-counting per-run cushions.
@@ -2082,7 +2145,7 @@
           finalHeight = rawHeight > 0 ? rawHeight.rounded(.up) + 1.0 : 0
         }
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
-        finalWidth = rawWidth > 0 ? rawWidth.rounded(.up) + 3.0 : 0
+        finalWidth = rawWidth > 0 ? rawWidth.rounded(.up) + gtkRunMargin : 0
         finalHeight = rawHeight > 0 ? rawHeight.rounded(.up) : 0
       #else
         finalWidth = rawWidth
@@ -2092,6 +2155,18 @@
         finalWidth = maxWidth
       }
       return CrossSwiftUIRuntime.Size(width: max(0, finalWidth), height: max(0, finalHeight))
+    }
+
+    func runTracking(_ tracking: Double, font: Font?) -> Double {
+      #if os(Windows)
+        if usesWinUILabels, tracking == 0, let face = font,
+          face.family == Font.system(size: face.size, design: .monospaced).family
+        {
+          // Match inline fixed-pitch advances to standalone monospaced labels.
+          return hardBreakTracking("0000000000\n", face: face, fitted: face) ?? tracking
+        }
+      #endif
+      return tracking
     }
 
     func makeTextRuns(for request: TextMeasureRequest) -> [NativeAPI.TextRun] {
@@ -2110,7 +2185,7 @@
           strikethrough: false,
           hasForeground: false,
           foreground: .black,
-          tracking: clampedTracking,
+          tracking: runTracking(clampedTracking, font: resolved),
           linkIndex: -1
         )
       }

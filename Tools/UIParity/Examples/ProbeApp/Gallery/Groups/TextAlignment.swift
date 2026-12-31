@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Atomic desktop Text alignment, baseline, script, wrapping, spacing, kerning, truncation,
-/// and font-design specimens (2 templates, 32 specimens total).
+/// and font-design specimens (3 templates, 48 specimens total).
 /// Light and dark appearances share these templates with default `.primary` foreground and no
 /// fixed cell backgrounds.
 enum GalleryTextAlignmentGroup: GalleryGroup {
@@ -10,10 +10,33 @@ enum GalleryTextAlignmentGroup: GalleryGroup {
   static let templates: [GalleryPageTemplate] = [
     desktopTextAlignmentTemplate,
     desktopTextWrappingTemplate,
+    desktopTextTailTemplate,
   ]
 
   private static let typographyPlanIDs = ["desktop/text-labels/typography/default"]
   private static let alignmentSampleText = "Hgx 18"
+
+  // Keep each capped example next to its unbounded reference.
+  private static let desktopTextTailTemplate = GalleryPageTemplate(
+    slug: "desktop-text-tail",
+    title: "Desktop Multiline Truncation",
+    platform: .desktop,
+    category: .content,
+    specimens: TailSample.allCases.flatMap { sample in
+      [nil, 2].map { limit in
+        let state = limit == nil ? "full" : "twoLines"
+        return TextAlignmentRow(
+          id: "desktop.text.tail.\(sample.rawValue).\(state)",
+          variant: "text.tail.\(sample.rawValue)",
+          state: state,
+          title: "\(sample.rawValue) / \(state)",
+          summary: "124pt multiline tail, \(sample.rawValue), \(state)",
+          styleName: "13pt;width:124;tail:\(state)",
+          kind: .tail(sample, limit)
+        ).build(planIDs: typographyPlanIDs)
+      }
+    }
+  )
 
   // MARK: - Template 1: Desktop Text Alignment (16 cells)
 
@@ -412,6 +435,37 @@ private enum FontDesignPreset: CaseIterable, Sendable {
   }
 }
 
+private enum TailSample: String, CaseIterable, Sendable {
+  case rich, hardBreak, blank, crlf, mixedSize, mixedDesign, fallback, styledBreak
+
+  var label: Text {
+    switch self {
+    case .rich:
+      return Text(verbatim: "Pack one two three ")
+        + Text(verbatim: "four five six seven eight").foregroundColor(.blue).bold()
+    case .hardBreak:
+      return Text(verbatim: "Header\nAlpha beta\nGamma")
+    case .blank:
+      return Text(verbatim: "Header\n\nFooter")
+    case .crlf:
+      return Text(verbatim: "First\r\nSecond\r\nThird")
+    case .mixedSize:
+      return Text(verbatim: "Small text\n")
+        + Text(verbatim: "Large label").font(.system(size: 18, weight: .bold))
+        + Text(verbatim: "\nSmall again")
+    case .mixedDesign:
+      return Text(verbatim: "Proportional\n")
+        + Text(verbatim: "Mono 12345 67 89").font(.system(size: 13, design: .monospaced))
+    case .fallback:
+      return Text(verbatim: "Hello 世界\n字体 ABC 中文\nTail")
+    case .styledBreak:
+      return Text(verbatim: "Heading\n").bold()
+        + Text(verbatim: "Blue italic ").foregroundColor(.blue).italic()
+        + Text(verbatim: "\nHidden")
+    }
+  }
+}
+
 private enum TextAlignmentSpecimenKind: Sendable {
   case frameAlignment(FrameAlignmentPreset)
   case mixedSizeBaseline(BaselineAlignmentPreset)
@@ -422,6 +476,7 @@ private enum TextAlignmentSpecimenKind: Sendable {
   case kerning(CGFloat)
   case truncation(TruncationPreset)
   case autoWrap(lineLimit: Int?)
+  case tail(TailSample, Int?)
   case fontDesign(FontDesignPreset)
 }
 
@@ -512,6 +567,14 @@ private struct TextAlignmentSpecimenView: View {
         .font(standardFont)
         .lineLimit(1)
         .truncationMode(preset.swiftUIValue)
+        .frame(width: Self.wrappingWidth, alignment: .leading)
+
+    case .tail(let sample, let limit):
+      sample.label
+        .font(standardFont)
+        .multilineTextAlignment(.leading)
+        .lineLimit(limit)
+        .truncationMode(.tail)
         .frame(width: Self.wrappingWidth, alignment: .leading)
 
     case .autoWrap(let limit):
