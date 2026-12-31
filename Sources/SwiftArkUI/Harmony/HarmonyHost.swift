@@ -29,6 +29,30 @@ public enum SwiftArkUIHarmonyHost {
   private static var onRefresh: SwiftArkUIRefreshCallback?
   private static var dismissContext: UnsafeMutableRawPointer?
   private static var onDismissKeyboard: SwiftArkUIRefreshCallback?
+  private static var _resourcesDirectory: String?
+  private static var _preferredLanguage: String?
+
+  /// Extracted sandbox resource root passed by `EntryAbility.onCreate` on HarmonyOS.
+  public static var resourcesDirectory: String? {
+    stateLock.withLock { _resourcesDirectory }
+  }
+
+  /// System locale passed by `EntryAbility.onCreate` on HarmonyOS.
+  public static var preferredLanguage: String? {
+    stateLock.withLock { _preferredLanguage }
+  }
+
+  /// Stores the extracted HarmonyOS resource root directory and preferred language.
+  public static func configureResources(directory: String, preferredLanguage: String? = nil) {
+    stateLock.withLock {
+      if !directory.isEmpty {
+        _resourcesDirectory = directory
+      }
+      if let preferredLanguage, !preferredLanguage.isEmpty {
+        _preferredLanguage = preferredLanguage
+      }
+    }
+  }
 
   /// Each mount receives a fresh session and its own application state.
   public static func registerSession(_ factory: @escaping () -> ArkUISession) {
@@ -290,6 +314,16 @@ public func swiftArkUIDispatchEvent(_ eventJSON: UnsafePointer<CChar>?) -> Int32
 @_cdecl("swift_arkui_begin_new_epoch")
 public func swiftArkUIBeginNewEpoch() -> Int32 {
   return SwiftArkUIHarmonyHost.beginNewEpoch()
+}
+
+@_cdecl("swift_arkui_configure_resources")
+public func swiftArkUIConfigureResources(
+  _ directory: UnsafePointer<CChar>?,
+  _ language: UnsafePointer<CChar>?
+) {
+  let dir = directory.map(String.init(cString:)) ?? ""
+  let lang = language.map(String.init(cString:))
+  SwiftArkUIHarmonyHost.configureResources(directory: dir, preferredLanguage: lang)
 }
 
 @_cdecl("swift_arkui_unmount")

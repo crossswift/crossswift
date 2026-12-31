@@ -591,8 +591,40 @@ import Carbon
       if self == Bundle.main {
         return [XCStringsCatalog.shared.activeLaunchLanguage]
       }
-      let locs = self.localizations.isEmpty ? XCStringsCatalog.shared.localizations : self.localizations
+      let discovered = BundleLocalizationResolver.shared.localizations(
+        inBundleURL: bundleURL,
+        resourceURL: resourceURL
+      )
+      let locs = !self.localizations.isEmpty
+        ? self.localizations
+        : (!discovered.isEmpty ? discovered : XCStringsCatalog.shared.localizations)
       return Self.crossPreferredLocalizations(from: locs, forPreferences: nil)
+    }
+
+    public func crossLocalizedString(
+      forKey key: String,
+      value: String? = nil,
+      table tableName: String? = nil
+    ) -> String {
+      if XCStringsCatalog.shared.systemLanguagesProvider == nil {
+        XCStringsCatalog.shared.systemLanguagesProvider = { Locale.crossSystemPreferredLanguages }
+      }
+      let effectiveBundleURL: URL
+      if self == Bundle.main,
+         let configured = BundleLocalizationResolver.shared.configuredMainBundleURL
+      {
+        effectiveBundleURL = configured
+      } else {
+        effectiveBundleURL = bundleURL
+      }
+      return BundleLocalizationResolver.shared.localizedString(
+        forKey: key,
+        value: value,
+        table: tableName,
+        bundleURL: effectiveBundleURL,
+        resourceURL: resourceURL,
+        developmentRegion: developmentLocalization
+      )
     }
   }
 

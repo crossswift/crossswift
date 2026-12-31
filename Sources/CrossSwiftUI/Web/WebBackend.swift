@@ -180,6 +180,24 @@ final class WebBackend: RenderBackend, PopupViewport {
       }
     }
 
+    if let windowObj = JSObject.global.window.object {
+      listen("languagechange", on: windowObj) { [weak self, weak renderer] _ in
+        guard let self, !self.isDisconnected else { return }
+        let langs = readBrowserPreferredLanguages()
+        if !langs.isEmpty {
+          XCStringsCatalog.shared.systemLanguagesProvider = { langs }
+          XCStringsCatalog.shared.preferredLanguage = langs[0]
+          #if CROSS_SWIFTUI_ESSENTIALS || CROSS_SWIFTUI_ZERO_FOUNDATION
+            Locale.hostPreferredLanguagesProvider = { langs }
+          #endif
+        }
+        BundleLocalizationResolver.shared.invalidateCache()
+        self.invalidateMeasurementCaches()
+        renderer?.reloadResources()
+        renderer?.renderIfNeeded()
+      }
+    }
+
     let resize = JSClosure { [weak self, weak renderer] _ in
       if let self, !self.isDisconnected {
         self.cachedHostBounds = nil

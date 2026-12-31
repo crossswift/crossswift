@@ -61,6 +61,9 @@ public final class XCStringsCatalog: @unchecked Sendable {
       lock.lock()
       languageOverride = newValue
       lock.unlock()
+      if self === XCStringsCatalog.shared {
+        BundleLocalizationResolver.shared.preferredLanguage = newValue
+      }
       invalidateLookupCaches()
     }
   }
@@ -75,6 +78,9 @@ public final class XCStringsCatalog: @unchecked Sendable {
       lock.lock()
       systemLanguagesHook = newValue
       lock.unlock()
+      if self === XCStringsCatalog.shared {
+        BundleLocalizationResolver.shared.systemLanguagesProvider = newValue
+      }
       invalidateLookupCaches()
     }
   }
@@ -140,30 +146,75 @@ public final class XCStringsCatalog: @unchecked Sendable {
     let fm = FileManager.default
     let exeDir = URL(fileURLWithPath: CommandLine.arguments.first ?? ".").deletingLastPathComponent()
     let cwd = URL(fileURLWithPath: fm.currentDirectoryPath)
-    var roots: [URL] = [exeDir, cwd]
+    var roots: [URL] = []
+    if let configured = BundleLocalizationResolver.shared.configuredMainBundleURL {
+      roots.append(configured)
+    }
+    if let mainRes = Bundle.main.resourceURL {
+      roots.append(mainRes)
+    }
+    roots.append(Bundle.main.bundleURL)
+    roots.append(exeDir)
+    roots.append(cwd)
     var cursor = exeDir
     for _ in 0..<4 {
       cursor = cursor.deletingLastPathComponent()
       roots.append(cursor)
     }
+    var seenPaths: Set<String> = []
     for root in roots {
-      let infoCat = root.appendingPathComponent("Resources/InfoPlist.xcstrings")
-      let mainCat = root.appendingPathComponent("Resources/Localizable.xcstrings")
+      let candidateDirs = [
+        root.appendingPathComponent("Contents/Resources"),
+        root.appendingPathComponent("Resources"),
+        root,
+      ]
       var loadedAny = false
-      if fm.fileExists(atPath: infoCat.path), let data = try? Data(contentsOf: infoCat) {
-        loadedAny = load(data: data, merge: true) || loadedAny
-      }
-      if fm.fileExists(atPath: mainCat.path), let data = try? Data(contentsOf: mainCat) {
-        loadedAny = load(data: data, merge: true) || loadedAny
-      }
-      let resDir = root.appendingPathComponent("Resources")
-      if loadLprojStrings(in: resDir) {
-        loadedAny = true
+      for resDir in candidateDirs {
+        let key = BundleLocalizationResolver.normalizePath(resDir.path)
+        guard seenPaths.insert(key).inserted else { continue }
+        let infoCat = resDir.appendingPathComponent("InfoPlist.xcstrings")
+        let mainCat = resDir.appendingPathComponent("Localizable.xcstrings")
+        if fm.fileExists(atPath: infoCat.path), let data = try? Data(contentsOf: infoCat) {
+          loadedAny = load(data: data, merge: true) || loadedAny
+        }
+        if fm.fileExists(atPath: mainCat.path), let data = try? Data(contentsOf: mainCat) {
+          loadedAny = load(data: data, merge: true) || loadedAny
+        }
+        if loadLprojStrings(in: resDir) {
+          loadedAny = true
+        }
       }
       if loadedAny {
         break
       }
     }
+  }
+
+  /// Registers pre-parsed `.strings` entries for a given table and language.
+  public func loadStringsTable(
+    _ pairs: [String: String],
+    tableName: String = "Localizable",
+    language: String
+  ) {
+    guard !pairs.isEmpty, !language.isEmpty else { return }
+    let resolvedTable = tableName.isEmpty ? "Localizable" : tableName
+    let isDefaultTable = (resolvedTable == "Localizable" || resolvedTable == "InfoPlist")
+    lock.lock()
+    for (k, v) in pairs {
+      var tableEntry = self.tables[resolvedTable]?[k] ?? Entry()
+      tableEntry.localizations[language] = LocalizationUnit(value: v)
+      self.tables[resolvedTable, default: [:]][k] = tableEntry
+      if isDefaultTable {
+        var mainEntry = self.entries[k] ?? Entry()
+        mainEntry.localizations[language] = LocalizationUnit(value: v)
+        self.entries[k] = mainEntry
+      }
+    }
+    let src = self.sourceLanguage
+    let combined = Set(self.availableLanguages).union([language])
+    self.availableLanguages = [src] + combined.filter { $0 != src }.sorted()
+    lock.unlock()
+    invalidateLookupCaches()
   }
 
   @discardableResult
@@ -177,19 +228,18 @@ public final class XCStringsCatalog: @unchecked Sendable {
     var mergedTables: [String: [String: Entry]] = [:]
     var langSet = Set<String>()
 
-    for item in items where item.hasSuffix(".lproj") {
+    for item in items where item.lowercased().hasSuffix(".lproj") {
       let lang = String(item.dropLast(".lproj".count))
       guard !lang.isEmpty else { continue }
       let lprojDir = resourcesDir.appendingPathComponent(item)
       guard let files = try? fm.contentsOfDirectory(atPath: lprojDir.path) else { continue }
-      for file in files where file.hasSuffix(".strings") {
+      for file in files where file.lowercased().hasSuffix(".strings") {
         let tableName = String(file.dropLast(".strings".count))
         let fileURL = lprojDir.appendingPathComponent(file)
         guard let data = try? Data(contentsOf: fileURL),
-              let content = Self.decodeStringsData(data)
+              let pairs = StringsFileParser.parse(data: data),
+              !pairs.isEmpty
         else { continue }
-        let pairs = Self.parseStringsFile(content)
-        guard !pairs.isEmpty else { continue }
         loadedAny = true
         langSet.insert(lang)
         let isDefaultTable = (tableName == "Localizable" || tableName == "InfoPlist")
@@ -228,91 +278,8 @@ public final class XCStringsCatalog: @unchecked Sendable {
     let combined = Set(self.availableLanguages).union(langSet)
     self.availableLanguages = [src] + combined.filter { $0 != src }.sorted()
     lock.unlock()
+    invalidateLookupCaches()
     return true
-  }
-
-  private static func decodeStringsData(_ data: Data) -> String? {
-    if data.count >= 2 {
-      if data[0] == 0xFF && data[1] == 0xFE {
-        return String(data: data, encoding: .utf16LittleEndian)
-      }
-      if data[0] == 0xFE && data[1] == 0xFF {
-        return String(data: data, encoding: .utf16BigEndian)
-      }
-    }
-    return String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16)
-  }
-
-  private static func parseStringsFile(_ text: String) -> [(String, String)] {
-    var result: [(String, String)] = []
-    let chars = Array(text.unicodeScalars)
-    let n = chars.count
-    var i = 0
-
-    func skipWhitespaceAndComments() {
-      while i < n {
-        let c = chars[i]
-        if c == " " || c == "\t" || c == "\r" || c == "\n" || c == "\u{FEFF}" {
-          i += 1
-        } else if c == "/" && i + 1 < n && chars[i + 1] == "/" {
-          i += 2
-          while i < n && chars[i] != "\n" { i += 1 }
-        } else if c == "/" && i + 1 < n && chars[i + 1] == "*" {
-          i += 2
-          while i + 1 < n && !(chars[i] == "*" && chars[i + 1] == "/") { i += 1 }
-          i = min(n, i + 2)
-        } else {
-          break
-        }
-      }
-    }
-
-    func parseQuotedString() -> String? {
-      guard i < n && chars[i] == "\"" else { return nil }
-      i += 1
-      var out = ""
-      while i < n {
-        let c = chars[i]
-        if c == "\\" && i + 1 < n {
-          i += 1
-          let esc = chars[i]
-          switch esc {
-          case "n": out.append("\n")
-          case "r": out.append("\r")
-          case "t": out.append("\t")
-          case "\"": out.append("\"")
-          case "\\": out.append("\\")
-          default: out.unicodeScalars.append(esc)
-          }
-          i += 1
-        } else if c == "\"" {
-          i += 1
-          return out
-        } else {
-          out.unicodeScalars.append(c)
-          i += 1
-        }
-      }
-      return nil
-    }
-
-    while i < n {
-      skipWhitespaceAndComments()
-      guard i < n else { break }
-      guard let key = parseQuotedString() else {
-        i += 1
-        continue
-      }
-      skipWhitespaceAndComments()
-      guard i < n && chars[i] == "=" else { continue }
-      i += 1
-      skipWhitespaceAndComments()
-      guard let val = parseQuotedString() else { continue }
-      skipWhitespaceAndComments()
-      if i < n && chars[i] == ";" { i += 1 }
-      result.append((key, val))
-    }
-    return result
   }
 
   public func reset() {
@@ -406,14 +373,16 @@ public final class XCStringsCatalog: @unchecked Sendable {
     tableName: String? = nil,
     defaultValue: String? = nil,
     arguments: [LocalizationArg] = [],
-    locale: Locale? = nil
+    locale: Locale? = nil,
+    forceLocale: Bool = false
   ) -> String {
     let template = lookupTemplate(
       key: key,
       tableName: tableName,
       defaultValue: defaultValue,
       arguments: arguments,
-      locale: locale
+      locale: locale,
+      forceLocale: forceLocale
     ) ?? defaultValue ?? key
     guard !arguments.isEmpty else { return template }
     return Self.formatTemplate(template, arguments: arguments)
@@ -524,10 +493,10 @@ public final class XCStringsCatalog: @unchecked Sendable {
   // catalog misses. Always check the catalog so later loads and resets work.
   func resolveText(
     _ key: LocalizedStringKey, tableName: String? = nil,
-    locale: @autoclosure () -> Locale? = nil, previousFallback: String? = nil
+    locale: @autoclosure () -> Locale? = nil, forceLocale: Bool = false, previousFallback: String? = nil
   ) -> (content: String, missing: Bool) {
     let translation = lookupTemplate(key: key.key, tableName: tableName, defaultValue: nil,
-      arguments: key.arguments, locale: locale())
+      arguments: key.arguments, locale: locale(), forceLocale: forceLocale)
     if translation == nil, let previousFallback { return (previousFallback, true) }
     let template = translation ?? key.key
     let content = key.arguments.isEmpty ? template : Self.formatTemplate(template, arguments: key.arguments)
@@ -539,7 +508,8 @@ public final class XCStringsCatalog: @unchecked Sendable {
     tableName: String? = nil,
     defaultValue: String?,
     arguments: [LocalizationArg],
-    locale: @autoclosure () -> Locale?
+    locale: @autoclosure () -> Locale?,
+    forceLocale: Bool = false
   ) -> String? {
     ensureBootstrappedIfNeeded()
     lock.lock()
@@ -559,7 +529,7 @@ public final class XCStringsCatalog: @unchecked Sendable {
     guard let entry else { return nil }
 
     let preferences: [String]
-    if let locale = locale(), locale.identifier != Locale.current.identifier {
+    if let locale = locale(), forceLocale || locale.identifier != Locale.current.identifier {
       preferences = [locale.identifier]
     } else if let override, !override.isEmpty {
       preferences = [override]
@@ -604,8 +574,22 @@ public final class XCStringsCatalog: @unchecked Sendable {
       candidates = built
     }
 
+    var loweredLocalizations: [String: LocalizationUnit]?
     for candidate in candidates {
-      if let unit = entry.localizations[candidate] {
+      let unit: LocalizationUnit?
+      if let direct = entry.localizations[candidate] {
+        unit = direct
+      } else {
+        if loweredLocalizations == nil {
+          var map: [String: LocalizationUnit] = [:]
+          for (locKey, locVal) in entry.localizations {
+            map[BundleLocalizationResolver.normalizeLanguageTag(locKey)] = locVal
+          }
+          loweredLocalizations = map
+        }
+        unit = loweredLocalizations?[BundleLocalizationResolver.normalizeLanguageTag(candidate)]
+      }
+      if let unit {
         if let plural = unit.plural {
           let n = arguments.compactMap(\.numericValue).first ?? 0
           return Self.selectPlural(plural, number: n, language: candidate) ?? unit.value ?? fallback
@@ -1128,8 +1112,18 @@ public struct LocalizedStringKey: ExpressibleByStringLiteral, ExpressibleByStrin
     self.arguments = stringInterpolation.arguments
   }
 
-  package func resolved(tableName: String? = nil, locale: Locale? = nil) -> String {
-    XCStringsCatalog.shared.resolve(key: key, tableName: tableName, arguments: arguments, locale: locale)
+  package func resolved(
+    tableName: String? = nil,
+    locale: Locale? = nil,
+    forceLocale: Bool = false
+  ) -> String {
+    XCStringsCatalog.shared.resolve(
+      key: key,
+      tableName: tableName,
+      arguments: arguments,
+      locale: locale,
+      forceLocale: forceLocale
+    )
   }
 }
 

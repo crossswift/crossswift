@@ -14,14 +14,36 @@ import CrossSwiftUIRuntime
 @MainActor private var hotReloadClosures: [JSClosure] = []
 @MainActor private var isUnmounted = false
 
+internal func readBrowserPreferredLanguages() -> [String] {
+  var languages: [String] = []
+  if let navigator = JSObject.global.navigator.object {
+    if let langsObj = navigator.languages.object,
+       let length = langsObj.length.number
+    {
+      for i in 0..<Int(length) {
+        if let entry = langsObj[i].string, !entry.isEmpty, !languages.contains(entry) {
+          languages.append(entry)
+        }
+      }
+    }
+    if let primary = navigator.language.string, !primary.isEmpty, !languages.contains(primary) {
+      languages.insert(primary, at: 0)
+    }
+  }
+  return languages
+}
+
 @MainActor private func installWebResources(
   manifest overrideManifest: JSObject? = nil,
   resetCatalog: Bool = false
 ) {
-  if let navigator = JSObject.global.navigator.object,
-     let lang = navigator.language.string, !lang.isEmpty
-  {
-    XCStringsCatalog.shared.preferredLanguage = lang
+  let browserLanguages = readBrowserPreferredLanguages()
+  if !browserLanguages.isEmpty {
+    XCStringsCatalog.shared.systemLanguagesProvider = { browserLanguages }
+    XCStringsCatalog.shared.preferredLanguage = browserLanguages[0]
+    #if CROSS_SWIFTUI_ESSENTIALS || CROSS_SWIFTUI_ZERO_FOUNDATION
+      Locale.hostPreferredLanguagesProvider = { browserLanguages }
+    #endif
   }
 
   if let overrideManifest {
@@ -30,6 +52,7 @@ import CrossSwiftUIRuntime
 
   if resetCatalog {
     XCStringsCatalog.shared.reset()
+    BundleLocalizationResolver.shared.resetVirtualTables()
   }
 
   guard let manifest = overrideManifest ?? JSObject.global.__crossSwiftUIResources.object else {
@@ -45,6 +68,51 @@ import CrossSwiftUIRuntime
     for i in 0..<Int(length) {
       if let text = xcstrings[i].string, let data = text.data(using: .utf8) {
         _ = XCStringsCatalog.shared.load(data: data, merge: true)
+      }
+    }
+  }
+
+  if let lprojObj = manifest.lproj.object,
+     let objectCtor = JSObject.global.Object.object,
+     let langKeys = objectCtor.keys!(lprojObj).object,
+     let langCount = langKeys.length.number
+  {
+    for i in 0..<Int(langCount) {
+      guard let lang = langKeys[i].string,
+            !lang.isEmpty,
+            let tablesObj = lprojObj[lang].object,
+            let tableKeys = objectCtor.keys!(tablesObj).object,
+            let tableCount = tableKeys.length.number
+      else { continue }
+      for j in 0..<Int(tableCount) {
+        guard let tableName = tableKeys[j].string, !tableName.isEmpty else { continue }
+        let tableVal = tablesObj[tableName]
+        if let rawText = tableVal.string {
+          let parsed = StringsFileParser.parse(text: rawText)
+          BundleLocalizationResolver.shared.registerVirtualTable(
+            parsed,
+            tableName: tableName,
+            language: lang
+          )
+          XCStringsCatalog.shared.loadStringsTable(parsed, tableName: tableName, language: lang)
+        } else if let entriesObj = tableVal.object,
+                  let entryKeys = objectCtor.keys!(entriesObj).object,
+                  let entryCount = entryKeys.length.number
+        {
+          var dict: [String: String] = [:]
+          dict.reserveCapacity(Int(entryCount))
+          for k in 0..<Int(entryCount) {
+            if let key = entryKeys[k].string, let val = entriesObj[key].string {
+              dict[key] = val
+            }
+          }
+          BundleLocalizationResolver.shared.registerVirtualTable(
+            dict,
+            tableName: tableName,
+            language: lang
+          )
+          XCStringsCatalog.shared.loadStringsTable(dict, tableName: tableName, language: lang)
+        }
       }
     }
   }

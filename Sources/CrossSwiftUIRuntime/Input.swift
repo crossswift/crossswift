@@ -283,7 +283,11 @@ public struct TextField: View, _PrimitiveView {
   public var body: Never { fatalError() }
   func _makeElement(path: ViewPath) -> Element {
     let env = EnvironmentValues.current
-    let resolvedTitle = titleKey?.resolved(locale: env.locale) ?? title
+    let explicitLocale = env.explicitLocale
+    let resolvedTitle = titleKey?.resolved(
+      locale: explicitLocale ?? env.locale,
+      forceLocale: explicitLocale != nil
+    ) ?? title
     let resolvedPrompt = prompt.map { $0._resolveText(in: env) } ?? resolvedTitle
     let accessibilityTitle = resolvedTitle.isEmpty ? resolvedPrompt : resolvedTitle
     let textValue = text.wrappedValue

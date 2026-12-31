@@ -1653,6 +1653,7 @@ public enum HarmonyBuilder {
         }
         g_process_path = fakeExe;
         setenv("CFProcessPath", fakeExe.c_str(), 1);
+        setenv("CROSS_SWIFTUI_RESOURCES_DIR", resDir.c_str(), 1);
         auto slash = resDir.rfind('/');
         std::string sandboxHome = (slash != std::string::npos && slash > 0) ? resDir.substr(0, slash) : resDir;
         if (sandboxHome != "/" && IsExistingDirectory(sandboxHome)) {
