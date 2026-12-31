@@ -573,6 +573,23 @@
         if raw.width > padding, request.maxWidth.map({ raw.width < $0 }) ?? true {
           raw.width -= padding
         }
+        #if os(Windows)
+          // XAML can report the width of the longest *untrimmed* line.
+          // Measuring the trimmed line again at that width loses another
+          // glyph. Keep the proposal only when the line cap hides text.
+          if usesWinUILabels, request.runs.isEmpty, request.truncationMode == .tail,
+            let limit = request.lineLimit, limit > 1, request.desktopLineHeight != nil,
+            let width = request.maxWidth, width.isFinite, width > raw.width,
+            raw.width > 0, raw.height.isFinite,
+            let unit = nativeLineHeight(fitted), unit.isFinite, unit > 0, raw.height > unit + 1
+          {
+            var full = nativeRequest
+            full.lineLimit = nil
+            let fullHeight = computeTextSize(full).height
+            // Allow for independent rounding of the two TextBlock heights.
+            if fullHeight.isFinite, fullHeight > raw.height + unit * 0.5 { raw.width = width }
+          }
+        #endif
         let measured: CrossSwiftUIRuntime.Size
         if request.desktopLineHeight == nil, let single = fallbackLine(request) {
           if let line = request.fallbackLineBox(for: raw, single: single) {

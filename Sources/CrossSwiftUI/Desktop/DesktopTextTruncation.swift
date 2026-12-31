@@ -5,7 +5,7 @@
   import CrossSwiftUIRuntime
   import NativeAPI
 
-  /// Width-aware single-line ellipsis truncation for desktop `NativeAPI.Label`
+  /// Width-aware ellipsis truncation for desktop `NativeAPI.Label`
   /// views on WinUI 3, Win32 GDI, and Linux GTK, where native labels either clip
   /// or force trailing-only ellipsization.
   enum DesktopTextTruncation {
@@ -71,7 +71,10 @@
 
       switch mode {
       case .tail:
-        return truncateTail(characters, budget: budget, measureWidth: measureWidth)
+        return fittingTail(characters) { candidate in
+          let width = measureWidth(candidate)
+          return width.isFinite && width <= budget
+        } ?? text
       case .head:
         return truncateHead(characters, budget: budget, measureWidth: measureWidth)
       case .middle:
@@ -104,26 +107,62 @@
       return idx
     }
 
-    private static func truncateTail(
-      _ chars: [Character],
-      budget: Double,
-      measureWidth: (String) -> Double
+    /// An unavailable measurement must leave native truncation in charge.
+    /// Never trim an exact fit, even if appending the ellipsis would overflow.
+    static func multilineTail(
+      _ text: String, limit: Int, lineCount: (String) -> Int?
     ) -> String {
+      guard limit > 1, !text.isEmpty else { return text }
+      // Probe only as far as necessary. A long label in a narrow frame
+      // should not have to shape its entire hidden suffix on each resize.
+      var length = 64
+      while true {
+        let prefix = text.prefix(length)
+        guard let count = lineCount(String(prefix)), count > 0 else { return text }
+        if count > limit {
+          return fittingTail(Array(prefix), normalizeTail: true) { candidate in
+            guard let lines = lineCount(candidate), lines > 0 else { return nil }
+            return lines <= limit
+          } ?? text
+        }
+        guard prefix.endIndex != text.endIndex, length <= Int.max / 2 else { return text }
+        length *= 2
+      }
+    }
+
+    /// Returns `true` when every scalar in `ch` is Unicode whitespace (ASCII
+    /// space, tab, NBSP, ideographic space, etc.). Preserves a whitespace base
+    /// carrying visible combining marks (e.g. `" \u{0301}"`).
+    private static func isTrimmableWhitespace(_ ch: Character) -> Bool {
+      !ch.unicodeScalars.isEmpty && ch.unicodeScalars.allSatisfy { $0.properties.isWhitespace }
+    }
+
+    private static func fittingTail(
+      _ chars: [Character], normalizeTail: Bool = false, fits: (String) -> Bool?
+    ) -> String? {
+      func candidate(_ count: Int) -> String {
+        var end = count
+        if normalizeTail {
+          while end > 0 && (isTrimmableWhitespace(chars[end - 1]) || chars[end - 1] == "…") {
+            end -= 1
+          }
+        } else {
+          end = trimmedPrefixCount(chars, count: count)
+        }
+        return String(chars[..<end]) + ellipsis
+      }
       var lo = 0
       var hi = chars.count - 1
       while lo < hi {
         let mid = lo + (hi - lo + 1) / 2
-        let end = trimmedPrefixCount(chars, count: mid)
-        let candidate = end > 0 ? String(chars[0..<end]) + ellipsis : ellipsis
-        let width = measureWidth(candidate)
-        if width.isFinite && width <= budget {
+        guard let fitsCandidate = fits(candidate(mid)) else { return nil }
+        if fitsCandidate {
           lo = mid
         } else {
           hi = mid - 1
         }
       }
-      let finalEnd = trimmedPrefixCount(chars, count: lo)
-      return finalEnd > 0 ? String(chars[0..<finalEnd]) + ellipsis : ellipsis
+      return candidate(lo)
     }
 
     private static func truncateHead(

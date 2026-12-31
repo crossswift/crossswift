@@ -610,6 +610,7 @@
       let props: NativeNodeProps?
       let logicalFrame: CrossSwiftUIRuntime.Rect?
       let view: any DesktopDiagnosticViewSource
+      var hasTruncatedDisplayText = false
     }
 
     @MainActor
@@ -738,6 +739,7 @@
       if diag.text.isTextControl || isTextKind {
         textDiag = extractTextDiagnostics(
           nativeText: diag.text,
+          hasTruncatedDisplayText: input.hasTruncatedDisplayText,
           kind: input.kind,
           props: input.props,
           view: view,
@@ -791,6 +793,7 @@
     @MainActor
     private static func extractTextDiagnostics(
       nativeText: NativeAPI.ViewTextDiagnostics,
+      hasTruncatedDisplayText: Bool,
       kind: NativeNodeKind,
       props: NativeNodeProps?,
       view: any DesktopDiagnosticViewSource,
@@ -891,7 +894,10 @@
       let layoutBounds: NativeAPIDiagnosticRect? = nativeText.hasLayoutBounds
         ? NativeAPIDiagnosticRect(native: nativeText.layoutBounds)
         : labelLayout.flatMap { NativeAPIDiagnosticRect(native: $0.logicalBounds) }
-      let isTruncated: Bool? = nativeText.hasTruncation ? nativeText.isTruncated : nil
+      // A label can already contain an ellipsis before the native layout
+      // runs. In that case the displayed string fits, but the source did not.
+      let isTruncated: Bool? = hasTruncatedDisplayText
+        ? true : (nativeText.hasTruncation ? nativeText.isTruncated : nil)
       let isFontFallback: Bool? = nativeText.hasFontFallback
         ? nativeText.isFontFallback
         : resolvedFontMetrics?.isFallback
@@ -1071,7 +1077,8 @@
             kind: kind,
             props: props,
             logicalFrame: frame,
-            view: view
+            view: view,
+            hasTruncatedDisplayText: hasTruncatedDisplayText(for: nodeID)
           )
         )
       }

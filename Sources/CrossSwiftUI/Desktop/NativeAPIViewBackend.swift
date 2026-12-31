@@ -278,6 +278,9 @@
       guard kinds[id] == .text, let props = propsCache[id] else { return nil }
       return appliedLabelDisplayText[id] ?? props.text
     }
+    internal func hasTruncatedDisplayText(for id: NativeNodeID) -> Bool {
+      appliedLabelDisplayText[id] != nil
+    }
     internal func truncationAccessibilityFallback(for id: NativeNodeID) -> String? {
       truncationAccessibleText[id]
     }
@@ -824,7 +827,7 @@
         }
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         for (id, kind) in kinds where kind == .text {
-          if let props = propsCache[id], DesktopTextTruncation.isEligible(props) {
+          if let props = propsCache[id], usesDisplayTruncation(props) {
             pendingTruncationRefresh.insert(id)
           }
         }
@@ -1851,10 +1854,9 @@
         let prevFrame = nodeFrames[id]
         nodeFrames[id] = rect
         guard let view = views[id] else { continue }
-        if supportsDesktopSingleLineTruncation, !usesNativeTruncation,
-          kinds[id] == .text,
+        if kinds[id] == .text,
           let props = propsCache[id],
-          DesktopTextTruncation.isEligible(props),
+          usesDisplayTruncation(props),
           prevFrame == nil || prevFrame?.width != rect.width
         {
           pendingTruncationRefresh.insert(id)
@@ -2045,7 +2047,7 @@
                 }
               #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
                 for (id, kind) in self.kinds where kind == .text {
-                  if let props = self.propsCache[id], DesktopTextTruncation.isEligible(props) {
+                  if let props = self.propsCache[id], self.usesDisplayTruncation(props) {
                     self.pendingTruncationRefresh.insert(id)
                   }
                 }
@@ -3056,7 +3058,7 @@
             label.setTracking(tracking)
             appliedLabelTracking[id] = tracking
           }
-          if supportsDesktopSingleLineTruncation, !usesNativeTruncation, DesktopTextTruncation.isEligible(props) {
+          if usesDisplayTruncation(props) {
             scheduleLabelTruncationRefresh(id: id, deferTextWrite: true)
             return
           }
@@ -3461,6 +3463,20 @@
       }
     }
 
+    private func usesDisplayTruncation(_ props: NativeNodeProps) -> Bool {
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        if (props.lineLimit ?? 0) > 1 {
+          // Pango keeps the space before an ellipsis at a word boundary.
+          // Leave styled runs and scripts that need fallback shaping native.
+          return props.truncationMode == .tail && props.textRuns.isEmpty
+            && !props.underline && !props.strikethrough && props.font?.isItalic != true
+            && props.text.contains(" ") && TextMeasureRequest.usesDesktopMetrics(props.text)
+            && !nativeLeafMeasurer.environment.usesConfiguredIOS27Appearance
+        }
+      #endif
+      return supportsDesktopSingleLineTruncation && !usesNativeTruncation && DesktopTextTruncation.isEligible(props)
+    }
+
     private func scheduleLabelTruncationRefresh(id: NativeNodeID, deferTextWrite: Bool) {
       if deferTextWrite {
         deferredLabelTextWrite.insert(id)
@@ -3496,7 +3512,7 @@
         props.textRuns.isEmpty && !props.text.isEmpty
         && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
 
-      guard supportsDesktopSingleLineTruncation, !usesNativeTruncation, DesktopTextTruncation.isEligible(props) else {
+      guard usesDisplayTruncation(props) else {
         let wasTruncated = appliedLabelDisplayText.removeValue(forKey: id) != nil
         if truncationAccessibleText[id] != nil {
           clearTruncationAccessibilityFallback(id: id, view: label, props: props)
@@ -3560,12 +3576,8 @@
         tracking: props.tracking,
         hasRuns: false
       )
-      let tracking = appliedLabelTracking[id] ?? nativeLeafMeasurer.desktopTracking(
-        text: props.text,
-        font: props.font,
-        tracking: props.tracking,
-        hasRuns: false
-      )
+      let tracking = appliedLabelTracking[id] ?? nativeLeafMeasurer.labelTracking(
+        props, width: availableWidth)
       #if os(Windows)
         if usesWinUI {
           return DesktopTextTruncation.truncateWinUI(
@@ -3589,6 +3601,26 @@
           scale: rasterScale
         )
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        if let limit = props.lineLimit, limit > 1 {
+          // Shape the complete candidate without a line cap. Testing just
+          // the last word would miss changes to earlier line breaks.
+          let allocatedWidth = availableWidth.rounded()
+          guard allocatedWidth > 0 else { return props.text }
+          let request = TextMeasureRequest(
+            text: props.text, font: displayFont, maxWidth: allocatedWidth,
+            lineSpacing: props.lineSpacing, tracking: tracking)
+          let options = nativeLeafMeasurer.makeTextLayoutOptions(
+            for: request, textAlignment: Self.nativeTextAlignment(props.textAlignment))
+          return DesktopTextTruncation.multilineTail(props.text, limit: limit) { candidate in
+            let layout = NativeAPI.View.measureTextLayout(candidate, options: options)
+            guard NativeAPILeafMeasurer.isValidTextLayoutMetrics(
+              layout, expectedBackend: .native, isEmpty: false), layout.lineCount > 0
+            else { return nil }
+            // Reject an over-wide unbreakable run even if it occupies
+            // no more than the requested number of lines.
+            return layout.size.width <= allocatedWidth ? Int(layout.lineCount) : Int.max
+          }
+        }
         return DesktopTextTruncation.truncateLinuxGTK(
           text: props.text,
           mode: props.truncationMode,
@@ -3733,8 +3765,7 @@
         previous != nil && (previous?.textRuns.isEmpty ?? false) && !(previous?.text.isEmpty ?? true)
         && (previous?.underline == true || previous?.strikethrough == true
           || (previous?.font?.isItalic ?? false))
-      let eligibleForTruncation =
-        supportsDesktopSingleLineTruncation && !usesNativeTruncation && DesktopTextTruncation.isEligible(props)
+      let eligibleForTruncation = usesDisplayTruncation(props)
       var deferPlainTextWrite = false
       var deferredSyntheticRun = false
 

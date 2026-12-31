@@ -27,6 +27,116 @@ final class DesktopTextTruncationTests: XCTestCase {
     return max(0, total)
   }
 
+  func testMultilineTailPreservesGraphemesAndTrimsOnlyTheBreak() {
+    let prefix = "  One two e\u{301}👨‍👩‍👧"
+    let source = prefix + "  next word"
+    let result = DesktopTextTruncation.multilineTail(source, limit: 2) { candidate in
+      candidate.count <= prefix.count + 2 ? 2 : 3
+    }
+    XCTAssertEqual(result, prefix + "…")
+    XCTAssertEqual(DesktopTextTruncation.multilineTail(source, limit: 3) { _ in 3 }, source)
+    XCTAssertEqual(DesktopTextTruncation.multilineTail(source, limit: 2) {
+      $0 == source ? 3 : nil
+    }, source)
+  }
+
+  func testLongTailBoundsProbesAndAvoidsDuplicateEllipsis() {
+    let source = "alpha beta…   " + String(repeating: "word ", count: 10_000)
+    var calls = 0
+    let result = DesktopTextTruncation.multilineTail(source, limit: 2) { candidate in
+      calls += 1
+      XCTAssertLessThanOrEqual(candidate.count, 64)
+      return candidate.count <= 14 ? 2 : 3
+    }
+    XCTAssertEqual(result, "alpha beta…")
+    XCTAssertLessThanOrEqual(calls, 8)
+  }
+
+  #if os(Windows)
+    func testWinUIKeepsProposedWidthOnlyWhenLineLimitHidesText() {
+      let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { text, options in
+        guard options.maxWidth > 0 else {
+          return NativeAPI.Size(width: Double(text.count) * options.fontSize, height: 18)
+        }
+        if text.hasPrefix("Rounded") && options.lineLimit == 0 {
+          return NativeAPI.Size(width: 108, height: 37)
+        }
+        let lines = text.hasPrefix("Long") && options.lineLimit == 0 ? 3 : 2
+        return NativeAPI.Size(width: 108, height: Double(lines * 18))
+      })
+      measurer.usesWinUILabels = true
+      var request = TextMeasureRequest(
+        text: "Long label with several words to wrap", font: .system(size: 13),
+        maxWidth: 120, lineLimit: 2)
+      XCTAssertEqual(measurer.measureText(request).width, 120)
+      request.lineSpacing = 2
+      XCTAssertEqual(measurer.measureText(request).width, 120)
+      request.lineSpacing = 0
+      request.truncationMode = .middle
+      XCTAssertLessThan(measurer.measureText(request).width, 120)
+      request.truncationMode = .tail
+      request.text = "Rounded two-line label"
+      XCTAssertLessThan(measurer.measureText(request).width, 120)
+      request.text = "Short wrapped label"
+      XCTAssertLessThan(measurer.measureText(request).width, 120)
+      measurer.usesWinUILabels = false
+      request.text = "Long label with several words to wrap"
+      XCTAssertEqual(measurer.measureText(request).width, 108)
+    }
+  #elseif os(Linux)
+    @MainActor
+    func testLinuxMultilineTailRestoresOriginalAndAccessibilityOnResize() async throws {
+      NativeAPIViewBackend.prepareApplication()
+      guard let window = NativeAPI.Window.create() else { throw XCTSkip("No display") }
+      defer { _ = window.close() }
+      let backend = try XCTUnwrap(NativeAPIViewBackend(window: window))
+      let root = NativeNodeID(rawValue: 1)
+      let id = NativeNodeID(rawValue: 2)
+      var props = NativeNodeProps()
+      props.text = "Some words to fill several short lines with an extra word at the end"
+      props.font = .system(size: 13)
+      props.lineLimit = 2
+      backend.beginCommit()
+      backend.apply([
+        .create(id: root, kind: .container, props: .init()), .setRoot(id: root),
+        .create(id: id, kind: .text, props: props), .insert(id: id, parent: root, index: 0),
+      ])
+      backend.batchSetFrames([
+        (root, .init(x: 0, y: 0, width: 600, height: 160)),
+        (id, .init(x: 0, y: 0, width: 116, height: 32)),
+      ])
+      backend.endCommit()
+      let displayed = try XCTUnwrap(backend.effectiveLabelDisplayText(for: id))
+      XCTAssertTrue(displayed.hasSuffix("…"))
+      XCTAssertFalse(displayed.hasSuffix(" …"))
+      XCTAssertEqual(backend.truncationAccessibilityFallback(for: id), props.text)
+      XCTAssertEqual(backend.captureControlDiagnostics().nodes.first { $0.kind == "Text" }?.text?.isTruncated, true)
+
+      // Explicit accessibilityLabel overrides fallback. Clearing restores full logical text.
+      var customA11y = props
+      customA11y.accessibilityLabel = "Custom summary"
+      backend.apply([.updateProps(id: id, changed: [.accessibility], props: customA11y)])
+      XCTAssertNil(backend.truncationAccessibilityFallback(for: id))
+
+      backend.apply([.updateProps(id: id, changed: [.accessibility], props: props)])
+      XCTAssertEqual(backend.truncationAccessibilityFallback(for: id), props.text)
+
+      backend.batchSetFrames([(id, .init(x: 0, y: 0, width: 600, height: 32))])
+      XCTAssertEqual(backend.effectiveLabelDisplayText(for: id), props.text)
+      XCTAssertFalse(backend.hasTruncatedDisplayText(for: id))
+      backend.batchSetFrames([(id, .init(x: 0, y: 0, width: 116, height: 32))])
+      XCTAssertTrue(backend.hasTruncatedDisplayText(for: id))
+      props.lineLimit = nil
+      backend.apply([.updateProps(id: id, changed: [.text], props: props)])
+      XCTAssertEqual(backend.effectiveLabelDisplayText(for: id), props.text)
+      XCTAssertFalse(backend.hasTruncatedDisplayText(for: id))
+      props.text = "A new value"
+      backend.apply([.updateProps(id: id, changed: [.text], props: props)])
+      XCTAssertEqual(backend.effectiveLabelDisplayText(for: id), props.text)
+      XCTAssertEqual(backend.truncationAccessibilityFallback(for: id), props.text)
+    }
+  #endif
+
   func testHeadMiddleTailSemanticsExactFitAndNarrowBounds() {
     let sample = "Quick brown fox jumps over lazy dog 42"
     let measure: (String) -> Double = { Self.proportionalWidth($0) }
