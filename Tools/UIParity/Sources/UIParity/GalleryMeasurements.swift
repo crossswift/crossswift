@@ -524,6 +524,10 @@ public struct GalleryForegroundMeasurement: Codable, Equatable, Sendable {
   public let pixelBoundsInCanvas: GalleryPixelRect
   public let boundsPtInCell: GalleryRect
   public let boundsPtInCanvas: GalleryRect
+  /// Bounds of foreground pixels outside the declared background tolerance.
+  /// Excludes faint spill from neighboring controls. Nil for low-contrast-only
+  /// cells and older reports. Strict bounds and clipping still use all ink.
+  public let contrastBoundsPtInCell: GalleryRect?
   public let insetsPx: GalleryEdgeInsetsPx
   public let insetsPt: GalleryEdgeInsetsPt
   /// Foreground pixel bounding-box center minus cell center, in physical pixels.
@@ -553,6 +557,7 @@ public struct GalleryForegroundMeasurement: Codable, Equatable, Sendable {
 
   private enum CodingKeys: String, CodingKey {
     case pixelBoundsInCell, pixelBoundsInCanvas, boundsPtInCell, boundsPtInCanvas
+    case contrastBoundsPtInCell
     case insetsPx, insetsPt, centerOffsetPx, centerOffsetPt
     case inkCentroidOffsetPx, inkCentroidOffsetPt
     case foregroundPixelCount, foregroundCoverageRatio
@@ -567,6 +572,7 @@ public struct GalleryForegroundMeasurement: Codable, Equatable, Sendable {
     try container.encode(pixelBoundsInCanvas, forKey: .pixelBoundsInCanvas)
     try container.encode(boundsPtInCell, forKey: .boundsPtInCell)
     try container.encode(boundsPtInCanvas, forKey: .boundsPtInCanvas)
+    try container.encodeIfPresent(contrastBoundsPtInCell, forKey: .contrastBoundsPtInCell)
     try container.encode(insetsPx, forKey: .insetsPx)
     try container.encode(insetsPt, forKey: .insetsPt)
     try container.encode(centerOffsetPx, forKey: .centerOffsetPx)
@@ -761,6 +767,8 @@ public struct GalleryGeometryComparison: Codable, Equatable, Sendable {
   public let heightPtDelta: Double
   public let centerOffsetXPtDelta: Double
   public let centerOffsetYPtDelta: Double
+  /// Supplemental center comparison outside the background tolerance.
+  public let contrastCenterDeltaPt: GalleryOffset?
   public let inkCentroidOffsetXPtDelta: Double
   public let inkCentroidOffsetYPtDelta: Double
   public let insetTopPtDelta: Double
@@ -1498,6 +1506,7 @@ public enum GalleryMeasurements {
     var fgCount = 0
     var fgDeltaSum = 0
     var maxFgDelta = 0
+    var contrastLeft = w, contrastTop = h, contrastRight = 0, contrastBottom = 0
     var minX = w
     var minY = h
     var maxX = 0
@@ -1550,6 +1559,12 @@ public enum GalleryMeasurements {
         if delta >= fgThreshold {
           fgCount += 1
           fgDeltaSum += delta
+          if delta > options.backgroundDeltaThreshold {
+            contrastLeft = min(contrastLeft, x)
+            contrastTop = min(contrastTop, y)
+            contrastRight = max(contrastRight, x + 1)
+            contrastBottom = max(contrastBottom, y + 1)
+          }
           if delta > maxFgDelta { maxFgDelta = delta }
           if x < minX { minX = x }
           if y < minY { minY = y }
@@ -1655,6 +1670,12 @@ public enum GalleryMeasurements {
         pixelBoundsInCanvas: pixelBoundsInCanvas,
         boundsPtInCell: boundsPtInCell,
         boundsPtInCanvas: boundsPtInCanvas,
+        contrastBoundsPtInCell: contrastLeft < contrastRight
+          ? GalleryRect(
+            x: Double(contrastLeft) / scale, y: Double(contrastTop) / scale,
+            width: Double(contrastRight - contrastLeft) / scale,
+            height: Double(contrastBottom - contrastTop) / scale)
+          : nil,
         insetsPx: insetsPx,
         insetsPt: insetsPt,
         centerOffsetPx: GalleryOffset(dx: boxCenterDxPx, dy: boxCenterDyPx),
@@ -1858,6 +1879,14 @@ public enum GalleryMeasurements {
     let dy = b.boundsPtInCell.y - a.boundsPtInCell.y
     let dw = b.boundsPtInCell.width - a.boundsPtInCell.width
     let dh = b.boundsPtInCell.height - a.boundsPtInCell.height
+    let contrastDelta: GalleryOffset?
+    if let ref = a.contrastBoundsPtInCell, let tgt = b.contrastBoundsPtInCell {
+      contrastDelta = GalleryOffset(
+        dx: tgt.x - ref.x + (tgt.width - ref.width) / 2,
+        dy: tgt.y - ref.y + (tgt.height - ref.height) / 2)
+    } else {
+      contrastDelta = nil
+    }
     return GalleryGeometryComparison(
       xPtDelta: dx,
       yPtDelta: dy,
@@ -1865,6 +1894,7 @@ public enum GalleryMeasurements {
       heightPtDelta: dh,
       centerOffsetXPtDelta: b.centerOffsetPt.dx - a.centerOffsetPt.dx,
       centerOffsetYPtDelta: b.centerOffsetPt.dy - a.centerOffsetPt.dy,
+      contrastCenterDeltaPt: contrastDelta,
       inkCentroidOffsetXPtDelta: b.inkCentroidOffsetPt.dx - a.inkCentroidOffsetPt.dx,
       inkCentroidOffsetYPtDelta: b.inkCentroidOffsetPt.dy - a.inkCentroidOffsetPt.dy,
       insetTopPtDelta: b.insetsPt.top - a.insetsPt.top,

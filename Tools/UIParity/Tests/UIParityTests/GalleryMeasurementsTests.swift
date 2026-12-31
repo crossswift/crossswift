@@ -103,6 +103,38 @@ final class GalleryMeasurementsTests: XCTestCase {
     )
   }
 
+  func testContrastBoundsSeparateFaintNeighborFromActualMovement() throws {
+    let cell = makeCell(id: "a", row: 0, column: 0, xPt: 0, yPt: 0, widthPt: 16, heightPt: 16)
+    let manifest = makeManifest(
+      canvasWidthPt: 16, canvasHeightPt: 16, columns: 1, rows: 1,
+      cellWidthPt: 16, cellHeightPt: 16, cells: [cell])
+    func image(spill: Bool, shift: Int = 0, body: Bool = true) throws -> CGImage {
+      try makeImage(width: 32, height: 32) { x, y in
+        if spill && x == 4 && y == 0 { return [254, 254, 254, 255] }
+        return body && (10..<22).contains(x) && (12..<20).contains(y - shift)
+          ? self.black : self.white
+      }
+    }
+    let reference = try image(spill: true)
+    let same = try GalleryMeasurements.compare(
+      manifest: manifest, reference: reference, target: image(spill: false))
+    let result = try XCTUnwrap(same.cells.first)
+    XCTAssertEqual(result.geometryComparison?.centerOffsetYPtDelta, 3)
+    XCTAssertEqual(result.geometryComparison?.contrastCenterDeltaPt?.dy, 0)
+    XCTAssertEqual(result.reference.foreground?.contrastBoundsPtInCell?.height, 4)
+    XCTAssertTrue(result.reference.isClipped)
+    XCTAssertFalse(result.passed)
+    XCTAssertEqual(result.pixelDifference?.changedPixels, 1)
+
+    let moved = try GalleryMeasurements.compare(
+      manifest: manifest, reference: reference, target: image(spill: false, shift: 2))
+    XCTAssertEqual(moved.cells.first?.geometryComparison?.contrastCenterDeltaPt?.dy, 1)
+    let faint = try GalleryMeasurements.compare(
+      manifest: manifest, reference: reference, target: image(spill: true, body: false))
+    XCTAssertNotNil(faint.cells.first?.target.foreground)
+    XCTAssertNil(faint.cells.first?.geometryComparison?.contrastCenterDeltaPt)
+  }
+
   // MARK: - Real Manifest Schema Compatibility
 
   func testRealPageManifestJSONSchemaDecodesAndMeasures() throws {
