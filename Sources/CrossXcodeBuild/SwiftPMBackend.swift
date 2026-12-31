@@ -77,7 +77,8 @@ public final class SwiftPMBackend {
     platform: TargetPlatform,
     configuration: BuildConfiguration,
     derivedDataURL: URL,
-    options: XcodeBuildOptions
+    options: XcodeBuildOptions,
+    overrideFingerprint: String? = nil
   ) throws -> BuiltTargetArtifacts {
     let fm = FileManager.default
     let modules = SwiftSourceUtilities.nativeImports(in: project, for: platform)
@@ -107,7 +108,8 @@ public final class SwiftPMBackend {
       platform: platform,
       configuration: configuration,
       derivedDataURL: derivedDataURL,
-      scratchDirectory: options.scratchDirectory
+      scratchDirectory: options.scratchDirectory,
+      overrideFingerprint: overrideFingerprint
     )
     // A package requires an explicit opt-in, so its mode is known before adaptation.
     // Keep full-mode modules (especially Darwin) out of canImport checks in slim builds.
@@ -675,13 +677,15 @@ public final class SwiftPMBackend {
     platform: TargetPlatform,
     configuration: BuildConfiguration,
     derivedDataURL: URL,
-    scratchDirectory: URL?
+    scratchDirectory: URL?,
+    overrideFingerprint: String? = nil
   ) -> URL {
     let slug = ProcessRunner.sanitizedSlug(project.mainTarget.executableName).prefix(16)
     let modules = SwiftSourceUtilities.nativeImports(in: project, for: platform)
     let moduleSuffix = modules.sorted().map { "|\($0)" }.joined()
+    let overrideSuffix = overrideFingerprint.map { "|ovr:\($0)" } ?? ""
     let hash = ProcessRunner.fnv1aHex(
-      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)\(moduleSuffix)")
+      "\(project.projectURL.path)|\(platform.rawValue)|\(configuration.rawValue)\(moduleSuffix)\(overrideSuffix)")
 
     if let scratch = scratchDirectory {
       return scratch.appendingPathComponent("\(slug)-\(hash)").standardizedFileURL

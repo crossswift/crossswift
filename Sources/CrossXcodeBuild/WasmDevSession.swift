@@ -57,13 +57,21 @@ public final class WasmDevSession: @unchecked Sendable {
   @discardableResult
   public func start() throws -> StagedApplication {
     let initialStart = Date()
+    let projectRootURL = projectURL.deletingLastPathComponent().standardizedFileURL
+    let destinationOverrides = try DestinationOverrideResolver.resolve(
+      options: options,
+      projectRootURL: projectRootURL,
+      platform: .wasm
+    )
     let project = try loader.load(
       from: projectURL,
       configuration: configuration,
       targetName: options.targetName,
       schemeName: options.schemeName,
-      buildSettingOverrides: options.buildSettingOverrides
+      buildSettingOverrides: options.buildSettingOverrides,
+      destinationOverrides: destinationOverrides
     )
+    let wasmCompression = try WasmBundler.resolveCompression(options: options, project: project)
     let derivedData = XcodeBuildDriver.resolveDerivedDataURL(
       options: options,
       projectRootURL: project.projectRootURL
@@ -89,12 +97,14 @@ public final class WasmDevSession: @unchecked Sendable {
       platform: .wasm,
       configuration: configuration,
       derivedDataURL: derivedData,
-      options: options
+      options: options,
+      overrideFingerprint: destinationOverrides?.cacheFingerprint
     )
     let staged = try stager.stage(
       project: project,
       built: built,
       builtProductsDirectory: productsDir,
+      wasmCompression: wasmCompression,
       quiet: options.quiet
     )
     let elapsed = Date().timeIntervalSince(initialStart)
@@ -106,7 +116,7 @@ public final class WasmDevSession: @unchecked Sendable {
     try devServer.start()
     devServer.broadcast(.status(state: "ready", message: nil))
 
-    let watchRoots = Self.computeWatchRoots(project: project)
+    let watchRoots = Self.computeWatchRoots(project: project, overrides: destinationOverrides)
     var excludedDirs: [URL] = [
       derivedData,
       built.buildDirectory,
@@ -284,12 +294,19 @@ public final class WasmDevSession: @unchecked Sendable {
     let start = Date()
     server.broadcast(.status(state: "building", message: "Updating resources..."))
     do {
+      let projectRootURL = projectURL.deletingLastPathComponent().standardizedFileURL
+      let destinationOverrides = try DestinationOverrideResolver.resolve(
+        options: options,
+        projectRootURL: projectRootURL,
+        platform: .wasm
+      )
       let reloadedProject = try loader.load(
         from: projectURL,
         configuration: configuration,
         targetName: options.targetName,
         schemeName: options.schemeName,
-        buildSettingOverrides: options.buildSettingOverrides
+        buildSettingOverrides: options.buildSettingOverrides,
+        destinationOverrides: destinationOverrides
       )
       let assetsStaging = built.buildDirectory.appendingPathComponent("AssetsStaging")
       let compiledAssets = try assetCompiler.compile(
@@ -352,13 +369,21 @@ public final class WasmDevSession: @unchecked Sendable {
     let start = Date()
     server.broadcast(.status(state: "building", message: "Rebuilding Wasm..."))
     do {
+      let projectRootURL = projectURL.deletingLastPathComponent().standardizedFileURL
+      let destinationOverrides = try DestinationOverrideResolver.resolve(
+        options: options,
+        projectRootURL: projectRootURL,
+        platform: .wasm
+      )
       let reloadedProject = try loader.load(
         from: projectURL,
         configuration: configuration,
         targetName: options.targetName,
         schemeName: options.schemeName,
-        buildSettingOverrides: options.buildSettingOverrides
+        buildSettingOverrides: options.buildSettingOverrides,
+        destinationOverrides: destinationOverrides
       )
+      let wasmCompression = try WasmBundler.resolveCompression(options: options, project: reloadedProject)
       var quietBuildOptions = options
       quietBuildOptions.quiet = true
 
@@ -367,12 +392,14 @@ public final class WasmDevSession: @unchecked Sendable {
         platform: .wasm,
         configuration: configuration,
         derivedDataURL: derivedData,
-        options: quietBuildOptions
+        options: quietBuildOptions,
+        overrideFingerprint: destinationOverrides?.cacheFingerprint
       )
       let staged = try stager.stage(
         project: reloadedProject,
         built: built,
         builtProductsDirectory: builtProductsDir,
+        wasmCompression: wasmCompression,
         quiet: true
       )
 
@@ -407,10 +434,16 @@ public final class WasmDevSession: @unchecked Sendable {
     return version
   }
 
-  private static func computeWatchRoots(project: ResolvedXcodeProject) -> [URL] {
+  private static func computeWatchRoots(
+    project: ResolvedXcodeProject,
+    overrides: ResolvedDestinationOverrides? = nil
+  ) -> [URL] {
     var roots: [URL] = [project.projectRootURL.standardizedFileURL]
     for pkg in project.localPackages {
       roots.append(pkg.path.standardizedFileURL)
+    }
+    if let overrides {
+      roots.append(contentsOf: overrides.watchRoots)
     }
     // Deduplicate nested paths (e.g. local package already inside projectRootURL).
     let sorted = roots.sorted { $0.path.count < $1.path.count }

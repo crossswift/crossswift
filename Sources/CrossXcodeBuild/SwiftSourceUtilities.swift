@@ -40,6 +40,24 @@ public enum SwiftSourceUtilities {
     options: [.dotMatchesLineSeparators]
   )
 
+  private static let anyMainAttributeRegex = try? NSRegularExpression(
+    pattern: #"(?<![A-Za-z0-9_])@(?:main|NSApplicationMain|UIApplicationMain)(?![A-Za-z0-9_])"#
+  )
+
+  /// Returns `true` when Swift source text declares an active `@main`,
+  /// `@NSApplicationMain`, or `@UIApplicationMain` entry point outside comments and strings.
+  public static func containsMainAttribute(in text: String) -> Bool {
+    guard let regex = anyMainAttributeRegex else { return false }
+    let stripped = stripCommentsPreservingStrings(text)
+    let range = NSRange(stripped.startIndex..., in: stripped)
+    return regex.firstMatch(in: stripped, range: range) != nil
+  }
+
+  public static func containsMainAttribute(at url: URL) -> Bool {
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return false }
+    return containsMainAttribute(in: text)
+  }
+
   /// Finds the type name annotated with `@main` across Swift source files.
   public static func detectMainAppTypeName(in swiftSources: [URL]) -> String? {
     guard let regex = mainAppRegex else { return nil }

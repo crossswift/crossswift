@@ -158,15 +158,12 @@ Resource updates refresh all windows on the page. Reloading the Wasm module rest
 
 ### Embed an app
 
-Keep `crossswift.js`, `app/node_modules`, and `Resources` together. Adjust the import map for your deployment. Initialize other dependencies first.
+Keep `crossswift.js`, `app/`, and `Resources/` together. `crossxcodebuild` vendors the WASI shim as relative ES modules under `app/wasi-shim/`, so no bundler or `<script type="importmap">` is required. Initialize other dependencies first.
 
 Mount one Swift app per page in an empty element with nonzero dimensions. Its windows share one Wasm instance.
 
 ```html
 <div id="app" style="position:relative;height:480px;overflow:hidden"></div>
-<script type="importmap">
-  {"imports":{"@bjorn3/browser_wasi_shim":"./app/node_modules/@bjorn3/browser_wasi_shim/dist/index.js"}}
-</script>
 <script type="module">
   import { startApp } from "./crossswift.js"
   const app = await startApp({ root: document.getElementById("app"), embedded: true })
@@ -187,7 +184,9 @@ In `"desktop"` mode, the first window can float. Clicks outside windows reach th
 
 **Repeated launches** · Import `prepareApp` from `crossswift.js`. Save `const prepared = await prepareApp({ module, windowMode, signal })`. Unmount the previous app before calling `await prepared.mount({ root, embedded: true, initialWindow, signal })`. Each launch reuses the compiled module and manifest with fresh WASI state and windows. Prepare again after build or resource changes.
 
-**Compression** · Gzip (`.wasm.gz`) works out of the box. For `.wasm.zst`, serve raw bytes and ship `app/fzstd.mjs` with its license.
+**Compression** · Pass `--compress gzip` or `--compress zstd` (or `CROSS_SWIFTUI_WASM_COMPRESS=zstd`) to emit a content-hashed `.wasm.gz` / `.wasm.zst` artifact and update `app/instantiate.js` automatically. `crossswift.js` decompresses both streams on the fly, and `--compress zstd` bundles `app/fzstd.mjs` and its license alongside the app.
+
+**Destination overrides** · Place a `crossswift.overrides.json` next to your `.xcodeproj` (or pass `--overrides <file>`, `--override-package <name>=<path>`, `--exclude-source <pattern>`, `--include-source <path>`, `--replace-entry <file>`) to remap SwiftPM packages, exclude native-only sources, or swap the `@main` entry file per destination without modifying `project.pbxproj`.
 
 **Test** · With Playwright and Chrome installed, run `node Tests/WebBackend/embed.cjs <staged-WindowScenes>`.
 

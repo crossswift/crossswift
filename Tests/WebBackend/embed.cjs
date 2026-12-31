@@ -14,9 +14,6 @@ async function test(product) {
     if (url.pathname === '/') {
       return res.end(`
         <title>Host</title>
-        <script type="importmap">
-          {"imports":{"@bjorn3/browser_wasi_shim":"/product/app/node_modules/@bjorn3/browser_wasi_shim/dist/index.js"}}
-        </script>
         <div id="mount" style="height:480px;width:720px"></div>
         <script type="module">
           import { prepareApp, startApp } from '/product/crossswift.js'

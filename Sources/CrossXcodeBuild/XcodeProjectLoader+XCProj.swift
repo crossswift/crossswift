@@ -79,7 +79,8 @@ extension XcodeProjectLoader {
     configuration: BuildConfiguration,
     targetName: String?,
     schemeName: String?,
-    buildSettingOverrides: [String: String]
+    buildSettingOverrides: [String: String],
+    destinationOverrides: ResolvedDestinationOverrides? = nil
   ) throws -> ResolvedXcodeProject {
     let rawRoot = try XCProjParser.parse(fileAt: xcprojURL)
     guard let root = rawRoot as? [String: Any] else {
@@ -200,7 +201,7 @@ extension XcodeProjectLoader {
       pins: resolvedPins
     )
 
-    return Self.finalizeResolvedProject(
+    return try Self.finalizeResolvedProject(
       projectURL: projectURL,
       projectRootURL: projectRootURL,
       projectName: projectName,
@@ -210,7 +211,8 @@ extension XcodeProjectLoader {
       remotePackages: remotePackages,
       localPackages: localPackages,
       productDependencies: productDependencies,
-      resolvedPins: resolvedPins
+      resolvedPins: resolvedPins,
+      destinationOverrides: destinationOverrides
     )
   }
 

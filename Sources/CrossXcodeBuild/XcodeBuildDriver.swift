@@ -69,6 +69,12 @@ public enum XcodeBuildCLIParser {
       --watch, -watch           Watch files and serve Wasm hot-reload dev server (implies Debug)
       --port, -port <port>      Port for Wasm hot-reload dev server (default: 8000)
       --host, -host <host>      Bind address for Wasm hot-reload dev server (default: 127.0.0.1)
+      --compress <mode>         Compress Wasm binary with content-hashed name (none|gzip|zstd)
+      --overrides <file>        Load per-destination overrides manifest JSON (default: crossswift.overrides.json)
+      --override-package <k=p>  Remap SwiftPM package/product <k> to local package path <p> (repeatable)
+      --exclude-source <glob>   Exclude matching source files for this destination (repeatable)
+      --include-source <path>   Include additional source file or directory for this destination (repeatable)
+      --replace-entry <file>    Replace @main entry Swift source file for this destination
       --crossswift-path <dir>   Override path to CrossSwiftUI checkout
       --nativeapi-path <dir>    Override path to nativeapi/bindings/swift checkout
       --scratch-path <dir>      Override intermediate SwiftPM scratch directory
@@ -132,6 +138,18 @@ public enum XcodeBuildCLIParser {
       }
 
       if arg.hasPrefix("-UseModernBuildSystem=") || arg.hasPrefix("-jobs=") {
+        i += 1
+        continue
+      }
+
+      if arg.hasPrefix("--compress=") || arg.hasPrefix("-compress=") {
+        let raw = String(arg[arg.index(after: arg.firstIndex(of: "=")!)...])
+        guard let parsed = WasmCompression(cliValue: raw) else {
+          throw XcodeBuildDriverError.invalidArguments(
+            "Invalid --compress value '\(raw)' (expected none, gzip, or zstd)"
+          )
+        }
+        options.wasmCompression = parsed
         i += 1
         continue
       }
@@ -203,6 +221,41 @@ public enum XcodeBuildCLIParser {
         options.devPort = parsedPort
       case "--host", "-host":
         options.devHost = try nextValue(arg)
+      case "--compress", "-compress":
+        let raw = try nextValue(arg)
+        guard let parsed = WasmCompression(cliValue: raw) else {
+          throw XcodeBuildDriverError.invalidArguments(
+            "Invalid --compress value '\(raw)' (expected none, gzip, or zstd)"
+          )
+        }
+        options.wasmCompression = parsed
+      case "--overrides", "-overrides":
+        options.overridesPath = resolvePath(try nextValue(arg), relativeTo: currentDirectory)
+      case "--override-package", "-override-package":
+        let raw = try nextValue(arg)
+        guard let eqIndex = raw.firstIndex(of: "=") else {
+          throw XcodeBuildDriverError.invalidArguments(
+            "Invalid --override-package value '\(raw)' (expected <name>=<path>)"
+          )
+        }
+        let key = String(raw[..<eqIndex]).trimmingCharacters(in: .whitespaces)
+        let pathVal = String(raw[raw.index(after: eqIndex)...]).trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, !pathVal.isEmpty else {
+          throw XcodeBuildDriverError.invalidArguments(
+            "Invalid --override-package value '\(raw)' (expected <name>=<path>)"
+          )
+        }
+        options.packagePathOverrides[key] = resolvePath(pathVal, relativeTo: currentDirectory)
+      case "--exclude-source", "-exclude-source":
+        let pattern = try nextValue(arg).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pattern.isEmpty else {
+          throw XcodeBuildDriverError.invalidArguments("Empty pattern for '\(arg)'")
+        }
+        options.excludedSourcePatterns.append(pattern)
+      case "--include-source", "-include-source":
+        options.includedSourcePaths.append(resolvePath(try nextValue(arg), relativeTo: currentDirectory))
+      case "--replace-entry", "-replace-entry":
+        options.replacementEntryFile = resolvePath(try nextValue(arg), relativeTo: currentDirectory)
       default:
         if ignoredValuedFlags.contains(arg) {
           _ = try nextValue(arg)
@@ -423,14 +476,21 @@ public final class XcodeBuildDriver {
       in: currentDirectory
     )
     let configuration = options.configuration ?? .release
+    let platform = resolveTargetPlatform(options: options)
+    let projectRootURL = projectURL.deletingLastPathComponent().standardizedFileURL
+    let destinationOverrides = try DestinationOverrideResolver.resolve(
+      options: options,
+      projectRootURL: projectRootURL,
+      platform: platform
+    )
     let project = try loader.load(
       from: projectURL,
       configuration: configuration,
       targetName: options.targetName,
       schemeName: options.schemeName,
-      buildSettingOverrides: options.buildSettingOverrides
+      buildSettingOverrides: options.buildSettingOverrides,
+      destinationOverrides: destinationOverrides
     )
-    let platform = resolveTargetPlatform(options: options)
     let derivedDataURL = Self.resolveDerivedDataURL(
       options: options,
       projectRootURL: project.projectRootURL
@@ -481,13 +541,21 @@ public final class XcodeBuildDriver {
     )
     let isDevAction = actions.contains(.dev) || options.watch
     let configuration = options.configuration ?? (isDevAction ? .debug : .release)
+    let projectRootURL = projectURL.deletingLastPathComponent().standardizedFileURL
+    let destinationOverrides = try DestinationOverrideResolver.resolve(
+      options: options,
+      projectRootURL: projectRootURL,
+      platform: platform
+    )
     let project = try loader.load(
       from: projectURL,
       configuration: configuration,
       targetName: options.targetName,
       schemeName: options.schemeName,
-      buildSettingOverrides: options.buildSettingOverrides
+      buildSettingOverrides: options.buildSettingOverrides,
+      destinationOverrides: destinationOverrides
     )
+    let wasmCompression = try WasmBundler.resolveCompression(options: options, project: project)
     let derivedDataURL = Self.resolveDerivedDataURL(
       options: options,
       projectRootURL: project.projectRootURL
@@ -518,7 +586,8 @@ public final class XcodeBuildDriver {
             platform: platform,
             configuration: configuration,
             derivedDataURL: derivedDataURL,
-            scratchDirectory: options.scratchDirectory
+            scratchDirectory: options.scratchDirectory,
+            overrideFingerprint: destinationOverrides?.cacheFingerprint
           )
           if fm.fileExists(atPath: buildRoot.path) {
             try fm.removeItem(at: buildRoot)
@@ -539,12 +608,14 @@ public final class XcodeBuildDriver {
           platform: platform,
           configuration: configuration,
           derivedDataURL: derivedDataURL,
-          options: options
+          options: options,
+          overrideFingerprint: destinationOverrides?.cacheFingerprint
         )
         let staged = try stager.stage(
           project: project,
           built: built,
           builtProductsDirectory: builtProductsDir,
+          wasmCompression: wasmCompression,
           quiet: options.quiet
         )
         lastStaged = staged
