@@ -135,7 +135,7 @@ final class DesktopButtonInkTests: XCTestCase {
   }
 
   @MainActor
-  func testMacOS27DisabledBorderedAndProminentButtonsUseUnifiedForegroundWithoutLayerOpacity() async throws {
+  func testMacOS27DisabledButtonsFollowWindowActivityWithoutLayerOpacity() async throws {
     for scheme in [ColorScheme.light, .dark] {
       for activeWindow in [false, true] {
         let view = VStack(spacing: 8) {
@@ -176,19 +176,21 @@ final class DesktopButtonInkTests: XCTestCase {
             )
           }
 
+          let tinted = activeWindow && title == "Prominent"
+          let inkChannel = tinted ? 1.0 : expectedChannel
           let (_, labelProps) = try textNode(titled: title, in: backend)
           try assertResolvedRGBA(
             labelProps.foreground,
-            red: expectedChannel,
-            green: expectedChannel,
-            blue: expectedChannel,
-            opacity: expectedAlpha,
+            red: inkChannel,
+            green: inkChannel,
+            blue: inkChannel,
+            opacity: tinted ? 0.51 : expectedAlpha,
             in: backend.environment
           )
           let disabledResolved = try XCTUnwrap(labelProps.foreground).resolve(in: backend.environment)
           XCTAssertLessThan(
             Double(disabledResolved.opacity),
-            Double(enabledResolved.opacity) * 0.5,
+            Double(enabledResolved.opacity) * (tinted ? 0.65 : 0.5),
             "\(title) disabled ink must be clearly weaker than enabled ink"
           )
 
@@ -198,6 +200,14 @@ final class DesktopButtonInkTests: XCTestCase {
               .first { $0.kind == .shape }?.props,
             "\(title) should preserve its disabled surface shape"
           )
+          if tinted {
+            let blue = scheme == .dark ? (7.0, 84.0, 176.0) : (100.0, 164.0, 255.0)
+            try assertResolvedRGBA(
+              shapeProps.background, red: blue.0 / 255, green: blue.1 / 255, blue: blue.2 / 255,
+              opacity: 1, in: backend.environment
+            )
+            continue
+          }
           try assertResolvedRGBA(
             shapeProps.background,
             red: expectedChannel,
@@ -447,10 +457,10 @@ final class DesktopButtonInkTests: XCTestCase {
       let (_, prominentBase) = try textNode(titled: "ProminentBase", in: backend)
       try assertResolvedRGBA(
         prominentBase.foreground,
-        red: expectedChannel,
-        green: expectedChannel,
-        blue: expectedChannel,
-        opacity: expectedDisabledAlpha,
+        red: 1.0,
+        green: 1.0,
+        blue: 1.0,
+        opacity: 0.51,
         in: backend.environment
       )
       let expectedOrange = Color.orange.resolve(in: backend.environment)

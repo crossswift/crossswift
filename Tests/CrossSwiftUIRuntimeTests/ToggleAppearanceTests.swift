@@ -193,6 +193,33 @@ final class ToggleAppearanceTests: XCTestCase {
   }
 
   @MainActor
+  func testDisabledSelectedSwitchRetainsActiveTintAndOpaqueThumb() async throws {
+    for scheme in [ColorScheme.light, .dark] {
+      let view = Toggle("Switch", isOn: .constant(true)).toggleStyle(.switch).disabled(true)
+      let (renderer, backend) = mount(view, configure: { env in
+        env.configureAppearance(.macOS27)
+        env.desktopWindowActive = true
+        env.colorScheme = scheme
+      })
+      defer { renderer.unmount() }
+      let button = try XCTUnwrap(backend.liveNodes.first { $0.value.kind == .button })
+      XCTAssertFalse(button.value.props.enabled)
+      XCTAssertEqual(button.value.props.opacity, 1)
+      let shapes = descendantShapes(of: button.key, in: backend)
+      let track = try XCTUnwrap(shapes.first { backend.nodeFrames[$0.0]?.width == 54 })
+      let thumb = try XCTUnwrap(shapes.first { backend.nodeFrames[$0.0]?.width == 32 })
+      try assertColor(track.1.background, matchesHex: scheme == .dark ? 0x145AB3 : 0x5F9DF7, in: backend.environment)
+      try assertColor(thumb.1.background, matchesHex: 0xFFFFFF, in: backend.environment)
+      backend.environment.desktopWindowActive = false
+      backend.onEnvironmentChanged?()
+      renderer.renderIfNeeded()
+      XCTAssertEqual(backend.liveNodes[button.key]?.props.opacity, 1)
+      let inactive = try XCTUnwrap(backend.liveNodes[track.0]?.props.background)
+      try assertColor(inactive, matchesHex: scheme == .dark ? 0x131313 : 0xEAEAEA, in: backend.environment)
+    }
+  }
+
+  @MainActor
   func testMacOS27SwitchSizesEdgeInsetsAndActiveVsInactiveTint() async throws {
     let cases: [(ControlSize, Double, Double, Double, Double, CGFloat)] = [
       (.mini, 36, 16, 22, 12, 9),

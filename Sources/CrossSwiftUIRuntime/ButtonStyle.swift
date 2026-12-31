@@ -557,19 +557,37 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
       let desktop = env.drawsDesktopControls
       let metrics = Self.prominentMetrics(desktop: desktop, controlSize: controlSize)
       let tint: Color = desktop && env.tint == .blue ? Color(hex: 0x007AFF) : env.tint
-      let activeBg: Color = configuration.role == .destructive
+      // macOS 27 keeps the accent on prominent destructive actions.
+      let activeBg: Color = !desktop && configuration.role == .destructive
         ? Color(red: 0.86, green: 0.22, blue: 0.20)
         : tint
       let fillOpacity = env.buttonToggleSelection == false
         ? (isPressed ? 0.28 : 0.16)
         : (isPressed ? 0.80 : 1.0)
+      // Disabled prominent actions keep their tint only in an active window.
+      // Use separate ink and fill so custom label colors are dimmed just once.
+      let showsDisabledTint = desktop && !env.inactiveDesktopControls && !isEnabled
+        && env.buttonToggleSelection == nil
+      let surface: Color = {
+        if showsDisabledTint {
+          if activeBg == Color(hex: 0x007AFF) {
+            return Color(hex: env.colorScheme == .dark ? 0x0754B0 : 0x64A4FF)
+          }
+          return activeBg.opacity(env.colorScheme == .dark ? 0.69 : 0.61)
+        }
+        if env.inactiveDesktopControls || (desktop && !isEnabled) {
+          return DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
+        }
+        return isEnabled ? activeBg.opacity(fillOpacity)
+          : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) }
+      }()
       let label = configuration.label
         .font(metrics.font)
       let styledLabel = Group {
         if desktop && !isEnabled {
           label.desktopDisabledInk(
             enabled: false,
-            defaultForeground: DesktopButtonMetrics.disabledForeground
+            defaultForeground: showsDisabledTint ? Color.white.opacity(0.51) : DesktopButtonMetrics.disabledForeground
           )
         } else {
           label.foregroundStyle(
@@ -584,10 +602,7 @@ public struct BorderedProminentButtonStyle: ButtonStyle {
         .padding(.vertical, metrics.vertical)
         .frame(minHeight: metrics.height)
         .controlSurface(
-          env.inactiveDesktopControls || (desktop && !isEnabled)
-            ? DesktopButtonMetrics.background(enabled: isEnabled, pressed: isPressed)
-            : isEnabled ? activeBg.opacity(fillOpacity)
-            : Color { scheme in scheme == .dark ? (1, 1, 1, 0.14) : (0, 0, 0, 0.10) },
+          surface,
           in: RoundedRectangle(cornerRadius: metrics.radius, style: .continuous),
           tint: activeBg, prominent: isEnabled && env.buttonToggleSelection != false, interactive: isEnabled
         )

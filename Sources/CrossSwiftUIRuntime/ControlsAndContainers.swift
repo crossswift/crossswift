@@ -381,7 +381,19 @@ private struct DesktopSwitchButtonStyle: ButtonStyle {
     let env = EnvironmentValues.current
     let held = configuration.isPressed && env.isEnabled
     let dark = env.colorScheme == .dark
-    let selected = env.inactiveDesktopControls ? env.inactiveSelection : (tint ?? env.desktopSelectionTint)
+    // In a key window a disabled switch still has a tinted track and
+    // an opaque white thumb. Do not dim the entire composed control.
+    let selected: Color = {
+      if env.inactiveDesktopControls {
+        return env.isEnabled ? env.inactiveSelection : Color(hex: dark ? 0x131313 : 0xEAEAEA)
+      }
+      let accent = tint ?? env.desktopSelectionTint
+      if env.isEnabled { return accent }
+      if tint == nil && (env.tint == .blue || env.tint == .accentColor) {
+        return Color(hex: dark ? 0x145AB3 : 0x5F9DF7)
+      }
+      return accent.opacity(dark ? 0.70 : 0.63)
+    }()
     let unselected = dark
       ? Color.white.opacity(held ? 0.20 : 0.098)
       : Color.black.opacity(held ? 0.18 : 0.105)
@@ -431,6 +443,7 @@ public struct SwitchToggleStyle: ToggleStyle {
         }
         .buttonStyle(DesktopSwitchButtonStyle(isOn: configuration.isOn, tint: tint, metrics: metrics)),
         usesComposedContentOverride: true,
+        dimsWhenDisabled: !configuration.isOn,
         boolAction: { newValue in
           withAnimation(.easeOut(duration: 0.14)) { configuration.isOn = newValue }
         }
