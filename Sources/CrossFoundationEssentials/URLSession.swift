@@ -1,6 +1,14 @@
 import CrossSwiftUIRuntime
-import Dispatch
+#if canImport(Dispatch)
+  import Dispatch
+#endif
 import FoundationEssentials
+#if os(WASI) && canImport(JavaScriptKit)
+  import JavaScriptKit
+  #if canImport(JavaScriptEventLoop)
+    import JavaScriptEventLoop
+  #endif
+#endif
 #if os(Windows)
   import WinSDK
 #elseif canImport(Glibc)
@@ -10,9 +18,11 @@ import FoundationEssentials
 #endif
 
 // Lightweight, zero-extra-DLL `URLSession` / `URLRequest` / `HTTPURLResponse` / `URLError`
-// for `CROSS_SWIFTUI_ESSENTIALS` desktop builds. Loads the OS HTTP stack dynamically:
+// for `CROSS_SWIFTUI_ESSENTIALS` builds across platforms:
 // - Windows: `winhttp.dll` from System32 (built-in TLS + system proxy)
 // - Linux: `libcurl.so.4` / `libcurl.so` via `dlopen` (no shipped libcurl/OpenSSL)
+// - WASI Web: browser `fetch()` via JavaScriptKit (`AbortController` timeout + headers/body)
+// - HarmonyOS: `@ohos.net.http` via C/NAPI bridge (`harmony_http_request`) with `libcurl` fallback
 
 public struct URLError: Error, Equatable, Hashable, Sendable {
   public enum Code: Int, Equatable, Hashable, Sendable {
@@ -125,20 +135,32 @@ open class HTTPURLResponse: URLResponse, @unchecked Sendable {
     self.statusCode = statusCode
     var fields: [AnyHashable: Any] = [:]
     var mime: String? = nil
+    var textEncoding: String? = nil
     var expectedLength = -1
     if let headerFields {
       for (k, v) in headerFields {
         fields[k] = v
         let lower = k.lowercased()
         if lower == "content-type" {
-          mime = v.split(separator: ";", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespaces) }
+          let parts = v.split(separator: ";")
+          mime = parts.first.map { String($0).trimmingCharacters(in: .whitespaces) }
+          for param in parts.dropFirst() {
+            let trimmed = String(param).trimmingCharacters(in: .whitespaces)
+            if trimmed.lowercased().hasPrefix("charset=") {
+              let charset = String(trimmed.dropFirst("charset=".count))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+              if !charset.isEmpty {
+                textEncoding = charset
+              }
+            }
+          }
         } else if lower == "content-length", let n = Int(v.trimmingCharacters(in: .whitespaces)) {
           expectedLength = n
         }
       }
     }
     self.allHeaderFields = fields
-    super.init(url: url, mimeType: mime, expectedContentLength: expectedLength, textEncodingName: nil)
+    super.init(url: url, mimeType: mime, expectedContentLength: expectedLength, textEncodingName: textEncoding)
   }
 
   public func value(forHTTPHeaderField field: String) -> String? {
@@ -196,17 +218,136 @@ public final class URLSession: @unchecked Sendable {
       }
     }
     let finalRequest = merged
-    return try await withCheckedThrowingContinuation { continuation in
-      DispatchQueue.global(qos: .userInitiated).async {
-        do {
-          let result = try _performHTTPRequest(finalRequest, url: url)
-          continuation.resume(returning: result)
-        } catch {
-          continuation.resume(throwing: error)
+    #if os(WASI)
+      return try await _performWASIHTTPRequest(finalRequest, url: url)
+    #elseif canImport(Dispatch)
+      return try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global(qos: .userInitiated).async {
+          do {
+            let result = try _performHTTPRequest(finalRequest, url: url)
+            continuation.resume(returning: result)
+          } catch {
+            continuation.resume(throwing: error)
+          }
         }
       }
+    #else
+      return try _performHTTPRequest(finalRequest, url: url)
+    #endif
+  }
+}
+
+// MARK: - Shared HTTP Header & Error Mapping Helpers
+
+internal func _encodeHTTPHeadersJSON(_ headers: [String: String]?) -> String {
+  guard let headers, !headers.isEmpty,
+        let data = try? JSONEncoder().encode(headers),
+        let text = String(data: data, encoding: .utf8)
+  else {
+    return "{}"
+  }
+  return text
+}
+
+private enum _JSONHeaderValue: Decodable {
+  case string(String)
+  case array([String])
+  case int(Int)
+  case double(Double)
+  case bool(Bool)
+  case null
+
+  init(from decoder: Decoder) throws {
+    let container = try decoder.singleValueContainer()
+    if container.decodeNil() {
+      self = .null
+    } else if let str = try? container.decode(String.self) {
+      self = .string(str)
+    } else if let list = try? container.decode([String].self) {
+      self = .array(list)
+    } else if let b = try? container.decode(Bool.self) {
+      self = .bool(b)
+    } else if let i = try? container.decode(Int.self) {
+      self = .int(i)
+    } else if let d = try? container.decode(Double.self) {
+      self = .double(d)
+    } else {
+      self = .null
     }
   }
+
+  var headerString: String? {
+    switch self {
+    case .string(let s): return s
+    case .array(let list): return list.joined(separator: ", ")
+    case .int(let i): return String(i)
+    case .double(let d): return String(d)
+    case .bool(let b): return b ? "true" : "false"
+    case .null: return nil
+    }
+  }
+}
+
+internal func _decodeHTTPHeadersJSON(_ rawJSON: String) -> [String: String] {
+  guard let data = rawJSON.data(using: .utf8),
+        let obj = try? JSONDecoder().decode([String: _JSONHeaderValue].self, from: data)
+  else {
+    return [:]
+  }
+  var result: [String: String] = [:]
+  for (key, value) in obj {
+    if let text = value.headerString {
+      result[key] = text
+    }
+  }
+  return result
+}
+
+internal func _mapHarmonyHTTPError(_ code: Int32, url: URL) -> URLError {
+  // HarmonyOS `@ohos.net.http` error codes use base 2300000 + curl error code.
+  switch code {
+  case 2300001: return URLError(.unsupportedURL, failingURL: url)
+  case 2300003: return URLError(.badURL, failingURL: url)
+  case 2300006: return URLError(.cannotFindHost, failingURL: url)
+  case 2300007: return URLError(.cannotConnectToHost, failingURL: url)
+  case 2300018, 2300023: return URLError(.cannotDecodeRawData, failingURL: url)
+  case 2300028: return URLError(.timedOut, failingURL: url)
+  case 2300035, 2300051, 2300058, 2300059, 2300060, 2300077:
+    return URLError(.secureConnectionFailed, failingURL: url)
+  case 2300042: return URLError(.cancelled, failingURL: url)
+  case 2300047: return URLError(.httpTooManyRedirects, failingURL: url)
+  case 2300052, 2300056: return URLError(.networkConnectionLost, failingURL: url)
+  case -1: return URLError(.resourceUnavailable, failingURL: url)
+  case -2: return URLError(.badURL, failingURL: url)
+  default: return URLError(.unknown, failingURL: url)
+  }
+}
+
+internal func _mapWASIFetchError(
+  name: String?,
+  message: String?,
+  timedOut: Bool,
+  cancelled: Bool,
+  url: URL
+) -> URLError {
+  if timedOut {
+    return URLError(.timedOut, failingURL: url)
+  }
+  if cancelled {
+    return URLError(.cancelled, failingURL: url)
+  }
+  let normalizedName = (name ?? "").lowercased()
+  let normalizedMessage = (message ?? "").lowercased()
+  if normalizedName == "timeouterror" || normalizedMessage.contains("timed out") || normalizedMessage.contains("timeout") {
+    return URLError(.timedOut, failingURL: url)
+  }
+  if normalizedName == "aborterror" || normalizedMessage.contains("aborted") {
+    return URLError(.cancelled, failingURL: url)
+  }
+  if normalizedName == "typeerror" {
+    return URLError(.cannotConnectToHost, failingURL: url)
+  }
+  return URLError(.unknown, failingURL: url)
 }
 
 // MARK: - Platform HTTP Backends
@@ -423,6 +564,328 @@ private func _performHTTPRequest(_ request: URLRequest, url: URL) throws -> (Dat
     statusCode: Int(statusCode),
     httpVersion: "HTTP/1.1",
     headerFields: headerFields
+  ) else {
+    throw URLError(.badServerResponse, failingURL: url)
+  }
+  return (responseData, response)
+}
+
+#elseif os(WASI)
+#if canImport(JavaScriptKit) && canImport(JavaScriptEventLoop)
+private final class _WASIFetchCancelState: @unchecked Sendable {
+  var timedOut = false
+  var cancelled = false
+  let abortController: JSObject?
+
+  init(abortController: JSObject?) {
+    self.abortController = abortController
+  }
+
+  func cancelFromTask() {
+    cancelled = true
+    _ = abortController?.abort?()
+  }
+
+  func cancelFromTimeout() {
+    timedOut = true
+    _ = abortController?.abort?()
+  }
+}
+
+private func _extractJSErrorDetails(_ error: Error) -> (name: String?, message: String?) {
+  if let jsException = error as? JSException {
+    let val = jsException.thrownValue
+    if let obj = val.object {
+      return (obj.name.string, obj.message.string)
+    }
+    return (nil, val.string)
+  }
+  return (nil, String(describing: error))
+}
+
+private func _performWASIHTTPRequest(_ request: URLRequest, url: URL) async throws -> (Data, URLResponse) {
+  guard let fetchFn = JSObject.global.fetch.function else {
+    throw URLError(.resourceUnavailable, failingURL: url)
+  }
+  guard let objectCtor = JSObject.global.Object.function else {
+    throw URLError(.resourceUnavailable, failingURL: url)
+  }
+
+  let method = (request.httpMethod ?? "GET").uppercased()
+  let initDict = objectCtor.new()
+  initDict.method = .string(method)
+
+  switch request.cachePolicy {
+  case .useProtocolCachePolicy:
+    break
+  case .reloadIgnoringLocalCacheData:
+    initDict.cache = .string("no-store")
+  case .returnCacheDataElseLoad:
+    initDict.cache = .string("force-cache")
+  case .returnCacheDataDontLoad:
+    initDict.cache = .string("only-if-cached")
+  }
+
+  if let headers = request.allHTTPHeaderFields, !headers.isEmpty {
+    if let headersCtor = JSObject.global.Headers.function {
+      let jsHeaders = headersCtor.new()
+      for (k, v) in headers {
+        _ = jsHeaders.set?(k, v)
+      }
+      initDict.headers = .object(jsHeaders)
+    } else {
+      let jsHeaders = objectCtor.new()
+      for (k, v) in headers {
+        jsHeaders[k] = .string(v)
+      }
+      initDict.headers = .object(jsHeaders)
+    }
+  }
+
+  if method != "GET", method != "HEAD", let body = request.httpBody, !body.isEmpty {
+    let bodyArray = JSTypedArray<UInt8>(Array(body))
+    initDict.body = .object(bodyArray.jsObject)
+  }
+
+  let abortController = JSObject.global.AbortController.function?.new()
+  if let abortController {
+    initDict.signal = abortController.signal
+  }
+  let cancelState = _WASIFetchCancelState(abortController: abortController)
+
+  var timerID: JSValue? = nil
+  var timerClosure: JSClosure? = nil
+  if abortController != nil,
+     request.timeoutInterval.isFinite,
+     request.timeoutInterval > 0,
+     let setTimeoutFn = JSObject.global.setTimeout.function
+  {
+    let timeoutMs = max(1, Int((request.timeoutInterval * 1000.0).rounded()))
+    let closure = JSClosure { _ in
+      cancelState.cancelFromTimeout()
+      return .undefined
+    }
+    timerClosure = closure
+    timerID = setTimeoutFn(closure, timeoutMs)
+  }
+  defer {
+    if let timerID, let clearTimeoutFn = JSObject.global.clearTimeout.function {
+      _ = clearTimeoutFn(timerID)
+    }
+    _ = timerClosure
+  }
+
+  if Task.isCancelled {
+    throw URLError(.cancelled, failingURL: url)
+  }
+
+  do {
+    return try await withTaskCancellationHandler {
+      let promiseValue = fetchFn(url.absoluteString, initDict)
+      guard let fetchPromise = JSPromise(from: promiseValue) else {
+        throw URLError(.badServerResponse, failingURL: url)
+      }
+      let responseValue = try await fetchPromise.value
+      guard let responseObj = responseValue.object else {
+        throw URLError(.badServerResponse, failingURL: url)
+      }
+
+      let statusCode = Int(responseObj.status.number ?? 200)
+      let responseURL = responseObj.url.string.flatMap { URL(string: $0) } ?? url
+
+      var headerFields: [String: String] = [:]
+      if let headersObj = responseObj.headers.object {
+        let collectHeader = JSClosure { args in
+          if args.count >= 2,
+             let value = args[0].string,
+             let name = args[1].string,
+             !name.isEmpty
+          {
+            headerFields[name] = value
+          }
+          return .undefined
+        }
+        _ = headersObj.forEach?(collectHeader)
+      }
+
+      guard let arrayBufferFn = responseObj.arrayBuffer.function else {
+        throw URLError(.cannotDecodeRawData, failingURL: responseURL)
+      }
+      let bufferPromiseValue = arrayBufferFn.callAsFunction(this: responseObj)
+      guard let bufferPromise = JSPromise(from: bufferPromiseValue) else {
+        throw URLError(.cannotDecodeRawData, failingURL: responseURL)
+      }
+      let arrayBuffer = try await bufferPromise.value
+
+      let responseData: Data
+      if let uint8Ctor = JSObject.global.Uint8Array.function {
+        let viewObj = uint8Ctor.new(arrayBuffer)
+        let typed = JSTypedArray<UInt8>(unsafelyWrapping: viewObj)
+        let count = typed.lengthInBytes
+        if count > 0 {
+          var bytes = [UInt8](repeating: 0, count: count)
+          typed.withUnsafeBytes { raw in
+            let copyCount = min(count, raw.count)
+            for idx in 0..<copyCount {
+              bytes[idx] = raw[idx]
+            }
+          }
+          responseData = Data(bytes)
+        } else {
+          responseData = Data()
+        }
+      } else {
+        responseData = Data()
+      }
+
+      guard let httpResponse = HTTPURLResponse(
+        url: responseURL,
+        statusCode: statusCode,
+        httpVersion: "HTTP/1.1",
+        headerFields: headerFields
+      ) else {
+        throw URLError(.badServerResponse, failingURL: responseURL)
+      }
+      return (responseData, httpResponse)
+    } onCancel: {
+      cancelState.cancelFromTask()
+    }
+  } catch let urlError as URLError {
+    throw urlError
+  } catch {
+    let details = _extractJSErrorDetails(error)
+    throw _mapWASIFetchError(
+      name: details.name,
+      message: details.message,
+      timedOut: cancelState.timedOut,
+      cancelled: cancelState.cancelled || Task.isCancelled,
+      url: url
+    )
+  }
+}
+#else
+private func _performWASIHTTPRequest(_ request: URLRequest, url: URL) async throws -> (Data, URLResponse) {
+  throw URLError(.resourceUnavailable, failingURL: url)
+}
+#endif
+
+#elseif CROSS_SWIFTUI_HARMONY || os(OpenHarmony)
+private struct HarmonyHTTPBridgeAPI: Sendable {
+  typealias PerformRequest = @convention(c) (
+    UnsafePointer<CChar>?,                    // method
+    UnsafePointer<CChar>?,                    // url
+    UnsafePointer<CChar>?,                    // headersJson
+    UnsafePointer<UInt8>?,                    // bodyData
+    Int,                                      // bodyLength
+    Int32,                                    // timeoutMs
+    UnsafeMutablePointer<Int32>?,             // statusCodeOut
+    UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,  // responseHeadersJsonOut
+    UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?,  // responseBodyOut
+    UnsafeMutablePointer<Int>?                // responseBodyLengthOut
+  ) -> Int32
+
+  typealias FreeResponse = @convention(c) (
+    UnsafeMutablePointer<CChar>?,
+    UnsafeMutablePointer<UInt8>?
+  ) -> Void
+
+  let performRequest: PerformRequest
+  let freeResponse: FreeResponse?
+
+  static let shared: Self? = {
+    let mainHandle = dlopen(nil, RTLD_LAZY)
+    guard let reqSym = dlsym(mainHandle, "harmony_http_request") else {
+      return nil
+    }
+    let freeSym = dlsym(mainHandle, "harmony_http_free_response")
+    return Self(
+      performRequest: unsafeBitCast(reqSym, to: PerformRequest.self),
+      freeResponse: freeSym.map { unsafeBitCast($0, to: FreeResponse.self) }
+    )
+  }()
+}
+
+private func _performHTTPRequest(_ request: URLRequest, url: URL) throws -> (Data, URLResponse) {
+  guard let bridge = HarmonyHTTPBridgeAPI.shared else {
+    throw URLError(.resourceUnavailable, failingURL: url)
+  }
+  let method = (request.httpMethod ?? "GET").uppercased()
+  let headersJSON = _encodeHTTPHeadersJSON(request.allHTTPHeaderFields)
+  let bodyBytes = Array(request.httpBody ?? Data())
+  let timeoutMs = Int32(max(1000, min(Int(request.timeoutInterval * 1000.0), Int(Int32.max))))
+
+  var statusCode: Int32 = 0
+  var responseHeadersPtr: UnsafeMutablePointer<CChar>? = nil
+  var responseBodyPtr: UnsafeMutablePointer<UInt8>? = nil
+  var responseBodyLen: Int = 0
+
+  let resultCode: Int32 = method.withCString { cMethod in
+    url.absoluteString.withCString { cURL in
+      headersJSON.withCString { cHeaders in
+        if bodyBytes.isEmpty {
+          return bridge.performRequest(
+            cMethod,
+            cURL,
+            cHeaders,
+            nil,
+            0,
+            timeoutMs,
+            &statusCode,
+            &responseHeadersPtr,
+            &responseBodyPtr,
+            &responseBodyLen
+          )
+        }
+        return bodyBytes.withUnsafeBufferPointer { buf in
+          bridge.performRequest(
+            cMethod,
+            cURL,
+            cHeaders,
+            buf.baseAddress,
+            buf.count,
+            timeoutMs,
+            &statusCode,
+            &responseHeadersPtr,
+            &responseBodyPtr,
+            &responseBodyLen
+          )
+        }
+      }
+    }
+  }
+
+  defer {
+    if let freeFn = bridge.freeResponse {
+      freeFn(responseHeadersPtr, responseBodyPtr)
+    } else {
+      if let responseHeadersPtr { free(responseHeadersPtr) }
+      if let responseBodyPtr { free(responseBodyPtr) }
+    }
+  }
+
+  guard resultCode == 0 else {
+    throw _mapHarmonyHTTPError(resultCode, url: url)
+  }
+
+  let responseHeaders: [String: String]
+  if let responseHeadersPtr {
+    responseHeaders = _decodeHTTPHeadersJSON(String(cString: responseHeadersPtr))
+  } else {
+    responseHeaders = [:]
+  }
+
+  let responseData: Data
+  if let responseBodyPtr, responseBodyLen > 0 {
+    responseData = Data(bytes: responseBodyPtr, count: responseBodyLen)
+  } else {
+    responseData = Data()
+  }
+
+  guard let response = HTTPURLResponse(
+    url: url,
+    statusCode: Int(statusCode),
+    httpVersion: "HTTP/1.1",
+    headerFields: responseHeaders
   ) else {
     throw URLError(.badServerResponse, failingURL: url)
   }

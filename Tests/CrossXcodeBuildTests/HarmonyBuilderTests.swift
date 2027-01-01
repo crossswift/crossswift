@@ -210,4 +210,77 @@ final class HarmonyBuilderTests: MobileBuildTestCase {
     XCTAssertFalse(configBody.contains("/data/storage/"))
     XCTAssertFalse(configBody.contains("/home/"))
   }
+
+  func testHarmonyHvigorStagingWiresOhosNetHttpBridgeAndPermission() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-harmony-http-\(UUID().uuidString)")
+    let runtimeSrc = tmp.appendingPathComponent("runtimeSrc")
+    let resSrc = tmp.appendingPathComponent("resSrc")
+    let destDir = tmp.appendingPathComponent("hvigorOut")
+    try fm.createDirectory(at: runtimeSrc, withIntermediateDirectories: true)
+    try fm.createDirectory(at: resSrc, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let project = makeProject(
+      root: tmp,
+      name: "HttpDemo",
+      productName: "HttpDemo",
+      bundleID: "dev.example.httpdemo",
+      importedModules: ["SwiftUI"]
+    )
+    let artifacts = HarmonyBuildArtifacts(
+      runtimeDirectory: runtimeSrc,
+      appObjectURL: runtimeSrc.appendingPathComponent("HttpDemo.o"),
+      internalObjectNames: [],
+      staticLinuxSDKURL: tmp,
+      nativeAPISwiftRoot: tmp,
+      usesDesktopShims: false,
+      usesSwiftArkUI: false
+    )
+    let compiledAssets = CompiledAssets(
+      resourcesDirectory: resSrc,
+      infoPlistURL: resSrc.appendingPathComponent("Info.plist"),
+      windowsIconURL: nil,
+      windowsResourceScriptURL: nil,
+      windowsManifestURL: nil,
+      linuxIconVariants: [],
+      generatedSymbolsSwiftURL: nil
+    )
+
+    _ = try HarmonyBuilder.stageProject(
+      project: project,
+      harmonyArtifacts: artifacts,
+      compiledAssets: compiledAssets,
+      crossSwiftRoot: repositoryRoot,
+      destinationDir: destDir,
+      quiet: true,
+      assembleHAP: false
+    )
+
+    let appHostCpp = HarmonyBuilder.renderAppHostCpp(nativeLibName: "httpdemo")
+    XCTAssertTrue(appHostCpp.contains("harmony_http_request"))
+    XCTAssertTrue(appHostCpp.contains("harmony_http_free_response"))
+    XCTAssertTrue(appHostCpp.contains("registerHttpHost"))
+    XCTAssertTrue(appHostCpp.contains("napi_create_threadsafe_function"))
+
+    let entryAbility = try String(
+      contentsOf: destDir.appendingPathComponent("entry/src/main/ets/entryability/EntryAbility.ets"),
+      encoding: .utf8
+    )
+    XCTAssertTrue(entryAbility.contains("import http from '@ohos.net.http';"))
+    XCTAssertTrue(entryAbility.contains("class HarmonyHttpHost"))
+    XCTAssertTrue(entryAbility.contains("nativeApp.registerHttpHost(new HarmonyHttpHost());"))
+
+    let indexDTS = try String(
+      contentsOf: destDir.appendingPathComponent("entry/src/main/cpp/types/libhttpdemo/Index.d.ts"),
+      encoding: .utf8
+    )
+    XCTAssertTrue(indexDTS.contains("registerHttpHost"))
+
+    let moduleJSON = try String(
+      contentsOf: destDir.appendingPathComponent("entry/src/main/module.json5"),
+      encoding: .utf8
+    )
+    XCTAssertTrue(moduleJSON.contains("ohos.permission.INTERNET"))
+  }
 }

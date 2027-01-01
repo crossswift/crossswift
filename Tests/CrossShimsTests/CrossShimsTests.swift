@@ -242,6 +242,145 @@
       XCTAssertTrue(finished)
     }
 
+    func testCombineLatest3InitialWaitUpdatesTransformCancelAndCompletion() {
+      let a = PassthroughSubject<Int, Never>()
+      let b = PassthroughSubject<String, Never>()
+      let c = CurrentValueSubject<Bool, Never>(false)
+
+      var tuples: [String] = []
+      var completed = false
+      var sub: AnyCancellable? = a.combineLatest(b, c).sink(
+        receiveCompletion: { comp in
+          if case .finished = comp { completed = true }
+        },
+        receiveValue: { tuples.append("\($0.0)-\($0.1)-\($0.2)") }
+      )
+
+      // Must wait until all 3 upstreams have emitted an initial value.
+      a.send(1)
+      XCTAssertEqual(tuples, [])
+      b.send("x")
+      XCTAssertEqual(tuples, ["1-x-false"])
+
+      // Any upstream update triggers a new emission with latest values.
+      c.send(true)
+      a.send(2)
+      b.send("y")
+      XCTAssertEqual(tuples, ["1-x-false", "1-x-true", "2-x-true", "2-y-true"])
+
+      // Finishing one upstream after emitting keeps the pipeline alive until all finish.
+      a.send(completion: .finished)
+      XCTAssertFalse(completed)
+      b.send("z")
+      XCTAssertEqual(tuples, ["1-x-false", "1-x-true", "2-x-true", "2-y-true", "2-z-true"])
+
+      b.send(completion: .finished)
+      XCTAssertFalse(completed)
+      c.send(completion: .finished)
+      XCTAssertTrue(completed)
+      sub?.cancel()
+      sub = nil
+
+      // Transform overload and cancellation/deallocation release.
+      final class Token {}
+      weak var weakToken: Token?
+      let t1 = PassthroughSubject<Token, Never>()
+      let t2 = CurrentValueSubject<Int, Never>(10)
+      let t3 = CurrentValueSubject<String, Never>("ok")
+      var transformed: [String] = []
+      var cancelCount = 0
+      var transformSub: AnyCancellable? = t1
+        .handleEvents(receiveCancel: { cancelCount += 1 })
+        .combineLatest(t2, t3) { _, num, label in "\(num):\(label)" }
+        .sink { transformed.append($0) }
+
+      do {
+        let token = Token()
+        weakToken = token
+        t1.send(token)
+      }
+      XCTAssertEqual(transformed, ["10:ok"])
+      XCTAssertNotNil(weakToken, "CombineLatest3 retains latest value while active")
+      transformSub = nil
+      XCTAssertEqual(cancelCount, 1, "Deallocating AnyCancellable must cancel upstream")
+      XCTAssertNil(weakToken, "Cancelling CombineLatest3 must release cached latest values")
+      t2.send(20)
+      XCTAssertEqual(transformed, ["10:ok"])
+    }
+
+    func testCombineLatest4InitialWaitUpdatesEarlyFinishAndFailurePropagation() {
+      let p1 = PassthroughSubject<Int, ShimTestError>()
+      let p2 = PassthroughSubject<String, ShimTestError>()
+      let p3 = PassthroughSubject<Bool, ShimTestError>()
+      let p4 = CurrentValueSubject<Double, ShimTestError>(1.5)
+
+      var outputs: [String] = []
+      var receivedFailure: ShimTestError?
+      var p2Cancelled = false
+      var sub: AnyCancellable?
+      sub = Publishers.CombineLatest4(
+        p1,
+        p2.handleEvents(receiveCancel: { p2Cancelled = true }),
+        p3,
+        p4
+      ).sink(
+        receiveCompletion: { comp in
+          if case .failure(let err) = comp {
+            receivedFailure = err
+            sub?.cancel()
+          }
+        },
+        receiveValue: { outputs.append("\($0.0)|\($0.1)|\($0.2)|\($0.3)") }
+      )
+
+      p1.send(1)
+      p2.send("a")
+      XCTAssertEqual(outputs, [])
+      p3.send(true)
+      XCTAssertEqual(outputs, ["1|a|true|1.5"])
+
+      p4.send(2.5)
+      p2.send("b")
+      XCTAssertEqual(outputs, ["1|a|true|1.5", "1|a|true|2.5", "1|b|true|2.5"])
+
+      // Failure on any upstream propagates immediately, cancels siblings, and allows re-entrant cancel.
+      p1.send(completion: .failure(.boom))
+      XCTAssertEqual(receivedFailure, .boom)
+      XCTAssertTrue(p2Cancelled)
+      p4.send(3.5)
+      XCTAssertEqual(outputs, ["1|a|true|1.5", "1|a|true|2.5", "1|b|true|2.5"])
+
+      // 4-ary transform overload.
+      let q1 = CurrentValueSubject<Int, Never>(1)
+      let q2 = CurrentValueSubject<Int, Never>(2)
+      let q3 = CurrentValueSubject<Int, Never>(3)
+      let q4 = CurrentValueSubject<Int, Never>(4)
+      var sums: [Int] = []
+      let sumSub = q1.combineLatest(q2, q3, q4) { $0 + $1 + $2 + $3 }.sink { sums.append($0) }
+      q3.send(30)
+      XCTAssertEqual(sums, [10, 37])
+      sumSub.cancel()
+
+      // Early finish of an upstream that never produced a value finishes CombineLatest4 immediately.
+      let e1 = Empty<Int, Never>(completeImmediately: true)
+      let e2 = PassthroughSubject<Int, Never>()
+      let e3 = PassthroughSubject<Int, Never>()
+      let e4 = PassthroughSubject<Int, Never>()
+      var earlyFinished = false
+      var e2Cancelled = false
+      let earlySub = e1.combineLatest(
+        e2.handleEvents(receiveCancel: { e2Cancelled = true }),
+        e3,
+        e4
+      ).sink(
+        receiveCompletion: { if case .finished = $0 { earlyFinished = true } },
+        receiveValue: { _ in XCTFail("Should not emit when an upstream finished empty") }
+      )
+      XCTAssertTrue(earlyFinished)
+      XCTAssertTrue(e2Cancelled)
+      earlySub.cancel()
+    }
+
     func testApplicationSupportDirectoryUsesPlatformConvention() {
       let dir = URL.applicationSupportDirectory.path
       XCTAssertFalse(dir.isEmpty)

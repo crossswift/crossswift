@@ -183,3 +183,136 @@ precondition(parser.date(from: "not-a-date") == nil)
 precondition(!date.formatted(date: .abbreviated, time: .shortened).isEmpty)
 precondition(12.34567.formatted(.number.precision(.significantDigits(1...4))) == "12.35")
 precondition(12.5.formatted(.currency(code: "USD").presentation(.isoCode)).contains("USD"))
+
+#if CROSS_SWIFTUI_ESSENTIALS
+  import Glibc
+  // Verify CrossFoundationEssentials URLRequest / HTTPURLResponse / URLSession round-trip.
+  do {
+    var req = URLRequest(url: URL(string: "http://127.0.0.1/test")!, timeoutInterval: 5.0)
+    req.httpMethod = "POST"
+    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    req.addValue("v1", forHTTPHeaderField: "X-Trace")
+    req.addValue("v2", forHTTPHeaderField: "x-trace")
+    precondition(req.value(forHTTPHeaderField: "content-type") == "application/json")
+    precondition(req.value(forHTTPHeaderField: "X-TRACE") == "v1,v2")
+
+    let sampleResp = HTTPURLResponse(
+      url: URL(string: "https://example.com/api")!,
+      statusCode: 201,
+      httpVersion: "HTTP/1.1",
+      headerFields: [
+        "Content-Type": "application/json; charset=utf-8",
+        "Content-Length": "11",
+        "X-Custom-Echo": "ok",
+      ]
+    )!
+    precondition(sampleResp.statusCode == 201)
+    precondition(sampleResp.mimeType == "application/json")
+    precondition(sampleResp.textEncodingName == "utf-8")
+    precondition(sampleResp.expectedContentLength == 11)
+    precondition(sampleResp.value(forHTTPHeaderField: "x-custom-echo") == "ok")
+
+    // Validate scheme rejection and real loopback HTTP request via URLSession.
+    let done = DispatchSemaphore(value: 0)
+    var schemeError: URLError?
+    Task {
+      do {
+        _ = try await URLSession.shared.data(from: URL(string: "ftp://127.0.0.1/file")!)
+      } catch let err as URLError {
+        schemeError = err
+      } catch {}
+      done.signal()
+    }
+    done.wait()
+    precondition(schemeError?.code == .unsupportedURL)
+
+    // Local one-shot loopback HTTP server to exercise URLSession.data(for:) end-to-end.
+    let listenFD = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+    precondition(listenFD >= 0)
+    var reuse: Int32 = 1
+    _ = setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+    var addr = sockaddr_in()
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = 0
+    _ = inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+    let bound = withUnsafePointer(to: &addr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+      }
+    }
+    precondition(bound == 0 && listen(listenFD, 4) == 0)
+    var actualAddr = sockaddr_in()
+    var actualLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+    _ = withUnsafeMutablePointer(to: &actualAddr) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        getsockname(listenFD, $0, &actualLen)
+      }
+    }
+    let port = UInt16(bigEndian: actualAddr.sin_port)
+
+    final class RequestCapture: @unchecked Sendable {
+      var raw = ""
+    }
+    let capture = RequestCapture()
+    let serverReady = DispatchSemaphore(value: 0)
+    DispatchQueue.global().async {
+      serverReady.signal()
+      let clientFD = accept(listenFD, nil, nil)
+      if clientFD >= 0 {
+        var buf = [UInt8](repeating: 0, count: 4096)
+        let n = recv(clientFD, &buf, buf.count, 0)
+        if n > 0 {
+          capture.raw = String(decoding: buf.prefix(n), as: UTF8.self)
+        }
+        let body = "{\"ok\":true}"
+        let httpResp =
+          "HTTP/1.1 201 Created\r\n"
+          + "Content-Type: application/json; charset=utf-8\r\n"
+          + "X-Loopback: crossswift\r\n"
+          + "Content-Length: \(body.utf8.count)\r\n"
+          + "Connection: close\r\n\r\n"
+          + body
+        _ = httpResp.withCString { send(clientFD, $0, strlen($0), 0) }
+        _ = close(clientFD)
+      }
+      _ = close(listenFD)
+    }
+    serverReady.wait()
+
+    let cfg = URLSessionConfiguration.ephemeral
+    cfg.httpAdditionalHeaders = ["X-Session-Header": "from-config"]
+    let session = URLSession(configuration: cfg)
+    var postReq = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/submit")!, timeoutInterval: 5.0)
+    postReq.httpMethod = "POST"
+    postReq.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    postReq.httpBody = Data("{\"hello\":\"world\"}".utf8)
+
+    final class ResultBox: @unchecked Sendable {
+      var data: Data?
+      var response: HTTPURLResponse?
+      var error: Error?
+    }
+    let box = ResultBox()
+    let reqDone = DispatchSemaphore(value: 0)
+    Task {
+      do {
+        let (data, resp) = try await session.data(for: postReq)
+        box.data = data
+        box.response = resp as? HTTPURLResponse
+      } catch {
+        box.error = error
+      }
+      reqDone.signal()
+    }
+    reqDone.wait()
+
+    precondition(box.error == nil, "Loopback URLSession failed: \(String(describing: box.error))")
+    precondition(box.response?.statusCode == 201)
+    precondition(box.response?.mimeType == "application/json")
+    precondition(box.response?.textEncodingName == "utf-8")
+    precondition(box.response?.value(forHTTPHeaderField: "x-loopback") == "crossswift")
+    precondition(String(decoding: box.data ?? Data(), as: UTF8.self) == "{\"ok\":true}")
+    precondition(capture.raw.contains("POST /submit HTTP/"))
+    precondition(capture.raw.lowercased().contains("x-session-header: from-config"))
+  }
+#endif

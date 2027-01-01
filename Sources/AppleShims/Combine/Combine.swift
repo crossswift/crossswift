@@ -490,7 +490,506 @@ public enum Publishers {
       return AnyCancellable {}
     }
   }
+
+  public struct CombineLatest<A: Publisher, B: Publisher>: Publisher
+  where A.Failure == B.Failure {
+    public typealias Output = (A.Output, B.Output)
+    public typealias Failure = A.Failure
+
+    public let a: A
+    public let b: B
+
+    public init(_ a: A, _ b: B) {
+      self.a = a
+      self.b = b
+    }
+
+    private final class State {
+      let lock = NSLock()
+      var latestA: A.Output?
+      var latestB: B.Output?
+      var doneA = false
+      var doneB = false
+      var terminated = false
+      var cancellables: [AnyCancellable] = []
+
+      func attach(_ cancellable: AnyCancellable) {
+        lock.lock()
+        if terminated {
+          lock.unlock()
+          cancellable.cancel()
+          return
+        }
+        cancellables.append(cancellable)
+        lock.unlock()
+      }
+
+      func cancelAll() {
+        lock.lock()
+        terminated = true
+        latestA = nil
+        latestB = nil
+        let toCancel = cancellables
+        cancellables.removeAll()
+        lock.unlock()
+        for c in toCancel { c.cancel() }
+      }
+    }
+
+    public func sink(
+      receiveCompletion: @escaping (Subscribers.Completion<Failure>) -> Void,
+      receiveValue: @escaping (Output) -> Void
+    ) -> AnyCancellable {
+      let state = State()
+
+      func handleCompletion(index: Int, _ comp: Subscribers.Completion<Failure>) {
+        state.lock.lock()
+        guard !state.terminated else {
+          state.lock.unlock()
+          return
+        }
+        var completionToDeliver: Subscribers.Completion<Failure>?
+        switch comp {
+        case .finished:
+          let missingOwnValue: Bool
+          if index == 0 {
+            state.doneA = true
+            missingOwnValue = (state.latestA == nil)
+          } else {
+            state.doneB = true
+            missingOwnValue = (state.latestB == nil)
+          }
+          if missingOwnValue || (state.doneA && state.doneB) {
+            state.terminated = true
+            completionToDeliver = .finished
+          }
+        case .failure(let err):
+          state.terminated = true
+          completionToDeliver = .failure(err)
+        }
+        let toCancel: [AnyCancellable]
+        if completionToDeliver != nil {
+          state.latestA = nil
+          state.latestB = nil
+          toCancel = state.cancellables
+          state.cancellables.removeAll()
+        } else {
+          toCancel = []
+        }
+        state.lock.unlock()
+        for c in toCancel { c.cancel() }
+        if let completionToDeliver {
+          receiveCompletion(completionToDeliver)
+        }
+      }
+
+      let c1 = a.sink(
+        receiveCompletion: { handleCompletion(index: 0, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestA = value
+          let tuple = state.latestB.map { (value, $0) }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c1)
+
+      let c2 = b.sink(
+        receiveCompletion: { handleCompletion(index: 1, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestB = value
+          let tuple = state.latestA.map { ($0, value) }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c2)
+
+      return AnyCancellable {
+        state.cancelAll()
+      }
+    }
+  }
+
+  public struct CombineLatest3<A: Publisher, B: Publisher, C: Publisher>: Publisher
+  where A.Failure == B.Failure, B.Failure == C.Failure {
+    public typealias Output = (A.Output, B.Output, C.Output)
+    public typealias Failure = A.Failure
+
+    public let a: A
+    public let b: B
+    public let c: C
+
+    public init(_ a: A, _ b: B, _ c: C) {
+      self.a = a
+      self.b = b
+      self.c = c
+    }
+
+    private final class State {
+      let lock = NSLock()
+      var latestA: A.Output?
+      var latestB: B.Output?
+      var latestC: C.Output?
+      var doneA = false
+      var doneB = false
+      var doneC = false
+      var terminated = false
+      var cancellables: [AnyCancellable] = []
+
+      func attach(_ cancellable: AnyCancellable) {
+        lock.lock()
+        if terminated {
+          lock.unlock()
+          cancellable.cancel()
+          return
+        }
+        cancellables.append(cancellable)
+        lock.unlock()
+      }
+
+      func cancelAll() {
+        lock.lock()
+        terminated = true
+        latestA = nil
+        latestB = nil
+        latestC = nil
+        let toCancel = cancellables
+        cancellables.removeAll()
+        lock.unlock()
+        for item in toCancel { item.cancel() }
+      }
+    }
+
+    public func sink(
+      receiveCompletion: @escaping (Subscribers.Completion<Failure>) -> Void,
+      receiveValue: @escaping (Output) -> Void
+    ) -> AnyCancellable {
+      let state = State()
+
+      func handleCompletion(index: Int, _ comp: Subscribers.Completion<Failure>) {
+        state.lock.lock()
+        guard !state.terminated else {
+          state.lock.unlock()
+          return
+        }
+        var completionToDeliver: Subscribers.Completion<Failure>?
+        switch comp {
+        case .finished:
+          let missingOwnValue: Bool
+          switch index {
+          case 0:
+            state.doneA = true
+            missingOwnValue = (state.latestA == nil)
+          case 1:
+            state.doneB = true
+            missingOwnValue = (state.latestB == nil)
+          default:
+            state.doneC = true
+            missingOwnValue = (state.latestC == nil)
+          }
+          if missingOwnValue || (state.doneA && state.doneB && state.doneC) {
+            state.terminated = true
+            completionToDeliver = .finished
+          }
+        case .failure(let err):
+          state.terminated = true
+          completionToDeliver = .failure(err)
+        }
+        let toCancel: [AnyCancellable]
+        if completionToDeliver != nil {
+          state.latestA = nil
+          state.latestB = nil
+          state.latestC = nil
+          toCancel = state.cancellables
+          state.cancellables.removeAll()
+        } else {
+          toCancel = []
+        }
+        state.lock.unlock()
+        for item in toCancel { item.cancel() }
+        if let completionToDeliver {
+          receiveCompletion(completionToDeliver)
+        }
+      }
+
+      let c1 = a.sink(
+        receiveCompletion: { handleCompletion(index: 0, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestA = value
+          let tuple: Output? = if let vb = state.latestB, let vc = state.latestC {
+            (value, vb, vc)
+          } else {
+            nil
+          }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c1)
+
+      let c2 = b.sink(
+        receiveCompletion: { handleCompletion(index: 1, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestB = value
+          let tuple: Output? = if let va = state.latestA, let vc = state.latestC {
+            (va, value, vc)
+          } else {
+            nil
+          }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c2)
+
+      let c3 = c.sink(
+        receiveCompletion: { handleCompletion(index: 2, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestC = value
+          let tuple: Output? = if let va = state.latestA, let vb = state.latestB {
+            (va, vb, value)
+          } else {
+            nil
+          }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c3)
+
+      return AnyCancellable {
+        state.cancelAll()
+      }
+    }
+  }
+
+  public struct CombineLatest4<A: Publisher, B: Publisher, C: Publisher, D: Publisher>: Publisher
+  where A.Failure == B.Failure, B.Failure == C.Failure, C.Failure == D.Failure {
+    public typealias Output = (A.Output, B.Output, C.Output, D.Output)
+    public typealias Failure = A.Failure
+
+    public let a: A
+    public let b: B
+    public let c: C
+    public let d: D
+
+    public init(_ a: A, _ b: B, _ c: C, _ d: D) {
+      self.a = a
+      self.b = b
+      self.c = c
+      self.d = d
+    }
+
+    private final class State {
+      let lock = NSLock()
+      var latestA: A.Output?
+      var latestB: B.Output?
+      var latestC: C.Output?
+      var latestD: D.Output?
+      var doneA = false
+      var doneB = false
+      var doneC = false
+      var doneD = false
+      var terminated = false
+      var cancellables: [AnyCancellable] = []
+
+      func attach(_ cancellable: AnyCancellable) {
+        lock.lock()
+        if terminated {
+          lock.unlock()
+          cancellable.cancel()
+          return
+        }
+        cancellables.append(cancellable)
+        lock.unlock()
+      }
+
+      func cancelAll() {
+        lock.lock()
+        terminated = true
+        latestA = nil
+        latestB = nil
+        latestC = nil
+        latestD = nil
+        let toCancel = cancellables
+        cancellables.removeAll()
+        lock.unlock()
+        for item in toCancel { item.cancel() }
+      }
+    }
+
+    public func sink(
+      receiveCompletion: @escaping (Subscribers.Completion<Failure>) -> Void,
+      receiveValue: @escaping (Output) -> Void
+    ) -> AnyCancellable {
+      let state = State()
+
+      func handleCompletion(index: Int, _ comp: Subscribers.Completion<Failure>) {
+        state.lock.lock()
+        guard !state.terminated else {
+          state.lock.unlock()
+          return
+        }
+        var completionToDeliver: Subscribers.Completion<Failure>?
+        switch comp {
+        case .finished:
+          let missingOwnValue: Bool
+          switch index {
+          case 0:
+            state.doneA = true
+            missingOwnValue = (state.latestA == nil)
+          case 1:
+            state.doneB = true
+            missingOwnValue = (state.latestB == nil)
+          case 2:
+            state.doneC = true
+            missingOwnValue = (state.latestC == nil)
+          default:
+            state.doneD = true
+            missingOwnValue = (state.latestD == nil)
+          }
+          if missingOwnValue || (state.doneA && state.doneB && state.doneC && state.doneD) {
+            state.terminated = true
+            completionToDeliver = .finished
+          }
+        case .failure(let err):
+          state.terminated = true
+          completionToDeliver = .failure(err)
+        }
+        let toCancel: [AnyCancellable]
+        if completionToDeliver != nil {
+          state.latestA = nil
+          state.latestB = nil
+          state.latestC = nil
+          state.latestD = nil
+          toCancel = state.cancellables
+          state.cancellables.removeAll()
+        } else {
+          toCancel = []
+        }
+        state.lock.unlock()
+        for item in toCancel { item.cancel() }
+        if let completionToDeliver {
+          receiveCompletion(completionToDeliver)
+        }
+      }
+
+      let c1 = a.sink(
+        receiveCompletion: { handleCompletion(index: 0, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestA = value
+          let tuple: Output? = if let vb = state.latestB, let vc = state.latestC, let vd = state.latestD {
+            (value, vb, vc, vd)
+          } else {
+            nil
+          }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c1)
+
+      let c2 = b.sink(
+        receiveCompletion: { handleCompletion(index: 1, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestB = value
+          let tuple: Output? = if let va = state.latestA, let vc = state.latestC, let vd = state.latestD {
+            (va, value, vc, vd)
+          } else {
+            nil
+          }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c2)
+
+      let c3 = c.sink(
+        receiveCompletion: { handleCompletion(index: 2, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestC = value
+          let tuple: Output? = if let va = state.latestA, let vb = state.latestB, let vd = state.latestD {
+            (va, vb, value, vd)
+          } else {
+            nil
+          }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c3)
+
+      let c4 = d.sink(
+        receiveCompletion: { handleCompletion(index: 3, $0) },
+        receiveValue: { value in
+          state.lock.lock()
+          guard !state.terminated else {
+            state.lock.unlock()
+            return
+          }
+          state.latestD = value
+          let tuple: Output? = if let va = state.latestA, let vb = state.latestB, let vc = state.latestC {
+            (va, vb, vc, value)
+          } else {
+            nil
+          }
+          state.lock.unlock()
+          if let tuple { receiveValue(tuple) }
+        }
+      )
+      state.attach(c4)
+
+      return AnyCancellable {
+        state.cancelAll()
+      }
+    }
+  }
 }
+
+extension Publishers.CombineLatest: Equatable where A: Equatable, B: Equatable {}
+extension Publishers.CombineLatest3: Equatable where A: Equatable, B: Equatable, C: Equatable {}
+extension Publishers.CombineLatest4: Equatable where A: Equatable, B: Equatable, C: Equatable, D: Equatable {}
 
 extension Sequence {
   public var publisher: Publishers.Sequence<Self, Never> {
@@ -1123,92 +1622,53 @@ extension Publisher {
 
   public func combineLatest<P: Publisher>(
     _ other: P
-  ) -> AnyPublisher<(Output, P.Output), Failure> where P.Failure == Failure {
-    AnyPublisher { onCompletion, onValue in
-      let lock = NSLock()
-      var left: Output?
-      var right: P.Output?
-      var leftDone = false
-      var rightDone = false
-      var terminated = false
-
-      let c1 = self.sink(
-        receiveCompletion: { comp in
-          lock.lock()
-          guard !terminated else {
-            lock.unlock()
-            return
-          }
-          var completionToDeliver: Subscribers.Completion<Failure>?
-          switch comp {
-          case .finished:
-            leftDone = true
-            if rightDone {
-              terminated = true
-              completionToDeliver = .finished
-            }
-          case .failure(let err):
-            terminated = true
-            completionToDeliver = .failure(err)
-          }
-          lock.unlock()
-          if let completionToDeliver { onCompletion(completionToDeliver) }
-        },
-        receiveValue: { v in
-          lock.lock()
-          left = v
-          let pair = right.map { (v, $0) }
-          let active = !terminated
-          lock.unlock()
-          if active, let pair { onValue(pair) }
-        }
-      )
-      let c2 = other.sink(
-        receiveCompletion: { comp in
-          lock.lock()
-          guard !terminated else {
-            lock.unlock()
-            return
-          }
-          var completionToDeliver: Subscribers.Completion<Failure>?
-          switch comp {
-          case .finished:
-            rightDone = true
-            if leftDone {
-              terminated = true
-              completionToDeliver = .finished
-            }
-          case .failure(let err):
-            terminated = true
-            completionToDeliver = .failure(err)
-          }
-          lock.unlock()
-          if let completionToDeliver { onCompletion(completionToDeliver) }
-        },
-        receiveValue: { v in
-          lock.lock()
-          right = v
-          let pair = left.map { ($0, v) }
-          let active = !terminated
-          lock.unlock()
-          if active, let pair { onValue(pair) }
-        }
-      )
-      return AnyCancellable {
-        lock.lock()
-        terminated = true
-        lock.unlock()
-        c1.cancel()
-        c2.cancel()
-      }
-    }
+  ) -> Publishers.CombineLatest<Self, P> where P.Failure == Failure {
+    Publishers.CombineLatest(self, other)
   }
 
   public func combineLatest<P: Publisher, T>(
     _ other: P,
     _ transform: @escaping (Output, P.Output) -> T
   ) -> AnyPublisher<T, Failure> where P.Failure == Failure {
-    combineLatest(other).map { transform($0.0, $0.1) }
+    Publishers.CombineLatest(self, other).map { transform($0.0, $0.1) }
+  }
+
+  public func combineLatest<P: Publisher, Q: Publisher>(
+    _ publisher1: P,
+    _ publisher2: Q
+  ) -> Publishers.CombineLatest3<Self, P, Q>
+  where P.Failure == Failure, Q.Failure == Failure {
+    Publishers.CombineLatest3(self, publisher1, publisher2)
+  }
+
+  public func combineLatest<P: Publisher, Q: Publisher, T>(
+    _ publisher1: P,
+    _ publisher2: Q,
+    _ transform: @escaping (Output, P.Output, Q.Output) -> T
+  ) -> AnyPublisher<T, Failure>
+  where P.Failure == Failure, Q.Failure == Failure {
+    Publishers.CombineLatest3(self, publisher1, publisher2).map { transform($0.0, $0.1, $0.2) }
+  }
+
+  public func combineLatest<P: Publisher, Q: Publisher, R: Publisher>(
+    _ publisher1: P,
+    _ publisher2: Q,
+    _ publisher3: R
+  ) -> Publishers.CombineLatest4<Self, P, Q, R>
+  where P.Failure == Failure, Q.Failure == Failure, R.Failure == Failure {
+    Publishers.CombineLatest4(self, publisher1, publisher2, publisher3)
+  }
+
+  public func combineLatest<P: Publisher, Q: Publisher, R: Publisher, T>(
+    _ publisher1: P,
+    _ publisher2: Q,
+    _ publisher3: R,
+    _ transform: @escaping (Output, P.Output, Q.Output, R.Output) -> T
+  ) -> AnyPublisher<T, Failure>
+  where P.Failure == Failure, Q.Failure == Failure, R.Failure == Failure {
+    Publishers.CombineLatest4(self, publisher1, publisher2, publisher3).map {
+      transform($0.0, $0.1, $0.2, $0.3)
+    }
   }
 
   public func merge<P: Publisher>(
