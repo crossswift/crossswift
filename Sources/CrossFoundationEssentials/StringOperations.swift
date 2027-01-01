@@ -1,3 +1,4 @@
+#if CROSS_SWIFTUI_ESSENTIALS || (!os(WASI) && !CROSS_SWIFTUI_HARMONY)
 import CrossSwiftUIRuntime
 
 extension Substring {
@@ -47,3 +48,4 @@ extension String {
     #endif
   }
 }
+#endif

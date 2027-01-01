@@ -134,14 +134,20 @@ export async function prepareApp({ module, windowMode = "auto", version, signal,
     throw new Error(`Window mode '${windowMode}' does not match this Wasm build`);
   }
   // Resolve only the adapters imported by this binary. Older NativeAPI builds
-  // may ship the window adapter alone.
-  const [createWindowHost, clipboard, fileDialog] = await Promise.all([
+  // may ship a subset of host modules.
+  const [createWindowHost, application, clipboard, fileDialog, messageDialog, urlOpener] = await Promise.all([
     desktop ? hostFactory ?? loadWindowHost() : null,
+    modules.has("nativeapi_application") ? import("./app/application-host.js") : null,
     modules.has("nativeapi_clipboard") ? import("./app/clipboard-host.js") : null,
     modules.has("nativeapi_file_dialog") ? import("./app/file-dialog-host.js") : null,
+    modules.has("nativeapi_message_dialog") ? import("./app/message-dialog-host.js") : null,
+    modules.has("nativeapi_url_opener") ? import("./app/url-opener-host.js") : null,
   ]);
   signal?.throwIfAborted();
-  const resources = { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, clipboard, fileDialog, windowMode };
+  const resources = {
+    compiled, manifest, defaultBrowserSetup, instantiate,
+    createWindowHost, application, clipboard, fileDialog, messageDialog, urlOpener, windowMode,
+  };
   return { mount: mountApp.bind(null, resources) };
 }
 
@@ -153,20 +159,26 @@ export async function startApp(options = {}) {
 }
 
 async function mountApp(
-  { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, clipboard, fileDialog, windowMode },
+  { compiled, manifest, defaultBrowserSetup, instantiate, createWindowHost, application, clipboard, fileDialog, messageDialog, urlOpener, windowMode },
   { root = document.getElementById("swiftui-root"), beforeMount, signal, embedded = false, initialWindow, onEmpty } = {},
 ) {
   if (!(root instanceof HTMLElement)) throw new Error("CrossSwift requires a root element");
   signal?.throwIfAborted();
   const options = await defaultBrowserSetup({ module: compiled });
   const host = createWindowHost?.(root, { floating: windowMode === "desktop" });
+  const applicationHost = application?.createApplicationHost();
   const clipboardHost = clipboard?.createClipboardHost();
   const fileDialogHost = fileDialog?.createFileDialogHost();
-  if (host || clipboardHost || fileDialogHost) {
+  const messageDialogHost = messageDialog?.createMessageDialogHost();
+  const urlOpenerHost = urlOpener?.createUrlOpenerHost();
+  if (host || applicationHost || clipboardHost || fileDialogHost || messageDialogHost || urlOpenerHost) {
     options.addToCoreImports = imports => {
       if (host) imports.nativeapi_window = host.imports;
+      if (applicationHost) imports.nativeapi_application = applicationHost.imports;
       if (clipboardHost) imports.nativeapi_clipboard = clipboardHost.imports;
       if (fileDialogHost) imports.nativeapi_file_dialog = fileDialogHost.imports;
+      if (messageDialogHost) imports.nativeapi_message_dialog = messageDialogHost.imports;
+      if (urlOpenerHost) imports.nativeapi_url_opener = urlOpenerHost.imports;
     };
     // PackageToJS runs Swift main immediately after WASI initialization.
     const initialize = options.wasi.initialize.bind(options.wasi);
@@ -176,8 +188,11 @@ async function mountApp(
         host.attach(instance);
         window.__crossSwiftUIWindowHost = host;
       }
+      applicationHost?.attach(instance);
       clipboardHost?.attach(instance);
       fileDialogHost?.attach(instance);
+      messageDialogHost?.attach(instance);
+      urlOpenerHost?.attach(instance);
     };
   }
 
@@ -202,8 +217,11 @@ async function mountApp(
     try {
       window.__crossSwiftUIHotReload?.unmount();
     } finally {
+      urlOpenerHost?.dispose();
+      messageDialogHost?.dispose();
       fileDialogHost?.dispose();
       clipboardHost?.dispose();
+      applicationHost?.dispose();
       host?.dispose();
       delete window.__crossSwiftUIWindowHost;
       delete window.__crossSwiftUIRoot;
