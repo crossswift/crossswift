@@ -20,7 +20,7 @@ concurrency:
 
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: 58d8e2760004826fa6083c3a95c87bcbedda365d
+  NATIVEAPI_REF: 204dfe97bc0215a20f845faf8cbca6b279ef062c
 
 jobs:
   measure-web:
@@ -195,6 +195,10 @@ jobs:
         run: |
           $target = (Resolve-Path "nativeapi\core").Path
           foreach ($module in 'CNativeAPI', 'CNativeAPIPlatformWindows') {
+            $coreSources = "nativeapi\bindings\swift\Sources\$module\CoreSources"
+            if (Test-Path $coreSources -PathType Container) {
+              continue
+            }
             $link = "nativeapi\bindings\swift\Sources\$module\core"
             if (Test-Path $link -PathType Leaf) {
               Remove-Item -LiteralPath $link -Force

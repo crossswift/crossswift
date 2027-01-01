@@ -224,7 +224,7 @@ final class MixedBaselineRowTests: XCTestCase {
   }
 
   @MainActor
-  func testLabeledContentMarksOnlySelectableRegularSingleLinePairs() throws {
+  func testLabeledContentMarksOnlySelectableRegularSingleLinePairs() async throws {
     StateRegistry.shared.reset()
     let backend = FakeNativeBackend()
     backend.environment.configureDesktopControls()

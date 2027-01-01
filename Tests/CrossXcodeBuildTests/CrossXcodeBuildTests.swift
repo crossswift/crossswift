@@ -589,10 +589,10 @@ final class CrossXcodeBuildTests: XCTestCase {
       explicit: binding,
       crossSwiftRoot: crossSwift
     )
-    XCTAssertEqual(resolved.standardizedFileURL, binding.standardizedFileURL)
+    XCTAssertEqual(resolved.standardizedFileURL.path, binding.standardizedFileURL.path)
     XCTAssertEqual(
-      SwiftPMBackend.windowHostDirectory(binding)?.standardizedFileURL,
-      coreWeb.standardizedFileURL
+      SwiftPMBackend.windowHostDirectory(binding)?.standardizedFileURL.path,
+      coreWeb.standardizedFileURL.path
     )
   }
 

@@ -2187,13 +2187,16 @@ public final class SwiftPMBackend {
       "drop_target",
       "keyboard_monitor",
       "notification_manager",
-      "preferences",
       "protocol_handler",
       "screen_capture",
       "screen_capture_common",
       "screen_capturer",
       "screen_recorder",
     ]
+    if foundationMode != .essentials {
+      // CrossSwiftUI's NativeAPIUserDefaultsStore uses NativeAPI.Preferences in essentials mode.
+      excluded.append("preferences")
+    }
     if !activeImports.contains("ServiceManagement") {
       excluded.append("launch_at_login")
     }
@@ -2213,7 +2216,6 @@ public final class SwiftPMBackend {
         "device_info",
         "app_info",
         "file_manager",
-        "window_drag_session",
       ]
       if platform == .linux {
         // Upstream NativeAPI `core/src/modules.json` maps Linux `shortcut_portal` -> `["shortcut"]`.

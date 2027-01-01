@@ -215,6 +215,19 @@ public struct NativeTextRun: Equatable, Sendable {
   }
 }
 
+/// Semantic role of a text node within a composed layout container, used by
+/// host backends to keep paired or stacked text baselines aligned without
+/// altering standalone text or control titles.
+package enum ComposedTextRole: Equatable, Hashable, Sendable {
+  case none
+  /// Leading label slot of a `LabeledContent` pair.
+  case labeledContentLabel
+  /// Trailing value/content slot of a `LabeledContent` pair.
+  case labeledContentValue
+  /// Secondary/smaller text stacked beneath a larger heading text in a `VStack`.
+  case hierarchicalDescription
+}
+
 public struct NodeProps: Equatable {
   public var text: String = ""
   public var textRuns: [NativeTextRun] = []

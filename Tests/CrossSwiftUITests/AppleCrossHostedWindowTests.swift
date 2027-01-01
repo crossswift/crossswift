@@ -8,7 +8,7 @@
 
   final class AppleCrossHostedWindowTests: XCTestCase {
     @MainActor
-    func testChromeStylesAcceptsFirstMouseAndNonActivatingPanel() throws {
+    func testChromeStylesAcceptsFirstMouseAndNonActivatingPanel() async throws {
       let styles: [(CrossHostedWindow.ChromeStyle, Bool?, Bool)] = [
         (.standard, nil, false),
         (.frameless, nil, true),
@@ -79,7 +79,7 @@
     }
 
     @MainActor
-    func testHideCloseHidesReplaceContentAndIdempotentClose() throws {
+    func testHideCloseHidesReplaceContentAndIdempotentClose() async throws {
       var onHideCount = 0
       var hosted: CrossHostedWindow?
       hosted = CrossHostedWindow(
@@ -129,7 +129,7 @@
     }
 
     @MainActor
-    func testDockIconPolicyNativeAPIConvenienceInit() {
+    func testDockIconPolicyNativeAPIConvenienceInit() async {
       let policy = DockIconPolicy(
         application: .shared,
         hasVisibleWindow: false,

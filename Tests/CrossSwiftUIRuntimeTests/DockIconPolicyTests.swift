@@ -3,7 +3,7 @@ import XCTest
 
 final class DockIconPolicyTests: XCTestCase {
   @MainActor
-  func testShouldShowDockIconTruthTable() {
+  func testShouldShowDockIconTruthTable() async {
     XCTAssertTrue(DockIconPolicy.shouldShowDockIcon(hasVisibleWindow: true, isTrayVisible: true))
     XCTAssertTrue(DockIconPolicy.shouldShowDockIcon(hasVisibleWindow: true, isTrayVisible: false))
     XCTAssertTrue(DockIconPolicy.shouldShowDockIcon(hasVisibleWindow: false, isTrayVisible: false))
@@ -11,7 +11,7 @@ final class DockIconPolicyTests: XCTestCase {
   }
 
   @MainActor
-  func testStateTransitionsDeduplicateBackendCalls() {
+  func testStateTransitionsDeduplicateBackendCalls() async {
     var applied: [Bool] = []
     let policy = DockIconPolicy(
       hasVisibleWindow: false,
@@ -55,7 +55,7 @@ final class DockIconPolicyTests: XCTestCase {
   }
 
   @MainActor
-  func testFailedApplyDoesNotCacheLastAppliedVisibility() {
+  func testFailedApplyDoesNotCacheLastAppliedVisibility() async {
     var shouldSucceed = false
     var calls: [Bool] = []
     let policy = DockIconPolicy(

@@ -107,19 +107,6 @@ public struct NativePropFields: OptionSet, Hashable, Sendable {
   public static let all = NativePropFields(rawValue: (1 << 27) - 1)
 }
 
-/// Semantic role of a text node within a composed layout container, used by
-/// host backends to keep paired or stacked text baselines aligned without
-/// altering standalone text or control titles.
-package enum ComposedTextRole: Equatable, Hashable, Sendable {
-  case none
-  /// Leading label slot of a `LabeledContent` pair.
-  case labeledContentLabel
-  /// Trailing value/content slot of a `LabeledContent` pair.
-  case labeledContentValue
-  /// Secondary/smaller text stacked beneath a larger heading text in a `VStack`.
-  case hierarchicalDescription
-}
-
 /// Visual, content, control, and interaction property bag for a single retained
 /// native node positioned by ``LayoutEngine``.
 public struct NativeNodeProps: Equatable {

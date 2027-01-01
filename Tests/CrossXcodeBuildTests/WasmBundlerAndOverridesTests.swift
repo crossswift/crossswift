@@ -511,7 +511,7 @@ final class WasmBundlerAndOverridesTests: XCTestCase {
     // Verify package remapping and generated Package.swift.
     XCTAssertEqual(wasmProject.localPackages.count, 1)
     XCTAssertEqual(wasmProject.localPackages.first?.name, "WebRuntime")
-    XCTAssertEqual(wasmProject.localPackages.first?.path, webPkg.standardizedFileURL)
+    XCTAssertEqual(wasmProject.localPackages.first?.path.standardizedFileURL.path, webPkg.standardizedFileURL.path)
     XCTAssertEqual(wasmProject.productDependencies.first?.packageName, "WebRuntime")
     XCTAssertEqual(try WasmBundler.resolveCompression(options: wasmOptions, project: wasmProject), .gzip)
 
@@ -583,7 +583,7 @@ final class WasmBundlerAndOverridesTests: XCTestCase {
     let linuxSourceNames = Set(linuxProject.mainTarget.swiftSources.map(\.lastPathComponent))
     XCTAssertTrue(linuxSourceNames.contains("DesktopApp.swift"))
     XCTAssertTrue(linuxSourceNames.contains("CaptureFrame.swift"))
-    XCTAssertEqual(linuxProject.localPackages.first?.path, nativePkg.standardizedFileURL)
+    XCTAssertEqual(linuxProject.localPackages.first?.path.standardizedFileURL.path, nativePkg.standardizedFileURL.path)
   }
 
   func testCLIOverridesMergeOverManifestAndRemapRemotePackageToLocal() throws {
