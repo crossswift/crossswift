@@ -86,9 +86,6 @@ private func _zfEnvironment() -> [String: String] {
 
 // MARK: - LocalizedError
 
-public protocol NSObjectProtocol: AnyObject {}
-extension NSObject: NSObjectProtocol {}
-
 public class NSError: NSObject, Error, @unchecked Sendable {
   public let domain: String
   public let code: Int
@@ -1256,90 +1253,6 @@ public final class FileManager: @unchecked Sendable {
     #else
       _ = unlink(path)
     #endif
-  }
-}
-
-// MARK: - Notification & NotificationCenter
-
-public struct Notification: @unchecked Sendable {
-  public struct Name: RawRepresentable, Equatable, Hashable, Sendable {
-    public let rawValue: String
-    public init(_ rawValue: String) { self.rawValue = rawValue }
-    public init(rawValue: String) { self.rawValue = rawValue }
-  }
-
-  public let name: Name
-  public let object: Any?
-  public let userInfo: [AnyHashable: Any]?
-
-  public init(name: Name, object: Any? = nil, userInfo: [AnyHashable: Any]? = nil) {
-    self.name = name
-    self.object = object
-    self.userInfo = userInfo
-  }
-}
-
-public final class NotificationCenter: @unchecked Sendable {
-  public static let `default` = NotificationCenter()
-
-  private final class Token: NSObject, @unchecked Sendable {
-    let id = UUID()
-    let name: Notification.Name?
-    let objectID: ObjectIdentifier?
-    let handler: (Notification) -> Void
-
-    init(name: Notification.Name?, object: AnyObject?, handler: @escaping (Notification) -> Void) {
-      self.name = name
-      self.objectID = object.map(ObjectIdentifier.init)
-      self.handler = handler
-    }
-  }
-
-  private let lock = NSLock()
-  private var tokens: [Token] = []
-
-  public init() {}
-
-  @discardableResult
-  public func addObserver(
-    forName name: Notification.Name?,
-    object obj: Any?,
-    queue: Any? = nil,
-    using block: @escaping (Notification) -> Void
-  ) -> NSObjectProtocol {
-    let tok = Token(name: name, object: obj as AnyObject?, handler: block)
-    lock.lock()
-    tokens.append(tok)
-    lock.unlock()
-    return tok
-  }
-
-  public func removeObserver(_ observer: Any) {
-    guard let tok = observer as? Token else { return }
-    lock.lock()
-    tokens.removeAll { $0 === tok }
-    lock.unlock()
-  }
-
-  public func post(_ notification: Notification) {
-    let objID = (notification.object as AnyObject?).map(ObjectIdentifier.init)
-    lock.lock()
-    let matched = tokens.filter { tok in
-      (tok.name == nil || tok.name == notification.name)
-        && (tok.objectID == nil || tok.objectID == objID)
-    }
-    lock.unlock()
-    for tok in matched {
-      tok.handler(notification)
-    }
-  }
-
-  public func post(
-    name: Notification.Name,
-    object: Any? = nil,
-    userInfo: [AnyHashable: Any]? = nil
-  ) {
-    post(Notification(name: name, object: object, userInfo: userInfo))
   }
 }
 

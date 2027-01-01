@@ -314,5 +314,18 @@ precondition(12.5.formatted(.currency(code: "USD").presentation(.isoCode)).conta
     precondition(String(decoding: box.data ?? Data(), as: UTF8.self) == "{\"ok\":true}")
     precondition(capture.raw.contains("POST /submit HTTP/"))
     precondition(capture.raw.lowercased().contains("x-session-header: from-config"))
+
+    // Verify lightweight Notification / NotificationCenter under CROSS_SWIFTUI_ESSENTIALS
+    let noteName = Notification.Name("CrossSwiftEssentialsNotificationProbe")
+    var observedPayloads: [String] = []
+    let token = NotificationCenter.default.addObserver(forName: noteName, object: nil, queue: nil) { note in
+      if let value = note.userInfo?["k"] as? String {
+        observedPayloads.append(value)
+      }
+    }
+    NotificationCenter.default.post(name: noteName, object: nil, userInfo: ["k": "first"])
+    NotificationCenter.default.removeObserver(token)
+    NotificationCenter.default.post(name: noteName, object: nil, userInfo: ["k": "second"])
+    precondition(observedPayloads == ["first"])
   }
 #endif
