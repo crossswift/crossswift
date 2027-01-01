@@ -158,4 +158,89 @@ public enum Platform: String, CaseIterable, Hashable, Codable, Sendable {
   ) -> String {
     current.shortcutLabel(key, shift: shift, option: option, control: control)
   }
+
+  /// Desktop interaction capabilities for `Platform.current`.
+  public static var interactionCapabilities: InteractionCapabilities {
+    InteractionCapabilities.current
+  }
+}
+
+/// Portable desktop interaction capabilities supported by the current runtime.
+public struct InteractionCapabilities: Equatable, Hashable, Sendable {
+  public let isDesktop: Bool
+  public let supportsKeyPress: Bool
+  public let supportsDirectionalMoveCommands: Bool
+  public let supportsEscapeCommand: Bool
+  public let supportsKeyboardShortcuts: Bool
+  public let supportsPointerHover: Bool
+  public let supportsDropDestination: Bool
+
+  public init(
+    isDesktop: Bool,
+    supportsKeyPress: Bool,
+    supportsDirectionalMoveCommands: Bool,
+    supportsEscapeCommand: Bool,
+    supportsKeyboardShortcuts: Bool,
+    supportsPointerHover: Bool,
+    supportsDropDestination: Bool
+  ) {
+    self.isDesktop = isDesktop
+    self.supportsKeyPress = supportsKeyPress
+    self.supportsDirectionalMoveCommands = supportsDirectionalMoveCommands
+    self.supportsEscapeCommand = supportsEscapeCommand
+    self.supportsKeyboardShortcuts = supportsKeyboardShortcuts
+    self.supportsPointerHover = supportsPointerHover
+    self.supportsDropDestination = supportsDropDestination
+  }
+
+  /// Capabilities supported by the current CrossSwift runtime.
+  ///
+  /// Only advertises input paths backed by real runtime dispatch; stubbed
+  /// modifiers such as `dropDestination` and pointer hover are reported as
+  /// unsupported.
+  public static var current: InteractionCapabilities {
+    let desktop = Platform.isCurrentDesktop
+    return InteractionCapabilities(
+      isDesktop: desktop,
+      supportsKeyPress: desktop,
+      supportsDirectionalMoveCommands: desktop,
+      supportsEscapeCommand: desktop,
+      supportsKeyboardShortcuts: desktop,
+      supportsPointerHover: false,
+      supportsDropDestination: false
+    )
+  }
+}
+
+/// Portable directional navigation command for keyboard-driven controls.
+public enum DirectionalMoveCommand: Hashable, Sendable {
+  case up
+  case down
+  case left
+  case right
+}
+
+extension View {
+  /// Registers a portable directional navigation handler backed by runtime
+  /// keyboard dispatch (`onMoveCommand`).
+  public func onDirectionalMoveCommand(
+    perform action: @escaping (DirectionalMoveCommand) -> Void
+  ) -> some View {
+    onMoveCommand { direction in
+      switch direction {
+      case .up: action(.up)
+      case .down: action(.down)
+      case .left: action(.left)
+      case .right: action(.right)
+      }
+    }
+  }
+
+  /// Registers a portable Escape/cancel command handler backed by runtime
+  /// keyboard dispatch (`onExitCommand`).
+  public func onEscapeCommand(
+    perform action: @escaping () -> Void
+  ) -> some View {
+    onExitCommand(perform: action)
+  }
 }
