@@ -138,6 +138,30 @@ let buildCrossAppKit = hasNativeAPI
 var crossAppKitDependencies: [Target.Dependency] = hasNativeAPI
   ? ["CrossSwiftUIRuntime", .product(name: "NativeAPI", package: "NativeAPI")]
   : []
+#if os(macOS)
+if hasNativeAPI {
+  targets += [
+    .target(
+      name: "CrossSwiftUI",
+      dependencies: [
+        "CrossSwiftUIRuntime",
+        .product(name: "NativeAPI", package: "NativeAPI"),
+      ],
+      exclude: ["Desktop", "Web", "Android", "Harmony"]
+    ),
+    .testTarget(
+      name: "CrossSwiftUITests",
+      dependencies: [
+        "CrossSwiftUI",
+        "CrossSwiftUIRuntime",
+        .product(name: "NativeAPI", package: "NativeAPI"),
+      ]
+    ),
+  ]
+  products.append(.library(name: "CrossSwiftUI", targets: ["CrossSwiftUI"]))
+}
+#endif
+
 if buildCrossAppKit {
   products.append(.library(name: "CrossAppKit", targets: ["CrossAppKit"]))
   products.append(.library(name: "CrossUIKit", targets: ["CrossUIKit"]))
@@ -208,7 +232,7 @@ if buildForAndroid {
     .target(
       name: "CrossSwiftUI",
       dependencies: androidCrossSwiftUIDeps,
-      exclude: ["Desktop", "Web", "Harmony", "Android/Kotlin", "Android/JNI"],
+      exclude: ["Apple", "Desktop", "Web", "Harmony", "Android/Kotlin", "Android/JNI"],
       swiftSettings: androidCrossSwiftUISettings
     ),
     .target(name: "SwiftUI", dependencies: ["CrossSwiftUIRuntime", "CrossSwiftUI", "Combine"], path: "Sources/Facades/SwiftUI"),
@@ -231,7 +255,7 @@ if buildForHarmony {
     .target(
       name: "CrossSwiftUI",
       dependencies: ["CrossSwiftUIRuntime"],
-      exclude: ["Desktop", "Web", "Android", "Harmony/ArkTS"],
+      exclude: ["Apple", "Desktop", "Web", "Android", "Harmony/ArkTS"],
       swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")]
     ),
     .target(
@@ -288,7 +312,7 @@ if buildForWeb {
         .product(name: "JavaScriptKit", package: "JavaScriptKit"),
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
       ] + (buildWebWindows ? [.product(name: "NativeAPI", package: "NativeAPI")] : []),
-      exclude: ["Desktop", "Android", "Harmony"],
+      exclude: ["Apple", "Desktop", "Android", "Harmony"],
       swiftSettings: (buildWebWindows ? [.define("NATIVEAPI_WASI_WEB")] : []) + essentialsSwiftSettings
     ),
     .target(
@@ -451,8 +475,8 @@ if buildDesktopNative {
       name: "CrossSwiftUI",
       dependencies: crossSwiftUIDeps,
       exclude: useFoundationEssentials
-        ? ["Web", "Android", "Harmony", "Desktop/AppKitHosting.swift", "Desktop/UIKitHosting.swift"]
-        : ["Web", "Android", "Harmony"],
+        ? ["Apple", "Web", "Android", "Harmony", "Desktop/AppKitHosting.swift", "Desktop/UIKitHosting.swift"]
+        : ["Apple", "Web", "Android", "Harmony"],
       swiftSettings: essentialsSwiftSettings
     ),
     .target(

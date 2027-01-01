@@ -20,6 +20,7 @@ macOS and iOS apps use Apple's SDKs. macOS also runs the build tools and runtime
 
 ### Platform backends
 
+- **macOS (when NativeAPI is available)** provides [Apple host adapters](../Sources/CrossSwiftUI/Apple) (`CrossHostedWindow` delegating to `NativeAPI.HostedWindow`, and `DockIconPolicy` backed by `NativeAPI.Application.setDockIconVisible(_:)`) without duplicating AppKit hosting or altering Apple SwiftUI behavior.
 - **Windows and Linux** share a [desktop backend](../Sources/CrossSwiftUI/Desktop). NativeAPI calls WinUI 3 on Windows and GTK 4 on Linux.
 - **WebAssembly** uses [JavaScriptKit](../Sources/CrossSwiftUI/Web) to update the DOM, SVG, and CSS.
 - **Android** sends layout snapshots to Jetpack Compose over [JNI](ANDROID.md).
