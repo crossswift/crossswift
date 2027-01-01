@@ -1,26 +1,23 @@
 #if os(Windows)
   import CoreGraphics
   import Foundation
+  import NativeAPI
   import WinSDK
 
   /// Thin Win32 helpers for capabilities `NativeAPI` does not expose yet (tracked in
   /// nativeapi-core #249 "missing primitives", #250 "new system modules" and #251
   /// "keyboard/text/font/window metrics"). Every helper here is a listed gap — running
-  /// application control, AUMID / UI language list, open-with-app, mouse
-  /// tracking session, key translation, window cursors and file icons — and must be
-  /// deleted once the corresponding NativeAPI API ships (`specs/architecture.md` §4.2
-  /// forbids a second channel for a capability Layer 1 already has). Clipboard, frameless
-  /// chrome, click-through, frame insets, focus hand-off, modifier polling, field-editor
-  /// probing and GDI font metrics have already moved to `NativeAPI`.
+  /// application control, open-with-app, mouse tracking session, key
+  /// translation, window cursors and file icons — and must be deleted once the
+  /// corresponding NativeAPI API ships (`specs/architecture.md` §4.2 forbids a second
+  /// channel for a capability Layer 1 already has). Clipboard, AUMID / UI language
+  /// list, frameless chrome, click-through, frame insets, focus hand-off, modifier
+  /// polling, field-editor probing and GDI font metrics have already moved to `NativeAPI`.
   package enum _Win32AppKit {
     // MARK: - UTF-16 & Dynamic Proc Helpers
 
     private static func wideArray(_ s: String) -> [WCHAR] {
       Array(s.utf16) + [0]
-    }
-
-    private static func stringFromWide(_ ptr: UnsafePointer<WCHAR>) -> String {
-      String(decodingCString: ptr, as: UTF16.self)
     }
 
     private static func normalizeWinPath(_ path: String) -> String {
@@ -56,46 +53,11 @@
 
     package static func setApplicationIdentifier(_ identifier: String) {
       guard !identifier.isEmpty else { return }
-      typealias SetAUMIDFn = @convention(c) (UnsafePointer<WCHAR>?) -> HRESULT
-      guard let fn = loadProc(
-        "shell32.dll", "SetCurrentProcessExplicitAppUserModelID", as: SetAUMIDFn.self
-      ) else { return }
-      let wide = wideArray(identifier)
-      wide.withUnsafeBufferPointer { buf in
-        _ = fn(buf.baseAddress)
-      }
+      _ = NativeAPI.Application.shared.setIdentifier(identifier)
     }
 
     package static func preferredUILanguages() -> [String] {
-      var numLangs: ULONG = 0
-      var bufLen: ULONG = 0
-      var result: [String] = []
-      if GetUserPreferredUILanguages(0x0008 /* MUI_LANGUAGE_NAME */, &numLangs, nil, &bufLen),
-        bufLen > 0
-      {
-        var buf = [WCHAR](repeating: 0, count: Int(bufLen))
-        if GetUserPreferredUILanguages(0x0008 /* MUI_LANGUAGE_NAME */, &numLangs, &buf, &bufLen) {
-          var idx = 0
-          while idx < buf.count && buf[idx] != 0 {
-            var end = idx
-            while end < buf.count && buf[end] != 0 { end += 1 }
-            let item = String(decoding: buf[idx..<end], as: UTF16.self)
-            if !item.isEmpty { result.append(item) }
-            idx = end + 1
-          }
-        }
-      }
-      if result.isEmpty {
-        let maxLen = 85  // LOCALE_NAME_MAX_LENGTH
-        var loc = [WCHAR](repeating: 0, count: maxLen)
-        if GetUserDefaultLocaleName(&loc, Int32(maxLen)) > 0, loc[0] != 0 {
-          let s = loc.withUnsafeBufferPointer { buf in
-            buf.baseAddress.map(stringFromWide) ?? ""
-          }
-          if !s.isEmpty { result.append(s) }
-        }
-      }
-      return result
+      NativeAPI.Application.shared.getPreferredLanguages().filter { !$0.isEmpty }
     }
 
     // MARK: - Windows & Processes

@@ -4,6 +4,7 @@ import XCTest
 @testable import CrossAppKit
 
 #if os(Windows)
+  import NativeAPI
   import WinSDK
 #endif
 
@@ -67,6 +68,15 @@ final class AppKitRegressionAndPerfTests: XCTestCase {
         let roundTripped = parseWindowsArgvToken(quoted)
         XCTAssertEqual(roundTripped, raw, "X17: CommandLineToArgvW round-trip failed for '\(raw)' -> '\(quoted)'")
       }
+    }
+
+    func testWin32PreferredUILanguagesMatchesNativeAPI() {
+      let languages = _Win32AppKit.preferredUILanguages()
+      let expected = NativeAPI.Application.shared.getPreferredLanguages().filter { !$0.isEmpty }
+      XCTAssertEqual(languages, expected)
+      XCTAssertFalse(languages.isEmpty)
+      XCTAssertTrue(languages.allSatisfy { !$0.isEmpty })
+      XCTAssertEqual(NSApplication._systemPreferredLanguages, languages)
     }
   #endif
 

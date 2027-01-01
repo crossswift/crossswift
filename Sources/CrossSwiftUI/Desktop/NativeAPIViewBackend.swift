@@ -50,20 +50,7 @@
     public static func setApplicationIdentifier(_ identifier: String) {
       #if os(Windows)
         guard !identifier.isEmpty else { return }
-        typealias SetAUMIDFn = @convention(c) (UnsafePointer<WCHAR>?) -> HRESULT
-        let dllWide = Array("shell32.dll".utf16) + [0]
-        let mod: HMODULE? = dllWide.withUnsafeBufferPointer { buf in
-          guard let base = buf.baseAddress else { return nil }
-          return GetModuleHandleW(base) ?? LoadLibraryW(base)
-        }
-        guard let mod,
-          let raw = "SetCurrentProcessExplicitAppUserModelID".withCString({ GetProcAddress(mod, $0) })
-        else { return }
-        let fn = unsafeBitCast(raw, to: SetAUMIDFn.self)
-        let idWide = Array(identifier.utf16) + [0]
-        idWide.withUnsafeBufferPointer { buf in
-          _ = fn(buf.baseAddress)
-        }
+        _ = NativeAPI.Application.shared.setIdentifier(identifier)
       #else
         _ = identifier
       #endif
