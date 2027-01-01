@@ -92,10 +92,10 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Install Wasm build utilities (Python 3, zstd, wasm-opt)
+      - name: Install Wasm build utilities (Python 3, zstd)
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends python3 zstd binaryen
+          apt-get install -y --no-install-recommends python3 zstd
 
       - name: Install Swift SDK for WebAssembly
         run: |

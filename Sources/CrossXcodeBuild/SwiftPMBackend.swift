@@ -387,13 +387,6 @@ public final class SwiftPMBackend {
       if let nativeAPISwiftRoot {
         wasmEnv["NATIVEAPI_SWIFT_PATH"] = nativeAPISwiftRoot.path
       }
-      if webHost != nil,
-         !project.allTargets.contains(where: {
-           $0.importedModules.contains("NativeAPI") || $0.importedModules.contains("CNativeAPI")
-         })
-      {
-        wasmEnv["NATIVEAPI_INCLUDE_MODULES"] = "window,window_manager,display,display_manager,application,image"
-      }
       #if os(Windows)
         try ensureWindowsPackageToJSPatched(
           swiftTool: swiftTool,
