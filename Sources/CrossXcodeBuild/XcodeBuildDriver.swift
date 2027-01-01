@@ -2,6 +2,7 @@ import Foundation
 
 public enum XcodeBuildParseOutcome: Sendable {
   case showHelp
+  case showUniFFIHelp
   case run(XcodeBuildOptions)
 }
 
@@ -47,6 +48,10 @@ public enum XcodeBuildCLIParser {
       \(programName) -showBuildSettings [-json] [-project <name.xcodeproj>]
                      [-scheme <name>] [-configuration <Debug|Release>]
                      [-derivedDataPath <path>] [KEY=VALUE ...]
+      \(programName) uniffi --manifest-path <Cargo.toml> --crate-name <name>
+                     [--target <target>] [--profile <name>] [--generate-swift]
+                     [--swift-out <dir>] [--ffi-out <dir>] [--stage-dir <dir>]
+                     [--embed-dir <dir>] [--sign-identity <id>] [--dry-run]
       \(programName) -version
 
     Options:
@@ -87,6 +92,19 @@ public enum XcodeBuildCLIParser {
     arguments: [String],
     currentDirectory: URL = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
   ) throws -> XcodeBuildParseOutcome {
+    if arguments.first == "uniffi" {
+      let parsed = try UniFFIBuilder.parse(
+        arguments: Array(arguments.dropFirst()),
+        currentDirectory: currentDirectory
+      )
+      if parsed.showHelp {
+        return .showUniFFIHelp
+      }
+      var options = XcodeBuildOptions()
+      options.mode = .uniffi(parsed.options)
+      return .run(options)
+    }
+
     var options = XcodeBuildOptions()
     var actions: [XcodeBuildAction] = []
     var sawVersion = false
@@ -647,6 +665,11 @@ public final class XcodeBuildDriver {
     return lastStaged
   }
 
+  @discardableResult
+  public func runUniFFI(options: UniFFIOptions) throws -> UniFFIExecutionPlan {
+    try UniFFIBuilder.execute(options: options)
+  }
+
   private func encodePrettyJSON(_ object: Any) throws -> String {
     let data = try JSONSerialization.data(
       withJSONObject: object,
@@ -668,6 +691,9 @@ public enum XcodeBuildCLI {
       case .showHelp:
         print(XcodeBuildCLIParser.usageText(programName: programName))
         exit(0)
+      case .showUniFFIHelp:
+        print(UniFFIBuilder.usageText(programName: programName))
+        exit(0)
       case .run(let options):
         let driver = XcodeBuildDriver()
         switch options.mode {
@@ -679,6 +705,8 @@ public enum XcodeBuildCLI {
           print(try driver.showBuildSettings(options: options))
         case .actions(let actions):
           _ = try driver.runActions(actions, options: options)
+        case .uniffi(let uniffiOptions):
+          _ = try driver.runUniFFI(options: uniffiOptions)
         }
       }
       exit(0)

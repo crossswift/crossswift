@@ -231,6 +231,22 @@ swift run crossxcodebuild \
 
 With DevEco Studio, `ohpm` and `hvigorw` also produce an unsigned `XcodeDemo.hap`. Set `DEVECO_STUDIO_HOME` for installations outside `/Applications/DevEco-Studio.app/Contents`.
 
+## Rust UniFFI
+
+`crossxcodebuild uniffi` builds Rust UniFFI libraries across Apple, Linux, Windows, and Android targets, generates Swift bindings, and optionally stages, embeds, and signs artifacts. Pass `--json` (implies `--dry-run`) to preview the execution plan without running tools or writing files.
+
+```bash
+swift run crossxcodebuild uniffi \
+  --manifest-path path/to/Cargo.toml \
+  --crate-name demo_ffi \
+  --target macos-arm64 \
+  --json
+```
+
+- **Swift bindings** · Add `--generate-swift --swift-out <dir> --ffi-out <dir>` to emit `.swift` files, C headers, and `module.modulemap`. Use `--bindgen-bin <file>` or `--bindgen-cargo-bin <name>` with a `uniffi-bindgen` matching the crate's UniFFI version, and `--host-library <file>` to reuse an existing host `cdylib`.
+- **Stage and embed** · Pass `--stage-dir <dir>` to collect built artifacts (required for `macos-universal` and `ios-sim-universal` `lipo` outputs). Pass `--embed-dir <dir>` to copy `cdylib` outputs into an app directory such as `Frameworks` or Android `jniLibs`.
+- **Signing and limitations** · Codesigning is opt-in via `--sign-identity <id>` (use `-` for ad-hoc signing), with optional `--hardened-runtime` and `--strip`. Signing requires `--stage-dir` or `--embed-dir` and applies only to Apple `cdylib` outputs. iOS targets require `staticlib`, Android targets require `cdylib`, and `--embed-dir` does not accept static libraries.
+
 ## Tests
 
 Run on macOS (Swift 6.0+) or Linux after setup. For Windows, use [PowerShell](#windows).

@@ -72,6 +72,7 @@ public enum XcodeBuildMode: Sendable, Equatable {
   case list
   case showBuildSettings
   case actions([XcodeBuildAction])
+  case uniffi(UniFFIOptions)
 }
 
 public struct XcodeProjectMetadata: Codable, Sendable, Equatable {

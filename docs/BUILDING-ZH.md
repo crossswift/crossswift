@@ -235,6 +235,22 @@ swift run crossxcodebuild \
 检测到 DevEco Studio 后，构建工具会调用 `ohpm` 和 `hvigorw` 生成未签名的 `XcodeDemo.hap`。
 如果安装目录不是 `/Applications/DevEco-Studio.app/Contents`，请设置 `DEVECO_STUDIO_HOME`。
 
+## Rust UniFFI
+
+`crossxcodebuild uniffi` 可为 Apple、Linux、Windows 和 Android 目标构建 Rust UniFFI 库、生成 Swift 绑定，并按需暂存、嵌入和签名产物。传入 `--json`（隐含 `--dry-run`）可安全预览执行计划，不运行外部工具也不写入文件。
+
+```bash
+swift run crossxcodebuild uniffi \
+  --manifest-path path/to/Cargo.toml \
+  --crate-name demo_ffi \
+  --target macos-arm64 \
+  --json
+```
+
+- **Swift 绑定**　添加 `--generate-swift --swift-out <dir> --ffi-out <dir>` 生成 `.swift`、C 头文件和 `module.modulemap`。通过 `--bindgen-bin <file>` 或 `--bindgen-cargo-bin <name>` 指定与 crate 的 UniFFI 版本匹配的 `uniffi-bindgen`，可用 `--host-library <file>` 复用已有的宿主 `cdylib`。
+- **暂存与嵌入**　传入 `--stage-dir <dir>` 汇总构建产物（`macos-universal` 和 `ios-sim-universal` 的 `lipo` 合并必需此项）。传入 `--embed-dir <dir>` 将 `cdylib` 产物复制到应用目录（如 `Frameworks` 或 Android `jniLibs`）。
+- **签名与限制**　签名默认关闭，仅在显式传入 `--sign-identity <id>` 时执行（临时签名用 `-`），可配合 `--hardened-runtime` 和 `--strip`。签名要求指定 `--stage-dir` 或 `--embed-dir`，且仅适用于 Apple 的 `cdylib` 产物。iOS 目标仅支持 `staticlib`，Android 目标仅支持 `cdylib`，`--embed-dir` 不接受静态库。
+
 ## 测试
 
 在 macOS（Swift 6.0 及以上）或配置好的 Linux 上执行以下命令。Windows 请使用上方的 [PowerShell 命令](#windows)。
