@@ -38,7 +38,7 @@ final class MobileModifiersAndKeyboardTests: XCTestCase {
   // MARK: - 1. .scrollDismissesKeyboard(_:)
 
   @MainActor
-  func testScrollDismissesKeyboardModesPropagateToEnvironmentAndScrollElement() throws {
+  func testScrollDismissesKeyboardModesPropagateToEnvironmentAndScrollElement() async throws {
     struct ModeProbe: View {
       @Environment(\.scrollDismissesKeyboardMode) var mode
       var body: some View {
@@ -73,7 +73,7 @@ final class MobileModifiersAndKeyboardTests: XCTestCase {
   // MARK: - 2. Soft Keyboard / IME Closed Loop
 
   @MainActor
-  func testFocusStateFalseAndProgrammaticDismissTriggerHostKeyboardHide() throws {
+  func testFocusStateFalseAndProgrammaticDismissTriggerHostKeyboardHide() async throws {
     struct KeyboardEditor: View {
       @State var text = ""
       @FocusState var isFocused: Bool
@@ -140,7 +140,7 @@ final class MobileModifiersAndKeyboardTests: XCTestCase {
   }
 
   @MainActor
-  func testKeyboardHeightTransitionsDispatchWillShowAndWillHideNotifications() throws {
+  func testKeyboardHeightTransitionsDispatchWillShowAndWillHideNotifications() async throws {
     var receivedEvents: [(String, CGRect, CGRect)] = []
     let names = [
       CrossSoftKeyboard.willShowNotification,
@@ -191,7 +191,7 @@ final class MobileModifiersAndKeyboardTests: XCTestCase {
   // MARK: - 3. P0 Structural Toolbar & ButtonRole APIs
 
   @MainActor
-  func testToolbarVisibilityHidesTabBarAndNavigationBar() throws {
+  func testToolbarVisibilityHidesTabBarAndNavigationBar() async throws {
     struct HiddenBarsHost: View {
       @State var hideTabBar = true
       @State var hideNavBar = false
@@ -262,7 +262,7 @@ final class MobileModifiersAndKeyboardTests: XCTestCase {
   }
 
   @MainActor
-  func testToolbarTitleDisplayModeInlineLargeCompilesAndRendersLargeTitle() throws {
+  func testToolbarTitleDisplayModeInlineLargeCompilesAndRendersLargeTitle() async throws {
     let view = NavigationStack {
       Text("Body")
         .navigationTitle("Translate")
@@ -281,7 +281,7 @@ final class MobileModifiersAndKeyboardTests: XCTestCase {
   }
 
   @MainActor
-  func testButtonRoleCloseAndConfirmInitializersAndShortcuts() throws {
+  func testButtonRoleCloseAndConfirmInitializersAndShortcuts() async throws {
     var closed = false
     var confirmed = false
     let view = HStack {
@@ -311,7 +311,7 @@ final class MobileModifiersAndKeyboardTests: XCTestCase {
   // MARK: - 4. P1 Style, ToolbarSpacer, sharedBackgroundVisibility, List & TabBar APIs
 
   @MainActor
-  func testConcentricRectangleScrollEdgeEffectToolbarSpacerAndTabBarMinimizeBehavior() throws {
+  func testConcentricRectangleScrollEdgeEffectToolbarSpacerAndTabBarMinimizeBehavior() async throws {
     let rect = ConcentricRectangle(
       corners: .concentric(minimum: .fixed(20)),
       isUniform: true

@@ -311,7 +311,7 @@ final class CrossUIKitTests: XCTestCase {
   }
 
   @MainActor
-  func testResponderKeyboardNotificationsAndResignFirstResponderDismissal() {
+  func testResponderKeyboardNotificationsAndResignFirstResponderDismissal() async {
     XCTAssertEqual(UIResponder.keyboardWillShowNotification, UIWindow.keyboardWillShowNotification)
     XCTAssertEqual(UIResponder.keyboardWillHideNotification, UIWindow.keyboardWillHideNotification)
     XCTAssertEqual(UIResponder.keyboardFrameEndUserInfoKey, UIWindow.keyboardFrameEndUserInfoKey)
