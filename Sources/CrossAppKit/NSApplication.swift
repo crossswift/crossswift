@@ -73,7 +73,9 @@ open class NSApplication: NSResponder, @unchecked Sendable {
 
   public weak var delegate: (any NSApplicationDelegate)?
   private var currentActivationPolicy: ActivationPolicy = .regular
-  public var mainMenu: NSMenu?
+  public var mainMenu: NSMenu? {
+    didSet { installNativeMenuBar() }
+  }
   public var applicationIconImage: NSImage = NSImage(size: NSSize(width: 64, height: 64))
   public private(set) var isActive: Bool = false
   public private(set) var isRunning: Bool = false
@@ -104,7 +106,21 @@ open class NSApplication: NSResponder, @unchecked Sendable {
   private var didEnsureSingleInstance = false
   private var didCompleteFinishLaunching = false
   private var pendingSingleInstancePayloads: [String] = []
-  public weak var _primarySceneWindow: NativeAPI.Window?
+  public weak var _primarySceneWindow: NativeAPI.Window? {
+    didSet { installNativeMenuBar() }
+  }
+
+  /// Hands `mainMenu` to `NativeAPI.Application.setMenuBar`. The native menu bar is owned by
+  /// the primary window, so it is (re)installed whenever either side changes.
+  private func installNativeMenuBar() {
+    guard let menu = mainMenu, let nativeMenu = menu.nativeMenu else { return }
+    guard let window = _primarySceneWindow else { return }
+    let application = NativeAPI.Application.shared
+    if application.getPrimaryWindow() !== window {
+      application.setPrimaryWindow(window)
+    }
+    _ = application.setMenuBar(nativeMenu)
+  }
   private var singleInstanceListenerID: NativeAPI.ListenerId?
 
   public var windows: [NSWindow] {

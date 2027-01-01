@@ -2,6 +2,7 @@
   #if os(Windows)
     import WinSDK
   #endif
+  import CrossAppKit
   import CrossSwiftUIRuntime
   import NativeAPI
 
@@ -2146,12 +2147,23 @@
           dispatchInteractionFocus(id, focused: focused)
         }
       case .focused:
+        #if !os(macOS)
+          // Let the AppKit field editor proxy selection and IME queries to this input.
+          if kind == .textField {
+            NSTextView.noteNativeEditorFocus(views[id], focused: true)
+          }
+        #endif
         if let focused = interactionTracker.applyFocusEvent(
           id: id, focused: true, props: propsCache[id])
         {
           dispatchInteractionFocus(id, focused: focused)
         }
       case .blurred:
+        #if !os(macOS)
+          if kind == .textField {
+            NSTextView.noteNativeEditorFocus(views[id], focused: false)
+          }
+        #endif
         if let focused = interactionTracker.applyFocusEvent(
           id: id, focused: false, props: propsCache[id])
         {
