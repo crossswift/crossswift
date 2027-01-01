@@ -40,37 +40,92 @@
     }
   }
 
-  // MARK: - Image Rasterization Fallback
+  // MARK: - NativeAPI.Image <-> SwiftUI Bridge
 
   extension NativeAPI.Image {
-    /// Renders a SwiftUI view into a `NativeAPI.Image`.
-    /// Returns `nil` when offscreen view rasterization is unavailable on this
-    /// platform so callers (such as `MenuItem`) fall back cleanly to text-only
-    /// presentation.
+    /// Converts this `NativeAPI.Image` into a `SwiftUI.Image` backed by encoded
+    /// PNG bytes stored in `ImageFrameStore` under a content-addressed key.
+    ///
+    /// Identical image bytes reuse the same `mem://` token, and `ImageFrameStore`
+    /// bounds retained keys and bytes via LRU eviction so repeated conversions
+    /// do not leak memory.
+    public var swiftUIImage: CrossSwiftUIRuntime.Image? {
+      guard let pngData = toPNGData(), !pngData.isEmpty else {
+        return nil
+      }
+      let sz = self.size
+      let naturalSize: CGSize? =
+        (sz.width > 0 && sz.height > 0)
+        ? CGSize(width: sz.width, height: sz.height)
+        : nil
+      return CrossSwiftUIRuntime.Image(
+        data: pngData,
+        key: CrossSwiftUIRuntime.ImageFrameStore.contentKey(for: pngData, namespace: "nativeapi"),
+        size: naturalSize
+      )
+    }
+
+    /// Renders a SwiftUI view into a PNG offscreen via `ImageRenderer` and
+    /// returns a `NativeAPI.Image` via `Image.fromBytes(_:)`, respecting target
+    /// logical `size`, display `scale`, alpha channel (`isOpaque`), and optional
+    /// `colorScheme`.
+    ///
+    /// Returns `nil` if `size` or `scale` is non-positive/non-finite or if
+    /// rasterization fails, matching `NativeAPI/SwiftUI/Image+SwiftUI.swift` on
+    /// Apple platforms.
     @MainActor
     public static func fromSwiftUIView<Content: CrossSwiftUIRuntime.View>(
       size: CGSize,
       scale: CGFloat = 2.0,
       colorScheme: CrossSwiftUIRuntime.ColorScheme? = nil,
+      isOpaque: Bool = false,
       @CrossSwiftUIRuntime.ViewBuilder content: () -> Content
     ) -> NativeAPI.Image? {
-      _ = (size, scale, colorScheme, content)
-      return nil
+      guard
+        size.width.isFinite, size.height.isFinite, scale.isFinite,
+        size.width > 0, size.height > 0, scale > 0,
+        Int(exactly: (size.width * scale).rounded()) != nil,
+        Int(exactly: (size.height * scale).rounded()) != nil
+      else {
+        return nil
+      }
+      let framed = content().frame(width: Double(size.width), height: Double(size.height))
+      let renderer = CrossSwiftUIRuntime.ImageRenderer(content: framed)
+      renderer.proposedSize = CrossSwiftUIRuntime.ProposedViewSize(size)
+      renderer.scale = scale
+      renderer.isOpaque = isOpaque
+      renderer.colorScheme = colorScheme
+      guard let pngData = renderer.pngData, !pngData.isEmpty else {
+        return nil
+      }
+      return NativeAPI.Image.fromBytes(pngData)
     }
 
+    /// Overload accepting `NativeAPI.Size` and `Double` so callers only need
+    /// `import SwiftUI` and `import NativeAPI`.
     @MainActor
     public static func fromSwiftUIView<Content: CrossSwiftUIRuntime.View>(
       size: NativeAPI.Size,
       scale: Double = 2.0,
       colorScheme: CrossSwiftUIRuntime.ColorScheme? = nil,
+      isOpaque: Bool = false,
       @CrossSwiftUIRuntime.ViewBuilder content: () -> Content
     ) -> NativeAPI.Image? {
       fromSwiftUIView(
         size: CGSize(width: size.width, height: size.height),
         scale: CGFloat(scale),
         colorScheme: colorScheme,
+        isOpaque: isOpaque,
         content: content
       )
+    }
+  }
+
+  extension CrossSwiftUIRuntime.ImageRenderer {
+    /// Renders `content` into a `NativeAPI.Image` via PNG bytes.
+    public var nativeImage: NativeAPI.Image? {
+      guard let pngData, !pngData.isEmpty else { return nil }
+      return NativeAPI.Image.fromBytes(pngData)
     }
   }
 
@@ -985,6 +1040,81 @@
           handler: handler
         )
       )
+    }
+  }
+#elseif CROSS_SWIFTUI_HARMONY && canImport(NativeAPI)
+  import CrossSwiftUIRuntime
+  import NativeAPI
+
+  // MARK: - HarmonyOS NativeAPI.Image <-> SwiftUI Bridge
+
+  extension NativeAPI.Image {
+    public var swiftUIImage: CrossSwiftUIRuntime.Image? {
+      guard let pngData = toPNGData(), !pngData.isEmpty else {
+        return nil
+      }
+      let sz = self.size
+      let naturalSize: CGSize? =
+        (sz.width > 0 && sz.height > 0)
+        ? CGSize(width: sz.width, height: sz.height)
+        : nil
+      return CrossSwiftUIRuntime.Image(
+        data: pngData,
+        key: CrossSwiftUIRuntime.ImageFrameStore.contentKey(for: pngData, namespace: "nativeapi"),
+        size: naturalSize
+      )
+    }
+
+    @MainActor
+    public static func fromSwiftUIView<Content: CrossSwiftUIRuntime.View>(
+      size: CGSize,
+      scale: CGFloat = 2.0,
+      colorScheme: CrossSwiftUIRuntime.ColorScheme? = nil,
+      isOpaque: Bool = false,
+      @CrossSwiftUIRuntime.ViewBuilder content: () -> Content
+    ) -> NativeAPI.Image? {
+      guard
+        size.width.isFinite, size.height.isFinite, scale.isFinite,
+        size.width > 0, size.height > 0, scale > 0,
+        Int(exactly: (size.width * scale).rounded()) != nil,
+        Int(exactly: (size.height * scale).rounded()) != nil
+      else {
+        return nil
+      }
+      let framed = content().frame(width: Double(size.width), height: Double(size.height))
+      let renderer = CrossSwiftUIRuntime.ImageRenderer(content: framed)
+      renderer.proposedSize = CrossSwiftUIRuntime.ProposedViewSize(size)
+      renderer.scale = scale
+      renderer.isOpaque = isOpaque
+      renderer.colorScheme = colorScheme
+      guard let pngData = renderer.pngData, !pngData.isEmpty else {
+        return nil
+      }
+      return NativeAPI.Image.fromBytes(pngData)
+    }
+
+    @MainActor
+    public static func fromSwiftUIView<Content: CrossSwiftUIRuntime.View>(
+      size: NativeAPI.Size,
+      scale: Double = 2.0,
+      colorScheme: CrossSwiftUIRuntime.ColorScheme? = nil,
+      isOpaque: Bool = false,
+      @CrossSwiftUIRuntime.ViewBuilder content: () -> Content
+    ) -> NativeAPI.Image? {
+      fromSwiftUIView(
+        size: CGSize(width: size.width, height: size.height),
+        scale: CGFloat(scale),
+        colorScheme: colorScheme,
+        isOpaque: isOpaque,
+        content: content
+      )
+    }
+  }
+
+  extension CrossSwiftUIRuntime.ImageRenderer {
+    public var nativeImage: NativeAPI.Image? {
+      guard let pngData, !pngData.isEmpty else { return nil }
+      return NativeAPI.Image.fromBytes(pngData)
     }
   }
 #endif

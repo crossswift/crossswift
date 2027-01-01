@@ -1413,6 +1413,9 @@ internal func installAssetResolversOnce() {
     installAssetResolversOnce()
   }
   #if !os(macOS) && !CROSS_SWIFTUI_HARMONY
+    #if os(Windows)
+      CrossAppKit.CrossOffscreenWindowsTextBridge.ensureInstalled()
+    #endif
     CrossAppKit.NSImage.offscreenRenderer = { size, flipped, ops in
       let scale = 2.0
       let pxW = max(1, Int(ceil(Double(size.width) * scale)))
