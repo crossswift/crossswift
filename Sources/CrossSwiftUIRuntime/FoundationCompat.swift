@@ -788,6 +788,80 @@ extension String {
 
 // MARK: - UserDefaults
 
+/// Persistent backend for `UserDefaults`.
+///
+/// The runtime stays free of platform dependencies: a host that links `NativeAPI` installs a
+/// provider (see `CrossAppKit.NativeAPIUserDefaultsStore`) so every suite is persisted by
+/// `NativeAPI.Preferences` instead of the runtime's own files. Without a provider the runtime
+/// falls back to its platform file store.
+public protocol UserDefaultsStore: AnyObject, Sendable {
+  /// Every persisted value, keyed by default name.
+  func load() -> [String: Any]
+  /// Persists `changes`; a `nil` value removes the key. Returns `false` when nothing was written.
+  func persist(_ changes: [String: Any?]) -> Bool
+}
+
+extension UserDefaults {
+  /// Returns the persistent store for a suite name (`nil` is the standard suite), or `nil` to
+  /// keep the runtime's own file store.
+  nonisolated(unsafe) public static var storeProvider: (@Sendable (String?) -> (any UserDefaultsStore)?)?
+}
+
+/// Encodes one default as JSON text for string-backed stores such as `NativeAPI.Preferences`.
+/// `Data`, `URL` and `Date` are wrapped in a tagged object so they survive the round trip.
+public enum UserDefaultsValueCoding {
+  private static let dataTag = "__crossswift_data"
+  private static let urlTag = "__crossswift_url"
+  private static let dateTag = "__crossswift_date"
+
+  public static func encode(_ value: Any) -> String? {
+    guard let data = try? JSONSerialization.data(withJSONObject: tag(value)) else { return nil }
+    return String(decoding: data, as: UTF8.self)
+  }
+
+  public static func decode(_ raw: String) -> Any? {
+    guard let parsed = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) else { return nil }
+    return untag(parsed)
+  }
+
+  private static func tag(_ value: Any) -> Any {
+    switch value {
+    case let data as Data:
+      return [dataTag: data.base64EncodedString()]
+    case let url as URL:
+      return [urlTag: url.absoluteString]
+    case let date as Date:
+      return [dateTag: date.timeIntervalSinceReferenceDate]
+    case let float as Float:
+      return Double(float)
+    case let int64 as Int64:
+      return Int(exactly: int64) ?? Double(int64)
+    case let uint as UInt:
+      return Int(exactly: uint) ?? Double(uint)
+    case let array as [Any]:
+      return array.map(tag)
+    case let dictionary as [String: Any]:
+      return dictionary.mapValues(tag)
+    default:
+      return value
+    }
+  }
+
+  private static func untag(_ value: Any) -> Any {
+    guard let dictionary = value as? [String: Any], dictionary.count == 1 else { return value }
+    if let base64 = dictionary[dataTag] as? String, let data = Data(base64Encoded: base64) {
+      return data
+    }
+    if let url = dictionary[urlTag] as? String {
+      return url
+    }
+    if let interval = dictionary[dateTag] as? Double {
+      return Date(timeIntervalSinceReferenceDate: interval)
+    }
+    return value
+  }
+}
+
 public final class UserDefaults: @unchecked Sendable {
   public static let standard = UserDefaults(suiteName: nil)
 
@@ -796,6 +870,10 @@ public final class UserDefaults: @unchecked Sendable {
 
   private let lock = NSLock()
   private var storage: [String: Any] = [:]
+  private let suiteName: String?
+  /// Resolved from `storeProvider`; set once a provider has been consulted for this suite.
+  private var store: (any UserDefaultsStore)?
+  private var didResolveStore = false
   #if (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION
     private var preferences: DesktopPreferences?
   #else
@@ -803,6 +881,16 @@ public final class UserDefaults: @unchecked Sendable {
   #endif
 
   public init(suiteName: String? = nil) {
+    self.suiteName = suiteName
+    if let provider = Self.storeProvider {
+      // A provider is consulted once per instance; one installed later still binds lazily.
+      didResolveStore = true
+      if let store = provider(suiteName) {
+        self.store = store
+        self.storage = store.load()
+        return
+      }
+    }
     #if (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION
       preferences = DesktopPreferences(suite: suiteName)
       _ = preferences?.synchronize(&storage)
@@ -825,6 +913,21 @@ public final class UserDefaults: @unchecked Sendable {
     #endif
   }
 
+  /// Binds a store that a provider installed after this instance was created (for example
+  /// `UserDefaults.standard` touched before `runApp`). Values already set in memory win over
+  /// the store's contents and are written through.
+  private func bindLateStoreIfNeeded() {
+    guard !didResolveStore, let provider = Self.storeProvider else { return }
+    didResolveStore = true
+    guard let store = provider(suiteName) else { return }
+    self.store = store
+    let pending = storage
+    storage = store.load()
+    guard !pending.isEmpty else { return }
+    for (key, value) in pending { storage[key] = value }
+    _ = store.persist(pending.mapValues { $0 })
+  }
+
   @discardableResult
   public func synchronize() -> Bool {
     lock.lock()
@@ -834,6 +937,11 @@ public final class UserDefaults: @unchecked Sendable {
 
   @discardableResult
   private func persistLocked(changing key: String? = nil) -> Bool {
+    bindLateStoreIfNeeded()
+    if let store {
+      guard let key else { return true }
+      return store.persist([key: storage[key]])
+    }
     #if (os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION
       return preferences?.synchronize(&storage, changing: key) ?? false
     #else
@@ -858,6 +966,7 @@ public final class UserDefaults: @unchecked Sendable {
 
   public func object(forKey defaultName: String) -> Any? {
     lock.lock()
+    bindLateStoreIfNeeded()
     let val = storage[defaultName]
     lock.unlock()
     if let val { return val }
@@ -962,6 +1071,7 @@ public final class UserDefaults: @unchecked Sendable {
   public func dictionaryRepresentation() -> [String: Any] {
     lock.lock()
     defer { lock.unlock() }
+    bindLateStoreIfNeeded()
     return storage
   }
 }
