@@ -365,4 +365,54 @@ final class HarmonyMobileTextTrackingTests: XCTestCase {
     let rawW = Double(text.count) * Double(face.size) * 0.52 * 0.75
     XCTAssertGreaterThanOrEqual(posSize.width, (rawW + Double(text.count) * posTrack).rounded(.up) + 3)
   }
+
+  func testMakeLayoutEnginePreservesStructuredTextMeasureRequestOverFallbackClosure() {
+    let phoneEnv = harmonyPhoneEnvironment()
+    let face = Font.system(size: 17, weight: .regular)
+    let text = "Settings and Privacy"
+
+    let tracker = makeTracker(environment: phoneEnv, isEnabled: true, nativeWidthScale: 0.75)
+    let baseline = makeTracker(environment: phoneEnv, isEnabled: false, nativeWidthScale: 0.75)
+
+    // Mirrors `HarmonyBackend.makeLayoutEngine()` vs legacy `LayoutEngine(textMeasurer: backend.measureText)`.
+    let factoryEngine = LayoutEngine(leafMeasurer: tracker)
+    let fallbackEngine = LayoutEngine(textMeasurer: { measuredText, measuredFont in
+      tracker.measureText(TextMeasureRequest(text: measuredText, font: measuredFont))
+    })
+
+    let rawSingleLine = baseline.measureText(TextMeasureRequest(text: text, font: face))
+    let calibratedSingleLine = tracker.measureText(TextMeasureRequest(text: text, font: face))
+    XCTAssertGreaterThan(calibratedSingleLine.width, rawSingleLine.width)
+
+    // 1. Width constraint narrower than calibrated width: full request falls back to
+    //    uncalibrated single-line fit, while closure fallback drops maxWidth and wraps.
+    let constrainedWidth = rawSingleLine.width
+    let widthConstrainedReq = TextMeasureRequest(text: text, font: face, maxWidth: constrainedWidth)
+    let factoryWidthConstrained = factoryEngine.measureText(widthConstrainedReq)
+    let fallbackWidthConstrained = fallbackEngine.measureText(widthConstrainedReq)
+    XCTAssertEqual(factoryWidthConstrained, rawSingleLine)
+    XCTAssertGreaterThan(fallbackWidthConstrained.height, factoryWidthConstrained.height)
+
+    // 2. Line limit with width constraint: full request preserves lineLimit and maxWidth,
+    //    while closure fallback loses maxWidth/lineLimit during measurement and wraps to 2 lines.
+    let lineLimitedReq = TextMeasureRequest(
+      text: text,
+      font: face,
+      maxWidth: constrainedWidth,
+      lineLimit: 2
+    )
+    let factoryLineLimited = factoryEngine.measureText(lineLimitedReq)
+    let fallbackLineLimited = fallbackEngine.measureText(lineLimitedReq)
+    XCTAssertEqual(factoryLineLimited, baseline.measureText(lineLimitedReq))
+    XCTAssertEqual(factoryLineLimited.height, rawSingleLine.height)
+    XCTAssertGreaterThan(fallbackLineLimited.height, factoryLineLimited.height)
+
+    // 3. Explicit +2 pt tracking: full request bypasses calibration and matches baseline,
+    //    while closure fallback calibrates first (tracking == 0) and then adds +2 pt again.
+    let trackedReq = TextMeasureRequest(text: text, font: face, tracking: 2)
+    let factoryTracked = factoryEngine.measureText(trackedReq)
+    let fallbackTracked = fallbackEngine.measureText(trackedReq)
+    XCTAssertEqual(factoryTracked, baseline.measureText(trackedReq))
+    XCTAssertGreaterThan(fallbackTracked.width, factoryTracked.width)
+  }
 }

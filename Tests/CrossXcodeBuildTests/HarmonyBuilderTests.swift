@@ -283,4 +283,20 @@ final class HarmonyBuilderTests: MobileBuildTestCase {
     )
     XCTAssertTrue(moduleJSON.contains("ohos.permission.INTERNET"))
   }
+
+  func testRenderHarmonyAppHostSwiftRoutesBothEntrypointsThroughMakeLayoutEngine() {
+    let mobileHost = HarmonyBuilder.renderHarmonyAppHostSwift(
+      appTypeName: "MobileApp",
+      usesDesktopShims: false
+    )
+    XCTAssertTrue(mobileHost.contains("layoutEngine: backend.makeLayoutEngine()"))
+    XCTAssertFalse(mobileHost.contains("LayoutEngine(textMeasurer:"))
+
+    let desktopHost = HarmonyBuilder.renderHarmonyAppHostSwift(
+      appTypeName: "DesktopApp",
+      usesDesktopShims: true
+    )
+    XCTAssertTrue(desktopHost.contains("layoutEngine: session.backend.makeLayoutEngine()"))
+    XCTAssertFalse(desktopHost.contains("LayoutEngine(textMeasurer:"))
+  }
 }

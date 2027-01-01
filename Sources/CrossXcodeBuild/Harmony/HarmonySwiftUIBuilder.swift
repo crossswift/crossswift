@@ -43,7 +43,7 @@ extension HarmonyBuilder {
           backend: session.backend,
           root: rootView,
           size: initialSize,
-          layoutEngine: LayoutEngine(textMeasurer: session.backend.measureText)
+          layoutEngine: session.backend.makeLayoutEngine()
         )
         session.renderer = renderer
         renderer.mount()
@@ -305,7 +305,7 @@ extension HarmonyBuilder {
         backend: backend,
         root: rootView,
         size: Size(width: width, height: height),
-        layoutEngine: LayoutEngine(textMeasurer: backend.measureText)
+        layoutEngine: backend.makeLayoutEngine()
       )
       _harmonyAppBackend = backend
       _harmonyAppRenderer = renderer
