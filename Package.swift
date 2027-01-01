@@ -366,7 +366,12 @@ if buildDesktopNative {
 
   let desktopTargets: [Target] = [
     useFoundationEssentials
-      ? .target(name: "CrossFoundation", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/CrossFoundationEssentials")
+      ? .target(
+        name: "CrossFoundation",
+        dependencies: ["CrossSwiftUIRuntime"],
+        path: "Sources/CrossFoundationEssentials",
+        swiftSettings: essentialsSwiftSettings
+      )
       : .target(name: "CrossFoundation", dependencies: crossFoundationDeps),
     .target(name: "CoreFoundation", path: "Sources/AppleShims/CoreFoundation"),
     .target(name: "CDarwinShims", path: "Sources/AppleShims/CDarwinShims", publicHeadersPath: "include"),
