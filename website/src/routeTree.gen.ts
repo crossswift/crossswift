@@ -23,19 +23,23 @@ import { Route as InstallDotps1RouteImport } from './routes/install[.]ps1'
 import { Route as DocsDotmdRouteImport } from './routes/docs[.]md'
 import { Route as LocaleRouteImport } from './routes/$locale'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as ExamplesIndexRouteImport } from './routes/examples/index'
 import { Route as DocsIndexRouteImport } from './routes/docs/index'
 import { Route as BlogIndexRouteImport } from './routes/blog/index'
 import { Route as LegalTermsRouteImport } from './routes/legal/terms'
 import { Route as LegalPrivacyRouteImport } from './routes/legal/privacy'
+import { Route as ExamplesSlugRouteImport } from './routes/examples/$slug'
 import { Route as DocsSplatRouteImport } from './routes/docs/$'
 import { Route as BlogSlugRouteImport } from './routes/blog/$slug'
 import { Route as LocaleSupportRouteImport } from './routes/$locale_.support'
 import { Route as LocaleReleasesRouteImport } from './routes/$locale_.releases'
 import { Route as LocaleDocsDotmdRouteImport } from './routes/$locale_.docs[.]md'
+import { Route as LocaleExamplesIndexRouteImport } from './routes/$locale_.examples.index'
 import { Route as LocaleDocsIndexRouteImport } from './routes/$locale_.docs.index'
 import { Route as LocaleBlogIndexRouteImport } from './routes/$locale_.blog.index'
 import { Route as LocaleLegalTermsRouteImport } from './routes/$locale_.legal.terms'
 import { Route as LocaleLegalPrivacyRouteImport } from './routes/$locale_.legal.privacy'
+import { Route as LocaleExamplesSlugRouteImport } from './routes/$locale_.examples.$slug'
 import { Route as LocaleDocsSplatRouteImport } from './routes/$locale_.docs.$'
 import { Route as LocaleBlogSlugRouteImport } from './routes/$locale_.blog.$slug'
 
@@ -109,6 +113,11 @@ const IndexRoute = IndexRouteImport.update({
   path: '/',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ExamplesIndexRoute = ExamplesIndexRouteImport.update({
+  id: '/examples/',
+  path: '/examples/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DocsIndexRoute = DocsIndexRouteImport.update({
   id: '/docs/',
   path: '/docs/',
@@ -127,6 +136,11 @@ const LegalTermsRoute = LegalTermsRouteImport.update({
 const LegalPrivacyRoute = LegalPrivacyRouteImport.update({
   id: '/legal/privacy',
   path: '/legal/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ExamplesSlugRoute = ExamplesSlugRouteImport.update({
+  id: '/examples/$slug',
+  path: '/examples/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
 const DocsSplatRoute = DocsSplatRouteImport.update({
@@ -154,6 +168,11 @@ const LocaleDocsDotmdRoute = LocaleDocsDotmdRouteImport.update({
   path: '/$locale/docs.md',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LocaleExamplesIndexRoute = LocaleExamplesIndexRouteImport.update({
+  id: '/$locale_/examples/',
+  path: '/$locale/examples/',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LocaleDocsIndexRoute = LocaleDocsIndexRouteImport.update({
   id: '/$locale_/docs/',
   path: '/$locale/docs/',
@@ -172,6 +191,11 @@ const LocaleLegalTermsRoute = LocaleLegalTermsRouteImport.update({
 const LocaleLegalPrivacyRoute = LocaleLegalPrivacyRouteImport.update({
   id: '/$locale_/legal/privacy',
   path: '/$locale/legal/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LocaleExamplesSlugRoute = LocaleExamplesSlugRouteImport.update({
+  id: '/$locale_/examples/$slug',
+  path: '/$locale/examples/$slug',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LocaleDocsSplatRoute = LocaleDocsSplatRouteImport.update({
@@ -205,16 +229,20 @@ export interface FileRoutesByFullPath {
   '/$locale/support': typeof LocaleSupportRoute
   '/blog/$slug': typeof BlogSlugRoute
   '/docs/$': typeof DocsSplatRoute
+  '/examples/$slug': typeof ExamplesSlugRoute
   '/legal/privacy': typeof LegalPrivacyRoute
   '/legal/terms': typeof LegalTermsRoute
   '/blog/': typeof BlogIndexRoute
   '/docs/': typeof DocsIndexRoute
+  '/examples/': typeof ExamplesIndexRoute
   '/$locale/blog/$slug': typeof LocaleBlogSlugRoute
   '/$locale/docs/$': typeof LocaleDocsSplatRoute
+  '/$locale/examples/$slug': typeof LocaleExamplesSlugRoute
   '/$locale/legal/privacy': typeof LocaleLegalPrivacyRoute
   '/$locale/legal/terms': typeof LocaleLegalTermsRoute
   '/$locale/blog/': typeof LocaleBlogIndexRoute
   '/$locale/docs/': typeof LocaleDocsIndexRoute
+  '/$locale/examples/': typeof LocaleExamplesIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -236,16 +264,20 @@ export interface FileRoutesByTo {
   '/$locale/support': typeof LocaleSupportRoute
   '/blog/$slug': typeof BlogSlugRoute
   '/docs/$': typeof DocsSplatRoute
+  '/examples/$slug': typeof ExamplesSlugRoute
   '/legal/privacy': typeof LegalPrivacyRoute
   '/legal/terms': typeof LegalTermsRoute
   '/blog': typeof BlogIndexRoute
   '/docs': typeof DocsIndexRoute
+  '/examples': typeof ExamplesIndexRoute
   '/$locale/blog/$slug': typeof LocaleBlogSlugRoute
   '/$locale/docs/$': typeof LocaleDocsSplatRoute
+  '/$locale/examples/$slug': typeof LocaleExamplesSlugRoute
   '/$locale/legal/privacy': typeof LocaleLegalPrivacyRoute
   '/$locale/legal/terms': typeof LocaleLegalTermsRoute
   '/$locale/blog': typeof LocaleBlogIndexRoute
   '/$locale/docs': typeof LocaleDocsIndexRoute
+  '/$locale/examples': typeof LocaleExamplesIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -268,16 +300,20 @@ export interface FileRoutesById {
   '/$locale_/support': typeof LocaleSupportRoute
   '/blog/$slug': typeof BlogSlugRoute
   '/docs/$': typeof DocsSplatRoute
+  '/examples/$slug': typeof ExamplesSlugRoute
   '/legal/privacy': typeof LegalPrivacyRoute
   '/legal/terms': typeof LegalTermsRoute
   '/blog/': typeof BlogIndexRoute
   '/docs/': typeof DocsIndexRoute
+  '/examples/': typeof ExamplesIndexRoute
   '/$locale_/blog/$slug': typeof LocaleBlogSlugRoute
   '/$locale_/docs/$': typeof LocaleDocsSplatRoute
+  '/$locale_/examples/$slug': typeof LocaleExamplesSlugRoute
   '/$locale_/legal/privacy': typeof LocaleLegalPrivacyRoute
   '/$locale_/legal/terms': typeof LocaleLegalTermsRoute
   '/$locale_/blog/': typeof LocaleBlogIndexRoute
   '/$locale_/docs/': typeof LocaleDocsIndexRoute
+  '/$locale_/examples/': typeof LocaleExamplesIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -301,16 +337,20 @@ export interface FileRouteTypes {
     | '/$locale/support'
     | '/blog/$slug'
     | '/docs/$'
+    | '/examples/$slug'
     | '/legal/privacy'
     | '/legal/terms'
     | '/blog/'
     | '/docs/'
+    | '/examples/'
     | '/$locale/blog/$slug'
     | '/$locale/docs/$'
+    | '/$locale/examples/$slug'
     | '/$locale/legal/privacy'
     | '/$locale/legal/terms'
     | '/$locale/blog/'
     | '/$locale/docs/'
+    | '/$locale/examples/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -332,16 +372,20 @@ export interface FileRouteTypes {
     | '/$locale/support'
     | '/blog/$slug'
     | '/docs/$'
+    | '/examples/$slug'
     | '/legal/privacy'
     | '/legal/terms'
     | '/blog'
     | '/docs'
+    | '/examples'
     | '/$locale/blog/$slug'
     | '/$locale/docs/$'
+    | '/$locale/examples/$slug'
     | '/$locale/legal/privacy'
     | '/$locale/legal/terms'
     | '/$locale/blog'
     | '/$locale/docs'
+    | '/$locale/examples'
   id:
     | '__root__'
     | '/'
@@ -363,16 +407,20 @@ export interface FileRouteTypes {
     | '/$locale_/support'
     | '/blog/$slug'
     | '/docs/$'
+    | '/examples/$slug'
     | '/legal/privacy'
     | '/legal/terms'
     | '/blog/'
     | '/docs/'
+    | '/examples/'
     | '/$locale_/blog/$slug'
     | '/$locale_/docs/$'
+    | '/$locale_/examples/$slug'
     | '/$locale_/legal/privacy'
     | '/$locale_/legal/terms'
     | '/$locale_/blog/'
     | '/$locale_/docs/'
+    | '/$locale_/examples/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -395,16 +443,20 @@ export interface RootRouteChildren {
   LocaleSupportRoute: typeof LocaleSupportRoute
   BlogSlugRoute: typeof BlogSlugRoute
   DocsSplatRoute: typeof DocsSplatRoute
+  ExamplesSlugRoute: typeof ExamplesSlugRoute
   LegalPrivacyRoute: typeof LegalPrivacyRoute
   LegalTermsRoute: typeof LegalTermsRoute
   BlogIndexRoute: typeof BlogIndexRoute
   DocsIndexRoute: typeof DocsIndexRoute
+  ExamplesIndexRoute: typeof ExamplesIndexRoute
   LocaleBlogSlugRoute: typeof LocaleBlogSlugRoute
   LocaleDocsSplatRoute: typeof LocaleDocsSplatRoute
+  LocaleExamplesSlugRoute: typeof LocaleExamplesSlugRoute
   LocaleLegalPrivacyRoute: typeof LocaleLegalPrivacyRoute
   LocaleLegalTermsRoute: typeof LocaleLegalTermsRoute
   LocaleBlogIndexRoute: typeof LocaleBlogIndexRoute
   LocaleDocsIndexRoute: typeof LocaleDocsIndexRoute
+  LocaleExamplesIndexRoute: typeof LocaleExamplesIndexRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -507,6 +559,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof IndexRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/examples/': {
+      id: '/examples/'
+      path: '/examples'
+      fullPath: '/examples/'
+      preLoaderRoute: typeof ExamplesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/docs/': {
       id: '/docs/'
       path: '/docs'
@@ -533,6 +592,13 @@ declare module '@tanstack/react-router' {
       path: '/legal/privacy'
       fullPath: '/legal/privacy'
       preLoaderRoute: typeof LegalPrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/examples/$slug': {
+      id: '/examples/$slug'
+      path: '/examples/$slug'
+      fullPath: '/examples/$slug'
+      preLoaderRoute: typeof ExamplesSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/docs/$': {
@@ -570,6 +636,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LocaleDocsDotmdRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/$locale_/examples/': {
+      id: '/$locale_/examples/'
+      path: '/$locale/examples'
+      fullPath: '/$locale/examples/'
+      preLoaderRoute: typeof LocaleExamplesIndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/$locale_/docs/': {
       id: '/$locale_/docs/'
       path: '/$locale/docs'
@@ -596,6 +669,13 @@ declare module '@tanstack/react-router' {
       path: '/$locale/legal/privacy'
       fullPath: '/$locale/legal/privacy'
       preLoaderRoute: typeof LocaleLegalPrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$locale_/examples/$slug': {
+      id: '/$locale_/examples/$slug'
+      path: '/$locale/examples/$slug'
+      fullPath: '/$locale/examples/$slug'
+      preLoaderRoute: typeof LocaleExamplesSlugRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/$locale_/docs/$': {
@@ -635,16 +715,20 @@ const rootRouteChildren: RootRouteChildren = {
   LocaleSupportRoute: LocaleSupportRoute,
   BlogSlugRoute: BlogSlugRoute,
   DocsSplatRoute: DocsSplatRoute,
+  ExamplesSlugRoute: ExamplesSlugRoute,
   LegalPrivacyRoute: LegalPrivacyRoute,
   LegalTermsRoute: LegalTermsRoute,
   BlogIndexRoute: BlogIndexRoute,
   DocsIndexRoute: DocsIndexRoute,
+  ExamplesIndexRoute: ExamplesIndexRoute,
   LocaleBlogSlugRoute: LocaleBlogSlugRoute,
   LocaleDocsSplatRoute: LocaleDocsSplatRoute,
+  LocaleExamplesSlugRoute: LocaleExamplesSlugRoute,
   LocaleLegalPrivacyRoute: LocaleLegalPrivacyRoute,
   LocaleLegalTermsRoute: LocaleLegalTermsRoute,
   LocaleBlogIndexRoute: LocaleBlogIndexRoute,
   LocaleDocsIndexRoute: LocaleDocsIndexRoute,
+  LocaleExamplesIndexRoute: LocaleExamplesIndexRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

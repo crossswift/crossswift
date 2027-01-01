@@ -44,14 +44,18 @@ export function SiteFooter({ locale }: { locale: Locale }) {
         },
         {
           label: copy.footer.columns[0].links[2],
-          href: localizedPath(locale, '/releases'),
+          href: localizedPath(locale, '/examples'),
         },
         {
           label: copy.footer.columns[0].links[3],
-          href: localizedPath(locale, '/blog'),
+          href: localizedPath(locale, '/releases'),
         },
         {
           label: copy.footer.columns[0].links[4],
+          href: localizedPath(locale, '/blog'),
+        },
+        {
+          label: copy.footer.columns[0].links[5],
           href: GITHUB_REPO_URL,
           external: true,
         },

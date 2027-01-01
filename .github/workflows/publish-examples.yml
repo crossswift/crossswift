@@ -1,0 +1,177 @@
+name: Publish Examples
+
+# Builds all WebAssembly-capable SwiftUI examples on every push to `main`
+# (and on manual dispatch) and publishes them to the `crossswift-examples`
+# Cloudflare R2 bucket served at https://examples.crossswift.dev.
+#
+# Required repository secrets for R2 upload:
+#   - CLOUDFLARE_ACCOUNT_ID
+#   - CLOUDFLARE_API_TOKEN (with R2 Storage: Edit on the account)
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      examples:
+        description: "Optional comma-separated example slugs to build (empty = all)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-examples-${{ github.ref }}
+  cancel-in-progress: true
+
+# Keep this NativeAPI revision in sync with ci.yml, size-check.yml, and Tools/UIParity/GalleryParity.md.
+env:
+  NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
+  NATIVEAPI_REF: ec155f5dbe8282adad855ac921faf5c5c4990413
+  R2_BUCKET: crossswift-examples
+  EXAMPLES_BASE_URL: https://examples.crossswift.dev
+  WEBSITE_URL: https://crossswift.dev
+
+jobs:
+  plan:
+    name: Plan example matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.list.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve examples matrix
+        id: list
+        run: |
+          EXTRA_ARGS=()
+          if [ -n "${{ inputs.examples }}" ]; then
+            EXTRA_ARGS+=(--example "${{ inputs.examples }}")
+          fi
+          matrix="$(python3 scripts/publish_examples.py list --json "${EXTRA_ARGS[@]}")"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          echo "Scheduled examples: $matrix"
+
+  build:
+    name: Build (${{ matrix.example.name }})
+    needs: [plan]
+    runs-on: ubuntu-latest
+    container: swift:6.4.2-noble
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        example: ${{ fromJson(needs.plan.outputs.matrix) }}
+    defaults:
+      run:
+        working-directory: crossswift
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: crossswift
+
+      - name: Checkout NativeAPI (multi-window web host)
+        if: matrix.example.needs_nativeapi == true
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ env.NATIVEAPI_REPOSITORY }}
+          ref: ${{ env.NATIVEAPI_REF }}
+          path: nativeapi
+
+      - name: Initialise NativeAPI core submodule
+        if: matrix.example.needs_nativeapi == true
+        working-directory: nativeapi
+        run: git submodule update --init core
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install Wasm build utilities (Python 3, zstd, wasm-opt)
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends python3 zstd binaryen
+
+      - name: Install Swift SDK for WebAssembly
+        run: |
+          swift sdk install https://download.swift.org/swift-6.4.2-release/wasm-sdk/swift-6.4.2-RELEASE/swift-6.4.2-RELEASE_wasm.artifactbundle.tar.gz \
+            --checksum 83baca83553f8c443cda7b84800912e6e709c3acd2e7ebf277794ca5836c0da5
+
+      - name: Build ${{ matrix.example.name }} for WebAssembly
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ matrix.example.needs_nativeapi }}" = "true" ]; then
+            EXTRA_ARGS+=(--nativeapi-path "$PWD/../nativeapi/bindings/swift")
+          fi
+          python3 scripts/publish_examples.py build \
+            --repo-dir "$PWD" \
+            --output-dir "$PWD/staging" \
+            --derived-data-dir "$PWD/build" \
+            --example "${{ matrix.example.slug }}" \
+            --configuration Release \
+            --compress zstd \
+            "${EXTRA_ARGS[@]}"
+
+      - name: Upload staged example bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: wasm-example-${{ matrix.example.slug }}
+          path: crossswift/staging
+          retention-days: 3
+
+  publish:
+    name: Assemble & publish to R2
+    needs: [build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download built example artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: wasm-example-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Assemble site directory and manifest.json
+        run: |
+          MERGE_ARGS=()
+          if [ -n "${{ inputs.examples }}" ]; then
+            MERGE_ARGS+=(--merge-remote-manifest "${{ env.EXAMPLES_BASE_URL }}/manifest.json")
+          fi
+          python3 scripts/publish_examples.py assemble \
+            --repo-dir "$PWD" \
+            --input-dir "$PWD/artifacts" \
+            --output-dir "$PWD/dist" \
+            --base-url "${{ env.EXAMPLES_BASE_URL }}" \
+            --website-url "${{ env.WEBSITE_URL }}" \
+            --summary-out "$PWD/summary.md" \
+            "${MERGE_ARGS[@]}"
+          cat "$PWD/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload assembled examples bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crossswift-examples-site
+          path: dist
+          retention-days: 7
+
+      - name: Sync to Cloudflare R2
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::notice::CLOUDFLARE_ACCOUNT_ID or CLOUDFLARE_API_TOKEN is not configured; skipping R2 upload (built bundle is available as a workflow artifact)."
+            exit 0
+          fi
+          PRUNE_ARGS=()
+          if [ -z "${{ inputs.examples }}" ]; then
+            PRUNE_ARGS+=(--prune)
+          fi
+          python3 scripts/publish_examples.py upload \
+            --source-dir "$PWD/dist" \
+            --bucket "${{ env.R2_BUCKET }}" \
+            "${PRUNE_ARGS[@]}"

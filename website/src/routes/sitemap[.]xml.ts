@@ -55,6 +55,7 @@ function buildSitemapXml(): string {
   // 1. Static pages in their available languages
   const staticPaths = [
     '/',
+    '/examples',
     '/blog',
     '/releases',
     '/support',
@@ -105,10 +106,7 @@ function buildSitemapXml(): string {
   }
 
   // 3. Blog posts — index each locale that actually has the post
-  const postsBySlug = new Map<
-    string,
-    Array<{ locale: Locale; date: string }>
-  >()
+  const postsBySlug = new Map<string, Array<{ locale: Locale; date: string }>>()
   for (const locale of locales) {
     for (const post of getBlogPosts(locale, { includeUnlisted: true })) {
       if (post.locale !== locale) continue

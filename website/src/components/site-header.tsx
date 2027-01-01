@@ -27,6 +27,7 @@ export function SiteHeader({
       href: `${localizedPath(locale, '/')}#features`,
       label: copy.header.features,
     },
+    { href: localizedPath(locale, '/examples'), label: copy.header.examples },
     { href: docsUrl(locale), label: copy.header.docs },
     { href: localizedPath(locale, '/blog'), label: copy.header.blog },
     { href: localizedPath(locale, '/releases'), label: copy.header.releases },

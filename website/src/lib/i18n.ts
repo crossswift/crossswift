@@ -64,6 +64,7 @@ const messages = {
       closeMenu: 'Close menu',
       home: 'Home',
       features: 'Features',
+      examples: 'Examples',
       docs: 'Docs',
       releases: 'Releases',
       blog: 'Blog',
@@ -80,6 +81,7 @@ const messages = {
       heroDescription:
         'Keep import SwiftUI and your existing .xcodeproj. CrossSwift compiles your Swift sources and assets into native Windows, Linux, WebAssembly, Android, and HarmonyOS apps while Apple SDKs build macOS and iOS.',
       getStarted: 'Get started',
+      tryExamples: 'Live demos',
       heroNote:
         'Supports SwiftUI, SwiftCompose (Android Material 3), SwiftArkUI (HarmonyOS), plus AppKit & UIKit shims',
       trustLabels: [
@@ -160,7 +162,8 @@ const messages = {
             'Iterate live in the browser with Wasm hot reload or produce native .exe, GTK 4, .apk, and .hap deliverables.',
         },
       ],
-      nativeCli: 'Prebuilt crossxcodebuild binaries for macOS, Linux, and Windows',
+      nativeCli:
+        'Prebuilt crossxcodebuild binaries for macOS, Linux, and Windows',
       communityTitle: 'Open source, built in the open',
       communityDescription:
         'Explore the runtime, inspect API compatibility and platform divergences, browse desktop and mobile galleries, or contribute new SwiftUI and backend capabilities on GitHub.',
@@ -213,7 +216,14 @@ const messages = {
       columns: [
         {
           title: 'Project',
-          links: ['Get started', 'Features', 'Releases', 'Blog', 'GitHub'],
+          links: [
+            'Get started',
+            'Features',
+            'Examples',
+            'Releases',
+            'Blog',
+            'GitHub',
+          ],
         },
         {
           title: 'Resources',
@@ -240,6 +250,7 @@ const messages = {
       closeMenu: '关闭菜单',
       home: '首页',
       features: '特性',
+      examples: '在线示例',
       docs: '文档',
       releases: '更新日志',
       blog: '博客',
@@ -256,6 +267,7 @@ const messages = {
       heroDescription:
         '保留 import SwiftUI 与现有 .xcodeproj 工程。CrossSwift 直接编译你的 Swift 源码与资源，输出 Windows、Linux、WebAssembly、Android 和 HarmonyOS 应用，同时继续用 Apple SDK 构建 macOS 和 iOS。',
       getStarted: '快速开始',
+      tryExamples: '在线示例',
       heroNote:
         '支持 SwiftUI、SwiftCompose（Android Material 3）、SwiftArkUI（鸿蒙原生），以及 AppKit 与代码构建的 UIKit',
       trustLabels: [
@@ -389,7 +401,14 @@ const messages = {
       columns: [
         {
           title: '项目',
-          links: ['快速开始', '核心特性', '更新日志', '博客', 'GitHub'],
+          links: [
+            '快速开始',
+            '核心特性',
+            '在线示例',
+            '更新日志',
+            '博客',
+            'GitHub',
+          ],
         },
         {
           title: '资源',

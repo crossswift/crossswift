@@ -13,6 +13,7 @@ import {
   HammerIcon,
   LayersIcon,
   MonitorIcon,
+  PlayIcon,
   SmartphoneIcon,
   StarIcon,
   TerminalIcon,
@@ -103,11 +104,7 @@ const baseFeatures = [
   },
 ] as const
 
-const baseSteps = [
-  { number: '1' },
-  { number: '2' },
-  { number: '3' },
-] as const
+const baseSteps = [{ number: '1' }, { number: '2' }, { number: '3' }] as const
 
 const baseInstallCommands = [
   {
@@ -325,11 +322,18 @@ export function HomePage({
                   className="min-w-40 font-semibold"
                   asChild
                 >
-                  <a
-                    href={GITHUB_REPO_URL}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
+                  <a href={localizedPath(locale, '/examples')}>
+                    <PlayIcon />
+                    {copy.home.tryExamples}
+                  </a>
+                </Button>
+                <Button
+                  size="lg"
+                  variant="ghost"
+                  className="font-semibold"
+                  asChild
+                >
+                  <a href={GITHUB_REPO_URL} target="_blank" rel="noreferrer">
                     <GithubIcon />
                     {copy.home.viewGithub}
                   </a>
