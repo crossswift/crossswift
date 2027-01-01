@@ -181,47 +181,61 @@ public final class AppLocale: @unchecked Sendable {
     set {
       let normalized = Self.normalizeLanguageIdentifier(newValue)
       lock.lock()
+      pendingOverrideWrites.append(normalized)
       if isDispatchingOverrideChanges {
-        pendingOverrideWrites.append(normalized)
         lock.unlock()
         return
       }
       isDispatchingOverrideChanges = true
-      var nextValue: String? = normalized
       lock.unlock()
 
-      while true {
-        lock.lock()
-        let changed = cachedOverrideLanguage != nextValue
-        cachedOverrideLanguage = nextValue
-        let observers = changed ? changeObservers.map(\.observer) : []
+      drainPendingOverrideWrites()
+    }
+  }
+
+  internal func withSerializedOverrideDispatch(_ body: () -> Void) {
+    lock.lock()
+    let acquired = !isDispatchingOverrideChanges
+    if acquired {
+      isDispatchingOverrideChanges = true
+    }
+    lock.unlock()
+
+    body()
+
+    guard acquired else { return }
+    drainPendingOverrideWrites()
+  }
+
+  private func drainPendingOverrideWrites() {
+    while true {
+      lock.lock()
+      guard !pendingOverrideWrites.isEmpty else {
+        isDispatchingOverrideChanges = false
         lock.unlock()
+        return
+      }
+      let nextValue = pendingOverrideWrites.removeFirst()
+      let changed = cachedOverrideLanguage != nextValue
+      cachedOverrideLanguage = nextValue
+      let observers = changed ? changeObservers.map(\.observer) : []
+      lock.unlock()
 
-        if let nextValue {
-          userDefaults.set(nextValue, forKey: defaultsKey)
-        } else {
-          userDefaults.removeObject(forKey: defaultsKey)
-        }
-        if !legacyDefaultsKeys.isEmpty {
-          userDefaults.set(true, forKey: Self.legacyMigrationMarkerKey(for: defaultsKey))
-        }
-        applyOverrideToCatalogs(nextValue)
+      if let nextValue {
+        userDefaults.set(nextValue, forKey: defaultsKey)
+      } else {
+        userDefaults.removeObject(forKey: defaultsKey)
+      }
+      if !legacyDefaultsKeys.isEmpty {
+        userDefaults.set(true, forKey: Self.legacyMigrationMarkerKey(for: defaultsKey))
+      }
+      applyOverrideToCatalogs(nextValue)
 
-        if changed {
-          for observer in observers {
-            observer(nextValue)
-          }
-          NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+      if changed {
+        for observer in observers {
+          observer(nextValue)
         }
-
-        lock.lock()
-        if pendingOverrideWrites.isEmpty {
-          isDispatchingOverrideChanges = false
-          lock.unlock()
-          break
-        }
-        nextValue = pendingOverrideWrites.removeFirst()
-        lock.unlock()
+        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
       }
     }
   }
@@ -316,6 +330,26 @@ public final class AppLocale: @unchecked Sendable {
     return bundle
   }
 
+  /// Returns the bundle's development region without invoking `Bundle.developmentLocalization`
+  /// on non-Darwin platforms, where swift-corelibs-foundation can trap when the key is absent.
+  internal static func developmentRegion(for bundle: Bundle) -> String? {
+    if let region = bundle.infoDictionary?["CFBundleDevelopmentRegion"] as? String {
+      let trimmed = region.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !trimmed.isEmpty {
+        return trimmed
+      }
+    }
+    #if os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)
+      if let region = bundle.developmentLocalization {
+        let trimmed = region.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty {
+          return trimmed
+        }
+      }
+    #endif
+    return nil
+  }
+
   /// Resolves a localized string using the active language override across
   /// `XCStringsCatalog`, `BundleLocalizationResolver`, and Foundation `Bundle`.
   public func localizedString(
@@ -347,7 +381,7 @@ public final class AppLocale: @unchecked Sendable {
         table: resolvedTable,
         bundleURL: resolvedBundle.bundleURL,
         resourceURL: resolvedBundle.resourceURL,
-        developmentRegion: resolvedBundle.developmentLocalization,
+        developmentRegion: Self.developmentRegion(for: resolvedBundle),
         preferredLanguages: activePreferredLanguages
       )
       if resolverHit != sentinel {
@@ -603,6 +637,7 @@ public final class AppLocalizationBridge: @unchecked Sendable {
   private var storeStorage: LocalizationStore
   private var storeObserverID: UUID?
   private var observers: [(id: UUID, observer: @Sendable (AppLanguage) -> Void)] = []
+  private var isDrainingEvents = false
   private var isNotifyingObservers = false
   private var pendingEvents: [PendingEvent] = []
 
@@ -631,15 +666,30 @@ public final class AppLocalizationBridge: @unchecked Sendable {
         self.lock.unlock()
         return
       }
-      self.pendingEvents.append(.storeDidChange(targetStore, language))
       if self.isNotifyingObservers {
+        self.pendingEvents.append(.storeDidChange(targetStore, language))
         self.lock.unlock()
         return
       }
       self.isNotifyingObservers = true
+      let acquiredDrain = !self.isDrainingEvents
+      if acquiredDrain {
+        self.isDrainingEvents = true
+      }
+      let callbacks = self.observers.map(\.observer)
       self.lock.unlock()
 
-      self.drainPendingEvents()
+      for callback in callbacks {
+        callback(language)
+      }
+
+      self.lock.lock()
+      self.isNotifyingObservers = false
+      self.lock.unlock()
+
+      if acquiredDrain {
+        self.drainPendingEvents()
+      }
     }
   }
 
@@ -647,7 +697,7 @@ public final class AppLocalizationBridge: @unchecked Sendable {
     while true {
       lock.lock()
       guard !pendingEvents.isEmpty else {
-        isNotifyingObservers = false
+        isDrainingEvents = false
         lock.unlock()
         return
       }
@@ -658,13 +708,21 @@ public final class AppLocalizationBridge: @unchecked Sendable {
       case .storeDidChange(let sourceStore, let language):
         lock.lock()
         let isActiveStore = storeStorage === sourceStore
-        let callbacks = isActiveStore ? observers.map(\.observer) : []
+        if !isActiveStore {
+          lock.unlock()
+          continue
+        }
+        isNotifyingObservers = true
+        let callbacks = observers.map(\.observer)
         lock.unlock()
 
-        guard isActiveStore else { continue }
         for callback in callbacks {
           callback(language)
         }
+
+        lock.lock()
+        isNotifyingObservers = false
+        lock.unlock()
 
       case .configure(let newStore):
         let newObserverID = attachObserver(to: newStore)
@@ -674,16 +732,26 @@ public final class AppLocalizationBridge: @unchecked Sendable {
         let previousObserverID = storeObserverID
         storeStorage = newStore
         storeObserverID = newObserverID
-        let callbacks = observers.map(\.observer)
         lock.unlock()
 
         if let previousObserverID {
           previousStore.appLocale.removeChangeObserver(previousObserverID)
         }
 
-        let current = newStore.language
-        for callback in callbacks {
-          callback(current)
+        newStore.appLocale.withSerializedOverrideDispatch {
+          lock.lock()
+          isNotifyingObservers = true
+          let callbacks = observers.map(\.observer)
+          lock.unlock()
+
+          let current = newStore.language
+          for callback in callbacks {
+            callback(current)
+          }
+
+          lock.lock()
+          isNotifyingObservers = false
+          lock.unlock()
         }
 
       case .setLanguage(let language):
@@ -704,11 +772,11 @@ public final class AppLocalizationBridge: @unchecked Sendable {
   public func configure(store: LocalizationStore) {
     lock.lock()
     pendingEvents.append(.configure(store))
-    if isNotifyingObservers {
+    if isDrainingEvents {
       lock.unlock()
       return
     }
-    isNotifyingObservers = true
+    isDrainingEvents = true
     lock.unlock()
 
     drainPendingEvents()
@@ -732,7 +800,17 @@ public final class AppLocalizationBridge: @unchecked Sendable {
   /// Updates the active language on the backing store and notifies bridge observers.
   public func setLanguage(_ language: AppLanguage) {
     lock.lock()
-    if isNotifyingObservers {
+    if isDrainingEvents {
+      let hasPendingConfigure = pendingEvents.contains {
+        if case .configure = $0 { return true }
+        return false
+      }
+      if isNotifyingObservers && !hasPendingConfigure {
+        let targetStore = storeStorage
+        lock.unlock()
+        targetStore.setLanguage(language)
+        return
+      }
       pendingEvents.append(.setLanguage(language))
       lock.unlock()
       return

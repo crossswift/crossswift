@@ -257,6 +257,66 @@ final class PlatformAndAppLocaleTests: XCTestCase {
     )
   }
 
+  func testAppLocaleDevelopmentRegionResolutionFromBundleMetadata() throws {
+    let fm = FileManager.default
+
+    // 1. Bundle without Info.plist must safely resolve developmentRegion as nil without trapping.
+    let noInfoBundleURL = fm.temporaryDirectory.appendingPathComponent(
+      "AppLocaleNoInfoBundle-\(UUID().uuidString).bundle",
+      isDirectory: true
+    )
+    defer { try? fm.removeItem(at: noInfoBundleURL) }
+    try fm.createDirectory(at: noInfoBundleURL, withIntermediateDirectories: true)
+    let noInfoBundle = try XCTUnwrap(Bundle(url: noInfoBundleURL))
+    XCTAssertNil(AppLocale.developmentRegion(for: noInfoBundle))
+
+    // 2. Bundle with CFBundleDevelopmentRegion in Info.plist resolves and falls back to it.
+    let infoBundleURL = fm.temporaryDirectory.appendingPathComponent(
+      "AppLocaleDevRegionBundle-\(UUID().uuidString).bundle",
+      isDirectory: true
+    )
+    defer { try? fm.removeItem(at: infoBundleURL) }
+    let frDir = infoBundleURL.appendingPathComponent("fr.lproj", isDirectory: true)
+    try fm.createDirectory(at: frDir, withIntermediateDirectories: true)
+    let infoPlist = """
+      <?xml version="1.0" encoding="UTF-8"?>
+      <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+      <plist version="1.0">
+      <dict>
+        <key>CFBundleDevelopmentRegion</key>
+        <string>fr</string>
+      </dict>
+      </plist>
+      """
+    try infoPlist.write(
+      to: infoBundleURL.appendingPathComponent("Info.plist"),
+      atomically: true,
+      encoding: .utf8
+    )
+    try "\"dev.region.key\" = \"Bonjour par défaut\";\n"
+      .write(to: frDir.appendingPathComponent("Localizable.strings"), atomically: true, encoding: .utf8)
+
+    let infoBundle = try XCTUnwrap(Bundle(url: infoBundleURL))
+    XCTAssertEqual(AppLocale.developmentRegion(for: infoBundle), "fr")
+
+    let suiteName = "CrossSwift.AppLocaleDevRegionTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let appLocale = AppLocale(
+      userDefaults: defaults,
+      defaultsKey: "dev.region.lang",
+      catalog: XCStringsCatalog(),
+      bundleResolver: BundleLocalizationResolver(),
+      defaultBundle: infoBundle
+    )
+    appLocale.systemLanguagesProvider = { ["ja"] }
+    XCTAssertEqual(
+      appLocale.localizedString(forKey: "dev.region.key"),
+      "Bonjour par défaut"
+    )
+  }
+
   // MARK: - C14: AppLanguage, LocalizationStore, AppLocalizationBridge, L10n
 
   func testAppLanguageResolveAndDisplayNames() {
@@ -658,5 +718,129 @@ final class PlatformAndAppLocaleTests: XCTestCase {
     initialStore.setLanguage(.french)
     XCTAssertEqual(trace.perObserver[0], [.english, .japanese])
     XCTAssertEqual(trace.perObserver[1], [.english, .japanese])
+  }
+
+  func testConfigureInitialEntryWithSequentialBridgeWritesKeepsCurrentLanguageConsistent() throws {
+    let suiteName = "CrossSwift.MixedConfigureBridgeWritesTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let initialStore = LocalizationStore(
+      appLocale: AppLocale(
+        userDefaults: defaults,
+        defaultsKey: "mixed.write.initial",
+        catalog: XCStringsCatalog(),
+        bundleResolver: BundleLocalizationResolver()
+      )
+    )
+    let replacementStore = LocalizationStore(
+      appLocale: AppLocale(
+        userDefaults: defaults,
+        defaultsKey: "mixed.write.replacement",
+        catalog: XCStringsCatalog(),
+        bundleResolver: BundleLocalizationResolver()
+      )
+    )
+    replacementStore.setLanguage(.english)
+
+    let bridge = AppLocalizationBridge(store: initialStore)
+
+    final class Trace: @unchecked Sendable {
+      var triggered = false
+      var perObserver: [[AppLanguage]] = [[], []]
+      var observedCurrent: [[AppLanguage]] = [[], []]
+    }
+    let trace = Trace()
+
+    var tokens: [UUID] = []
+    for index in 0..<2 {
+      tokens.append(
+        bridge.addObserver { [weak bridge] language in
+          guard let bridge else { return }
+          trace.perObserver[index].append(language)
+          trace.observedCurrent[index].append(bridge.currentLanguage)
+          if language == .english && !trace.triggered {
+            trace.triggered = true
+            bridge.setLanguage(.french)
+            bridge.setLanguage(.japanese)
+          }
+        }
+      )
+    }
+    defer {
+      for token in tokens {
+        bridge.removeObserver(token)
+      }
+    }
+
+    bridge.configure(store: replacementStore)
+
+    XCTAssertEqual(bridge.currentLanguage, .japanese)
+    XCTAssertEqual(trace.perObserver[0], [.english, .french, .japanese])
+    XCTAssertEqual(trace.perObserver[1], [.english, .french, .japanese])
+    XCTAssertEqual(trace.observedCurrent[0], [.english, .french, .japanese])
+    XCTAssertEqual(trace.observedCurrent[1], [.english, .french, .japanese])
+  }
+
+  func testConfigureInitialEntryWithDirectStoreWritesKeepsCurrentLanguageConsistent() throws {
+    let suiteName = "CrossSwift.MixedConfigureDirectWritesTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let initialStore = LocalizationStore(
+      appLocale: AppLocale(
+        userDefaults: defaults,
+        defaultsKey: "mixed.direct.initial",
+        catalog: XCStringsCatalog(),
+        bundleResolver: BundleLocalizationResolver()
+      )
+    )
+    let replacementStore = LocalizationStore(
+      appLocale: AppLocale(
+        userDefaults: defaults,
+        defaultsKey: "mixed.direct.replacement",
+        catalog: XCStringsCatalog(),
+        bundleResolver: BundleLocalizationResolver()
+      )
+    )
+    replacementStore.setLanguage(.english)
+
+    let bridge = AppLocalizationBridge(store: initialStore)
+
+    final class Trace: @unchecked Sendable {
+      var triggered = false
+      var perObserver: [[AppLanguage]] = [[], []]
+      var observedCurrent: [[AppLanguage]] = [[], []]
+    }
+    let trace = Trace()
+
+    var tokens: [UUID] = []
+    for index in 0..<2 {
+      tokens.append(
+        bridge.addObserver { [weak bridge] language in
+          guard let bridge else { return }
+          trace.perObserver[index].append(language)
+          trace.observedCurrent[index].append(bridge.currentLanguage)
+          if language == .english && !trace.triggered {
+            trace.triggered = true
+            replacementStore.setLanguage(.french)
+            replacementStore.setLanguage(.japanese)
+          }
+        }
+      )
+    }
+    defer {
+      for token in tokens {
+        bridge.removeObserver(token)
+      }
+    }
+
+    bridge.configure(store: replacementStore)
+
+    XCTAssertEqual(bridge.currentLanguage, .japanese)
+    XCTAssertEqual(trace.perObserver[0], [.english, .french, .japanese])
+    XCTAssertEqual(trace.perObserver[1], [.english, .french, .japanese])
+    XCTAssertEqual(trace.observedCurrent[0], [.english, .french, .japanese])
+    XCTAssertEqual(trace.observedCurrent[1], [.english, .french, .japanese])
   }
 }
