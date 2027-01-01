@@ -253,12 +253,25 @@ public enum Thread {
     public static var isMainThread: Bool {
       GetCurrentThreadId() == mainThreadID
     }
+    public static func sleep(forTimeInterval ti: TimeInterval) {
+      guard ti > 0 else { return }
+      let ms = DWORD(min(Double(DWORD.max), (ti * 1000.0).rounded(.up)))
+      WinSDK.Sleep(ms)
+    }
   #elseif os(WASI)
     public static var isMainThread: Bool { true }
+    public static func sleep(forTimeInterval ti: TimeInterval) {}
   #else
     private static let mainThreadID: pthread_t = pthread_self()
     public static var isMainThread: Bool {
       pthread_equal(pthread_self(), mainThreadID) != 0
+    }
+    public static func sleep(forTimeInterval ti: TimeInterval) {
+      guard ti > 0 else { return }
+      let secs = Int(ti)
+      let nsecs = Int((ti - Double(secs)) * 1_000_000_000.0)
+      var req = timespec(tv_sec: secs, tv_nsec: max(0, min(999_999_999, nsecs)))
+      nanosleep(&req, nil)
     }
   #endif
 }
@@ -1801,6 +1814,19 @@ public final class RunLoop: @unchecked Sendable {
 
   public func add(_ timer: Timer, forMode mode: Mode) {
     timer._startIfNeeded()
+  }
+
+  @discardableResult
+  public func run(mode: Mode, before limitDate: Date) -> Bool {
+    let remaining = limitDate.timeIntervalSinceNow
+    if remaining > 0 {
+      Thread.sleep(forTimeInterval: remaining)
+    }
+    return false
+  }
+
+  public func run(until limitDate: Date) {
+    _ = run(mode: .default, before: limitDate)
   }
 }
 
