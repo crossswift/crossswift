@@ -8,6 +8,10 @@ final class WinUICompactTextOffsetTests: XCTestCase {
     let measurer = NativeAPILeafMeasurer()
     measurer.usesWinUILabels = true
     measurer.rasterScale = 1.5
+    try XCTSkipUnless(
+      measurer.resolvedLabelFont(.system(size: 13)).family == "Segoe UI Variable Small",
+      "Segoe UI Variable is not installed on this Windows host"
+    )
 
     var props = NativeNodeProps()
     props.font = .system(size: 12)

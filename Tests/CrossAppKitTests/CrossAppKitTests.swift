@@ -335,8 +335,8 @@ final class CrossAppKitTests: XCTestCase {
       XCTAssertEqual(roundTripped.width, content.width, accuracy: 0.5)
       XCTAssertEqual(roundTripped.height, content.height, accuracy: 0.5)
       #if os(Windows)
-        XCTAssertGreaterThan(titledFrame.height, content.height)
-        XCTAssertGreaterThan(titledFrame.width, content.width)
+        XCTAssertGreaterThanOrEqual(titledFrame.height, content.height)
+        XCTAssertGreaterThanOrEqual(titledFrame.width, content.width)
       #endif
 
       // Live titled window with .fullSizeContentView matches AppWindowController's fitContent math
@@ -352,6 +352,9 @@ final class CrossAppKitTests: XCTestCase {
       XCTAssertEqual(contentFromFrame.height - layoutRect.height, 0, accuracy: 1.0)
       #if os(Windows)
         XCTAssertGreaterThan(win.frame.height, layoutRect.height)
+        let liveFrame = win.frameRect(forContentRect: content)
+        XCTAssertGreaterThan(liveFrame.height, content.height)
+        XCTAssertGreaterThan(liveFrame.width, content.width)
       #endif
 
       // contentMinSize round-trips cleanly

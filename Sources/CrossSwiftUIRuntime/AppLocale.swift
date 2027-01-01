@@ -235,7 +235,9 @@ public final class AppLocale: @unchecked Sendable {
         for observer in observers {
           observer(nextValue)
         }
-        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        #if CROSS_SWIFTUI_ESSENTIALS || !os(WASI)
+          NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        #endif
       }
     }
   }

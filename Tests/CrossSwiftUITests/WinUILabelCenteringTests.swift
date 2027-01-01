@@ -15,16 +15,20 @@ final class WinUILabelCenteringTests: XCTestCase {
     XCTAssertEqual(offset(20), 0)
   }
 
-  func testCorrectionIsLimitedToTheDefaultDesktopFace() {
+  func testCorrectionIsLimitedToTheDefaultDesktopFace() throws {
     let correction = NativeAPILeafMeasurer.winUIBaselineCorrection
     XCTAssertEqual(correction(.system(size: 11)), 0)
     XCTAssertEqual(correction(.custom("Georgia", size: 17)), 0)
-    let measurer = NativeAPILeafMeasurer()
-    measurer.usesWinUILabels = true
-    XCTAssertEqual(correction(measurer.resolvedLabelFont(.system(size: 13, weight: .thin))), 0)
     let body = correction(.system(size: 13))
     XCTAssertGreaterThan(body, 0)
     XCTAssertGreaterThan(correction(.system(size: 17)), body)
+    let measurer = NativeAPILeafMeasurer()
+    measurer.usesWinUILabels = true
+    try XCTSkipUnless(
+      measurer.resolvedLabelFont(.system(size: 13)).family == "Segoe UI Variable Small",
+      "Segoe UI Variable is not installed on this Windows host"
+    )
+    XCTAssertEqual(correction(measurer.resolvedLabelFont(.system(size: 13, weight: .thin))), 0)
   }
 
   func testExplicitBreaksUseTheSameLineBoxAndFaceAsOneLine() {
@@ -53,10 +57,14 @@ final class WinUILabelCenteringTests: XCTestCase {
     XCTAssertEqual(measurer.labelLineHeight(props), 0)
   }
 
-  func testButtonTitleOpticsDoNotMoveInlineBaselines() {
+  func testButtonTitleOpticsDoNotMoveInlineBaselines() throws {
     let measurer = NativeAPILeafMeasurer()
     measurer.usesWinUILabels = true
     measurer.rasterScale = 1.5
+    try XCTSkipUnless(
+      measurer.resolvedLabelFont(.system(size: 13)).family == "Segoe UI Variable Small",
+      "Segoe UI Variable is not installed on this Windows host"
+    )
     var props = NativeNodeProps()
     props.font = .system(size: 13)
     props.text = "Submit"
@@ -93,10 +101,14 @@ final class WinUILabelCenteringTests: XCTestCase {
     }
   }
 
-  func testButtonTitleOpticsRequireTallAscenders() {
+  func testButtonTitleOpticsRequireTallAscenders() throws {
     let measurer = NativeAPILeafMeasurer()
     measurer.usesWinUILabels = true
     measurer.rasterScale = 1.5
+    try XCTSkipUnless(
+      measurer.resolvedLabelFont(.system(size: 13)).family == "Segoe UI Variable Small",
+      "Segoe UI Variable is not installed on this Windows host"
+    )
     var props = NativeNodeProps()
     props.font = .system(size: 13)
     props.text = "Action"

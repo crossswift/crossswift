@@ -8,6 +8,10 @@ final class WinUIMixedBaselineRowTests: XCTestCase {
     let measurer = NativeAPILeafMeasurer()
     measurer.usesWinUILabels = true
     measurer.rasterScale = 1.5
+    try XCTSkipUnless(
+      measurer.resolvedLabelFont(.system(size: 13)).family == "Segoe UI Variable Small",
+      "Segoe UI Variable is not installed on this Windows host"
+    )
 
     // 11 pt and 24 pt mixed-size baseline texts keep their exact variable-face
     // baseline offsets without any extra row shift so both cap-bottoms stay

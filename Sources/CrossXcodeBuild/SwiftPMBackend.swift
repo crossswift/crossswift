@@ -2184,15 +2184,18 @@ public final class SwiftPMBackend {
     var excluded: [String] = [
       "accessibility_manager",
       "capture_source",
-      "drop_target",
       "keyboard_monitor",
       "notification_manager",
-      "protocol_handler",
       "screen_capture",
       "screen_capture_common",
       "screen_capturer",
       "screen_recorder",
     ]
+    if !activeImports.contains("AuthenticationServices") {
+      // web_auth_session_linux.cpp depends on protocol_handler, so exclude both together.
+      excluded.append("web_auth_session")
+      excluded.append("protocol_handler")
+    }
     if foundationMode != .essentials {
       // CrossSwiftUI's NativeAPIUserDefaultsStore uses NativeAPI.Preferences in essentials mode.
       excluded.append("preferences")
@@ -2208,6 +2211,7 @@ public final class SwiftPMBackend {
         "audio_capturer",
         "clipboard",
         "drag_source",
+        "drop_target",
         "message_dialog",
         "shortcut",
         "shortcut_manager",

@@ -238,6 +238,7 @@ final class HarmonyDesktopTargetTests: MobileBuildTestCase {
   func testSwiftUIFacadeDecouplesHarmonyShimsFromDesktopFormFactor() throws {
     let facadeURL = repositoryRoot.appendingPathComponent("Sources/Facades/SwiftUI/SwiftUI.swift")
     let source = try String(contentsOf: facadeURL, encoding: .utf8)
+      .replacingOccurrences(of: "\r\n", with: "\n")
     let harmonyStart = try XCTUnwrap(source.range(of: "#elseif CROSS_SWIFTUI_HARMONY"))
     let harmonyEnd = try XCTUnwrap(
       source.range(of: "\n#else\n", range: harmonyStart.upperBound..<source.endIndex)

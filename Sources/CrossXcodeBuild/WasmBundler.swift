@@ -412,9 +412,8 @@ public enum WasmBundler {
       executable: npmURL,
       arguments: [
         "install",
-        "--prefix", npmCacheDirectory.path,
         "--ignore-scripts",
-        "--omit=dev",
+        "--omit", "dev",
         "--no-audit",
         "--no-fund",
       ],
@@ -609,9 +608,8 @@ public enum WasmBundler {
       executable: npmURL,
       arguments: [
         "install",
-        "--prefix", fzstdCacheDir.path,
         "--ignore-scripts",
-        "--omit=dev",
+        "--omit", "dev",
         "--no-audit",
         "--no-fund",
       ],

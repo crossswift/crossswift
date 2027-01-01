@@ -284,8 +284,8 @@ extension Date {
   }
 
   public func formatted(
-    date: FormatStyle.DateStyle,
-    time: FormatStyle.TimeStyle
+    date: Date.FormatStyle.DateStyle,
+    time: Date.FormatStyle.TimeStyle
   ) -> String {
     let formatter = DateFormatter()
     switch date {
