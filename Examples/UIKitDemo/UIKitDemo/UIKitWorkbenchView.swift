@@ -124,23 +124,14 @@ struct TabPillButton: View {
   @Binding var selectedTab: WorkbenchTab
 
   var body: some View {
-    let isSelected = (selectedTab == tab)
-    let brandColor = Color(uiColor: UIColor(resource: .brandTint))
-    Button {
+    GalleryTabPillButton(
+      title: LocalizedStringKey(tab.titleKey),
+      systemImage: tab.iconName,
+      isSelected: selectedTab == tab,
+      selectedTint: Color(uiColor: UIColor(resource: .brandTint))
+    ) {
       selectedTab = tab
-    } label: {
-      HStack(spacing: 6) {
-        Image(systemName: tab.iconName)
-        Text(LocalizedStringKey(tab.titleKey))
-          .font(Font(UIFont.systemFont(ofSize: 13, weight: .semibold)))
-      }
-      .padding(.horizontal, 12)
-      .padding(.vertical, 7)
-      .background(isSelected ? brandColor : Color(uiColor: .tertiarySystemFill))
-      .foregroundStyle(isSelected ? Color.white : Color(uiColor: .label))
-      .clipShape(RoundedRectangle(cornerRadius: 8))
     }
-    .buttonStyle(.plain)
   }
 }
 
@@ -477,6 +468,31 @@ struct ServicesAndDeviceTabContent: View {
 
 // MARK: - Reusable Section Card
 
+// BEGIN DAZZUI GALLERY ASSETS (uikit-demo-components) — DO NOT EDIT
+struct GalleryTabPillButton: View {
+  let title: LocalizedStringKey
+  let systemImage: String
+  let isSelected: Bool
+  let selectedTint: Color
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 6) {
+        Image(systemName: systemImage)
+        Text(title)
+          .font(Font(UIFont.systemFont(ofSize: 13, weight: .semibold)))
+      }
+      .padding(.horizontal, 12)
+      .padding(.vertical, 7)
+      .background(isSelected ? selectedTint : Color(uiColor: .tertiarySystemFill))
+      .foregroundStyle(isSelected ? Color.white : Color(uiColor: .label))
+      .clipShape(RoundedRectangle(cornerRadius: 8))
+    }
+    .buttonStyle(.plain)
+  }
+}
+
 struct SectionCard<Content: View>: View {
   let title: String
   let subtitle: String
@@ -500,3 +516,4 @@ struct SectionCard<Content: View>: View {
     .clipShape(RoundedRectangle(cornerRadius: 12))
   }
 }
+// END DAZZUI GALLERY ASSETS (uikit-demo-components)

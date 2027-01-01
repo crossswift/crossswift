@@ -1,5 +1,6 @@
 import SwiftCompose
 
+// BEGIN DAZZUI GALLERY ASSETS (material-themes) — DO NOT EDIT
 /// Curated Material 3 color scheme presets, each with full 29-role Light & Dark
 /// tonal palettes applied live via `Theme`.
 public enum MaterialThemePreset: Int, CaseIterable, Equatable, Sendable {
@@ -354,7 +355,10 @@ public struct MaterialColorPalette: Equatable, Sendable {
   public let inverseSurface: UInt32
   public let inverseOnSurface: UInt32
   public let inversePrimary: UInt32
+}
+// END DAZZUI GALLERY ASSETS (material-themes)
 
+extension MaterialColorPalette {
   public func wrap(
     modifier: ComposeModifier = .empty.fillMaxSize(),
     @ComposeBuilder content: @escaping () -> any ComposeElement

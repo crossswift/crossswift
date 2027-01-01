@@ -1,5 +1,6 @@
 import SwiftUI
 
+// BEGIN DAZZUI GALLERY ASSETS (mobile-ui-gallery-components) — DO NOT EDIT
 struct GalleryIconBadge<Icon: View>: View {
     let icon: Icon
     let tint: Color
@@ -71,6 +72,7 @@ struct GallerySurfaceColors {
         colorScheme == .dark ? Color(red: 0.07, green: 0.08, blue: 0.10) : Color(red: 0.955, green: 0.96, blue: 0.975)
     }
 }
+// END DAZZUI GALLERY ASSETS (mobile-ui-gallery-components)
 
 struct NativeInspectorSheet: View {
     @Environment(\.colorScheme) private var colorScheme

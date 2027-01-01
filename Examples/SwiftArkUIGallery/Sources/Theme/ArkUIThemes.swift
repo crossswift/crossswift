@@ -1,5 +1,6 @@
 import SwiftArkUI
 
+// BEGIN DAZZUI GALLERY ASSETS (arkui-themes) — DO NOT EDIT
 /// Curated HarmonyOS Design color scheme presets with paired Light and Dark
 /// `WithTheme` (`CustomColors`) palettes.
 public enum ArkUIThemePreset: Int, CaseIterable, Equatable {
@@ -287,7 +288,10 @@ public struct ArkUIPalette {
   public var onAlert: UInt32 {
     darkMode ? 0xFF290805 : 0xFFFFFFFF
   }
+}
+// END DAZZUI GALLERY ASSETS (arkui-themes)
 
+extension ArkUIPalette {
   public func makeTheme(@ArkUIBuilder content: @escaping () -> any ArkUIElement) -> Theme {
     Theme(
       darkMode: darkMode,
