@@ -146,6 +146,19 @@ open class NSEvent: NSObject, @unchecked Sendable {
     public static let help = ModifierFlags(rawValue: 1 << 22)
     public static let function = ModifierFlags(rawValue: 1 << 23)
     public static let deviceIndependentFlagsMask = ModifierFlags(rawValue: 0xffff0000)
+  #if os(Windows)
+    /// Maps `NativeAPI` modifier bits (`NATIVE_MODIFIER_KEY_*`: shift 1, ctrl 2, alt 4,
+    /// meta 8, caps lock 32) onto AppKit's device-independent flag layout.
+    public init(nativeModifiers: UInt32) {
+      var flags: ModifierFlags = []
+      if nativeModifiers & 1 != 0 { flags.insert(.shift) }
+      if nativeModifiers & 2 != 0 { flags.insert(.control) }
+      if nativeModifiers & 4 != 0 { flags.insert(.option) }
+      if nativeModifiers & 8 != 0 { flags.insert(.command) }
+      if nativeModifiers & 32 != 0 { flags.insert(.capsLock) }
+      self = flags
+    }
+  #endif
   }
 
   public struct SpecialKey: RawRepresentable, Equatable, Hashable, Sendable {
@@ -323,9 +336,39 @@ open class NSEvent: NSObject, @unchecked Sendable {
     return CrossAppKitCoordinates.pointFromNativeTopLeft(x: pt.x, y: pt.y)
   }
 
+  #if os(Windows)
+    nonisolated(unsafe) private static var lastKnownNativeModifiers: UInt32 = 0
+    private static let nativeModifiersLock = NSLock()
+
+    /// Records the modifier state carried by the latest `NativeAPI` window event so
+    /// `modifierFlags` can answer from events instead of polling the keyboard.
+    static func noteNativeModifiers(_ modifiers: UInt32) {
+      nativeModifiersLock.lock()
+      lastKnownNativeModifiers = modifiers
+      nativeModifiersLock.unlock()
+    }
+
+  #endif
+
   public static var modifierFlags: ModifierFlags {
     #if os(Windows)
-      return ModifierFlags(rawValue: UInt(_Win32AppKit.modifierFlags()))
+      // Ask the key window for the live state; fall back to the last event-carried state
+      // when no window is key yet. `Application` is main-actor isolated; the AppKit entry
+      // points that read `modifierFlags` run on the main thread.
+      if Thread.isMainThread {
+        let keyWindow = MainActor.assumeIsolated {
+          NSApplication.shared.keyWindow?.nativeWindow ?? NSApplication.shared._primarySceneWindow
+        }
+        if let window = keyWindow {
+          let live = window.currentModifiers
+          noteNativeModifiers(live)
+          return ModifierFlags(nativeModifiers: live)
+        }
+      }
+      nativeModifiersLock.lock()
+      let cached = lastKnownNativeModifiers
+      nativeModifiersLock.unlock()
+      return ModifierFlags(nativeModifiers: cached)
     #else
       return []
     #endif
