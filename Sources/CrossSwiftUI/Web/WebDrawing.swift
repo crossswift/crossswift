@@ -359,7 +359,20 @@ extension WebBackend {
               node.imageDisplay = "block"
             }
             if node.imageSrc != props.imagePath {
-              setAttribute("src", props.imagePath, on: image)
+              let resolvedSrc: String
+              if props.imagePath.hasPrefix("mem://"),
+                let raw = ImageFrameStore.shared.bytes(for: props.imagePath),
+                !raw.isEmpty
+              {
+                let mime = Self.sniffImageMIME(raw)
+                resolvedSrc = "data:\(mime);base64,\(raw.base64EncodedString())"
+              } else if let raw = props.imageData, !raw.isEmpty {
+                let mime = Self.sniffImageMIME(raw)
+                resolvedSrc = "data:\(mime);base64,\(raw.base64EncodedString())"
+              } else {
+                resolvedSrc = props.imagePath
+              }
+              setAttribute("src", resolvedSrc, on: image)
               node.imageSrc = props.imagePath
             }
             if !node.role.isEmpty {
@@ -554,6 +567,25 @@ extension WebBackend {
     } else {
       _ = node.setAttribute!(name, value)
     }
+  }
+
+  private static func sniffImageMIME(_ data: Data) -> String {
+    guard data.count >= 4 else { return "image/png" }
+    let b0 = data[data.startIndex]
+    let b1 = data[data.index(after: data.startIndex)]
+    let b2 = data[data.index(data.startIndex, offsetBy: 2)]
+    let b3 = data[data.index(data.startIndex, offsetBy: 3)]
+    if b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47 { return "image/png" }
+    if b0 == 0xFF && b1 == 0xD8 && b2 == 0xFF { return "image/jpeg" }
+    if b0 == 0x47 && b1 == 0x49 && b2 == 0x46 && b3 == 0x38 { return "image/gif" }
+    if b0 == 0x52 && b1 == 0x49 && b2 == 0x46 && b3 == 0x46, data.count >= 12 {
+      let b8 = data[data.index(data.startIndex, offsetBy: 8)]
+      let b9 = data[data.index(data.startIndex, offsetBy: 9)]
+      let b10 = data[data.index(data.startIndex, offsetBy: 10)]
+      let b11 = data[data.index(data.startIndex, offsetBy: 11)]
+      if b8 == 0x57 && b9 == 0x45 && b10 == 0x42 && b11 == 0x50 { return "image/webp" }
+    }
+    return "image/png"
   }
 }
 

@@ -4505,7 +4505,12 @@
       }
       let loaded: NativeAPI.Image?
       if let data = props.imageData, !data.isEmpty {
-        loaded = NativeAPI.Image.fromBase64(data.base64EncodedString())
+        loaded = NativeAPI.Image.fromBytes(data)
+      } else if cacheKey.hasPrefix("mem://"),
+        let data = ImageFrameStore.shared.bytes(for: cacheKey),
+        !data.isEmpty
+      {
+        loaded = NativeAPI.Image.fromBytes(data)
       } else if cacheKey.hasPrefix("data:"),
         let comma = cacheKey.firstIndex(of: ",")
       {
