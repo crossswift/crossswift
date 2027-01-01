@@ -37,6 +37,9 @@ jobs:
   plan:
     name: Plan example matrix
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
     outputs:
       matrix: ${{ steps.list.outputs.matrix }}
     steps:
@@ -65,6 +68,7 @@ jobs:
         example: ${{ fromJson(needs.plan.outputs.matrix) }}
     defaults:
       run:
+        shell: bash
         working-directory: crossswift
     steps:
       - uses: actions/checkout@v4
@@ -125,6 +129,9 @@ jobs:
     needs: [build]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
 
