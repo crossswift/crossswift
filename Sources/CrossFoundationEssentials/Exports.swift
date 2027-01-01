@@ -1,6 +1,10 @@
 @_exported import struct CrossSwiftUIRuntime.Locale
-// Desktop packages use the same geometry, locks and bundles as the SwiftUI runtime.
+// Desktop, WASI, and HarmonyOS packages share the same runtime geometry, locks, and bundles.
 @_exported import CrossSwiftUIRuntime
 @_exported import FoundationEssentials
-@_exported import Dispatch
-@_exported import Observation
+#if canImport(Dispatch)
+  @_exported import Dispatch
+#endif
+#if canImport(Observation)
+  @_exported import Observation
+#endif

@@ -218,6 +218,12 @@ if buildForAndroid {
 }
 if buildForHarmony {
   targets += [
+    .target(
+      name: "CrossFoundation",
+      dependencies: ["CrossSwiftUIRuntime"],
+      path: "Sources/CrossFoundationEssentials",
+      swiftSettings: [.define("CROSS_SWIFTUI_HARMONY")] + essentialsSwiftSettings
+    ),
     .target(name: "Combine", dependencies: ["CrossSwiftUIRuntime"], path: "Sources/AppleShims/Combine"),
     .target(
       name: "CrossSwiftUI",
@@ -233,6 +239,7 @@ if buildForHarmony {
     ),
   ]
   products += [
+    .library(name: "CrossFoundation", targets: ["CrossFoundation"]),
     .library(name: "Combine", targets: ["Combine"]),
     .library(name: "CrossSwiftUI", targets: ["CrossSwiftUI"]),
     .library(name: "SwiftUI", targets: ["SwiftUI"]),
@@ -240,6 +247,16 @@ if buildForHarmony {
 }
 if buildForWeb {
   targets += [
+    .target(
+      name: "CrossFoundation",
+      dependencies: [
+        "CrossSwiftUIRuntime",
+        .product(name: "JavaScriptKit", package: "JavaScriptKit"),
+        .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
+      ],
+      path: "Sources/CrossFoundationEssentials",
+      swiftSettings: essentialsSwiftSettings
+    ),
     .target(
       name: "Combine",
       dependencies: ["CrossSwiftUIRuntime"],
@@ -279,6 +296,7 @@ if buildForWeb {
     ),
   ]
   products += [
+    .library(name: "CrossFoundation", targets: ["CrossFoundation"]),
     .library(name: "Combine", targets: ["Combine"]),
     .library(name: "OSLog", targets: ["OSLog"]),
     .library(name: "os", targets: ["os"]),

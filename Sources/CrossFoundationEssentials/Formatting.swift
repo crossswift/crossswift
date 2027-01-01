@@ -248,6 +248,7 @@ private func _formatSignificantDigits(_ value: Double, minDigits: Int, maxDigits
 
 // MARK: - Date.FormatStyle & Date.formatted
 
+#if !os(WASI) || CROSS_SWIFTUI_ESSENTIALS
 extension Date {
   public struct FormatStyle: Equatable, Hashable, Sendable {
     public enum DateStyle: Equatable, Hashable, Sendable {
@@ -299,6 +300,7 @@ extension Date {
     return formatter.string(from: self)
   }
 }
+#endif
 
 // MARK: - DateFormatter
 

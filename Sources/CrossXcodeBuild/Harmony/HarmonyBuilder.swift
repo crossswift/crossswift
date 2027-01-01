@@ -759,6 +759,7 @@ public enum HarmonyBuilder {
     #include <atomic>
     #include <cerrno>
     #include <cmath>
+    #include <condition_variable>
     #include <cstdint>
     #include <cstdlib>
     #include <cstring>
@@ -825,6 +826,9 @@ public enum HarmonyBuilder {
     std::unordered_map<std::int32_t, std::unique_ptr<SurfaceSlot>> g_surfaces;
     napi_env g_host_env = nullptr;
     napi_ref g_window_host = nullptr;
+    std::mutex g_http_mutex;
+    napi_ref g_http_host = nullptr;
+    napi_threadsafe_function g_http_tsfn = nullptr;
     bool g_cleanup_registered = false;
 
     std::string g_process_path;
@@ -930,6 +934,17 @@ public enum HarmonyBuilder {
         napi_delete_reference(g_host_env, g_window_host);
       }
       g_window_host = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(g_http_mutex);
+        if (g_http_tsfn != nullptr) {
+          napi_release_threadsafe_function(g_http_tsfn, napi_tsfn_abort);
+          g_http_tsfn = nullptr;
+        }
+        if (g_http_host != nullptr && g_host_env != nullptr) {
+          napi_delete_reference(g_host_env, g_http_host);
+          g_http_host = nullptr;
+        }
+      }
       g_host_env = nullptr;
       g_cleanup_registered = false;
     }
@@ -962,7 +977,277 @@ public enum HarmonyBuilder {
              napi_get_value_double(env, args[1], &height) == napi_ok &&
              std::isfinite(width) && std::isfinite(height) && width > 0 && height > 0;
     }
+    struct PendingHttpRequest {
+      std::string method;
+      std::string url;
+      std::string headersJson;
+      std::vector<std::uint8_t> body;
+      std::int32_t timeoutMs = 60000;
+      std::mutex mutex;
+      std::condition_variable cv;
+      bool finished = false;
+      std::int32_t errorCode = 0;
+      std::int32_t statusCode = 0;
+      std::string responseHeadersJson;
+      std::vector<std::uint8_t> responseBody;
+    };
+
+    struct HttpCallbackContext {
+      std::shared_ptr<PendingHttpRequest> request;
+    };
+
+    void FinalizeHttpCallbackContext(napi_env, void* data, void*) {
+      delete static_cast<HttpCallbackContext*>(data);
+    }
+
+    napi_value HttpResolveCallback(napi_env env, napi_callback_info info) {
+      std::size_t argc = 3;
+      napi_value argv[3] = {nullptr, nullptr, nullptr};
+      void* rawCtx = nullptr;
+      if (napi_get_cb_info(env, info, &argc, argv, nullptr, &rawCtx) != napi_ok || rawCtx == nullptr) {
+        return Undefined(env);
+      }
+      auto* ctx = static_cast<HttpCallbackContext*>(rawCtx);
+      auto req = ctx->request;
+      if (!req) return Undefined(env);
+
+      std::int32_t status = 200;
+      if (argc >= 1) {
+        napi_get_value_int32(env, argv[0], &status);
+      }
+      std::string headersJson = "{}";
+      if (argc >= 2) {
+        std::size_t len = 0;
+        if (napi_get_value_string_utf8(env, argv[1], nullptr, 0, &len) == napi_ok) {
+          headersJson.assign(len, '\\0');
+          napi_get_value_string_utf8(env, argv[1], headersJson.data(), len + 1, &len);
+        }
+      }
+      std::vector<std::uint8_t> bodyBytes;
+      if (argc >= 3) {
+        bool isArrayBuffer = false;
+        if (napi_is_arraybuffer(env, argv[2], &isArrayBuffer) == napi_ok && isArrayBuffer) {
+          void* ptr = nullptr;
+          std::size_t byteLen = 0;
+          if (napi_get_arraybuffer_info(env, argv[2], &ptr, &byteLen) == napi_ok && ptr != nullptr && byteLen > 0) {
+            const auto* bytes = static_cast<const std::uint8_t*>(ptr);
+            bodyBytes.assign(bytes, bytes + byteLen);
+          }
+        }
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(req->mutex);
+        if (!req->finished) {
+          req->statusCode = status;
+          req->responseHeadersJson = std::move(headersJson);
+          req->responseBody = std::move(bodyBytes);
+          req->errorCode = 0;
+          req->finished = true;
+        }
+      }
+      req->cv.notify_one();
+      return Undefined(env);
+    }
+
+    napi_value HttpRejectCallback(napi_env env, napi_callback_info info) {
+      std::size_t argc = 2;
+      napi_value argv[2] = {nullptr, nullptr};
+      void* rawCtx = nullptr;
+      if (napi_get_cb_info(env, info, &argc, argv, nullptr, &rawCtx) != napi_ok || rawCtx == nullptr) {
+        return Undefined(env);
+      }
+      auto* ctx = static_cast<HttpCallbackContext*>(rawCtx);
+      auto req = ctx->request;
+      if (!req) return Undefined(env);
+
+      std::int32_t code = 2300999;
+      if (argc >= 1) {
+        napi_get_value_int32(env, argv[0], &code);
+        if (code == 0) code = 2300999;
+      }
+
+      {
+        std::lock_guard<std::mutex> lock(req->mutex);
+        if (!req->finished) {
+          req->errorCode = code;
+          req->finished = true;
+        }
+      }
+      req->cv.notify_one();
+      return Undefined(env);
+    }
+
+    void DispatchHttpOnJSThread(napi_env env, napi_value jsCallback, void*, void* data) {
+      std::unique_ptr<std::shared_ptr<PendingHttpRequest>> holder(
+          static_cast<std::shared_ptr<PendingHttpRequest>*>(data));
+      auto req = holder ? *holder : nullptr;
+      if (!req) return;
+
+      auto failRequest = [&](std::int32_t code) {
+        {
+          std::lock_guard<std::mutex> lock(req->mutex);
+          if (!req->finished) {
+            req->errorCode = code;
+            req->finished = true;
+          }
+        }
+        req->cv.notify_one();
+      };
+
+      if (!env || !jsCallback) {
+        failRequest(-1);
+        return;
+      }
+
+      napi_handle_scope scope = nullptr;
+      if (napi_open_handle_scope(env, &scope) != napi_ok) {
+        failRequest(-1);
+        return;
+      }
+
+      napi_value receiver = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(g_http_mutex);
+        if (g_http_host != nullptr) {
+          napi_get_reference_value(env, g_http_host, &receiver);
+        }
+      }
+      if (receiver == nullptr) {
+        napi_get_undefined(env, &receiver);
+      }
+
+      napi_value argv[7] = {nullptr};
+      bool ok =
+          napi_create_string_utf8(env, req->method.c_str(), req->method.size(), &argv[0]) == napi_ok &&
+          napi_create_string_utf8(env, req->url.c_str(), req->url.size(), &argv[1]) == napi_ok &&
+          napi_create_string_utf8(env, req->headersJson.c_str(), req->headersJson.size(), &argv[2]) == napi_ok &&
+          napi_create_int32(env, req->timeoutMs, &argv[4]) == napi_ok;
+
+      if (ok) {
+        if (!req->body.empty()) {
+          void* abPtr = nullptr;
+          ok = napi_create_arraybuffer(env, req->body.size(), &abPtr, &argv[3]) == napi_ok;
+          if (ok && abPtr != nullptr) {
+            std::memcpy(abPtr, req->body.data(), req->body.size());
+          }
+        } else {
+          ok = napi_get_undefined(env, &argv[3]) == napi_ok;
+        }
+      }
+
+      if (ok) {
+        auto* resolveCtx = new HttpCallbackContext{req};
+        if (napi_create_function(env, "onResolve", NAPI_AUTO_LENGTH, HttpResolveCallback, resolveCtx, &argv[5]) != napi_ok) {
+          delete resolveCtx;
+          ok = false;
+        } else {
+          napi_add_finalizer(env, argv[5], resolveCtx, FinalizeHttpCallbackContext, nullptr, nullptr);
+        }
+      }
+
+      if (ok) {
+        auto* rejectCtx = new HttpCallbackContext{req};
+        if (napi_create_function(env, "onReject", NAPI_AUTO_LENGTH, HttpRejectCallback, rejectCtx, &argv[6]) != napi_ok) {
+          delete rejectCtx;
+          ok = false;
+        } else {
+          napi_add_finalizer(env, argv[6], rejectCtx, FinalizeHttpCallbackContext, nullptr, nullptr);
+        }
+      }
+
+      if (!ok || napi_call_function(env, receiver, jsCallback, 7, argv, nullptr) != napi_ok) {
+        ClearPendingException(env);
+        failRequest(2300999);
+      }
+      napi_close_handle_scope(env, scope);
+    }
+
     }  // namespace
+
+    extern "C" __attribute__((visibility("default"))) std::int32_t harmony_http_request(
+        const char* method,
+        const char* url,
+        const char* headersJson,
+        const std::uint8_t* bodyData,
+        std::size_t bodyLength,
+        std::int32_t timeoutMs,
+        std::int32_t* statusCodeOut,
+        char** responseHeadersJsonOut,
+        std::uint8_t** responseBodyOut,
+        std::size_t* responseBodyLengthOut) {
+      if (!url || !statusCodeOut || !responseHeadersJsonOut || !responseBodyOut || !responseBodyLengthOut) {
+        return -2;
+      }
+      *statusCodeOut = 0;
+      *responseHeadersJsonOut = nullptr;
+      *responseBodyOut = nullptr;
+      *responseBodyLengthOut = 0;
+
+      napi_threadsafe_function tsfn = nullptr;
+      {
+        std::lock_guard<std::mutex> lock(g_http_mutex);
+        tsfn = g_http_tsfn;
+        if (tsfn != nullptr && napi_acquire_threadsafe_function(tsfn) != napi_ok) {
+          tsfn = nullptr;
+        }
+      }
+      if (tsfn == nullptr) {
+        return -1;
+      }
+
+      auto req = std::make_shared<PendingHttpRequest>();
+      req->method = method ? method : "GET";
+      req->url = url;
+      req->headersJson = headersJson ? headersJson : "{}";
+      if (bodyData != nullptr && bodyLength > 0) {
+        req->body.assign(bodyData, bodyData + bodyLength);
+      }
+      req->timeoutMs = timeoutMs > 0 ? timeoutMs : 60000;
+
+      auto* holder = new std::shared_ptr<PendingHttpRequest>(req);
+      const napi_status callStatus = napi_call_threadsafe_function(tsfn, holder, napi_tsfn_blocking);
+      napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+      if (callStatus != napi_ok) {
+        delete holder;
+        return -1;
+      }
+
+      {
+        std::unique_lock<std::mutex> lock(req->mutex);
+        req->cv.wait(lock, [&]() { return req->finished; });
+      }
+
+      if (req->errorCode != 0) {
+        return req->errorCode;
+      }
+
+      *statusCodeOut = req->statusCode;
+      if (!req->responseHeadersJson.empty()) {
+        char* hdrCopy = static_cast<char*>(std::malloc(req->responseHeadersJson.size() + 1));
+        if (hdrCopy != nullptr) {
+          std::memcpy(hdrCopy, req->responseHeadersJson.data(), req->responseHeadersJson.size());
+          hdrCopy[req->responseHeadersJson.size()] = '\\0';
+          *responseHeadersJsonOut = hdrCopy;
+        }
+      }
+      if (!req->responseBody.empty()) {
+        auto* bodyCopy = static_cast<std::uint8_t*>(std::malloc(req->responseBody.size()));
+        if (bodyCopy != nullptr) {
+          std::memcpy(bodyCopy, req->responseBody.data(), req->responseBody.size());
+          *responseBodyOut = bodyCopy;
+          *responseBodyLengthOut = req->responseBody.size();
+        }
+      }
+      return 0;
+    }
+
+    extern "C" __attribute__((visibility("default"))) void harmony_http_free_response(
+        char* responseHeadersJson,
+        std::uint8_t* responseBody) {
+      std::free(responseHeadersJson);
+      std::free(responseBody);
+    }
 
     extern "C" void harmony_host_open_window(
         std::int32_t surfaceId, const char* title,
@@ -1331,6 +1616,51 @@ public enum HarmonyBuilder {
       }
       g_host_env = env;
       if (napi_create_reference(env, hostObj, 1, &g_window_host) != napi_ok) return nullptr;
+      EnsureCleanupHook(env);
+      return Undefined(env);
+    }
+
+    static napi_value RegisterHttpHost(napi_env env, napi_callback_info info) {
+      napi_value hostObj;
+      size_t count = 1;
+      if (napi_get_cb_info(env, info, &count, &hostObj, nullptr, nullptr) != napi_ok || count != 1) {
+        napi_throw_type_error(env, nullptr, "Expected a HarmonyHttpHost object");
+        return nullptr;
+      }
+      napi_value requestFn = nullptr;
+      napi_valuetype fnType = napi_undefined;
+      if (napi_get_named_property(env, hostObj, "request", &requestFn) != napi_ok ||
+          napi_typeof(env, requestFn, &fnType) != napi_ok || fnType != napi_function) {
+        napi_throw_type_error(env, nullptr, "HarmonyHttpHost must provide a request() method");
+        return nullptr;
+      }
+      napi_value resourceName = nullptr;
+      if (napi_create_string_utf8(env, "CrossSwiftHttpBridge", NAPI_AUTO_LENGTH, &resourceName) != napi_ok) {
+        return nullptr;
+      }
+      napi_threadsafe_function tsfn = nullptr;
+      if (napi_create_threadsafe_function(
+              env, requestFn, nullptr, resourceName, 0, 1, nullptr, nullptr, nullptr,
+              DispatchHttpOnJSThread, &tsfn) != napi_ok) {
+        return nullptr;
+      }
+      napi_ref hostRef = nullptr;
+      if (napi_create_reference(env, hostObj, 1, &hostRef) != napi_ok) {
+        napi_release_threadsafe_function(tsfn, napi_tsfn_abort);
+        return nullptr;
+      }
+      {
+        std::lock_guard<std::mutex> lock(g_http_mutex);
+        if (g_http_tsfn != nullptr) {
+          napi_release_threadsafe_function(g_http_tsfn, napi_tsfn_abort);
+        }
+        if (g_http_host != nullptr && g_host_env != nullptr) {
+          napi_delete_reference(g_host_env, g_http_host);
+        }
+        g_host_env = env;
+        g_http_host = hostRef;
+        g_http_tsfn = tsfn;
+      }
       EnsureCleanupHook(env);
       return Undefined(env);
     }
@@ -1733,6 +2063,7 @@ public enum HarmonyBuilder {
           {"attachFloatingWindow", nullptr, AttachFloatingWindow, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"attachSurfaceWindow", nullptr, AttachSurfaceWindow, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"registerWindowHost", nullptr, RegisterWindowHost, nullptr, nullptr, nullptr, napi_default, nullptr},
+          {"registerHttpHost", nullptr, RegisterHttpHost, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"configureResources", nullptr, ConfigureResources, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"mountApp", nullptr, MountApp, nullptr, nullptr, nullptr, napi_default, nullptr},
           {"resizeApp", nullptr, ResizeApp, nullptr, nullptr, nullptr, napi_default, nullptr},

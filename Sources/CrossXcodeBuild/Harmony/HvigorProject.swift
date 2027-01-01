@@ -253,9 +253,11 @@ extension HarmonyBuilder {
 
     let deviceTypesJSON = isDesktopApp ? "\"2in1\"" : "\"phone\", \"tablet\", \"2in1\""
     let launchTypeLine = isDesktopApp ? "\n              \"launchType\": \"singleton\"," : ""
-    let permissionsBlock = isDesktopApp
-      ? ",\n          \"requestPermissions\": [{ \"name\": \"ohos.permission.SET_WINDOW_TRANSPARENT\" }]"
-      : ""
+    var permissionItems = ["{ \"name\": \"ohos.permission.INTERNET\" }"]
+    if isDesktopApp {
+      permissionItems.append("{ \"name\": \"ohos.permission.SET_WINDOW_TRANSPARENT\" }")
+    }
+    let permissionsBlock = ",\n          \"requestPermissions\": [\(permissionItems.joined(separator: ", "))]"
 
     try writeText(
       """
@@ -306,6 +308,7 @@ extension HarmonyBuilder {
       export const attachFloatingWindow: (win: Object) => boolean;
       export const attachSurfaceWindow: (surfaceId: number, win: Object) => boolean;
       export const registerWindowHost: (host: Object) => void;
+      export const registerHttpHost: (host: Object) => void;
       export const configureResources: (directory: string, language: string) => void;
       export const mountApp: (onTree: (json: string) => void, width: number, height: number, scale: number) => void;
       export const resizeApp: (width: number, height: number) => void;
@@ -943,7 +946,83 @@ extension HarmonyBuilder {
       import { i18n } from '@kit.LocalizationKit';
       import { hilog } from '@kit.PerformanceAnalysisKit';
       import { window } from '@kit.ArkUI';
+      import http from '@ohos.net.http';
       import nativeApp from 'lib\(nativeLibName).so';
+
+      class HarmonyHttpHost {
+        private parseMethod(raw: string): http.RequestMethod {
+          switch (raw.toUpperCase()) {
+            case 'POST': return http.RequestMethod.POST;
+            case 'PUT': return http.RequestMethod.PUT;
+            case 'DELETE': return http.RequestMethod.DELETE;
+            case 'HEAD': return http.RequestMethod.HEAD;
+            case 'OPTIONS': return http.RequestMethod.OPTIONS;
+            case 'TRACE': return http.RequestMethod.TRACE;
+            case 'CONNECT': return http.RequestMethod.CONNECT;
+            default: return http.RequestMethod.GET;
+          }
+        }
+
+        request(
+          method: string,
+          url: string,
+          headersJson: string,
+          body: ArrayBuffer | undefined,
+          timeoutMs: number,
+          onResolve: (statusCode: number, headersJson: string, body: ArrayBuffer) => void,
+          onReject: (code: number, message: string) => void
+        ): void {
+          const client = http.createHttp();
+          let header: Object = {};
+          try {
+            if (headersJson && headersJson.length > 0) {
+              header = JSON.parse(headersJson) as Object;
+            }
+          } catch {
+            header = {};
+          }
+          const options: http.HttpRequestOptions = {
+            method: this.parseMethod(method),
+            header: header,
+            expectDataType: http.HttpDataType.ARRAY_BUFFER,
+            connectTimeout: Math.max(1000, timeoutMs),
+            readTimeout: Math.max(1000, timeoutMs)
+          };
+          if (body !== undefined && body.byteLength > 0 && method.toUpperCase() !== 'GET' && method.toUpperCase() !== 'HEAD') {
+            options.extraData = body;
+          }
+          client.request(url, options).then((res: http.HttpResponse) => {
+            let resHeaders = '{}';
+            try {
+              resHeaders = JSON.stringify(res.header ?? {});
+            } catch {
+              resHeaders = '{}';
+            }
+            let resBody: ArrayBuffer;
+            if (res.result instanceof ArrayBuffer) {
+              resBody = res.result;
+            } else if (typeof res.result === 'string') {
+              const str = res.result as string;
+              const arr = new Uint8Array(str.length);
+              for (let i = 0; i < str.length; i++) {
+                arr[i] = str.charCodeAt(i) & 0xff;
+              }
+              resBody = arr.buffer;
+            } else {
+              resBody = new ArrayBuffer(0);
+            }
+            const status = typeof res.responseCode === 'number' ? res.responseCode : 200;
+            client.destroy();
+            onResolve(status, resHeaders, resBody);
+          }).catch((err: Object) => {
+            client.destroy();
+            const errRecord = err as Record<string, Object>;
+            const code = typeof errRecord['code'] === 'number' ? (errRecord['code'] as number) : 2300999;
+            const message = typeof errRecord['message'] === 'string' ? (errRecord['message'] as string) : String(err);
+            onReject(code, message);
+          });
+        }
+      }
 
       \(harmonyWindowHostClass)export default class EntryAbility extends UIAbility {
       \(entryAbilityFields)  private extractRawResources(): string {
@@ -995,6 +1074,7 @@ extension HarmonyBuilder {
           if (!nativeApp.attachNativeAPI(this.context)) {
             throw new Error('Could not attach the UIAbility context to NativeAPI');
           }
+          nativeApp.registerHttpHost(new HarmonyHttpHost());
           const isDark = this.context.config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
           AppStorage.setOrCreate('crossSwiftIsDark', isDark);
           const resourcesDir = this.extractRawResources();
