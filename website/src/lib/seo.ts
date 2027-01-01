@@ -8,7 +8,10 @@ import {
 
 export const SITE_URL = 'https://crossswift.dev'
 export const SITE_NAME = 'CrossSwift'
-export const GA_MEASUREMENT_ID = ''
+export const GA_MEASUREMENT_ID = 'G-45407HJ0X6'
+export const GOOGLE_SITE_VERIFICATION =
+  'ZBIjzaaizqj022KxI688E4MocQIp_QLbQB2XqH7Btu4'
+export const BING_SITE_VERIFICATION = 'D59CEF9431DFC2DB081A230328832D5A'
 export const GITHUB_REPO_URL = 'https://github.com/crossswift/crossswift'
 
 const defaultOgImages: Record<Locale, string> = {

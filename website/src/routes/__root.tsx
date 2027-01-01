@@ -11,7 +11,12 @@ import { Toaster } from 'sonner'
 import geistLatinWoff2 from '@fontsource-variable/geist/files/geist-latin-wght-normal.woff2?url'
 import appCss from '../styles.css?url'
 import { localeFromPath, localeTag, type Locale } from '@/lib/i18n'
-import { GA_MEASUREMENT_ID, SITE_URL } from '@/lib/seo'
+import {
+  BING_SITE_VERIFICATION,
+  GA_MEASUREMENT_ID,
+  GOOGLE_SITE_VERIFICATION,
+  SITE_URL,
+} from '@/lib/seo'
 
 const themeInitScript = `(function () {
   var media = window.matchMedia('(prefers-color-scheme: dark)')
@@ -46,6 +51,17 @@ export const Route = createRootRoute({
         content:
           'CrossSwift - Build SwiftUI apps for Windows, Linux, the web, Android, and HarmonyOS.',
       },
+      ...(GOOGLE_SITE_VERIFICATION
+        ? [
+            {
+              name: 'google-site-verification',
+              content: GOOGLE_SITE_VERIFICATION,
+            },
+          ]
+        : []),
+      ...(BING_SITE_VERIFICATION
+        ? [{ name: 'msvalidate.01', content: BING_SITE_VERIFICATION }]
+        : []),
     ],
     links: [
       {
