@@ -940,4 +940,76 @@ final class WasmBundlerAndOverridesTests: XCTestCase {
       XCTAssertTrue(loader.contains(module), "Web/crossswift.js missing \(module)")
     }
   }
+
+  func testWasmStartupLoaderMatchesBrandIdentitySSOT() throws {
+    let brandHTML = try String(
+      contentsOf: repositoryRoot.appendingPathComponent("website/brand-identity.html"),
+      encoding: .utf8
+    )
+    let webHTML = try String(
+      contentsOf: repositoryRoot.appendingPathComponent("Web/index.html"),
+      encoding: .utf8
+    )
+
+    let normalize: (String) -> String = { raw in
+      raw
+        .replacingOccurrences(of: "\r\n", with: "\n")
+        .split(separator: "\n", omittingEmptySubsequences: false)
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n")
+    }
+
+    let brandCSS = try XCTUnwrap(
+      ApplicationStager.extractDelimitedBlock(
+        in: brandHTML,
+        start: "<style id=\"loader-style\">",
+        end: "</style>"
+      ),
+      "website/brand-identity.html missing <style id=\"loader-style\">"
+    )
+    let webCSS = try XCTUnwrap(
+      ApplicationStager.extractDelimitedBlock(
+        in: webHTML,
+        start: "<style id=\"loader-style\">",
+        end: "</style>"
+      ),
+      "Web/index.html missing <style id=\"loader-style\">"
+    )
+    XCTAssertEqual(
+      normalize(webCSS),
+      normalize(brandCSS),
+      "Web/index.html loader CSS drifted from website/brand-identity.html SSOT"
+    )
+
+    let brandMarkup = try XCTUnwrap(
+      ApplicationStager.extractDelimitedBlock(
+        in: brandHTML,
+        start: "<template id=\"loader-template\">",
+        end: "</template>"
+      ),
+      "website/brand-identity.html missing <template id=\"loader-template\">"
+    )
+    let webMarkup = try XCTUnwrap(
+      ApplicationStager.extractDelimitedBlock(
+        in: webHTML,
+        start: "<!-- loader-markup:start -->",
+        end: "<!-- loader-markup:end -->"
+      ),
+      "Web/index.html missing loader-markup markers"
+    )
+    XCTAssertEqual(
+      normalize(webMarkup),
+      normalize(brandMarkup),
+      "Web/index.html loader HTML drifted from website/brand-identity.html SSOT"
+    )
+
+    // Verify ApplicationStager propagates SSOT edits from brand-identity.html into staged index.html.
+    let modifiedBrand = brandHTML
+      .replacingOccurrences(of: "--cs-fire: #F44D29;", with: "--cs-fire: #123456;")
+      .replacingOccurrences(of: "<span class=\"cs-status-label\">Loading…</span>", with: "<span class=\"cs-status-label\">Booting…</span>")
+    let synced = ApplicationStager.syncBrandLoader(into: webHTML, brandIdentityHTML: modifiedBrand)
+    XCTAssertTrue(synced.contains("--cs-fire: #123456;"))
+    XCTAssertTrue(synced.contains("<span class=\"cs-status-label\">Booting…</span>"))
+  }
 }

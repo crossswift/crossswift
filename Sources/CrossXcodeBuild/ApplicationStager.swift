@@ -151,7 +151,8 @@ public final class ApplicationStager {
         from: built.crossSwiftRoot.appendingPathComponent("Web/crossswift.js"),
         to: appDir.appendingPathComponent("crossswift.js"))
       let template = try String(contentsOf: templateIndexHTML, encoding: .utf8)
-      let rendered = template.replacingOccurrences(
+      let synced = Self.syncBrandLoader(into: template, crossSwiftRoot: built.crossSwiftRoot)
+      let rendered = synced.replacingOccurrences(
         of: "<title>CrossSwiftUI</title>",
         with: "<title>\(CodegenEscaping.html(displayName))</title>"
       )
@@ -739,5 +740,69 @@ public final class ApplicationStager {
     let jsonData = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
     let manifestURL = resourcesDestURL.appendingPathComponent("web-manifest.json")
     try IncrementalFileWriter.writeIfChanged(data: jsonData, to: manifestURL)
+  }
+
+  /// Syncs the Wasm startup loader CSS and HTML from `website/brand-identity.html` (SSOT)
+  /// into a `Web/index.html` template when the brand sheet is present in `crossSwiftRoot`.
+  static func syncBrandLoader(into html: String, crossSwiftRoot: URL) -> String {
+    let brandURL = crossSwiftRoot.appendingPathComponent("website/brand-identity.html")
+    guard let brandHTML = try? String(contentsOf: brandURL, encoding: .utf8) else {
+      return html
+    }
+    return syncBrandLoader(into: html, brandIdentityHTML: brandHTML)
+  }
+
+  static func syncBrandLoader(into html: String, brandIdentityHTML: String) -> String {
+    var result = html
+    if let css = extractDelimitedBlock(
+      in: brandIdentityHTML,
+      start: "<style id=\"loader-style\">",
+      end: "</style>"
+    ) {
+      result = replaceDelimitedBlock(
+        in: result,
+        start: "<style id=\"loader-style\">",
+        end: "</style>",
+        with: css
+      )
+    }
+    if let markup = extractDelimitedBlock(
+      in: brandIdentityHTML,
+      start: "<template id=\"loader-template\">",
+      end: "</template>"
+    ) {
+      result = replaceDelimitedBlock(
+        in: result,
+        start: "<!-- loader-markup:start -->",
+        end: "<!-- loader-markup:end -->",
+        with: markup
+      )
+    }
+    return result
+  }
+
+  static func extractDelimitedBlock(in text: String, start: String, end: String) -> String? {
+    guard let startRange = text.range(of: start),
+          let endRange = text.range(of: end, range: startRange.upperBound..<text.endIndex)
+    else {
+      return nil
+    }
+    return String(text[startRange.upperBound..<endRange.lowerBound])
+  }
+
+  private static func replaceDelimitedBlock(
+    in text: String,
+    start: String,
+    end: String,
+    with replacement: String
+  ) -> String {
+    guard let startRange = text.range(of: start),
+          let endRange = text.range(of: end, range: startRange.upperBound..<text.endIndex)
+    else {
+      return text
+    }
+    var updated = text
+    updated.replaceSubrange(startRange.upperBound..<endRange.lowerBound, with: replacement)
+    return updated
   }
 }
