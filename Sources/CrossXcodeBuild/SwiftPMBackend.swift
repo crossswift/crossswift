@@ -642,14 +642,25 @@ public final class SwiftPMBackend {
     }
   }
 
-  // Older checkouts and standalone Web builds keep the single-root backend.
+  // Support both the current CoreSources layout (`../../core/web`) and older
+  // checkouts that kept a `Sources/CNativeAPI/core` symlink.
   static func windowHostDirectory(_ binding: URL?) -> URL? {
-    guard let root = binding?.appendingPathComponent("Sources/CNativeAPI/core/web"),
-      windowHostFiles.allSatisfy({
+    guard let binding else { return nil }
+    let candidates = [
+      binding
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("core/web"),
+      binding.appendingPathComponent("Sources/CNativeAPI/core/web"),
+    ]
+    for root in candidates {
+      if windowHostFiles.allSatisfy({
         FileManager.default.fileExists(atPath: root.appendingPathComponent($0).path)
-      })
-    else { return nil }
-    return root
+      }) {
+        return root
+      }
+    }
+    return nil
   }
 
   public static func resolveNativeAPISwiftRoot(
@@ -667,8 +678,16 @@ public final class SwiftPMBackend {
 
     for candidate in candidates {
       let pkg = candidate.appendingPathComponent("Package.swift").path
-      let coreSrc = candidate.appendingPathComponent("Sources/CNativeAPI/core/src").path
-      if fm.fileExists(atPath: pkg) && fm.fileExists(atPath: coreSrc) {
+      let legacyCoreSrc = candidate.appendingPathComponent("Sources/CNativeAPI/core/src").path
+      let coreSources = candidate.appendingPathComponent("Sources/CNativeAPI/CoreSources").path
+      let workspaceCoreSrc = candidate
+        .deletingLastPathComponent()
+        .deletingLastPathComponent()
+        .appendingPathComponent("core/src")
+        .path
+      let hasCore = fm.fileExists(atPath: legacyCoreSrc)
+        || (fm.fileExists(atPath: coreSources) && fm.fileExists(atPath: workspaceCoreSrc))
+      if fm.fileExists(atPath: pkg) && hasCore {
         return candidate
       }
     }
@@ -714,6 +733,12 @@ public final class SwiftPMBackend {
 
   private func ensureWindowsNativeAPICoreJunction(nativeAPISwiftRoot: URL) throws {
     let fm = FileManager.default
+    // Current NativeAPI Swift bindings compile `core` via generated forwarding shims under
+    // `Sources/CNativeAPI*/CoreSources` and do not use a `Sources/CNativeAPI/core` symlink/junction.
+    let coreSources = nativeAPISwiftRoot.appendingPathComponent("Sources/CNativeAPI/CoreSources")
+    if fm.fileExists(atPath: coreSources.path) {
+      return
+    }
     let coreLink = nativeAPISwiftRoot.appendingPathComponent("Sources/CNativeAPI/core")
     let coreTarget = nativeAPISwiftRoot
       .deletingLastPathComponent()

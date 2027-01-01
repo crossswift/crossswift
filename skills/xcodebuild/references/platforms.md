@@ -10,7 +10,7 @@ When both a build setting and an environment variable exist, the build setting t
 | Variable / Setting | Kind | Purpose |
 | --- | --- | --- |
 | `CROSS_SWIFTUI_PATH` | env (or `--crossswift-path`) | Path to the `crossswift` repository root (must contain `Package.swift` and `Sources/CrossSwiftUI`). |
-| `NATIVEAPI_SWIFT_PATH` | env (or `--nativeapi-path`) | Path to `nativeapi/bindings/swift` (must contain `Package.swift` and `Sources/CNativeAPI/core/src`). Required for Windows, Linux, and HarmonyOS SwiftUI; not required for Wasm or Android. |
+| `NATIVEAPI_SWIFT_PATH` | env (or `--nativeapi-path`) | Path to `nativeapi/bindings/swift` (must contain `Package.swift` and either `Sources/CNativeAPI/CoreSources` with `../../core/src`, or legacy `Sources/CNativeAPI/core/src`). Required for Windows, Linux, and HarmonyOS SwiftUI; not required for Wasm or Android. |
 | `SWIFT_TOOLCHAIN_BIN` | env | Directory containing `swift` / `swiftc` to prefer over `swiftly` and `PATH` for Wasm, HarmonyOS, and Android cross-compiles. |
 | `SYMROOT` | build setting | Override `<derivedDataPath>/Build/Products`. |
 | `CONFIGURATION_BUILD_DIR` | build setting | Override `<SYMROOT>/<Configuration>` staging parent directory. |

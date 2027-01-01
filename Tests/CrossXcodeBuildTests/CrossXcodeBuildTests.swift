@@ -568,6 +568,34 @@ final class CrossXcodeBuildTests: XCTestCase {
     }
   }
 
+  func testResolveNativeAPISwiftRootAndWindowHostSupportCoreSourcesLayout() throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+
+    let binding = root.appendingPathComponent("nativeapi/bindings/swift")
+    let coreSources = binding.appendingPathComponent("Sources/CNativeAPI/CoreSources")
+    let coreSrc = root.appendingPathComponent("nativeapi/core/src")
+    let coreWeb = root.appendingPathComponent("nativeapi/core/web")
+    let crossSwift = root.appendingPathComponent("crossswift")
+    try FileManager.default.createDirectory(at: coreSources, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: coreSrc, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: coreWeb, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: crossSwift, withIntermediateDirectories: true)
+    try Data().write(to: binding.appendingPathComponent("Package.swift"))
+    try Data().write(to: coreWeb.appendingPathComponent("window-host.js"))
+    try Data().write(to: coreWeb.appendingPathComponent("window-host.css"))
+
+    let resolved = try SwiftPMBackend.resolveNativeAPISwiftRoot(
+      explicit: binding,
+      crossSwiftRoot: crossSwift
+    )
+    XCTAssertEqual(resolved.standardizedFileURL, binding.standardizedFileURL)
+    XCTAssertEqual(
+      SwiftPMBackend.windowHostDirectory(binding)?.standardizedFileURL,
+      coreWeb.standardizedFileURL
+    )
+  }
+
   func testHarmonyBuilderDetectsMainAppTypeAndRendersHostExports() throws {
     let appSwift = repositoryRoot.appendingPathComponent("Examples/XcodeDemo/XcodeDemo/XcodeDemoApp.swift")
     let detected = HarmonyBuilder.detectMainAppTypeName(in: [appSwift])
