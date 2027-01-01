@@ -28,15 +28,9 @@
 
   extension NativeAPI.Window {
     /// Converts a client-space rectangle (top-left origin relative to the window's
-    /// content area, in logical points) to screen coordinates using `clientToScreen(_:)`.
+    /// content area, in logical points) to screen coordinates using `clientRectToScreen(_:)`.
     public func clientToScreen(_ clientRect: NativeAPI.Rectangle) -> NativeAPI.Rectangle {
-      let origin = clientToScreen(NativeAPI.Point(x: clientRect.x, y: clientRect.y))
-      return NativeAPI.Rectangle(
-        x: origin.x,
-        y: origin.y,
-        width: clientRect.width,
-        height: clientRect.height
-      )
+      clientRectToScreen(clientRect)
     }
   }
 
@@ -332,57 +326,7 @@
 
   // MARK: - NativeOverlay
 
-  public struct NativeOverlayConfiguration: Equatable {
-    public var frame: NativeAPI.Rectangle
-    public var level: WindowLevel
-    public var ignoresMouseEvents: Bool
-    public var forwardsMouseMoveWhenIgnoring: Bool
-    public var isFocusable: Bool
-    public var hasShadow: Bool
-    public var enablesInactiveHover: Bool
-    public var lightDismiss: Bool
-    public var backgroundColor: NativeAPI.Color
-
-    public init(
-      frame: NativeAPI.Rectangle,
-      level: WindowLevel = .floating,
-      ignoresMouseEvents: Bool = false,
-      forwardsMouseMoveWhenIgnoring: Bool = false,
-      isFocusable: Bool = false,
-      hasShadow: Bool = true,
-      enablesInactiveHover: Bool = true,
-      lightDismiss: Bool = false,
-      backgroundColor: NativeAPI.Color = NativeAPI.Color.fromRgba(0, green: 0, blue: 0, alpha: 0)
-    ) {
-      self.frame = frame
-      self.level = level
-      self.ignoresMouseEvents = ignoresMouseEvents
-      self.forwardsMouseMoveWhenIgnoring = forwardsMouseMoveWhenIgnoring
-      self.isFocusable = isFocusable
-      self.hasShadow = hasShadow
-      self.enablesInactiveHover = enablesInactiveHover
-      self.lightDismiss = lightDismiss
-      self.backgroundColor = backgroundColor
-    }
-
-    public static func == (lhs: NativeOverlayConfiguration, rhs: NativeOverlayConfiguration) -> Bool {
-      lhs.frame.x == rhs.frame.x
-        && lhs.frame.y == rhs.frame.y
-        && lhs.frame.width == rhs.frame.width
-        && lhs.frame.height == rhs.frame.height
-        && lhs.level == rhs.level
-        && lhs.ignoresMouseEvents == rhs.ignoresMouseEvents
-        && lhs.forwardsMouseMoveWhenIgnoring == rhs.forwardsMouseMoveWhenIgnoring
-        && lhs.isFocusable == rhs.isFocusable
-        && lhs.hasShadow == rhs.hasShadow
-        && lhs.enablesInactiveHover == rhs.enablesInactiveHover
-        && lhs.lightDismiss == rhs.lightDismiss
-        && lhs.backgroundColor.r == rhs.backgroundColor.r
-        && lhs.backgroundColor.g == rhs.backgroundColor.g
-        && lhs.backgroundColor.b == rhs.backgroundColor.b
-        && lhs.backgroundColor.a == rhs.backgroundColor.a
-    }
-  }
+  public typealias NativeOverlayConfiguration = NativeAPI.NativeOverlayConfiguration
 
   @MainActor
   public final class NativeOverlay {
@@ -463,17 +407,12 @@
         NativeAPIViewBackend.prepareApplication()
       #endif
       guard let overlayWindow = NativeAPI.Window.create() else { return nil }
-      _ = overlayWindow.setFrameless(true)
       overlayWindow.setResizable(false)
       overlayWindow.setMinimizable(false)
       overlayWindow.setMaximizable(false)
-      overlayWindow.setNonActivating(!configuration.isFocusable)
-      _ = overlayWindow.setParentWindow(parent)
+      _ = configuration.configurePopupWindow(overlayWindow, parent: parent)
 
       let overlay = NativeOverlay(configuration: configuration, onClose: onClose)
-      overlay.window = overlayWindow
-      overlay.parentWindow = parent
-      overlay.applyConfiguration(configuration, to: overlayWindow)
 
       #if NATIVEAPI_WASI_WEB
         guard let document = JSObject.global.document.object,
@@ -495,6 +434,8 @@
           return nil
         }
       #endif
+      overlay.window = overlayWindow
+      overlay.parentWindow = parent
       let model = ContentModel(
         CrossSwiftUIRuntime.AnyView(content().nativeWindow(overlayWindow))
       )
@@ -526,10 +467,7 @@
         renderer.mount()
       #endif
 
-      if let contentView = overlayWindow.contentView {
-        contentView.setInactiveHoverEnabled(configuration.enablesInactiveHover)
-        contentView.dispose()
-      }
+      configuration.applyContentViewSettings(to: overlayWindow)
 
       overlay.parentWindowListenerId = parent.addListener { [weak overlay] event in
         guard case .closed = event else { return }
@@ -592,7 +530,7 @@
     public func update(configuration: NativeOverlayConfiguration) {
       guard isPresented, let overlayWindow = window else { return }
       self.configuration = configuration
-      applyConfiguration(configuration, to: overlayWindow)
+      configuration.apply(to: overlayWindow)
       #if NATIVEAPI_WASI_WEB
         let renderer = webWindow?.renderer
         renderer?.resize(
@@ -610,10 +548,7 @@
           )
         )
       #endif
-      if let contentView = overlayWindow.contentView {
-        contentView.setInactiveHoverEnabled(configuration.enablesInactiveHover)
-        contentView.dispose()
-      }
+      configuration.applyContentViewSettings(to: overlayWindow)
     }
 
     public func close() {
@@ -670,22 +605,6 @@
       callback?()
     }
 
-    private func applyConfiguration(
-      _ config: NativeOverlayConfiguration,
-      to overlayWindow: NativeAPI.Window
-    ) {
-      overlayWindow.setFocusable(config.isFocusable)
-      overlayWindow.setNonActivating(!config.isFocusable)
-      _ = overlayWindow.setLevel(config.level)
-      overlayWindow.setHasShadow(config.hasShadow)
-      overlayWindow.setBackgroundColor(config.backgroundColor)
-      overlayWindow.setBounds(config.frame)
-      _ = overlayWindow.setIgnoreMouseEvents(
-        config.ignoresMouseEvents,
-        forward: config.forwardsMouseMoveWhenIgnoring
-      )
-      _ = overlayWindow.setLightDismiss(config.lightDismiss)
-    }
   }
 
   @MainActor
