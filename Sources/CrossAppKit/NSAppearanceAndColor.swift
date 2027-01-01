@@ -275,6 +275,37 @@ open class NSColor: NSObject, NSSecureCoding, @unchecked Sendable {
   }
   public static let linkColor = controlAccentColor
 
+  /// Cached `NativeAPI.SystemColors` results. nativeapi-core rebuilds its system snapshot on
+  /// every `getSystemColor` call, so repeated `NSColor` resolution during layout would query
+  /// the OS each time. The cache is keyed by the system brightness; a flip invalidates it.
+  private static let _systemColorCacheLock = NSLock()
+  private static var _systemColorCache: (dark: Bool, colors: [NativeAPI.SystemColorRole: NSColor])?
+
+  private static func cachedSystemColor(_ role: NativeAPI.SystemColorRole) -> NSColor? {
+    let system = NativeAPI.SystemColors.shared
+    guard system.isSupported() else { return nil }
+    let dark = NativeAPI.Application.shared.getSystemBrightness() == .dark
+    _systemColorCacheLock.lock()
+    defer { _systemColorCacheLock.unlock() }
+    if let cache = _systemColorCache, cache.dark == dark {
+      return cache.colors[role]
+    }
+    var colors: [NativeAPI.SystemColorRole: NSColor] = [:]
+    // `SystemColorRole` is a C-backed enum without `CaseIterable`; its raw values are contiguous.
+    for raw: CInt in 0...11 {
+      guard let candidate = NativeAPI.SystemColorRole(rawValue: raw) else { continue }
+      let entry = system.getSystemColor(candidate, backend: .auto)
+      guard entry.available else { continue }
+      let r = CGFloat(entry.color.r) / 255
+      let g = CGFloat(entry.color.g) / 255
+      let b = CGFloat(entry.color.b) / 255
+      let a = CGFloat(entry.color.a) / 255
+      colors[candidate] = NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+    }
+    _systemColorCache = (dark, colors)
+    return colors[role]
+  }
+
   /// Resolves a semantic colour through `NativeAPI.SystemColors` (the same source the SwiftUI
   /// desktop backend uses in `NativeAPISystemAppearance`), falling back to the hard-coded
   /// Apple constant when the platform has no value for `role` or when the requested
@@ -285,19 +316,10 @@ open class NSColor: NSObject, NSSecureCoding, @unchecked Sendable {
     for appearance: NSAppearance,
     fallback: NSColor
   ) -> NSColor {
-    let system = NativeAPI.SystemColors.shared
-    guard system.isSupported() else { return fallback }
     let wantsDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
     let systemDark = NativeAPI.Application.shared.getSystemBrightness() == .dark
     guard wantsDark == systemDark else { return fallback }
-    let entry = system.getSystemColor(role, backend: .auto)
-    guard entry.available else { return fallback }
-    return NSColor(
-      srgbRed: CGFloat(entry.color.r) / 255,
-      green: CGFloat(entry.color.g) / 255,
-      blue: CGFloat(entry.color.b) / 255,
-      alpha: CGFloat(entry.color.a) / 255
-    )
+    return cachedSystemColor(role) ?? fallback
   }
 
   public static let labelColor = NSColor(name: "labelColor") {
