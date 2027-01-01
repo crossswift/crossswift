@@ -22,6 +22,13 @@ import PackageDescription
 //                   `CrossUIKit` hosting), WebAssembly (`Web/` DOM backend),
 //                   Android (`Android/` JNI bridge via `CSwiftUIAndroid` + Compose),
 //                   and HarmonyOS (`Harmony/` backend + ArkTS host).
+//                   `Desktop/Runtime/` holds the generic desktop SwiftUI runtime
+//                   responsibilities sunk from design systems and apps
+//                   (floating panels, window overlays, modal presentation,
+//                   editor commands, drag regions, native menu sessions).
+//   CrossHostedWindowKit  Apple-only counterpart of the desktop host's
+//                   `CrossHostedWindow`: system SwiftUI + AppKit driven through
+//                   NativeAPI (`Sources/CrossHostedWindowKit/`), macOS only.
 //   CrossAppKit     cross-platform AppKit implementation (re-exported as `AppKit`
 //                   on Windows/Linux, backed by NativeAPI and direct `WinSDK`).
 //   CrossFoundation Apple Foundation extensions plus `Sources/AppleShims/*`
@@ -573,6 +580,21 @@ if buildCrossAppKit {
     ),
   ]
 }
+
+#if os(macOS)
+// The Apple `CrossHostedWindow`: system SwiftUI hosted in AppKit windows whose
+// lifecycle and chrome go through NativeAPI, so apps share the desktop host's
+// window API instead of forking it per app.
+if hasNativeAPI {
+  targets.append(
+    .target(
+      name: "CrossHostedWindowKit",
+      dependencies: ["CrossSwiftUIRuntime", .product(name: "NativeAPI", package: "NativeAPI")],
+      linkerSettings: [.linkedFramework("AppKit", .when(platforms: [.macOS]))]
+    ))
+  products.append(.library(name: "CrossHostedWindowKit", targets: ["CrossHostedWindowKit"]))
+}
+#endif
 
 if buildForDesktop {
   targets += [
