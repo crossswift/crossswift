@@ -29,6 +29,7 @@ case "windows", "linux":
     dependencies: [
       .package(name: "CrossSwift", path: crossSwift),
       .package(name: "NativeAPI", path: nativeAPI),
+      .package(name: "UIParity", path: "../.."),
     ],
     targets: [
       .executableTarget(
@@ -38,6 +39,7 @@ case "windows", "linux":
           .product(name: "CrossSwiftUI", package: "CrossSwift"),
           .product(name: "CrossSwiftUIRuntime", package: "CrossSwift"),
           .product(name: "NativeAPI", package: "NativeAPI"),
+          .product(name: "UIParityFrameDiagnostics", package: "UIParity"),
         ],
         path: ".",
         exclude: [
