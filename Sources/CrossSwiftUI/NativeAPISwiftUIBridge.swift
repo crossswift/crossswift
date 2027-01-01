@@ -34,6 +34,47 @@
     }
   }
 
+  // MARK: - SwiftUI.Color <-> NativeAPI.Color Bridge
+
+  /// Concrete, non-premultiplied sRGB components, each in the range `0...1`.
+  /// Mirrors `NativeAPI.ResolvedRGBA` on Apple platforms.
+  public struct ResolvedRGBA: Sendable, Equatable {
+    public let red: Double
+    public let green: Double
+    public let blue: Double
+    public let alpha: Double
+
+    fileprivate init(_ r: Double, _ g: Double, _ b: Double, _ a: Double) {
+      func clamp(_ v: Double) -> Double { v.isFinite ? min(1, max(0, v)) : 0 }
+      red = clamp(r)
+      green = clamp(g)
+      blue = clamp(b)
+      alpha = clamp(a)
+    }
+
+    public var nativeColor: NativeAPI.Color {
+      func byte(_ v: Double) -> UInt8 { UInt8((v * 255).rounded()) }
+      return NativeAPI.Color(r: byte(red), g: byte(green), b: byte(blue), a: byte(alpha))
+    }
+  }
+
+  extension CrossSwiftUIRuntime.Color {
+    /// Resolves the color for the requested appearance, matching
+    /// `NativeAPI/SwiftUI/Color+SwiftUI.swift` on Apple platforms.
+    @MainActor
+    public func nativeResolvedRGBA(dark: Bool) -> ResolvedRGBA? {
+      var environment = CrossSwiftUIRuntime.EnvironmentValues()
+      environment.colorScheme = dark ? .dark : .light
+      let value = resolve(in: environment)
+      return ResolvedRGBA(
+        Double(value.red),
+        Double(value.green),
+        Double(value.blue),
+        Double(value.opacity)
+      )
+    }
+  }
+
   // MARK: - NativeAPI.Image <-> SwiftUI Bridge
 
   extension NativeAPI.Image {
