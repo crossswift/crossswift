@@ -1,7 +1,7 @@
 #if CROSS_SWIFTUI_ZERO_FOUNDATION || (CROSS_SWIFTUI_ESSENTIALS && (os(Windows) || os(WASI) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)))
 #if os(Windows)
   import WinSDK
-#elseif os(Linux)
+#elseif os(Linux) && !CROSS_SWIFTUI_ZERO_FOUNDATION
   import FoundationEssentials
 #endif
 

@@ -75,7 +75,8 @@ private func _zfEnvironment() -> [String: String] {
       p += len + 1
     }
   #elseif canImport(Glibc) || canImport(Musl)
-    var p = environ
+    let env: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>? = environ
+    guard var p = env else { return result }
     while let entry = p.pointee {
       add(String(cString: entry))
       p += 1
@@ -1123,6 +1124,21 @@ public final class FileManager: @unchecked Sendable {
     return URL(fileURLWithPath: env["USERPROFILE"] ?? env["HOME"] ?? "/", isDirectory: true)
   }
   public var currentDirectoryPath: String { "/" }
+
+  #if os(Linux)
+  public func destinationOfSymbolicLink(atPath path: String) throws -> String {
+    var buffer = [UInt8](repeating: 0, count: 256)
+    while true {
+      let n: Int = buffer.withUnsafeMutableBytes { raw in
+        guard let base = raw.baseAddress else { return -1 }
+        return readlink(path, base.assumingMemoryBound(to: CChar.self), raw.count)
+      }
+      guard n >= 0 else { throw NSError(domain: "POSIX", code: Int(errno)) }
+      if n < buffer.count { return String(decoding: buffer.prefix(n), as: UTF8.self) }
+      buffer = [UInt8](repeating: 0, count: buffer.count * 2)
+    }
+  }
+  #endif
 
   public func fileExists(atPath path: String) -> Bool {
     #if os(Windows)

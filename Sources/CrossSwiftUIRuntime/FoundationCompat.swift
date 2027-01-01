@@ -908,6 +908,9 @@ public final class UserDefaults: @unchecked Sendable {
       // A provider is consulted once per instance; one installed later still binds lazily.
       didResolveStore = true
       if let store = provider(suiteName) {
+        #if !((os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)) && !CROSS_SWIFTUI_ZERO_FOUNDATION)
+          self.persistenceURL = nil
+        #endif
         self.store = store
         self.storage = store.load()
         return
@@ -922,7 +925,8 @@ public final class UserDefaults: @unchecked Sendable {
       let appName = ProcessInfo.processInfo.processName.isEmpty
         ? "CrossSwiftApp"
         : ProcessInfo.processInfo.processName
-      let fileName = (suiteName?.isEmpty == false ? suiteName! : appName) + ".defaults.json"
+      let effectiveSuite = suiteName.flatMap { $0.isEmpty ? nil : $0 } ?? appName
+      let fileName = effectiveSuite + ".defaults.json"
       let base = FileManager.default.homeDirectoryForCurrentUser
         .appendingPathComponent(".local/share/CrossSwift", isDirectory: true)
       let url = base.appendingPathComponent(fileName)
@@ -1894,9 +1898,6 @@ public final class NotificationCenter: @unchecked Sendable {
   public static let `default` = NotificationCenter()
 
   private final class Token: NSObject, @unchecked Sendable {
-    // `WinSDK` also declares `UUID` (`typedef GUID UUID`); qualify so the essentials build on
-    // Windows resolves to the Foundation type.
-    let id = FoundationEssentials.UUID()
     let name: Notification.Name?
     let objectID: ObjectIdentifier?
     let handler: (Notification) -> Void
