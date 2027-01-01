@@ -66,6 +66,23 @@ print(report.summary)
 - 安全输入框省略敏感文字几何。系统报告的字重可能被合并到可用字体，需配合相同字号的实际像素核对。文字截断标记是排查线索，需回看图像。
 - 在 Windows App SDK 1.6 上，WinUI 3 报告圆角裁切为 `approximate` 时，叠加 XAML 矩形裁切与合成层圆角裁切可能导致进程退出。CrossSwift 对该组合保留矩形边界裁切。Canvas 绘制自身的圆角路径，子内容边缘仍可能呈直角。复测应包含 `desktop-text-inputs-light`、`desktop-layout-interactive-light` 和 `desktop-composition-light`。
 
+### 核对宿主采集证据（`host-evidence`）
+
+对单页采集产物运行 `host-evidence`，直接按 `<page-prefix>` 读取同前缀的 `<prefix>-screen-{0,1,2}-host.json` 与 `<prefix>-diagnostics.json`（若存在同前缀 `<prefix>-manifest.json` 则附带读取 `windowActivity`），不跟随元数据中记录的任何文件路径，且拒绝符号链接。
+
+```sh
+swift run crossuiparity gallery host-evidence captures/win/desktop-buttons-light > host-evidence.json
+```
+
+- 逐帧报告请求与实际渲染后端、焦点、缩放倍率、后端回退、截图是否成功、帧就绪通知结果（区分 `ready`、`unsupported`、`missing`、`timeout` 与确认 `failed`）、诊断有效性与控件诊断汇总，并保留真实激活态（`real`）、模拟激活态（`simulated`）与缺失（`missing`）的区分。
+- 三帧之间 `pid`、请求或实际渲染后端、缩放倍率、焦点不一致时判为不通过。
+- 任一帧采集失败、后端回退、渲染后端不匹配、诊断无效，或帧就绪通知确认失败或超时时判为不通过。
+- 三帧之间 `sourceRevision` 不一致，或 `sourceRevision`、`os`、`frameCapture` 等元数据存在部分缺失、部分存在的混用情况时判为不通过。
+- 必需文件缺失、遇到符号链接或 JSON 与字段结构非法时直接报错终止。
+- 探针在 `*-host.json` 中记录操作系统元数据（不含主机名、用户名或敏感环境变量）；如需记录源码修订，可在采集时显式设置 `PARITY_SOURCE_REVISION` 为 7 到 40 位十六进制 Git SHA（不自动猜测或调用外部命令，非法值会中止采集）。
+- `host-evidence` 仅校验宿主元数据与控件诊断，不据此推断像素稳定性、视觉一致性或交互行为（报告中 `scope.pixelStabilityVerified`、`scope.visualParityVerified`、`scope.behaviorVerified` 恒为 `false`）。
+- 退出码 `0` 表示三帧宿主元数据与控件诊断完整、一致且通过校验；退出码 `1` 表示文件可读但存在一致性、采集失败、后端回退、诊断无效或帧就绪失败等问题；退出码 `2` 表示命令行参数错误、必需文件缺失、遇到符号链接或 JSON 与结构非法。
+
 ## 先选状态，再选主机
 
 [GalleryInventory.standard](Sources/UIParity/GalleryInventory.swift) 记录源码文件、View、初始状态、交互步骤、目标与排除项。计划项和小样是多对多的关系。一个 Picker 可以拆成多个选中值和禁用状态。即便它们都能截图，也不能由此证明弹出菜单、选择写回或键盘操作正确。

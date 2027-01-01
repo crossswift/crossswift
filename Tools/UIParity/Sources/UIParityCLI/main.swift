@@ -17,6 +17,7 @@ private let usage = """
          crossuiparity gallery interaction <events.json> <expectation.json>
          crossuiparity gallery interactions <expectations.json> <eventsDir>
          crossuiparity gallery interaction-coverage <coverage.json> <target> <batch.json>
+         crossuiparity gallery host-evidence <page-prefix>
 
   gallery interaction-coverage:
     Joins <coverage.json> (GalleryCoverageReport) and <batch.json> (GalleryInteractionBatchReport)
@@ -83,6 +84,8 @@ private func isHelpRequest(_ arguments: [String]) -> Bool {
     || arguments == ["gallery", "interactions", "--help"]
     || arguments == ["gallery", "interaction-coverage", "--help"]
     || arguments == ["gallery", "interaction-coverage", "-h"]
+    || arguments == ["gallery", "host-evidence", "--help"]
+    || arguments == ["gallery", "host-evidence", "-h"]
 }
 
 let arguments = Array(CommandLine.arguments.dropFirst())
@@ -231,6 +234,17 @@ if arguments.first == "gallery" {
       )
       FileHandle.standardOutput.write(try report.jsonData(prettyPrinted: true) + Data([0x0A]))
       exit(0)
+    } catch {
+      fail("crossuiparity: \(error)", code: 2)
+    }
+  case "host-evidence":
+    guard arguments.count == 3 else { fail(usage) }
+    do {
+      let report = try GalleryHostEvidence.evaluate(pagePrefix: arguments[2])
+      FileHandle.standardOutput.write(try report.jsonData(prettyPrinted: true) + Data([0x0A]))
+      exit(report.passed ? 0 : 1)
+    } catch let error as GalleryHostEvidenceError {
+      fail("crossuiparity: \(error)", code: 2)
     } catch {
       fail("crossuiparity: \(error)", code: 2)
     }
