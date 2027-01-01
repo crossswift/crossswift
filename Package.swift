@@ -23,7 +23,10 @@ import PackageDescription
 //                   Android (`Android/` JNI bridge via `CSwiftUIAndroid` + Compose),
 //                   and HarmonyOS (`Harmony/` backend + ArkTS host).
 //   CrossAppKit     cross-platform AppKit implementation (re-exported as `AppKit`
-//                   on Windows/Linux, backed by NativeAPI and direct `WinSDK`).
+//                   on Windows/Linux, backed by NativeAPI; the few `WinSDK` helpers
+//                   left in `Win32AppKitBridge.swift` cover capabilities nativeapi-core
+//                   has not exposed yet (nativeapi-core #249/#250/#251) and are marked
+//                   as such — never a second channel for a capability NativeAPI has).
 //   CrossFoundation Apple Foundation extensions plus `Sources/AppleShims/*`
 //                   (49 Apple system/framework shims, including `CoreGraphics`,
 //                   `Combine`, `CryptoKit`, `Carbon`, `UniformTypeIdentifiers`,
