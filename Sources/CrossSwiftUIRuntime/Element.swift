@@ -229,6 +229,7 @@ public struct NodeProps: Equatable {
   public var zIndex: Double = 0
   public var underline = false, strikethrough = false, aspectFit = false, hasAspectConstraint = false
   public var selectableText = false
+  package var composedTextRole: ComposedTextRole = .none
   public var aspectRatio: Double? = nil
   package var intrinsicImageWidth: Double? = nil, intrinsicImageHeight: Double? = nil
   public var transition: AnyTransition? = nil

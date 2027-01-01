@@ -1189,7 +1189,8 @@
                 weight: logicalFont.weight,
                 isItalic: face.isItalic,
                 lines: lines,
-                preserveBaseline: preserveBaseline
+                preserveBaseline: preserveBaseline,
+                composedTextRole: props.composedTextRole
               )
               // Only standalone titles with tall ascenders need the extra
               // row. Inline text keeps a stable typographic baseline.
@@ -1356,20 +1357,34 @@
           return size < 15 ? -0.8 : -1.25
         }
 
-        // Standalone compact text needs less downward compensation
-        // than composed control titles (such as menu pickers and buttons), which
-        // retain the standard compact control offset.
+        // Standalone 12 pt regular single-line text uses -0.4 to align with
+        // macOS without shifting controls. Composed text roles opt into their
+        // pair/hierarchy offsets: LabeledContent leading label shifts one
+        // physical pixel down (-1.2) to match its trailing value (-0.8) on
+        // 150% WinUI 3, and hierarchical VStack descriptions use -0.8.
         static func winUIVariableLabelBaselineOffset(
           size: Double,
           weight: Font.Weight,
           isItalic: Bool,
           lines: Double,
-          preserveBaseline: Bool
+          preserveBaseline: Bool,
+          composedTextRole: ComposedTextRole = .none
         ) -> Double {
-          if !preserveBaseline, lines == 1, size >= 12, size < 13, weight == .regular, !isItalic {
-            return -0.4
+          let base = winUIVariableBaselineOffset(size: size)
+          guard lines == 1, !isItalic, weight == .regular, size >= 12, size < 13 else {
+            return base
           }
-          return winUIVariableBaselineOffset(size: size)
+          if preserveBaseline {
+            return base
+          }
+          switch composedTextRole {
+          case .none:
+            return -0.4
+          case .labeledContentLabel:
+            return -1.2
+          case .labeledContentValue, .hierarchicalDescription:
+            return base
+          }
         }
 
         // Residual after centering the default composite's natural line box.

@@ -107,6 +107,19 @@ public struct NativePropFields: OptionSet, Hashable, Sendable {
   public static let all = NativePropFields(rawValue: (1 << 27) - 1)
 }
 
+/// Semantic role of a text node within a composed layout container, used by
+/// host backends to keep paired or stacked text baselines aligned without
+/// altering standalone text or control titles.
+package enum ComposedTextRole: Equatable, Hashable, Sendable {
+  case none
+  /// Leading label slot of a `LabeledContent` pair.
+  case labeledContentLabel
+  /// Trailing value/content slot of a `LabeledContent` pair.
+  case labeledContentValue
+  /// Secondary/smaller text stacked beneath a larger heading text in a `VStack`.
+  case hierarchicalDescription
+}
+
 /// Visual, content, control, and interaction property bag for a single retained
 /// native node positioned by ``LayoutEngine``.
 public struct NativeNodeProps: Equatable {
@@ -124,6 +137,7 @@ public struct NativeNodeProps: Equatable {
   public var strikethrough: Bool = false
   public var fixedWidth: Bool = false
   package var isMixedSizeBaselineText: Bool = false
+  package var composedTextRole: ComposedTextRole = .none
   public var multiline: Bool = false
   public var secure: Bool = false
   public var plainTextField: Bool = false
@@ -229,6 +243,7 @@ public struct NativeNodeProps: Equatable {
       || tracking != other.tracking || underline != other.underline
       || strikethrough != other.strikethrough || fixedWidth != other.fixedWidth
       || isMixedSizeBaselineText != other.isMixedSizeBaselineText
+      || composedTextRole != other.composedTextRole
     {
       mask.insert(.text)
     }

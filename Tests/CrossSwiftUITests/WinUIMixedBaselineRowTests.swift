@@ -4,94 +4,60 @@
 import XCTest
 
 final class WinUIMixedBaselineRowTests: XCTestCase {
-  func testMixedBaselineRowShiftMovesSingleLineSystemTextsUpByOnePhysicalPixel() {
+  func testMixedBaselineRowPreservesTypographicBaselineAcrossFontSizes() throws {
+    let measurer = NativeAPILeafMeasurer()
+    measurer.usesWinUILabels = true
+    measurer.rasterScale = 1.5
+
+    // 11 pt and 24 pt mixed-size baseline texts keep their exact variable-face
+    // baseline offsets without any extra row shift so both cap-bottoms stay
+    // flush (50.667 pt vs macOS 51.000 pt at 150% scale).
     var small = NativeNodeProps()
-    small.text = "Small"
+    small.text = "H"
     small.font = .system(size: 11)
+    let line11 = try XCTUnwrap(
+      TextMeasureRequest(text: small.text, font: small.font).desktopLineHeight
+    )
+    let standaloneSmall = measurer.labelOverflow(small, height: line11)
     small.isMixedSizeBaselineText = true
+    let mixedSmall = measurer.labelOverflow(small, height: line11)
+    XCTAssertEqual(standaloneSmall, -0.5, accuracy: 0.0001)
+    XCTAssertEqual(mixedSmall, standaloneSmall, accuracy: 0.0001)
 
     var large = NativeNodeProps()
-    large.text = "Large"
+    large.text = "H"
     large.font = .system(size: 24)
+    let line24 = try XCTUnwrap(
+      TextMeasureRequest(text: large.text, font: large.font).desktopLineHeight
+    )
+    let standaloneLarge = measurer.labelOverflow(large, height: line24)
     large.isMixedSizeBaselineText = true
+    let mixedLarge = measurer.labelOverflow(large, height: line24)
+    XCTAssertEqual(standaloneLarge, -1.0 / 1.5, accuracy: 0.0001)
+    XCTAssertEqual(mixedLarge, standaloneLarge, accuracy: 0.0001)
 
-    let scale = 1.5
-    let expectedShift = 1.0 / scale
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(small, height: 14, isButtonTitle: false, scale: scale),
-      expectedShift,
-      accuracy: 0.0001
+    // 12 pt regular in a mixed-size baseline row preserves the -0.8 compact
+    // typographic baseline instead of taking the standalone -0.4 optical shift.
+    var medium = NativeNodeProps()
+    medium.text = "H"
+    medium.font = .system(size: 12)
+    let line12 = try XCTUnwrap(
+      TextMeasureRequest(text: medium.text, font: medium.font).desktopLineHeight
     )
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(large, height: 28, isButtonTitle: false, scale: scale),
-      expectedShift,
-      accuracy: 0.0001
-    )
+    XCTAssertEqual(measurer.labelOverflow(medium, height: line12), -0.4, accuracy: 0.0001)
+    medium.isMixedSizeBaselineText = true
+    XCTAssertEqual(measurer.labelOverflow(medium, height: line12), -0.8, accuracy: 0.0001)
 
-    let logical = Rect(x: 10, y: 20, width: 60, height: 14)
-    let standaloneFrame = NativeAPIViewBackend.resolvedNativeFrame(
+    // Resolved native frames reflect the preserved baseline offset directly.
+    let logical = Rect(x: 10, y: 20, width: 60, height: line11)
+    let frame = NativeAPIViewBackend.resolvedNativeFrame(
       kind: .text,
       logicalRect: logical,
       usesWinUI: true,
       centersNativeLabels: true,
-      winUIOverflow: { -0.5 }
+      winUIOverflow: { measurer.labelOverflow(small, height: logical.height) }
     )
-    let mixedFrame = NativeAPIViewBackend.resolvedNativeFrame(
-      kind: .text,
-      logicalRect: logical,
-      usesWinUI: true,
-      centersNativeLabels: true,
-      winUIOverflow: {
-        -0.5 + NativeAPIViewBackend.winUIMixedBaselineRowShift(
-          small, height: logical.height, isButtonTitle: false, scale: scale)
-      }
-    )
-    XCTAssertEqual(standaloneFrame.y - mixedFrame.y, expectedShift, accuracy: 0.0001)
-  }
-
-  func testMixedBaselineRowShiftIgnoresStandaloneButtonsMultilineAndNonSystemText() {
-    let scale = 1.5
-    var props = NativeNodeProps()
-    props.text = "Sample"
-    props.font = .system(size: 11)
-
-    // Standalone text (not in a mixed baseline row)
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(props, height: 14, isButtonTitle: false, scale: scale),
-      0
-    )
-
-    props.isMixedSizeBaselineText = true
-    // Button / control title
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(props, height: 14, isButtonTitle: true, scale: scale),
-      0
-    )
-    // Two-line height
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(props, height: 28, isButtonTitle: false, scale: scale),
-      0
-    )
-    // Custom font
-    props.font = .custom("Georgia", size: 11)
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(props, height: 14, isButtonTitle: false, scale: scale),
-      0
-    )
-    // Explicit tracking
-    props.font = .system(size: 11)
-    props.tracking = 0.5
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(props, height: 14, isButtonTitle: false, scale: scale),
-      0
-    )
-    // Rich text runs
-    props.tracking = 0
-    props.textRuns = [NativeTextRun(text: "Sample")]
-    XCTAssertEqual(
-      NativeAPIViewBackend.winUIMixedBaselineRowShift(props, height: 14, isButtonTitle: false, scale: scale),
-      0
-    )
+    XCTAssertEqual(frame.y, logical.origin.y - mixedSmall, accuracy: 0.0001)
   }
 
   func testPlainTextFastPathBailsWhenMixedBaselineFlagChanges() {

@@ -234,8 +234,8 @@ public struct LabeledContent<Label: View, Content: View>: View {
     {
       // Outside a form the label and value are one intrinsic, baseline-aligned pair.
       HStack(alignment: .firstTextBaseline, spacing: 8) {
-        label
-        content
+        label.environment(\.composedTextRole, .labeledContentLabel)
+        content.environment(\.composedTextRole, .labeledContentValue)
       }
     } else {
       HStack(alignment: .center, spacing: 12) {
@@ -3111,6 +3111,10 @@ private enum FormStyleKindKey: EnvironmentKey {
   static let defaultValue: FormStyle.Kind? = nil
 }
 
+private enum ComposedTextRoleKey: EnvironmentKey {
+  static let defaultValue: ComposedTextRole = .none
+}
+
 extension EnvironmentValues {
   var inGroupedForm: Bool {
     get { self[InGroupedFormKey.self] }
@@ -3120,6 +3124,11 @@ extension EnvironmentValues {
   var formStyleKind: FormStyle.Kind? {
     get { self[FormStyleKindKey.self] }
     set { self[FormStyleKindKey.self] = newValue }
+  }
+
+  package var composedTextRole: ComposedTextRole {
+    get { self[ComposedTextRoleKey.self] }
+    set { self[ComposedTextRoleKey.self] = newValue }
   }
 }
 

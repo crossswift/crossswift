@@ -1003,6 +1003,71 @@ enum NativeNodeCoalescer {
     return mixed
   }
 
+  // Identify a standalone desktop LabeledContent pair whose trailing value is
+  // a selectable, regular, single-line plain text node.
+  private static func isSelectableLabeledContentPair(_ row: Element) -> Bool {
+    guard row.kind == .container(.horizontal),
+      row.props.verticalAlignment == .firstTextBaseline
+    else { return false }
+    var pair: [(node: Element, selectable: Bool)] = []
+    for child in row.children {
+      if child.kind == .spacer || child.kind == .empty { continue }
+      var node = child
+      var selectable = node.props.selectableText
+      while node.kind == .frame || node.kind == .padding || node.kind == .fragment {
+        guard node.children.count == 1 else { return false }
+        node = node.children[0]
+        selectable = selectable || node.props.selectableText
+      }
+      guard node.kind == .text, node.props.textRuns.isEmpty else { return false }
+      pair.append((node, selectable))
+    }
+    guard pair.count == 2 else { return false }
+    let label = pair[0].node
+    let value = pair[1].node
+    guard label.props.composedTextRole == .labeledContentLabel,
+      value.props.composedTextRole == .labeledContentValue,
+      pair[1].selectable,
+      !label.props.text.contains(where: { $0.isNewline }),
+      !value.props.text.contains(where: { $0.isNewline })
+    else { return false }
+    let valueFont = value.props.font ?? .body
+    guard valueFont.weight == .regular, !valueFont.isItalic else { return false }
+    if value.props.lineLimit != 1,
+      let line = TextMeasureRequest(text: value.props.text, font: value.props.font).desktopLineHeight,
+      value.frame.height > line * 1.5
+    {
+      return false
+    }
+    return true
+  }
+
+  // Identify a vertical text hierarchy (a larger heading stacked above smaller
+  // description/caption text) while the VStack structure is still available.
+  // Returns the largest font size when all non-empty children are plain texts
+  // with mixed font sizes.
+  private static func hierarchicalTextVStackMaxFontSize(_ stack: Element) -> CGFloat? {
+    guard stack.kind == .container(.vertical) else { return nil }
+    var minSize: CGFloat = .greatestFiniteMagnitude
+    var maxSize: CGFloat = 0
+    var textCount = 0
+    for child in stack.children {
+      if child.kind == .spacer || child.kind == .empty { continue }
+      var node = child
+      while node.kind == .frame || node.kind == .padding || node.kind == .fragment {
+        guard node.children.count == 1 else { return nil }
+        node = node.children[0]
+      }
+      guard node.kind == .text, node.props.textRuns.isEmpty else { return nil }
+      let size = (node.props.font ?? .body).size
+      minSize = min(minSize, size)
+      maxSize = max(maxSize, size)
+      textCount += 1
+    }
+    guard textCount >= 2, maxSize > minSize else { return nil }
+    return maxSize
+  }
+
   private static func collectEngineChildren(
     of element: Element,
     parentOrigin: Point,
@@ -1025,6 +1090,26 @@ enum NativeNodeCoalescer {
         for i in start..<result.count where result[i].kind == .text {
           result[i].props.isMixedSizeBaselineText = true
           result[i].coalescedToken = 0
+        }
+      } else if isSelectableLabeledContentPair(element),
+        result[start...].allSatisfy({ $0.kind == .text || $0.children.isEmpty && $0.kind == .container })
+      {
+        let textIndices = (start..<result.count).filter { result[$0].kind == .text }
+        if textIndices.count == 2 {
+          result[textIndices[0]].props.composedTextRole = .labeledContentLabel
+          result[textIndices[0]].coalescedToken = 0
+          result[textIndices[1]].props.composedTextRole = .labeledContentValue
+          result[textIndices[1]].coalescedToken = 0
+        }
+      } else if let maxFontSize = hierarchicalTextVStackMaxFontSize(element),
+        result[start...].allSatisfy({ $0.kind == .text || $0.children.isEmpty && $0.kind == .container })
+      {
+        for i in start..<result.count where result[i].kind == .text {
+          let size = (result[i].props.font ?? .body).size
+          if size < maxFontSize, result[i].props.composedTextRole == .none {
+            result[i].props.composedTextRole = .hierarchicalDescription
+            result[i].coalescedToken = 0
+          }
         }
       }
     }

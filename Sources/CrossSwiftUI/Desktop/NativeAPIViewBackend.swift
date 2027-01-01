@@ -1438,37 +1438,16 @@
         return false
       }
 
-      nonisolated static func winUIMixedBaselineRowShift(
-        _ props: NativeNodeProps,
-        height: Double,
-        isButtonTitle: Bool,
-        scale: Double
-      ) -> Double {
-        guard props.isMixedSizeBaselineText,
-          !isButtonTitle,
-          props.textRuns.isEmpty,
-          props.tracking == 0,
-          props.lineSpacing >= 0,
-          height.isFinite, height > 0,
-          let lineHeight = TextMeasureRequest(
-            text: props.text, font: props.font, lineSpacing: props.lineSpacing
-          ).desktopLineHeight,
-          abs(height - lineHeight) < 0.01
-        else { return 0 }
-        return 1 / max(1, scale.isFinite ? scale : 1)
-      }
-
+      // Mixed-size baseline rows keep their exact typographic baseline without
+      // an extra upward pixel shift so cap-bottoms stay flush across sizes.
       private func winUILabelOverflow(
         _ id: NativeNodeID, props: NativeNodeProps, height: Double, width: Double? = nil
       ) -> Double {
         let title = parentMap[id].flatMap { kinds[$0] } == .button
         let isControlTitle = title || Self.hasButtonAncestor(of: id, parentMap: parentMap, kinds: kinds)
-        let base = nativeLeafMeasurer.labelOverflow(
+        return nativeLeafMeasurer.labelOverflow(
           props, height: height, isButtonTitle: title, isControlTitle: isControlTitle,
           titleSnap: titleSnaps[id] ?? 0, width: width)
-        guard usesWinUI else { return base }
-        return base + Self.winUIMixedBaselineRowShift(
-          props, height: height, isButtonTitle: isControlTitle, scale: rasterScale)
       }
 
       private func updateLabelOriginIfNeeded(
@@ -3069,6 +3048,7 @@
           == TextMeasureRequest.isDesktopParagraph(current.text, font: current.font ?? .body)
         && previous.fixedWidth == current.fixedWidth
         && previous.isMixedSizeBaselineText == current.isMixedSizeBaselineText
+        && previous.composedTextRole == current.composedTextRole
     }
 
     private func updateNodeProps(id: NativeNodeID, changed: NativePropFields, props: NativeNodeProps) {

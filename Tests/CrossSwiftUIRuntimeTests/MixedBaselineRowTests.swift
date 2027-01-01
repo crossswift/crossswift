@@ -170,4 +170,97 @@ final class MixedBaselineRowTests: XCTestCase {
     after.isMixedSizeBaselineText = true
     XCTAssertTrue(after.changedFields(from: before).contains(.text))
   }
+
+  func testChangedFieldsReportsTextWhenComposedTextRoleChanges() {
+    var before = NativeNodeProps()
+    before.text = "Code"
+    before.font = .system(size: 12)
+    var after = before
+    after.composedTextRole = .labeledContentLabel
+    XCTAssertTrue(after.changedFields(from: before).contains(.text))
+  }
+
+  func testHierarchicalTextVStackMarksSmallerDescriptionsOnly() {
+    let engine = LayoutEngine()
+    var vstack = Element(
+      kind: .container(.vertical),
+      props: {
+        var p = NodeProps()
+        p.spacing = 4
+        return p
+      }(),
+      children: [
+        makeText("Heading", font: .system(size: 15, weight: .semibold), id: 101),
+        makeText("Description", font: .system(size: 12), id: 102),
+      ]
+    )
+    engine.layout(root: &vstack, in: Size(width: 240, height: 60))
+    let coalesced = NativeNodeCoalescer.coalesceEngineLayoutRoot(
+      vstack,
+      viewportSize: Size(width: 240, height: 60),
+      colorScheme: .light
+    )
+    let roles = coalesced.root.children.filter { $0.kind == .text }.map { $0.props.composedTextRole }
+    XCTAssertEqual(roles, [.none, .hierarchicalDescription])
+
+    // Same-size VStack texts remain unmarked.
+    var sameSizeStack = Element(
+      kind: .container(.vertical),
+      children: [
+        makeText("Line 1", font: .system(size: 12), id: 103),
+        makeText("Line 2", font: .system(size: 12), id: 104),
+      ]
+    )
+    engine.layout(root: &sameSizeStack, in: Size(width: 240, height: 60))
+    let sameCoalesced = NativeNodeCoalescer.coalesceEngineLayoutRoot(
+      sameSizeStack,
+      viewportSize: Size(width: 240, height: 60),
+      colorScheme: .light
+    )
+    XCTAssertEqual(
+      sameCoalesced.root.children.filter { $0.kind == .text }.map { $0.props.composedTextRole },
+      [.none, .none]
+    )
+  }
+
+  @MainActor
+  func testLabeledContentMarksOnlySelectableRegularSingleLinePairs() throws {
+    StateRegistry.shared.reset()
+    let backend = FakeNativeBackend()
+    backend.environment.configureDesktopControls()
+    let view = VStack(alignment: .leading, spacing: 8) {
+      LabeledContent("Key") {
+        Text(verbatim: "gypq").textSelection(.enabled).lineLimit(1)
+      }
+      LabeledContent("Token") {
+        Text(verbatim: "ab-90").textSelection(.enabled)
+      }
+      LabeledContent("Target", value: "macOS")
+      LabeledContent("Status") {
+        Text(verbatim: "Ready").fontWeight(.semibold).textSelection(.enabled)
+      }
+    }
+    .font(.system(size: 12))
+
+    let renderer = NativeRenderer(backend: backend, root: AnyView(view))
+    renderer.resize(to: Size(width: 240, height: 120))
+    renderer.mount()
+    defer { renderer.unmount() }
+
+    func role(for text: String) throws -> ComposedTextRole {
+      let node = try XCTUnwrap(backend.liveNodes.values.first {
+        $0.kind == .text && $0.props.text == text
+      })
+      return node.props.composedTextRole
+    }
+
+    XCTAssertEqual(try role(for: "Key"), .labeledContentLabel)
+    XCTAssertEqual(try role(for: "gypq"), .labeledContentValue)
+    XCTAssertEqual(try role(for: "Token"), .labeledContentLabel)
+    XCTAssertEqual(try role(for: "ab-90"), .labeledContentValue)
+    XCTAssertEqual(try role(for: "Target"), .none)
+    XCTAssertEqual(try role(for: "macOS"), .none)
+    XCTAssertEqual(try role(for: "Status"), .none)
+    XCTAssertEqual(try role(for: "Ready"), .none)
+  }
 }

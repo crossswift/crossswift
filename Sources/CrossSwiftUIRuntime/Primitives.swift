@@ -207,6 +207,7 @@ extension Text: _PrimitiveView {
     props.font = Self.resolveRunFont(base: baseFont, bold: textBold, italic: textItalic)
     props.foreground = textColor
     props.tracking = textTracking
+    props.composedTextRole = EnvironmentValues.current.composedTextRole
     if !runs.isEmpty {
       if EnvironmentValues.current.usesNativeVirtualization {
         let openURL = EnvironmentValues.current.openURL
