@@ -275,7 +275,7 @@ public final class CrossSoftKeyboard {
     isVisible = nextVisible
 
     let duration = animationDuration.isFinite ? max(0, animationDuration) : 0.25
-    #if CROSS_SWIFTUI_ZERO_FOUNDATION || (!os(WASI) && !CROSS_SWIFTUI_ESSENTIALS)
+    #if CROSS_SWIFTUI_ESSENTIALS || !os(WASI)
       let userInfo: [AnyHashable: Any] = [
         Self.frameBeginUserInfoKey: beginFrame,
         Self.frameEndUserInfoKey: endFrame,
