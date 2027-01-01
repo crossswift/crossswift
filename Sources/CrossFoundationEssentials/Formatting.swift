@@ -1,3 +1,4 @@
+#if CROSS_SWIFTUI_ESSENTIALS || (!os(WASI) && !CROSS_SWIFTUI_HARMONY)
 import struct CrossSwiftUIRuntime.Locale
 import CrossSwiftUIRuntime
 import FoundationEssentials
@@ -653,3 +654,4 @@ public func NSLog(_ format: String, _ argument: String) {
   let line = format.replacingOccurrences(of: "%@", with: argument)
   FileHandle.standardError.write(Data((line + "\n").utf8))
 }
+#endif

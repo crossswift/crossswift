@@ -633,7 +633,13 @@ public final class SwiftPMBackend {
 
   // NativeAPI added clipboard and file dialogs independently of the window host.
   static func webHostFiles(in directory: URL) -> [String] {
-    let optional = ["clipboard-host.js", "file-dialog-host.js"]
+    let optional = [
+      "application-host.js",
+      "clipboard-host.js",
+      "file-dialog-host.js",
+      "message-dialog-host.js",
+      "url-opener-host.js",
+    ]
     return windowHostFiles + optional.filter {
       FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
     }
@@ -1272,8 +1278,7 @@ public final class SwiftPMBackend {
     let sourcesRoot = buildRoot.appendingPathComponent("Sources")
     try fm.createDirectory(at: sourcesRoot, withIntermediateDirectories: true)
 
-    let shouldPreprocessSwift = (platform == .linux || platform == .windows)
-      || (platform == .wasm && foundationMode != .full)
+    let shouldPreprocessSwift = (platform == .linux || platform == .windows || platform == .wasm || platform == .harmonyos)
     var expectedRelativePaths = Set<String>()
 
     for target in project.allTargets {
@@ -1315,6 +1320,19 @@ public final class SwiftPMBackend {
             let rewritten: String
             if platform == .wasm && foundationMode != .full {
               rewritten = Self.rewriteFoundationImport(content, mode: foundationMode)
+            } else if (platform == .wasm || platform == .harmonyos) && foundationMode == .full {
+              if let importRegex = Self.foundationImportRegex,
+                 !content.contains("import CrossFoundation")
+              {
+                let ns = content as NSString
+                rewritten = importRegex.stringByReplacingMatches(
+                  in: content,
+                  range: NSRange(location: 0, length: ns.length),
+                  withTemplate: "$1import Foundation\n$1import CrossFoundation$2"
+                )
+              } else {
+                rewritten = content
+              }
             } else {
               let desktop = Self.preprocessSwiftSourceForCrossPlatform(
                 content,
@@ -2574,7 +2592,7 @@ public final class SwiftPMBackend {
           addDep(".product(name: \(swiftStringLiteral(mod)), package: \(swiftStringLiteral(crossSwiftIdentity)))")
         }
       }
-      if (platform == .linux || platform == .windows)
+      if (platform == .linux || platform == .windows || platform == .wasm || platform == .harmonyos)
         && foundationMode != .none
         && (!target.swiftSources.isEmpty
           || target.importedModules.contains("Foundation")

@@ -904,4 +904,40 @@ final class WasmBundlerAndOverridesTests: XCTestCase {
       )
     }
   #endif
+
+  func testWebHostFilesAndCrossSwiftLoaderWireAllNativeAPIWasiHosts() throws {
+    let fm = FileManager.default
+    let tmp = fm.temporaryDirectory.appendingPathComponent("crossswift-web-hosts-\(UUID().uuidString)")
+    try fm.createDirectory(at: tmp, withIntermediateDirectories: true)
+    defer { try? fm.removeItem(at: tmp) }
+
+    let expected = [
+      "window-host.js",
+      "window-host.css",
+      "application-host.js",
+      "clipboard-host.js",
+      "file-dialog-host.js",
+      "message-dialog-host.js",
+      "url-opener-host.js",
+    ]
+    for name in expected {
+      try "".write(to: tmp.appendingPathComponent(name), atomically: true, encoding: .utf8)
+    }
+    XCTAssertEqual(Set(SwiftPMBackend.webHostFiles(in: tmp)), Set(expected))
+
+    let loader = try String(
+      contentsOf: repositoryRoot.appendingPathComponent("Web/crossswift.js"),
+      encoding: .utf8
+    )
+    for module in [
+      "nativeapi_window",
+      "nativeapi_application",
+      "nativeapi_clipboard",
+      "nativeapi_file_dialog",
+      "nativeapi_message_dialog",
+      "nativeapi_url_opener",
+    ] {
+      XCTAssertTrue(loader.contains(module), "Web/crossswift.js missing \(module)")
+    }
+  }
 }

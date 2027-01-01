@@ -1,3 +1,4 @@
+#if CROSS_SWIFTUI_ESSENTIALS || (!os(WASI) && !CROSS_SWIFTUI_HARMONY)
 import struct CrossSwiftUIRuntime.Locale
 import FoundationEssentials
 #if os(Windows)
@@ -161,3 +162,4 @@ struct SystemDateFormat: Sendable {
     return Date(timeIntervalSince1970: millis / 1000.0)
   }
 }
+#endif
