@@ -6,7 +6,7 @@
   /// Thin Win32 helpers for capabilities `NativeAPI` does not expose yet (tracked in
   /// nativeapi-core #249 "missing primitives", #250 "new system modules" and #251
   /// "keyboard/text/font/window metrics"). Every helper here is a listed gap — running
-  /// application control, AUMID / UI language list, recycle bin, open-with-app, mouse
+  /// application control, AUMID / UI language list, open-with-app, mouse
   /// tracking session, key translation, window cursors and file icons — and must be
   /// deleted once the corresponding NativeAPI API ships (`specs/architecture.md` §4.2
   /// forbids a second channel for a capability Layer 1 already has). Clipboard, frameless
@@ -96,17 +96,6 @@
         }
       }
       return result
-    }
-
-    package static func emptyRecycleBin() -> Bool {
-      typealias EmptyFn = @convention(c) (HWND?, UnsafePointer<WCHAR>?, DWORD) -> HRESULT
-      guard let fn = loadProc("shell32.dll", "SHEmptyRecycleBinW", as: EmptyFn.self) else {
-        return false
-      }
-      // SHERB_NOCONFIRMATION (1) | SHERB_NOPROGRESSUI (2) | SHERB_NOSOUND (4)
-      let hr = fn(nil, nil, 0x00000007)
-      let eUnexpected = HRESULT(bitPattern: 0x8000FFFF)
-      return hr >= 0 || hr == eUnexpected
     }
 
     // MARK: - Windows & Processes

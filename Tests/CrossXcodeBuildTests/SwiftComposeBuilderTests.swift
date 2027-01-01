@@ -134,15 +134,15 @@ final class SwiftComposeBuilderTests: MobileBuildTestCase {
     let project = makeProject(
       root: tmp,
       name: "Example",
-      productName: "DazzUIMobileExample",
-      bundleID: "dev.example.dazzui",
+      productName: "DemoMobileExample",
+      bundleID: "dev.example.demoui",
       importedModules: ["SwiftCompose"]
     )
 
     for configuration in [BuildConfiguration.debug, BuildConfiguration.release] {
       let manifest = SwiftComposeBuilder.generatePackageManifest(
         project: project,
-        localTargetNames: ["DazzUIMobile"],
+        localTargetNames: ["DemoMobile"],
         internalTargetNames: [],
         configuration: configuration
       )

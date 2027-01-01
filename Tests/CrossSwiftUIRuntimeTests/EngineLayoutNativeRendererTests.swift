@@ -1623,11 +1623,11 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIFragmentOffsetAndRotationPreserved() async throws {
+  func testFragmentOffsetAndRotationPreserved() async throws {
     StateRegistry.shared.reset()
 
-    // Reproduces DazzUI.Slider thumb (`.tokenShadow` returns a `@ViewBuilder` switch `.fragment`,
-    // then `.offset(x:)` is applied) and DazzUI.Icon chevron (`@ViewBuilder` `.fragment` +
+    // Reproduces slider thumb (shadow modifier returns a `@ViewBuilder` switch `.fragment`,
+    // then `.offset(x:)` is applied) and icon chevron (`@ViewBuilder` `.fragment` +
     // `.rotationEffect(.degrees(90))` + `.onTapGesture`).
     struct FragmentShadowModifier: ViewModifier {
       let enabled: Bool
@@ -1704,7 +1704,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIHoverSweepExitOcclusionPruneAndTooltipZIndex() async throws {
+  func testHoverSweepExitOcclusionPruneAndTooltipZIndex() async throws {
     StateRegistry.shared.reset()
 
     struct HoverAndTooltipHarness: View {
@@ -1841,7 +1841,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUILazyVGridSingleItemRowAlignsLeading() async throws {
+  func testLazyVGridSingleItemRowAlignsLeading() async throws {
     StateRegistry.shared.reset()
     let columns = Array(repeating: GridItem(.flexible(), spacing: 8), count: 3)
     let root = LazyVGrid(columns: columns, spacing: 8) {
@@ -1868,10 +1868,10 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIMultipleSmallVirtualListsPreserveIntrinsicHeights() async throws {
+  func testMultipleSmallVirtualListsPreserveIntrinsicHeights() async throws {
     StateRegistry.shared.reset()
 
-    // Reproduces DazzUI Tree story page: multiple Card stages inside ScrollView { VStack },
+    // Reproduces a tree-stage page: multiple Card stages inside ScrollView { VStack },
     // each containing a small LazyVStack (8 rows = 224pt, 4 rows = 112pt) followed by prose.
     struct TreeStagePage: View {
       var body: some View {
@@ -1942,7 +1942,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIMenuSheetPopoverInitialScrollGeometryShrinksToContentHeight() async throws {
+  func testMenuSheetPopoverInitialScrollGeometryShrinksToContentHeight() async throws {
     StateRegistry.shared.reset()
 
     struct MenuScrollEdge: Equatable {
@@ -1999,7 +1999,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIOverlayHostDialogAndSceneStatePublishedClicks() async throws {
+  func testOverlayHostDialogAndSceneStatePublishedClicks() async throws {
     StateRegistry.shared.reset()
 
     @MainActor final class TestOverlayStack: CrossSwiftUIRuntime.ObservableObject {
@@ -2100,7 +2100,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUISplitterDragZeroMinimumDistanceAllowsDoubleTapReset() async throws {
+  func testSplitterDragZeroMinimumDistanceAllowsDoubleTapReset() async throws {
     StateRegistry.shared.reset()
     var dragEndedCount = 0
     var doubleTapCount = 0
@@ -2145,10 +2145,10 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIExactDialogSegmentTreeAndTooltipRepro() async throws {
+  func testExactDialogSegmentTreeAndTooltipRepro() async throws {
     StateRegistry.shared.reset()
 
-    // Exact reproduction of DazzUI's Pressable + OptionalHelpModifier + SpecimenFrame
+    // Exact reproduction of Pressable + OptionalHelpModifier + SpecimenFrame
     struct ReproOptionalHelp: ViewModifier {
       let help: String?
       func body(content: Content) -> some View {
@@ -2363,17 +2363,17 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
   }
 
   @MainActor
-  func testDazzUIExactTooltipTransitionDialogPortalAndTreeVirtualListRepro() async throws {
+  func testExactTooltipTransitionDialogPortalAndTreeVirtualListRepro() async throws {
     StateRegistry.shared.reset()
 
-    // 1. Exact DazzUI Pressable + ButtonStyle + OptionalHelp
-    struct DazzOptionalHelp: ViewModifier {
+    // 1. Exact Pressable + ButtonStyle + OptionalHelp
+    struct OptionalHelpFixture: ViewModifier {
       let help: String?
       func body(content: Content) -> some View {
         if let help, !help.isEmpty { content.help(help) } else { content }
       }
     }
-    struct DazzPressableStyle<C: View>: ButtonStyle {
+    struct PressableStyleFixture<C: View>: ButtonStyle {
       let hovered: Bool
       let enabled: Bool
       let content: (Bool, Bool) -> C
@@ -2381,7 +2381,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
         content(hovered, configuration.isPressed).contentShape(Rectangle())
       }
     }
-    struct DazzPressable<C: View>: View {
+    struct PressableFixture<C: View>: View {
       let action: (() -> Void)?
       let enabled: Bool
       let content: (Bool, Bool) -> C
@@ -2389,17 +2389,17 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       var body: some View {
         let interactive = enabled && action != nil
         Button(action: { action?() }) { EmptyView() }
-          .buttonStyle(DazzPressableStyle(hovered: hovered && interactive, enabled: enabled, content: content))
+          .buttonStyle(PressableStyleFixture(hovered: hovered && interactive, enabled: enabled, content: content))
           .disabled(!interactive)
           .onHover { inside in
             let next = inside && interactive
             if hovered != next { hovered = next }
           }
-          .modifier(DazzOptionalHelp(help: nil))
+          .modifier(OptionalHelpFixture(help: nil))
       }
     }
 
-    // 2. Exact DazzUI OverlayHost + OverlayLayers + PortalLayerView + OverlayVisibility + DialogLayer + Presenting
+    // 2. Exact OverlayHost + OverlayLayers + PortalLayerView + OverlayVisibility + DialogLayer + Presenting
     @MainActor final class ExactVisibility: CrossSwiftUIRuntime.ObservableObject {
       @CrossSwiftUIRuntime.Published var visible = false
     }
@@ -2503,13 +2503,13 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       let title: String
       @Environment(\.reproTriggerPress) var press
       var body: some View {
-        DazzPressable(action: { press?() }, enabled: true) { hovered, _ in
+        PressableFixture(action: { press?() }, enabled: true) { hovered, _ in
           Text(hovered ? "\(title)-H" : title).frame(width: 100, height: 30).background(Color.gray)
         }
       }
     }
 
-    // 3. Exact DazzUI Tooltip (with TooltipScheduler + Task.sleep + withAnimation + transition + Flow)
+    // 3. Exact Tooltip (with TooltipScheduler + Task.sleep + withAnimation + transition + Flow)
     @MainActor final class ExactTooltipScheduler {
       var task: Task<Void, Never>?
       func schedule(_ op: @escaping @MainActor () async -> Void) {
@@ -2540,7 +2540,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       var shouldPresent: Bool { hovered }
       var body: some View {
         ForEach([0], id: \.self) { _ in
-          DazzPressable(action: {}, enabled: true) { h, _ in
+          PressableFixture(action: {}, enabled: true) { h, _ in
             Text(h ? "Top-H" : "Top").frame(width: 80, height: 28).background(Color.gray)
           }
         }
@@ -2576,7 +2576,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       }
     }
 
-    // 4. Exact DazzUI Tree (LazyVStack virtualList + Pressable + Twisty.onTapGesture)
+    // 4. Exact Tree (LazyVStack virtualList + Pressable + Twisty.onTapGesture)
     @MainActor final class ExactSceneState: CrossSwiftUIRuntime.ObservableObject {
       @CrossSwiftUIRuntime.Published var selected: String = "tree.tsx"
     }
@@ -2592,7 +2592,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       var body: some View {
         LazyVStack(alignment: .leading, spacing: 0) {
           ForEach(rows, id: \.id) { row in
-            DazzPressable(action: {
+            PressableFixture(action: {
               scene.selected = row.id
               if row.isBranch {
                 if let i = expanded.firstIndex(of: row.id) { expanded.remove(at: i) }
@@ -2714,7 +2714,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       ancestorChain(of: id, in: backend).reduce(1.0) { $0 * $1.2.opacity }
     }
 
-    // --- 1. Exact DazzUI SegmentedControl (Segment with Pressable + background(.clear -> white) + .animation(motion, value: state.controlState)) ---
+    // --- 1. Exact SegmentedControl (Segment with Pressable + background(.clear -> white) + .animation(motion, value: state.controlState)) ---
     struct ExactSegPressableStyle<C: View>: ButtonStyle {
       let hovered: Bool
       let enabled: Bool
@@ -2809,7 +2809,7 @@ final class EngineLayoutNativeRendererTests: XCTestCase {
       "List must lose white background after Board click; listBgs=\(listBgs)"
     )
 
-    // --- 2. Exact DazzUI Tooltip with 16ms stepping & ancestor opacity / clipped inspection ---
+    // --- 2. Exact Tooltip with 16ms stepping & ancestor opacity / clipped inspection ---
     struct ExactTipLayout: Layout {
       func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         proposal.replacingUnspecifiedDimensions(by: .zero)

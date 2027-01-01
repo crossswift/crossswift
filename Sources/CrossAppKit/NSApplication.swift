@@ -617,22 +617,11 @@ open class NSAppleScript: NSObject {
 
   @discardableResult
   public func executeAndReturnError(_ errorInfo: UnsafeMutablePointer<NSDictionary?>?) -> NSAppleEventDescriptor {
-    let desc = NSAppleEventDescriptor()
-    let script = source ?? ""
-    #if os(Windows)
-      if script.contains("count items of trash") {
-        errorInfo?.pointee = nil
-        desc.int32Value = 1
-        return desc
-      }
-      if script.contains("empty trash") {
-        _ = _Win32AppKit.emptyRecycleBin()
-        errorInfo?.pointee = nil
-        return desc
-      }
-    #endif
-    errorInfo?.pointee = nil
-    return desc
+    errorInfo?.pointee = NSDictionary(dictionary: [
+      Self.errorMessage: "NSAppleScript execution is not supported on this platform.",
+      Self.errorNumber: NSNumber(value: -1708),
+    ])
+    return NSAppleEventDescriptor()
   }
 }
 

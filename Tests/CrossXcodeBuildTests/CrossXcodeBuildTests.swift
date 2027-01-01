@@ -1113,7 +1113,7 @@ final class CrossXcodeBuildTests: XCTestCase {
       "// Comment mentioning .package(url: \"https://example.com/ignored.git\", from: \"1.0.0\")",
       "import PackageDescription",
       "let package = Package(",
-      "  name: \"DazzUI\",",
+      "  name: \"DemoUI\",",
       "  dependencies: [",
       "    .package(",
       "      url: \"https://github.com/microsoft/fluentui-system-icons.git\",",
@@ -1122,9 +1122,9 @@ final class CrossXcodeBuildTests: XCTestCase {
       "  ],",
       "  targets: [",
       "    .target(",
-      "      name: \"DazzUI\",",
+      "      name: \"DemoUI\",",
       "      dependencies: [.product(name: \"FluentIcons\", package: \"fluentui-system-icons\")],",
-      "      path: \"Sources/DazzUI\"",
+      "      path: \"Sources/DemoUI\"",
       "    ),",
       "  ]",
       ")",
@@ -1132,8 +1132,8 @@ final class CrossXcodeBuildTests: XCTestCase {
 
     let inspection = PackageDependencyAdapter.InspectionResult(targets: [
       .init(
-        name: "DazzUI",
-        relativePath: "Sources/DazzUI",
+        name: "DemoUI",
+        relativePath: "Sources/DemoUI",
         importedCrossSwiftModules: ["SwiftUI"],
         undeclaredAssetCatalogs: [],
         largeAssetCatalogs: [],

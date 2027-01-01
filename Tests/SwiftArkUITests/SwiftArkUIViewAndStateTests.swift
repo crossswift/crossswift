@@ -9,7 +9,7 @@ private final class LockedInt: @unchecked Sendable {
   func increment() { lock.withLock { _value += 1 } }
 }
 
-// MARK: - DazzUIMobile-Toggle parity fixtures using SwiftArkUI.View/ViewBuilder/State/Binding
+// MARK: - Toggle parity fixtures using SwiftArkUI.View/ViewBuilder/State/Binding
 
 private struct ArkUIToggleView: SwiftArkUI.View {
   let title: String
@@ -75,7 +75,7 @@ private struct ArkUIMultiRootBadView: SwiftArkUI.View {
 }
 
 final class SwiftArkUIViewAndStateTests: XCTestCase {
-  func testDazzUITogglePrototypeRoundTripAndSessionIsolation() throws {
+  func testTogglePrototypeRoundTripAndSessionIsolation() throws {
     let sessionA = ArkUISession { ArkUIToggleContentView() }
     let sessionB = ArkUISession { ArkUIToggleContentView() }
     try sessionA.validateHandshake(hostSchema: ArkUISchema.schema)

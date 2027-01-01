@@ -10,7 +10,7 @@ private final class LockedInt: @unchecked Sendable {
   func increment() { lock.withLock { _value += 1 } }
 }
 
-// MARK: - DazzUIMobile-Toggle parity fixtures using SwiftCompose.View/ViewBuilder/State/Binding
+// MARK: - Toggle parity fixtures using SwiftCompose.View/ViewBuilder/State/Binding
 
 private struct ComposeToggleView: SwiftCompose.View {
   let title: String
@@ -76,7 +76,7 @@ private struct ComposeMultiRootBadView: SwiftCompose.View {
 }
 
 final class SwiftComposeViewAndStateTests: XCTestCase {
-  func testDazzUITogglePrototypeRoundTripAndSessionIsolation() throws {
+  func testTogglePrototypeRoundTripAndSessionIsolation() throws {
     let sessionA = ComposeSession { ComposeToggleContentView() }
     let sessionB = ComposeSession { ComposeToggleContentView() }
     try sessionA.validateHandshake(hostSchema: ComposeSchema.schema)

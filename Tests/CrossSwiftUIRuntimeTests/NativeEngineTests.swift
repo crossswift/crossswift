@@ -2956,7 +2956,7 @@ final class NativeEngineTests: XCTestCase {
 
   func testTrailingAlignedCustomLayoutFitsWithinOwnBounds() {
     MainActor.assumeIsolated {
-      // Mirrors DazzUI's PreferenceSwatchLayout: rows align to `bounds.maxX - rowWidth`.
+      // Mirrors a trailing-aligned swatch layout: rows align to `bounds.maxX - rowWidth`.
       struct TrailingSwatchLayout: Layout {
         var spacing: CGFloat = 6
         func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {

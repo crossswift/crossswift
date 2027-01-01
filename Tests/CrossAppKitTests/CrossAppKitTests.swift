@@ -547,4 +547,24 @@ final class CrossAppKitTests: XCTestCase {
     XCTAssertFalse(CrossAppKit.CATransaction.disableActions())
     XCTAssertTrue(CrossAppKit.NSGraphicsContext.current === mainContext)
   }
+
+  func testNSAppleScriptExecuteReportsUnsupportedError() throws {
+    let script = try XCTUnwrap(CrossAppKit.NSAppleScript(source: "return 42"))
+    XCTAssertEqual(script.source, "return 42")
+
+    var errorInfo: NSDictionary?
+    let descriptor = script.executeAndReturnError(&errorInfo)
+    XCTAssertEqual(descriptor.int32Value, 0)
+    XCTAssertNil(descriptor.stringValue)
+
+    let info = try XCTUnwrap(errorInfo)
+    let message = try XCTUnwrap(info[CrossAppKit.NSAppleScript.errorMessage] as? String)
+    XCTAssertFalse(message.isEmpty)
+    let errorNumber = try XCTUnwrap(info[CrossAppKit.NSAppleScript.errorNumber] as? NSNumber)
+    XCTAssertNotEqual(errorNumber.intValue, 0)
+
+    let descriptorWithoutErrorInfo = script.executeAndReturnError(nil)
+    XCTAssertEqual(descriptorWithoutErrorInfo.int32Value, 0)
+    XCTAssertNil(descriptorWithoutErrorInfo.stringValue)
+  }
 }
