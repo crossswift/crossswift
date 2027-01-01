@@ -1274,7 +1274,6 @@ public final class NativeRenderer {
         let built = buildDragPreviewOverlay(
           preview,
           viewportSize: targetViewport,
-          fallbackColorScheme: rootScheme,
           usesNativeMenuPicker: env.usesNativeMenuPicker
         )
         activeDragPreviewSize = built.size
@@ -1491,7 +1490,6 @@ public final class NativeRenderer {
   private func buildDragPreviewOverlay(
     _ preview: ActiveDragPreview,
     viewportSize: Size,
-    fallbackColorScheme: ColorScheme,
     usesNativeMenuPicker: Bool
   ) -> (key: AnyHashable, size: Size, node: CoalescedNativeNode) {
     let savedEnv = EnvironmentValues.current
@@ -1520,13 +1518,20 @@ public final class NativeRenderer {
       now: clock()
     )
     assignKeys(&el)
-    let coalesced = NativeNodeCoalescer.coalesceEngineLayoutRoot(
+    var coalesced = NativeNodeCoalescer.coalesceEngineLayoutRoot(
       el,
       viewportSize: size,
       colorScheme: scheme,
       usesNativeMenuPicker: usesNativeMenuPicker,
       cache: nil
     )
+    func disableHitTestingRecursively(_ node: inout CoalescedNativeNode) {
+      node.props.hitTesting = false
+      for i in node.children.indices {
+        disableHitTestingRecursively(&node.children[i])
+      }
+    }
+    disableHitTestingRecursively(&coalesced.root)
     let key = AnyHashable("__crossswift_drag_preview_\(preview.id)")
     let frame = dragPreviewFrame(for: preview, size: size)
     var wrapperProps = NativeNodeProps()

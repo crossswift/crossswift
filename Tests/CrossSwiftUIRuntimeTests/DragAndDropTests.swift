@@ -38,6 +38,22 @@ final class DragAndDropTests: XCTestCase {
   }
 
   @MainActor
+  private func subtreeDisablesHitTesting(
+    under rootID: NativeNodeID,
+    in backend: FakeNativeBackend
+  ) -> Bool {
+    guard backend.liveNodes[rootID]?.props.hitTesting == false else {
+      return false
+    }
+    for child in backend.childrenByParent[rootID] ?? [] {
+      if !subtreeDisablesHitTesting(under: child, in: backend) {
+        return false
+      }
+    }
+    return true
+  }
+
+  @MainActor
   private func subtreeContainsText(
     _ text: String,
     under rootID: NativeNodeID,
@@ -117,10 +133,15 @@ final class DragAndDropTests: XCTestCase {
       XCTAssertTrue(custom.hasItemConformingToTypeIdentifier(UTType.text.identifier))
       XCTAssertFalse(custom.hasItemConformingToTypeIdentifier(UTType.png.identifier))
 
-      var loadedJSON: Data?
-      _ = custom.loadDataRepresentation(forTypeIdentifier: UTType.json.identifier) { data, _ in
-        loadedJSON = data
+      final class DataBox: @unchecked Sendable {
+        let lock = NSLock()
+        var value: Data?
       }
+      let loadedBox = DataBox()
+      _ = custom.loadDataRepresentation(forTypeIdentifier: UTType.json.identifier) { data, _ in
+        loadedBox.lock.withLock { loadedBox.value = data }
+      }
+      let loadedJSON = loadedBox.lock.withLock { loadedBox.value }
       XCTAssertEqual(loadedJSON.map { String(decoding: $0, as: UTF8.self) }, "{\"ok\":true}")
     }
   #endif
@@ -255,6 +276,10 @@ final class DragAndDropTests: XCTestCase {
     XCTAssertTrue(backend.overlayRootIDs.contains(previewID))
     let previewNode = try XCTUnwrap(backend.liveNodes[previewID])
     XCTAssertFalse(previewNode.props.hitTesting, "Drag preview must never intercept drop hit-testing")
+    XCTAssertTrue(
+      subtreeDisablesHitTesting(under: previewID, in: backend),
+      "All drag preview descendants must have hitTesting disabled"
+    )
     XCTAssertEqual(previewNode.props.popupStyle, 0, "Drag preview must render as an in-window overlay")
     XCTAssertTrue(subtreeContainsText("Preview: Alpha", under: previewID, in: backend))
     let initialPreviewFrame = try XCTUnwrap(renderer.activeDragPreviewFrame)
@@ -359,8 +384,7 @@ final class DragAndDropTests: XCTestCase {
     XCTAssertTrue(backend.overlayRootIDs.isEmpty)
     XCTAssertTrue(tracker.events.contains("exit"))
     XCTAssertFalse(tracker.events.contains("perform"))
-    XCTAssertEqual(tracker.dragPhases.first, .initial)
-    XCTAssertEqual(tracker.dragPhases.last, .ended)
+    XCTAssertEqual(tracker.dragPhases, [.initial, .active, .ended])
     XCTAssertEqual(tracker.dropPhases.last, .ended)
 
     // Case B: Escape key cancels active drag session and cleans up target + preview.

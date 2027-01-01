@@ -2059,10 +2059,6 @@ public final class PointerGestureArbiter {
     session.dragSessionUpdatedAction?(
       DragSession(phase: .initial, location: CGPoint(x: pending.startRoot.x, y: pending.startRoot.y))
     )
-    session.dragSessionUpdatedAction?(
-      DragSession(phase: .active, location: CGPoint(x: location.x, y: location.y))
-    )
-    onDragPreviewChanged?(activeDragPreview)
     updateActiveDragSession(at: location, scene: scene)
   }
 
