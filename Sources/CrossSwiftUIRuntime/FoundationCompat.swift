@@ -570,6 +570,28 @@ extension String {
     return result
   }
 
+  public func components(separatedBy separator: String) -> [String] {
+    guard !separator.isEmpty else { return [self] }
+    var result: [String] = []
+    var cursor = startIndex
+    while cursor < endIndex {
+      if let found = _findRange(
+        of: separator,
+        startingAt: cursor,
+        endingAt: endIndex,
+        caseInsensitive: false
+      ) {
+        result.append(String(self[cursor..<found.lowerBound]))
+        cursor = found.upperBound
+      } else {
+        result.append(String(self[cursor..<endIndex]))
+        return result
+      }
+    }
+    result.append("")
+    return result
+  }
+
   public func range(
     of aString: String,
     options mask: CompareOptions = [],
@@ -2650,4 +2672,120 @@ public final class NSRegularExpression: @unchecked Sendable {
   }
 }
 #endif
+
+// MARK: - Date.FormatStyle & Date.formatted (missing from FoundationEssentials / Zero-Foundation)
+
+public typealias _CrossDateFormatStyleProtocol = FormatStyle
+
+extension Date {
+  public struct FormatStyle: _CrossDateFormatStyleProtocol, Codable, Equatable, Hashable, Sendable {
+    public struct DateStyle: Codable, Equatable, Hashable, Sendable {
+      let rawValue: Int
+      public static let omitted = DateStyle(rawValue: 0)
+      public static let numeric = DateStyle(rawValue: 1)
+      public static let abbreviated = DateStyle(rawValue: 2)
+      public static let long = DateStyle(rawValue: 3)
+      public static let complete = DateStyle(rawValue: 4)
+    }
+
+    public struct TimeStyle: Codable, Equatable, Hashable, Sendable {
+      let rawValue: Int
+      public static let omitted = TimeStyle(rawValue: 0)
+      public static let shortened = TimeStyle(rawValue: 1)
+      public static let standard = TimeStyle(rawValue: 2)
+      public static let complete = TimeStyle(rawValue: 3)
+    }
+
+    public var date: DateStyle
+    public var time: TimeStyle
+
+    public init(date: DateStyle = .numeric, time: TimeStyle = .shortened) {
+      self.date = date
+      self.time = time
+    }
+
+    public func locale(_ locale: Locale) -> Date.FormatStyle { self }
+
+    public func format(_ value: Date) -> String {
+      let comps = Calendar.current.dateComponents(
+        [.year, .month, .day, .hour, .minute, .second, .weekday],
+        from: value
+      )
+      let year = comps.year ?? 2001
+      let month = max(1, min(12, comps.month ?? 1))
+      let day = max(1, min(31, comps.day ?? 1))
+      let hour24 = max(0, min(23, comps.hour ?? 0))
+      let minute = max(0, min(59, comps.minute ?? 0))
+      let second = max(0, min(59, comps.second ?? 0))
+      let weekday = max(1, min(7, comps.weekday ?? 1))
+
+      let shortMonths = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+      ]
+      let fullMonths = [
+        "January", "February", "March", "April", "May", "June",
+        "July", "August", "September", "October", "November", "December",
+      ]
+      let weekdays = [
+        "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
+      ]
+
+      let datePart: String
+      switch date {
+      case .omitted:
+        datePart = ""
+      case .numeric:
+        datePart = "\(month)/\(day)/\(year)"
+      case .abbreviated:
+        datePart = "\(shortMonths[month - 1]) \(day), \(year)"
+      case .long:
+        datePart = "\(fullMonths[month - 1]) \(day), \(year)"
+      case .complete:
+        datePart = "\(weekdays[weekday - 1]), \(fullMonths[month - 1]) \(day), \(year)"
+      default:
+        datePart = "\(shortMonths[month - 1]) \(day), \(year)"
+      }
+
+      let hour12 = hour24 % 12 == 0 ? 12 : hour24 % 12
+      let period = hour24 < 12 ? "AM" : "PM"
+      let minStr = minute < 10 ? "0\(minute)" : "\(minute)"
+      let secStr = second < 10 ? "0\(second)" : "\(second)"
+
+      let timePart: String
+      switch time {
+      case .omitted:
+        timePart = ""
+      case .shortened:
+        timePart = "\(hour12):\(minStr) \(period)"
+      case .standard:
+        timePart = "\(hour12):\(minStr):\(secStr) \(period)"
+      case .complete:
+        timePart = "\(hour12):\(minStr):\(secStr) \(period) UTC"
+      default:
+        timePart = "\(hour12):\(minStr) \(period)"
+      }
+
+      if !datePart.isEmpty && !timePart.isEmpty {
+        return "\(datePart), \(timePart)"
+      }
+      return datePart.isEmpty ? timePart : datePart
+    }
+  }
+
+  public func formatted() -> String {
+    FormatStyle().format(self)
+  }
+
+  public func formatted(
+    date: FormatStyle.DateStyle,
+    time: FormatStyle.TimeStyle
+  ) -> String {
+    FormatStyle(date: date, time: time).format(self)
+  }
+
+  public func formatted<F: _CrossDateFormatStyleProtocol>(_ style: F) -> F.FormatOutput where F.FormatInput == Date {
+    style.format(self)
+  }
+}
 #endif

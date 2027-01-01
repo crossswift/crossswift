@@ -368,10 +368,14 @@ public final class SwiftPMBackend {
         "--swift-sdk", wasmSDK,
       ] + windowFlags + releaseSizeFlags + jsPluginArgs
       let logURL = buildRoot.appendingPathComponent("swift-wasm-build.log")
+      // NativeAPI links FoundationEssentials on WASI, so avoid mixing
+      // CROSS_SWIFTUI_ZERO_FOUNDATION's custom Data/String.Encoding types with it.
+      let effectiveFoundationMode: FoundationMode =
+        (webHost != nil && foundationMode == .none) ? .essentials : foundationMode
       var wasmEnv = [
         "CROSS_SWIFTUI_WEB": "1",
         "NATIVEAPI_WASI_WEB": webHost == nil ? "0" : "1",
-        "CROSS_SWIFTUI_FOUNDATION": foundationMode.rawValue,
+        "CROSS_SWIFTUI_FOUNDATION": effectiveFoundationMode.rawValue,
       ]
       let currentPath = ProcessRunner.environmentValue("PATH") ?? ""
       let extraBinDirs = ["/opt/homebrew/bin", "/usr/local/bin"].filter {
@@ -388,7 +392,7 @@ public final class SwiftPMBackend {
            $0.importedModules.contains("NativeAPI") || $0.importedModules.contains("CNativeAPI")
          })
       {
-        wasmEnv["NATIVEAPI_INCLUDE_MODULES"] = "window,window_manager,display,display_manager,application"
+        wasmEnv["NATIVEAPI_INCLUDE_MODULES"] = "window,window_manager,display,display_manager,application,image"
       }
       #if os(Windows)
         try ensureWindowsPackageToJSPatched(

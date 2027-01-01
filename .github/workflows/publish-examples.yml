@@ -28,7 +28,7 @@ concurrency:
 # Keep this NativeAPI revision in sync with ci.yml, size-check.yml, and Tools/UIParity/GalleryParity.md.
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: ec155f5dbe8282adad855ac921faf5c5c4990413
+  NATIVEAPI_REF: 3f2a394bd6d436174fa549dfc7b3596767149fb4
   R2_BUCKET: crossswift-examples
   EXAMPLES_BASE_URL: https://examples.crossswift.dev
   WEBSITE_URL: https://crossswift.dev

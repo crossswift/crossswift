@@ -66,7 +66,12 @@ internal func readBrowserPreferredLanguages() -> [String] {
      let length = xcstrings.length.number
   {
     for i in 0..<Int(length) {
-      if let text = xcstrings[i].string, let data = text.data(using: .utf8) {
+      if let text = xcstrings[i].string {
+        #if CROSS_SWIFTUI_ZERO_FOUNDATION
+          let data = CrossSwiftUIRuntime.Data(text.utf8)
+        #else
+          let data = Data(text.utf8)
+        #endif
         _ = XCStringsCatalog.shared.load(data: data, merge: true)
       }
     }
