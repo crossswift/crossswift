@@ -711,134 +711,69 @@
 
   // MARK: - WindowShortcutRecorder
 
-  public enum ShortcutKeyDisposition: Equatable, Sendable {
-    case consume
-    case passThrough
-  }
-
-  public enum RecordedShortcutAction: Equatable {
-    case cancel
-    case clear
-    case recorded(KeyboardAccelerator)
-    case other(keyCode: Int32, keyDown: Bool, modifiers: ModifierKey, characters: String?)
-
-    public static func == (lhs: RecordedShortcutAction, rhs: RecordedShortcutAction) -> Bool {
-      switch (lhs, rhs) {
-      case (.cancel, .cancel), (.clear, .clear):
-        return true
-      case let (.recorded(a), .recorded(b)):
-        return a.modifiers == b.modifiers && a.key == b.key
-      case let (.other(k1, d1, m1, c1), .other(k2, d2, m2, c2)):
-        return k1 == k2 && d1 == d2 && m1 == m2 && c1 == c2
-      default:
-        return false
-      }
-    }
-  }
+  public typealias ShortcutKeyDisposition = NativeAPI.ShortcutKeyDisposition
+  public typealias RecordedShortcutAction = NativeAPI.RecordedShortcutAction
 
   @MainActor
   public final class WindowShortcutRecorder: CrossSwiftUIRuntime.ObservableObject {
     @CrossSwiftUIRuntime.Published public private(set) var isRecording: Bool = false
 
-    private var observedView: NativeAPI.View?
-    private var viewListenerId: ListenerId?
-    fileprivate var observedWindow: NativeAPI.Window?
-    private var windowListenerId: ListenerId?
-    private var onStop: (() -> Void)?
+    private let session = NativeAPI.WindowShortcutSession()
+
+    fileprivate var observedWindow: NativeAPI.Window? {
+      session.observedWindow
+    }
 
     public init() {}
-
-    deinit {
-      if let view = observedView, let viewID = viewListenerId {
-        let window = observedWindow
-        let windowID = windowListenerId
-        Task { @MainActor in
-          _ = view.removeListener(viewID)
-          if let windowID { _ = window?.removeListener(windowID) }
-          view.dispose()
-        }
-      }
-    }
 
     @discardableResult
     public func start(
       in window: NativeAPI.Window,
       stopOnBlur: Bool = true,
+      onModifiersChange: ((ModifierKey) -> Void)? = nil,
       onStop: (() -> Void)? = nil,
       handler: @escaping (RecordedShortcutAction) -> ShortcutKeyDisposition
     ) -> Bool {
       stop()
 
-      guard let contentView = window.contentView else {
-        return false
-      }
-
-      self.observedView = contentView
-      self.observedWindow = window
-      self.viewListenerId = contentView.addListener { [weak self] event in
-        guard let self, self.isRecording else { return }
-        guard case let .key(_, keyCode, keyDown, rawModifiers, characters, request) = event else {
-          return
-        }
-        let modifiers = ModifierKey(rawValue: UInt32(bitPattern: Int32(rawModifiers)))
-        let action = Self.interpretKeyEvent(
-          keyCode: Int32(keyCode),
-          keyDown: keyDown,
-          modifiers: modifiers,
-          characters: characters
-        )
-        let disposition = handler(action)
-        if disposition == .consume {
-          _ = request?.cancel()
-        }
-      }
-
-      self.windowListenerId = window.addListener { [weak self] event in
-        guard let self else { return }
-        switch event {
-        case .blurred where stopOnBlur, .closed:
-          Task { @MainActor [weak self] in
-            self?.stop()
+      let started = session.start(
+        in: window,
+        stopOnBlur: stopOnBlur,
+        onModifiersChange: onModifiersChange,
+        onStop: { [weak self] in
+          if let self, self.isRecording {
+            self.isRecording = false
           }
-        default:
-          break
-        }
-      }
-
-      guard viewListenerId != 0, windowListenerId != 0 else {
-        stop()
+          onStop?()
+        },
+        handler: handler
+      )
+      guard started else {
         return false
       }
-      self.onStop = onStop
       isRecording = true
       return true
     }
 
+    @discardableResult
+    public func startCancel(
+      in window: NativeAPI.Window,
+      stopOnBlur: Bool = false,
+      onStop: (() -> Void)? = nil,
+      onCancel: @escaping () -> Bool
+    ) -> Bool {
+      start(in: window, stopOnBlur: stopOnBlur, onStop: onStop) { action in
+        guard NativeAPI.WindowShortcutSession.shouldHandleCancel(action, in: window) else {
+          return .passThrough
+        }
+        return onCancel() ? .consume : .passThrough
+      }
+    }
+
     public func stop() {
-      let wasRecording = isRecording
-      isRecording = false
-
-      if let listenerId = viewListenerId {
-        _ = observedView?.removeListener(listenerId)
-        viewListenerId = nil
-      }
-      if let view = observedView {
-        observedView = nil
-        view.dispose()
-      }
-
-      if let listenerId = windowListenerId {
-        _ = observedWindow?.removeListener(listenerId)
-        windowListenerId = nil
-      }
-      observedWindow = nil
-
-      if wasRecording {
-        let callback = onStop
-        onStop = nil
-        callback?()
-      } else {
-        onStop = nil
+      session.stop()
+      if isRecording {
+        isRecording = false
       }
     }
 
@@ -848,48 +783,12 @@
       modifiers: ModifierKey,
       characters: String?
     ) -> RecordedShortcutAction {
-      let significantModifiers = modifiers.intersection([.shift, .ctrl, .alt, .meta, .fn])
-
-      guard keyDown else {
-        return .other(
-          keyCode: keyCode,
-          keyDown: false,
-          modifiers: significantModifiers,
-          characters: characters
-        )
-      }
-
-      if let keyName = Self.normalizedCharacterKey(characters) {
-        if keyName == "escape" && significantModifiers.isEmpty {
-          return .cancel
-        }
-        if (keyName == "backspace" || keyName == "delete") && significantModifiers.isEmpty {
-          return .clear
-        }
-        return .recorded(KeyboardAccelerator(modifiers: significantModifiers, key: keyName))
-      }
-
-      return .other(
+      NativeAPI.WindowShortcutSession.interpretKeyEvent(
         keyCode: keyCode,
-        keyDown: true,
-        modifiers: significantModifiers,
+        keyDown: keyDown,
+        modifiers: modifiers,
         characters: characters
       )
-    }
-
-    private static func normalizedCharacterKey(_ characters: String?) -> String? {
-      guard let characters, !characters.isEmpty else { return nil }
-      if characters == "\u{1B}" { return "escape" }
-      if characters == "\u{7F}" || characters == "\u{08}" { return "backspace" }
-      if characters == "\u{F728}" { return "delete" }
-      if characters == " " { return "space" }
-      if characters == "\t" { return "tab" }
-      if characters == "\r" || characters == "\n" { return "return" }
-      let trimmed = characters.lowercased()
-      guard trimmed.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else {
-        return nil
-      }
-      return trimmed
     }
   }
 
