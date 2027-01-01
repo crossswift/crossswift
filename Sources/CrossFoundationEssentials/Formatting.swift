@@ -249,7 +249,10 @@ private func _formatSignificantDigits(_ value: Double, minDigits: Int, maxDigits
 
 // MARK: - Date.FormatStyle & Date.formatted
 
-#if !os(WASI) || CROSS_SWIFTUI_ESSENTIALS
+// Under `CROSS_SWIFTUI_ESSENTIALS`, `CrossSwiftUIRuntime/FoundationCompat.swift`
+// already provides `Date.FormatStyle` and `Date.formatted(...)` (and is
+// re-exported by `CrossFoundationEssentials/Exports.swift`).
+#if !os(WASI) && !CROSS_SWIFTUI_ESSENTIALS
 extension Date {
   public struct FormatStyle: Equatable, Hashable, Sendable {
     public enum DateStyle: Equatable, Hashable, Sendable {
