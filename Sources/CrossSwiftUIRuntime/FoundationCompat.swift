@@ -1872,7 +1872,9 @@ public final class NotificationCenter: @unchecked Sendable {
   public static let `default` = NotificationCenter()
 
   private final class Token: NSObject, @unchecked Sendable {
-    let id = UUID()
+    // `WinSDK` also declares `UUID` (`typedef GUID UUID`); qualify so the essentials build on
+    // Windows resolves to the Foundation type.
+    let id = FoundationEssentials.UUID()
     let name: Notification.Name?
     let objectID: ObjectIdentifier?
     let handler: (Notification) -> Void

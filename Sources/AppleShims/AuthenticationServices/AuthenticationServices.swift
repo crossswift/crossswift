@@ -89,7 +89,7 @@ import NativeAPI
           case .presentationContextMissing:
             self.finish(with: nil, error: ASWebAuthenticationSessionError(.presentationContextNotProvided))
           default:
-            let detail = result.errorMessage ?? result.status.description
+            let detail = result.errorMessage ?? "WebAuthSession failed (status \(result.status.rawValue))"
             self.finish(
               with: nil,
               error: NSError(domain: "ASWebAuthenticationSession", code: Int(result.status.rawValue), userInfo: [NSLocalizedDescriptionKey: detail])
