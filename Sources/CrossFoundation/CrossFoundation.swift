@@ -1159,18 +1159,6 @@ import Carbon
     }
   }
 
-  public enum NSItemProviderRepresentationVisibility: Int, Sendable {
-    case all = 0
-    case team = 1
-    case group = 2
-    case ownProcess = 3
-  }
-
-  public extension NSItemProvider {
-    func registerDataRepresentation(
-      forTypeIdentifier typeIdentifier: String,
-      visibility: NSItemProviderRepresentationVisibility,
-      loadHandler: @escaping (@escaping (Data?, (any Error)?) -> Void) -> Progress?
-    ) {}
-  }
+  public typealias NSItemProviderRepresentationVisibility =
+    CrossSwiftUIRuntime.NSItemProviderRepresentationVisibility
 #endif

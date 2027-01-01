@@ -181,6 +181,9 @@ final class WebBackend: RenderBackend, PopupViewport {
     }
 
     if let windowObj = JSObject.global.window.object {
+      listen("blur", on: windowObj) { [weak renderer] _ in
+        renderer?.cancelPointer()
+      }
       listen("languagechange", on: windowObj) { [weak self, weak renderer] _ in
         guard let self, !self.isDisconnected else { return }
         let langs = readBrowserPreferredLanguages()

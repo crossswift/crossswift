@@ -209,6 +209,8 @@ public struct NativeNodeProps: Equatable {
   public var hasHoverAction: Bool = false
   public var hasSecondaryAction: Bool = false
   public var hasDragAction: Bool = false
+  public var hasDragSource: Bool = false
+  public var hasDropTarget: Bool = false
   public var hasTextAction: Bool = false
   public var hasBoolAction: Bool = false
   public var hasDoubleAction: Bool = false
@@ -303,6 +305,7 @@ public struct NativeNodeProps: Equatable {
     if hasTapAction != other.hasTapAction || hasDoubleTapAction != other.hasDoubleTapAction
       || hasHoverAction != other.hasHoverAction
       || hasSecondaryAction != other.hasSecondaryAction || hasDragAction != other.hasDragAction
+      || hasDragSource != other.hasDragSource || hasDropTarget != other.hasDropTarget
       || hasTextAction != other.hasTextAction || hasBoolAction != other.hasBoolAction
       || hasDoubleAction != other.hasDoubleAction || hasIntAction != other.hasIntAction
       || focusable != other.focusable || activatesOnPress != other.activatesOnPress

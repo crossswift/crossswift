@@ -77,6 +77,14 @@
   private var hoverPoint: CGPoint?
   private var pendingScroll: (id: NodeID, key: StateKey, offset: Point)?
   private var isAttached = false
+  private let dragPreviewPath = ViewPath().appending(id: "__crossswift_drag_preview")
+  private var activeDragPreview: ActiveDragPreview?
+  private var activeDragPreviewFrameValue: Rect?
+
+  /// True while an in-window `.onDrag` / `.onDrop` session is active.
+  public var isDragSessionActive: Bool { pointerArbiter.isDragSessionActive }
+  /// The current root-coordinate frame of the active drag preview overlay, if any.
+  public var activeDragPreviewFrame: Rect? { activeDragPreviewFrameValue }
 
   /// The last mounted element tree, with frames from the reference layout.
   public private(set) var tree: Element? {
@@ -141,6 +149,19 @@
     backend.animationTickHandler = { [weak self] in
       self?.stepAnimations() ?? false
     }
+    pointerArbiter.onDragPreviewChanged = { [weak self] preview in
+      guard let self else { return }
+      let changed = (self.activeDragPreview != nil) != (preview != nil)
+        || self.activeDragPreview?.id != preview?.id
+        || self.activeDragPreview?.location != preview?.location
+      self.activeDragPreview = preview
+      if preview == nil {
+        self.activeDragPreviewFrameValue = nil
+      }
+      if changed {
+        self.scheduleRender()
+      }
+    }
   }
 
   deinit {
@@ -186,6 +207,9 @@
     backend.tapHandler = nil
     backend.transactionHandler = nil
     backend.animationTickHandler = nil
+    pointerArbiter.onDragPreviewChanged = nil
+    activeDragPreview = nil
+    activeDragPreviewFrameValue = nil
     if let old = mounted {
       if backend.needsRenderCommands {
         let commands: [RenderCommand] = [.remove(id: old.id)]
@@ -865,6 +889,11 @@
       return true
     }
     if event == 2 {
+      _ = pointerArbiter.handleLegacyDragInput(
+        event: 2,
+        point: Point(x: Double(point.x), y: Double(point.y)),
+        in: tree
+      )
       cancelDrag()
       pendingLongPress?.cancelTimer()
       pendingLongPress = nil
@@ -930,6 +959,45 @@
         focused = node.id
         interact(node.id, .focus(true))
       }
+    }
+    if event == 10 {
+      _ = pointerArbiter.handleLegacyDragInput(event: 10, point: .zero, in: tree)
+    }
+    if event == 1,
+      pointerArbiter.handleLegacyDragInput(
+        event: 1,
+        point: Point(x: Double(point.x), y: Double(point.y)),
+        in: tree
+      )
+    {
+      pointerDown = nil
+      pointerDownHighPriority = false
+      pointerDownSimultaneous.removeAll()
+      if let lp = pendingLongPress, !lp.fired {
+        lp.cancelTimer()
+        pendingLongPress = nil
+        lp.config.onPressingChanged?(false)
+      }
+      cancelDrag()
+      return true
+    }
+    if event == 3,
+      pointerArbiter.handleLegacyDragInput(
+        event: 3,
+        point: Point(x: Double(point.x), y: Double(point.y)),
+        in: tree
+      )
+    {
+      pointerDown = nil
+      pointerDownHighPriority = false
+      pointerDownSimultaneous.removeAll()
+      if let lp = pendingLongPress, !lp.fired {
+        lp.cancelTimer()
+        pendingLongPress = nil
+        lp.config.onPressingChanged?(false)
+      }
+      cancelDrag()
+      return true
     }
     if event == 1, let lp = pendingLongPress, !lp.fired {
       let moved = hypot(Double(point.x - lp.startPoint.x), Double(point.y - lp.startPoint.y))
@@ -1145,6 +1213,9 @@
         ? text.lowercased()
         : (UnicodeScalar(value).map { String($0).lowercased() } ?? "")
       let key = special[value] ?? KeyEquivalent(characters.first ?? " ")
+      if key == .escape, pointerArbiter.cancelDragSession(in: tree) {
+        return true
+      }
       let press = KeyPress(key: key, characters: characters, modifiers: modifiers)
       if let focus = (id?.rawValue ?? 0) != 0 ? id : focused {
         chain = []
@@ -1265,6 +1336,7 @@
     let interactive =
       node.action != nil || node.highPriorityAction != nil || !node.simultaneousActions.isEmpty
       || node.dragAction != nil || node.highPriorityDragAction != nil || !node.simultaneousDragActions.isEmpty
+      || node.dragSource != nil || !node.dropTargets.isEmpty
       || node.hasMagnifyGesture
       || node.longPressAction != nil || node.scrollAction != nil
       || node.secondaryAction != nil || node.doubleTapAction != nil
@@ -1302,12 +1374,15 @@
   }
 
   package func cancelPointer() {
+    transactionDepth += 1
+    defer { finishTransaction() }
     pointerDown = nil
     pointerDownHighPriority = false
     pointerDownSimultaneous.removeAll()
     pendingLongPress?.cancelTimer()
     pendingLongPress = nil
     cancelDrag()
+    _ = pointerArbiter.cancelDragSession(in: tree)
     scrollDrag = nil
   }
 
@@ -1587,6 +1662,11 @@
     element = resolvePresentations(
       element, in: contentSize, safeAreaInsets: backend.environment.safeAreaInsets,
       popupBounds: popupBounds)
+    if let preview = activeDragPreview {
+      element = attachDragPreviewOverlay(preview, to: element)
+    } else {
+      activeDragPreviewFrameValue = nil
+    }
     assignKeys(&element)
     StateRegistry.shared.end(root: rootPath)
     _ = resolvePreferences(element)
@@ -1673,6 +1753,76 @@
       for child in node.children { visit(child) }
     }
     visit(root)
+  }
+
+  private func attachDragPreviewOverlay(_ preview: ActiveDragPreview, to root: Element) -> Element {
+    let savedEnv = EnvironmentValues.current
+    EnvironmentValues.current = preview.environment
+    defer { EnvironmentValues.current = savedEnv }
+
+    var previewEl = _render(preview.view, path: dragPreviewPath.appending(id: preview.id))
+    previewEl = normalize(previewEl, previous: nil)
+    let scheme = previewEl.props.colorSchemeOverride ?? preview.environment.colorScheme
+    resolveEnvironment(&previewEl, colorScheme: scheme, previous: nil)
+    let measured = layoutEngine.measure(previewEl, .unspecified)
+    let size = Size(
+      width: max(1.0, min(contentSize.width, measured.width)),
+      height: max(1.0, min(contentSize.height, measured.height))
+    )
+    _ = layoutEngine.layout(
+      root: &previewEl,
+      in: size,
+      animator: nil,
+      evaluations: nil,
+      previous: nil,
+      renderPass: renderPass,
+      now: clock()
+    )
+    let grabX = min(max(0.0, preview.grabOffset.x), size.width)
+    let grabY = min(max(0.0, preview.grabOffset.y), size.height)
+    let originX = preview.location.x - grabX
+    let originY = preview.location.y - grabY
+    let previewFrame = Rect(x: originX, y: originY, width: size.width, height: size.height)
+    activeDragPreviewFrameValue = previewFrame
+
+    func translateSubtree(_ node: inout Element, dx: Double, dy: Double) {
+      node.frame.origin.x += dx
+      node.frame.origin.y += dy
+      node.customLayoutFrames = node.customLayoutFrames.map { $0.offsetBy(dx: dx, dy: dy) }
+      node.props.hitTesting = false
+      for i in node.children.indices {
+        translateSubtree(&node.children[i], dx: dx, dy: dy)
+      }
+    }
+    translateSubtree(&previewEl, dx: originX, dy: originY)
+
+    var wrapperProps = NodeProps()
+    wrapperProps.hitTesting = false
+    wrapperProps.opacity = 0.92
+    wrapperProps.accessibilityIdentifier = "CrossSwiftUI.DragPreview"
+    var wrapper = Element(
+      kind: .container(.vertical),
+      props: wrapperProps,
+      children: [previewEl],
+      frame: previewFrame,
+      explicitID: AnyHashable("__crossswift_drag_preview_\(preview.id)")
+    )
+    wrapper.updateOverflow()
+
+    if root.hasActivePresentation && root.kind == .zStack {
+      var updated = root
+      updated.children.append(wrapper)
+      updated.updateOverflow()
+      return updated
+    }
+    var overlayRoot = Element(
+      kind: .zStack,
+      children: [root, wrapper],
+      frame: Rect(origin: .zero, size: contentSize)
+    )
+    overlayRoot.hasActivePresentation = true
+    overlayRoot.updateOverflow()
+    return overlayRoot
   }
 
   private func refreshHoverActions() {

@@ -178,6 +178,7 @@
 | 符号 | 状态 | 行为说明 |
 |---|---|---|
 | `.gesture`, `.highPriorityGesture`, `.simultaneousGesture` | partial | 支持 `DragGesture`、`TapGesture`、`SpatialTapGesture`、定时 `LongPressGesture` 及高优先级/同时手势仲裁 |
+| `.onDrag`, `.onDrop`, `DropDelegate` | partial | 支持同窗内拖拽会话、拖拽预览叠加层、`DropInfo`、`DropProposal`、`NSItemProvider` 文本/URL 负载及 Escape/失焦取消清理 |
 | `.onKeyPress` | partial | 键盘事件可传给父视图。Windows 按当前键盘布局映射字符，Linux 只支持基本映射 |
 | `.keyboardShortcut` | partial | 作用域键盘快捷键。Windows/Linux 上 `Command` 快捷键同时兼容 `Control` |
 | `.popover` | partial | Windows 独立弹窗可自动翻转，Linux 和 Web 在窗口内显示。支持外部点击、Escape 和 `presentationBackgroundInteraction` |

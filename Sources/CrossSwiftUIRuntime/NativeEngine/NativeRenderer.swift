@@ -158,6 +158,10 @@ public final class NativeRenderer {
   private var pendingDisablesAnimations = false
   private var animationLoopActive = false
   private let coalesceCache = NativeNodeCoalescer.CoalesceCache()
+  private let dragPreviewPath = ViewPath().appending(id: "__crossswift_drag_preview")
+  private var activeDragPreview: ActiveDragPreview?
+  private var activeDragPreviewOverlayID: NativeNodeID?
+  private var activeDragPreviewSize: Size = .zero
 
   /// Clock used for animation interpolation and pointer gesture timestamps; override in tests.
   public var clock: () -> TimeInterval = { Date.timeIntervalSinceReferenceDate }
@@ -175,6 +179,14 @@ public final class NativeRenderer {
 
   public var rootNodeID: NativeNodeID? { session.rootID }
   public var liveNodeCount: Int { session.liveNodeCount }
+  /// True while an in-window `.onDrag` / `.onDrop` session is active.
+  public var isDragSessionActive: Bool { pointerArbiter.isDragSessionActive }
+  /// The mounted overlay node ID of the active drag preview, if any.
+  public var activeDragPreviewNodeID: NativeNodeID? { activeDragPreviewOverlayID }
+  /// The current root-coordinate frame of the active drag preview overlay, if any.
+  public var activeDragPreviewFrame: Rect? {
+    activeDragPreviewOverlayID.flatMap { session.node(for: $0)?.frame }
+  }
   /// True while layout or color animations are still interpolating across frames.
   public var hasActiveAnimations: Bool { layoutAnimations.hasActiveMotions }
   public func firstNodeID(of kind: NativeNodeKind) -> NativeNodeID? {
@@ -299,6 +311,9 @@ public final class NativeRenderer {
     backend.onRawPointer = { [weak self] event in
       _ = self?.dispatchPointer(event)
     }
+    pointerArbiter.onDragPreviewChanged = { [weak self] preview in
+      self?.handleDragPreviewChange(preview)
+    }
     backend.onNodeSizeChanged = { [weak self] id, size in
       self?.dispatchNodeSizeChanged(id, size: size)
     }
@@ -365,7 +380,11 @@ public final class NativeRenderer {
     backend.onSecondaryTap = nil
     backend.onDrag = nil
     backend.onRawPointer = nil
+    pointerArbiter.onDragPreviewChanged = nil
     pointerArbiter.reset(scene: session)
+    activeDragPreview = nil
+    activeDragPreviewOverlayID = nil
+    activeDragPreviewSize = .zero
     deltaEncoder.bumpSessionGeneration()
     backend.onNodeSizeChanged = nil
     backend.onNodeFrameChanged = nil
@@ -648,7 +667,10 @@ public final class NativeRenderer {
   public func dispatchKeyPress(_ press: KeyPress) -> Bool {
     notePerfTrigger("key")
     return performInteractiveAction {
-      session.dispatchKeyPress(press)
+      if press.key == .escape, pointerArbiter.cancelDragSession(scene: session) {
+        return true
+      }
+      return session.dispatchKeyPress(press)
     }
   }
 
@@ -1246,6 +1268,21 @@ public final class NativeRenderer {
       }
       StateRegistry.shared.end(root: rootPath)
       let coalesced = coalescedResult.root
+      var overlays = coalescedResult.overlays
+      let previewOverlayKey: AnyHashable?
+      if let preview = activeDragPreview {
+        let built = buildDragPreviewOverlay(
+          preview,
+          viewportSize: targetViewport,
+          usesNativeMenuPicker: env.usesNativeMenuPicker
+        )
+        activeDragPreviewSize = built.size
+        previewOverlayKey = built.key
+        overlays.append(built.node)
+      } else {
+        activeDragPreviewSize = .zero
+        previewOverlayKey = nil
+      }
       stats.coalesceMs = (Date.timeIntervalSinceReferenceDate - coalesceStart) * 1000
 
       EnvironmentValues.current = savedEnv
@@ -1254,7 +1291,7 @@ public final class NativeRenderer {
       hasPendingScrollTargets = false
       session.commitRoot(
         coalesced,
-        overlays: coalescedResult.overlays,
+        overlays: overlays,
         into: &mutations,
         frameUpdates: &frameUpdates,
         scrollContentSizes: &scrollContentSizes,
@@ -1262,6 +1299,11 @@ public final class NativeRenderer {
         engineLayout: layoutEngine,
         stats: &stats
       )
+      if let previewOverlayKey {
+        activeDragPreviewOverlayID = session.overlayNodeID(forExplicitKey: previewOverlayKey)
+      } else {
+        activeDragPreviewOverlayID = nil
+      }
       isBeforeSessionCommit = false
       let needsHoverPrune: Bool = {
         if !frameUpdates.isEmpty { return true }
@@ -1401,5 +1443,111 @@ public final class NativeRenderer {
       for child in node.children { visit(child) }
     }
     visit(root)
+  }
+
+  private func dragPreviewFrame(for preview: ActiveDragPreview, size: Size) -> Rect {
+    let grabX = min(max(0.0, preview.grabOffset.x), size.width)
+    let grabY = min(max(0.0, preview.grabOffset.y), size.height)
+    return Rect(
+      x: preview.location.x - grabX,
+      y: preview.location.y - grabY,
+      width: size.width,
+      height: size.height
+    )
+  }
+
+  private func handleDragPreviewChange(_ preview: ActiveDragPreview?) {
+    if let preview {
+      let sameSession = activeDragPreview?.id == preview.id
+      activeDragPreview = preview
+      if sameSession,
+        !needsRender,
+        let overlayID = activeDragPreviewOverlayID,
+        (activeDragPreviewSize.width > 0 || activeDragPreviewSize.height > 0)
+      {
+        let nextFrame = dragPreviewFrame(for: preview, size: activeDragPreviewSize)
+        if session.updateOverlayFrame(overlayID, frame: nextFrame) {
+          backend.batchSetFrames([(overlayID, nextFrame)])
+        }
+        return
+      }
+      notePerfTrigger("drag_preview")
+      needsRender = true
+      requestHostRender()
+    } else {
+      let hadPreview = activeDragPreview != nil || activeDragPreviewOverlayID != nil
+      activeDragPreview = nil
+      activeDragPreviewOverlayID = nil
+      activeDragPreviewSize = .zero
+      if hadPreview {
+        notePerfTrigger("drag_preview_end")
+        needsRender = true
+        requestHostRender()
+      }
+    }
+  }
+
+  private func buildDragPreviewOverlay(
+    _ preview: ActiveDragPreview,
+    viewportSize: Size,
+    usesNativeMenuPicker: Bool
+  ) -> (key: AnyHashable, size: Size, node: CoalescedNativeNode) {
+    let savedEnv = EnvironmentValues.current
+    var previewEnv = preview.environment
+    previewEnv.usesNativeVirtualization = false
+    previewEnv.usesNativeScroll = false
+    EnvironmentValues.current = previewEnv
+    defer { EnvironmentValues.current = savedEnv }
+
+    var el = _render(preview.view, path: dragPreviewPath.appending(id: preview.id))
+    el = normalize(el, previous: nil)
+    let scheme = el.props.colorSchemeOverride ?? previewEnv.colorScheme
+    resolveEnvironment(&el, colorScheme: scheme, previous: nil)
+    let measured = layoutEngine.measure(el, .unspecified)
+    let size = Size(
+      width: max(1.0, min(viewportSize.width, measured.width)),
+      height: max(1.0, min(viewportSize.height, measured.height))
+    )
+    _ = layoutEngine.layout(
+      root: &el,
+      in: size,
+      animator: nil,
+      evaluations: nil,
+      previous: nil,
+      renderPass: layoutRenderPass,
+      now: clock()
+    )
+    assignKeys(&el)
+    var coalesced = NativeNodeCoalescer.coalesceEngineLayoutRoot(
+      el,
+      viewportSize: size,
+      colorScheme: scheme,
+      usesNativeMenuPicker: usesNativeMenuPicker,
+      cache: nil
+    )
+    func disableHitTestingRecursively(_ node: inout CoalescedNativeNode) {
+      node.props.hitTesting = false
+      for i in node.children.indices {
+        disableHitTestingRecursively(&node.children[i])
+      }
+    }
+    disableHitTestingRecursively(&coalesced.root)
+    let key = AnyHashable("__crossswift_drag_preview_\(preview.id)")
+    let frame = dragPreviewFrame(for: preview, size: size)
+    var wrapperProps = NativeNodeProps()
+    wrapperProps.hitTesting = false
+    wrapperProps.popupStyle = 0
+    wrapperProps.opacity = 0.92
+    let wrapper = CoalescedNativeNode(
+      kind: .container,
+      key: .explicit(key),
+      explicitID: key,
+      props: wrapperProps,
+      children: [coalesced.root],
+      handlers: NativeNodeHandlers(),
+      virtualListSource: nil,
+      frame: frame
+    )
+    return (key, size, wrapper)
   }
 }

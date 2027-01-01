@@ -2069,6 +2069,16 @@
 
     private func updateWindowActivation(_ active: Bool) {
       refreshFrameInsets()
+      if !active {
+        onRawPointer?(
+          PointerEvent(
+            kind: .cancel,
+            location: lastRawPointerRootPoint ?? .zero,
+            timestamp: Date.timeIntervalSinceReferenceDate,
+            modifiers: []
+          )
+        )
+      }
       let clearedHovers = interactionTracker.updateWindowActivation(active)
       for id in clearedHovers {
         onHover?(id, false)
@@ -2086,6 +2096,7 @@
     private func hitNativeOSButton(at rootPoint: CrossSwiftUIRuntime.Point) -> NativeNodeID? {
       for (id, kind) in kinds where kind == .button {
         guard let props = propsCache[id], !props.isStyledButton,
+          !props.hasDragSource,
           props.enabled, props.visible, props.hitTesting,
           views[id] is NativeAPI.Button
         else { continue }
@@ -2327,6 +2338,17 @@
               dismissAnchoredPopup(nodeID: popupID)
               dismiss?()
             }
+            return
+          }
+          if onPreKeyDown == nil {
+            onRawPointer?(
+              PointerEvent(
+                kind: .cancel,
+                location: lastRawPointerRootPoint ?? .zero,
+                timestamp: Date.timeIntervalSinceReferenceDate,
+                modifiers: []
+              )
+            )
             return
           }
         }
