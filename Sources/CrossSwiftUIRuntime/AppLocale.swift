@@ -27,6 +27,9 @@ public final class AppLocale: @unchecked Sendable {
   private var defaultTableStorage: String?
   private var cachedOverrideLanguage: String?
   private var systemLanguagesHook: (@Sendable () -> [String])?
+  private var changeObservers: [(id: UUID, observer: @Sendable (String?) -> Void)] = []
+  private var isDispatchingOverrideChanges = false
+  private var pendingOverrideWrites: [String?] = []
 
   public init(
     userDefaults: UserDefaults = .standard,
@@ -178,24 +181,63 @@ public final class AppLocale: @unchecked Sendable {
     set {
       let normalized = Self.normalizeLanguageIdentifier(newValue)
       lock.lock()
-      let changed = cachedOverrideLanguage != normalized
-      cachedOverrideLanguage = normalized
+      if isDispatchingOverrideChanges {
+        pendingOverrideWrites.append(normalized)
+        lock.unlock()
+        return
+      }
+      isDispatchingOverrideChanges = true
+      var nextValue: String? = normalized
       lock.unlock()
 
-      if let normalized {
-        userDefaults.set(normalized, forKey: defaultsKey)
-      } else {
-        userDefaults.removeObject(forKey: defaultsKey)
-      }
-      if !legacyDefaultsKeys.isEmpty {
-        userDefaults.set(true, forKey: Self.legacyMigrationMarkerKey(for: defaultsKey))
-      }
-      applyOverrideToCatalogs(normalized)
+      while true {
+        lock.lock()
+        let changed = cachedOverrideLanguage != nextValue
+        cachedOverrideLanguage = nextValue
+        let observers = changed ? changeObservers.map(\.observer) : []
+        lock.unlock()
 
-      if changed {
-        NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        if let nextValue {
+          userDefaults.set(nextValue, forKey: defaultsKey)
+        } else {
+          userDefaults.removeObject(forKey: defaultsKey)
+        }
+        if !legacyDefaultsKeys.isEmpty {
+          userDefaults.set(true, forKey: Self.legacyMigrationMarkerKey(for: defaultsKey))
+        }
+        applyOverrideToCatalogs(nextValue)
+
+        if changed {
+          for observer in observers {
+            observer(nextValue)
+          }
+          NotificationCenter.default.post(name: Self.didChangeNotification, object: self)
+        }
+
+        lock.lock()
+        if pendingOverrideWrites.isEmpty {
+          isDispatchingOverrideChanges = false
+          lock.unlock()
+          break
+        }
+        nextValue = pendingOverrideWrites.removeFirst()
+        lock.unlock()
       }
     }
+  }
+
+  internal func addChangeObserver(_ observer: @escaping @Sendable (String?) -> Void) -> UUID {
+    let id = UUID()
+    lock.lock()
+    changeObservers.append((id: id, observer: observer))
+    lock.unlock()
+    return id
+  }
+
+  internal func removeChangeObserver(_ id: UUID) {
+    lock.lock()
+    changeObservers.removeAll { $0.id == id }
+    lock.unlock()
   }
 
   /// Active language identifier: `overrideLanguage` when set, otherwise the
@@ -446,21 +488,26 @@ public final class LocalizationStore: ObservableObject, @unchecked Sendable {
   public let objectWillChange = ObservableObjectPublisher()
   public let appLocale: AppLocale
 
-  private let lock = NSLock()
-  private var currentLanguage: AppLanguage
+  private var localeObserverID: UUID?
 
   public init(appLocale: AppLocale = .shared) {
     self.appLocale = appLocale
-    self.currentLanguage = AppLanguage.resolve(identifier: appLocale.overrideLanguage)
+    self.localeObserverID = appLocale.addChangeObserver { [weak self] _ in
+      self?.objectWillChange.send()
+    }
+  }
+
+  deinit {
+    if let localeObserverID {
+      appLocale.removeChangeObserver(localeObserverID)
+    }
   }
 
   /// The selected application language. Assigning a new value persists it via
   /// `appLocale` and notifies observers via `objectWillChange`.
   public var language: AppLanguage {
     get {
-      lock.lock()
-      defer { lock.unlock() }
-      return currentLanguage
+      AppLanguage.resolve(identifier: appLocale.overrideLanguage)
     }
     set {
       setLanguage(newValue)
@@ -479,15 +526,7 @@ public final class LocalizationStore: ObservableObject, @unchecked Sendable {
 
   /// Updates the active language, persists it, and notifies SwiftUI/reactive observers.
   public func setLanguage(_ newLanguage: AppLanguage) {
-    lock.lock()
-    let changed = currentLanguage != newLanguage
-    currentLanguage = newLanguage
-    lock.unlock()
-
     appLocale.overrideLanguage = newLanguage.localeIdentifier
-    if changed {
-      objectWillChange.send()
-    }
   }
 
   /// Updates the active language from a raw identifier string (for example from settings or CLI).
@@ -554,12 +593,104 @@ public final class LocalizationStore: ObservableObject, @unchecked Sendable {
 public final class AppLocalizationBridge: @unchecked Sendable {
   public static let shared = AppLocalizationBridge()
 
+  private enum PendingEvent {
+    case storeDidChange(LocalizationStore, AppLanguage)
+    case configure(LocalizationStore)
+    case setLanguage(AppLanguage)
+  }
+
   private let lock = NSLock()
   private var storeStorage: LocalizationStore
-  private var observers: [UUID: @Sendable (AppLanguage) -> Void] = [:]
+  private var storeObserverID: UUID?
+  private var observers: [(id: UUID, observer: @Sendable (AppLanguage) -> Void)] = []
+  private var isNotifyingObservers = false
+  private var pendingEvents: [PendingEvent] = []
 
   public init(store: LocalizationStore = .shared) {
     self.storeStorage = store
+    self.storeObserverID = attachObserver(to: store)
+  }
+
+  deinit {
+    lock.lock()
+    let currentStore = storeStorage
+    let observerID = storeObserverID
+    storeObserverID = nil
+    lock.unlock()
+    if let observerID {
+      currentStore.appLocale.removeChangeObserver(observerID)
+    }
+  }
+
+  private func attachObserver(to targetStore: LocalizationStore) -> UUID {
+    targetStore.appLocale.addChangeObserver { [weak self, weak targetStore] identifier in
+      guard let self, let targetStore else { return }
+      let language = AppLanguage.resolve(identifier: identifier)
+      self.lock.lock()
+      guard self.storeStorage === targetStore else {
+        self.lock.unlock()
+        return
+      }
+      self.pendingEvents.append(.storeDidChange(targetStore, language))
+      if self.isNotifyingObservers {
+        self.lock.unlock()
+        return
+      }
+      self.isNotifyingObservers = true
+      self.lock.unlock()
+
+      self.drainPendingEvents()
+    }
+  }
+
+  private func drainPendingEvents() {
+    while true {
+      lock.lock()
+      guard !pendingEvents.isEmpty else {
+        isNotifyingObservers = false
+        lock.unlock()
+        return
+      }
+      let event = pendingEvents.removeFirst()
+      lock.unlock()
+
+      switch event {
+      case .storeDidChange(let sourceStore, let language):
+        lock.lock()
+        let isActiveStore = storeStorage === sourceStore
+        let callbacks = isActiveStore ? observers.map(\.observer) : []
+        lock.unlock()
+
+        guard isActiveStore else { continue }
+        for callback in callbacks {
+          callback(language)
+        }
+
+      case .configure(let newStore):
+        let newObserverID = attachObserver(to: newStore)
+
+        lock.lock()
+        let previousStore = storeStorage
+        let previousObserverID = storeObserverID
+        storeStorage = newStore
+        storeObserverID = newObserverID
+        let callbacks = observers.map(\.observer)
+        lock.unlock()
+
+        if let previousObserverID {
+          previousStore.appLocale.removeChangeObserver(previousObserverID)
+        }
+
+        let current = newStore.language
+        for callback in callbacks {
+          callback(current)
+        }
+
+      case .setLanguage(let language):
+        let targetStore = store
+        targetStore.setLanguage(language)
+      }
+    }
   }
 
   /// The active `LocalizationStore`.
@@ -572,14 +703,15 @@ public final class AppLocalizationBridge: @unchecked Sendable {
   /// Replaces the backing `LocalizationStore` and notifies registered observers.
   public func configure(store: LocalizationStore) {
     lock.lock()
-    storeStorage = store
-    let current = store.language
-    let callbacks = Array(observers.values)
+    pendingEvents.append(.configure(store))
+    if isNotifyingObservers {
+      lock.unlock()
+      return
+    }
+    isNotifyingObservers = true
     lock.unlock()
 
-    for callback in callbacks {
-      callback(current)
-    }
+    drainPendingEvents()
   }
 
   /// Current selected `AppLanguage`.
@@ -599,18 +731,16 @@ public final class AppLocalizationBridge: @unchecked Sendable {
 
   /// Updates the active language on the backing store and notifies bridge observers.
   public func setLanguage(_ language: AppLanguage) {
-    let activeStore = store
-    let previous = activeStore.language
-    activeStore.setLanguage(language)
-    guard previous != language else { return }
-
     lock.lock()
-    let callbacks = Array(observers.values)
+    if isNotifyingObservers {
+      pendingEvents.append(.setLanguage(language))
+      lock.unlock()
+      return
+    }
+    let targetStore = storeStorage
     lock.unlock()
 
-    for callback in callbacks {
-      callback(language)
-    }
+    targetStore.setLanguage(language)
   }
 
   /// Registers a callback invoked whenever the language changes via the bridge.
@@ -618,7 +748,7 @@ public final class AppLocalizationBridge: @unchecked Sendable {
   public func addObserver(_ observer: @escaping @Sendable (AppLanguage) -> Void) -> UUID {
     let id = UUID()
     lock.lock()
-    observers[id] = observer
+    observers.append((id: id, observer: observer))
     lock.unlock()
     return id
   }
@@ -626,7 +756,7 @@ public final class AppLocalizationBridge: @unchecked Sendable {
   /// Removes a previously registered observer.
   public func removeObserver(_ id: UUID) {
     lock.lock()
-    observers.removeValue(forKey: id)
+    observers.removeAll { $0.id == id }
     lock.unlock()
   }
 

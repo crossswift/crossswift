@@ -350,4 +350,313 @@ final class PlatformAndAppLocaleTests: XCTestCase {
     XCTAssertEqual(L10n.tr("save"), "保存")
     XCTAssertEqual(L10n.tr("items", arguments: [.int(5)]), "5 项")
   }
+
+  func testDirectAppLocaleWritesSyncStoreAndBridgeWithoutStaleOrDuplicateNotifications() {
+    let suiteName = "CrossSwift.DirectAppLocaleSyncTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+      XCTFail("Failed to create isolated UserDefaults suite")
+      return
+    }
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let catalog = XCStringsCatalog()
+    catalog.loadStringsTable(["save": "Save"], language: "en")
+    catalog.loadStringsTable(["save": "保存"], language: "zh-Hans")
+    catalog.loadStringsTable(["save": "保存する"], language: "ja")
+
+    let appLocale = AppLocale(
+      userDefaults: defaults,
+      defaultsKey: "direct.sync.lang",
+      catalog: catalog,
+      bundleResolver: BundleLocalizationResolver()
+    )
+    appLocale.systemLanguagesProvider = { ["en"] }
+
+    let store = LocalizationStore(appLocale: appLocale)
+    let bridge = AppLocalizationBridge(store: store)
+
+    final class RecordingBox: @unchecked Sendable {
+      var storeChanges = 0
+      var bridgeLanguages: [AppLanguage] = []
+    }
+    let recorded = RecordingBox()
+    let unsubscribeStore = store.objectWillChange._subscribe {
+      recorded.storeChanges += 1
+    }
+    defer { unsubscribeStore() }
+    let observerID = bridge.addObserver { lang in
+      recorded.bridgeLanguages.append(lang)
+    }
+    defer { bridge.removeObserver(observerID) }
+
+    // Direct AppLocale write must update store.language and trigger both store & bridge observers once.
+    appLocale.overrideLanguage = "zh-Hans"
+    XCTAssertEqual(store.language, .simplifiedChinese)
+    XCTAssertEqual(store.effectiveLanguageIdentifier, "zh-Hans")
+    XCTAssertEqual(bridge.currentLanguage, .simplifiedChinese)
+    XCTAssertEqual(store.localizedString(forKey: "save"), "保存")
+    XCTAssertEqual(recorded.storeChanges, 1)
+    XCTAssertEqual(recorded.bridgeLanguages, [.simplifiedChinese])
+
+    // Redundant writes (including equivalent raw tags) must not fire duplicate notifications.
+    appLocale.overrideLanguage = "zh-Hans"
+    appLocale.overrideLanguage = "zh_CN"
+    store.setLanguage(.simplifiedChinese)
+    bridge.setLanguage(.simplifiedChinese)
+    XCTAssertEqual(recorded.storeChanges, 1)
+    XCTAssertEqual(recorded.bridgeLanguages, [.simplifiedChinese])
+
+    // Store write triggers both store and bridge observers once.
+    store.setLanguage(.japanese)
+    XCTAssertEqual(appLocale.overrideLanguage, "ja")
+    XCTAssertEqual(store.language, .japanese)
+    XCTAssertEqual(bridge.currentLanguage, .japanese)
+    XCTAssertEqual(store.localizedString(forKey: "save"), "保存する")
+    XCTAssertEqual(recorded.storeChanges, 2)
+    XCTAssertEqual(recorded.bridgeLanguages, [.simplifiedChinese, .japanese])
+
+    // Bridge write triggers both store and bridge observers once (no duplicate).
+    bridge.setLanguage(.english)
+    XCTAssertEqual(appLocale.overrideLanguage, "en")
+    XCTAssertEqual(store.language, .english)
+    XCTAssertEqual(recorded.storeChanges, 3)
+    XCTAssertEqual(recorded.bridgeLanguages, [.simplifiedChinese, .japanese, .english])
+
+    // Direct reset to system clears override and notifies once.
+    appLocale.overrideLanguage = nil
+    XCTAssertEqual(store.language, .system)
+    XCTAssertEqual(bridge.currentLanguage, .system)
+    XCTAssertEqual(recorded.storeChanges, 4)
+    XCTAssertEqual(recorded.bridgeLanguages, [.simplifiedChinese, .japanese, .english, .system])
+  }
+
+  func testBridgeConfigureDetachesOldStoreAndHasNoRetainCycles() {
+    let suiteName = "CrossSwift.BridgeDetachTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+      XCTFail("Failed to create isolated UserDefaults suite")
+      return
+    }
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let firstLocale = AppLocale(
+      userDefaults: defaults,
+      defaultsKey: "detach.first.lang",
+      catalog: XCStringsCatalog(),
+      bundleResolver: BundleLocalizationResolver()
+    )
+    let secondLocale = AppLocale(
+      userDefaults: defaults,
+      defaultsKey: "detach.second.lang",
+      catalog: XCStringsCatalog(),
+      bundleResolver: BundleLocalizationResolver()
+    )
+    secondLocale.overrideLanguage = "ja"
+
+    let firstStore = LocalizationStore(appLocale: firstLocale)
+    let secondStore = LocalizationStore(appLocale: secondLocale)
+    let bridge = AppLocalizationBridge(store: firstStore)
+
+    final class Box: @unchecked Sendable {
+      var languages: [AppLanguage] = []
+    }
+    let observed = Box()
+    let observerID = bridge.addObserver { lang in
+      observed.languages.append(lang)
+    }
+    defer { bridge.removeObserver(observerID) }
+
+    // Replace backing store: notifies with new store's language and detaches old store.
+    bridge.configure(store: secondStore)
+    XCTAssertEqual(observed.languages, [.japanese])
+
+    // Mutations on the detached first store/locale must not notify bridge observers.
+    firstLocale.overrideLanguage = "zh-Hans"
+    firstStore.setLanguage(.french)
+    XCTAssertEqual(observed.languages, [.japanese])
+
+    // Mutations on the active second store/locale still notify bridge observers.
+    secondLocale.overrideLanguage = "de"
+    XCTAssertEqual(observed.languages, [.japanese, .german])
+
+    // Verify no retain cycles between AppLocale, LocalizationStore, and AppLocalizationBridge.
+    weak var weakStore: LocalizationStore?
+    weak var weakBridge: AppLocalizationBridge?
+    do {
+      let tempStore = LocalizationStore(appLocale: firstLocale)
+      let tempBridge = AppLocalizationBridge(store: tempStore)
+      weakStore = tempStore
+      weakBridge = tempBridge
+      XCTAssertNotNil(weakStore)
+      XCTAssertNotNil(weakBridge)
+    }
+    XCTAssertNil(weakBridge)
+    XCTAssertNil(weakStore)
+  }
+
+  func testObserverReentrancyDoesNotDeadlock() {
+    let suiteName = "CrossSwift.ReentrancyTests.\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+      XCTFail("Failed to create isolated UserDefaults suite")
+      return
+    }
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let appLocale = AppLocale(
+      userDefaults: defaults,
+      defaultsKey: "reentrancy.lang",
+      catalog: XCStringsCatalog(),
+      bundleResolver: BundleLocalizationResolver()
+    )
+    let store = LocalizationStore(appLocale: appLocale)
+    let bridge = AppLocalizationBridge(store: store)
+
+    final class State: @unchecked Sendable {
+      var observedBridge: [AppLanguage] = []
+      var observedStore: [AppLanguage] = []
+      var extraID: UUID?
+    }
+    let state = State()
+
+    let unsubscribeStore = store.objectWillChange._subscribe {
+      state.observedStore.append(store.language)
+    }
+    defer { unsubscribeStore() }
+
+    let id = bridge.addObserver { lang in
+      state.observedBridge.append(lang)
+      if lang == .simplifiedChinese {
+        // Reentrant observer mutation and reentrant language write inside callback.
+        state.extraID = bridge.addObserver { _ in }
+        if let extraID = state.extraID {
+          bridge.removeObserver(extraID)
+        }
+        bridge.setLanguage(.japanese)
+      }
+    }
+    defer { bridge.removeObserver(id) }
+
+    appLocale.overrideLanguage = "zh-Hans"
+    XCTAssertEqual(appLocale.overrideLanguage, "ja")
+    XCTAssertEqual(store.language, .japanese)
+    XCTAssertEqual(bridge.currentLanguage, .japanese)
+    XCTAssertEqual(state.observedBridge, [.simplifiedChinese, .japanese])
+    XCTAssertEqual(state.observedStore, [.simplifiedChinese, .japanese])
+  }
+
+  func testReentrantWriteQueuesTransitionUntilCurrentObserverRoundCompletes() throws {
+    let suiteName = "CrossSwift.ReentrantWriteOrderingTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let store = LocalizationStore(
+      appLocale: AppLocale(
+        userDefaults: defaults,
+        defaultsKey: "reentrant.write.lang",
+        catalog: XCStringsCatalog(),
+        bundleResolver: BundleLocalizationResolver()
+      )
+    )
+    let bridge = AppLocalizationBridge(store: store)
+
+    final class Trace: @unchecked Sendable {
+      var triggered = false
+      var perObserver: [[AppLanguage]] = [[], []]
+      var observedCurrent: [[AppLanguage]] = [[], []]
+    }
+    let trace = Trace()
+
+    var tokens: [UUID] = []
+    for index in 0..<2 {
+      tokens.append(
+        bridge.addObserver { [weak bridge] language in
+          guard let bridge else { return }
+          trace.perObserver[index].append(language)
+          trace.observedCurrent[index].append(bridge.currentLanguage)
+          if language == .english && !trace.triggered {
+            trace.triggered = true
+            bridge.setLanguage(.japanese)
+          }
+        }
+      )
+    }
+    defer {
+      for token in tokens {
+        bridge.removeObserver(token)
+      }
+    }
+
+    bridge.setLanguage(.english)
+
+    XCTAssertEqual(bridge.currentLanguage, .japanese)
+    XCTAssertEqual(trace.perObserver[0], [.english, .japanese])
+    XCTAssertEqual(trace.perObserver[1], [.english, .japanese])
+    XCTAssertEqual(trace.observedCurrent[0], [.english, .japanese])
+    XCTAssertEqual(trace.observedCurrent[1], [.english, .japanese])
+  }
+
+  func testReentrantConfigureQueuesTransitionUntilCurrentObserverRoundCompletes() throws {
+    let suiteName = "CrossSwift.ReentrantConfigureOrderingTests.\(UUID().uuidString)"
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let initialStore = LocalizationStore(
+      appLocale: AppLocale(
+        userDefaults: defaults,
+        defaultsKey: "reentrant.configure.initial",
+        catalog: XCStringsCatalog(),
+        bundleResolver: BundleLocalizationResolver()
+      )
+    )
+    let replacementStore = LocalizationStore(
+      appLocale: AppLocale(
+        userDefaults: defaults,
+        defaultsKey: "reentrant.configure.replacement",
+        catalog: XCStringsCatalog(),
+        bundleResolver: BundleLocalizationResolver()
+      )
+    )
+    replacementStore.setLanguage(.japanese)
+
+    let bridge = AppLocalizationBridge(store: initialStore)
+
+    final class Trace: @unchecked Sendable {
+      var triggered = false
+      var perObserver: [[AppLanguage]] = [[], []]
+      var observedCurrent: [[AppLanguage]] = [[], []]
+    }
+    let trace = Trace()
+
+    var tokens: [UUID] = []
+    for index in 0..<2 {
+      tokens.append(
+        bridge.addObserver { [weak bridge] language in
+          guard let bridge else { return }
+          trace.perObserver[index].append(language)
+          trace.observedCurrent[index].append(bridge.currentLanguage)
+          if language == .english && !trace.triggered {
+            trace.triggered = true
+            bridge.configure(store: replacementStore)
+          }
+        }
+      )
+    }
+    defer {
+      for token in tokens {
+        bridge.removeObserver(token)
+      }
+    }
+
+    bridge.setLanguage(.english)
+
+    XCTAssertEqual(bridge.currentLanguage, .japanese)
+    XCTAssertEqual(trace.perObserver[0], [.english, .japanese])
+    XCTAssertEqual(trace.perObserver[1], [.english, .japanese])
+    XCTAssertEqual(trace.observedCurrent[0], [.english, .japanese])
+    XCTAssertEqual(trace.observedCurrent[1], [.english, .japanese])
+
+    // Mutations on the replaced store must no longer notify bridge observers.
+    initialStore.setLanguage(.french)
+    XCTAssertEqual(trace.perObserver[0], [.english, .japanese])
+    XCTAssertEqual(trace.perObserver[1], [.english, .japanese])
+  }
 }
