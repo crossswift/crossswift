@@ -91,6 +91,10 @@ struct PointerTargetNode {
   let continuousHoverAction: ((HoverPhase) -> Void)?
   let continuousHoverGlobal: Bool
   let pressedAction: ((Bool) -> Void)?
+  let dragSource: Element.DragSourceConfig?
+  let dropTargets: [Element.DropTargetConfig]
+  let dragSessionUpdatedAction: ((DragSession) -> Void)?
+  let dropSessionUpdatedAction: ((DropSession) -> Void)?
   let textRuns: [NativeTextRun]
   let linkActions: [Int: () -> Void]
 
@@ -132,6 +136,10 @@ struct PointerTargetNode {
     self.continuousHoverAction = element.continuousHoverAction
     self.continuousHoverGlobal = element.continuousHoverGlobal
     self.pressedAction = element.pressedAction
+    self.dragSource = element.dragSource
+    self.dropTargets = element.dropTargets
+    self.dragSessionUpdatedAction = element.dragSessionUpdatedAction
+    self.dropSessionUpdatedAction = element.dropSessionUpdatedAction
     self.textRuns = element.props.textRuns
     self.linkActions = element.linkActions
   }
@@ -182,6 +190,10 @@ struct PointerTargetNode {
     self.continuousHoverAction = handlers.continuousHoverAction
     self.continuousHoverGlobal = handlers.continuousHoverGlobal
     self.pressedAction = handlers.pressedAction
+    self.dragSource = handlers.dragSource
+    self.dropTargets = handlers.dropTargets
+    self.dragSessionUpdatedAction = handlers.dragSessionUpdatedAction
+    self.dropSessionUpdatedAction = handlers.dropSessionUpdatedAction
     self.textRuns = textRuns
     self.linkActions = handlers.linkActions
   }
@@ -297,6 +309,7 @@ private struct ElementPointerScene: PointerTargetScene {
       || node.doubleTapLocationAction != nil
       || node.dragAction != nil || node.highPriorityDragAction != nil
       || !node.simultaneousDragActions.isEmpty
+      || node.dragSource != nil || !node.dropTargets.isEmpty
       || node.hasMagnifyGesture
       || node.longPressAction != nil || node.scrollAction != nil
       || node.secondaryAction != nil || node.hoverAction != nil
@@ -335,15 +348,19 @@ public final class PointerGestureArbiter {
     public var doubleTapMaxDistance: Double
     /// Default minimum drag threshold in logical points.
     public var defaultDragMinimumDistance: Double
+    /// Minimum pointer travel in logical points to initiate an `.onDrag` session.
+    public var dragSessionMinimumDistance: Double
 
     public init(
       doubleTapTimeout: TimeInterval = 0.35,
       doubleTapMaxDistance: Double = 12.0,
-      defaultDragMinimumDistance: Double = 10.0
+      defaultDragMinimumDistance: Double = 10.0,
+      dragSessionMinimumDistance: Double = 4.0
     ) {
       self.doubleTapTimeout = doubleTapTimeout
       self.doubleTapMaxDistance = doubleTapMaxDistance
       self.defaultDragMinimumDistance = defaultDragMinimumDistance
+      self.dragSessionMinimumDistance = dragSessionMinimumDistance
     }
   }
 
@@ -417,11 +434,45 @@ public final class PointerGestureArbiter {
     var fallbackSimultaneousActions: [Element.MagnifyConfig]
   }
 
+  private struct PendingDragItem {
+    let sourceNodeID: Int
+    let startRoot: Point
+    let sourceOrigin: Point
+    let minimumDistance: Double
+    let source: Element.DragSourceConfig
+    let dragSessionUpdatedAction: ((DragSession) -> Void)?
+  }
+
+  private struct ActiveDropTarget {
+    let nodeID: Int
+    let targetIndex: Int
+    var frame: Rect
+    var config: Element.DropTargetConfig
+    var dropSessionUpdatedAction: ((DropSession) -> Void)?
+  }
+
+  private struct ActiveDragSession {
+    let id: UInt64
+    let sourceNodeID: Int
+    let provider: NSItemProvider
+    let previewView: AnyView
+    let previewEnvironment: EnvironmentValues
+    let grabOffset: Point
+    var location: Point
+    var dragSessionUpdatedAction: ((DragSession) -> Void)?
+    var activeTarget: ActiveDropTarget?
+    var currentProposal: DropProposal?
+  }
+
   public var configuration: Configuration
 
   /// Optional observer invoked whenever a tappable/styled node's pressed visual
   /// state transitions (`true` on press/re-enter, `false` on exit/up/cancel/drag).
   public var onPressedChange: ((NodeID, Bool) -> Void)?
+
+  /// Optional observer invoked when an in-window `.onDrag` session starts,
+  /// moves, completes, or is cancelled.
+  public var onDragPreviewChanged: ((ActiveDragPreview?) -> Void)?
 
   #if !os(WASI)
     /// Optional observer for retained native nodes when driven through `NativeRenderer`.
@@ -432,6 +483,9 @@ public final class PointerGestureArbiter {
   private var lastTap: LastTap?
   private var pendingLongPress: PendingLongPress?
   private var pendingDrag: PendingDrag?
+  private var pendingDragItem: PendingDragItem?
+  private var activeDragSession: ActiveDragSession?
+  private var nextDragSessionID: UInt64 = 1
   private var activePointers: [Int: Point] = [:]
   private var pendingPinch: PendingPinch?
   private var activeDirectMagnify: ActiveDirectMagnify?
@@ -498,6 +552,65 @@ public final class PointerGestureArbiter {
     return !lp.fired
   }
 
+  /// Whether an in-window `.onDrag` / `.onDrop` session is currently active.
+  public var isDragSessionActive: Bool {
+    activeDragSession != nil
+  }
+
+  /// The active drag preview descriptor while a drag session is in flight, or `nil`.
+  public var activeDragPreview: ActiveDragPreview? {
+    guard let session = activeDragSession else { return nil }
+    return ActiveDragPreview(
+      id: session.id,
+      view: session.previewView,
+      environment: session.previewEnvironment,
+      location: session.location,
+      grabOffset: session.grabOffset
+    )
+  }
+
+  /// The currently targeted drop node ID during an active drag session, if any.
+  public var activeDropTargetNodeID: NodeID? {
+    activeDragSession?.activeTarget.map { NodeID(rawValue: $0.nodeID) }
+  }
+
+  /// The most recent `DropProposal` returned by the active drop target, if any.
+  public var activeDropProposal: DropProposal? {
+    activeDragSession?.currentProposal
+  }
+
+  /// Cancels any pending or active in-window drag session, delivering `dropExited`
+  /// to any targeted drop delegate and removing the drag preview overlay.
+  /// Returns `true` if an active drag session was cancelled.
+  @discardableResult
+  public func cancelDragSession(in root: Element? = nil) -> Bool {
+    cancelDragSession(scene: root.map(ElementPointerScene.init(root:)))
+  }
+
+  @discardableResult
+  func cancelDragSession(scene: (any PointerTargetScene)?) -> Bool {
+    pendingDragItem = nil
+    guard let session = activeDragSession else { return false }
+    activeDragSession = nil
+    if let target = session.activeTarget {
+      let resolved = resolveLatestDropTarget(target, in: scene)
+      let info = makeDropInfo(location: session.location, targetFrame: resolved.frame, provider: session.provider)
+      resolved.config.delegate.dropExited(info: info)
+      resolved.dropSessionUpdatedAction?(
+        DropSession(
+          phase: .ended,
+          location: info.location,
+          size: CGSize(width: resolved.frame.width, height: resolved.frame.height)
+        )
+      )
+    }
+    session.dragSessionUpdatedAction?(
+      DragSession(phase: .ended, location: CGPoint(x: session.location.x, y: session.location.y))
+    )
+    onDragPreviewChanged?(nil)
+    return true
+  }
+
   public init(configuration: Configuration = Configuration()) {
     self.configuration = configuration
   }
@@ -515,6 +628,7 @@ public final class PointerGestureArbiter {
     pendingLongPress = nil
     pendingTap = nil
     cancelDrag(in: scene)
+    _ = cancelDragSession(scene: scene)
     cancelPinch(in: scene)
     cancelDirectMagnify(in: scene)
     activePointers.removeAll()
@@ -761,6 +875,21 @@ public final class PointerGestureArbiter {
       return !chain.isEmpty
 
     case .hoverExit:
+      if var session = activeDragSession, let target = session.activeTarget {
+        let resolved = resolveLatestDropTarget(target, in: scene)
+        let info = makeDropInfo(location: session.location, targetFrame: resolved.frame, provider: session.provider)
+        resolved.config.delegate.dropExited(info: info)
+        resolved.dropSessionUpdatedAction?(
+          DropSession(
+            phase: .exiting,
+            location: info.location,
+            size: CGSize(width: resolved.frame.width, height: resolved.frame.height)
+          )
+        )
+        session.activeTarget = nil
+        session.currentProposal = nil
+        activeDragSession = session
+      }
       clearHover()
       return true
 
@@ -780,7 +909,8 @@ public final class PointerGestureArbiter {
     case .cancel:
       let hadActive =
         pressedTargetID != nil || pendingTap != nil || pendingLongPress != nil
-        || pendingDrag != nil || pendingPinch != nil || activeDirectMagnify != nil
+        || pendingDrag != nil || pendingDragItem != nil || activeDragSession != nil
+        || pendingPinch != nil || activeDirectMagnify != nil
       releasePressed(in: scene)
       if let lp = pendingLongPress, !lp.fired {
         lp.config.onPressingChanged?(false)
@@ -788,6 +918,7 @@ public final class PointerGestureArbiter {
       pendingLongPress = nil
       pendingTap = nil
       cancelDrag(in: scene)
+      _ = cancelDragSession(scene: scene)
       cancelPinch(in: scene)
       cancelDirectMagnify(in: scene)
       activePointers.removeAll()
@@ -901,6 +1032,7 @@ public final class PointerGestureArbiter {
     pendingLongPress = nil
     pendingTap = nil
     cancelDrag(in: scene)
+    _ = cancelDragSession(scene: scene)
 
     guard let scene else { return false }
     let chain = scene.hitTestTargets(at: event.location, hover: false)
@@ -925,7 +1057,27 @@ public final class PointerGestureArbiter {
     let simDragFallbacks = simDragNodes.flatMap(\.simultaneousDrags)
     let fallbackHandlers = simDragFallbacks.map(\.handler)
     let fallbackResolutions = simDragFallbacks.map(\.resolution)
-    if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
+    let highDragIndex = chain.lastIndex(where: { $0.highPriorityDragAction != nil })
+    let stdDragIndex = chain.firstIndex(where: { $0.dragAction != nil })
+    let dragSourceIndex = chain.firstIndex(where: { $0.dragSource != nil })
+
+    if highDragIndex == nil,
+      let sourceIdx = dragSourceIndex,
+      (stdDragIndex == nil || sourceIdx <= stdDragIndex!),
+      let sourceConfig = chain[sourceIdx].dragSource
+    {
+      let sourceNode = chain[sourceIdx]
+      let dragSessionObserver = chain[sourceIdx...].first(where: { $0.dragSessionUpdatedAction != nil })?
+        .dragSessionUpdatedAction
+      pendingDragItem = PendingDragItem(
+        sourceNodeID: sourceNode.id,
+        startRoot: event.location,
+        sourceOrigin: sourceNode.rootFrame.origin,
+        minimumDistance: max(0.0, configuration.dragSessionMinimumDistance),
+        source: sourceConfig,
+        dragSessionUpdatedAction: dragSessionObserver
+      )
+    } else if let highDrag = chain.reversed().first(where: { $0.highPriorityDragAction != nil }) {
       let minDist = highDrag.highPriorityDragMinimumDistance
       pendingDrag = PendingDrag(
         nodeID: highDrag.id,
@@ -1043,7 +1195,8 @@ public final class PointerGestureArbiter {
       return true
     }
 
-    return pendingTap != nil || pendingLongPress != nil || pendingDrag != nil || pressedTargetID != nil
+    return pendingTap != nil || pendingLongPress != nil || pendingDrag != nil
+      || pendingDragItem != nil || pressedTargetID != nil
   }
 
   private func handleMove(_ event: PointerEvent, scene: (any PointerTargetScene)?) -> Bool {
@@ -1098,6 +1251,31 @@ public final class PointerGestureArbiter {
         if checkLongPressTimeout(at: event.timestamp, scene: scene) {
           return true
         }
+      }
+    }
+
+    if activeDragSession != nil {
+      updateActiveDragSession(at: event.location, scene: scene)
+      return true
+    }
+
+    if let pendingItem = pendingDragItem {
+      let distance = hypot(
+        event.location.x - pendingItem.startRoot.x,
+        event.location.y - pendingItem.startRoot.y
+      )
+      if distance >= pendingItem.minimumDistance {
+        pendingDragItem = nil
+        pendingTap = nil
+        lastTap = nil
+        cancelDrag(in: scene)
+        releasePressed(in: scene)
+        if let lp = pendingLongPress, !lp.fired {
+          pendingLongPress = nil
+          lp.config.onPressingChanged?(false)
+        }
+        startDragSession(from: pendingItem, at: event.location, scene: scene)
+        return true
       }
     }
 
@@ -1181,6 +1359,20 @@ public final class PointerGestureArbiter {
     }
 
     releasePressed(in: scene)
+
+    pendingDragItem = nil
+    if activeDragSession != nil {
+      pendingTap = nil
+      if let lp = pendingLongPress, !lp.fired {
+        pendingLongPress = nil
+        lp.config.onPressingChanged?(false)
+      } else {
+        pendingLongPress = nil
+      }
+      cancelDrag(in: scene)
+      finishDragSession(at: event.location, scene: scene)
+      return true
+    }
 
     if var drag = pendingDrag {
       pendingDrag = nil
@@ -1765,6 +1957,341 @@ public final class PointerGestureArbiter {
           cont(.active(reported))
         }
       }
+    }
+  }
+
+  // MARK: - In-Window Drag & Drop Session State Machine
+
+  private func makeDropInfo(
+    location: Point,
+    targetFrame: Rect,
+    provider: NSItemProvider
+  ) -> DropInfo {
+    DropInfo(
+      location: CGPoint(
+        x: location.x - targetFrame.minX,
+        y: location.y - targetFrame.minY
+      ),
+      providers: [provider]
+    )
+  }
+
+  private func providerMatches(
+    _ provider: NSItemProvider,
+    supportedTypeIdentifiers: [String]
+  ) -> Bool {
+    guard !supportedTypeIdentifiers.isEmpty else { return false }
+    return supportedTypeIdentifiers.contains { typeID in
+      provider.hasItemConformingToTypeIdentifier(typeID)
+    }
+  }
+
+  private func resolveLatestDropTarget(
+    _ cached: ActiveDropTarget,
+    in scene: (any PointerTargetScene)?
+  ) -> ActiveDropTarget {
+    guard let liveNode = scene?.targetNode(for: cached.nodeID),
+      liveNode.dropTargets.indices.contains(cached.targetIndex)
+    else {
+      return cached
+    }
+    return ActiveDropTarget(
+      nodeID: cached.nodeID,
+      targetIndex: cached.targetIndex,
+      frame: liveNode.rootFrame,
+      config: liveNode.dropTargets[cached.targetIndex],
+      dropSessionUpdatedAction: liveNode.dropSessionUpdatedAction ?? cached.dropSessionUpdatedAction
+    )
+  }
+
+  private func findEligibleDropTarget(
+    at location: Point,
+    provider: NSItemProvider,
+    scene: (any PointerTargetScene)?
+  ) -> (target: ActiveDropTarget, info: DropInfo)? {
+    guard let scene else { return nil }
+    let chain = scene.hitTestTargets(at: location, hover: false)
+    for node in chain where !node.dropTargets.isEmpty {
+      let info = makeDropInfo(location: location, targetFrame: node.rootFrame, provider: provider)
+      for (index, config) in node.dropTargets.enumerated() {
+        guard providerMatches(provider, supportedTypeIdentifiers: config.supportedTypeIdentifiers)
+        else { continue }
+        if config.delegate.validateDrop(info: info) {
+          let target = ActiveDropTarget(
+            nodeID: node.id,
+            targetIndex: index,
+            frame: node.rootFrame,
+            config: config,
+            dropSessionUpdatedAction: node.dropSessionUpdatedAction
+          )
+          return (target, info)
+        }
+      }
+    }
+    return nil
+  }
+
+  private func startDragSession(
+    from pending: PendingDragItem,
+    at location: Point,
+    scene: (any PointerTargetScene)?
+  ) {
+    let provider = pending.source.provider()
+    let sessionID = nextDragSessionID
+    nextDragSessionID &+= 1
+    let grabOffset = Point(
+      x: pending.startRoot.x - pending.sourceOrigin.x,
+      y: pending.startRoot.y - pending.sourceOrigin.y
+    )
+    let session = ActiveDragSession(
+      id: sessionID,
+      sourceNodeID: pending.sourceNodeID,
+      provider: provider,
+      previewView: pending.source.preview,
+      previewEnvironment: pending.source.environment,
+      grabOffset: grabOffset,
+      location: location,
+      dragSessionUpdatedAction: pending.dragSessionUpdatedAction,
+      activeTarget: nil,
+      currentProposal: nil
+    )
+    activeDragSession = session
+    session.dragSessionUpdatedAction?(
+      DragSession(phase: .initial, location: CGPoint(x: pending.startRoot.x, y: pending.startRoot.y))
+    )
+    session.dragSessionUpdatedAction?(
+      DragSession(phase: .active, location: CGPoint(x: location.x, y: location.y))
+    )
+    onDragPreviewChanged?(activeDragPreview)
+    updateActiveDragSession(at: location, scene: scene)
+  }
+
+  private func updateActiveDragSession(
+    at location: Point,
+    scene: (any PointerTargetScene)?
+  ) {
+    guard var session = activeDragSession else { return }
+    session.location = location
+    activeDragSession = session
+    session.dragSessionUpdatedAction?(
+      DragSession(phase: .active, location: CGPoint(x: location.x, y: location.y))
+    )
+    onDragPreviewChanged?(activeDragPreview)
+
+    let found = findEligibleDropTarget(at: location, provider: session.provider, scene: scene)
+    let previous = session.activeTarget
+    let sameTarget: Bool = {
+      guard let prev = previous, let next = found?.target else { return false }
+      return prev.nodeID == next.nodeID && prev.targetIndex == next.targetIndex
+    }()
+
+    if !sameTarget {
+      if let prev = previous {
+        let resolvedPrev = resolveLatestDropTarget(prev, in: scene)
+        let exitInfo = makeDropInfo(
+          location: location,
+          targetFrame: resolvedPrev.frame,
+          provider: session.provider
+        )
+        resolvedPrev.config.delegate.dropExited(info: exitInfo)
+        resolvedPrev.dropSessionUpdatedAction?(
+          DropSession(
+            phase: .exiting,
+            location: exitInfo.location,
+            size: CGSize(width: resolvedPrev.frame.width, height: resolvedPrev.frame.height)
+          )
+        )
+      }
+      if let found {
+        session.activeTarget = found.target
+        session.currentProposal = nil
+        activeDragSession = session
+        found.target.config.delegate.dropEntered(info: found.info)
+        found.target.dropSessionUpdatedAction?(
+          DropSession(
+            phase: .entering,
+            location: found.info.location,
+            size: CGSize(width: found.target.frame.width, height: found.target.frame.height)
+          )
+        )
+        guard var refreshed = activeDragSession,
+          refreshed.id == session.id,
+          let currentTarget = refreshed.activeTarget
+        else { return }
+        let proposal = currentTarget.config.delegate.dropUpdated(info: found.info)
+        refreshed.currentProposal = proposal
+        activeDragSession = refreshed
+      } else {
+        session.activeTarget = nil
+        session.currentProposal = nil
+        activeDragSession = session
+      }
+    } else if let found {
+      session.activeTarget = found.target
+      let proposal = found.target.config.delegate.dropUpdated(info: found.info)
+      session.currentProposal = proposal
+      activeDragSession = session
+      found.target.dropSessionUpdatedAction?(
+        DropSession(
+          phase: .active,
+          location: found.info.location,
+          size: CGSize(width: found.target.frame.width, height: found.target.frame.height)
+        )
+      )
+    }
+  }
+
+  private func finishDragSession(
+    at location: Point,
+    scene: (any PointerTargetScene)?
+  ) {
+    guard let session = activeDragSession else { return }
+    activeDragSession = nil
+
+    var targetToPerform: (target: ActiveDropTarget, info: DropInfo)? = nil
+    var proposalToApply: DropProposal? = session.currentProposal
+
+    if let found = findEligibleDropTarget(at: location, provider: session.provider, scene: scene) {
+      let sameTarget: Bool = {
+        guard let prev = session.activeTarget else { return false }
+        return prev.nodeID == found.target.nodeID && prev.targetIndex == found.target.targetIndex
+      }()
+      if !sameTarget {
+        if let prev = session.activeTarget {
+          let resolvedPrev = resolveLatestDropTarget(prev, in: scene)
+          let exitInfo = makeDropInfo(
+            location: location,
+            targetFrame: resolvedPrev.frame,
+            provider: session.provider
+          )
+          resolvedPrev.config.delegate.dropExited(info: exitInfo)
+        }
+        found.target.config.delegate.dropEntered(info: found.info)
+        proposalToApply = found.target.config.delegate.dropUpdated(info: found.info)
+      }
+      targetToPerform = found
+    } else if let prev = session.activeTarget {
+      let resolvedPrev = resolveLatestDropTarget(prev, in: scene)
+      let prevInfo = makeDropInfo(
+        location: location,
+        targetFrame: resolvedPrev.frame,
+        provider: session.provider
+      )
+      // If a live-reordering `dropEntered` just moved the target row right before
+      // release at the same pointer position, still deliver `performDrop` when
+      // the delegate remains valid.
+      let releaseDelta = hypot(location.x - session.location.x, location.y - session.location.y)
+      if releaseDelta <= 2.0,
+        providerMatches(session.provider, supportedTypeIdentifiers: resolvedPrev.config.supportedTypeIdentifiers),
+        resolvedPrev.config.delegate.validateDrop(info: prevInfo)
+      {
+        targetToPerform = (resolvedPrev, prevInfo)
+      } else {
+        resolvedPrev.config.delegate.dropExited(info: prevInfo)
+        resolvedPrev.dropSessionUpdatedAction?(
+          DropSession(
+            phase: .ended,
+            location: prevInfo.location,
+            size: CGSize(width: resolvedPrev.frame.width, height: resolvedPrev.frame.height)
+          )
+        )
+      }
+    }
+
+    if let (target, info) = targetToPerform {
+      let operation = proposalToApply?.operation
+      if operation == .cancel || operation == .forbidden {
+        target.config.delegate.dropExited(info: info)
+      } else {
+        _ = target.config.delegate.performDrop(info: info)
+      }
+      target.dropSessionUpdatedAction?(
+        DropSession(
+          phase: .ended,
+          location: info.location,
+          size: CGSize(width: target.frame.width, height: target.frame.height)
+        )
+      )
+    }
+
+    session.dragSessionUpdatedAction?(
+      DragSession(phase: .ended, location: CGPoint(x: location.x, y: location.y))
+    )
+    onDragPreviewChanged?(nil)
+  }
+
+  /// Bridges `Renderer.input(...)` (used by `WebBackend` and legacy input tests)
+  /// into the shared drag-and-drop state machine when an `.onDrag` source is
+  /// targeted or a drag session is active.
+  @discardableResult
+  func handleLegacyDragInput(
+    event: Int,
+    point: Point,
+    in root: Element?
+  ) -> Bool {
+    let scene = root.map(ElementPointerScene.init(root:))
+    switch event {
+    case 2:
+      _ = cancelDragSession(scene: scene)
+      guard let scene else { return false }
+      let chain = scene.hitTestTargets(at: point, hover: false)
+      let highDragIndex = chain.lastIndex(where: { $0.highPriorityDragAction != nil })
+      let stdDragIndex = chain.firstIndex(where: { $0.dragAction != nil })
+      guard highDragIndex == nil,
+        let sourceIdx = chain.firstIndex(where: { $0.dragSource != nil }),
+        (stdDragIndex == nil || sourceIdx <= stdDragIndex!),
+        let sourceConfig = chain[sourceIdx].dragSource
+      else { return false }
+      let sourceNode = chain[sourceIdx]
+      let dragSessionObserver = chain[sourceIdx...].first(where: { $0.dragSessionUpdatedAction != nil })?
+        .dragSessionUpdatedAction
+      pendingDragItem = PendingDragItem(
+        sourceNodeID: sourceNode.id,
+        startRoot: point,
+        sourceOrigin: sourceNode.rootFrame.origin,
+        minimumDistance: max(0.0, configuration.dragSessionMinimumDistance),
+        source: sourceConfig,
+        dragSessionUpdatedAction: dragSessionObserver
+      )
+      return false
+    case 1:
+      if activeDragSession != nil {
+        updateActiveDragSession(at: point, scene: scene)
+        return true
+      }
+      if let pending = pendingDragItem {
+        let dist = hypot(point.x - pending.startRoot.x, point.y - pending.startRoot.y)
+        if dist >= pending.minimumDistance {
+          pendingDragItem = nil
+          startDragSession(from: pending, at: point, scene: scene)
+          return true
+        }
+      }
+      return false
+    case 3:
+      pendingDragItem = nil
+      if activeDragSession != nil {
+        finishDragSession(at: point, scene: scene)
+        return true
+      }
+      return false
+    case 10:
+      if var session = activeDragSession, let target = session.activeTarget {
+        let resolved = resolveLatestDropTarget(target, in: scene)
+        let info = makeDropInfo(
+          location: session.location,
+          targetFrame: resolved.frame,
+          provider: session.provider
+        )
+        resolved.config.delegate.dropExited(info: info)
+        session.activeTarget = nil
+        session.currentProposal = nil
+        activeDragSession = session
+        return true
+      }
+      return false
+    default:
+      return false
     }
   }
 }

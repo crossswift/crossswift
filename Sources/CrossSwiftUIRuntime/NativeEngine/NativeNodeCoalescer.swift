@@ -100,6 +100,10 @@ struct NativeNodeHandlers {
   var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
   var simultaneousDragUsesGlobalCoordinates: [Bool] = []
   var simultaneousDragNamedCoordinateSpaces: [AnyHashable?] = []
+  var dragSource: Element.DragSourceConfig? = nil
+  var dropTargets: [Element.DropTargetConfig] = []
+  var dragSessionUpdatedAction: ((DragSession) -> Void)? = nil
+  var dropSessionUpdatedAction: ((DropSession) -> Void)? = nil
   var namedOrigins: [AnyHashable: Point] = [:]
   var magnifyAction: Element.MagnifyConfig? = nil
   var highPriorityMagnifyAction: Element.MagnifyConfig? = nil
@@ -159,6 +163,30 @@ struct NativeNodeHandlers {
         contentsOf: outer.simultaneousDragUsesGlobalCoordinates)
       simultaneousDragNamedCoordinateSpaces.append(
         contentsOf: outer.simultaneousDragNamedCoordinateSpaces)
+    }
+    if dragSource == nil { dragSource = outer.dragSource }
+    if !outer.dropTargets.isEmpty {
+      dropTargets.append(contentsOf: outer.dropTargets)
+    }
+    if let outerDragSession = outer.dragSessionUpdatedAction {
+      if let innerDragSession = dragSessionUpdatedAction {
+        dragSessionUpdatedAction = { session in
+          innerDragSession(session)
+          outerDragSession(session)
+        }
+      } else {
+        dragSessionUpdatedAction = outerDragSession
+      }
+    }
+    if let outerDropSession = outer.dropSessionUpdatedAction {
+      if let innerDropSession = dropSessionUpdatedAction {
+        dropSessionUpdatedAction = { session in
+          innerDropSession(session)
+          outerDropSession(session)
+        }
+      } else {
+        dropSessionUpdatedAction = outerDropSession
+      }
     }
     if namedOrigins.isEmpty { namedOrigins = outer.namedOrigins }
     if magnifyAction == nil { magnifyAction = outer.magnifyAction }
@@ -656,6 +684,8 @@ enum NativeNodeCoalescer {
       || element.continuousHoverAction != nil || element.secondaryAction != nil
       || element.dragAction != nil || element.highPriorityDragAction != nil
       || !element.simultaneousDragActions.isEmpty || element.longPressAction != nil
+      || element.dragSource != nil || !element.dropTargets.isEmpty
+      || element.dragSessionUpdatedAction != nil || element.dropSessionUpdatedAction != nil
       || element.keyAction != nil || element.focusAction != nil
       || element.submitAction != nil || element.pressedAction != nil
       || p.focusable || p.focusRequested || p.keyboardShortcut != nil
@@ -704,6 +734,8 @@ enum NativeNodeCoalescer {
     props.hasDragAction =
       handlers.dragAction != nil || handlers.highPriorityDragAction != nil
       || !handlers.simultaneousDragActions.isEmpty
+    props.hasDragSource = handlers.dragSource != nil
+    props.hasDropTarget = !handlers.dropTargets.isEmpty
     props.hasTextAction = handlers.textAction != nil
     props.hasBoolAction = handlers.boolAction != nil
     props.hasDoubleAction = handlers.doubleAction != nil
@@ -800,6 +832,10 @@ enum NativeNodeCoalescer {
       simultaneousDragActions: element.simultaneousDragActions,
       simultaneousDragUsesGlobalCoordinates: element.simultaneousDragUsesGlobalCoordinates,
       simultaneousDragNamedCoordinateSpaces: element.simultaneousDragNamedCoordinateSpaces,
+      dragSource: element.dragSource,
+      dropTargets: element.dropTargets,
+      dragSessionUpdatedAction: element.dragSessionUpdatedAction,
+      dropSessionUpdatedAction: element.dropSessionUpdatedAction,
       namedOrigins: Dictionary(
         uniqueKeysWithValues: element.layoutContext.map {
           ($0.key, Point(x: $0.value.x, y: $0.value.y))
@@ -1337,6 +1373,7 @@ enum NativeNodeCoalescer {
           !panelNode.props.hasTapAction, !panelNode.props.hasDoubleTapAction,
           !panelNode.props.hasHoverAction, !panelNode.props.hasSecondaryAction,
           !panelNode.props.hasDragAction,
+          !panelNode.props.hasDragSource, !panelNode.props.hasDropTarget,
           panelNode.children.allSatisfy({ !$0.props.hitTesting })
         {
           panelNode.props.hitTesting = false

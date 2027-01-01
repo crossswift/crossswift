@@ -14,3 +14,6 @@
 #if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(CoreGraphics)
   @_exported import CoreGraphics
 #endif
+#if (os(macOS) || os(iOS) || os(tvOS) || os(watchOS) || os(visionOS)) && canImport(UniformTypeIdentifiers)
+  @_exported import UniformTypeIdentifiers
+#endif

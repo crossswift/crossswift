@@ -544,6 +544,15 @@ public struct Element {
     let onChanged: (MagnifyGesture.Value) -> Void
     let onEnded: (MagnifyGesture.Value, Bool) -> Void
   }
+  struct DragSourceConfig {
+    let provider: () -> NSItemProvider
+    let preview: AnyView
+    let environment: EnvironmentValues
+  }
+  struct DropTargetConfig {
+    let supportedTypeIdentifiers: [String]
+    let delegate: any DropDelegate
+  }
   var continuousHoverGlobal = false
   var lazyCacheKey: ViewPath? {
     get { extras.lazyCacheKey }
@@ -602,6 +611,10 @@ public struct Element {
     var simultaneousDragActions: [(DragGesture.Value, Bool) -> Void] = []
     var simultaneousDragUsesGlobalCoordinates: [Bool] = []
     var simultaneousDragNamedCoordinateSpaces: [AnyHashable?] = []
+    var dragSource: DragSourceConfig? = nil
+    var dropTargets: [DropTargetConfig] = []
+    var dragSessionUpdatedAction: ((DragSession) -> Void)? = nil
+    var dropSessionUpdatedAction: ((DropSession) -> Void)? = nil
     var magnifyAction: MagnifyConfig? = nil
     var highPriorityMagnifyAction: MagnifyConfig? = nil
     var simultaneousMagnifyActions: [MagnifyConfig] = []
@@ -683,6 +696,10 @@ public struct Element {
       simultaneousDragActions = other.simultaneousDragActions
       simultaneousDragUsesGlobalCoordinates = other.simultaneousDragUsesGlobalCoordinates
       simultaneousDragNamedCoordinateSpaces = other.simultaneousDragNamedCoordinateSpaces
+      dragSource = other.dragSource
+      dropTargets = other.dropTargets
+      dragSessionUpdatedAction = other.dragSessionUpdatedAction
+      dropSessionUpdatedAction = other.dropSessionUpdatedAction
       magnifyAction = other.magnifyAction
       highPriorityMagnifyAction = other.highPriorityMagnifyAction
       simultaneousMagnifyActions = other.simultaneousMagnifyActions
@@ -951,6 +968,34 @@ public struct Element {
     _modify {
       let box = uniqueExtras()
       yield &box.simultaneousDragNamedCoordinateSpaces
+    }
+  }
+  var dragSource: DragSourceConfig? {
+    get { extras.dragSource }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.dragSource
+    }
+  }
+  var dropTargets: [DropTargetConfig] {
+    get { extras.dropTargets }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.dropTargets
+    }
+  }
+  var dragSessionUpdatedAction: ((DragSession) -> Void)? {
+    get { extras.dragSessionUpdatedAction }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.dragSessionUpdatedAction
+    }
+  }
+  var dropSessionUpdatedAction: ((DropSession) -> Void)? {
+    get { extras.dropSessionUpdatedAction }
+    _modify {
+      let box = uniqueExtras()
+      yield &box.dropSessionUpdatedAction
     }
   }
   /// Whether this element has any attached magnification gesture.
@@ -1285,6 +1330,7 @@ public struct Element {
     action != nil || doubleTapAction != nil || dragAction != nil
       || highPriorityDragAction != nil || !simultaneousDragActions.isEmpty
       || hasMagnifyGesture || secondaryAction != nil || longPressAction != nil
+      || dragSource != nil || !dropTargets.isEmpty
   }
 
   package var supportsTranslation: Bool {
@@ -1675,6 +1721,32 @@ extension Element {
         contentsOf: source.simultaneousDragUsesGlobalCoordinates)
       simultaneousDragNamedCoordinateSpaces.append(
         contentsOf: source.simultaneousDragNamedCoordinateSpaces)
+    }
+    if dragSource == nil, let outerDragSource = source.dragSource {
+      dragSource = outerDragSource
+    }
+    if !source.dropTargets.isEmpty {
+      dropTargets.append(contentsOf: source.dropTargets)
+    }
+    if let outerDragSession = source.dragSessionUpdatedAction {
+      if let innerDragSession = dragSessionUpdatedAction {
+        dragSessionUpdatedAction = { session in
+          innerDragSession(session)
+          outerDragSession(session)
+        }
+      } else {
+        dragSessionUpdatedAction = outerDragSession
+      }
+    }
+    if let outerDropSession = source.dropSessionUpdatedAction {
+      if let innerDropSession = dropSessionUpdatedAction {
+        dropSessionUpdatedAction = { session in
+          innerDropSession(session)
+          outerDropSession(session)
+        }
+      } else {
+        dropSessionUpdatedAction = outerDropSession
+      }
     }
     if longPressAction == nil, let outerLongPress = source.longPressAction {
       longPressAction = outerLongPress

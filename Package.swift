@@ -427,7 +427,7 @@ if buildDesktopNative {
       linkerSettings: [.linkedLibrary("user32", .when(platforms: [.windows]))]
     ),
     .target(
-      name: "UniformTypeIdentifiers", dependencies: useFoundationEssentials ? ["CrossSwiftUIRuntime"] : [],
+      name: "UniformTypeIdentifiers", dependencies: ["CrossSwiftUIRuntime"],
       path: "Sources/AppleShims/UniformTypeIdentifiers", swiftSettings: essentialsSwiftSettings
     ),
     .target(name: "OSLog", path: "Sources/AppleShims/OSLog"),

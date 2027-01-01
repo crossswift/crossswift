@@ -259,6 +259,24 @@ final class NativeTreeSession {
     nodes[id]
   }
 
+  func overlayNodeID(forExplicitKey key: AnyHashable) -> NativeNodeID? {
+    let target = NativeNodeKey.explicit(key)
+    for id in overlayIDs {
+      if nodes[id]?.key == target { return id }
+    }
+    return nil
+  }
+
+  @discardableResult
+  func updateOverlayFrame(_ id: NativeNodeID, frame: Rect) -> Bool {
+    guard let node = nodes[id], overlayIDs.contains(id) else { return false }
+    guard !node.hasCommittedFrame || Self.framesDiffer(node.frame, frame) else { return false }
+    node.frame = frame
+    node.hasCommittedFrame = true
+    bridgeChanges?.dirty.insert(id)
+    return true
+  }
+
   func firstNodeID(of kind: NativeNodeKind) -> NativeNodeID? {
     nodes.values.first(where: { $0.kind == kind })?.id
   }
@@ -1718,6 +1736,7 @@ final class NativeTreeSession {
       h.action != nil || h.highPriorityAction != nil || !h.simultaneousActions.isEmpty
       || h.tapLocationAction != nil || h.doubleTapAction != nil || h.doubleTapLocationAction != nil
       || h.dragAction != nil || h.highPriorityDragAction != nil || !h.simultaneousDragActions.isEmpty
+      || h.dragSource != nil || !h.dropTargets.isEmpty
       || h.longPressAction != nil || h.secondaryAction != nil
       || h.hoverAction != nil || h.continuousHoverAction != nil || h.pressedAction != nil
       || h.textAction != nil || h.boolAction != nil || h.doubleAction != nil || h.intAction != nil

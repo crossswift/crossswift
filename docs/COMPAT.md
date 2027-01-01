@@ -178,6 +178,7 @@ Find a symbol, then check its status and limits.
 | Symbol | Status | Behavior and limits |
 |---|---|---|
 | `.gesture`, `.highPriorityGesture`, `.simultaneousGesture` | partial | drag, tap, spatial tap, timed long press, priority, and simultaneous recognition |
+| `.onDrag`, `.onDrop`, `DropDelegate` | partial | in-window drag sessions with preview overlay, `DropInfo`, `DropProposal`, `NSItemProvider` text/URL payloads, Escape/blur cancellation |
 | `.onKeyPress` | partial | ancestor routing, dead-key handling on Windows, basic layout mapping on Linux |
 | `.keyboardShortcut` | partial | scoped shortcuts. Control also triggers Command shortcuts on Windows and Linux |
 | `.popover` | partial | native popup on Windows, overlay on Linux/web. Supports edge flipping, outside click, Escape, and `presentationBackgroundInteraction` |
