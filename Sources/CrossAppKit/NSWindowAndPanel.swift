@@ -594,16 +594,10 @@ open class NSWindow: NSResponder {
   }
   public var ignoresMouseEvents: Bool = false {
     didSet {
-      #if os(Windows)
-        if usesTransparentNativeEnvelope {
-          // nativeapi's setIgnoreMouseEvents enables WS_EX_LAYERED, which breaks DirectComposition
-          // transparency on WinUI 3 frameless panels. Toggle WS_EX_TRANSPARENT + WM_NCHITTEST instead.
-          if let hwnd = nativeWindow?.nativeObject {
-            _Win32AppKit.windowSetClickThrough(hwnd, clickThrough: ignoresMouseEvents)
-          }
-          return
-        }
-      #endif
+      // `Window.setIgnoreMouseEvents` is the single channel for click-through. The
+      // transparent-envelope exception that toggled `WS_EX_TRANSPARENT` directly was removed:
+      // nativeapi-core owns the Windows ex-style policy (including the pending fix that stops
+      // it from forcing `WS_EX_LAYERED`).
       _ = nativeWindow?.setIgnoreMouseEvents(ignoresMouseEvents, forward: true)
     }
   }
@@ -692,7 +686,7 @@ open class NSWindow: NSResponder {
   public var firstResponder: NSResponder? {
     #if os(Windows)
       if let explicit = explicitFirstResponder { return explicit }
-      if let focused = _Win32AppKit.focusedHwnd(), _Win32AppKit.isEditHwnd(focused) {
+      if NSTextView.hasFocusedNativeEditor {
         return sharedFieldEditor
       }
       return self
@@ -795,18 +789,17 @@ open class NSWindow: NSResponder {
 
   internal static func _frameInsets(
     forStyleMask style: StyleMask,
-    hwnd: UnsafeMutableRawPointer? = nil,
-    dpiScale: CGFloat? = nil
+    window: NativeAPI.Window? = nil
   ) -> (left: CGFloat, top: CGFloat, right: CGFloat, bottom: CGFloat) {
     guard style.contains(.titled) else { return (0, 0, 0, 0) }
     #if os(Windows)
-      let scale = Double(max(1.0, dpiScale ?? NSScreen.main?.backingScaleFactor ?? 1.0))
-      let insets = _Win32AppKit.windowFrameInsets(
-        hwndPtr: hwnd,
-        styleMask: UInt32(style.rawValue & 0xFFFFFFFF),
-        dpiScale: scale
-      )
-      return (CGFloat(insets.left), CGFloat(insets.top), CGFloat(insets.right), CGFloat(insets.bottom))
+      // `Window.GetFrameInsets` reports the live non-client frame in logical points, so no
+      // DPI or style arithmetic is needed on this side.
+      if let source = window ?? NSApplication.shared._primarySceneWindow, !source.isFrameless {
+        let insets = source.frameInsets
+        return (CGFloat(insets.left), CGFloat(insets.top), CGFloat(insets.right), CGFloat(insets.bottom))
+      }
+      return (0, 0, 0, 0)
     #else
       return (0, 0, 0, 0)
     #endif
@@ -846,12 +839,7 @@ open class NSWindow: NSResponder {
       }
     }
     #if os(Windows)
-      let scale = CGFloat(snappedWindowScale())
-      return Self._frameInsets(
-        forStyleMask: styleMask,
-        hwnd: nativeWindow?.nativeObject,
-        dpiScale: scale
-      )
+      return Self._frameInsets(forStyleMask: styleMask, window: nativeWindow)
     #else
       guard let nw = nativeWindow else { return (0, 0, 0, 0) }
       let b = nw.bounds
@@ -1051,9 +1039,7 @@ open class NSWindow: NSResponder {
       nw.setHasShadow(false)
     }
     #if os(Windows)
-      if let hwnd = nw.nativeObject {
-        _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: isFrameless)
-      }
+      nw.setTitleBarStyle(isFrameless ? .hidden : .normal)
       if isFrameless && isTransparent {
         applyWindowsBackdrop(.none)
       }
@@ -1070,9 +1056,7 @@ open class NSWindow: NSResponder {
       _ = nw.setCornerPreference(.doNotRound)
       nw.setBackgroundColor(NativeAPI.Color(r: 0, g: 0, b: 0, a: 0))
       #if os(Windows)
-        if let hwnd = nw.nativeObject {
-          _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: true)
-        }
+        nw.setTitleBarStyle(.hidden)
       #endif
       applyWindowsBackdrop(.none)
       return
@@ -1187,6 +1171,12 @@ open class NSWindow: NSResponder {
       let note = Notification(name: Self.didChangeOcclusionStateNotification, object: self)
       NotificationCenter.default.post(note)
       delegate?.windowDidChangeOcclusionState(note)
+    case .modifiersChanged(_, let modifiers):
+      #if os(Windows)
+        // Event-carried modifier state: `NSEvent.modifierFlags` replays it instead of
+        // polling the keyboard again.
+        NSEvent.noteNativeModifiers(modifiers)
+      #endif
     default:
       break
     }
@@ -1508,10 +1498,7 @@ open class NSWindow: NSResponder {
       if canBecomeKey {
         nativeWindow?.setNonActivating(false)
         #if os(Windows)
-          if let hwnd = nativeWindow?.nativeObject {
-            let isFrameless = !styleMask.contains(.titled)
-            _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: isFrameless)
-          }
+          nativeWindow?.setTitleBarStyle(styleMask.contains(.titled) ? .normal : .hidden)
         #endif
       }
       contentView?.layoutSubtreeIfNeeded()
@@ -1565,8 +1552,8 @@ open class NSWindow: NSResponder {
       HarmonyWindowBridge.openOrShow(self, focus: false)
     #else
       #if os(Windows)
-        if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
-          _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: true)
+        if !styleMask.contains(.titled) {
+          nativeWindow?.setTitleBarStyle(.hidden)
         }
       #endif
       contentView?.layoutSubtreeIfNeeded()
@@ -1603,8 +1590,8 @@ open class NSWindow: NSResponder {
       }
     #else
       #if os(Windows)
-        if let hwnd = nativeWindow?.nativeObject, !styleMask.contains(.titled) {
-          _Win32AppKit.windowApplyFrameless(hwnd, isFrameless: true)
+        if !styleMask.contains(.titled) {
+          nativeWindow?.setTitleBarStyle(.hidden)
         }
       #endif
       contentView?.layoutSubtreeIfNeeded()
@@ -1666,11 +1653,6 @@ open class NSWindow: NSResponder {
     if wasKey && restoreTarget == nil {
       #if !CROSS_SWIFTUI_HARMONY
         nativeWindow?.blur()
-      #endif
-      #if os(Windows)
-        if let hwnd = nativeWindow?.nativeObject {
-          _Win32AppKit.windowRelinquishFocus(hwnd)
-        }
       #endif
     }
     #if CROSS_SWIFTUI_HARMONY
@@ -1790,9 +1772,7 @@ open class NSWindow: NSResponder {
       tv.focusStandaloneNativeEditor()
     } else if target == nil {
       #if os(Windows)
-        if let hostHwnd = nativeWindow?.contentView?.nativeObject ?? nativeWindow?.nativeObject {
-          _Win32AppKit.focusHwnd(hostHwnd)
-        }
+        nativeWindow?.clearFocus()
       #endif
       if let prevTV = previous as? NSTextView, !prevTV.isFieldEditorProxy {
         prevTV.handleStandaloneFocusLoss()
@@ -1844,6 +1824,87 @@ open class NSWindow: NSResponder {
 
   open func performDrag(with event: NSEvent) {
     nativeWindow?.startDragging()
+  }
+
+  // MARK: - Drop target routing
+
+  typealias DropTargetRegistration = (target: NativeAPI.DropTarget, listener: NativeAPI.ListenerId)
+  private static let dropTargetLock = NSLock()
+  private static var dropTargetRegistry: [UInt64: DropTargetRegistration] = [:]
+
+  static func registeredDropTarget(for window: NativeAPI.Window) -> DropTargetRegistration? {
+    dropTargetLock.lock()
+    defer { dropTargetLock.unlock() }
+    return dropTargetRegistry[window.nativeHandle]
+  }
+
+  static func registerDropTarget(_ registration: DropTargetRegistration, for window: NativeAPI.Window) {
+    dropTargetLock.lock()
+    dropTargetRegistry[window.nativeHandle] = registration
+    dropTargetLock.unlock()
+  }
+  private weak var lastDragDestination: NSView?
+
+  /// Delivers a `NativeAPI.DropTargetEvent` to the registered `NSView` under the cursor.
+  func routeDropTargetEvent(_ event: NativeAPI.DropTargetEvent) {
+    guard let contentView else { return }
+    let contentHeight = contentLayoutRect.height
+    func location(_ p: NativeAPI.Point) -> NSPoint {
+      NSPoint(x: CGFloat(p.x), y: max(0, contentHeight - CGFloat(p.y)))
+    }
+    func pasteboard(filePaths: [String], text: String?) -> NSPasteboard {
+      let board = NSPasteboard.withUniqueName()
+      let item = NSPasteboardItem()
+      for path in filePaths {
+        item.setData(URL(fileURLWithPath: path).dataRepresentation, forType: .fileURL)
+      }
+      if let text {
+        item.setString(text, forType: .string)
+      }
+      board.adoptLocalItem(item)
+      return board
+    }
+    switch event {
+    case .entered(_, let position), .moved(_, let position), .validating(_, let position):
+      let point = location(position)
+      let destination = contentView.hitTest(point) ?? contentView
+      if destination !== lastDragDestination {
+        lastDragDestination?.draggingExited(nil)
+        lastDragDestination = destination
+      }
+      let info = CrossDragDraggingInfo(
+        pasteboard: pasteboard(filePaths: [], text: nil),
+        location: point,
+        operation: [.copy, .move, .link]
+      )
+      let operation: NSDragOperation
+      if case .entered = event {
+        operation = destination.draggingEntered(info)
+      } else {
+        operation = destination.draggingUpdated(info)
+      }
+      if let target = nativeWindow.flatMap({ Self.registeredDropTarget(for: $0)?.target }) {
+        target.setDropOperation(
+          operation.contains(.copy) ? .copy : (operation.contains(.move) ? .move : (operation.contains(.link) ? .link : .none))
+        )
+      }
+    case .exited:
+      lastDragDestination?.draggingExited(nil)
+      lastDragDestination = nil
+    case .dropped(_, let position, let filePaths, let text):
+      let point = location(position)
+      let destination = contentView.hitTest(point) ?? contentView
+      let info = CrossDragDraggingInfo(
+        pasteboard: pasteboard(filePaths: filePaths, text: text),
+        location: point,
+        operation: [.copy, .move, .link]
+      )
+      _ = destination.performDragOperation(info)
+      destination.draggingExited(nil)
+      lastDragDestination = nil
+    default:
+      break
+    }
   }
 
   open func display() {}

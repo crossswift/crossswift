@@ -270,19 +270,72 @@ open class NSColor: NSObject, NSSecureCoding, @unchecked Sendable {
   public static let systemBrown = brown
   public static let systemGray = gray
 
-  public static let controlAccentColor = systemBlue
-  public static let linkColor = systemBlue
+  public static let controlAccentColor = NSColor(name: "controlAccentColor") {
+    systemColor(.accent, for: $0, fallback: systemBlue)
+  }
+  public static let linkColor = controlAccentColor
+
+  /// Cached `NativeAPI.SystemColors` results. nativeapi-core rebuilds its system snapshot on
+  /// every `getSystemColor` call, so repeated `NSColor` resolution during layout would query
+  /// the OS each time. The cache is keyed by the system brightness; a flip invalidates it.
+  private static let _systemColorCacheLock = NSLock()
+  private static var _systemColorCache: (dark: Bool, colors: [NativeAPI.SystemColorRole: NSColor])?
+
+  private static func cachedSystemColor(_ role: NativeAPI.SystemColorRole) -> NSColor? {
+    let system = NativeAPI.SystemColors.shared
+    guard system.isSupported() else { return nil }
+    let dark = NativeAPI.Application.shared.getSystemBrightness() == .dark
+    _systemColorCacheLock.lock()
+    defer { _systemColorCacheLock.unlock() }
+    if let cache = _systemColorCache, cache.dark == dark {
+      return cache.colors[role]
+    }
+    var colors: [NativeAPI.SystemColorRole: NSColor] = [:]
+    // `SystemColorRole` is a C-backed enum without `CaseIterable`; its raw values are contiguous.
+    for raw: CInt in 0...11 {
+      guard let candidate = NativeAPI.SystemColorRole(rawValue: raw) else { continue }
+      let entry = system.getSystemColor(candidate, backend: .auto)
+      guard entry.available else { continue }
+      let r = CGFloat(entry.color.r) / 255
+      let g = CGFloat(entry.color.g) / 255
+      let b = CGFloat(entry.color.b) / 255
+      let a = CGFloat(entry.color.a) / 255
+      colors[candidate] = NSColor(srgbRed: r, green: g, blue: b, alpha: a)
+    }
+    _systemColorCache = (dark, colors)
+    return colors[role]
+  }
+
+  /// Resolves a semantic colour through `NativeAPI.SystemColors` (the same source the SwiftUI
+  /// desktop backend uses in `NativeAPISystemAppearance`), falling back to the hard-coded
+  /// Apple constant when the platform has no value for `role` or when the requested
+  /// appearance is an app override that does not match the system brightness (the system
+  /// snapshot only describes the system appearance).
+  private static func systemColor(
+    _ role: NativeAPI.SystemColorRole,
+    for appearance: NSAppearance,
+    fallback: NSColor
+  ) -> NSColor {
+    let wantsDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+    let systemDark = NativeAPI.Application.shared.getSystemBrightness() == .dark
+    guard wantsDark == systemDark else { return fallback }
+    return cachedSystemColor(role) ?? fallback
+  }
 
   public static let labelColor = NSColor(name: "labelColor") {
-    $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.85)
-      : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.85)
+    systemColor(.primaryText, for: $0, fallback: NSColor(
+      srgbRed: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      green: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      blue: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      alpha: 0.85))
   }
 
   public static let secondaryLabelColor = NSColor(name: "secondaryLabelColor") {
-    $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.55)
-      : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.50)
+    systemColor(.secondaryText, for: $0, fallback: NSColor(
+      srgbRed: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      green: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      blue: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      alpha: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.55 : 0.50))
   }
 
   public static let tertiaryLabelColor = NSColor(name: "tertiaryLabelColor") {
@@ -298,37 +351,50 @@ open class NSColor: NSObject, NSSecureCoding, @unchecked Sendable {
   }
 
   public static let windowBackgroundColor = NSColor(name: "windowBackgroundColor") {
-    $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      ? NSColor(srgbRed: 0.118, green: 0.118, blue: 0.125, alpha: 1)
-      : NSColor(srgbRed: 0.965, green: 0.965, blue: 0.969, alpha: 1)
+    systemColor(.windowBackground, for: $0, fallback: NSColor(
+      srgbRed: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.118 : 0.965,
+      green: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.118 : 0.965,
+      blue: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.125 : 0.969,
+      alpha: 1))
   }
 
   public static let textBackgroundColor = windowBackgroundColor
   public static let controlBackgroundColor = NSColor(name: "controlBackgroundColor") {
-    $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      ? NSColor(srgbRed: 0.16, green: 0.16, blue: 0.17, alpha: 1)
-      : NSColor(srgbRed: 1.0, green: 1.0, blue: 1.0, alpha: 1)
+    systemColor(.controlBackground, for: $0, fallback: NSColor(
+      srgbRed: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.16 : 1.0,
+      green: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.16 : 1.0,
+      blue: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.17 : 1.0,
+      alpha: 1))
   }
 
   public static let separatorColor = NSColor(name: "separatorColor") {
-    $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.10)
-      : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.10)
+    systemColor(.separator, for: $0, fallback: NSColor(
+      srgbRed: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      green: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      blue: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      alpha: 0.10))
   }
 
-  public static let selectedContentBackgroundColor = systemBlue
+  public static let selectedContentBackgroundColor = NSColor(name: "selectedContentBackgroundColor") {
+    systemColor(.selectedBackground, for: $0, fallback: systemBlue)
+  }
   public static let findHighlightColor = systemYellow
   public static let tertiarySystemFill = NSColor(name: "tertiarySystemFill") {
     $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
       ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.08)
       : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.05)
   }
-  public static let disabledControlTextColor = tertiaryLabelColor
+  public static let disabledControlTextColor = NSColor(name: "disabledControlTextColor") {
+    let c = tertiaryLabelColor.resolved(for: $0)
+    return systemColor(.disabledText, for: $0, fallback: NSColor(srgbRed: c.r, green: c.g, blue: c.b, alpha: c.a))
+  }
   public static let textColor = labelColor
   public static let unemphasizedSelectedContentBackgroundColor = NSColor(name: nil) {
-    $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-      ? NSColor(srgbRed: 1, green: 1, blue: 1, alpha: 0.14)
-      : NSColor(srgbRed: 0, green: 0, blue: 0, alpha: 0.10)
+    systemColor(.unfocusedSelectedBackground, for: $0, fallback: NSColor(
+      srgbRed: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      green: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      blue: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 1 : 0,
+      alpha: $0.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? 0.14 : 0.10))
   }
 
   public func drawSwatch(in rect: NSRect) {

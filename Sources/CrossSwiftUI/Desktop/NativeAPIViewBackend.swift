@@ -2,6 +2,10 @@
   #if os(Windows)
     import WinSDK
   #endif
+  // FoundationEssentials builds do not link CrossAppKit (see `crossSwiftUIDeps` in Package.swift).
+  #if canImport(CrossAppKit)
+    import CrossAppKit
+  #endif
   import CrossSwiftUIRuntime
   import NativeAPI
 
@@ -2157,12 +2161,23 @@
           dispatchInteractionFocus(id, focused: focused)
         }
       case .focused:
+        #if !os(macOS) && canImport(CrossAppKit)
+          // Let the AppKit field editor proxy selection and IME queries to this input.
+          if kind == .textField {
+            NSTextView.noteNativeEditorFocus(views[id], focused: true)
+          }
+        #endif
         if let focused = interactionTracker.applyFocusEvent(
           id: id, focused: true, props: propsCache[id])
         {
           dispatchInteractionFocus(id, focused: focused)
         }
       case .blurred:
+        #if !os(macOS) && canImport(CrossAppKit)
+          if kind == .textField {
+            NSTextView.noteNativeEditorFocus(views[id], focused: false)
+          }
+        #endif
         if let focused = interactionTracker.applyFocusEvent(
           id: id, focused: false, props: propsCache[id])
         {

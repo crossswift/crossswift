@@ -47,6 +47,10 @@ struct PlistValue: Codable {
 
 #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
 /// Match the current-user, any-host domain used by swift-corelibs CFPreferences.
+///
+/// Fallback only: hosts that link `NativeAPI` install a `UserDefaultsStore` backed by
+/// `NativeAPI.Preferences` (see `CrossAppKit.NativeAPIUserDefaultsStore`), and this file
+/// store is used solely when no provider is available.
 struct DesktopPreferences {
   private static let lock = NSLock()
   private let file: URL

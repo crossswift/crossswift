@@ -129,9 +129,6 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     if isSystemGeneral {
       let count = Int(NativeAPI.Clipboard.shared.getChangeCount())
       if count > 0 { return count }
-      #if os(Windows)
-        return count
-      #endif
     }
     return localChangeCount
   }
@@ -143,9 +140,6 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     localItems.removeAll()
     if isSystemGeneral {
       _ = NativeAPI.Clipboard.shared.clear()
-      #if os(Windows)
-        return changeCount
-      #endif
     }
     localChangeCount += 1
     return localChangeCount
@@ -191,21 +185,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     defer { lock.unlock() }
     if localItems.isEmpty { localItems.append(NSPasteboardItem()) }
     _ = localItems[0].setString(string, forType: dataType)
-    #if os(Windows)
-      if isSystemGeneral {
-        if dataType == .fileURL {
-          if let url = URL(string: string), url.isFileURL {
-            return writeSystemFiles([url.path])
-          }
-          return writeSystemFiles([string])
-        }
-        if dataType == .string || dataType == .URL || dataType == .html {
-          return _Win32AppKit.clipboardAddText(string)
-        }
-        knownCustomTypes.insert(dataType)
-        return _Win32AppKit.clipboardAddCustom(format: dataType.rawValue, data: Data(string.utf8))
-      }
-    #elseif os(Linux)
+    #if os(Windows) || os(Linux)
       if isSystemGeneral {
         let clipboard = NativeAPI.Clipboard.shared
         let ok: Bool
@@ -234,16 +214,12 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   public func string(forType dataType: PasteboardType) -> String? {
     lock.lock()
     defer { lock.unlock() }
-    #if os(Windows)
-      if isSystemGeneral {
-        return readSystemString(forType: dataType)
-      }
-    #elseif os(Linux)
+    #if os(Windows) || os(Linux)
       if isSystemGeneral {
         if let local = localItems.first?.string(forType: dataType) {
           return local
         }
-        return readLinuxSystemString(forType: dataType)
+        return readSystemString(forType: dataType)
       }
     #endif
     return localItems.first?.string(forType: dataType)
@@ -256,23 +232,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     defer { lock.unlock() }
     if localItems.isEmpty { localItems.append(NSPasteboardItem()) }
     _ = localItems[0].setData(data, forType: dataType)
-    #if os(Windows)
-      if isSystemGeneral {
-        if dataType == .png || dataType == .tiff {
-          return _Win32AppKit.clipboardAddPNG(data)
-        }
-        if dataType == .fileURL {
-          guard let url = Self.decodeFileURL(from: data) else { return false }
-          return writeSystemFiles([url.path])
-        }
-        if dataType == .string || dataType == .URL {
-          guard let str = String(data: data, encoding: .utf8) else { return false }
-          return _Win32AppKit.clipboardAddText(str)
-        }
-        knownCustomTypes.insert(dataType)
-        return _Win32AppKit.clipboardAddCustom(format: dataType.rawValue, data: data)
-      }
-    #elseif os(Linux)
+    #if os(Windows) || os(Linux)
       if isSystemGeneral {
         let clipboard = NativeAPI.Clipboard.shared
         let ok: Bool
@@ -289,6 +249,8 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
           ok = String(data: data, encoding: .utf8).map { clipboard.writeHtml($0) } ?? false
         case .rtf:
           ok = String(data: data, encoding: .utf8).map { clipboard.writeRtf($0) } ?? false
+        case .png, .tiff:
+          ok = NativeAPI.Image.fromBytes(data).map { clipboard.writeImage($0) } ?? false
         default:
           knownCustomTypes.insert(dataType)
           ok = clipboard.writeFormatBase64(dataType.rawValue, base64Data: data.base64EncodedString())
@@ -304,16 +266,12 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
   public func data(forType dataType: PasteboardType) -> Data? {
     lock.lock()
     defer { lock.unlock() }
-    #if os(Windows)
-      if isSystemGeneral {
-        return readSystemData(forType: dataType)
-      }
-    #elseif os(Linux)
+    #if os(Windows) || os(Linux)
       if isSystemGeneral {
         if let local = localItems.first?.data(forType: dataType) {
           return local
         }
-        return readLinuxSystemData(forType: dataType)
+        return readSystemData(forType: dataType)
       }
     #endif
     return localItems.first?.data(forType: dataType)
@@ -342,12 +300,12 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
       }
     }
 
-    #if os(Windows)
+    #if os(Windows) || os(Linux)
       if isSystemGeneral {
         _ = clearContents()
         var wroteAny = false
-        if !urls.isEmpty {
-          if writeSystemFiles(urls.map(\.path)) { wroteAny = true }
+        if !urls.isEmpty, NativeAPI.Clipboard.shared.writeFilePaths(urls.map(\.path)) {
+          wroteAny = true
         }
         if let firstImg = images.first, let data = firstImg.imageData {
           if setData(data, forType: .png) { wroteAny = true }
@@ -386,6 +344,15 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
     }
     localChangeCount += 1
     return !localItems.isEmpty
+  }
+
+  /// Installs `item` as the board's local content (used for drag payloads that never pass
+  /// through the system clipboard).
+  func adoptLocalItem(_ item: NSPasteboardItem) {
+    lock.lock()
+    localItems = [item]
+    localChangeCount += 1
+    lock.unlock()
   }
 
   public func readObjects(forClasses classArray: [AnyClass], options: [ReadingOptionKey: Any]? = nil) -> [Any]? {
@@ -536,7 +503,7 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
       return nil
     }
 
-    private func readLinuxSystemData(forType dataType: PasteboardType) -> Data? {
+    private func readSystemData(forType dataType: PasteboardType) -> Data? {
       switch dataType {
       case .string, .URL:
         return runClipboardReader([])
@@ -551,51 +518,83 @@ open class NSPasteboard: NSObject, @unchecked Sendable {
       }
     }
 
-    private func readLinuxSystemString(forType dataType: PasteboardType) -> String? {
-      guard let data = readLinuxSystemData(forType: dataType) else { return nil }
+    private func readSystemString(forType dataType: PasteboardType) -> String? {
+      guard let data = readSystemData(forType: dataType) else { return nil }
       return String(data: data, encoding: .utf8)
     }
   #endif
 
   #if os(Windows)
-    private func writeSystemFiles(_ paths: [String]) -> Bool {
-      _Win32AppKit.clipboardAddFiles(paths)
+    /// `NativeAPI.Clipboard` completes reads on the UI thread's dispatch queue. AppKit's
+    /// pasteboard API is synchronous, so wait for the completion while draining pending
+    /// window messages when the caller already is the UI thread.
+    private final class SyncOutcome<T> {
+      var value: T?
+    }
+
+    private func readSystemSync<T>(_ start: (@escaping (Bool, T?) -> Void) -> Void) -> T? {
+      let outcome = SyncOutcome<T>()
+      let done = DispatchSemaphore(value: 0)
+      start { ok, value in
+        if ok { outcome.value = value }
+        done.signal()
+      }
+      let deadline = Date().addingTimeInterval(5)
+      while done.wait(timeout: .now() + .milliseconds(15)) == .timedOut {
+        guard Date() < deadline else { break }
+        if Thread.isMainThread {
+          _Win32AppKit.pumpPendingWindowMessages()
+        }
+      }
+      return outcome.value
+    }
+
+    private func readSystemFileURLs() -> [URL] {
+      readSystemSync { completion in
+        NativeAPI.Clipboard.shared.readFilePaths { ok, paths in completion(ok, paths) }
+      }?.map { URL(fileURLWithPath: $0) } ?? []
     }
 
     fileprivate func readSystemString(forType dataType: PasteboardType) -> String? {
       switch dataType {
-      case .string, .URL:
-        return _Win32AppKit.clipboardGetText()
       case .fileURL:
         return readSystemFileURLs().first?.absoluteString
-      case .html, .rtf:
+      case .html, .rtf, .png, .tiff:
         guard let d = readSystemData(forType: dataType) else { return nil }
         return String(data: d, encoding: .utf8) ?? String(data: d, encoding: .isoLatin1)
       default:
-        guard let d = readSystemData(forType: dataType) else { return nil }
-        return String(data: d, encoding: .utf8)
+        return readSystemData(forType: dataType).flatMap { String(data: $0, encoding: .utf8) }
       }
     }
 
     fileprivate func readSystemData(forType dataType: PasteboardType) -> Data? {
+      let clipboard = NativeAPI.Clipboard.shared
       switch dataType {
       case .png, .tiff:
-        return _Win32AppKit.clipboardGetPNG()
+        return readSystemSync { completion in
+          clipboard.readImage { ok, image in completion(ok, image?.toPngData()) }
+        }
       case .fileURL:
         return readSystemFileURLs().first?.dataRepresentation
       case .string, .URL:
-        return readSystemString(forType: dataType).map { Data($0.utf8) }
+        return readSystemSync { completion in
+          clipboard.readText { ok, text in completion(ok, text) }
+        }.map { Data($0.utf8) }
       case .rtf:
-        return _Win32AppKit.clipboardGetRTF()
+        return readSystemSync { completion in
+          clipboard.readRtf { ok, rtf in completion(ok, rtf) }
+        }.map { Data($0.utf8) }
       case .html:
-        return _Win32AppKit.clipboardGetHTML()
+        return readSystemSync { completion in
+          clipboard.readHtml { ok, html in completion(ok, html) }
+        }.map { Data($0.utf8) }
       default:
-        return _Win32AppKit.clipboardGetCustom(format: dataType.rawValue)
+        return readSystemSync { completion in
+          clipboard.readFormatBase64(dataType.rawValue) { ok, base64 in
+            completion(ok, base64.flatMap { Data(base64Encoded: $0, options: []) })
+          }
+        }
       }
-    }
-
-    private func readSystemFileURLs() -> [URL] {
-      _Win32AppKit.clipboardGetFiles().map { URL(fileURLWithPath: $0) }
     }
   #endif
 }

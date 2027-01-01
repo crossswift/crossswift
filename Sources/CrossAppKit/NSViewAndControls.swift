@@ -435,6 +435,9 @@ open class NSView: NSResponder {
     didSet {
       for child in subviews { child.window = window }
       viewDidMoveToWindow()
+      if !registeredDraggedTypes.isEmpty {
+        installWindowDropTargetIfNeeded()
+      }
     }
   }
 
@@ -455,7 +458,9 @@ open class NSView: NSResponder {
   public var needsLayout: Bool = false
   public var autoresizingMask: AutoresizingMask = []
   public var translatesAutoresizingMaskIntoConstraints: Bool = true
-  public var identifier: NSUserInterfaceItemIdentifier?
+  public var identifier: NSUserInterfaceItemIdentifier? {
+    didSet { forwardAccessibilityToNative() }
+  }
   public var postsFrameChangedNotifications: Bool = false
   public var postsBoundsChangedNotifications: Bool = false
   public var toolTip: String?
@@ -537,7 +542,20 @@ open class NSView: NSResponder {
   }
 
   /// Underlying NativeAPI view when this NSView wraps or creates a real native HWND.
-  public var ownedNativeView: NativeAPI.View?
+  public var ownedNativeView: NativeAPI.View? {
+    didSet { forwardAccessibilityToNative() }
+  }
+
+  /// Pushes the AppKit accessibility label and identifier onto the wrapped native view so
+  /// platform assistive technology sees them. `NativeAPI` has no role setter yet; the AppKit
+  /// role stays local until nativeapi-core exposes one.
+  func forwardAccessibilityToNative() {
+    guard let native = ownedNativeView else { return }
+    native.setAccessibilityLabel(accessibilityLabelValue)
+    if let textView = native as? NativeAPI.TextView {
+      textView.setAccessibilityIdentifier(identifier?.rawValue)
+    }
+  }
   open func ensureNativeView() -> NativeAPI.View? {
     if let existing = ownedNativeView { return existing }
     if let created = NativeAPI.View.create() {
@@ -673,6 +691,7 @@ open class NSView: NSResponder {
 
   public func setAccessibilityLabel(_ label: String?) {
     accessibilityLabelValue = label
+    forwardAccessibilityToNative()
   }
 
   public func accessibilityLabel() -> String? {
@@ -827,6 +846,56 @@ open class NSView: NSResponder {
   open func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { [] }
   open func draggingExited(_ sender: (any NSDraggingInfo)?) {}
   open func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { false }
+
+  // MARK: - Drag and drop (NativeAPI.DropTarget)
+
+  public internal(set) var registeredDraggedTypes: [NSPasteboard.PasteboardType] = []
+
+  /// Registers this view as a drag destination. Each window owns one `NativeAPI.DropTarget`;
+  /// the first registered view creates it, and the view under the cursor receives the
+  /// `draggingEntered`/`draggingUpdated`/`draggingExited`/`performDragOperation` calls.
+  open func registerForDraggedTypes(_ types: [NSPasteboard.PasteboardType]) {
+    registeredDraggedTypes = types
+    installWindowDropTargetIfNeeded()
+  }
+
+  open func unregisterDraggedTypes() {
+    registeredDraggedTypes = []
+  }
+
+  open func draggingDestinationWindow() -> NSWindow? { window }
+
+  fileprivate func acceptsDraggedType(_ type: NSPasteboard.PasteboardType) -> Bool {
+    registeredDraggedTypes.isEmpty || registeredDraggedTypes.contains(type)
+  }
+
+  fileprivate func installWindowDropTargetIfNeeded() {
+    guard let nsWindow = window, let nativeWindow = nsWindow.nativeWindow else { return }
+    if NSWindow.registeredDropTarget(for: nativeWindow) == nil {
+      guard let dropTarget = NativeAPI.DropTarget.create(nativeWindow) else { return }
+      dropTarget.setEnabled(true)
+      dropTarget.setDropOperation(.copy)
+      let listener = dropTarget.addListener { [weak nsWindow] event in
+        MainActor.assumeIsolated {
+          nsWindow?.routeDropTargetEvent(event)
+        }
+      }
+      NSWindow.registerDropTarget((dropTarget, listener), for: nativeWindow)
+    }
+  }
+}
+
+/// `NSDraggingInfo` backed by the payload of a `NativeAPI.DropTargetEvent`.
+final class CrossDragDraggingInfo: NSDraggingInfo {
+  let draggingPasteboard: NSPasteboard
+  let draggingLocation: NSPoint
+  let draggingSourceOperationMask: NSDragOperation
+
+  init(pasteboard: NSPasteboard, location: NSPoint, operation: NSDragOperation) {
+    self.draggingPasteboard = pasteboard
+    self.draggingLocation = location
+    self.draggingSourceOperationMask = operation
+  }
 }
 
 @MainActor
@@ -1192,6 +1261,72 @@ open class NSTextView: NSText {
   public private(set) var textContentStorage: NSTextContentStorage?
   public private(set) var textLayoutManager: NSTextLayoutManager?
   private var localSelection: NSRange = NSRange(location: 0, length: 0)
+
+  /// The `NativeAPI` text input that currently holds keyboard focus in this process, if any.
+  /// Hosts report it through `noteNativeEditorFocus`; the shared window field editor then
+  /// proxies `string`, `selectedRange`, `setSelectedRange` and `hasMarkedText` to that control
+  /// through its public `TextField`/`TextView` API instead of inspecting native handles.
+  private struct FocusedNativeEditor {
+    let text: () -> String?
+    let selection: (() -> NativeAPI.TextRange)?
+    let setSelection: ((NativeAPI.TextRange) -> Void)?
+    let isComposing: () -> Bool
+  }
+  private static let focusedEditorLock = NSLock()
+  nonisolated(unsafe) private static var focusedEditor: FocusedNativeEditor?
+  nonisolated(unsafe) private static var focusedEditorID: ObjectIdentifier?
+
+  private static func makeFocusedEditor(_ view: NativeAPI.View) -> FocusedNativeEditor? {
+    if let tf = view as? NativeAPI.TextField {
+      return FocusedNativeEditor(
+        text: { tf.text },
+        selection: { tf.selection },
+        setSelection: { tf.setSelection($0) },
+        isComposing: { tf.isComposing }
+      )
+    }
+    if let tv = view as? NativeAPI.TextView {
+      // `TextView` exposes text and composition state only; selection stays local.
+      return FocusedNativeEditor(
+        text: { tv.text },
+        selection: nil,
+        setSelection: nil,
+        isComposing: { tv.isComposing }
+      )
+    }
+    return nil
+  }
+
+  /// Records that `view`, a `NativeAPI.TextField` or `NativeAPI.TextView`, gained or lost
+  /// keyboard focus. A blur only clears the record when it belongs to the focused control.
+  package static func noteNativeEditorFocus(_ view: NativeAPI.View?, focused: Bool) {
+    focusedEditorLock.lock()
+    defer { focusedEditorLock.unlock() }
+    if focused, let view, let editor = makeFocusedEditor(view) {
+      focusedEditorID = ObjectIdentifier(view)
+      focusedEditor = editor
+    } else if let view, focusedEditorID == ObjectIdentifier(view) {
+      focusedEditorID = nil
+      focusedEditor = nil
+    } else if view == nil, !focused {
+      focusedEditorID = nil
+      focusedEditor = nil
+    }
+  }
+
+  /// Whether a `NativeAPI` text input currently holds keyboard focus.
+  static var hasFocusedNativeEditor: Bool {
+    focusedEditorLock.lock()
+    defer { focusedEditorLock.unlock() }
+    return focusedEditor != nil
+  }
+
+  private static var focusedNativeEditor: FocusedNativeEditor? {
+    focusedEditorLock.lock()
+    defer { focusedEditorLock.unlock() }
+    return focusedEditor
+  }
+
   private var standaloneEditor: NativeAPI.TextField?
   private var standaloneEditorListener: NativeAPI.ListenerId?
   private var isSyncingStandaloneText = false
@@ -1389,11 +1524,9 @@ open class NSTextView: NSText {
 
   public var string: String {
     get {
-      #if os(Windows)
-        if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
-          return _Win32AppKit.hwndGetText(hwnd)
-        }
-      #endif
+      if isFieldEditorProxy, let editor = Self.focusedNativeEditor, let raw = editor.text() {
+        return raw
+      }
       if !isFieldEditorProxy, let raw = standaloneEditor?.text {
         return raw.replacingOccurrences(of: "\r\n", with: "\n")
       }
@@ -1412,12 +1545,10 @@ open class NSTextView: NSText {
       let range = editor.selection
       return NSRange(location: Int(range.start), length: Int(range.length))
     }
-    #if os(Windows)
-      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
-        let sel = _Win32AppKit.editGetSelection(hwnd)
-        return NSRange(location: max(0, sel.start), length: max(0, sel.length))
-      }
-    #endif
+    if isFieldEditorProxy, let editor = Self.focusedNativeEditor, let selection = editor.selection {
+      let sel = selection()
+      return NSRange(location: Int(sel.start), length: Int(sel.length))
+    }
     return localSelection
   }
 
@@ -1430,11 +1561,12 @@ open class NSTextView: NSText {
       ))
       return
     }
-    #if os(Windows)
-      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
-        _Win32AppKit.editSetSelection(hwnd, start: charRange.location, length: charRange.length)
-      }
-    #endif
+    if isFieldEditorProxy, let editor = Self.focusedNativeEditor, let setSelection = editor.setSelection {
+      setSelection(NativeAPI.TextRange(
+        start: CUnsignedLong(max(0, charRange.location)),
+        length: CUnsignedLong(max(0, charRange.length))
+      ))
+    }
   }
 
   public func selectAll(_ sender: Any?) {
@@ -1444,12 +1576,12 @@ open class NSTextView: NSText {
       localSelection = NSRange(location: 0, length: len)
       return
     }
-    #if os(Windows)
-      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
-        _Win32AppKit.editSetSelection(hwnd, start: 0, length: -1)
-        return
-      }
-    #endif
+    if isFieldEditorProxy, let editor = Self.focusedNativeEditor, let setSelection = editor.setSelection {
+      let len = ((editor.text() ?? "") as NSString).length
+      setSelection(NativeAPI.TextRange(start: 0, length: CUnsignedLong(len)))
+      localSelection = NSRange(location: 0, length: len)
+      return
+    }
     let len = (string as NSString).length
     localSelection = NSRange(location: 0, length: len)
   }
@@ -1467,11 +1599,9 @@ open class NSTextView: NSText {
     if let editor = standaloneEditor {
       return editor.isComposing
     }
-    #if os(Windows)
-      if isFieldEditorProxy, let hwnd = _Win32AppKit.focusedHwnd() {
-        return _Win32AppKit.editHasIMEComposition(hwnd)
-      }
-    #endif
+    if isFieldEditorProxy, let editor = Self.focusedNativeEditor {
+      return editor.isComposing() || window?.nativeWindow?.isTextComposing == true
+    }
     return false
   }
 

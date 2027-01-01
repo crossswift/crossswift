@@ -514,6 +514,9 @@ public func runApp<A: App>(_ app: A) {
   installAssetResolversOnce()
   #if !CROSS_SWIFTUI_ESSENTIALS
     NSApplication.shared.ensureSingleInstance()
+  #else
+    // Persist `UserDefaults` through `NativeAPI.Preferences` instead of crossswift's own files.
+    NativeAPIUserDefaultsStore.install()
   #endif
 
   #if CROSS_SWIFTUI_HARMONY

@@ -70,14 +70,31 @@ package func _crossCachedFontMetrics(
 
   let computed: _CrossFontMetrics
   #if os(Windows)
-    let m = _Win32AppKit.fontMetrics(family: familyName, size: Double(pointSize), weight: cssWeight)
-    computed = _CrossFontMetrics(
-      ascender: CGFloat(m.ascender),
-      descender: CGFloat(m.descender),
-      capHeight: CGFloat(m.capHeight),
-      xHeight: CGFloat(m.xHeight),
-      leading: CGFloat(m.leading)
-    )
+    // `View.measureFontMetrics` resolves the family through the platform font engine
+    // (DirectWrite / Pango) and caches per (family, size, weight) itself.
+    let metrics = NativeAPI.View.measureFontMetrics(NativeAPI.FontMetricsOptions(
+      fontFamily: familyName.isEmpty ? nil : familyName,
+      fontSize: Double(pointSize),
+      fontWeight: CInt(max(100, min(900, Int(cssWeight.rounded())))),
+      italic: false
+    ))
+    if metrics.valid {
+      computed = _CrossFontMetrics(
+        ascender: CGFloat(metrics.ascent),
+        descender: -CGFloat(metrics.descent),
+        capHeight: CGFloat(metrics.capHeight),
+        xHeight: CGFloat(metrics.xHeight),
+        leading: CGFloat(metrics.leading)
+      )
+    } else {
+      computed = _CrossFontMetrics(
+        ascender: pointSize * 0.85,
+        descender: -pointSize * 0.20,
+        capHeight: pointSize * 0.70,
+        xHeight: pointSize * 0.50,
+        leading: pointSize * 0.15
+      )
+    }
   #else
     computed = _CrossFontMetrics(
       ascender: pointSize * 0.85,
