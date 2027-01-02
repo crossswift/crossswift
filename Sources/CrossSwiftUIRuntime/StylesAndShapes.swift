@@ -454,11 +454,14 @@ public struct Material: ShapeStyle, View, Sendable {
 
   public func _resolvePrimaryColor(in env: EnvironmentValues) -> Color {
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
-    if kind == .bar && env.isSheetContent {
+    let opaqueSheetBar = true
+    #else
+    let opaqueSheetBar = env.usesConfiguredIOS27Appearance
+    #endif
+    if opaqueSheetBar && kind == .bar && env.isSheetContent {
       // Pinned actions must cover rows as they scroll underneath.
       return Color { scheme in scheme == .dark ? (0.21, 0.21, 0.22, 1) : (1, 1, 1, 1) }
     }
-    #endif
     let lightAlpha: Double
     let darkAlpha: Double
     switch kind {
@@ -780,7 +783,13 @@ extension Font {
     weight: Weight? = nil
   ) -> Font {
     let m = style.defaultMetrics
-    return Font.system(size: m.size, weight: weight ?? m.weight, design: design ?? .default)
+    return Font(
+      size: m.size,
+      weight: weight ?? m.weight,
+      family: (design ?? .default).defaultFamilyName,
+      textStyle: style,
+      hasExplicitWeight: weight != nil
+    )
   }
 
   public func monospaced() -> Font {

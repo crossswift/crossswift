@@ -91,8 +91,13 @@
       env.usesNativeVirtualization = true
       env.supportsNativeVirtualGrid = false
       env.usesNativeScroll = true
+      #if CROSS_SWIFTUI_DEFAULT_IOS27
+        let defaultAppearance: CrossSwiftUIAppearance = .iOS27
+      #else
+        let defaultAppearance: CrossSwiftUIAppearance = .macOS27
+      #endif
       env.configureHostAppearance(
-        default: .macOS27,
+        default: defaultAppearance,
         processEnvironment: ProcessInfo.processInfo.environment
       )
       return env
@@ -4539,12 +4544,12 @@
       }
       let loaded: NativeAPI.Image?
       if let data = props.imageData, !data.isEmpty {
-        loaded = NativeAPI.Image.fromBytes(data)
+        loaded = NativeAPI.Image.fromBytes(toNativeData(data))
       } else if cacheKey.hasPrefix("mem://"),
         let data = ImageFrameStore.shared.bytes(for: cacheKey),
         !data.isEmpty
       {
-        loaded = NativeAPI.Image.fromBytes(data)
+        loaded = NativeAPI.Image.fromBytes(toNativeData(data))
       } else if cacheKey.hasPrefix("data:"),
         let comma = cacheKey.firstIndex(of: ",")
       {

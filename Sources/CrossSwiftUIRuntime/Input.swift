@@ -321,7 +321,7 @@ public struct TextField: View, _PrimitiveView {
       p.minHeight = 28
     }
     let defaultFont = TextFieldAppearance.defaultFont(in: env)
-    p.font = env.font ?? defaultFont
+    p.font = (env.font ?? defaultFont)?.resolved(for: env)
     if !env.isEnabled, let disabledInk = TextFieldAppearance.disabledTextColor(in: env) {
       p.foreground = disabledInk
     }
@@ -374,7 +374,7 @@ public struct TextField: View, _PrimitiveView {
     {
       var labelProps = NodeProps()
       labelProps.text = resolvedTitle
-      labelProps.font = env.font ?? defaultFont
+      labelProps.font = (env.font ?? defaultFont)?.resolved(for: env)
       let labelEl = Element(kind: .text, props: labelProps)
       var spacerProps = NodeProps()
       spacerProps.flex = 1

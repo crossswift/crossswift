@@ -219,7 +219,12 @@ private final class DesktopSceneCoordinator {
     let windowTitle = title.isEmpty ? Self.defaultWindowTitle() : title
     window.setTitle(windowTitle)
 
-    let appearance = CrossSwiftUIAppearance.resolve(default: .macOS27)
+    #if CROSS_SWIFTUI_DEFAULT_IOS27
+      let defaultAppearance: CrossSwiftUIAppearance = .iOS27
+    #else
+      let defaultAppearance: CrossSwiftUIAppearance = .macOS27
+    #endif
+    let appearance = CrossSwiftUIAppearance.resolve(default: defaultAppearance)
     let (size, hidesTitleBar) = scene.desktopPresentation(for: appearance)
     if hidesTitleBar {
       window.setTitleBarStyle(.hidden)
@@ -515,7 +520,7 @@ public func runApp<A: App>(_ app: A) {
   installAssetResolversOnce()
   #if !CROSS_SWIFTUI_ESSENTIALS
     NSApplication.shared.ensureSingleInstance()
-  #else
+  #elseif !CROSS_SWIFTUI_ZERO_FOUNDATION
     // Persist `UserDefaults` through `NativeAPI.Preferences` instead of crossswift's own files.
     NativeAPIUserDefaultsStore.install()
   #endif

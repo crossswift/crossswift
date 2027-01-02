@@ -2671,6 +2671,35 @@ final class CrossXcodeBuildTests: XCTestCase {
     XCTAssertEqual(win32Bounds.width, 32)
   }
 
+  func testDefaultAppearanceResolvesIOS27ForMobileUIGalleryAndMacOS27ForDesktopUIGallery() throws {
+    let loader = XcodeProjectLoader()
+    let mobileProject = try loader.load(
+      from: repositoryRoot.appendingPathComponent("Examples/MobileUIGallery/MobileUIGallery.xcodeproj"),
+      configuration: .debug
+    )
+    let desktopProject = try loader.load(
+      from: repositoryRoot.appendingPathComponent("Examples/DesktopUIGallery/DesktopUIGallery.xcodeproj"),
+      configuration: .debug
+    )
+
+    XCTAssertEqual(SwiftPMBackend.resolveDefaultAppearance(for: mobileProject, environment: [:]), "iOS27")
+    XCTAssertEqual(SwiftPMBackend.resolveDefaultAppearance(for: desktopProject, environment: [:]), "macOS27")
+    XCTAssertEqual(
+      SwiftPMBackend.resolveDefaultAppearance(
+        for: mobileProject,
+        environment: ["CROSS_SWIFTUI_APPEARANCE": "macOS27"]
+      ),
+      "macOS27"
+    )
+    XCTAssertEqual(
+      SwiftPMBackend.resolveDefaultAppearance(
+        for: desktopProject,
+        environment: ["CROSS_SWIFTUI_APPEARANCE": "ios27"]
+      ),
+      "iOS27"
+    )
+  }
+
   private func makeMinimalPNG(width: Int, height: Int) -> Data {
     var data = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
     data.append(contentsOf: [0, 0, 0, 13]) // IHDR length

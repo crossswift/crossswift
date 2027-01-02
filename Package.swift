@@ -56,6 +56,11 @@ let buildForDesktop = !buildForWeb && !buildForAndroid && !buildForHarmony
 let foundationMode = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_FOUNDATION"]?.lowercased() ?? "full"
 let useZeroFoundation = foundationMode == "none" && (buildForWeb || buildForDesktop)
 let useFoundationEssentials = useZeroFoundation || foundationMode == "essentials"
+let defaultAppearanceMode = ProcessInfo.processInfo.environment["CROSS_SWIFTUI_DEFAULT_APPEARANCE"]?
+  .trimmingCharacters(in: .whitespacesAndNewlines)
+  .lowercased()
+let defaultAppearanceSwiftSettings: [SwiftSetting] =
+  defaultAppearanceMode == "ios27" ? [.define("CROSS_SWIFTUI_DEFAULT_IOS27")] : []
 let essentialsSwiftSettings: [SwiftSetting] = (useFoundationEssentials ? [.define("CROSS_SWIFTUI_ESSENTIALS")] : [])
   + (useZeroFoundation ? [.define("CROSS_SWIFTUI_ZERO_FOUNDATION")] : [])
 let explicitNativeAPIPath = ProcessInfo.processInfo.environment["NATIVEAPI_SWIFT_PATH"]
@@ -313,7 +318,9 @@ if buildForWeb {
         .product(name: "JavaScriptEventLoop", package: "JavaScriptKit"),
       ] + (buildWebWindows ? [.product(name: "NativeAPI", package: "NativeAPI")] : []),
       exclude: ["Apple", "Desktop", "Android", "Harmony"],
-      swiftSettings: (buildWebWindows ? [.define("NATIVEAPI_WASI_WEB")] : []) + essentialsSwiftSettings
+      swiftSettings: (buildWebWindows ? [.define("NATIVEAPI_WASI_WEB")] : [])
+        + essentialsSwiftSettings
+        + defaultAppearanceSwiftSettings
     ),
     .target(
       name: "SwiftUI",
@@ -482,7 +489,7 @@ if buildDesktopNative {
       exclude: useFoundationEssentials
         ? ["Apple", "Web", "Android", "Harmony", "Desktop/AppKitHosting.swift", "Desktop/UIKitHosting.swift"]
         : ["Apple", "Web", "Android", "Harmony"],
-      swiftSettings: essentialsSwiftSettings
+      swiftSettings: essentialsSwiftSettings + defaultAppearanceSwiftSettings
     ),
     .target(
       name: "SwiftUI",

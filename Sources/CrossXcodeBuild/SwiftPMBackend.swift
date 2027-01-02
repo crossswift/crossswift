@@ -372,10 +372,12 @@ public final class SwiftPMBackend {
       // CROSS_SWIFTUI_ZERO_FOUNDATION's custom Data/String.Encoding types with it.
       let effectiveFoundationMode: FoundationMode =
         (webHost != nil && foundationMode == .none) ? .essentials : foundationMode
+      let defaultAppearance = Self.resolveDefaultAppearance(for: project)
       var wasmEnv = [
         "CROSS_SWIFTUI_WEB": "1",
         "NATIVEAPI_WASI_WEB": webHost == nil ? "0" : "1",
         "CROSS_SWIFTUI_FOUNDATION": effectiveFoundationMode.rawValue,
+        "CROSS_SWIFTUI_DEFAULT_APPEARANCE": defaultAppearance,
       ]
       let currentPath = ProcessRunner.environmentValue("PATH") ?? ""
       let extraBinDirs = ["/opt/homebrew/bin", "/usr/local/bin"].filter {
@@ -465,8 +467,10 @@ public final class SwiftPMBackend {
     }
 
     let swiftExe = try locateSwiftExecutable()
+    let defaultAppearance = Self.resolveDefaultAppearance(for: project)
     var envOverrides: [String: String] = [
-      "CROSS_SWIFTUI_FOUNDATION": foundationMode.rawValue
+      "CROSS_SWIFTUI_FOUNDATION": foundationMode.rawValue,
+      "CROSS_SWIFTUI_DEFAULT_APPEARANCE": defaultAppearance,
     ]
     if let nativeAPISwiftRoot {
       envOverrides["NATIVEAPI_SWIFT_PATH"] = nativeAPISwiftRoot.path
@@ -1970,6 +1974,85 @@ public final class SwiftPMBackend {
   ///    `NATIVEAPI_INCLUDE_MODULES`).
   /// 3. Automatic pruning via `inferredNativeAPIExcludeModules(...)`.
   /// Resolves the Foundation linkage mode (`none`, `essentials`, or `full`) for a target.
+  /// Resolves the compile-time default `CrossSwiftUIAppearance` (`"iOS27"` or `"macOS27"`)
+  /// for a project built through `SwiftPMBackend` (Windows, Linux, Wasm).
+  ///
+  /// Explicit `CROSS_SWIFTUI_APPEARANCE` overrides take precedence; otherwise
+  /// iOS/mobile Xcode projects (such as `MobileUIGallery`) default to `"iOS27"`
+  /// while macOS/desktop projects default to `"macOS27"`.
+  public static func resolveDefaultAppearance(
+    for project: ResolvedXcodeProject,
+    environment: [String: String]? = nil
+  ) -> String {
+    let explicitRaw = environment?["CROSS_SWIFTUI_APPEARANCE"]
+      ?? ProcessRunner.environmentValue("CROSS_SWIFTUI_APPEARANCE")
+      ?? project.mainTarget.buildSettings["CROSS_SWIFTUI_APPEARANCE"]
+    if let explicit = explicitRaw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+       !explicit.isEmpty
+    {
+      if explicit == "ios27" { return "iOS27" }
+      if explicit == "macos27" { return "macOS27" }
+    }
+
+    let settings = project.mainTarget.buildSettings
+    func normalizedToken(_ value: String) -> String {
+      value.split(separator: "/").last.map(String.init) ?? value
+    }
+    func isDesktopToken(_ value: String) -> Bool {
+      let token = normalizedToken(value)
+      return token == "macos" || token.hasPrefix("macos") || token.contains("macosx")
+    }
+    func isMobileToken(_ value: String) -> Bool {
+      let token = normalizedToken(value)
+      return token == "ios"
+        || token.contains("iphone")
+        || token.contains("watchos")
+        || token.contains("watchsimulator")
+        || token.contains("appletv")
+        || token.contains("tvos")
+        || token.contains("xros")
+        || token.contains("xrsimulator")
+        || token.contains("visionos")
+    }
+
+    let rawSDKRoot = (settings["SDKROOT"] ?? "")
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .lowercased()
+    if !rawSDKRoot.isEmpty && rawSDKRoot != "auto" {
+      if isMobileToken(rawSDKRoot) { return "iOS27" }
+      if isDesktopToken(rawSDKRoot) { return "macOS27" }
+    }
+
+    let supportedPlatforms = (settings["SUPPORTED_PLATFORMS"] ?? "")
+      .lowercased()
+      .split { $0.isWhitespace || $0 == "," }
+      .map(String.init)
+      .filter { !$0.isEmpty }
+    if !supportedPlatforms.isEmpty {
+      let supportsDesktop = supportedPlatforms.contains(where: isDesktopToken)
+      let supportsMobile = supportedPlatforms.contains(where: isMobileToken)
+      if supportsMobile && !supportsDesktop { return "iOS27" }
+      if supportsDesktop && !supportsMobile { return "macOS27" }
+    }
+
+    let hasMacDeploymentTarget = !(settings["MACOSX_DEPLOYMENT_TARGET"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .isEmpty ?? true)
+    let hasMobileDeploymentTarget =
+      !(settings["IPHONEOS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+      || !(settings["WATCHOS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+      || !(settings["TVOS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+      || !(settings["XROS_DEPLOYMENT_TARGET"]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+    let hasTargetedDeviceFamily = !(settings["TARGETED_DEVICE_FAMILY"]?
+      .trimmingCharacters(in: .whitespacesAndNewlines)
+      .isEmpty ?? true)
+
+    if (hasMobileDeploymentTarget || hasTargetedDeviceFamily) && !hasMacDeploymentTarget {
+      return "iOS27"
+    }
+    return "macOS27"
+  }
+
   /// CROSS_SWIFTUI_FOUNDATION overrides the project defaults. Windows and Linux can
   /// opt in via CROSS_SWIFTUI_DESKTOP_FOUNDATION without affecting web builds.
   public static func resolveFoundationMode(
@@ -2220,6 +2303,7 @@ public final class SwiftPMBackend {
         "device_info",
         "app_info",
         "file_manager",
+        "media_picker",
       ]
       if platform == .linux {
         // Upstream NativeAPI `core/src/modules.json` maps Linux `shortcut_portal` -> `["shortcut"]`.

@@ -2035,7 +2035,15 @@ private struct _NavigationChromeLayoutView<PageContent: View>: View, _PrimitiveV
       hasPrincipal: !slots.principal.isEmpty, pinnedSearch: collector.keepsSearchDrawerVisible && !scrollsAboveDrawer,
       compactHeight: env.verticalSizeClass == .compact)
     #else
-    let requestedMode = explicitMode == .large ? "large" : "inline"
+    let requestedMode: String
+    if env.usesConfiguredIOS27Appearance {
+      requestedMode = MobileNavigationBar.displayMode(
+        explicitMode, depth: totalDepth, title: activeTitle,
+        hasPrincipal: !slots.principal.isEmpty, pinnedSearch: collector.keepsSearchDrawerVisible && !scrollsAboveDrawer,
+        compactHeight: env.verticalSizeClass == .compact)
+    } else {
+      requestedMode = explicitMode == .large ? "large" : "inline"
+    }
     #endif
     #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
     var contentEl = renderedPage

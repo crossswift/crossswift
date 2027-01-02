@@ -3,6 +3,7 @@
     import JavaScriptKit
   #endif
   #if CROSS_SWIFTUI_ZERO_FOUNDATION
+    import FoundationEssentials
   #elseif CROSS_SWIFTUI_ESSENTIALS
     import FoundationEssentials
   #else
@@ -77,6 +78,19 @@
 
   // MARK: - NativeAPI.Image <-> SwiftUI Bridge
 
+  #if CROSS_SWIFTUI_ZERO_FOUNDATION
+    internal func toRuntimeData(_ data: FoundationEssentials.Data) -> CrossSwiftUIRuntime.Data {
+      CrossSwiftUIRuntime.Data(data)
+    }
+
+    internal func toNativeData(_ data: CrossSwiftUIRuntime.Data) -> FoundationEssentials.Data {
+      FoundationEssentials.Data(data)
+    }
+  #else
+    internal func toRuntimeData(_ data: Data) -> Data { data }
+    internal func toNativeData(_ data: Data) -> Data { data }
+  #endif
+
   extension NativeAPI.Image {
     /// Converts this `NativeAPI.Image` into a `SwiftUI.Image` backed by encoded
     /// PNG bytes stored in `ImageFrameStore` under a content-addressed key.
@@ -88,14 +102,15 @@
       guard let pngData = toPNGData(), !pngData.isEmpty else {
         return nil
       }
+      let runtimeData = toRuntimeData(pngData)
       let sz = self.size
       let naturalSize: CGSize? =
         (sz.width > 0 && sz.height > 0)
         ? CGSize(width: sz.width, height: sz.height)
         : nil
       return CrossSwiftUIRuntime.Image(
-        data: pngData,
-        key: CrossSwiftUIRuntime.ImageFrameStore.contentKey(for: pngData, namespace: "nativeapi"),
+        data: runtimeData,
+        key: CrossSwiftUIRuntime.ImageFrameStore.contentKey(for: runtimeData, namespace: "nativeapi"),
         size: naturalSize
       )
     }
@@ -133,7 +148,7 @@
       guard let pngData = renderer.pngData, !pngData.isEmpty else {
         return nil
       }
-      return NativeAPI.Image.fromBytes(pngData)
+      return NativeAPI.Image.fromBytes(toNativeData(pngData))
     }
 
     /// Overload accepting `NativeAPI.Size` and `Double` so callers only need
@@ -160,7 +175,7 @@
     /// Renders `content` into a `NativeAPI.Image` via PNG bytes.
     public var nativeImage: NativeAPI.Image? {
       guard let pngData, !pngData.isEmpty else { return nil }
-      return NativeAPI.Image.fromBytes(pngData)
+      return NativeAPI.Image.fromBytes(toNativeData(pngData))
     }
   }
 
@@ -178,7 +193,7 @@
 
     fileprivate var globalFrame: CGRect = .zero
     private var windowListenerId: ListenerId?
-    private var onChangeHandlers: [UUID: (NativeAPI.Window?) -> Void] = [:]
+    private var onChangeHandlers: [CrossSwiftUIRuntime.UUID: (NativeAPI.Window?) -> Void] = [:]
 
     public init() {}
 
@@ -189,13 +204,13 @@
     }
 
     @discardableResult
-    fileprivate func addChangeHandler(_ handler: @escaping (NativeAPI.Window?) -> Void) -> UUID {
-      let id = UUID()
+    fileprivate func addChangeHandler(_ handler: @escaping (NativeAPI.Window?) -> Void) -> CrossSwiftUIRuntime.UUID {
+      let id = CrossSwiftUIRuntime.UUID()
       onChangeHandlers[id] = handler
       return id
     }
 
-    fileprivate func removeChangeHandler(_ id: UUID) {
+    fileprivate func removeChangeHandler(_ id: CrossSwiftUIRuntime.UUID) {
       onChangeHandlers.removeValue(forKey: id)
     }
 
@@ -313,7 +328,7 @@
 
   private struct _OnNativeWindowChangeModifier: CrossSwiftUIRuntime.ViewModifier {
     @CrossSwiftUIRuntime.StateObject private var anchor = HostWindowAnchor()
-    @CrossSwiftUIRuntime.State private var handlerId: UUID?
+    @CrossSwiftUIRuntime.State private var handlerId: CrossSwiftUIRuntime.UUID?
     let onChange: (NativeAPI.Window?) -> Void
 
     func body(content: Content) -> some CrossSwiftUIRuntime.View {
@@ -696,7 +711,7 @@
 
     @CrossSwiftUIRuntime.StateObject private var anchor = HostWindowAnchor()
     @CrossSwiftUIRuntime.StateObject private var holder = _NativeOverlayHolder()
-    @CrossSwiftUIRuntime.State private var handlerId: UUID?
+    @CrossSwiftUIRuntime.State private var handlerId: CrossSwiftUIRuntime.UUID?
 
     func body(content: Content) -> some CrossSwiftUIRuntime.View {
       content
@@ -840,7 +855,7 @@
 
     @CrossSwiftUIRuntime.StateObject private var anchor = HostWindowAnchor()
     @CrossSwiftUIRuntime.StateObject private var recorder = WindowShortcutRecorder()
-    @CrossSwiftUIRuntime.State private var handlerId: UUID?
+    @CrossSwiftUIRuntime.State private var handlerId: CrossSwiftUIRuntime.UUID?
 
     func body(content: Content) -> some CrossSwiftUIRuntime.View {
       content
@@ -949,7 +964,7 @@
       guard let pngData = renderer.pngData, !pngData.isEmpty else {
         return nil
       }
-      return NativeAPI.Image.fromBytes(pngData)
+      return NativeAPI.Image.fromBytes(toNativeData(pngData))
     }
 
     @MainActor

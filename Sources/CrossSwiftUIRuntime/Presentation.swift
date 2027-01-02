@@ -690,7 +690,7 @@ package protocol PopupViewport {
   var popupBounds: Rect? { get }
 }
 
-private var usesMobilePresentationChrome: Bool {
+var usesMobilePresentationChrome: Bool {
   #if os(Android) || (CROSS_SWIFTUI_HARMONY && !CROSS_SWIFTUI_HARMONY_DESKTOP)
   true
   #else

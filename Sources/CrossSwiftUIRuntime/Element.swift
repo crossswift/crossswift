@@ -2043,6 +2043,12 @@ func resolveEnvironment(
   // Resolving into a retained tree must not force a copy of the property
   // storage for already resolved colors and default inherited values.
   if element.props.foreground != foreground { element.props.foreground = foreground }
+  if element.kind == .text, EnvironmentValues.current.usesConfiguredIOS27Appearance {
+    let resolvedFont = (element.props.font ?? .body).resolved(for: EnvironmentValues.current)
+    if element.props.font != resolvedFont {
+      element.props.font = resolvedFont
+    }
+  }
   if !element.props.textRuns.isEmpty {
     for i in element.props.textRuns.indices {
       if let fg = element.props.textRuns[i].foreground {

@@ -330,4 +330,43 @@ final class AppearanceTargetTests: XCTestCase {
     XCTAssertLessThan(restoredTextA.props.foreground?.red ?? 0, 0.2)
     XCTAssertEqual(try frame(restoredButtonA, backend).width, 88, accuracy: 0.01)
   }
+
+  @MainActor
+  func testIOS27AppearanceResolvesMobileTypographyAndRootLargeTitle() async throws {
+    let view = NavigationStack {
+      VStack(alignment: .leading, spacing: 8) {
+        Text("Default Body")
+        Text("Semantic Headline").font(.headline)
+        Text("Semantic Caption").font(.caption)
+        Text("Explicit Size").font(.system(size: 14, weight: .medium))
+      }
+      .navigationTitle("Theme")
+    }
+
+    let iosBackend = FakeNativeBackend()
+    iosBackend.environment.configureHostAppearance(default: .iOS27, processEnvironment: [:])
+    iosBackend.leafMeasurer = DeterministicLeafMeasurer()
+    let iosRenderer = NativeRenderer(backend: iosBackend, root: AnyView(view))
+    iosRenderer.resize(to: Size(width: 390, height: 844))
+    iosRenderer.mount()
+    defer { iosRenderer.unmount() }
+
+    XCTAssertEqual(try textNode(titled: "Default Body", in: iosBackend).props.font?.size, 17)
+    XCTAssertEqual(try textNode(titled: "Semantic Headline", in: iosBackend).props.font?.size, 17)
+    XCTAssertEqual(try textNode(titled: "Semantic Caption", in: iosBackend).props.font?.size, 12)
+    XCTAssertEqual(try textNode(titled: "Explicit Size", in: iosBackend).props.font?.size, 14)
+    XCTAssertEqual(try textNode(titled: "Theme", in: iosBackend).props.font?.size, 34)
+
+    let macBackend = FakeNativeBackend()
+    macBackend.environment.configureHostAppearance(default: .macOS27, processEnvironment: [:])
+    macBackend.leafMeasurer = DeterministicLeafMeasurer()
+    let macRenderer = NativeRenderer(backend: macBackend, root: AnyView(view))
+    macRenderer.resize(to: Size(width: 800, height: 600))
+    macRenderer.mount()
+    defer { macRenderer.unmount() }
+
+    XCTAssertEqual(try textNode(titled: "Semantic Headline", in: macBackend).props.font?.size, 13)
+    XCTAssertEqual(try textNode(titled: "Semantic Caption", in: macBackend).props.font?.size, 10)
+    XCTAssertEqual(try textNode(titled: "Explicit Size", in: macBackend).props.font?.size, 14)
+  }
 }

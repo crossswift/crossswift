@@ -121,8 +121,20 @@ final class WebSceneCoordinator {
         window.setAlwaysOnBottom(true)
         window.maximize()
       } else {
-        if scene._hidesTitleBar { window.setTitleBarStyle(.hidden) }
-        let size = scene._defaultSize
+        #if CROSS_SWIFTUI_DEFAULT_IOS27
+          let defaultAppearance: CrossSwiftUIAppearance = .iOS27
+        #else
+          let defaultAppearance: CrossSwiftUIAppearance = .macOS27
+        #endif
+        let overrideEnv: [String: String] = presentation?.appearance.string.map {
+          [CrossSwiftUIAppearance.environmentVariable: $0]
+        } ?? [:]
+        let appearance = CrossSwiftUIAppearance.resolve(
+          default: defaultAppearance,
+          environment: overrideEnv
+        )
+        let (size, hidesTitleBar) = scene.desktopPresentation(for: appearance)
+        if hidesTitleBar { window.setTitleBarStyle(.hidden) }
         let width = desktop.clientWidth.number ?? size.width
         let height = (desktop.clientHeight.number ?? size.height) - window.frameInsets.top
         window.setContentSize(NativeAPI.Size(
