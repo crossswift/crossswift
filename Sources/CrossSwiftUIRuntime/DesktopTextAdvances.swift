@@ -84,6 +84,44 @@ extension TextMeasureRequest {
       return mixed ? widest : nil
     }
 
+    /// Ideal standalone advance width for one hard-break line in a regular
+    /// desktop system font (11...16 pt) containing printable ASCII and/or Han
+    /// ideographs (optionally ending with a truncation ellipsis). Returns the
+    /// non-ellipsis core, its ideal advance, inter-glyph gap count, and whether
+    /// the core is pure ASCII. Rejects other scripts, combining marks, and
+    /// single-character lines so host shaping remains untouched.
+    package static func lineAdvance(
+      _ line: Substring, face: Font
+    ) -> (width: Double, gaps: Int, core: Substring, asciiOnly: Bool)? {
+      guard face.family == Font.body.family, !face.isItalic, face.weight == .regular,
+        (11...16).contains(face.size), !line.isEmpty
+      else { return nil }
+      let core = line.last == "\u{2026}" ? line.dropLast() : line
+      let size = Double(face.size)
+      let t = (size - 11) / 5
+      var width = 0.0
+      var count = 0
+      var hasLatin = false
+      var hasHan = false
+      for scalar in core.unicodeScalars {
+        switch scalar.value {
+        case 32...126:
+          let i = Int(scalar.value) - 32
+          width += size * (smallAdvances[i] + (largeAdvances[i] - smallAdvances[i]) * t) / 1000
+          hasLatin = hasLatin || scalar.properties.isAlphabetic
+          count += 1
+        case 0x3400...0x4DBF, 0x4E00...0x9FFF:
+          hasHan = true
+          width += size * 0.992
+          count += 1
+        default:
+          return nil
+        }
+      }
+      guard count > 1, !hasHan || hasLatin else { return nil }
+      return (width: width, gaps: count - 1, core: core, asciiOnly: !hasHan)
+    }
+
     private static let samples = [
       "aegoscdpxbquvhnkyz", "filijlrttfir", "wmwmwmwm", "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
       "0123456789", ".,:-_!?/()", "A A A A A A A A", "AAAAAAAA",

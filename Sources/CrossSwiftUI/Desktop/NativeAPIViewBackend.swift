@@ -1458,6 +1458,9 @@
             previous, height: rect.height, width: rect.width)
             != nativeLeafMeasurer.winUILabelHeightExpansion(
               current, height: rect.height, width: rect.width)
+          || (usesWinUI
+            && nativeLeafMeasurer.winUILabelXOffset(previous)
+              != nativeLeafMeasurer.winUILabelXOffset(current))
         {
           scheduleDeferredFrameUpdate(id: id, rect: rect)
         }
@@ -1586,10 +1589,11 @@
             )
           }
           applyLabelVerticalAlignment(id, placement: placement)
+          let xOffset = usesWinUI ? nativeLeafMeasurer.winUILabelXOffset(props) : 0
           return NativeAPI.Rectangle(
-            x: effectiveRect.origin.x + nativeOffset.x - outset,
+            x: effectiveRect.origin.x + xOffset + nativeOffset.x - outset,
             y: effectiveRect.origin.y + placement.frameYOffset + nativeOffset.y - outset,
-            width: max(0, effectiveRect.width + 2 * outset),
+            width: max(0, effectiveRect.width + max(0, -xOffset) + 2 * outset),
             height: max(0, effectiveRect.height + placement.frameHeightExpansion + 2 * outset)
           )
         }
@@ -2559,9 +2563,7 @@
           let hadRuns =
             prevProps == nil
             || !(prevProps?.textRuns.isEmpty ?? true)
-            || prevProps?.underline == true
-            || prevProps?.strikethrough == true
-            || (prevProps?.font?.isItalic ?? false)
+            || prevProps.map(labelUsesSyntheticRun) == true
           if hadRuns {
             label.clearTextRuns()
           }
@@ -3535,9 +3537,7 @@
       }
 
       props.text = DesktopTextTruncation.logicalText(for: props)
-      let needsSyntheticRun =
-        props.textRuns.isEmpty && !props.text.isEmpty
-        && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
+      let needsSyntheticRun = labelUsesSyntheticRun(props)
 
       guard usesDisplayTruncation(props) else {
         let wasTruncated = appliedLabelDisplayText.removeValue(forKey: id) != nil
@@ -3641,8 +3641,9 @@
         tracking: props.tracking,
         hasRuns: !props.textRuns.isEmpty
       )
-      let tracking = appliedLabelTracking[id] ?? nativeLeafMeasurer.labelTracking(
-        props, width: availableWidth)
+      let tracking = nativeLeafMeasurer.usesLineSpacingRuns(props)
+        ? nativeLeafMeasurer.labelTracking(props, width: availableWidth)
+        : (appliedLabelTracking[id] ?? nativeLeafMeasurer.labelTracking(props, width: availableWidth))
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
         if let limit = props.lineLimit, limit > 1 {
           #if os(Windows)
@@ -3669,8 +3670,12 @@
                 : DesktopTextTruncation.displayedRuns(props.textRuns, display: candidate, text: \.text)
               probe.runs = runs.map(TextMeasureRun.init)
               #if os(Linux)
-                // Keep the same clipping margin as normalizedRunsLayoutSize.
-                let margin = NativeAPILeafMeasurer.gtkRunMargin
+                // Styled tails have their own spacing compensation. Keep one
+                // point for Pango rounding instead of charging the full margin twice.
+                let tail = probe.runs.last
+                let styled = tail?.font?.isItalic == true || tail?.font?.weight == .bold
+                let margin = styled && probe.tracking == 0 && tail?.tracking == 0
+                  ? 1 : NativeAPILeafMeasurer.gtkRunMargin
                 if candidate.hasSuffix("…"), candidate != props.text, width > margin {
                   probe.maxWidth = width - margin
                 }
@@ -3771,18 +3776,20 @@
       #endif
     }
 
+    private func labelUsesSyntheticRun(_ props: NativeNodeProps) -> Bool {
+      guard props.textRuns.isEmpty, !props.text.isEmpty else { return false }
+      if props.underline || props.strikethrough || (props.font?.isItalic ?? false) {
+        return true
+      }
+      return nativeLeafMeasurer.usesLineSpacingRuns(props)
+    }
+
     private func applySyntheticLabelRun(
       _ label: NativeAPI.Label,
       text: String,
       props: NativeNodeProps,
       displayFont: Font? = nil
     ) {
-      let rf = displayFont ?? nativeLeafMeasurer.displayFont(
-        text: props.text,
-        font: props.font,
-        tracking: props.tracking,
-        hasRuns: false
-      )
       let fg = props.foreground
       #if os(Linux)
         let resolvedColor = fg.map(Self.nativeColor) ?? defaultLinuxPrimaryColor()
@@ -3791,9 +3798,17 @@
         let resolvedColor = fg.map(Self.nativeColor) ?? .black
         let hasFg = fg != nil
       #endif
-      label.setTextRuns([
+      let rf = displayFont ?? nativeLeafMeasurer.displayFont(
+        text: props.text,
+        font: props.font,
+        tracking: props.tracking,
+        hasRuns: false
+      )
+      let split = nativeLeafMeasurer.usesLineSpacingRuns(props)
+      let lines = split ? NativeAPILeafMeasurer.hardLines(text) : [text]
+      label.setTextRuns(lines.map { line in
         NativeAPI.TextRun(
-          text: text,
+          text: line,
           fontFamily: rf.family.isEmpty ? nil : rf.family,
           fontSize: Double(rf.size),
           fontWeight: CInt(rf.weight.value.rounded()),
@@ -3802,10 +3817,10 @@
           strikethrough: props.strikethrough,
           hasForeground: hasFg,
           foreground: resolvedColor,
-          tracking: props.tracking,
+          tracking: split ? nativeLeafMeasurer.trackingForLine(line, face: props.font ?? .body, paragraph: props.text) : props.tracking,
           linkIndex: -1
         )
-      ])
+      })
     }
 
     private func applyLabelProps(
@@ -3849,13 +3864,8 @@
           #endif
         }
       }
-      let needsSyntheticRun =
-        props.textRuns.isEmpty && !props.text.isEmpty
-        && (props.underline || props.strikethrough || (props.font?.isItalic ?? false))
-      let hadSyntheticRun =
-        previous != nil && (previous?.textRuns.isEmpty ?? false) && !(previous?.text.isEmpty ?? true)
-        && (previous?.underline == true || previous?.strikethrough == true
-          || (previous?.font?.isItalic ?? false))
+      let needsSyntheticRun = labelUsesSyntheticRun(props)
+      let hadSyntheticRun = previous.map(labelUsesSyntheticRun) ?? false
       let eligibleForTruncation = usesDisplayTruncation(props)
       var deferPlainTextWrite = false
       var deferredSyntheticRun = false
@@ -3937,7 +3947,8 @@
           }
         #endif
         if !isInitial || spacing != 0 { label.setLineSpacing(spacing) }
-        let tracking = nativeLeafMeasurer.labelTracking(props, width: nodeFrames[id]?.width)
+        let tracking = nativeLeafMeasurer.usesLineSpacingRuns(props)
+          ? 0 : nativeLeafMeasurer.labelTracking(props, width: nodeFrames[id]?.width)
         if !isInitial || tracking != 0 {
           label.setTracking(tracking)
         }

@@ -984,6 +984,11 @@
           {
             return 3
           }
+          // Keep room for spacing on a mixed-script hard line. The
+          // single-line GTK clipping allowance is otherwise fully trimmed.
+          if request.tracking == 0, hardBreak, request.runs.isEmpty,
+            TextMeasureRequest.DesktopTextAdvances.mixedParagraphAdvance(request.text, face: face) != nil
+          { return 1 }
           if tracking == 0, hardBreak || face.weight == .medium { return 3 }
           let key = TextMetricKey(text: request.text, font: face)
           let trim = request.tracking == 0 ? labelSpacing.value(forKey: key)?.trim : nil
@@ -1868,6 +1873,101 @@
       }
     #endif
 
+    // Keep the native line separators in their original runs. An empty
+    // paragraph has no glyph advances but still consumes a line box.
+    static func hardLines(_ text: String) -> [String] {
+      var start = text.startIndex
+      var result: [String] = []
+      for i in text.indices where text[i].isNewline {
+        let end = text.index(after: i)
+        result.append(String(text[start..<end]))
+        start = end
+      }
+      if start != text.endIndex { result.append(String(text[start...])) }
+      return result
+    }
+
+    func usesLineSpacingRuns(_ props: NativeNodeProps) -> Bool {
+      #if os(Windows)
+        guard usesWinUILabels else { return false }
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        guard !environment.usesConfiguredIOS27Appearance else { return false }
+      #endif
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        let face = props.font ?? .body
+        guard props.textRuns.isEmpty, props.lineLimit != 1, props.tracking == 0,
+          props.text.utf8.count <= 256, props.text.utf8.contains(10),
+          props.lineSpacing == 0, props.textAlignment == .leading,
+          face.weight == .regular, !face.isItalic, face.family == Font.body.family,
+          (11...16).contains(face.size) else { return false }
+        typealias Widths = TextMeasureRequest.DesktopTextAdvances
+        return Widths.widestLine(props.text, face: face) != nil
+          || Widths.mixedParagraphAdvance(props.text, face: face) != nil
+      #else
+        return false
+      #endif
+    }
+
+    func trackingForLine(_ text: String, face: Font, paragraph: String) -> Double {
+      let content = text.last?.isNewline == true ? text.dropLast() : Substring(text)
+      let literal = String(content.last == "…" ? content.dropLast() : content)
+      let base = desktopTracking(text: paragraph, font: face, tracking: 0, hasRuns: false)
+      #if os(Windows)
+        let ascii = literal.utf8.allSatisfy { $0 < 128 }
+        if paragraph.utf8.allSatisfy({ $0 < 128 }) {
+          let fitted = resolvedLabelFont(face)
+          return hardBreakTracking(literal + "\n", face: face, fitted: fitted) ?? base
+        }
+        if ascii, let value = hardBreakTracking(literal + "\n", face: face, fitted: face) {
+          return min(Double(face.size) * 0.04, value)
+        }
+      #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        guard let target = TextMeasureRequest.DesktopTextAdvances.lineAdvance(content, face: face),
+          let raw = measureSingleLineNative(text: literal, font: face, tracking: 0)
+        else { return base }
+        let delta = target.width - (raw.width - Self.gtkRunMargin)
+        let size = Double(face.size)
+        if !target.asciiOnly {
+          return delta > 0.75 ? min(delta / Double(target.gaps), size * 0.010) : 0
+        }
+        // The native measurement includes a rounding margin. Avoid
+        // expanding a short line just because its neighbour is narrow.
+        if delta < -0.5 { return max((delta - 0.5) / Double(target.gaps), -size * 0.02) }
+        return delta > 0.75 ? min(delta / Double(target.gaps), base) : 0
+      #endif
+      return base
+    }
+
+    #if os(Windows)
+      /// Compensates WinUI3 synthetic-oblique left bearing shift on leading-aligned
+      /// multiline rich text whose hard-broken line begins with a regular system italic run.
+      func winUILabelXOffset(_ props: NativeNodeProps) -> Double {
+        guard usesWinUILabels,
+          props.textAlignment == .leading, props.lineLimit != 1,
+          !props.textRuns.isEmpty,
+          props.tracking == 0
+        else { return 0 }
+        let base = props.font ?? .body
+        guard props.textRuns.contains(where: { $0.text.contains(where: \.isNewline) }) else {
+          return 0
+        }
+        for (index, run) in props.textRuns.enumerated() {
+          let startsLine = index == 0 || props.textRuns[index - 1].text.last?.isNewline == true
+          guard startsLine else { continue }
+          let face = run.font ?? base
+          guard face.isItalic, face.weight == .regular,
+            face.family == Font.body.family, (11...16).contains(face.size),
+            run.tracking == 0
+          else { continue }
+          let line = run.text.last?.isNewline == true ? run.text.dropLast() : Substring(run.text)
+          if TextMeasureRequest.usesDesktopMetrics(String(line)) {
+            return -Double(face.size) * 0.05
+          }
+        }
+        return 0
+      }
+    #endif
+
     func labelTracking(_ props: NativeNodeProps, width: Double?) -> Double {
       let value = desktopTracking(
         text: props.text, font: props.font, tracking: props.tracking, hasRuns: !props.textRuns.isEmpty)
@@ -2252,6 +2352,26 @@
               return min(delta, Double(face.size) * 0.04)
             }
           }
+        #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+          if lineLimit != 1, face.family == Font.body.family, text.utf8.count <= 256,
+            paragraph.contains(where: \.isNewline)
+          {
+            let firstBreak = text.first?.isNewline == true
+            let lastBreak = text.last?.isNewline == true
+            let core = firstBreak ? text.dropFirst() : (lastBreak ? text.dropLast() : text[...])
+            if TextMeasureRequest.usesDesktopMetrics(String(core)) {
+              let size = Double(face.size)
+              if face.weight == .regular, (11...16).contains(face.size) {
+                if face.isItalic, previous?.last?.isNewline == true,
+                  next == nil || next?.first?.isNewline == true { return size * 0.015 }
+                if !face.isItalic, (firstBreak && next == nil) || (lastBreak && previous == nil) {
+                  return -size * 0.008
+                }
+              }
+              if face.weight == .bold, !face.isItalic, (17...20).contains(face.size),
+                text.last == "…" { return -size * 0.005 }
+            }
+          }
         #endif
         guard lineLimit != 1, face.family == Font.body.family, (11...16).contains(face.size) else {
           return tracking
@@ -2266,7 +2386,9 @@
               let fullLine = line.last != "…"
                 && (previous == nil || previous?.last?.isNewline == true)
                 && (next == nil || next?.first?.isNewline == true || text.last?.isNewline == true)
-              return -Double(face.size) * (fullLine ? 0.02 : 0.01)
+              if fullLine { return -Double(face.size) * 0.011 }
+              if line.last == "…", previous?.last?.isNewline == true { return 0 }
+              return -Double(face.size) * 0.01
             }
           }
         #endif
@@ -2277,6 +2399,13 @@
         {
           // Expand only narrow multiword runs. A small cap protects the last
           // line from wrapping.
+          #if os(Linux)
+            if previous?.last?.isWhitespace == true, next == nil {
+              // Pango applies tracking between glyphs. Leave room for
+              // the ellipsis when the final bold run reaches the line cap.
+              return min(delta, Double(face.size) * (text.last == "…" ? 0.021 : 0.026))
+            }
+          #endif
           return min(delta, Double(face.size) * 0.015)
         }
       #endif

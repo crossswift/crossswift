@@ -66,7 +66,118 @@ final class DesktopTextTruncationTests: XCTestCase {
     XCTAssertEqual(spacing(mono, "123"), expected, accuracy: 0.0001)
   }
 
+  func testHardLinesKeepBreaksAndRespectTracking() {
+    let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 50, height: 17) })
+    #if os(Windows)
+      measurer.usesWinUILabels = true
+    #endif
+    let input = "One\r\n\r\nTwo\nEnd"
+    let lines = NativeAPILeafMeasurer.hardLines(input)
+    XCTAssertEqual(lines, ["One\r\n", "\r\n", "Two\n", "End"])
+    XCTAssertEqual(Array(lines.joined().utf8), Array(input.utf8))
+    var props = NativeNodeProps()
+    props.text = input
+    props.font = .system(size: 13)
+    props.textAlignment = .leading
+    XCTAssertTrue(measurer.usesLineSpacingRuns(props))
+    props.tracking = 0.3
+    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+    props.tracking = 0
+    props.lineLimit = 1
+    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+    props.lineLimit = nil
+    props.text = "Latin\n👩‍💻"
+    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+    props.text = "Latin\n字体 Test"
+    XCTAssertTrue(measurer.usesLineSpacingRuns(props))
+    props.textRuns = [.init(text: props.text)]
+    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+  }
+
+  #if os(Linux)
+    func testLinuxHardLinesUseIndependentAdvancesAndPreserveEllipsis() throws {
+      let m = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 70, height: 17) })
+      let font = CrossSwiftUIRuntime.Font.system(size: 13)
+      let line = "文字 ABC 中文"
+      let target = try XCTUnwrap(TextMeasureRequest.DesktopTextAdvances.lineAdvance(line[...], face: font))
+      XCTAssertFalse(target.asciiOnly)
+      XCTAssertEqual(target.gaps, line.count - 1)
+      XCTAssertNil(TextMeasureRequest.DesktopTextAdvances.lineAdvance("a\u{301}bc", face: font))
+      let paragraph = "Intro\n" + line
+      let first = m.trackingForLine("Intro\n", face: font, paragraph: paragraph)
+      let second = m.trackingForLine(line, face: font, paragraph: paragraph)
+      XCTAssertLessThan(first, 0)
+      XCTAssertGreaterThan(second, 0)
+      XCTAssertEqual(second, m.trackingForLine(line + "…", face: font, paragraph: paragraph))
+    }
+
+    func testLinuxStyledLinesRespectTrackingAndScript() {
+      let m = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 70, height: 17) })
+      let italic = CrossSwiftUIRuntime.Font.system(size: 13).italic()
+      func spacing(_ text: String, _ value: Double = 0) -> Double {
+        m.runTracking(value, font: italic, text: text, lineLimit: 2, paragraph: "Title\n" + text,
+          previous: "Title\n")
+      }
+      XCTAssertGreaterThan(spacing("Note …"), 0)
+      XCTAssertEqual(spacing("Note …", -0.3), -0.3)
+      XCTAssertEqual(spacing("中文"), 0)
+    }
+  #endif
+
   #if os(Windows)
+    func testWinUILabelXOffsetCompensatesLeadingHardBrokenItalicLinesOnly() {
+      let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
+        NativeAPI.Size(width: 73, height: 34)
+      })
+      let base = CrossSwiftUIRuntime.Font.system(size: 13)
+      var props = NativeNodeProps()
+      props.font = base
+      props.textAlignment = .leading
+      props.textRuns = [
+        NativeTextRun(text: "Heading\n", font: base.weight(.bold)),
+        NativeTextRun(text: "Italic line ", font: base.italic()),
+        NativeTextRun(text: "\nTail"),
+      ]
+      measurer.usesWinUILabels = false
+      XCTAssertEqual(measurer.winUILabelXOffset(props), 0)
+      measurer.usesWinUILabels = true
+      XCTAssertEqual(measurer.winUILabelXOffset(props), -13.0 * 0.05, accuracy: 0.0001)
+
+      // Inline italic (mid-line), centered alignment, explicit tracking, single-line,
+      // bold italic, CJK italic, and plain text all remain at zero X offset.
+      var centered = props
+      centered.textAlignment = .center
+      XCTAssertEqual(measurer.winUILabelXOffset(centered), 0)
+
+      var tracked = props
+      tracked.tracking = 0.25
+      XCTAssertEqual(measurer.winUILabelXOffset(tracked), 0)
+
+      var inlineItalic = props
+      inlineItalic.textRuns = [
+        NativeTextRun(text: "Prefix "),
+        NativeTextRun(text: "italic", font: base.italic()),
+        NativeTextRun(text: "\nTail"),
+      ]
+      XCTAssertEqual(measurer.winUILabelXOffset(inlineItalic), 0)
+
+      var singleLine = props
+      singleLine.textRuns = [NativeTextRun(text: "Italic only", font: base.italic())]
+      XCTAssertEqual(measurer.winUILabelXOffset(singleLine), 0)
+
+      var cjkItalic = props
+      cjkItalic.textRuns = [
+        NativeTextRun(text: "Heading\n"),
+        NativeTextRun(text: "中文斜体", font: base.italic()),
+      ]
+      XCTAssertEqual(measurer.winUILabelXOffset(cjkItalic), 0)
+
+      var plain = NativeNodeProps()
+      plain.font = base.italic()
+      plain.text = "Line one\nLine two"
+      XCTAssertEqual(measurer.winUILabelXOffset(plain), 0)
+    }
+
     func testWinUITrailingHardBreakUsesMeasuredAdvanceOnlyForCompleteLines() throws {
       let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
         NativeAPI.Size(width: 73, height: 34)
@@ -111,7 +222,7 @@ final class DesktopTextTruncationTests: XCTestCase {
       let measured = spacings("word")
       XCTAssertLessThan(measured[1], 0)
       XCTAssertLessThan(measured[3], measured[1])
-      XCTAssertEqual(spacings("word …")[3], measured[1])
+      XCTAssertEqual(spacings("word …")[3], 0)
       XCTAssertEqual(spacings("word ")[3], measured[3])
       XCTAssertEqual(spacings("文字")[3], 0)
       XCTAssertEqual(spacings("word", tracking: 0.25)[3], 0.25)
