@@ -17,7 +17,7 @@ source_file="$root/Tests/DesktopEssentials/main.swift"
 swiftc "$source_file" -o full
 swiftc -D CROSS_SWIFTUI_ESSENTIALS -emit-library -emit-module -module-name CrossSwiftUIRuntime \
   "$root"/Sources/CrossSwiftUIRuntime/{FoundationCompat,DesktopPreferences,PortableLocale,StringsFileParser}.swift
-swiftc -I . -L . -lCrossSwiftUIRuntime -emit-library -emit-module -module-name CrossFoundation \
+swiftc -D CROSS_SWIFTUI_ESSENTIALS -I . -L . -lCrossSwiftUIRuntime -emit-library -emit-module -module-name CrossFoundation \
   "$root"/Sources/CrossFoundationEssentials/*.swift
 swiftc -D CROSS_SWIFTUI_ESSENTIALS -I . -L . -lCrossSwiftUIRuntime -lCrossFoundation \
   "$source_file" -o slim
