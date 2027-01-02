@@ -67,6 +67,78 @@ final class DesktopTextTruncationTests: XCTestCase {
   }
 
   #if os(Windows)
+    func testWinUITrailingHardBreakUsesMeasuredAdvanceOnlyForCompleteLines() throws {
+      let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
+        NativeAPI.Size(width: 73, height: 34)
+      })
+      let font = CrossSwiftUIRuntime.Font.system(size: 13)
+      let tail = "\nClosing note"
+      func spacing(_ text: String, limit: Int? = nil, tracking: Double = 0, suffix: String = "") -> Double {
+        measurer.runTracking(tracking, font: font, text: text, lineLimit: limit,
+          paragraph: "First\nSecond" + text + suffix, previous: "First\nSecond",
+          next: suffix.isEmpty ? nil : suffix)
+      }
+      measurer.usesWinUILabels = false
+      XCTAssertEqual(spacing(tail), 0)
+      measurer.usesWinUILabels = true
+      let target = try XCTUnwrap(TextMeasureRequest.DesktopTextAdvances.widestLine(tail, face: font))
+      let expected = (target.width - 72) / Double(target.count)
+      XCTAssertGreaterThan(expected, 0.1)
+      XCTAssertEqual(spacing(tail), expected, accuracy: 0.0001)
+      XCTAssertEqual(spacing("\r\nClosing note", limit: 3), expected, accuracy: 0.0001)
+      XCTAssertEqual(spacing(tail, limit: 2), 0)
+      XCTAssertEqual(spacing(tail, limit: 1), 0)
+      XCTAssertEqual(spacing(tail, tracking: -0.5), -0.5)
+      XCTAssertEqual(spacing(tail + "…"), 0)
+      XCTAssertEqual(spacing(tail, suffix: tail), 0)
+      XCTAssertEqual(spacing("Closing note"), 0)
+    }
+
+    func testWinUIItalicLineDistinguishesIdenticalInlineWordsAndEllipsis() {
+      let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 73, height: 34) })
+      let font = CrossSwiftUIRuntime.Font.system(size: 13).italic()
+      func spacings(_ tail: String, tracking: Double = 0) -> [Double] {
+        let runs: [TextMeasureRun] = [
+          .init(text: "Before "), .init(text: "word", font: font), .init(text: "\r\n"),
+          .init(text: tail, font: font), .init(text: "\nAfter"),
+        ]
+        return measurer.makeTextRuns(for: .init(text: runs.map(\.text).joined(), runs: runs,
+          tracking: tracking)).map(\.tracking)
+      }
+      measurer.usesWinUILabels = false
+      XCTAssertEqual(spacings("word")[3], 0)
+      measurer.usesWinUILabels = true
+      let measured = spacings("word")
+      XCTAssertLessThan(measured[1], 0)
+      XCTAssertLessThan(measured[3], measured[1])
+      XCTAssertEqual(spacings("word …")[3], measured[1])
+      XCTAssertEqual(spacings("word ")[3], measured[3])
+      XCTAssertEqual(spacings("文字")[3], 0)
+      XCTAssertEqual(spacings("word", tracking: 0.25)[3], 0.25)
+    }
+
+    func testWinUIIsolatedBoldHeadingSharesMeasurementButNotTheProseCap() {
+      let bold = CrossSwiftUIRuntime.Font.system(size: 13, weight: .bold)
+      let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
+        NativeAPI.Size(width: 291, height: 18)
+      })
+      func spacing(_ text: String, limit: Int = 2, tracking: Double = 0) -> Double {
+        measurer.runTracking(tracking, font: bold, text: text, lineLimit: limit, paragraph: text + "Body")
+      }
+      measurer.usesWinUILabels = false
+      XCTAssertEqual(spacing("Title\n"), 0)
+      measurer.usesWinUILabels = true
+      let expected = (304.0 - 290.0) / Double(TextMeasureRequest.desktopSample.utf8.count)
+      XCTAssertEqual(spacing("Title\n"), expected, accuracy: 0.0001)
+      XCTAssertEqual(spacing("Two words"), 13 * 0.015, accuracy: 0.0001)
+      XCTAssertEqual(spacing("Title\r\n"), expected, accuracy: 0.0001)
+      XCTAssertEqual(spacing("Title"), 0)
+      XCTAssertEqual(spacing("Two words\n"), 0)
+      XCTAssertEqual(spacing("标题\n"), 0)
+      XCTAssertEqual(spacing("Title\n", limit: 1), 0)
+      XCTAssertEqual(spacing("Title\n", tracking: 0.25), 0.25)
+    }
+
     func testWinUIMixedTrackingKeepsExplicitValuesAndInlineItalics() {
       let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
         NativeAPI.Size(width: 83, height: 36)

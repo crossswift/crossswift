@@ -2187,8 +2187,35 @@
       return CrossSwiftUIRuntime.Size(width: max(0, finalWidth), height: max(0, finalHeight))
     }
 
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      // Measure the uncapped per-glyph deficit for a bold desktop run face
+      // against macOS's reference width. Callers apply their own upper bound
+      // and keep this probe separate from labelSpacing.
+      private func boldRunDeficit(face: Font, text: String) -> Double? {
+        guard face.weight == .bold, let ideal = TextMeasureRequest.desktopReferenceWidth(face)
+        else { return nil }
+        let fitted = resolvedLabelFont(face, text: text)
+        if let cached = boldRunSpacing.value(forKey: fitted) { return cached }
+        let sample = TextMeasureRequest.desktopSample
+        guard let measured = measureSingleLineNative(text: sample, font: fitted, tracking: 0)
+        else { return nil }
+        #if os(Windows)
+          let advance = measured.width - 1
+          let gaps = sample.utf8.count
+        #else
+          let advance = measured.width - Self.gtkRunMargin
+          let gaps = sample.utf8.count - 1
+        #endif
+        guard advance > 0 else { return nil }
+        let delta = max(0, (ideal - advance) / Double(gaps))
+        boldRunSpacing.setValue(delta, forKey: fitted)
+        return delta
+      }
+    #endif
+
     func runTracking(
-      _ tracking: Double, font: Font?, text: String, lineLimit: Int?, paragraph: String
+      _ tracking: Double, font: Font?, text: String, lineLimit: Int?, paragraph: String,
+      previous: String? = nil, next: String? = nil
     ) -> Double {
       guard tracking.isFinite else { return 0 }
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
@@ -2203,47 +2230,54 @@
           return hardBreakTracking("0000000000\n", face: face, fitted: face) ?? tracking
         }
         #if os(Windows)
-          // A complete leading line can use the same calibration as a
-          // plain paragraph, even when the following run changes fonts.
-          if lineLimit != 1, text.last?.isNewline == true, paragraph.hasPrefix(text),
+          // Complete leading or trailing lines delimited by a hard break can
+          // use the same calibration as a plain paragraph across font changes.
+          let leading = previous == nil && text.last?.isNewline == true && paragraph.hasPrefix(text)
+          let trailing = next == nil && text.first?.isNewline == true && paragraph.hasSuffix(text)
+            && !text.contains("…")
+            && (lineLimit.map { DesktopTextTruncation.paragraphTail(paragraph, limit: $0) == nil } ?? true)
+          if lineLimit != 1, leading || trailing,
             let delta = hardBreakTracking(text, face: face, fitted: resolvedLabelFont(face, text: text))
           {
             return delta
           }
-        #endif
-        guard lineLimit != 1, face.family == Font.body.family,
-          (11...16).contains(face.size), TextMeasureRequest.usesDesktopMetrics(text)
-        else { return tracking }
-        #if os(Windows)
-          // WinUI includes italic overhang in a hard-broken line's bounds.
-          // Leave ordinary inline text alone to preserve natural wrapping.
-          if face.isItalic, face.weight == .regular, paragraph.contains(where: \.isNewline) {
-            return -Double(face.size) * 0.01
+          // A single bold word on its own line can use a larger fraction
+          // of the measured deficit than wrapping prose.
+          if leading, lineLimit != 1, face.weight == .bold {
+            let heading = text.dropLast()
+            if (2...256).contains(heading.utf8.count),
+              heading.utf8.allSatisfy({ (33...126).contains($0) }),
+              let delta = boldRunDeficit(face: face, text: text)
+            {
+              return min(delta, Double(face.size) * 0.04)
+            }
           }
         #endif
+        guard lineLimit != 1, face.family == Font.body.family, (11...16).contains(face.size) else {
+          return tracking
+        }
+        #if os(Windows)
+          // WinUI includes italic overhang in a hard-broken line's bounds.
+          // Full non-ellipsized italic lines need slightly tighter spacing
+          // than ellipsized tails or partial inline runs.
+          if face.isItalic, face.weight == .regular, paragraph.contains(where: \.isNewline) {
+            let line = text.last?.isNewline == true ? text.dropLast() : Substring(text)
+            if TextMeasureRequest.usesDesktopMetrics(String(line)) {
+              let fullLine = line.last != "…"
+                && (previous == nil || previous?.last?.isNewline == true)
+                && (next == nil || next?.first?.isNewline == true || text.last?.isNewline == true)
+              return -Double(face.size) * (fullLine ? 0.02 : 0.01)
+            }
+          }
+        #endif
+        guard TextMeasureRequest.usesDesktopMetrics(text) else { return tracking }
         if face.weight == .bold, text.utf8.count <= 256,
           text.utf8.split(separator: 32).count > 1,
-          let ideal = TextMeasureRequest.desktopReferenceWidth(face)
+          let delta = boldRunDeficit(face: face, text: text)
         {
           // Expand only narrow multiword runs. A small cap protects the last
-          // line from wrapping. Keep this probe separate from labelSpacing.
-          let fitted = resolvedLabelFont(face, text: text)
-          if let cached = boldRunSpacing.value(forKey: fitted) { return cached }
-          let sample = TextMeasureRequest.desktopSample
-          guard let measured = measureSingleLineNative(text: sample, font: fitted, tracking: 0)
-          else { return tracking }
-          #if os(Windows)
-            let advance = measured.width - 1
-            let gaps = sample.utf8.count
-          #else
-            let advance = measured.width - Self.gtkRunMargin
-            let gaps = sample.utf8.count - 1
-          #endif
-          guard advance > 0 else { return tracking }
-          let delta = max(0, (ideal - advance) / Double(gaps))
-          let value = min(delta, Double(face.size) * 0.015)
-          boldRunSpacing.setValue(value, forKey: fitted)
-          return value
+          // line from wrapping.
+          return min(delta, Double(face.size) * 0.015)
         }
       #endif
       return tracking
@@ -2251,7 +2285,8 @@
 
     func makeTextRuns(for request: TextMeasureRequest) -> [NativeAPI.TextRun] {
       let baseFont = request.font ?? .body
-      return request.runs.map { run in
+      let runs = request.runs
+      return runs.enumerated().map { index, run in
         let resolved = resolvedLabelFont(run.font ?? baseFont, text: run.text)
         let rawTracking = run.tracking != 0 ? run.tracking : request.tracking
         return NativeAPI.TextRun(
@@ -2266,7 +2301,9 @@
           foreground: .black,
           tracking: runTracking(
             rawTracking, font: run.font ?? baseFont, text: run.text,
-            lineLimit: request.lineLimit, paragraph: request.text),
+            lineLimit: request.lineLimit, paragraph: request.text,
+            previous: index > 0 ? runs[index - 1].text : nil,
+            next: index + 1 < runs.count ? runs[index + 1].text : nil),
           linkIndex: -1
         )
       }

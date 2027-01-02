@@ -3596,7 +3596,7 @@
     private func applyStyledLabelRuns(_ label: NativeAPI.Label, text: String, props: NativeNodeProps) {
       let source = text == DesktopTextTruncation.logicalText(for: props) ? props.textRuns
         : DesktopTextTruncation.displayedRuns(props.textRuns, display: text, text: \.text)
-      let runs = source.map { run -> NativeAPI.TextRun in
+      let runs = source.enumerated().map { index, run -> NativeAPI.TextRun in
         let rf = (run.font ?? props.font).map {
           nativeLeafMeasurer.resolvedLabelFont($0, text: run.text)
         }
@@ -3620,7 +3620,9 @@
           foreground: resolvedColor,
           tracking: nativeLeafMeasurer.runTracking(
             run.tracking != 0 ? run.tracking : props.tracking, font: run.font ?? props.font,
-            text: run.text, lineLimit: props.lineLimit, paragraph: text),
+            text: run.text, lineLimit: props.lineLimit, paragraph: text,
+            previous: index > 0 ? source[index - 1].text : nil,
+            next: index + 1 < source.count ? source[index + 1].text : nil),
           linkIndex: CInt(run.linkIndex ?? -1)
         )
       }
