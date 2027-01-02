@@ -118,6 +118,7 @@
         let rawSize: CrossSwiftUIRuntime.Size
       }
       private var advances: [AdvanceKey: TextMeasureRequest.DesktopTextAdvances] = [:]
+      private let boldRunSpacing = TwoGenerationCache<Font, Double>(generationLimit: 64)
       private let labelSpacing = TwoGenerationCache<TextMetricKey, CalibratedLabelSpacing>(
         generationLimit: 512)
     #endif
@@ -535,7 +536,8 @@
             native.font = resolvedLabelFont(request.font ?? .body)
             native.lineSpacing = 0
             native.tracking += hardBreakTracking(
-              request.text, face: request.font ?? .body, fitted: native.font ?? .body) ?? 0
+              request.text, face: request.font ?? .body, fitted: native.font ?? .body,
+              tracking: request.tracking) ?? 0
             let raw = computeTextSize(native)
             if let unit = nativeLineHeight(native.font ?? .body), unit.isFinite, unit > 0,
               raw.height.isFinite, raw.height > 0
@@ -738,6 +740,7 @@
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
         advances.removeAll()
         labelSpacing.removeAll()
+        boldRunSpacing.removeAll()
       #endif
       paragraphFonts.removeAll()
       fittedFonts.removeAll()
@@ -1814,16 +1817,24 @@
       // Preserve explicit kerning and compensate only when the host's widest
       // line is narrower. Tracking affects every glyph on WinUI and only
       // the gaps between glyphs on Pango.
-      private func hardBreakTracking(_ text: String, face: Font, fitted: Font) -> Double? {
+      private func hardBreakTracking(
+        _ text: String, face: Font, fitted: Font, tracking: Double = 0
+      ) -> Double? {
         #if os(Windows)
-          guard usesWinUILabels else { return nil }
+          guard usesWinUILabels, tracking == 0 || text.utf8.allSatisfy({ $0 < 128 }) else { return nil }
         #else
           guard !environment.usesConfiguredIOS27Appearance else { return nil }
         #endif
         let key = TextMetricKey(text: text, font: face)
         if let cached = labelSpacing.value(forKey: key) { return cached.tracking }
-        guard let line = TextMeasureRequest.DesktopTextAdvances.widestLine(text, face: face)
-        else { return nil }
+        typealias Advances = TextMeasureRequest.DesktopTextAdvances
+        #if os(Windows)
+          let target = Advances.widestLine(text, face: face)
+            ?? Advances.mixedParagraphAdvance(text, face: face)
+        #else
+          let target = Advances.widestLine(text, face: face)
+        #endif
+        guard let line = target else { return nil }
         let raw = computeTextSize(.init(text: text, font: fitted))
         #if os(Windows)
           let advance = raw.width - 1
@@ -1834,7 +1845,8 @@
         #endif
         guard advance.isFinite, advance > 0 else { return nil }
         let delta = (line.width - advance) / Double(gaps)
-        let correction = delta > 0.1 ? min(delta, Double(face.size) * 0.08) : 0
+        let limit = text.utf8.allSatisfy { $0 < 128 } ? 0.08 : 0.04
+        let correction = delta > 0.1 ? min(delta, Double(face.size) * limit) : 0
         labelSpacing.setValue(.init(tracking: correction, trim: 0, rawSize: raw), forKey: key)
         return correction
       }
@@ -1892,7 +1904,8 @@
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
         if !hasRuns, text.utf8.count <= 256, text.utf8.contains(10),
           let delta = hardBreakTracking(
-            text, face: font ?? .body, fitted: fittedFont ?? resolvedLabelFont(font ?? .body))
+            text, face: font ?? .body, fitted: fittedFont ?? resolvedLabelFont(font ?? .body),
+            tracking: tracking)
         { return (tracking + delta, nil) }
       #endif
       #if os(Windows)
@@ -2174,13 +2187,63 @@
       return CrossSwiftUIRuntime.Size(width: max(0, finalWidth), height: max(0, finalHeight))
     }
 
-    func runTracking(_ tracking: Double, font: Font?) -> Double {
-      #if os(Windows)
-        if usesWinUILabels, tracking == 0, let face = font,
-          face.family == Font.system(size: face.size, design: .monospaced).family
-        {
-          // Match inline fixed-pitch advances to standalone monospaced labels.
+    func runTracking(
+      _ tracking: Double, font: Font?, text: String, lineLimit: Int?, paragraph: String
+    ) -> Double {
+      guard tracking.isFinite else { return 0 }
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        guard tracking == 0, let face = font else { return tracking }
+        #if os(Windows)
+          guard usesWinUILabels else { return tracking }
+        #else
+          guard !environment.usesConfiguredIOS27Appearance else { return tracking }
+        #endif
+        // Match the fixed pitch of standalone monospaced labels.
+        if face.family == Font.system(size: face.size, design: .monospaced).family {
           return hardBreakTracking("0000000000\n", face: face, fitted: face) ?? tracking
+        }
+        #if os(Windows)
+          // A complete leading line can use the same calibration as a
+          // plain paragraph, even when the following run changes fonts.
+          if lineLimit != 1, text.last?.isNewline == true, paragraph.hasPrefix(text),
+            let delta = hardBreakTracking(text, face: face, fitted: resolvedLabelFont(face, text: text))
+          {
+            return delta
+          }
+        #endif
+        guard lineLimit != 1, face.family == Font.body.family,
+          (11...16).contains(face.size), TextMeasureRequest.usesDesktopMetrics(text)
+        else { return tracking }
+        #if os(Windows)
+          // WinUI includes italic overhang in a hard-broken line's bounds.
+          // Leave ordinary inline text alone to preserve natural wrapping.
+          if face.isItalic, face.weight == .regular, paragraph.contains(where: \.isNewline) {
+            return -Double(face.size) * 0.01
+          }
+        #endif
+        if face.weight == .bold, text.utf8.count <= 256,
+          text.utf8.split(separator: 32).count > 1,
+          let ideal = TextMeasureRequest.desktopReferenceWidth(face)
+        {
+          // Expand only narrow multiword runs. A small cap protects the last
+          // line from wrapping. Keep this probe separate from labelSpacing.
+          let fitted = resolvedLabelFont(face, text: text)
+          if let cached = boldRunSpacing.value(forKey: fitted) { return cached }
+          let sample = TextMeasureRequest.desktopSample
+          guard let measured = measureSingleLineNative(text: sample, font: fitted, tracking: 0)
+          else { return tracking }
+          #if os(Windows)
+            let advance = measured.width - 1
+            let gaps = sample.utf8.count
+          #else
+            let advance = measured.width - Self.gtkRunMargin
+            let gaps = sample.utf8.count - 1
+          #endif
+          guard advance > 0 else { return tracking }
+          let delta = max(0, (ideal - advance) / Double(gaps))
+          let value = min(delta, Double(face.size) * 0.015)
+          boldRunSpacing.setValue(value, forKey: fitted)
+          return value
         }
       #endif
       return tracking
@@ -2191,7 +2254,6 @@
       return request.runs.map { run in
         let resolved = resolvedLabelFont(run.font ?? baseFont, text: run.text)
         let rawTracking = run.tracking != 0 ? run.tracking : request.tracking
-        let clampedTracking = rawTracking.isFinite ? rawTracking : 0.0
         return NativeAPI.TextRun(
           text: run.text,
           fontFamily: resolved.family.isEmpty ? nil : resolved.family,
@@ -2202,7 +2264,9 @@
           strikethrough: false,
           hasForeground: false,
           foreground: .black,
-          tracking: runTracking(clampedTracking, font: resolved),
+          tracking: runTracking(
+            rawTracking, font: run.font ?? baseFont, text: run.text,
+            lineLimit: request.lineLimit, paragraph: request.text),
           linkIndex: -1
         )
       }
@@ -2353,19 +2417,21 @@
         var anyNativeHit = false
         for (index, run) in request.runs.enumerated() {
           let runFont = resolvedLabelFont(run.font ?? request.font ?? .body, text: run.text)
-          let runTracking = run.tracking != 0 ? run.tracking : request.tracking
+          let spacing = runTracking(
+            run.tracking != 0 ? run.tracking : request.tracking, font: run.font ?? request.font ?? .body,
+            text: run.text, lineLimit: request.lineLimit, paragraph: request.text)
           let runRequest = TextMeasureRequest(
             text: run.text,
             font: runFont,
             maxWidth: nil,
             lineLimit: 1,
             lineSpacing: 0,
-            tracking: runTracking
+            tracking: spacing
           )
-          // Rich text uses unadjusted host metrics. Do not share entries
+          // Rich text has its own spacing. Do not share entries
           // with standalone labels whose tracking and line boxes may differ.
           if let size = measureSingleLineNative(
-            text: run.text, font: runFont, tracking: runTracking
+            text: run.text, font: runFont, tracking: spacing
           ) {
             var advance = size.width
             #if os(Windows)
@@ -2374,9 +2440,9 @@
               // a neutral sentinel and remove its advance, keeping the
               // host width when it already accounts for the whitespace.
               if index + 1 < request.runs.count, run.text.last == " ",
-                let suffix = measureSingleLineNative(text: "|", font: runFont, tracking: runTracking),
+                let suffix = measureSingleLineNative(text: "|", font: runFont, tracking: spacing),
                 let padded = measureSingleLineNative(
-                  text: run.text + "|", font: runFont, tracking: runTracking)
+                  text: run.text + "|", font: runFont, tracking: spacing)
               {
                 advance = max(advance, padded.width - suffix.width)
               }

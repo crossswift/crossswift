@@ -27,6 +27,76 @@ final class DesktopTextTruncationTests: XCTestCase {
     return max(0, total)
   }
 
+  func testInlineTrackingRespectsExplicitSpacingAndBackend() {
+    var calls = 0
+    let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
+      calls += 1
+      return NativeAPI.Size(width: 79, height: 18)
+    })
+    let mono = CrossSwiftUIRuntime.Font.system(size: 13, design: .monospaced)
+    let bold = CrossSwiftUIRuntime.Font.system(size: 13, weight: .bold)
+    func spacing(_ font: CrossSwiftUIRuntime.Font, _ text: String, _ value: Double = 0) -> Double {
+      measurer.runTracking(value, font: font, text: text, lineLimit: 2, paragraph: text)
+    }
+    #if os(Windows)
+      measurer.usesWinUILabels = false
+      XCTAssertEqual(spacing(bold, "bold words…"), 0)
+      XCTAssertEqual(spacing(mono, "123"), 0)
+      measurer.usesWinUILabels = true
+    #endif
+    XCTAssertEqual(spacing(bold, "bold words…", -0.5), -0.5)
+    XCTAssertEqual(spacing(mono, "123", 1.5), 1.5)
+    XCTAssertEqual(spacing(bold, "plain"), 0)
+    XCTAssertEqual(spacing(bold, "word "), 0)
+    XCTAssertEqual(spacing(bold, "中文 ABC…"), 0)
+    XCTAssertEqual(measurer.runTracking(0, font: bold, text: "one two", lineLimit: 1, paragraph: "one two"), 0)
+    XCTAssertEqual(spacing(.system(size: 18, weight: .bold), "bold words…"), 0)
+    XCTAssertEqual(spacing(bold, "bold words…"), 13.0 * 0.015, accuracy: 0.0001)
+    let first = calls
+    XCTAssertEqual(spacing(bold, "other words…"), 13.0 * 0.015, accuracy: 0.0001)
+    XCTAssertEqual(calls, first)
+    measurer.invalidateCaches()
+    XCTAssertGreaterThan(spacing(bold, "some words"), 0)
+    XCTAssertGreaterThan(calls, first)
+    #if os(Windows)
+      let expected = (13.0 * 0.6181640625 * 10 - 78) / 10
+    #else
+      let expected = (13.0 * 0.6181640625 * 10 - 76) / 9
+    #endif
+    XCTAssertEqual(spacing(mono, "123"), expected, accuracy: 0.0001)
+  }
+
+  #if os(Windows)
+    func testWinUIMixedTrackingKeepsExplicitValuesAndInlineItalics() {
+      let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
+        NativeAPI.Size(width: 83, height: 36)
+      })
+      let font = CrossSwiftUIRuntime.Font.system(size: 13)
+      let text = "Hello 世界\n字体 ABC 中文\nTail"
+      func spacing(_ tracking: Double) -> Double {
+        measurer.desktopTracking(text: text, font: font, tracking: tracking, hasRuns: false)
+      }
+      measurer.usesWinUILabels = false
+      XCTAssertEqual(spacing(0), 0)
+      measurer.usesWinUILabels = true
+      XCTAssertGreaterThan(spacing(0), 0)
+      XCTAssertEqual(spacing(-0.25), -0.25)
+      XCTAssertEqual(spacing(0.5), 0.5)
+      XCTAssertEqual(measurer.desktopTracking(text: text, font: font, tracking: 0, hasRuns: true), 0)
+      let line = "An introductory line\n"
+      func prefix(_ paragraph: String) -> Double {
+        measurer.runTracking(0, font: font, text: line, lineLimit: 2, paragraph: paragraph)
+      }
+      XCTAssertGreaterThan(prefix(line + "next"), 0)
+      XCTAssertEqual(prefix("earlier " + line + "next"), 0)
+      func italic(_ paragraph: String) -> Double {
+        measurer.runTracking(0, font: font.italic(), text: "italic", lineLimit: nil, paragraph: paragraph)
+      }
+      XCTAssertEqual(italic("plain italic"), 0)
+      XCTAssertLessThan(italic("plain\nitalic"), 0)
+    }
+  #endif
+
   func testHardBreakTailPreservesBlankParagraphsAndCRLF() {
     for separator in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}"] {
       let first = "Title" + separator

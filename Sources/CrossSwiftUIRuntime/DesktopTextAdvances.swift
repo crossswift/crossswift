@@ -48,6 +48,42 @@ extension TextMeasureRequest {
       return widest.count > 1 ? widest : nil
     }
 
+    /// SwiftUI uses a near-em advance for Han in compact system labels.
+    /// Estimate only simple Han/ASCII lines. Combining and contextual text
+    /// must stay with the host shaper. CRLF is one Swift Character.
+    package static func mixedParagraphAdvance(
+      _ text: String, face: Font
+    ) -> (width: Double, count: Int)? {
+      guard face.family == Font.body.family, !face.isItalic, face.weight == .regular,
+        (11...16).contains(face.size), text.utf8.count <= 256, text.contains(where: \.isNewline)
+      else { return nil }
+      let size = Double(face.size)
+      let t = (size - 11) / 5
+      var widest = (width: 0.0, count: 0)
+      var mixed = false
+      for line in text.split(whereSeparator: \.isNewline) {
+        var width = 0.0
+        var latin = false, han = false
+        for scalar in line.unicodeScalars {
+          switch scalar.value {
+          case 32...126:
+            let i = Int(scalar.value) - 32
+            width += size * (smallAdvances[i] + (largeAdvances[i] - smallAdvances[i]) * t) / 1000
+            latin = latin || scalar.properties.isAlphabetic
+          case 0x3400...0x4DBF, 0x4E00...0x9FFF:
+            han = true
+            width += size * 0.992
+          default: return nil
+          }
+        }
+        if width > widest.width {
+          widest = (width, line.count)
+          mixed = latin && han
+        }
+      }
+      return mixed ? widest : nil
+    }
+
     private static let samples = [
       "aegoscdpxbquvhnkyz", "filijlrttfir", "wmwmwmwm", "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
       "0123456789", ".,:-_!?/()", "A A A A A A A A", "AAAAAAAA",

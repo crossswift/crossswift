@@ -24,5 +24,7 @@ for size in 11...16 {
   let font = NSFont.monospacedSystemFont(ofSize: CGFloat(size), weight: .regular)
   let digits = "0123456789"
   let advance = width(digits, in: font) / CGFloat(digits.count) / font.pointSize
+  let system = NSFont.systemFont(ofSize: CGFloat(size))
+  print("Han", size, "pt", width("中文", in: system) / 2 / system.pointSize, "em")
   print("Monospaced", size, "pt", advance, "em")
 }
