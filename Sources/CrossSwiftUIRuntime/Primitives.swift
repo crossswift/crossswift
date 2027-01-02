@@ -201,9 +201,10 @@ extension Text: _PrimitiveView {
   }
 
   func _makeElement(path: ViewPath) -> Element {
+    let env = EnvironmentValues.current
     var props = NodeProps()
-    props.text = resolvedContent(in: EnvironmentValues.current)
-    let baseFont = textFont ?? EnvironmentValues.current.font
+    props.text = resolvedContent(in: env)
+    let baseFont = (textFont ?? env.font)?.resolved(for: env)
     props.font = Self.resolveRunFont(base: baseFont, bold: textBold, italic: textItalic)
     props.foreground = textColor
     props.tracking = textTracking
@@ -219,12 +220,12 @@ extension Text: _PrimitiveView {
         for run in runs {
           guard !run.text.isEmpty else { continue }
           var rFont = Self.resolveRunFont(
-            base: run.font ?? baseFont,
+            base: run.font?.resolved(for: env) ?? baseFont,
             bold: run.isBold ?? textBold,
             italic: run.isItalic ?? textItalic
           )
           if run.isCode || (run.backgroundColor != nil && run.link == nil && run.font == nil) {
-            rFont = (rFont ?? baseFont ?? .body).monospaced()
+            rFont = (rFont ?? baseFont ?? Font.body.resolved(for: env)).monospaced()
           }
           var rFg = run.color ?? props.foreground
           var rUnderline = run.isUnderline
@@ -263,7 +264,7 @@ extension Text: _PrimitiveView {
         let (cleanText, trailingSpaces) = Self.preserveRunSpaces(run.text, isLastRun: idx == lastIdx)
         child.text = cleanText
         child.font = Self.resolveRunFont(
-          base: run.font ?? baseFont,
+          base: run.font?.resolved(for: env) ?? baseFont,
           bold: run.isBold ?? textBold,
           italic: run.isItalic ?? textItalic
         )

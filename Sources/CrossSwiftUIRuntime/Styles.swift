@@ -25,16 +25,40 @@ public struct Font: Hashable, Sendable {
   public var weight: Weight
   public var family: String
   public var isItalic: Bool = false
+  package var textStyle: TextStyle? = nil
+  package var hasExplicitWeight: Bool = false
   package init(
     size: CGFloat,
     weight: Weight = .regular,
     family: String = "Segoe UI",
-    isItalic: Bool = false
+    isItalic: Bool = false,
+    textStyle: TextStyle? = nil,
+    hasExplicitWeight: Bool = false
   ) {
     self.size = size
     self.weight = weight
     self.family = family
     self.isItalic = isItalic
+    self.textStyle = textStyle
+    self.hasExplicitWeight = hasExplicitWeight
+  }
+  package func resolved(for env: EnvironmentValues) -> Font {
+    guard let textStyle else { return self }
+    let mobile: Bool
+    if env.usesConfiguredIOS27Appearance {
+      mobile = true
+    } else if env.drawsDesktopControls {
+      mobile = false
+    } else {
+      return self
+    }
+    let m = textStyle.metrics(mobile: mobile)
+    var copy = self
+    copy.size = m.size
+    if !hasExplicitWeight {
+      copy.weight = m.weight
+    }
+    return copy
   }
   public static func system(size: CGFloat, weight: Weight = .regular, design: Design = .default)
     -> Font

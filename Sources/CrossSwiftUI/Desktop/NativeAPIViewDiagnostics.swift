@@ -480,15 +480,27 @@
       self.nodes = nodes
     }
 
-    public func jsonData(prettyPrinted: Bool = true) throws -> Data {
-      let encoder = JSONEncoder()
-      var formatting: JSONEncoder.OutputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-      if prettyPrinted {
-        formatting.insert(.prettyPrinted)
+    #if canImport(FoundationEssentials) && !canImport(Darwin)
+      public func jsonData(prettyPrinted: Bool = true) throws -> FoundationEssentials.Data {
+        let encoder = FoundationEssentials.JSONEncoder()
+        var formatting: FoundationEssentials.JSONEncoder.OutputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        if prettyPrinted {
+          formatting.insert(.prettyPrinted)
+        }
+        encoder.outputFormatting = formatting
+        return try encoder.encode(self)
       }
-      encoder.outputFormatting = formatting
-      return try encoder.encode(self)
-    }
+    #else
+      public func jsonData(prettyPrinted: Bool = true) throws -> Data {
+        let encoder = JSONEncoder()
+        var formatting: JSONEncoder.OutputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        if prettyPrinted {
+          formatting.insert(.prettyPrinted)
+        }
+        encoder.outputFormatting = formatting
+        return try encoder.encode(self)
+      }
+    #endif
   }
 
   // MARK: - Injectable Diagnostic Source Protocol

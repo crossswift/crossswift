@@ -749,7 +749,7 @@ public struct Image: View, Equatable, _PrimitiveView {
         resolvedName = name
       }
       p.imagePath = "sf://" + resolvedName
-      p.font = EnvironmentValues.current.font
+      p.font = EnvironmentValues.current.font?.resolved(for: EnvironmentValues.current)
       if EnvironmentValues.current.symbolRenderingMode == .hierarchical {
         p.opacity = 0.72
       }

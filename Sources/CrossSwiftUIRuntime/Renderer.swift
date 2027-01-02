@@ -1661,7 +1661,8 @@
     let popupBounds = element.hasPresentation ? (backend as? PopupViewport)?.popupBounds : nil
     element = resolvePresentations(
       element, in: contentSize, safeAreaInsets: backend.environment.safeAreaInsets,
-      popupBounds: popupBounds)
+      popupBounds: popupBounds,
+      mobileChrome: usesMobilePresentationChrome || backend.environment.usesConfiguredIOS27Appearance)
     if let preview = activeDragPreview {
       element = attachDragPreviewOverlay(preview, to: element)
     } else {

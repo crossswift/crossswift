@@ -117,6 +117,20 @@ final class WebBackend: RenderBackend, PopupViewport {
     supportsWindowPopups = windowID != nil && host.showPopover.function != nil
     let measureContext = document.createElement!("canvas").object!.getContext!("2d").object!
     self.leafMeasurer = WebLeafMeasurer(measureContext: measureContext)
+    let jsOverride = JSObject.global.__crossSwiftUIPresentation.object?.appearance.string
+    #if CROSS_SWIFTUI_DEFAULT_IOS27
+      let overrideEnv: [String: String] = jsOverride.map {
+        [CrossSwiftUIAppearance.environmentVariable: $0]
+      } ?? [:]
+      environment.configureHostAppearance(
+        default: .iOS27,
+        processEnvironment: overrideEnv
+      )
+    #else
+      if let parsed = CrossSwiftUIAppearance.parse(jsOverride) {
+        environment.configureAppearance(parsed)
+      }
+    #endif
   }
 
   var size: Size {

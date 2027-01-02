@@ -221,6 +221,9 @@ extension Font {
   public func weight(_ value: Weight) -> Font {
     var font = self
     font.weight = value
+    if font.textStyle != nil {
+      font.hasExplicitWeight = true
+    }
     return font
   }
 }
