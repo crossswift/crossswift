@@ -199,6 +199,9 @@
     private var scrollViewsWithHandler: Set<NativeNodeID> = []
     private var unmonitoredScrollViews: Set<NativeNodeID> = []
     private var lastSyncedScrollOffsets: [NativeNodeID: CrossSwiftUIRuntime.Point] = [:]
+    #if os(Windows)
+      private var wrappedLabels: Set<NativeNodeID> = []
+    #endif
     private var appliedLabelTracking: [NativeNodeID: Double] = [:]
     private var appliedLabelDisplayText: [NativeNodeID: String] = [:]
     private var appliedLabelVerticalAlignment: [NativeNodeID: NativeAPI.TextVerticalAlignment] = [:]
@@ -1524,6 +1527,17 @@
       )
     }
 
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      private func updateLabelTracking(_ id: NativeNodeID, props: NativeNodeProps, width: Double) {
+        guard props.textRuns.isEmpty, let label = views[id] as? NativeAPI.Label else { return }
+        let tracking = nativeLeafMeasurer.labelTracking(props, width: width)
+        if tracking != (appliedLabelTracking[id] ?? 0) {
+          label.setTracking(tracking)
+          appliedLabelTracking[id] = tracking
+        }
+      }
+    #endif
+
     private func nativeFrame(
       _ id: NativeNodeID, _ rect: CrossSwiftUIRuntime.Rect, offset: CrossSwiftUIRuntime.Point = .zero
     ) -> NativeAPI.Rectangle {
@@ -1549,14 +1563,12 @@
           nativeOffset.y -= delta
         }
         if kinds[id] == .text, let props = propsCache[id] {
-          if usesWinUI, props.lineLimit == 1, props.truncationMode == .tail,
-            let label = views[id] as? NativeAPI.Label
+          if usesWinUI, props.lineLimit == nil {
+            updateWrappedLabel(id, props: props, width: effectiveRect.width)
+          } else if usesWinUI, (props.lineLimit == 1 && props.truncationMode != .head)
+            || nativeLeafMeasurer.usesParagraphSpacing(props)
           {
-            let tracking = nativeLeafMeasurer.labelTracking(props, width: effectiveRect.width)
-            if tracking != (appliedLabelTracking[id] ?? 0) {
-              label.setTracking(tracking)
-              appliedLabelTracking[id] = tracking
-            }
+            updateLabelTracking(id, props: props, width: effectiveRect.width)
           }
           let placement: DesktopLabelVerticalPlacement
           if centersNativeLabels {
@@ -1610,9 +1622,18 @@
           }
         )
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
+        var nativeWidth = effectiveRect.width
         var nativeY = effectiveRect.origin.y
         var nativeHeight = effectiveRect.height
         if kinds[id] == .text, let props = propsCache[id] {
+          if usesNativeTruncation {
+            nativeWidth -= nativeLeafMeasurer.linuxEllipsisInset(props, width: effectiveRect.width)
+          }
+          if (props.lineLimit == 1 && props.truncationMode != .tail)
+            || nativeLeafMeasurer.usesParagraphSpacing(props)
+          {
+            updateLabelTracking(id, props: props, width: effectiveRect.width)
+          }
           let adjustment = centersNativeLabels
             ? nativeLeafMeasurer.linuxLabelFrameAdjustment(
               props, height: effectiveRect.height, width: effectiveRect.width)
@@ -1633,7 +1654,7 @@
         return NativeAPI.Rectangle(
           x: effectiveRect.origin.x + offset.x - outset,
           y: nativeY + offset.y - outset,
-          width: max(0, effectiveRect.width + 2 * outset),
+          width: max(0, nativeWidth + 2 * outset),
           height: max(0, nativeHeight + 2 * outset)
         )
       #else
@@ -2919,6 +2940,9 @@
       scrollViewsWithHandler.remove(id)
       unmonitoredScrollViews.remove(id)
       lastSyncedScrollOffsets.removeValue(forKey: id)
+      #if os(Windows)
+        wrappedLabels.remove(id)
+      #endif
       appliedLabelTracking.removeValue(forKey: id)
       let hadTruncatedDisplayText = appliedLabelDisplayText.removeValue(forKey: id) != nil
       let hadNonTopVerticalAlignment = appliedLabelVerticalAlignment.removeValue(forKey: id) != nil
@@ -3052,10 +3076,39 @@
     private func updateNodeProps(id: NativeNodeID, changed: NativePropFields, props: NativeNodeProps) {
       let previous = propsCache.updateValue(props, forKey: id)
       guard let view = views[id], let kind = kinds[id] else { return }
+      #if os(Windows)
+        // A changed string, face or colour requires fresh runs even if
+        // its frame stays fixed. Restore the plain label before diffing.
+        if usesWinUI, kind == .text, !changed.isDisjoint(with: [.text, .font, .foreground, .clip]) {
+          if wrappedLabels.remove(id) != nil, let label = view as? NativeAPI.Label {
+            label.clearTextRuns()
+            label.setTracking(appliedLabelTracking[id] ?? 0)
+            label.setText(props.text)
+          }
+        }
+        defer {
+          if usesWinUI, kind == .text, props.lineLimit == nil,
+            !changed.isDisjoint(with: [.text, .font, .foreground, .clip]),
+            nativeLeafMeasurer.usesParagraphSpacing(props), let rect = nodeFrames[id]
+          {
+            updateWrappedLabel(id, props: props, width: rect.width)
+          }
+        }
+      #endif
       // The text mask also covers alignment, line limits, truncation mode,
       // tracking and runs. A plain string replacement needs just one native
       // call. Keep the full path for rich text, synthesized runs and all
       // style transitions.
+      #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        // Changing the string alone can enter or leave native ellipsizing.
+        if kind == .text, usesNativeTruncation, let previous, let rect = nodeFrames[id],
+          !changed.isDisjoint(with: [.text, .font, .clip]),
+          nativeLeafMeasurer.linuxEllipsisInset(previous, width: rect.width)
+            != nativeLeafMeasurer.linuxEllipsisInset(props, width: rect.width)
+        {
+          scheduleDeferredFrameUpdate(id: id, rect: rect)
+        }
+      #endif
       if kind == .text, let label = view as? NativeAPI.Label,
         let previous, Self.canUsePlainTextFastPath(previous: previous, current: props, changed: changed)
       {
@@ -3776,6 +3829,22 @@
       #endif
     }
 
+    #if os(Windows)
+      // A resize can change wrapping without a new props transaction.
+      private func updateWrappedLabel(_ id: NativeNodeID, props: NativeNodeProps, width: Double) {
+        guard let label = views[id] as? NativeAPI.Label else { return }
+        if let runs = nativeLeafMeasurer.winUIWrappedRuns(props, width: width) {
+          guard wrappedLabels.insert(id).inserted else { return }
+          label.setTracking(0)
+          applySyntheticLabelRun(label, text: props.text, props: props, wrappedRuns: runs)
+        } else if wrappedLabels.remove(id) != nil {
+          label.clearTextRuns()
+          label.setTracking(appliedLabelTracking[id] ?? 0)
+          label.setText(props.text)
+        }
+      }
+    #endif
+
     private func labelUsesSyntheticRun(_ props: NativeNodeProps) -> Bool {
       guard props.textRuns.isEmpty, !props.text.isEmpty else { return false }
       if props.underline || props.strikethrough || (props.font?.isItalic ?? false) {
@@ -3788,7 +3857,8 @@
       _ label: NativeAPI.Label,
       text: String,
       props: NativeNodeProps,
-      displayFont: Font? = nil
+      displayFont: Font? = nil,
+      wrappedRuns: [(String, Double)]? = nil
     ) {
       let fg = props.foreground
       #if os(Linux)
@@ -3805,8 +3875,8 @@
         hasRuns: false
       )
       let split = nativeLeafMeasurer.usesHardLineRuns(props)
-      let lines = split ? NativeAPILeafMeasurer.hardLines(text) : [text]
-      label.setTextRuns(lines.map { line in
+      let lines = wrappedRuns?.map { $0.0 } ?? (split ? NativeAPILeafMeasurer.hardLines(text) : [text])
+      label.setTextRuns(lines.enumerated().map { index, line in
         NativeAPI.TextRun(
           text: line,
           fontFamily: rf.family.isEmpty ? nil : rf.family,
@@ -3819,7 +3889,7 @@
           foreground: resolvedColor,
           tracking: split
             ? nativeLeafMeasurer.trackingForLine(line, face: props.font ?? .body, paragraph: props.text)
-            : props.tracking,
+            : wrappedRuns?[index].1 ?? props.tracking,
           linkIndex: -1
         )
       })

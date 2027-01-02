@@ -1897,7 +1897,7 @@
         let face = props.font ?? .body
         guard props.textRuns.isEmpty, props.lineLimit != 1, props.tracking == 0,
           props.text.utf8.count <= 256, props.text.utf8.contains(10),
-          props.lineSpacing == 0, props.textAlignment == .leading,
+          props.lineSpacing.isFinite, props.lineSpacing >= 0,
           face.weight == .regular, !face.isItalic, face.family == Font.body.family,
           (11...16).contains(face.size) else { return false }
         typealias Widths = TextMeasureRequest.DesktopTextAdvances
@@ -1972,14 +1972,104 @@
       }
     #endif
 
+    #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+      private func usesDesktopBodySpacing(_ props: NativeNodeProps) -> Bool {
+        #if os(Windows)
+          guard usesWinUILabels else { return false }
+        #else
+          guard !environment.usesConfiguredIOS27Appearance else { return false }
+        #endif
+        let face = props.font ?? .body
+        return props.textRuns.isEmpty
+          && props.tracking.isFinite && face.weight == .regular && !face.isItalic
+          && (11...16).contains(face.size)
+      }
+
+      func usesParagraphSpacing(_ props: NativeNodeProps) -> Bool {
+        let face = props.font ?? .body
+        return props.lineLimit != 1 && props.tracking == 0 && props.text.utf8.count <= 256
+          && face.family == Font.body.family
+          && usesDesktopBodySpacing(props)
+          && TextMeasureRequest.isDesktopParagraph(props.text, font: face)
+          && props.text.utf8.allSatisfy { (32...126).contains($0) }
+      }
+    #endif
+
+    #if os(Windows)
+      // DirectWrite applies character spacing after the last glyph. Keep
+      // terminal bearing compensation local to the last word so earlier
+      // lines retain their wrap opportunities. Leave native trimming alone.
+      func winUIWrappedRuns(_ props: NativeNodeProps, width: Double?) -> [(String, Double)]? {
+        guard props.lineLimit == nil, usesParagraphSpacing(props),
+          !props.underline, !props.strikethrough,
+          let width, width.isFinite, width > 0,
+          let space = props.text.lastIndex(of: " "), space != props.text.startIndex,
+          props.text.last != " "
+        else { return nil }
+        let face = props.font ?? .body
+        guard measureText(.init(text: props.text, font: face, lineLimit: 1)).width > width
+        else { return nil }
+        let em = Double(face.size)
+        let base = desktopTracking(text: props.text, font: face, tracking: 0, hasRuns: false)
+        let word = String(props.text[props.text.index(after: space)...])
+        let endSpacing = min(em * 0.009, 0.6 / Double(word.utf8.count))
+        return [(String(props.text[...space]), base - em * 0.006),
+          (word, base - em * 0.006 - endSpacing)]
+      }
+    #endif
+
+    #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+      // Pango fills the allocation at a leading/interior ellipsis. Reserve
+      // the clipping cushion at the trailing edge and recover the space in
+      // the visible glyph gaps so the ellipsis keeps its neighbouring glyph.
+      func linuxEllipsisInset(_ props: NativeNodeProps, width: Double?) -> Double {
+        let face = props.font ?? .body
+        guard props.lineLimit == 1, props.truncationMode != .tail,
+          props.textAlignment == .leading, props.tracking == 0,
+          usesDesktopBodySpacing(props), face.family == Font.body.family,
+          props.text.contains(" "), TextMeasureRequest.usesDesktopMetrics(props.text),
+          let width, width.isFinite, width > Double(face.size) * 2,
+          measureText(.init(text: props.text, font: face, lineLimit: 1)).width > width
+        else { return 0 }
+        return Self.gtkRunMargin - 1
+      }
+    #endif
+
     func labelTracking(_ props: NativeNodeProps, width: Double?) -> Double {
       let value = desktopTracking(
         text: props.text, font: props.font, tracking: props.tracking, hasRuns: !props.textRuns.isEmpty)
+      #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
+        if usesDesktopBodySpacing(props), props.lineLimit != 1,
+          props.text.utf8.contains(10), props.text.utf8.count <= 256,
+          props.text.utf8.allSatisfy({ $0 == 10 || $0 == 13 || (32...126).contains($0) })
+        {
+          // Explicit tracking and fixed-pitch lines bypass per-line runs.
+          // Adjust only the host's residual ink spacing, retaining user tracking.
+          let face = props.font ?? .body
+          let adjustment = Double(face.size) * 0.006
+          if face.family == Font.body.family, props.tracking != 0 {
+            return value - adjustment
+          }
+          #if os(Windows)
+            if face.family == Font.system(size: face.size, design: .monospaced).family,
+              props.tracking == 0
+            {
+              return value + adjustment
+            }
+          #endif
+        }
+      #endif
       #if os(Windows)
         // WinUI includes trailing character spacing at the ellipsis boundary.
         // Only tighten the final fit when a single line really overflows.
         let face = props.font ?? .body
-        if usesWinUILabels, props.lineLimit == 1, props.truncationMode == .tail,
+        if let limit = props.lineLimit, limit > 1, usesParagraphSpacing(props),
+          let width, width.isFinite, width > 0,
+          measureText(.init(text: props.text, font: face, lineLimit: 1)).width > width
+        {
+          return value - Double(face.size) * 0.006
+        }
+        if usesWinUILabels, props.lineLimit == 1, props.truncationMode != .head,
           props.textRuns.isEmpty, props.tracking == 0, face.weight == .regular,
           face.family == Font.body.family, !face.isItalic,
           props.text.contains(" "), TextMeasureRequest.usesDesktopMetrics(props.text),
@@ -1987,10 +2077,23 @@
           measureText(.init(text: props.text, font: face, lineLimit: 1)).width > width
         {
           let fitted = displayFont(text: props.text, font: face, tracking: 0, hasRuns: false)
+          if props.truncationMode == .middle {
+            return (11...16).contains(face.size) ? value + Double(face.size) * 0.004 : value
+          }
           return value - Double(fitted.size) * 0.006
         }
       #endif
       #if os(Linux) && !CROSS_SWIFTUI_HARMONY
+        let inset = linuxEllipsisInset(props, width: width)
+        if inset > 0, let width {
+          let em = Double((props.font ?? .body).size)
+          return value - min(0.008 * em, inset * em / (2 * width))
+        }
+        if usesParagraphSpacing(props), let width, width > 0,
+          measureText(.init(text: props.text, font: props.font ?? .body, lineLimit: 1)).width > width
+        {
+          return value + Double((props.font ?? .body).size) * 0.003
+        }
         return value + wrapTracking(
           props.text, font: props.font, tracking: props.tracking, limit: props.lineLimit, runs: !props.textRuns.isEmpty)
       #else

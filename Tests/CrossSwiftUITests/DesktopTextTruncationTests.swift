@@ -66,6 +66,41 @@ final class DesktopTextTruncationTests: XCTestCase {
     XCTAssertEqual(spacing(mono, "123"), expected, accuracy: 0.0001)
   }
 
+  func testWrappingCalibrationPreservesExplicitSpacingAndFallbacks() {
+    let m = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 68, height: 17) })
+    var props = NativeNodeProps()
+    props.font = .system(size: 13)
+    props.text = "Several ordinary words that can wrap at different widths"
+    #if os(Windows)
+      XCTAssertFalse(m.usesParagraphSpacing(props))
+      m.usesWinUILabels = true
+    #endif
+    XCTAssertTrue(m.usesParagraphSpacing(props))
+    props.lineLimit = 1
+    XCTAssertFalse(m.usesParagraphSpacing(props))
+    props.lineLimit = nil
+    props.textRuns = [.init(text: props.text)]
+    XCTAssertFalse(m.usesParagraphSpacing(props))
+    props.textRuns = []
+    props.text += " 中文"
+    XCTAssertFalse(m.usesParagraphSpacing(props))
+    props.text = "First line\nSecond line"
+    props.textAlignment = .trailing
+    props.lineSpacing = 3
+    XCTAssertTrue(m.usesHardLineRuns(props))
+    props.tracking = -0.5
+    let tight = m.labelTracking(props, width: 90)
+    props.tracking = 2
+    XCTAssertEqual(m.labelTracking(props, width: 90) - tight, 2.5, accuracy: 0.0001)
+    props.text = "First line\n中文"
+    #if os(Windows)
+      XCTAssertEqual(m.labelTracking(props, width: 90), 2)
+    #else
+      XCTAssertEqual(m.labelTracking(props, width: 90),
+        m.desktopTracking(text: props.text, font: props.font, tracking: 2, hasRuns: false))
+    #endif
+  }
+
   func testHardLinesKeepBreaksAndRespectTracking() {
     let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 50, height: 17) })
     #if os(Windows)
@@ -95,6 +130,50 @@ final class DesktopTextTruncationTests: XCTestCase {
   }
 
   #if os(Linux)
+    func testLinuxEllipsisInsetRequiresOverflowAndPlainLeadingText() {
+      let m = NativeAPILeafMeasurer(nativeTextMeasurer: { text, options in
+        NativeAPI.Size(width: Double(text.count) * options.fontSize * 0.5 + 3, height: 17)
+      })
+      var props = NativeNodeProps()
+      props.font = .system(size: 13)
+      props.text = "More than one word inside the text frame"
+      props.lineLimit = 1
+      props.textAlignment = .leading
+      props.truncationMode = .head
+      XCTAssertEqual(m.linuxEllipsisInset(props, width: 600), 0)
+      XCTAssertGreaterThan(m.linuxEllipsisInset(props, width: 112), 0)
+      props.truncationMode = .middle
+      XCTAssertLessThan(m.labelTracking(props, width: 112), m.labelTracking(props, width: 600))
+      props.textAlignment = .center
+      XCTAssertEqual(m.linuxEllipsisInset(props, width: 112), 0)
+      props.textAlignment = .leading
+      props.truncationMode = .tail
+      XCTAssertEqual(m.linuxEllipsisInset(props, width: 112), 0)
+    }
+
+    func testLinuxHardLinesEnableAlignmentAndLineSpacingWhilePreservingTracking() {
+      let m = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 110, height: 17) })
+      var props = NativeNodeProps()
+      props.text = "Short\nMiddle line\nLonger third line"
+      props.font = .system(size: 13)
+      props.textAlignment = .center
+      XCTAssertTrue(m.usesHardLineRuns(props))
+      props.textAlignment = .trailing
+      XCTAssertTrue(m.usesHardLineRuns(props))
+      props.textAlignment = .leading
+      props.lineSpacing = 2
+      XCTAssertTrue(m.usesHardLineRuns(props))
+      props.lineSpacing = 5
+      XCTAssertTrue(m.usesHardLineRuns(props))
+      props.lineSpacing = -1
+      XCTAssertFalse(m.usesHardLineRuns(props))
+      props.lineSpacing = 0
+      props.tracking = -0.5
+      XCTAssertFalse(m.usesHardLineRuns(props))
+      props.tracking = 2.0
+      XCTAssertFalse(m.usesHardLineRuns(props))
+    }
+
     func testLinuxHardLinesUseIndependentAdvancesAndPreserveEllipsis() throws {
       let m = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in NativeAPI.Size(width: 70, height: 17) })
       let font = CrossSwiftUIRuntime.Font.system(size: 13)
@@ -125,6 +204,72 @@ final class DesktopTextTruncationTests: XCTestCase {
   #endif
 
   #if os(Windows)
+    func testWinUIWrappedRunsKeepSpacesAndRestorePlainLayout() {
+      let m = NativeAPILeafMeasurer(nativeTextMeasurer: { text, options in
+        NativeAPI.Size(width: Double(text.count) * options.fontSize * 0.5 + 1, height: 17)
+      })
+      var props = NativeNodeProps()
+      props.font = .system(size: 13)
+      props.text = "Some  words in a long paragraph with  extra  spaces"
+      XCTAssertNil(m.winUIWrappedRuns(props, width: 100))
+      m.usesWinUILabels = true
+      XCTAssertNil(m.winUIWrappedRuns(props, width: 900))
+      let runs = m.winUIWrappedRuns(props, width: 100)
+      XCTAssertEqual(runs?.map { $0.0 }.joined(), props.text)
+      XCTAssertEqual(runs?.last?.0, "spaces")
+      props.lineLimit = 2
+      XCTAssertNil(m.winUIWrappedRuns(props, width: 100))
+      props.lineLimit = nil
+      props.tracking = -0.4
+      XCTAssertNil(m.winUIWrappedRuns(props, width: 100))
+    }
+
+    func testWinUISingleLineMiddleEllipsisTrackingAdjustsOverflowOnly() {
+      let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { text, options in
+        NativeAPI.Size(width: Double(text.count) * (options.fontSize * 0.5) + 1, height: 18)
+      })
+      var props = NativeNodeProps()
+      props.text = "Two or more words that overflow a single line"
+      props.font = .system(size: 13)
+      props.lineLimit = 1
+      props.truncationMode = .middle
+
+      // Win32 GDI stays untouched.
+      measurer.usesWinUILabels = false
+      let gdiBase = measurer.labelTracking(props, width: nil)
+      XCTAssertEqual(measurer.labelTracking(props, width: 124), gdiBase, accuracy: 0.0001)
+
+      measurer.usesWinUILabels = true
+      let base = measurer.labelTracking(props, width: nil)
+      let fitted = measurer.displayFont(text: props.text, font: props.font, tracking: 0, hasRuns: false)
+
+      // Head mode and non-overflowing widths stay at baseline.
+      XCTAssertEqual(measurer.labelTracking(props, width: 600), base, accuracy: 0.0001)
+      props.truncationMode = .head
+      XCTAssertEqual(measurer.labelTracking(props, width: 124), base, accuracy: 0.0001)
+
+      // Tail mode keeps its existing negative tightening when tracking == 0.
+      props.truncationMode = .tail
+      XCTAssertEqual(
+        measurer.labelTracking(props, width: 124),
+        base - Double(fitted.size) * 0.006,
+        accuracy: 0.0001
+      )
+
+      // Middle mode applies positive spacing on overflow.
+      props.truncationMode = .middle
+      XCTAssertEqual(
+        measurer.labelTracking(props, width: 124),
+        base + Double(fitted.size) * 0.004,
+        accuracy: 0.0001
+      )
+      props.tracking = 0.5
+      XCTAssertEqual(measurer.labelTracking(props, width: 124), 0.5)
+      props.tracking = 0
+      props.textRuns = [.init(text: props.text)]
+      XCTAssertEqual(measurer.labelTracking(props, width: 124), 0)
+    }
+
     func testWinUILabelXOffsetCompensatesLeadingHardBrokenItalicLinesOnly() {
       let measurer = NativeAPILeafMeasurer(nativeTextMeasurer: { _, _ in
         NativeAPI.Size(width: 73, height: 34)
