@@ -678,14 +678,18 @@ final class NativeTreeSession {
     LifecycleRegistry.shared.begin(root: slot.slotRootPath)
     let savedActiveRoot = LifecycleRegistry.shared.activeRoot
     LifecycleRegistry.shared.activeRoot = ObjectIdentifier(slot.slotRootPath)
+    // GeometryReader builds descendants during placement. Keep the row's live
+    // set open through layout and preference resolution, just like a window root.
+    defer {
+      LifecycleRegistry.shared.activeRoot = savedActiveRoot
+      StateRegistry.shared.withCommittedLiveSet(root: slot.slotRootPath) {
+        LifecycleRegistry.shared.commit(root: slot.slotRootPath)
+      }
+      StateRegistry.shared.end(root: slot.slotRootPath)
+    }
     var raw = slot.evaluationGraph.evaluateRoot {
       source.makeRowElement(at: rowIndex, path: rowPath)
     }
-    LifecycleRegistry.shared.activeRoot = savedActiveRoot
-    StateRegistry.shared.withCommittedLiveSet(root: slot.slotRootPath) {
-      LifecycleRegistry.shared.commit(root: slot.slotRootPath)
-    }
-    StateRegistry.shared.end(root: slot.slotRootPath)
     stats.evaluateMs += (Date.timeIntervalSinceReferenceDate - evalStart) * 1000
 
     let coalesceStart = Date.timeIntervalSinceReferenceDate
@@ -720,6 +724,7 @@ final class NativeTreeSession {
       }
     }
     if raw.reusesLayout, sameItem, constraintUnchanged,
+      resolvePrev?.hasDynamicLayout != true,
       let existingRootID = slot.rootNodeID,
       let existingRoot = nodes[existingRootID],
       !Self.sizesDiffer(slot.lastBoundSlotSize, slotSize),
@@ -741,6 +746,13 @@ final class NativeTreeSession {
       }
       return existingRootID
     }
+    // Native frames stay slot-local. Global geometry also includes the
+    // list's ancestors and the live (possibly scrolled) slot position.
+    let listOrigin = rootOrigin(of: listNode)
+    let offset = virtualSlotOrigin(listNode: listNode, slot: slot, row: rowIndex)
+    let savedOrigins = GeometryContext.current
+    GeometryContext.current[GeometryContext.Root.window] = CGPoint(
+      x: -listOrigin.x - offset.x, y: -listOrigin.y - offset.y)
     _ = slotEngine.layout(
       root: &raw,
       in: slotSize,
@@ -750,6 +762,7 @@ final class NativeTreeSession {
       renderPass: 0,
       now: 0
     )
+    GeometryContext.current = savedOrigins
     markHasPreferences(&raw)
     _ = resolvePreferences(raw)
     assignKeys(&raw)
@@ -1481,13 +1494,15 @@ final class NativeTreeSession {
     nodes[id]?.scrollOffset = offset
   }
 
-  private func virtualSlotOrigin(listNode: MountedNode, slot: VirtualRowSlot) -> Point {
+  private func virtualSlotOrigin(
+    listNode: MountedNode, slot: VirtualRowSlot, row: Int? = nil
+  ) -> Point {
     if let liveFrame = virtualSlotFrameProvider?(listNode.id, slot.slotID),
       liveFrame.width > 0 || liveFrame.height > 0
     {
       return liveFrame.origin
     }
-    guard let rowIndex = slot.boundRowIndex, let source = listNode.virtualListSource else {
+    guard let rowIndex = row ?? slot.boundRowIndex, let source = listNode.virtualListSource else {
       return .zero
     }
     let spacing = source.spacing
