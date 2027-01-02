@@ -167,9 +167,13 @@ jobs:
           retention-days: 14
 
   measure-windows:
-    name: Measure (Windows)
+    name: Measure (Windows)${{ matrix.revision == 'base' && ' (base)' || '' }}
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        revision: ${{ fromJSON(github.event_name == 'pull_request' && '["head","base"]' || '["head"]') }}
     steps:
       - name: Checkout head
         uses: actions/checkout@v4
@@ -177,7 +181,7 @@ jobs:
           path: head
 
       - name: Checkout base (PR comparison)
-        if: github.event_name == 'pull_request'
+        if: matrix.revision == 'base'
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
@@ -224,6 +228,7 @@ jobs:
           update-sdk-modules: true
 
       - name: Measure Windows PR head
+        if: matrix.revision == 'head'
         shell: bash
         env:
           NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}\nativeapi\bindings\swift
@@ -241,7 +246,7 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
       - name: Measure Windows PR base
-        if: github.event_name == 'pull_request'
+        if: matrix.revision == 'base'
         shell: bash
         env:
           NATIVEAPI_SWIFT_PATH: ${{ github.workspace }}\nativeapi\bindings\swift
@@ -261,7 +266,7 @@ jobs:
       - name: Upload measurement artifact
         uses: actions/upload-artifact@v4
         with:
-          name: size-crossswift-windows
+          name: size-crossswift-windows-${{ matrix.revision }}
           path: results/
           retention-days: 14
 

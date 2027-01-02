@@ -1151,7 +1151,12 @@ public struct GeometryProxy {
     case .local: return CGRect(origin: .zero, size: size)
     case .global:
       snapshot.dependsOnPosition = true
-      return snapshot.rect
+      guard let origin = snapshot.namedOrigins[GeometryContext.Root.window] else {
+        return snapshot.rect
+      }
+      return CGRect(
+        x: snapshot.rect.minX - origin.x, y: snapshot.rect.minY - origin.y,
+        width: size.width, height: size.height)
     case .named(let name):
       snapshot.dependsOnPosition = true
       let anchor = snapshot.namedOrigins[name] ?? .zero
@@ -1656,4 +1661,9 @@ extension View {
     self
   }
 }
-enum GeometryContext { static var current: [AnyHashable: CGPoint] = [:] }
+enum GeometryContext {
+  // Keep the window origin in the layout context so position-dependent readers
+  // are invalidated when a native list slot moves without resizing.
+  enum Root: Hashable { case window }
+  static var current: [AnyHashable: CGPoint] = [:]
+}
