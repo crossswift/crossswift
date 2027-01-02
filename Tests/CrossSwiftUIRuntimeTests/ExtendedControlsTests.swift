@@ -52,6 +52,22 @@ private struct TestNavPathView: View {
   }
 }
 
+private struct DynamicDestinationView: View {
+  @State private var path: [Int] = []
+
+  var body: some View {
+    let pages = path
+    NavigationStack(path: $path) {
+      Button("Show") { path = [42] }
+        .navigationDestination(for: Int.self) { page in
+          if pages.contains(page) {
+            Text("Current page")
+          }
+        }
+    }
+  }
+}
+
 private struct TestDisclosureAndGaugeView: View {
   @State private var expanded = false
 
@@ -200,6 +216,18 @@ final class ExtendedControlsTests: XCTestCase {
 
     XCTAssertTrue(texts(in: r1.tree!).contains("scene=settings"))
     XCTAssertTrue(texts(in: r2.tree!).contains("scene=home"))
+  }
+
+  func testDestinationUsesCurrentRootWhenPathAndPagesChangeTogether() async throws {
+    let renderer = Renderer(
+      backend: FakeBackend(),
+      root: AnyView(DynamicDestinationView()),
+      size: Size(width: 390, height: 844)
+    )
+    renderer.mount()
+    let show = try XCTUnwrap(buttonID(titled: "Show", in: renderer.tree!))
+    renderer.performTap(show)
+    XCTAssertTrue(texts(in: renderer.tree!).contains("Current page"))
   }
 
   func testNavigationPathPushesTypedDestinationAndPopsBack() async throws {

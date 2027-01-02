@@ -111,16 +111,34 @@ extension EnvironmentValues {
   }
 }
 
-private struct _NavigationDestinationModifier<Content: View, D: Hashable, Destination: View>: View, _PrimitiveView {
+@MainActor
+private protocol _RootNavigationDestinations {
+  func registerDestinations(in registry: _NavigationDestinationRegistry)
+}
+
+private struct _NavigationDestinationModifier<Content: View, D: Hashable, Destination: View>:
+  View, _PrimitiveView, _RootNavigationDestinations
+{
   typealias Body = Never
   let content: Content
   let dataType: D.Type
   let destination: (D) -> Destination
   var body: Never { fatalError("_NavigationDestinationModifier is primitive") }
 
-  func _makeElement(path: ViewPath) -> Element {
-    EnvironmentValues.current._navigationDestinations?.register(dataType) { value in
+  private func register(in registry: _NavigationDestinationRegistry) {
+    registry.register(dataType) { value in
       AnyView(destination(value))
+    }
+  }
+
+  func registerDestinations(in registry: _NavigationDestinationRegistry) {
+    register(in: registry)
+    (content as? any _RootNavigationDestinations)?.registerDestinations(in: registry)
+  }
+
+  func _makeElement(path: ViewPath) -> Element {
+    if let registry = EnvironmentValues.current._navigationDestinations {
+      register(in: registry)
     }
     return _render(content, path: path)
   }
@@ -1608,6 +1626,10 @@ public struct NavigationStack<Data, Root: View>: View {
     let hasExternalPath = pathBinding != nil || arrayPathPush != nil
 
     let resolveExternalBox: (NavigationPath.Box) -> AnyView? = { box in
+      // A pushed page replaces the root before its modifiers render. Refresh
+      // the root builders first so they capture this update's routes, without
+      // mounting the hidden root or firing its lifecycle callbacks.
+      (root as? any _RootNavigationDestinations)?.registerDestinations(in: registry)
       let resolved: AnyView?
       if let deferred = box.raw as? _DeferredCodableNavigationPayload {
         resolved = registry.resolveDeferred(typeName: deferred.typeName, payload: deferred.payload)
