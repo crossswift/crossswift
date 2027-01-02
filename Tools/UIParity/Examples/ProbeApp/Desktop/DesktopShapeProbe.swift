@@ -676,6 +676,7 @@ struct DesktopShapeProbe {
           struct Label: Encodable {
             let display: String
             let shortened: Bool
+            let nativeTruncated: Bool?
           }
           struct Evidence: Encodable {
             let pid: Int32
@@ -685,7 +686,8 @@ struct DesktopShapeProbe {
           for node in report.nodes where node.kind == "Text" && node.text?.isSecure == false {
             let id = NativeNodeID(rawValue: node.nodeID)
             if let label = backend.parityLabelEvidence(for: id) {
-              labels[String(node.nodeID)] = Label(display: label.display, shortened: label.shortened)
+              labels[String(node.nodeID)] = Label(
+                display: label.display, shortened: label.shortened, nativeTruncated: label.nativeTruncated)
             }
           }
           let evidence = Evidence(pid: ProcessInfo.processInfo.processIdentifier, labels: labels)

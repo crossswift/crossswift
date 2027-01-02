@@ -272,11 +272,12 @@
     /// The label string supplied by CrossSwift, before any additional native clipping.
     /// This opt-in probe excludes editable fields and secure labels.
     @_spi(UIParity)
-    public func parityLabelEvidence(for id: NativeNodeID) -> (display: String, shortened: Bool)? {
+    public func parityLabelEvidence(for id: NativeNodeID) -> (display: String, shortened: Bool, nativeTruncated: Bool?)? {
       guard propsCache[id]?.secure == false, let display = effectiveLabelDisplayText(for: id) else {
         return nil
       }
-      return (display, hasTruncatedDisplayText(for: id))
+      guard let raw = views[id]?.diagnostics.text, !raw.isSecure else { return nil }
+      return (display, hasTruncatedDisplayText(for: id), raw.hasTruncation ? raw.isTruncated : nil)
     }
 
     internal func hasTruncatedDisplayText(for id: NativeNodeID) -> Bool {
