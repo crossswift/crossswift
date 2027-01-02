@@ -66,9 +66,13 @@
       composing: CrossSwiftUIRuntime.Binding<Bool>? = nil,
       perform action: @escaping (NativeEditorCommand) -> Bool
     ) -> some CrossSwiftUIRuntime.View {
-      background {
+      // A conditional background shifts the flattened child index of the
+      // editor on focus changes. Keep the native text widget, selection and
+      // any open edit menu alive by mounting the listener after the editor.
+      overlay {
         if active {
           _EditorCommandListener(window: window, composing: composing, perform: action)
+            .allowsHitTesting(false)
         }
       }
     }
