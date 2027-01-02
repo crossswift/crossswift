@@ -977,6 +977,23 @@ public enum GalleryMeasurements {
     target: CGImage,
     options: GalleryMeasurementOptions = .init()
   ) throws -> GalleryPageComparison {
+    try comparePages(manifest: manifest, reference: reference, target: target,
+                     options: options, includeLines: false).page
+  }
+
+  /// Shares the two normalized bitmaps between strict diff, geometry and ink-band measurements.
+  public static func compareWithLines(
+    manifest: GalleryPageManifest, reference: CGImage, target: CGImage,
+    options: GalleryMeasurementOptions = .init()
+  ) throws -> (page: GalleryPageComparison, lines: [GalleryTextLineComparison]) {
+    try comparePages(manifest: manifest, reference: reference, target: target,
+                     options: options, includeLines: true)
+  }
+
+  private static func comparePages(
+    manifest: GalleryPageManifest, reference: CGImage, target: CGImage,
+    options: GalleryMeasurementOptions, includeLines: Bool
+  ) throws -> (page: GalleryPageComparison, lines: [GalleryTextLineComparison]) {
     try manifest.validate()
     try options.validate()
 
@@ -1094,7 +1111,7 @@ public enum GalleryMeasurements {
       && (wholePixelDiff?.isIdentical ?? false)
       && cellComparisons.allSatisfy(\.passed)
 
-    return GalleryPageComparison(
+    let comparison = GalleryPageComparison(
       schemaVersion: 1,
       measurementBasis: GalleryPageMeasurement.pixelForegroundBasis,
       pageID: manifest.pageID,
@@ -1118,11 +1135,16 @@ public enum GalleryMeasurements {
       passed: pagePassed,
       cells: cellComparisons
     )
+    guard includeLines else { return (comparison, []) }
+    let lines = try GalleryTextLines.compare(
+      reference: GalleryTextLines.measure(page: refReport, bitmap: refBitmap),
+      target: GalleryTextLines.measure(page: tgtReport, bitmap: tgtBitmap))
+    return (comparison, lines)
   }
 
   // MARK: - Internal Pipeline
 
-  private static func measureWithBitmap(
+  static func measureWithBitmap(
     manifest: GalleryPageManifest,
     image: CGImage,
     options: GalleryMeasurementOptions

@@ -1,0 +1,114 @@
+{
+  "desktop.text.tail.rich.full": {
+    "expectedText": "Pack one two three four five six seven eight",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 3
+  },
+  "desktop.text.tail.rich.twoLines": {
+    "expectedText": "Pack one two three four five six seve…",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  },
+  "desktop.text.tail.hardBreak.full": {
+    "expectedText": "Header\nAlpha beta\nGamma",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 3
+  },
+  "desktop.text.tail.hardBreak.twoLines": {
+    "expectedText": "Header\nAlpha beta…",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  },
+  "desktop.text.tail.blank.full": {
+    "expectedText": "Header\n\nFooter",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  },
+  "desktop.text.tail.blank.twoLines": {
+    "expectedText": "Header\n",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 1
+  },
+  "desktop.text.tail.crlf.full": {
+    "expectedText": "First\r\nSecond\r\nThird",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 3
+  },
+  "desktop.text.tail.crlf.twoLines": {
+    "expectedText": "First\r\nSecond…",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  },
+  "desktop.text.tail.mixedSize.full": {
+    "expectedText": "Small text\nLarge label\nSmall again",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 3
+  },
+  "desktop.text.tail.mixedSize.twoLines": {
+    "expectedText": "Small text\nLarge label…",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  },
+  "desktop.text.tail.mixedDesign.full": {
+    "expectedText": "Proportional\nMono 12345 67 89",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 3
+  },
+  "desktop.text.tail.mixedDesign.twoLines": {
+    "expectedText": "Proportional\nMono 12345 67…",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  },
+  "desktop.text.tail.fallback.full": {
+    "expectedText": "Hello 世界\n字体 ABC 中文\nTail",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 3
+  },
+  "desktop.text.tail.fallback.twoLines": {
+    "expectedText": "Hello 世界\n字体 ABC 中文…",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  },
+  "desktop.text.tail.styledBreak.full": {
+    "expectedText": "Heading\nBlue italic \nHidden",
+    "shortened": false,
+    "expectedLineCount": 3,
+    "lineCenterPt": 1,
+    "visibleBands": 3
+  },
+  "desktop.text.tail.styledBreak.twoLines": {
+    "expectedText": "Heading\nBlue italic …",
+    "shortened": true,
+    "expectedLineCount": 2,
+    "lineCenterPt": 1,
+    "visibleBands": 2
+  }
+}

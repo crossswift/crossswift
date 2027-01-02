@@ -83,6 +83,46 @@ swift run crossuiparity gallery host-evidence captures/win/desktop-buttons-light
 - `host-evidence` 仅校验宿主元数据与控件诊断，不据此推断像素稳定性、视觉一致性或交互行为（报告中 `scope.pixelStabilityVerified`、`scope.visualParityVerified`、`scope.behaviorVerified` 恒为 `false`）。
 - 退出码 `0` 表示三帧宿主元数据与控件诊断完整、一致且通过校验；退出码 `1` 表示文件可读但存在一致性、采集失败、后端回退、诊断无效或帧就绪失败等问题；退出码 `2` 表示命令行参数错误、必需文件缺失、遇到符号链接或 JSON 与结构非法。
 
+### 按预期环境放行与逐格验收
+
+先固定构建输入和验收策略，再采一页。只有 `preflight` 返回 0 才放行同一主机的剩余页面。每页的 `accept` 都会重新执行预检。换构建、后端、倍率或焦点模式后要重做预检。WinUI 3 对应 `windows`、`winUi3` 和 `WinUI3`，Linux 对应 `linux`、`native` 和 `GTK4`。Win32 不参与这组验收。
+
+构建端将下列值传给 DesktopShapeProbe，同时独立写入策略。不能从待测页面反填预期值。
+
+| 环境变量 | 策略字段 | 取值 |
+| --- | --- | --- |
+| `PARITY_SOURCE_REVISION` | `sourceRevision` | CrossSwift 完整提交 SHA |
+| `PARITY_NATIVEAPI_REVISION` | `build.nativeAPIRevision` | NativeAPI 完整提交 SHA |
+| `PARITY_CORE_REVISION` | `build.coreRevision` | core 完整提交 SHA |
+| `PARITY_SOURCE_SHA256` | `build.sourceSHA256` | 实际同步的源码快照摘要 |
+| `PARITY_BINARY_SHA256` | `build.binarySHA256` | 当前平台探针可执行文件的 SHA-256 |
+| `PARITY_TEXT_EVIDENCE=1` | 按需启用 | 仅用于可公开的静态标签样本，单独写入 `-text.json`，默认关闭 |
+
+摘要统一用小写十六进制。源码快照可按相对路径的 UTF-8 字典序，逐个拼接路径、一个零字节、文件的 32 字节 SHA-256，再对拼接结果求 SHA-256。提交号和构建摘要由构建端提供，CLI 比对独立固定的值，不能证明构建主机本身可信。新宿主文件为 v2。无版本且三帧均缺少 `captureSucceeded` 的历史数据可读，状态为 `unknown`，不会通过预检。v2 缺失该字段、版本混用、文件缺失或格式非法会报错。
+
+在 UIParity 包目录中，为每页生成一份策略。下面的示例用 jq 组装 Windows 浅色文字页策略，倍率按目标机器调整。Linux 用 `linux`、`native` 和实测目标倍率。真实焦点对照保持 `allowSimulatedReference=false`。仅对静态外观基准可明确允许模拟的 Apple 参考图。被测窗口始终要求真实焦点。
+
+```sh
+jq -n --slurpfile rules Profiles/text-tail.json '{
+  schemaVersion:1, pageID:"desktop-text-tail-light", platform:"windows", backend:"winUi3", appearance:"light",
+  activity:"inactive", scale:1.5, centerPt:1, allowSimulatedReference:false,
+  sourceRevision:env.PARITY_SOURCE_REVISION,
+  build:{nativeAPIRevision:env.PARITY_NATIVEAPI_REVISION,coreRevision:env.PARITY_CORE_REVISION,
+         sourceSHA256:env.PARITY_SOURCE_SHA256,binarySHA256:env.PARITY_BINARY_SHA256},
+  samples:$rules[0]
+}' > policy.json
+target=captures/win/desktop-text-tail-light
+reference=captures/mac/desktop-text-tail-light
+swift run crossuiparity gallery preflight "$target" policy.json > preflight.json &&
+  swift run crossuiparity gallery accept "$reference" "$target" policy.json > acceptance.json
+```
+
+- 策略可加 `referenceHashes`，含 `manifest`、`frame0`、`frame1`、`frame2` 的 SHA-256，固定离线基准。报告的 `hashes` 保留两侧清单和三帧、目标三份宿主数据、控件诊断、可选文字和策略文件摘要。按平台固定同一组构建值，逐页检查 `buildStatus`。只有 `matched` 可纳入该构建，`mixed`、`unknown`、`different-build` 分开列出。
+- `preflight` 要求三帧直接截图、像素稳定、系统与后端匹配、窗口焦点和颜色激活态一致、外观和倍率符合策略。帧通知为 `unsupported` 时仍检查三帧像素。通知失败、超时或缺失会阻断。真实焦点循环按三个前缀分别运行，依次使用 `inactive`、`active`、`inactive`。
+- `accept` 以目标减基准报告有符号偏差。所有单元按横纵中心各自的绝对值检查 `centerPt`。策略中的 `samples` 按样本 ID 覆盖中心容差，还可指定 `widthPt`、`heightPt`、代表色最大通道差 `representativeColor`、`lineCenterPt`、前景行带数 `visibleBands`、`expectedLineCount`、`expectedText` 和 `shortened`。只测中心可使用空的 `samples`。严格像素结果单列，跨倍率为 `skipped-scale-mismatch`，保留原有 `gallery compare` 行为。
+- 行带由前景像素提取，空行不产生行带。为多行规则指定 `visibleBands` 可识别粘连。缺行、无法匹配或标签不唯一时，相应结论为 `unverified`。首末基线和字重取自控件诊断。字符数按 Swift Character 计算。仅当显式换行、原生行数与前景带一致时，`submittedLineRanges` 给出提交文本的零基字素区间与省略号下标，自动折行保持未知。`layoutPrefixCharacters` 为框架提交的尾截断文本去掉末尾省略号后的字符数。原生排版仍可能二次裁剪，不能据此推断屏幕上每个字形的可见范围。`truncationFlagConflict` 单列框架与原生标记冲突，不自动判定漏字。
+- 退出码 0 表示请求的检查通过，1 表示策略未满足或存在未验证项，2 表示输入或调用错误。历史数据即使阻断预检，仍可用 `accept` 从原图重算可用指标。按 `blockers`、`counts` 与单项的 `failed`、`unverified`、`notRequested` 区分范围。预检通过不代表视觉验收通过。
+
 ## 先选状态，再选主机
 
 [GalleryInventory.standard](Sources/UIParity/GalleryInventory.swift) 记录源码文件、View、初始状态、交互步骤、目标与排除项。计划项和小样是多对多的关系。一个 Picker 可以拆成多个选中值和禁用状态。即便它们都能截图，也不能由此证明弹出菜单、选择写回或键盘操作正确。

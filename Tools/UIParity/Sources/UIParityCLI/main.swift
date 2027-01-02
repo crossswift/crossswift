@@ -17,6 +17,8 @@ private let usage = """
          crossuiparity gallery interaction <events.json> <expectation.json>
          crossuiparity gallery interactions <expectations.json> <eventsDir>
          crossuiparity gallery interaction-coverage <coverage.json> <target> <batch.json>
+         crossuiparity gallery preflight <target-prefix> <policy.json>
+         crossuiparity gallery accept <reference-prefix> <target-prefix> <policy.json>
          crossuiparity gallery host-evidence <page-prefix>
 
   gallery interaction-coverage:
@@ -84,6 +86,7 @@ private func isHelpRequest(_ arguments: [String]) -> Bool {
     || arguments == ["gallery", "interactions", "--help"]
     || arguments == ["gallery", "interaction-coverage", "--help"]
     || arguments == ["gallery", "interaction-coverage", "-h"]
+    || (arguments.count == 3 && arguments[0] == "gallery" && ["preflight","accept"].contains(arguments[1]) && ["-h","--help"].contains(arguments[2]))
     || arguments == ["gallery", "host-evidence", "--help"]
     || arguments == ["gallery", "host-evidence", "-h"]
 }
@@ -234,6 +237,20 @@ if arguments.first == "gallery" {
       )
       FileHandle.standardOutput.write(try report.jsonData(prettyPrinted: true) + Data([0x0A]))
       exit(0)
+    } catch {
+      fail("crossuiparity: \(error)", code: 2)
+    }
+  case "preflight", "accept":
+    let accept = arguments[1] == "accept"
+    guard arguments.count == (accept ? 5 : 4) else { fail(usage, code: 2) }
+    do {
+      let report = try AcceptanceCommand.run(
+        reference: accept ? arguments[2] : nil, target: arguments[arguments.count - 2],
+        policyPath: arguments[arguments.count - 1])
+      let encoder = JSONEncoder()
+      encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+      FileHandle.standardOutput.write(try encoder.encode(report) + Data([0x0A]))
+      exit(report.passed ? 0 : 1)
     } catch {
       fail("crossuiparity: \(error)", code: 2)
     }
