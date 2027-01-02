@@ -79,19 +79,19 @@ final class DesktopTextTruncationTests: XCTestCase {
     props.text = input
     props.font = .system(size: 13)
     props.textAlignment = .leading
-    XCTAssertTrue(measurer.usesLineSpacingRuns(props))
+    XCTAssertTrue(measurer.usesHardLineRuns(props))
     props.tracking = 0.3
-    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+    XCTAssertFalse(measurer.usesHardLineRuns(props))
     props.tracking = 0
     props.lineLimit = 1
-    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+    XCTAssertFalse(measurer.usesHardLineRuns(props))
     props.lineLimit = nil
     props.text = "Latin\n👩‍💻"
-    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+    XCTAssertFalse(measurer.usesHardLineRuns(props))
     props.text = "Latin\n字体 Test"
-    XCTAssertTrue(measurer.usesLineSpacingRuns(props))
+    XCTAssertTrue(measurer.usesHardLineRuns(props))
     props.textRuns = [.init(text: props.text)]
-    XCTAssertFalse(measurer.usesLineSpacingRuns(props))
+    XCTAssertFalse(measurer.usesHardLineRuns(props))
   }
 
   #if os(Linux)
@@ -161,6 +161,9 @@ final class DesktopTextTruncationTests: XCTestCase {
       ]
       XCTAssertEqual(measurer.winUILabelXOffset(inlineItalic), 0)
 
+      var trackedRun = props
+      trackedRun.textRuns[0].tracking = -0.25
+      XCTAssertEqual(measurer.winUILabelXOffset(trackedRun), 0)
       var singleLine = props
       singleLine.textRuns = [NativeTextRun(text: "Italic only", font: base.italic())]
       XCTAssertEqual(measurer.winUILabelXOffset(singleLine), 0)

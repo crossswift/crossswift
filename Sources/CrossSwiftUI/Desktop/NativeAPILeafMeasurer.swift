@@ -1887,7 +1887,7 @@
       return result
     }
 
-    func usesLineSpacingRuns(_ props: NativeNodeProps) -> Bool {
+    func usesHardLineRuns(_ props: NativeNodeProps) -> Bool {
       #if os(Windows)
         guard usesWinUILabels else { return false }
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
@@ -1921,6 +1921,7 @@
         if ascii, let value = hardBreakTracking(literal + "\n", face: face, fitted: face) {
           return min(Double(face.size) * 0.04, value)
         }
+        return base
       #elseif os(Linux) && !CROSS_SWIFTUI_HARMONY
         guard let target = TextMeasureRequest.DesktopTextAdvances.lineAdvance(content, face: face),
           let raw = measureSingleLineNative(text: literal, font: face, tracking: 0)
@@ -1930,12 +1931,14 @@
         if !target.asciiOnly {
           return delta > 0.75 ? min(delta / Double(target.gaps), size * 0.010) : 0
         }
-        // The native measurement includes a rounding margin. Avoid
-        // expanding a short line just because its neighbour is narrow.
-        if delta < -0.5 { return max((delta - 0.5) / Double(target.gaps), -size * 0.02) }
+        // Pango rounds the native width up. Subtract only the excess
+        // beyond the half-point rounding midpoint, capped at 4% of an em.
+        // Never expand a short line more than the paragraph fit allows.
+        if delta < -0.75 { return max((delta + 0.5) / Double(target.gaps), -size * 0.04) }
         return delta > 0.75 ? min(delta / Double(target.gaps), base) : 0
+      #else
+        return base
       #endif
-      return base
     }
 
     #if os(Windows)
@@ -1944,7 +1947,7 @@
       func winUILabelXOffset(_ props: NativeNodeProps) -> Double {
         guard usesWinUILabels,
           props.textAlignment == .leading, props.lineLimit != 1,
-          !props.textRuns.isEmpty,
+          !props.textRuns.isEmpty, props.textRuns.allSatisfy({ $0.tracking == 0 }),
           props.tracking == 0
         else { return 0 }
         let base = props.font ?? .body
@@ -1956,11 +1959,12 @@
           guard startsLine else { continue }
           let face = run.font ?? base
           guard face.isItalic, face.weight == .regular,
-            face.family == Font.body.family, (11...16).contains(face.size),
-            run.tracking == 0
+            face.family == Font.body.family, (11...16).contains(face.size)
           else { continue }
           let line = run.text.last?.isNewline == true ? run.text.dropLast() : Substring(run.text)
-          if TextMeasureRequest.usesDesktopMetrics(String(line)) {
+          let endsLine = index == props.textRuns.count - 1 || run.text.last?.isNewline == true
+            || props.textRuns[index + 1].text.first?.isNewline == true
+          if endsLine, TextMeasureRequest.usesDesktopMetrics(String(line)) {
             return -Double(face.size) * 0.05
           }
         }
@@ -2356,6 +2360,8 @@
           if lineLimit != 1, face.family == Font.body.family, text.utf8.count <= 256,
             paragraph.contains(where: \.isNewline)
           {
+            // Pango's upright and italic ink differ in opposite directions
+            // on standalone lines. Leave inline and fallback runs unaltered.
             let firstBreak = text.first?.isNewline == true
             let lastBreak = text.last?.isNewline == true
             let core = firstBreak ? text.dropFirst() : (lastBreak ? text.dropLast() : text[...])

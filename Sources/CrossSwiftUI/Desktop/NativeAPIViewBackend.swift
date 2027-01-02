@@ -1077,9 +1077,7 @@
           guard let props = propsCache[id], props.foreground == nil else { continue }
           if kind == .text, let label = views[id] as? NativeAPI.Label {
             label.setTextColor(primary)
-            if !props.textRuns.isEmpty || props.underline || props.strikethrough
-              || (props.font?.isItalic ?? false)
-            {
+            if !props.textRuns.isEmpty || labelUsesSyntheticRun(props) {
               applyLabelProps(id: id, label, changed: .foreground, props: props)
             }
           } else if kind == .textField, let tf = views[id] as? NativeAPI.TextField {
@@ -3641,7 +3639,7 @@
         tracking: props.tracking,
         hasRuns: !props.textRuns.isEmpty
       )
-      let tracking = nativeLeafMeasurer.usesLineSpacingRuns(props)
+      let tracking = nativeLeafMeasurer.usesHardLineRuns(props)
         ? nativeLeafMeasurer.labelTracking(props, width: availableWidth)
         : (appliedLabelTracking[id] ?? nativeLeafMeasurer.labelTracking(props, width: availableWidth))
       #if os(Windows) || (os(Linux) && !CROSS_SWIFTUI_HARMONY)
@@ -3674,8 +3672,10 @@
                 // point for Pango rounding instead of charging the full margin twice.
                 let tail = probe.runs.last
                 let styled = tail?.font?.isItalic == true || tail?.font?.weight == .bold
-                let margin = styled && probe.tracking == 0 && tail?.tracking == 0
-                  ? 1 : NativeAPILeafMeasurer.gtkRunMargin
+                let calibrated = styled && tail?.font?.family == Font.body.family
+                  && probe.tracking == 0 && tail?.tracking == 0
+                  && !nativeLeafMeasurer.environment.usesConfiguredIOS27Appearance
+                let margin = calibrated ? 1 : NativeAPILeafMeasurer.gtkRunMargin
                 if candidate.hasSuffix("…"), candidate != props.text, width > margin {
                   probe.maxWidth = width - margin
                 }
@@ -3781,7 +3781,7 @@
       if props.underline || props.strikethrough || (props.font?.isItalic ?? false) {
         return true
       }
-      return nativeLeafMeasurer.usesLineSpacingRuns(props)
+      return nativeLeafMeasurer.usesHardLineRuns(props)
     }
 
     private func applySyntheticLabelRun(
@@ -3804,7 +3804,7 @@
         tracking: props.tracking,
         hasRuns: false
       )
-      let split = nativeLeafMeasurer.usesLineSpacingRuns(props)
+      let split = nativeLeafMeasurer.usesHardLineRuns(props)
       let lines = split ? NativeAPILeafMeasurer.hardLines(text) : [text]
       label.setTextRuns(lines.map { line in
         NativeAPI.TextRun(
@@ -3817,7 +3817,9 @@
           strikethrough: props.strikethrough,
           hasForeground: hasFg,
           foreground: resolvedColor,
-          tracking: split ? nativeLeafMeasurer.trackingForLine(line, face: props.font ?? .body, paragraph: props.text) : props.tracking,
+          tracking: split
+            ? nativeLeafMeasurer.trackingForLine(line, face: props.font ?? .body, paragraph: props.text)
+            : props.tracking,
           linkIndex: -1
         )
       })
@@ -3947,7 +3949,7 @@
           }
         #endif
         if !isInitial || spacing != 0 { label.setLineSpacing(spacing) }
-        let tracking = nativeLeafMeasurer.usesLineSpacingRuns(props)
+        let tracking = nativeLeafMeasurer.usesHardLineRuns(props)
           ? 0 : nativeLeafMeasurer.labelTracking(props, width: nodeFrames[id]?.width)
         if !isInitial || tracking != 0 {
           label.setTracking(tracking)
