@@ -20,7 +20,7 @@ concurrency:
 
 env:
   NATIVEAPI_REPOSITORY: libnativeapi/nativeapi
-  NATIVEAPI_REF: 0b96573c72f8a22f29b1759c40db385bd4671182
+  NATIVEAPI_REF: 9597f390d4cc049446cf7766d91da96bab1dffc1
 
 jobs:
   measure-web:
