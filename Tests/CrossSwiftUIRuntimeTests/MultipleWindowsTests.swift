@@ -25,6 +25,36 @@ final class MultipleWindowsTests: XCTestCase {
   override func setUp() { StateRegistry.shared.reset() }
 
   @MainActor
+  func testDesktopHostUsesPhoneWindowDefaultsOnlyForMobileAppearance() async {
+    let group: any _WindowScene = WindowGroup { EmptyView() }
+    let named: any _WindowScene = Window("Editor", id: "editor") { EmptyView() }
+    for scene in [group, named] {
+      let phone = scene.desktopPresentation(for: .iOS27)
+      XCTAssertEqual(phone.size, Size(width: 390, height: 844))
+      XCTAssertTrue(phone.hidesTitleBar)
+      XCTAssertFalse(scene.desktopPresentation(for: .macOS27).hidesTitleBar)
+    }
+    XCTAssertEqual(group.desktopPresentation(for: .macOS27).size, Size(width: 480, height: 320))
+    XCTAssertEqual(named.desktopPresentation(for: .macOS27).size, Size(width: 520, height: 380))
+    let settings = Settings { EmptyView() }.desktopPresentation(for: .iOS27)
+    XCTAssertEqual(settings.size, Size(width: 560, height: 420))
+    XCTAssertFalse(settings.hidesTitleBar)
+  }
+
+  @MainActor
+  func testDesktopHostPreservesExplicitWindowSizesAndHiddenTitleBar() async {
+    let group = WindowGroup { EmptyView() }.defaultSize(width: 480, height: 320)
+    let named = Window("Editor", id: "editor") { EmptyView() }
+      .defaultSize(width: 400, height: 620).windowStyle(.hiddenTitleBar)
+    XCTAssertEqual(group.desktopPresentation(for: .iOS27).size, Size(width: 480, height: 320))
+    for appearance in CrossSwiftUIAppearance.allCases {
+      let presentation = named.desktopPresentation(for: appearance)
+      XCTAssertEqual(presentation.size, Size(width: 400, height: 620))
+      XCTAssertTrue(presentation.hidesTitleBar)
+    }
+  }
+
+  @MainActor
   func testSceneResolutionByIdentifierAndValue() async {
     let scenes: [any _WindowScene] = [
       Settings { Text("Preferences") },

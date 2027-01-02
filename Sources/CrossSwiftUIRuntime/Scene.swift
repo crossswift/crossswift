@@ -117,6 +117,24 @@ extension _WindowScene {
   public func _makeRootView(for value: Any) -> AnyView? { _makeRootView() }
 }
 
+// Only ordinary app windows adopt the phone presentation. Settings and custom
+// scenes keep their own sizing and chrome. An explicit size can equal the
+// desktop default, so track the override instead of comparing dimensions.
+private protocol AppWindowScene: _WindowScene {
+  var explicitSize: Size? { get }
+}
+
+extension _WindowScene {
+  package func desktopPresentation(
+    for appearance: CrossSwiftUIAppearance
+  ) -> (size: Size, hidesTitleBar: Bool) {
+    guard appearance == .iOS27, let window = self as? any AppWindowScene else {
+      return (_defaultSize, _hidesTitleBar)
+    }
+    return (window.explicitSize ?? Size(width: 390, height: 844), true)
+  }
+}
+
 package protocol WindowValueScene {
   var windowValueType: Any.Type? { get }
 }
@@ -142,7 +160,11 @@ public struct WindowGroup<Content: View>: Scene, WindowValueScene {
   public let title: String
   public let id: String?
   public var _applicationIdentifier: String?
-  public var _defaultSize = Size(width: 480, height: 320)
+  fileprivate var explicitSize: Size?
+  public var _defaultSize: Size {
+    get { explicitSize ?? Size(width: 480, height: 320) }
+    set { explicitSize = newValue }
+  }
   public var _hidesTitleBar = false
   private let content: () -> Content
   package private(set) var windowValueType: Any.Type?
@@ -232,7 +254,7 @@ private struct WindowGroupContent<Content: View>: View {
   var body: Content { build() }
 }
 
-extension WindowGroup: _WindowScene {
+extension WindowGroup: AppWindowScene {
   public var _windowTitle: String { title }
   public var _windowID: String? { id }
 
@@ -246,12 +268,16 @@ extension WindowGroup: _WindowScene {
 }
 
 /// Single-instance named window scene opened programmatically via `@Environment(\.openWindow)`.
-public struct Window<Content: View>: Scene, _WindowScene {
+public struct Window<Content: View>: Scene, AppWindowScene {
   public typealias Body = EmptyScene
 
   public let title: String
   public let id: String
-  public var _defaultSize = Size(width: 520, height: 380)
+  fileprivate var explicitSize: Size?
+  public var _defaultSize: Size {
+    get { explicitSize ?? Size(width: 520, height: 380) }
+    set { explicitSize = newValue }
+  }
   public var _hidesTitleBar = false
   private let content: () -> Content
 

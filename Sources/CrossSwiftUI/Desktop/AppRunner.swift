@@ -219,8 +219,13 @@ private final class DesktopSceneCoordinator {
     let windowTitle = title.isEmpty ? Self.defaultWindowTitle() : title
     window.setTitle(windowTitle)
 
-    var initialWidth = scene._defaultSize.width
-    var initialHeight = scene._defaultSize.height
+    let appearance = CrossSwiftUIAppearance.resolve(default: .macOS27)
+    let (size, hidesTitleBar) = scene.desktopPresentation(for: appearance)
+    if hidesTitleBar {
+      window.setTitleBarStyle(.hidden)
+    }
+    var initialWidth = size.width
+    var initialHeight = size.height
     let position = window.position
     let display =
       NativeAPI.DisplayManager.shared.getAll().first {
@@ -236,7 +241,7 @@ private final class DesktopSceneCoordinator {
           // Wayland compositors (e.g. Hyprland + Waybar) often report full output
           // height as workArea and GTK 4 CSD adds a ~46px header bar; reserve extra
           // vertical slack so the window opens fully below top panels on 800px screens.
-          initialHeight = min(initialHeight, max(1, available.height - 120))
+          initialHeight = min(initialHeight, max(1, available.height - (hidesTitleBar ? 80 : 120)))
         #else
           initialHeight = min(initialHeight, max(1, available.height - 80))
         #endif
@@ -252,10 +257,6 @@ private final class DesktopSceneCoordinator {
       self?.dismiss(id: targetID, fallbackKey: key)
     }
 
-    let hidesTitleBar = scene._hidesTitleBar
-    if hidesTitleBar {
-      window.setTitleBarStyle(.hidden)
-    }
     guard let nativeBackend = NativeAPIViewBackend(window: window) else {
       fatalError("NativeAPIViewBackend failed to initialize for window content view.")
     }
