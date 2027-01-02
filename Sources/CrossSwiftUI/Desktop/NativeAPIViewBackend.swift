@@ -269,6 +269,16 @@
       guard kinds[id] == .text, let props = propsCache[id] else { return nil }
       return appliedLabelDisplayText[id] ?? DesktopTextTruncation.logicalText(for: props)
     }
+    /// The label string supplied by CrossSwift, before any additional native clipping.
+    /// This opt-in probe excludes editable fields and secure labels.
+    @_spi(UIParity)
+    public func parityLabelEvidence(for id: NativeNodeID) -> (display: String, shortened: Bool)? {
+      guard propsCache[id]?.secure == false, let display = effectiveLabelDisplayText(for: id) else {
+        return nil
+      }
+      return (display, hasTruncatedDisplayText(for: id))
+    }
+
     internal func hasTruncatedDisplayText(for id: NativeNodeID) -> Bool {
       appliedLabelDisplayText[id] != nil
     }

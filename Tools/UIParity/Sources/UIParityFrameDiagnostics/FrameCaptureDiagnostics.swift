@@ -1,5 +1,221 @@
 import Foundation
 
+public enum HostCaptureMetadataSchema {
+  public static let currentVersion = 2
+}
+
+public struct HostOSMetadata: Codable, Equatable, Hashable, Sendable {
+  public let platform: String
+  public let operatingSystemVersion: String
+  public let operatingSystemVersionString: String
+
+  public init(
+    platform: String,
+    operatingSystemVersion: String,
+    operatingSystemVersionString: String
+  ) {
+    self.platform = platform
+    self.operatingSystemVersion = operatingSystemVersion
+    self.operatingSystemVersionString = operatingSystemVersionString
+  }
+
+  public static var currentPlatform: String {
+    #if os(Windows)
+    return "windows"
+    #elseif os(Linux)
+    return "linux"
+    #elseif os(macOS)
+    return "macOS"
+    #else
+    return "unknown"
+    #endif
+  }
+
+  public static func current(processInfo: ProcessInfo = .processInfo) -> HostOSMetadata {
+    let version = processInfo.operatingSystemVersion
+    return HostOSMetadata(
+      platform: currentPlatform,
+      operatingSystemVersion: "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
+      operatingSystemVersionString: processInfo.operatingSystemVersionString
+    )
+  }
+
+  public var jsonObject: [String: Any] {
+    [
+      "platform": platform,
+      "operatingSystemVersion": operatingSystemVersion,
+      "operatingSystemVersionString": operatingSystemVersionString,
+    ]
+  }
+}
+
+public enum HostBuildMetadataError: Error, Equatable, CustomStringConvertible, Sendable {
+  case invalidGitRevision(variable: String)
+  case invalidSHA256(variable: String)
+
+  public var description: String {
+    switch self {
+    case .invalidGitRevision(let variable):
+      return "\(variable) must be a 7-40 character hexadecimal git SHA"
+    case .invalidSHA256(let variable):
+      return "\(variable) must be a 64-character hexadecimal SHA-256 digest"
+    }
+  }
+}
+
+public struct HostBuildMetadata: Codable, Equatable, Hashable, Sendable {
+  public let nativeAPIRevision: String?
+  public let coreRevision: String?
+  public let sourceSHA256: String?
+  public let binarySHA256: String?
+
+  public init(
+    nativeAPIRevision: String? = nil,
+    coreRevision: String? = nil,
+    sourceSHA256: String? = nil,
+    binarySHA256: String? = nil
+  ) {
+    self.nativeAPIRevision = nativeAPIRevision
+    self.coreRevision = coreRevision
+    self.sourceSHA256 = sourceSHA256
+    self.binarySHA256 = binarySHA256
+  }
+
+  public var isEmpty: Bool {
+    nativeAPIRevision == nil
+      && coreRevision == nil
+      && sourceSHA256 == nil
+      && binarySHA256 == nil
+  }
+
+  public static func isValidGitSHA(_ value: String) -> Bool {
+    (7...40).contains(value.unicodeScalars.count) && isASCIIHex(value)
+  }
+
+  public static func isValidSHA256(_ value: String) -> Bool {
+    value.unicodeScalars.count == 64 && isASCIIHex(value)
+  }
+
+  public static func validatedGitRevision(
+    for variable: String,
+    from environment: [String: String]
+  ) throws -> String? {
+    guard let raw = environment[variable] else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    guard isValidGitSHA(trimmed) else {
+      throw HostBuildMetadataError.invalidGitRevision(variable: variable)
+    }
+    return trimmed.lowercased()
+  }
+
+  public static func validatedSHA256(
+    for variable: String,
+    from environment: [String: String]
+  ) throws -> String? {
+    guard let raw = environment[variable] else { return nil }
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty else { return nil }
+    guard isValidSHA256(trimmed) else {
+      throw HostBuildMetadataError.invalidSHA256(variable: variable)
+    }
+    return trimmed.lowercased()
+  }
+
+  public static func fromEnvironment(
+    _ environment: [String: String] = ProcessInfo.processInfo.environment
+  ) throws -> HostBuildMetadata {
+    try HostBuildMetadata(
+      nativeAPIRevision: validatedGitRevision(
+        for: "PARITY_NATIVEAPI_REVISION",
+        from: environment
+      ),
+      coreRevision: validatedGitRevision(
+        for: "PARITY_CORE_REVISION",
+        from: environment
+      ),
+      sourceSHA256: validatedSHA256(
+        for: "PARITY_SOURCE_SHA256",
+        from: environment
+      ),
+      binarySHA256: validatedSHA256(
+        for: "PARITY_BINARY_SHA256",
+        from: environment
+      )
+    )
+  }
+
+  public func validate() throws {
+    if let nativeAPIRevision, !Self.isValidGitSHA(nativeAPIRevision) {
+      throw HostBuildMetadataError.invalidGitRevision(variable: "PARITY_NATIVEAPI_REVISION")
+    }
+    if let coreRevision, !Self.isValidGitSHA(coreRevision) {
+      throw HostBuildMetadataError.invalidGitRevision(variable: "PARITY_CORE_REVISION")
+    }
+    if let sourceSHA256, !Self.isValidSHA256(sourceSHA256) {
+      throw HostBuildMetadataError.invalidSHA256(variable: "PARITY_SOURCE_SHA256")
+    }
+    if let binarySHA256, !Self.isValidSHA256(binarySHA256) {
+      throw HostBuildMetadataError.invalidSHA256(variable: "PARITY_BINARY_SHA256")
+    }
+  }
+
+  public var jsonObject: [String: Any] {
+    var record: [String: Any] = [:]
+    if let nativeAPIRevision {
+      record["nativeAPIRevision"] = nativeAPIRevision
+    }
+    if let coreRevision {
+      record["coreRevision"] = coreRevision
+    }
+    if let sourceSHA256 {
+      record["sourceSHA256"] = sourceSHA256
+    }
+    if let binarySHA256 {
+      record["binarySHA256"] = binarySHA256
+    }
+    return record
+  }
+
+  private static func isASCIIHex(_ value: String) -> Bool {
+    !value.isEmpty
+      && value.unicodeScalars.allSatisfy { scalar in
+        (48...57).contains(scalar.value)
+          || (65...70).contains(scalar.value)
+          || (97...102).contains(scalar.value)
+      }
+  }
+}
+
+public struct HostCaptureProvenance: Equatable, Hashable, Sendable {
+  public let sourceRevision: String?
+  public let build: HostBuildMetadata
+
+  public init(sourceRevision: String? = nil, build: HostBuildMetadata = HostBuildMetadata()) {
+    self.sourceRevision = sourceRevision
+    self.build = build
+  }
+
+  public static func fromEnvironment(
+    _ environment: [String: String] = ProcessInfo.processInfo.environment
+  ) throws -> HostCaptureProvenance {
+    let sourceRevision = try HostBuildMetadata.validatedGitRevision(
+      for: "PARITY_SOURCE_REVISION",
+      from: environment
+    )
+    let build = try HostBuildMetadata.fromEnvironment(environment)
+    return HostCaptureProvenance(sourceRevision: sourceRevision, build: build)
+  }
+
+  public func apply(to metadata: inout [String: Any]) {
+    metadata["schemaVersion"] = HostCaptureMetadataSchema.currentVersion
+    metadata["build"] = build.jsonObject
+    if let sourceRevision {
+      metadata["sourceRevision"] = sourceRevision
+    }
+  }
+}
+
 public enum FrameCaptureOutcome: String, Codable, Equatable, Sendable {
   case capturable
   case timeout

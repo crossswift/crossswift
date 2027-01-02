@@ -1,4 +1,4 @@
-import CrossSwiftUI
+@_spi(UIParity) import CrossSwiftUI
 import CrossSwiftUIRuntime
 import Foundation
 import NativeAPI
@@ -671,6 +671,28 @@ struct DesktopShapeProbe {
         }.joined(separator: "\n")
         try Data(data.utf8).write(to: URL(fileURLWithPath: "\(name)-nodes.txt"), options: .atomic)
         let report = backend.captureControlDiagnostics(orderedNodeIDs: nodes.map(\.id))
+        let textURL = URL(fileURLWithPath: "\(name)-text.json")
+        if ProcessInfo.processInfo.environment["PARITY_TEXT_EVIDENCE"] == "1" {
+          struct Label: Encodable {
+            let display: String
+            let shortened: Bool
+          }
+          struct Evidence: Encodable {
+            let pid: Int32
+            let labels: [String: Label]
+          }
+          var labels = [String: Label]()
+          for node in report.nodes where node.kind == "Text" && node.text?.isSecure == false {
+            let id = NativeNodeID(rawValue: node.nodeID)
+            if let label = backend.parityLabelEvidence(for: id) {
+              labels[String(node.nodeID)] = Label(display: label.display, shortened: label.shortened)
+            }
+          }
+          let evidence = Evidence(pid: ProcessInfo.processInfo.processIdentifier, labels: labels)
+          try JSONEncoder().encode(evidence).write(to: textURL, options: .atomic)
+        } else if FileManager.default.fileExists(atPath: textURL.path) {
+          try FileManager.default.removeItem(at: textURL)
+        }
         let reportFile = "\(name)-diagnostics.json"
         try writeControlDiagnostics(report, to: reportFile)
         controlDiagnostics = report

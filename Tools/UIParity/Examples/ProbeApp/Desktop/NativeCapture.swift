@@ -169,43 +169,14 @@ extension DesktopShapeProbe {
     try data.write(to: URL(fileURLWithPath: path), options: .atomic)
   }
 
-  static func validatedSourceRevision(
+  static func validatedCaptureProvenance(
     from environment: [String: String] = ProcessInfo.processInfo.environment
-  ) throws -> String? {
-    guard let raw = environment["PARITY_SOURCE_REVISION"] else { return nil }
-    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !trimmed.isEmpty else { return nil }
-    let isHexSHA =
-      (7...40).contains(trimmed.count)
-      && trimmed.unicodeScalars.allSatisfy { scalar in
-        (scalar.value >= 48 && scalar.value <= 57)
-          || (scalar.value >= 65 && scalar.value <= 70)
-          || (scalar.value >= 97 && scalar.value <= 102)
-      }
-    guard isHexSHA else {
-      throw CaptureError.invalidArguments(
-        "PARITY_SOURCE_REVISION must be a 7-40 character hexadecimal git SHA"
-      )
+  ) throws -> HostCaptureProvenance {
+    do {
+      return try HostCaptureProvenance.fromEnvironment(environment)
+    } catch {
+      throw CaptureError.invalidArguments(String(describing: error))
     }
-    return trimmed.lowercased()
-  }
-
-  private static func hostOSMetadata() -> [String: Any] {
-    #if os(Windows)
-    let platform = "windows"
-    #elseif os(Linux)
-    let platform = "linux"
-    #elseif os(macOS)
-    let platform = "macOS"
-    #else
-    let platform = "unknown"
-    #endif
-    let version = ProcessInfo.processInfo.operatingSystemVersion
-    return [
-      "platform": platform,
-      "operatingSystemVersion": "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)",
-      "operatingSystemVersionString": ProcessInfo.processInfo.operatingSystemVersionString,
-    ]
   }
 
   static func snapshot(
@@ -218,8 +189,8 @@ extension DesktopShapeProbe {
     requiredHostFocus: Bool? = nil
   ) throws {
     guard let view = window.contentView else { throw CaptureError.noContent }
-    let sourceRevision = try validatedSourceRevision()
-    let osMetadata = hostOSMetadata()
+    let provenance = try validatedCaptureProvenance()
+    let osMetadata = HostOSMetadata.current().jsonObject
     if let expectedFocus = requiredHostFocus, window.isFocused != expectedFocus {
       throw CaptureError.focusNotSatisfied(
         expected: expectedFocus,
@@ -248,6 +219,7 @@ extension DesktopShapeProbe {
       captureError: Error? = nil
     ) throws {
       var metadata: [String: Any] = [
+        "schemaVersion": HostCaptureMetadataSchema.currentVersion,
         "pid": Int(ProcessInfo.processInfo.processIdentifier),
         "backend": String(describing: backend), "capture": source, "scaleFactor": scale,
         "requestedBackend": String(describing: requested),
@@ -258,9 +230,7 @@ extension DesktopShapeProbe {
         "featureSupport": NativeAPIViewDiagnostics.featureSupportMap(for: view),
         "backendFeatureSupport": NativeAPIViewDiagnostics.backendFeatureSupportMap(for: backend),
       ]
-      if let sourceRevision {
-        metadata["sourceRevision"] = sourceRevision
-      }
+      provenance.apply(to: &metadata)
       if let backendName = diagnostics.backendName, !backendName.isEmpty {
         metadata["backendName"] = backendName
       }
